@@ -1240,11 +1240,13 @@ def test_a_copy_that_cannot_be_read_fails_the_entry_naming_the_file_and_the_run(
     assert read_tracks_index(ds).empty
 
 
-def test_a_file_the_scan_did_not_hash_fails_the_entry_naming_the_file_and_the_run(
+def test_a_file_that_has_no_digest_fails_the_entry_naming_the_file_and_the_run(
     tmp_path: Path,
 ) -> None:
     ds = lmt_dataset(tmp_path / "ds", md5=False)
     source = ds.base_dir / "raw" / "recording.sqlite"
+    later = source.stat().st_mtime + 10
+    os.utime(source, (later, later))
     _ = place_rebuilt_copy(
         ds, LMT_REBUILD_RUN_ID, source, entry_key="recording", commit=LMT_REBUILD_COMMIT
     )

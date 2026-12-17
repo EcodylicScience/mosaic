@@ -45,6 +45,10 @@ the committed file (:func:`overlaid_index`). The records are the process's own: 
 outlive the attempt that wrote them, so the next step of one process reads the rows of
 the one before, and no rows file is read.
 
+A file computed from an index, with no generation records and no rows file naming
+it, is not an index of this kind. :func:`write_untracked_projection` replaces it under
+its own lock, and refuses a file that has records.
+
 ``tests/meta/test_index_writes_go_through_commit.py`` fails on a call that
 replaces an index file anywhere else.
 """
@@ -426,6 +430,46 @@ def read_committed_index(path: Path) -> pd.DataFrame:
     return verified_index_read(OS_VIEW, base_dir, path)
 
 
+def _replace_with_frame(path: Path, frame: pd.DataFrame) -> None:
+    """Replace the file at *path* with the CSV text of *frame*, in one atomic step."""
+    text = csv_text(frame).encode("utf-8")
+    atomic_write(path, lambda temporary: temporary.write_bytes(text))
+
+
+def write_untracked_projection(
+    path: Path, frame: pd.DataFrame, *, fenced: bool
+) -> None:
+    """Replace the projection at *path* with *frame*, under the lock of its file.
+
+    A projection is a file that is computed from an index and has no rows of its own,
+    such as ``tracks_raw/sequences.csv``. It has no generation record and no rows file
+    names it, so this writes it directly: the whole file replaces the old one through
+    :func:`~mosaic.core.pipeline._utils.atomic_write`. A post-commit hook calls it with
+    *fenced*, because the commit that runs the hook holds the same exemption on a
+    caching mount.
+
+    Args:
+        path: The projection file.
+        frame: The rows to write.
+        fenced: Whether the lock is exempt from the caching-mount refusal, as it is for
+            a write whose every read is checked by a generation digest.
+
+    Raises:
+        RuntimeError: *path* is a tracked index. A write that bypassed its fence would
+            lose the generations that name it.
+        IndexLockUnsupported: *path* is on a caching CIFS mount and *fenced* is
+            ``False``.
+    """
+    with index_lock(path, fenced=fenced):
+        if tracked_dataset_dir(OS_VIEW, path, None) is not None:
+            msg = (
+                f"{path} is a tracked index, which only write_index_file may replace. "
+                "A projection has no generation records"
+            )
+            raise RuntimeError(msg)
+        _replace_with_frame(path, frame)
+
+
 @dataclass(frozen=True, slots=True)
 class _Held:
     """A record this process holds, and the rows file it was written to.
@@ -683,12 +727,7 @@ def write_index_file[V](
                     frame = built.frame
                     _write_sidecars(built, path, mutation)
                     if frame is not None:
-                        atomic_write(
-                            path,
-                            lambda temporary: temporary.write_bytes(
-                                csv_text(frame).encode("utf-8")
-                            ),
-                        )
+                        _replace_with_frame(path, frame)
                 finally:
                     if absent:
                         remove_empty_index(path)

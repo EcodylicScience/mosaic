@@ -7,30 +7,53 @@ fails the attempt, and a rerun converts only what is missing.
 
 from __future__ import annotations
 
+import hashlib
+import os
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import pytest
 from pydantic import ValidationError
 
 from mosaic.core.dataset import Dataset
 from mosaic.core.entry import make_entry_key
+from mosaic.core.pipeline.composition import SourceMember, tracks_raw_composition
 from mosaic.core.pipeline.convert_ops import ConvertLabelsParams, ConvertTracksParams
+from mosaic.core.pipeline.index_commit import IndexBuild, write_index_file
 from mosaic.core.pipeline.labels_index import read_labels_index
 from mosaic.core.pipeline.ops import OPS, ScopeRefused, run_op
+from mosaic.core.pipeline.promotion import correction_revision
 from mosaic.core.pipeline.run import AllEntriesFailed
-from mosaic.core.pipeline.tracks_index import read_tracks_index
+from mosaic.core.pipeline.sequence_index import read_sequence_index
+from mosaic.core.pipeline.tracks_index import read_tracks_index, tracks_index_path
+from mosaic.core.pipeline.tracks_raw_index import (
+    TracksRawIndexRow,
+    build_tracks_raw_row,
+    frame_from_rows,
+    read_tracks_raw_index,
+)
 from mosaic.core.scope import Scope
 from tests.helpers import (
     calms21_dataset,
+    copy_of,
     entry_error_lines,
     fail_calms21_sequence,
+    latest_events,
     latest_snapshot,
     make_dataset,
+    index_sleap_import,
+    sleap_import_dataset,
+    tracktor_dataset,
     tree_snapshot,
     unpickling_member,
+    write_sleap_import,
     write_media_index,
+    write_sleap_analysis_h5,
+    write_tracks_raw_rows,
     write_trex_npz,
+    TRACKTOR_STEM,
 )
 
 
@@ -190,6 +213,178 @@ def test_an_op_that_converts_some_files_does_not_raise_all_entries_failed(
 
     assert not isinstance(raised.value, AllEntriesFailed)
     assert latest_snapshot(ds)["entries_written"] == 1
+
+
+def _sleap_rows_dataset(
+    tmp_path: Path, files: Mapping[tuple[str, str], Sequence[str]]
+) -> Dataset:
+    """A dataset whose raw index names the SLEAP *files* of each entry.
+
+    The rows are written straight into a source dataset's index, which
+    ``write_tracks_raw_index`` would refuse, and the dataset under test adopts
+    them as ``adopt_raw_rows`` does. Each entry's files sit in a directory of the
+    entry, one analysis file for each name.
+    """
+    source = make_dataset(tmp_path / "source")
+    rows: list[TracksRawIndexRow] = []
+    for (group, sequence), names in files.items():
+        for name in names:
+            path = source.base_dir / "raw" / group / sequence / name
+            write_sleap_analysis_h5(
+                path, np.zeros((4, 1, 2, 2)), np.full((4, 1, 2), 0.9)
+            )
+            rows.append(
+                build_tracks_raw_row(
+                    path=path,
+                    stat=path.stat(),
+                    to_store_path=lambda stored: stored.relative_to(
+                        source.base_dir
+                    ).as_posix(),
+                    group=group,
+                    sequence=sequence,
+                    src_format="sleap_analysis_h5",
+                )
+            )
+    write_tracks_raw_rows(
+        source.get_root("tracks_raw") / "index.csv", frame_from_rows(rows)
+    )
+    copy = copy_of(source, tmp_path / "copy")
+    copy.meta["fps_default"] = 30.0
+    copy.save()
+    return copy
+
+
+def test_two_files_of_one_entry_fail_that_entry_alone_and_the_others_convert(
+    tmp_path: Path,
+) -> None:
+    ds = _sleap_rows_dataset(
+        tmp_path, {("g", "a"): ["t1.h5", "t2.h5"], ("g", "b"): ["t1.h5"]}
+    )
+
+    with pytest.raises(RuntimeError, match="failed on 1 raw file"):
+        _ = run_op(ds, "convert-tracks", {"source_format": "sleap_analysis_h5"})
+
+    snapshot = latest_snapshot(ds)
+    assert (snapshot["entries_written"], snapshot["entries_failed"]) == (1, 1)
+    [event] = latest_events(ds, "entry_error")
+    assert event["key"] == make_entry_key("g", "a")
+    message = str(event["error"])
+    assert "t1.h5" in message
+    assert "t2.h5" in message
+    assert "Remove" in message
+    index = read_tracks_index(ds)
+    assert list(zip(index["group"], index["sequence"], strict=True)) == [("g", "b")]
+
+
+def test_the_files_of_a_refused_entry_leave_the_progress_total_whole(
+    tmp_path: Path,
+) -> None:
+    ds = _sleap_rows_dataset(
+        tmp_path, {("g", "a"): ["t1.h5", "t2.h5"], ("g", "b"): ["t1.h5"]}
+    )
+
+    with pytest.raises(RuntimeError, match="failed on 1 raw file"):
+        _ = run_op(ds, "convert-tracks", {"source_format": "sleap_analysis_h5"})
+
+    snapshot = latest_snapshot(ds)
+    assert snapshot["progress_done"] == snapshot["progress_total"] == 3
+
+
+def test_a_refused_entry_is_reported_through_on_failure_and_the_outcome(
+    tmp_path: Path,
+) -> None:
+    ds = _sleap_rows_dataset(
+        tmp_path, {("g", "a"): ["t1.h5", "t2.h5"], ("g", "b"): ["t1.h5"]}
+    )
+    keys: list[str] = []
+
+    outcome = ds.convert_all_tracks(
+        source_format="sleap_analysis_h5",
+        on_failure=lambda key, _error: keys.append(key),
+    )
+
+    assert keys == [make_entry_key("g", "a")]
+    assert outcome.converted == 1
+    [failure] = outcome.failures
+    assert failure.entry == ("g", "a")
+    assert failure.key == make_entry_key("g", "a")
+
+
+def test_an_entry_converted_before_and_now_refused_is_not_called_an_old_spelling(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ds = _sleap_rows_dataset(tmp_path, {("g", "a"): ["t1.h5"], ("g", "b"): ["t1.h5"]})
+    _ = ds.convert_all_tracks(source_format="sleap_analysis_h5")
+    second = tmp_path / "source" / "raw" / "g" / "a" / "t2.h5"
+    write_sleap_analysis_h5(second, np.zeros((4, 1, 2, 2)), np.full((4, 1, 2), 0.9))
+    index_path = ds.get_root("tracks_raw") / "index.csv"
+    extra = build_tracks_raw_row(
+        path=second,
+        stat=second.stat(),
+        to_store_path=lambda stored: stored.relative_to(
+            ds.base_dir, walk_up=True
+        ).as_posix(),
+        group="g",
+        sequence="a",
+        src_format="sleap_analysis_h5",
+    )
+    write_tracks_raw_rows(
+        index_path, frame_from_rows([*read_tracks_raw_index(index_path), extra])
+    )
+    _ = capsys.readouterr()
+
+    outcome = ds.convert_all_tracks(source_format="sleap_analysis_h5")
+
+    assert [failure.key for failure in outcome.failures] == [make_entry_key("g", "a")]
+    assert "claimed by no current raw source" not in capsys.readouterr().err
+
+
+def test_the_correction_of_a_refused_entry_still_converts(tmp_path: Path) -> None:
+    ds = _sleap_rows_dataset(
+        tmp_path, {("g", "a"): ["t1.h5", "t2.h5", "corrected.rev1.h5"]}
+    )
+    keys: list[str] = []
+
+    _ = ds.convert_all_tracks(
+        source_format="sleap_analysis_h5",
+        on_failure=lambda key, _error: keys.append(key),
+    )
+
+    assert keys == [make_entry_key("g", "a")]
+    index = read_tracks_index(ds)
+    assert len(index) == 1
+    assert correction_revision(str(index["source_abs_path"].iloc[0])) == 1
+
+
+def test_two_trex_files_of_one_entry_still_merge(tmp_path: Path) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    raw = ds.base_dir / "raw"
+    write_trex_npz(raw / "x_fish0.npz")
+    write_trex_npz(raw / "x_fish1.npz", individual=1)
+    _ = ds.index_tracks_raw([raw], patterns=["*.npz"], src_format="trex_npz")
+
+    _ = run_op(ds, "convert-tracks", {"source_format": "trex_npz"})
+
+    snapshot = latest_snapshot(ds)
+    assert (snapshot["status"], snapshot["entries_failed"]) == ("finished", 0)
+    index = read_tracks_index(ds)
+    assert list(zip(index["group"], index["sequence"], strict=True)) == [("", "x")]
+
+
+def test_a_correction_and_its_upload_of_one_entry_convert_into_two_variants(
+    tmp_path: Path,
+) -> None:
+    ds = _sleap_rows_dataset(tmp_path, {("g", "a"): ["t1.h5", "corrected.rev1.h5"]})
+
+    _ = run_op(ds, "convert-tracks", {"source_format": "sleap_analysis_h5"})
+
+    index = read_tracks_index(ds)
+    assert len(index) == 2
+    assert index["run_id"].nunique() == 2
+    assert list(zip(index["group"], index["sequence"], strict=True)) == [
+        ("g", "a"),
+        ("g", "a"),
+    ]
 
 
 def test_convert_labels_plan_identity_names_the_labels_variant(tmp_path: Path) -> None:
@@ -476,3 +671,284 @@ def test_a_key_the_converter_does_not_declare_is_refused(
 ) -> None:
     with pytest.raises(ValidationError, match="does not declare"):
         _ = model.model_validate(params)
+
+
+# --- Blank digests -------------------------------------------------------------------
+
+SLEAP_FORMAT = "sleap_analysis_h5"
+SLEAP_NAME = "t.h5"
+
+
+def _md5_of(path: Path) -> str:
+    return hashlib.md5(path.read_bytes()).hexdigest()
+
+
+def _raw_index(ds: Dataset) -> Path:
+    return ds.get_root("tracks_raw") / "index.csv"
+
+
+def _raw_digests(ds: Dataset) -> list[str]:
+    return [row["md5"] for row in read_tracks_raw_index(_raw_index(ds))]
+
+
+def _composition_of(digest: str, name: str = SLEAP_NAME) -> str:
+    minted = tracks_raw_composition(
+        [SourceMember(name=name, digest=digest, algo="md5")]
+    )
+    assert minted.digest
+    return minted.digest
+
+
+def _recorded_compositions(ds: Dataset) -> list[str]:
+    return [str(cell) for cell in read_tracks_index(ds)["consumed_composition"]]
+
+
+def hashed_by_md5(paths: Sequence[Path]) -> dict[Path, str]:
+    return {path.resolve(): _md5_of(path) for path in paths}
+
+
+def _moved_past_the_scan(path: Path) -> None:
+    """Move *path*'s modification time ten seconds past its last write."""
+    later = path.stat().st_mtime + 10
+    os.utime(path, (later, later))
+
+
+def test_a_conversion_fills_the_digests_of_rows_written_without_them(
+    tmp_path: Path,
+) -> None:
+    ds = sleap_import_dataset(tmp_path / "ds")
+    source = write_sleap_import(ds, "a")
+    assert _raw_digests(ds) == [""]
+
+    outcome = ds.convert_all_tracks(source_format=SLEAP_FORMAT)
+
+    assert outcome.converted == 1
+    digest = _md5_of(source)
+    assert _raw_digests(ds) == [digest]
+    composition = _composition_of(digest)
+    assert _recorded_compositions(ds) == [composition]
+    assert list(read_tracks_index(ds)["source_md5"]) == [digest]
+    assert list(read_sequence_index(ds, "tracks_raw")["composition"]) == [composition]
+
+
+def test_a_conversion_fills_the_blank_companion_digests_of_a_tracktor_row(
+    tmp_path: Path,
+) -> None:
+    ds, recording = tracktor_dataset(
+        tmp_path / "ds", "tracktor_corrected_tsv", "*_tracked_fixed_final.tsv"
+    )
+    _ = ds.index_tracks_raw(
+        [ds.base_dir / "raw"],
+        patterns=["*_tracked_fixed_final.tsv"],
+        src_format="tracktor_corrected_tsv",
+        compute_md5=False,
+    )
+    (blank,) = read_tracks_raw_index(_raw_index(ds))
+    assert blank["md5"] == ""
+    assert '"md5":""' in blank["companions"]
+
+    assert ds.convert_all_tracks().failed == 0
+
+    (filled,) = read_tracks_raw_index(_raw_index(ds))
+    assert filled["md5"] == _md5_of(recording.tsv)
+    assert f'"md5":"{_md5_of(recording.csv)}"' in filled["companions"]
+    expected = tracks_raw_composition(
+        [
+            SourceMember(
+                name=recording.tsv.name, digest=_md5_of(recording.tsv), algo="md5"
+            ),
+            SourceMember(
+                name=recording.csv.name, digest=_md5_of(recording.csv), algo="md5"
+            ),
+        ]
+    ).digest
+    assert expected
+    assert _recorded_compositions(ds) == [expected]
+    assert TRACKTOR_STEM in list(read_sequence_index(ds, "tracks_raw")["sequence"])
+
+
+def test_a_file_rewritten_while_it_is_hashed_gets_no_digest_from_that_hash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = sleap_import_dataset(tmp_path / "ds")
+    source = write_sleap_import(ds, "a")
+
+    def rewriting(
+        paths: Sequence[Path], carried: Mapping[Path, str], *, workers: int
+    ) -> dict[Path, str]:
+        found = hashed_by_md5(paths)
+        _moved_past_the_scan(source)
+        return found
+
+    monkeypatch.setattr("mosaic.core.dataset._digests", rewriting)
+
+    _ = ds.convert_all_tracks(source_format=SLEAP_FORMAT)
+
+    assert _raw_digests(ds) == [""]
+    assert _recorded_compositions(ds) == [""]
+
+
+def test_a_file_that_moved_since_its_row_was_written_gets_no_digest(
+    tmp_path: Path,
+) -> None:
+    ds = sleap_import_dataset(tmp_path / "ds")
+    source = write_sleap_import(ds, "a")
+    _moved_past_the_scan(source)
+
+    _ = ds.convert_all_tracks(source_format=SLEAP_FORMAT)
+
+    assert _raw_digests(ds) == [""]
+    assert _recorded_compositions(ds) == [""]
+
+
+def test_a_conversion_hashes_only_the_files_whose_digest_is_blank(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = sleap_import_dataset(tmp_path / "ds")
+    _ = write_sleap_import(ds, "a")
+    hashed: list[str] = []
+
+    def counting(
+        paths: Sequence[Path], carried: Mapping[Path, str], *, workers: int
+    ) -> dict[Path, str]:
+        hashed.extend(path.name for path in paths)
+        return hashed_by_md5(paths)
+
+    monkeypatch.setattr("mosaic.core.dataset._digests", counting)
+
+    _ = ds.convert_all_tracks(source_format=SLEAP_FORMAT)
+    assert hashed == [SLEAP_NAME]
+
+    hashed.clear()
+    _ = ds.convert_all_tracks(source_format=SLEAP_FORMAT)
+    assert hashed == []
+
+
+def test_a_scoped_conversion_hashes_only_the_files_of_its_entries(
+    tmp_path: Path,
+) -> None:
+    ds = sleap_import_dataset(tmp_path / "ds")
+    _ = write_sleap_import(ds, "a")
+    _ = write_sleap_import(ds, "b")
+
+    _ = ds.convert_all_tracks(source_format=SLEAP_FORMAT, scope=Scope(sequences=["a"]))
+
+    filled = {
+        row["sequence"]: row["md5"] for row in read_tracks_raw_index(_raw_index(ds))
+    }
+    assert filled["a"] != ""
+    assert filled["b"] == ""
+
+
+def _blank_the_recorded_compositions(ds: Dataset) -> None:
+    def blank(base: pd.DataFrame) -> IndexBuild[None]:
+        return IndexBuild(base.assign(consumed_composition=""), None)
+
+    write_index_file(tracks_index_path(ds), blank, dataset_dir=ds.base_dir)
+
+
+def test_a_table_converted_before_from_rows_without_digests_stays_current(
+    tmp_path: Path,
+) -> None:
+    ds = sleap_import_dataset(tmp_path / "ds")
+    _ = write_sleap_import(ds, "a")
+    _ = ds.convert_all_tracks(source_format=SLEAP_FORMAT)
+    _blank_the_recorded_compositions(ds)
+    table = Path(str(read_tracks_index(ds)["abs_path"].iloc[0]))
+    table = ds.resolve_path(table)
+    before = table.stat().st_mtime_ns
+    _ = write_sleap_import(ds, "a")
+
+    outcome = ds.convert_all_tracks(source_format=SLEAP_FORMAT)
+
+    assert outcome.current == 1
+    assert table.stat().st_mtime_ns == before
+    assert _recorded_compositions(ds) == [""]
+
+
+def test_rewriting_an_entrys_rows_over_a_different_file_reconverts_its_table(
+    tmp_path: Path,
+) -> None:
+    ds = sleap_import_dataset(tmp_path / "ds")
+    _ = write_sleap_import(ds, "a", 1.0)
+    _ = ds.convert_all_tracks(source_format=SLEAP_FORMAT)
+    (first,) = _recorded_compositions(ds)
+    assert first
+
+    second_file = write_sleap_import(ds, "a", 2.0)
+    outcome = ds.convert_all_tracks(source_format=SLEAP_FORMAT)
+
+    assert outcome.current == 0
+    assert _recorded_compositions(ds) == [_composition_of(_md5_of(second_file))]
+    assert _recorded_compositions(ds) != [first]
+
+
+def test_rewriting_an_entrys_rows_over_a_byte_identical_file_leaves_its_table_current(
+    tmp_path: Path,
+) -> None:
+    ds = sleap_import_dataset(tmp_path / "ds")
+    source = write_sleap_import(ds, "a", 1.0)
+    _ = ds.convert_all_tracks(source_format=SLEAP_FORMAT)
+    recorded = _recorded_compositions(ds)
+    kept = source.read_bytes()
+    source.unlink()
+    _ = source.write_bytes(kept)
+    index_sleap_import(ds, source, "a")
+
+    outcome = ds.convert_all_tracks(source_format=SLEAP_FORMAT)
+
+    assert outcome.current == 1
+    assert _recorded_compositions(ds) == recorded
+
+
+def test_a_direct_caller_of_convert_track_file_gets_the_composition_of_the_rows_cells(
+    tmp_path: Path,
+) -> None:
+    ds = sleap_import_dataset(tmp_path / "ds")
+    source = write_sleap_import(ds, "a")
+    _ = ds.convert_all_tracks(source_format=SLEAP_FORMAT)
+    (row,) = read_tracks_raw_index(_raw_index(ds))
+
+    outcome = ds.convert_track_file(pd.Series(row), {}, overwrite=True)
+
+    (table,) = outcome.tables
+    assert table.row.consumed_composition == _composition_of(_md5_of(source))
+
+
+def test_convert_one_track_fills_the_digest_of_the_row_it_is_handed(
+    tmp_path: Path,
+) -> None:
+    ds = sleap_import_dataset(tmp_path / "ds")
+    source = write_sleap_import(ds, "a")
+    (row,) = read_tracks_raw_index(_raw_index(ds))
+
+    _ = ds.convert_one_track(pd.Series(row))
+
+    assert _raw_digests(ds) == [_md5_of(source)]
+    assert _recorded_compositions(ds) == [_composition_of(_md5_of(source))]
+
+
+def test_a_merged_entry_records_the_composition_of_all_its_files(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    raw = ds.base_dir / "raw"
+    files = [raw / "x_fish0.npz", raw / "x_fish1.npz"]
+    write_trex_npz(files[0])
+    write_trex_npz(files[1], individual=1)
+    _ = ds.index_tracks_raw(
+        [raw], patterns=["*.npz"], src_format="trex_npz", compute_md5=False
+    )
+    assert _raw_digests(ds) == ["", ""]
+
+    _ = run_op(ds, "convert-tracks", {"source_format": "trex_npz"})
+
+    expected = tracks_raw_composition(
+        [
+            SourceMember(name=file.name, digest=_md5_of(file), algo="md5")
+            for file in files
+        ]
+    ).digest
+    assert expected
+    assert _raw_digests(ds) == [_md5_of(file) for file in files]
+    assert _recorded_compositions(ds) == [expected]

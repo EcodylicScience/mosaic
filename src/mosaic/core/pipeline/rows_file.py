@@ -21,7 +21,8 @@ vouch for and leaves the decision of what the hole means to its caller. The line
 splitting is :func:`mosaic.runlog.run_log_lines`, which a run-log read uses for
 the same mounts.
 
-This module imports :mod:`mosaic.runlog` and no other module of the toolkit.
+This module imports :mod:`mosaic.runlog` and the leaf
+:mod:`mosaic.core.pipeline.raw_companions`, and no other module of the toolkit.
 """
 
 from __future__ import annotations
@@ -39,6 +40,11 @@ from typing import Final, TypeIs
 
 import pandas as pd
 
+from mosaic.core.pipeline.raw_companions import (
+    CompanionRecord,
+    companion_fields,
+    companion_from,
+)
 from mosaic.runlog import is_record, run_log_lines
 
 ROWS_FORMAT: Final = 1
@@ -266,6 +272,40 @@ class VariantCorrection(IndexMutation):
 
 
 @dataclass(frozen=True, slots=True)
+class RawDigests(IndexMutation):
+    """The digests of one raw track file, to set on the row of the raw index that names it.
+
+    The record names its row by the stored path and by the size and modification time
+    that the hash was made against. It applies to the row whose three cells all equal
+    those, and to no other, so a row that a writer replaced or removed meanwhile
+    matches nothing and is left as that writer wrote it.
+
+    Attributes:
+        index: The index path relative to the dataset root.
+        family: The name of the row class.
+        run_id: The tracks variant that the row converts into. The commit runs a
+            family's hook once for each run its records name, and the raw index has
+            no run of its own.
+        abs_path: The row's stored path.
+        size_bytes: The file's size when it was hashed.
+        mtime_iso: The file's modification time when it was hashed, spelled as the
+            index spells one.
+        md5: The file's checksum, empty when only companions were hashed.
+        companions: The companions that were hashed, each with the name, size and
+            modification time it was hashed against.
+    """
+
+    index: str
+    family: str
+    run_id: str
+    abs_path: str
+    size_bytes: int
+    mtime_iso: str
+    md5: str
+    companions: tuple[CompanionRecord, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class RowsHeader:
     """The first line of a rows file."""
 
@@ -425,6 +465,7 @@ def mutation_index(mutation: IndexMutation) -> str | None:
             | Replace(index=index)
             | DropEntries(index=index)
             | UpdateCells(index=index)
+            | RawDigests(index=index)
             | Finish(index=index)
             | MediaRows(index=index)
             | MediaLink(index=index)
@@ -552,6 +593,27 @@ def _encode(mutation: IndexMutation) -> dict[str, object]:
                 "family": family,
                 "run_id": run_id,
                 "values": dict(values),
+            }
+        case RawDigests(
+            index=index,
+            family=family,
+            run_id=run_id,
+            abs_path=abs_path,
+            size_bytes=size_bytes,
+            mtime_iso=mtime_iso,
+            md5=md5,
+            companions=companions,
+        ):
+            return {
+                "op": "raw_digests",
+                "index": index,
+                "family": family,
+                "run_id": run_id,
+                "abs_path": abs_path,
+                "size_bytes": size_bytes,
+                "mtime_iso": mtime_iso,
+                "md5": md5,
+                "companions": [companion_fields(companion) for companion in companions],
             }
         case Finish(index=index, family=family, run_id=run_id, entries=entries, at=at):
             return {
@@ -707,6 +769,19 @@ def _names_field(fields: Mapping[str, object], key: str) -> tuple[str, ...]:
     return tuple(str(name) for name in names)
 
 
+def _companions_field(
+    fields: Mapping[str, object], key: str
+) -> tuple[CompanionRecord, ...]:
+    """The array of companion records at *key*."""
+    records: list[CompanionRecord] = []
+    for item in list_field(fields, key):
+        record = companion_from(item)
+        if record is None:
+            raise _malformed(key)
+        records.append(record)
+    return tuple(records)
+
+
 def _entries_field(
     fields: Mapping[str, object], key: str
 ) -> tuple[tuple[str, ...], ...]:
@@ -750,6 +825,17 @@ def _decode(fields: Mapping[str, object]) -> IndexMutation:
                 family=text_field(fields, "family"),
                 run_id=text_field(fields, "run_id"),
                 values=strings_field(fields, "values"),
+            )
+        case "raw_digests":
+            return RawDigests(
+                index=text_field(fields, "index"),
+                family=text_field(fields, "family"),
+                run_id=text_field(fields, "run_id"),
+                abs_path=text_field(fields, "abs_path"),
+                size_bytes=count_field(fields, "size_bytes"),
+                mtime_iso=text_field(fields, "mtime_iso"),
+                md5=text_field(fields, "md5"),
+                companions=_companions_field(fields, "companions"),
             )
         case "finish":
             return Finish(

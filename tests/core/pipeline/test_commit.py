@@ -19,27 +19,45 @@ from typing import Final
 import pytest
 
 from mosaic.core.dataset import Dataset
+from mosaic.core.pipeline import index_lock as lock_module
 from mosaic.core.pipeline.commit import (
     commit_claim_directory,
+    commit_own_attempt,
+)
+from mosaic.core.pipeline.composition import (
+    TRACKS_RAW_COMPOSITION_SCHEME,
+    SourceMember,
+    tracks_raw_composition,
 )
 from mosaic.core.pipeline.generations import generation_directory
+from mosaic.core.pipeline.generations import IndexGenerationStale
 from mosaic.core.pipeline.index_commit import (
     ROWS_BATCH_VARIABLE,
+    IndexBuild,
     forget_pending,
     hold_pending,
     pending_count,
     read_index_frame,
+    write_index_file,
+    write_untracked_projection,
 )
+from mosaic.core.pipeline.index_lock import IndexLockUnsupported
+from mosaic.core.pipeline.job import job_context
 from mosaic.core.pipeline.markers import INFLIGHT_MARKER_NAME
 from mosaic.core.pipeline.row_families import apply_records
 from mosaic.core.pipeline.rows_file import (
     Append,
     IndexMutation,
+    RawDigests,
     RowsFileCorrupt,
     UpdateCells,
+    csv_text,
+    frame_cells,
     index_frame_from_bytes,
     list_field,
 )
+from mosaic.core.pipeline.sequence_index import read_sequence_index
+from mosaic.core.pipeline.tracks_raw_index import rebuild_tracks_raw_compositions
 from mosaic.core.pipeline.visibility import OS_VIEW, VISIBILITY_LIMIT_VARIABLE
 from mosaic.runlog import (
     JsonlRunLog,
@@ -54,6 +72,7 @@ from tests.helpers import (
     BATCH,
     INDEX_NAME,
     LONG_AGO,
+    RAW_STAMP,
     Killed,
     RecordingView,
     SteppedClock,
@@ -72,6 +91,9 @@ from tests.helpers import (
     write_attempt,
     write_process,
     write_rows_file,
+    raw_frame,
+    raw_row_cells,
+    track_index,
     write_run_log,
     zero_fill_line,
 )
@@ -944,3 +966,227 @@ def test_the_records_of_a_file_that_the_index_does_not_hold_are_kept(
     assert ran.outcome.status == "finished"
     assert keys_of(ds) == ["a"]
     assert pending_count(index) == 1
+
+
+# --- The raw-track projection after a commit -------------------------------------------
+
+RAW_INDEX_NAME: Final = "tracks_raw/index.csv"
+DIGEST: Final = "0123456789abcdef0123456789abcdef"
+CONVERSION: Final = "convert-tracks.1-abcdef0123"
+OWN_ATTEMPT: Final = execution_id(77)
+
+
+def raw_index_path(ds: Dataset) -> Path:
+    return ds.base_dir / RAW_INDEX_NAME
+
+
+def sequences_path(ds: Dataset) -> Path:
+    return ds.base_dir / "tracks_raw" / "sequences.csv"
+
+
+def seed_raw_index(ds: Dataset, *rows: dict[str, str]) -> Path:
+    """Write the raw index of *ds* with *rows*, as a scan leaves it."""
+    path = raw_index_path(ds)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _ = path.write_text(csv_text(raw_frame(*rows)), encoding="utf-8")
+    return path
+
+
+def raw_digests(abs_path: str, md5: str = DIGEST) -> RawDigests:
+    return RawDigests(
+        index=RAW_INDEX_NAME,
+        family="TracksRawRow",
+        run_id=CONVERSION,
+        abs_path=abs_path,
+        size_bytes=10,
+        mtime_iso=RAW_STAMP,
+        md5=md5,
+        companions=(),
+    )
+
+
+def composition_rows(ds: Dataset) -> list[dict[str, str]]:
+    """The rows of ``tracks_raw/sequences.csv`` without their time stamp."""
+    return [
+        {column: cell for column, cell in row.items() if column != "computed_at"}
+        for row in frame_cells(read_sequence_index(ds, "tracks_raw"))
+    ]
+
+
+def filled_composition() -> tuple[str, str]:
+    """The digest and the member count of the sequence that holds ``raw/a.npz``."""
+    minted = tracks_raw_composition(
+        [SourceMember(name="a.npz", digest=DIGEST, algo="md5")]
+    )
+    assert minted.digest
+    return minted.digest, str(minted.member_count)
+
+
+@pytest.fixture
+def caching_mount(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Refuse every unfenced index lock, as a caching CIFS mount does."""
+
+    def refuse(directory: Path) -> None:
+        message = f"{directory} is on a caching mount"
+        raise IndexLockUnsupported(message)
+
+    monkeypatch.setattr(lock_module, "refuse_caching_mount", refuse)
+
+
+def test_a_queued_digest_fill_commits_the_composition_of_the_raw_tracks_projection(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _ = seed_raw_index(
+        ds,
+        raw_row_cells("raw/a.npz"),
+        raw_row_cells("raw/b.npz", sequence="t"),
+    )
+    monkeypatch.setenv(ROWS_BATCH_VARIABLE, OWN_ATTEMPT)
+
+    with job_context(
+        ds,
+        kind="convert-tracks",
+        target="raw",
+        execution_id=OWN_ATTEMPT,
+        commit_own=commit_own_attempt,
+    ):
+        write_index_file(
+            raw_index_path(ds),
+            lambda _frame: IndexBuild(frame=None, value=None),
+            mutation=raw_digests("raw/a.npz"),
+        )
+
+    digest, count = filled_composition()
+    assert list(read_index_frame(raw_index_path(ds))["md5"]) == [DIGEST, ""]
+    assert composition_rows(ds) == [
+        {
+            "group": "g",
+            "sequence": "s",
+            "composition": digest,
+            "member_count": count,
+            "identity_scheme": TRACKS_RAW_COMPOSITION_SCHEME,
+        },
+        {
+            "group": "g",
+            "sequence": "t",
+            "composition": "",
+            "member_count": "1",
+            "identity_scheme": "",
+        },
+    ]
+    assert not generation_directory(ds.base_dir, sequences_path(ds)).exists()
+
+
+def test_the_projection_is_rebuilt_from_the_committed_rows_of_a_tracked_index(
+    ds: Dataset,
+) -> None:
+    index = seed_raw_index(ds, raw_row_cells("raw/a.npz", md5=DIGEST))
+    track_index(ds.base_dir, index)
+
+    rebuild_tracks_raw_compositions(ds.base_dir, index, CONVERSION)
+
+    digest, count = filled_composition()
+    assert [row["composition"] for row in composition_rows(ds)] == [digest]
+    assert [row["member_count"] for row in composition_rows(ds)] == [count]
+
+
+def test_the_rebuild_replaces_a_projection_that_names_a_sequence_that_is_gone(
+    ds: Dataset,
+) -> None:
+    index = seed_raw_index(ds, raw_row_cells("raw/a.npz", md5=DIGEST))
+    rebuild_tracks_raw_compositions(ds.base_dir, index, CONVERSION)
+    _ = seed_raw_index(ds, raw_row_cells("raw/c.npz", md5=DIGEST, sequence="u"))
+
+    rebuild_tracks_raw_compositions(ds.base_dir, index, CONVERSION)
+
+    assert [row["sequence"] for row in composition_rows(ds)] == ["u"]
+
+
+def test_the_rebuild_reads_the_index_as_its_generation_record_vouches_for_it(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(VISIBILITY_LIMIT_VARIABLE, "0.2")
+    index = seed_raw_index(ds, raw_row_cells("raw/a.npz", md5=DIGEST))
+    track_index(ds.base_dir, index)
+    _ = index.write_text(
+        csv_text(raw_frame(raw_row_cells("raw/z.npz", md5=DIGEST, sequence="z"))),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(IndexGenerationStale):
+        rebuild_tracks_raw_compositions(ds.base_dir, index, CONVERSION)
+
+    assert not sequences_path(ds).exists()
+
+
+def test_the_rebuild_writes_nothing_for_a_dataset_without_a_raw_tracks_root(
+    tmp_path: Path,
+) -> None:
+    bare = make_dataset(tmp_path / "bare", roots=["tracks"])
+    assert not (bare.base_dir / "tracks_raw").exists()
+
+    rebuild_tracks_raw_compositions(bare.base_dir, raw_index_path(bare), CONVERSION)
+
+    assert not (bare.base_dir / "tracks_raw").exists()
+
+
+def test_the_rebuild_writes_nothing_for_a_root_whose_index_is_absent(
+    ds: Dataset,
+) -> None:
+    raw_index_path(ds).unlink(missing_ok=True)
+
+    rebuild_tracks_raw_compositions(ds.base_dir, raw_index_path(ds), CONVERSION)
+
+    assert not sequences_path(ds).exists()
+    assert not sequences_path(ds).with_name("sequences.csv.lock").exists()
+
+
+@pytest.mark.usefixtures("caching_mount")
+def test_the_rebuild_runs_on_a_caching_mount(ds: Dataset) -> None:
+    index = seed_raw_index(ds, raw_row_cells("raw/a.npz", md5=DIGEST))
+
+    rebuild_tracks_raw_compositions(ds.base_dir, index, CONVERSION)
+
+    digest, _count = filled_composition()
+    assert [row["composition"] for row in composition_rows(ds)] == [digest]
+
+
+@pytest.mark.usefixtures("caching_mount")
+def test_an_unfenced_projection_write_is_refused_on_a_caching_mount(
+    ds: Dataset,
+) -> None:
+    target = sequences_path(ds)
+    frame = raw_frame(raw_row_cells("raw/a.npz"))
+
+    with pytest.raises(IndexLockUnsupported):
+        write_untracked_projection(target, frame, fenced=False)
+
+    write_untracked_projection(target, frame, fenced=True)
+
+    assert target.read_text(encoding="utf-8") == csv_text(frame)
+
+
+def test_the_projection_writer_refuses_a_tracked_index(ds: Dataset) -> None:
+    target = sequences_path(ds)
+    _ = target.write_text(csv_text(raw_frame(raw_row_cells("raw/a.npz"))), "utf-8")
+    track_index(ds.base_dir, target)
+    before = target.read_bytes()
+
+    with pytest.raises(RuntimeError, match="tracked"):
+        write_untracked_projection(
+            target, raw_frame(raw_row_cells("raw/b.npz")), fenced=True
+        )
+
+    assert target.read_bytes() == before
+
+
+def test_the_projection_writer_writes_the_frame_of_an_untracked_index(
+    ds: Dataset,
+) -> None:
+    target = sequences_path(ds)
+    frame = raw_frame(raw_row_cells("raw/a.npz"), raw_row_cells("raw/b.npz"))
+
+    write_untracked_projection(target, frame, fenced=False)
+
+    assert target.read_text(encoding="utf-8") == csv_text(frame)
+    assert not generation_directory(ds.base_dir, target).exists()

@@ -192,6 +192,7 @@ from .rows_file import (
     FeatureParams,
     Finish,
     IndexMutation,
+    RawDigests,
     RowsFileCorrupt,
     RowsRecord,
     UpdateCells,
@@ -1705,6 +1706,7 @@ def _touched(files: Sequence[_File]) -> set[tuple[str, str, str]]:
                     case (
                         DropEntries(family=family, run_id=str() as run_id)
                         | UpdateCells(family=family, run_id=run_id)
+                        | RawDigests(family=family, run_id=run_id)
                         | Finish(family=family, run_id=run_id)
                     ):
                         touched.add((index, family, run_id))

@@ -8,6 +8,7 @@ unknown kind, and the cells a record holds against the cells the index writes.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 from collections.abc import Callable, Iterator, Mapping
@@ -19,6 +20,7 @@ import pytest
 
 from mosaic.core.pipeline import rows_file
 from mosaic.core.pipeline.index_csv import IndexCSV, RunIndexRowBase
+from mosaic.core.pipeline.raw_companions import CompanionRecord
 from mosaic.core.pipeline.rows_file import (
     Append,
     DropEntries,
@@ -27,6 +29,7 @@ from mosaic.core.pipeline.rows_file import (
     IndexMutation,
     MediaLink,
     MediaRows,
+    RawDigests,
     RowsFileCorrupt,
     RowsWriter,
     UpdateCells,
@@ -111,6 +114,24 @@ def _record(seq: int) -> dict[str, object]:
         "family": "FeatureIndexRow",
         "cells": [{"run_id": f"r{seq}"}],
     }
+
+
+def _digests(
+    companions: tuple[CompanionRecord, ...] = (
+        CompanionRecord(name="a.tsv", size_bytes=3, mtime_iso="t1", md5="d1"),
+        CompanionRecord(name="b.tsv", size_bytes=4, mtime_iso="t2", md5=""),
+    ),
+) -> RawDigests:
+    return RawDigests(
+        index="tracks_raw/index.csv",
+        family="TracksRawRow",
+        run_id="convert.1-abcdef0123",
+        abs_path="tracks_raw/g/s.npz",
+        size_bytes=10,
+        mtime_iso="2026-12-01T10:00:00+00:00",
+        md5="0123456789abcdef0123456789abcdef",
+        companions=companions,
+    )
 
 
 def _sequences(read: rows_file.RowsRead) -> list[int]:
@@ -428,6 +449,8 @@ class TestRecords:
                 observed=None,
             ),
             VariantCorrection(tracks_root="tracks", run_id="r1", correction=2),
+            _digests(),
+            _digests(companions=()),
         ]
         path = _path(tmp_path)
         writer = _writer(path)
@@ -479,6 +502,33 @@ class TestRecords:
 
     def test_a_variant_correction_changes_no_row(self) -> None:
         assert not changes_rows(VariantCorrection("tracks", "r1", 2))
+
+    def test_raw_digests_are_written_as_their_own_kind_with_their_companions(
+        self, tmp_path: Path
+    ) -> None:
+        path = _path(tmp_path)
+        writer = _writer(path)
+
+        writer.append([_digests()])
+        writer.end()
+
+        line = json.loads(path.read_bytes().splitlines()[1])
+        assert line["op"] == "raw_digests"
+        assert line["abs_path"] == "tracks_raw/g/s.npz"
+        assert line["size_bytes"] == 10
+        assert line["companions"] == [
+            {"name": "a.tsv", "size_bytes": 3, "mtime_iso": "t1", "md5": "d1"},
+            {"name": "b.tsv", "size_bytes": 4, "mtime_iso": "t2", "md5": ""},
+        ]
+
+    def test_raw_digests_name_the_index_they_carry_and_change_rows(self) -> None:
+        record = _digests()
+
+        assert mutation_index(record) == "tracks_raw/index.csv"
+        assert with_index(record, "elsewhere/tracks_raw/index.csv") == (
+            dataclasses.replace(record, index="elsewhere/tracks_raw/index.csv")
+        )
+        assert changes_rows(record)
 
     def test_the_base_kind_is_not_a_record(self, tmp_path: Path) -> None:
         writer = _writer(_path(tmp_path))
@@ -681,6 +731,82 @@ class TestParse:
         del record[missing]
 
         with pytest.raises(RowsFileCorrupt, match=missing):
+            parse_rows_file(_lines(_header(), record))
+
+    def test_a_decoder_that_does_not_know_the_raw_digests_kind_refuses_it(
+        self, tmp_path: Path
+    ) -> None:
+        """The refusal of an older host, which knows no ``raw_digests`` op."""
+        path = _path(tmp_path)
+        writer = _writer(path)
+        writer.append([_digests()])
+        writer.end()
+        lines = path.read_bytes().splitlines()
+        written = json.loads(lines[1])
+        assert written["op"] == "raw_digests"
+        older = {**written, "op": "raw_digests_from_a_later_release"}
+
+        with pytest.raises(RowsFileCorrupt, match="raw_digests_from"):
+            parse_rows_file(_lines(json.loads(lines[0]), older))
+
+    @pytest.mark.parametrize(
+        "missing",
+        [
+            "index",
+            "family",
+            "run_id",
+            "abs_path",
+            "size_bytes",
+            "mtime_iso",
+            "md5",
+            "companions",
+        ],
+    )
+    def test_raw_digests_missing_a_field_raise(self, missing: str) -> None:
+        record: dict[str, object] = {
+            "seq": 1,
+            "op": "raw_digests",
+            "index": "tracks_raw/index.csv",
+            "family": "TracksRawRow",
+            "run_id": "r1",
+            "abs_path": "a.npz",
+            "size_bytes": 1,
+            "mtime_iso": "t",
+            "md5": "m",
+            "companions": [],
+        }
+        del record[missing]
+
+        with pytest.raises(RowsFileCorrupt, match=missing):
+            parse_rows_file(_lines(_header(), record))
+
+    @pytest.mark.parametrize(
+        "companion",
+        [
+            {"name": "a.tsv", "size_bytes": 1, "mtime_iso": "t"},
+            {"name": "a.tsv", "size_bytes": "1", "mtime_iso": "t", "md5": ""},
+            {"name": "", "size_bytes": 1, "mtime_iso": "t", "md5": ""},
+            "a.tsv",
+        ],
+        ids=["no-md5", "text-size", "empty-name", "not-an-object"],
+    )
+    def test_a_raw_digest_with_a_malformed_companion_raises(
+        self, companion: object
+    ) -> None:
+        record: dict[str, object] = {
+            "seq": 1,
+            "op": "raw_digests",
+            "index": "tracks_raw/index.csv",
+            "family": "TracksRawRow",
+            "run_id": "r1",
+            "abs_path": "a.npz",
+            "size_bytes": 1,
+            "mtime_iso": "t",
+            "md5": "m",
+            "companions": [companion],
+        }
+
+        with pytest.raises(RowsFileCorrupt, match="companions"):
             parse_rows_file(_lines(_header(), record))
 
     def test_a_finish_without_its_entries_field_raises(self) -> None:

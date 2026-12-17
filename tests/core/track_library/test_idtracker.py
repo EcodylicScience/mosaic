@@ -16,7 +16,8 @@ from mosaic.core.dataset import Dataset
 from mosaic.core.length_columns import scalable_columns
 from mosaic.core.manifest import TracksScanSource
 from mosaic.core.pipeline.tracks_index import read_frames_read, read_tracks_index
-from mosaic.core.pipeline.tracks_raw_index import RawEntryNamedTwice, companions_of
+from mosaic.core.pipeline.raw_companions import companions_of
+from mosaic.core.pipeline.tracks_raw_index import RawEntryNamedTwice
 from mosaic.core.schema import ensure_track_schema
 from mosaic.core.track_converter import (
     TRACK_CONVERTERS,

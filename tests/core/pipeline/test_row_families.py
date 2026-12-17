@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 from dataclasses import dataclass
+from collections.abc import Callable, Mapping
 from importlib import import_module
 from pathlib import Path
 
@@ -15,11 +16,13 @@ from mosaic.core.pipeline.index_commit import read_index_frame
 from mosaic.core.pipeline.index_csv import IndexCSV, RunIndexRowBase, family_index
 from mosaic.core.pipeline.media_frame import link_media_cell, merge_media_rows
 from mosaic.core.pipeline.media_index import media_row_cells
+from mosaic.core.pipeline.raw_companions import CompanionRecord, companions_of
 from mosaic.core.pipeline.row_families import (
     LeftOut,
     RowFamily,
     apply_append,
     apply_finish,
+    apply_raw_digests,
     PendingFinish,
     apply_records,
     apply_records_finishing,
@@ -41,6 +44,7 @@ from mosaic.core.pipeline.rows_file import (
     IndexMutation,
     MediaLink,
     MediaRows,
+    RawDigests,
     Replace,
     RowsFileCorrupt,
     UpdateCells,
@@ -49,8 +53,16 @@ from mosaic.core.pipeline.rows_file import (
     csv_text,
     row_cells,
 )
+from mosaic.core.pipeline.tracks_raw_index import TRACKS_RAW_FAMILY
 from mosaic.core.scope import Scope
-from tests.helpers import CHECKED_INDEX, checked_append, entry_append
+from tests.helpers import (
+    CHECKED_INDEX,
+    RAW_STAMP,
+    checked_append,
+    entry_append,
+    raw_frame,
+    raw_row_cells,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1220,3 +1232,218 @@ class TestMediaMerge:
 
         assert list(applied["playback_derivative_path"]) == ["p.mp4"]
         assert apply_records(pd.DataFrame(), records[:1]).shape[0] == 1
+
+
+DIGEST = "0123456789abcdef0123456789abcdef"
+LATER = "2026-12-02T10:00:00+00:00"
+
+
+def _beside(name: str, size_bytes: int = 3, md5: str = "") -> CompanionRecord:
+    return CompanionRecord(
+        name=name, size_bytes=size_bytes, mtime_iso=RAW_STAMP, md5=md5
+    )
+
+
+def _digests(
+    abs_path: str = "raw/a.npz",
+    *,
+    size_bytes: int = 10,
+    mtime_iso: str = RAW_STAMP,
+    md5: str = DIGEST,
+    companions: tuple[CompanionRecord, ...] = (),
+) -> RawDigests:
+    return RawDigests(
+        index="tracks_raw/index.csv",
+        family="TracksRawRow",
+        run_id="convert.1-abcdef0123",
+        abs_path=abs_path,
+        size_bytes=size_bytes,
+        mtime_iso=mtime_iso,
+        md5=md5,
+        companions=companions,
+    )
+
+
+def _companion_digests(frame: pd.DataFrame) -> dict[str, str]:
+    cell = str(frame["companions"].iloc[0])
+    return {item.name: item.md5 for item in companions_of({"companions": cell})}
+
+
+def _typed(frame: pd.DataFrame) -> pd.DataFrame:
+    return TRACKS_RAW_FAMILY.typed(frame)
+
+
+@pytest.fixture(params=["text", "typed"])
+def raw_rows(request: pytest.FixtureRequest) -> Callable[..., pd.DataFrame]:
+    """Builds the rows of a raw index as text, or as the family types them."""
+
+    def build(*rows: Mapping[str, str]) -> pd.DataFrame:
+        frame = raw_frame(*rows)
+        return frame if request.param == "text" else _typed(frame)
+
+    return build
+
+
+class TestApplyRawDigests:
+    def test_the_digest_is_set_on_the_row_whose_path_size_and_mtime_match(
+        self, raw_rows: Callable[..., pd.DataFrame]
+    ) -> None:
+        frame = raw_rows(
+            raw_row_cells("raw/a.npz"),
+            raw_row_cells("raw/b.npz", sequence="t"),
+        )
+
+        applied = apply_raw_digests(frame, _digests())
+
+        assert list(applied["md5"]) == [DIGEST, ""]
+
+    def test_a_row_of_another_size_is_left_as_it_is(
+        self, raw_rows: Callable[..., pd.DataFrame]
+    ) -> None:
+        frame = raw_rows(raw_row_cells("raw/a.npz", size_bytes=11))
+
+        applied = apply_raw_digests(frame, _digests(size_bytes=10))
+
+        assert list(applied["md5"]) == [""]
+
+    def test_a_row_of_another_mtime_is_left_as_it_is(
+        self, raw_rows: Callable[..., pd.DataFrame]
+    ) -> None:
+        frame = raw_rows(raw_row_cells("raw/a.npz", mtime_iso=LATER))
+
+        applied = apply_raw_digests(frame, _digests())
+
+        assert list(applied["md5"]) == [""]
+
+    def test_an_absent_row_applies_to_nothing_and_every_other_row_is_unchanged(
+        self, raw_rows: Callable[..., pd.DataFrame]
+    ) -> None:
+        frame = raw_rows(raw_row_cells("raw/b.npz"), raw_row_cells("raw/c.npz"))
+
+        applied = apply_raw_digests(frame, _digests("raw/a.npz"))
+
+        assert csv_text(applied) == csv_text(frame)
+
+    def test_a_digest_that_is_set_is_not_overwritten(
+        self, raw_rows: Callable[..., pd.DataFrame]
+    ) -> None:
+        frame = raw_rows(raw_row_cells("raw/a.npz", md5="kept"))
+
+        applied = apply_raw_digests(frame, _digests())
+
+        assert list(applied["md5"]) == ["kept"]
+
+    def test_a_record_without_a_digest_sets_none(
+        self, raw_rows: Callable[..., pd.DataFrame]
+    ) -> None:
+        frame = raw_rows(raw_row_cells("raw/a.npz"))
+
+        applied = apply_raw_digests(frame, _digests(md5=""))
+
+        assert list(applied["md5"]) == [""]
+
+    def test_a_companion_digest_is_set_where_its_name_size_and_mtime_match(
+        self, raw_rows: Callable[..., pd.DataFrame]
+    ) -> None:
+        frame = raw_rows(
+            raw_row_cells(
+                "raw/a.npz", companions=[_beside("one.tsv"), _beside("two.tsv")]
+            )
+        )
+        record = _digests(companions=(_beside("one.tsv", md5="c1"),))
+
+        applied = apply_raw_digests(frame, record)
+
+        assert _companion_digests(applied) == {"one.tsv": "c1", "two.tsv": ""}
+
+    def test_a_companion_of_the_same_name_and_another_size_or_mtime_gets_none(
+        self, raw_rows: Callable[..., pd.DataFrame]
+    ) -> None:
+        resized = _beside("one.tsv", size_bytes=4, md5="c1")
+        moved = CompanionRecord(name="two.tsv", size_bytes=3, mtime_iso=LATER, md5="c2")
+        frame = raw_rows(
+            raw_row_cells(
+                "raw/a.npz", companions=[_beside("one.tsv"), _beside("two.tsv")]
+            )
+        )
+
+        applied = apply_raw_digests(frame, _digests(companions=(resized, moved)))
+
+        assert list(applied["companions"]) == list(frame["companions"])
+
+    def test_a_companion_digest_that_is_set_is_not_overwritten(
+        self, raw_rows: Callable[..., pd.DataFrame]
+    ) -> None:
+        frame = raw_rows(
+            raw_row_cells("raw/a.npz", companions=[_beside("one.tsv", md5="kept")])
+        )
+
+        applied = apply_raw_digests(
+            frame, _digests(companions=(_beside("one.tsv", md5="other"),))
+        )
+
+        assert _companion_digests(applied) == {"one.tsv": "kept"}
+
+    def test_the_companions_of_a_row_that_does_not_match_are_left_as_they_are(
+        self, raw_rows: Callable[..., pd.DataFrame]
+    ) -> None:
+        frame = raw_rows(
+            raw_row_cells("raw/a.npz", size_bytes=11, companions=[_beside("one.tsv")])
+        )
+
+        applied = apply_raw_digests(
+            frame, _digests(companions=(_beside("one.tsv", md5="c1"),))
+        )
+
+        assert csv_text(applied) == csv_text(frame)
+
+    def test_a_malformed_companions_cell_is_left_as_it_is_and_the_digest_is_set(
+        self,
+    ) -> None:
+        cells = raw_row_cells("raw/a.npz")
+        cells["companions"] = "[broken"
+        frame = raw_frame(cells)
+
+        applied = apply_raw_digests(
+            frame, _digests(companions=(_beside("one.tsv", md5="c1"),))
+        )
+
+        assert list(applied["companions"]) == ["[broken"]
+        assert list(applied["md5"]) == [DIGEST]
+
+    @pytest.mark.parametrize("typed", [False, True], ids=["text", "typed"])
+    def test_an_index_written_before_the_companions_column_gets_its_digest(
+        self, typed: bool
+    ) -> None:
+        frame = raw_frame(
+            raw_row_cells("raw/a.npz"), raw_row_cells("raw/b.npz", sequence="t")
+        ).drop(columns=["companions"])
+        frame = _typed(frame) if typed else frame
+        record = _digests(companions=(_beside("one.tsv", md5="c1"),))
+
+        applied = apply_raw_digests(frame, record)
+
+        assert list(applied["md5"]) == [DIGEST, ""]
+        assert list(applied.columns) == list(frame.columns)
+        assert "companions" not in applied.columns
+
+    def test_the_frame_it_is_handed_is_not_changed(self) -> None:
+        frame = raw_frame(raw_row_cells("raw/a.npz"))
+        before = csv_text(frame)
+
+        _ = apply_raw_digests(frame, _digests())
+
+        assert csv_text(frame) == before
+
+    def test_an_index_with_no_rows_stays_empty(self) -> None:
+        assert apply_raw_digests(pd.DataFrame(), _digests()).empty
+
+    def test_apply_records_applies_a_digest_record_in_order(
+        self, raw_rows: Callable[..., pd.DataFrame]
+    ) -> None:
+        frame = raw_rows(raw_row_cells("raw/a.npz"))
+        later = _digests(md5="second")
+
+        applied = apply_records(frame, [_digests(), later])
+
+        assert list(applied["md5"]) == [DIGEST]

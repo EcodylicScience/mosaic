@@ -33,12 +33,16 @@ A run finish whose entries are not all rowed yet is a :class:`PendingFinish`, wh
 :func:`apply_records_finishing` carries from one commit of an index to the next and
 stamps once the index rows every entry it names.
 
+A raw track file's digests apply to the one row of the raw index that names the file,
+by its stored path, size and modification time (:func:`apply_raw_digests`).
+
 A media index has no row class. Its two records, a merge of rows and the link of
 one cell, apply through the functions of :mod:`mosaic.core.pipeline.media_frame`
 that the media index's writers call.
 
-This module imports :mod:`mosaic.core.entry`, :mod:`mosaic.core.pipeline.rows_file`
-and :mod:`mosaic.core.pipeline.media_frame`, and no other module of the toolkit.
+This module imports :mod:`mosaic.core.entry`, :mod:`mosaic.core.pipeline.rows_file`,
+:mod:`mosaic.core.pipeline.media_frame` and :mod:`mosaic.core.pipeline.raw_companions`,
+and no other module of the toolkit.
 """
 
 from __future__ import annotations
@@ -57,6 +61,7 @@ import pandas as pd
 from mosaic.core.entry import make_entry_key
 
 from .media_frame import link_media_cell, merge_media_rows
+from .raw_companions import companions_cell, companions_of, is_blank
 from .rows_file import (
     Append,
     DropEntries,
@@ -65,6 +70,7 @@ from .rows_file import (
     IndexMutation,
     MediaLink,
     MediaRows,
+    RawDigests,
     Replace,
     RowsFileCorrupt,
     UpdateCells,
@@ -376,6 +382,7 @@ CORE_ROW_MODULES: Final = (
     "mosaic.core.pipeline.preprocess_index",
     "mosaic.core.pipeline.sequence_index",
     "mosaic.core.pipeline.tracks_index",
+    "mosaic.core.pipeline.tracks_raw_index",
 )
 """The modules under ``core`` that register a row family when imported.
 
@@ -588,6 +595,84 @@ def apply_update_cells(
     return rewrite_run_cells(family, base, run_id, set(values), write, label=label)
 
 
+_RAW_MATCH_COLUMNS: Final = ("abs_path", "size_bytes", "mtime_iso", "md5")
+"""The columns of the raw index that :func:`apply_raw_digests` needs.
+
+An index written before the ``companions`` column has the four and no more, and its
+rows are given their digest all the same."""
+
+
+def apply_raw_digests(frame: pd.DataFrame, record: RawDigests) -> pd.DataFrame:
+    """The rows of a raw index after the digests of *record* are set.
+
+    The row whose stored ``abs_path``, ``size_bytes`` and ``mtime_iso`` all equal the
+    record's gets the record's ``md5`` when it has one and the row's cell is blank, and
+    each companion in its ``companions`` cell whose name, size and modification time
+    equal a companion of the record's and whose ``md5`` is blank gets that companion's
+    digest. A digest that is set stays. A row that differs in any of the three cells,
+    an absent row, and every other row stay as they are, and so does a
+    ``companions`` cell that does not parse. An index with no ``companions`` column,
+    written before the column existed, gets its ``md5`` set and no column added. Only
+    *frame* is read, so a replay over the same rows gives the same result, and *frame*
+    is not changed.
+
+    Args:
+        frame: The rows of the raw index, as text or typed by its family.
+        record: The digests and what they were made against.
+    """
+    if frame.empty or not set(_RAW_MATCH_COLUMNS) <= {
+        str(column) for column in frame.columns
+    }:
+        return frame
+    sizes = pd.to_numeric(frame["size_bytes"], errors="coerce")
+    matching = (
+        (frame["abs_path"] == record.abs_path)
+        & (sizes == record.size_bytes)
+        & (frame["mtime_iso"] == record.mtime_iso)
+    )
+    if not matching.any():
+        return frame
+    applied = frame.copy()
+    for label in frame.index[matching]:
+        held = applied.at[label, "md5"]
+        if record.md5 and (is_blank(held) or held == ""):
+            applied.at[label, "md5"] = record.md5
+        if "companions" not in applied.columns:
+            continue
+        filled = _with_companion_digests(applied.at[label, "companions"], record)
+        if filled is not None:
+            applied.at[label, "companions"] = filled
+    return applied
+
+
+def _with_companion_digests(cell: object, record: RawDigests) -> str | None:
+    """*cell* with the blank companion digests that *record* fills, or ``None``.
+
+    ``None`` when the cell does not parse or *record* fills none of its companions,
+    so the cell stays as it was written.
+    """
+    try:
+        held = companions_of({"companions": cell})
+    except ValueError:
+        return None
+    digests = {
+        (item.name, item.size_bytes, item.mtime_iso): item.md5
+        for item in record.companions
+        if item.md5
+    }
+    filled = [
+        dataclasses.replace(
+            item, md5=digests[(item.name, item.size_bytes, item.mtime_iso)]
+        )
+        if not item.md5 and (item.name, item.size_bytes, item.mtime_iso) in digests
+        else item
+        for item in held
+    ]
+    if filled == list(held):
+        return None
+    return companions_cell(filled)
+
+
 def stamp_finish(
     frame: pd.DataFrame,
     run_id: str,
@@ -695,6 +780,8 @@ def apply_records(base: pd.DataFrame, records: Sequence[IndexMutation]) -> pd.Da
             case Finish(family=name, run_id=run_id, entries=entries, at=at):
                 finished = apply_finish(row_family(name), frame, run_id, entries, at)
                 frame = frame if finished.frame is None else finished.frame
+            case RawDigests():
+                frame = apply_raw_digests(frame, record)
             case FeatureParams() | VariantParams() | VariantCorrection():
                 pass
             case MediaRows(cells=cells):

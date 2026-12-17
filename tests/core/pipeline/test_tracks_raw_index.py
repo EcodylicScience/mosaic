@@ -12,13 +12,16 @@ measures its root-relative ``abs_path`` against ``base_dir`` -- which an unsaved
 manifest resolves to the manifest path rather than its parent.
 """
 
+import dataclasses
 import fnmatch
 import hashlib
 import os
 import re
+import subprocess
+import sys
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 
 import numpy as np
@@ -33,14 +36,34 @@ from mosaic.core.pipeline.label_series import is_under_label_series
 from mosaic.core.pipeline.scan_claim import ScanClaim
 from mosaic.core.pipeline.sequence_index import read_sequence_index
 from mosaic.core.pipeline.tracking_roots import is_under_tracking_root
-from mosaic.core.pipeline.tracks_raw_index import (
-    TRACKS_RAW_INDEX_COLUMNS,
+from mosaic.core.pipeline.index_commit import (
+    ROWS_BATCH_VARIABLE,
+    forget_pending,
+    hold_pending,
+    read_index_frame,
+)
+from mosaic.core.pipeline.index_csv import RunIndexRowBase
+from mosaic.core.pipeline.row_families import (
+    CORE_ROW_MODULES,
+    register_post_commit,
+    register_row_family,
+    row_family,
+)
+from mosaic.core.pipeline.rows_file import RawDigests, csv_text
+from mosaic.core.pipeline.visibility import VISIBILITY_LIMIT_VARIABLE
+from mosaic.runlog import batch_commit_state
+from mosaic.core.pipeline.raw_companions import (
     CompanionRecord,
-    RawEntryNamedTwice,
-    TracksRawIndexScope,
-    build_tracks_raw_row,
     companions_cell,
     companions_of,
+)
+from mosaic.core.pipeline.tracks_raw_index import (
+    TRACKS_RAW_FAMILY,
+    TRACKS_RAW_INDEX_COLUMNS,
+    RawEntryNamedTwice,
+    TracksRawRow,
+    TracksRawIndexScope,
+    build_tracks_raw_row,
     entries_named_twice,
     frame_from_rows,
     group_for_path,
@@ -48,12 +71,22 @@ from mosaic.core.pipeline.tracks_raw_index import (
     load_tracks_raw_index_frame,
     no_companions,
     read_tracks_raw_index,
+    rebuild_tracks_raw_compositions,
     sequence_rule,
     source_file_filter,
     source_members_from_rows,
+    tracks_raw_compositions,
 )
 
 from tests.helpers import (
+    BATCH,
+    RAW_STAMP,
+    commit,
+    entry_append,
+    execution_id,
+    raw_frame,
+    raw_row_cells,
+    write_attempt,
     write_tracks_raw_rows,
     TRACKTOR_STEM,
     make_dataset,
@@ -747,13 +780,15 @@ def test_write_tracks_raw_index_assigns_scope_identity_and_stores_relative(
     ds = make_dataset(base, roots=RAW_AND_CONVERTED)
     seq_dir = base / "tracks_raw" / "seqA"
     seq_dir.mkdir(parents=True)
+    # A format that merges files into a sequence: a non-merging one would refuse
+    # two files of one entry.
     (seq_dir / "a.npy").write_bytes(b"aa")
     (seq_dir / "b.npy").write_bytes(b"bbb")
 
     ds.write_tracks_raw_index(
         [
             TracksRawIndexScope(
-                directory=seq_dir, group="g", sequence="seqA", src_format="calms21_npy"
+                directory=seq_dir, group="g", sequence="seqA", src_format="trex_npz"
             )
         ],
         patterns=["*.npy"],
@@ -762,7 +797,7 @@ def test_write_tracks_raw_index_assigns_scope_identity_and_stores_relative(
     rows = ds.read_tracks_raw_index()
     assert {r["sequence"] for r in rows} == {"seqA"}  # every file gets the scope id
     assert {r["group"] for r in rows} == {"g"}
-    assert {r["src_format"] for r in rows} == {"calms21_npy"}
+    assert {r["src_format"] for r in rows} == {"trex_npz"}
     assert {Path(r["abs_path"]).name for r in rows} == {"a.npy", "b.npy"}
     for r in rows:
         assert not Path(r["abs_path"]).is_absolute()  # in-tree -> relative
@@ -846,7 +881,7 @@ def test_write_tracks_raw_index_reimport_replaces_a_scopes_rows(tmp_path: Path) 
     seq_dir.mkdir(parents=True)
     (seq_dir / "a.npy").write_bytes(b"a")
     scope = TracksRawIndexScope(
-        directory=seq_dir, group="", sequence="seqA", src_format="calms21_npy"
+        directory=seq_dir, group="", sequence="seqA", src_format="trex_npz"
     )
     ds.write_tracks_raw_index([scope], patterns=["*.npy"])
 
@@ -965,6 +1000,253 @@ def test_write_tracks_raw_index_empty_scopes_rewrites_existing_verbatim(
     rows = ds.read_tracks_raw_index()
     assert len(rows) == 1
     assert rows[0]["sequence"] == "seqB"
+
+
+# --- write_tracks_raw_index replaces only what its walk covers ----------------
+
+SLEAP_FORMAT = "sleap_analysis_h5"
+MERGING_FORMAT = "trex_npz"
+
+
+def _scope_of(
+    directory: Path, sequence: str, src_format: str = SLEAP_FORMAT
+) -> TracksRawIndexScope:
+    """A scope naming the entry ``("", sequence)`` over *directory*."""
+    return TracksRawIndexScope(
+        directory=directory, group="", sequence=sequence, src_format=src_format
+    )
+
+
+def _raw_files(dataset: Dataset) -> list[str]:
+    """The stored paths of the raw index, sorted."""
+    return sorted(row["abs_path"] for row in dataset.read_tracks_raw_index())
+
+
+def _raw_rows_by_path(dataset: Dataset) -> dict[str, dict[str, str]]:
+    return {row["abs_path"]: row for row in dataset.read_tracks_raw_index()}
+
+
+def _touch(path: Path, content: bytes = b"x") -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _ = path.write_bytes(content)
+    return path
+
+
+def test_a_promotion_into_an_entry_directory_keeps_the_entrys_imported_row(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset((tmp_path / "ds").resolve(), roots=RAW_AND_CONVERTED)
+    entry_dir = ds.base_dir / "tracks_raw" / "seqA"
+    _ = _touch(entry_dir / "sleap_analysis_h5" / "seqA.h5", b"imported")
+    _ = ds.write_tracks_raw_index(
+        [_scope_of(entry_dir / "sleap_analysis_h5", "seqA")], patterns=["*.h5"]
+    )
+    imported = _raw_rows_by_path(ds)["tracks_raw/seqA/sleap_analysis_h5/seqA.h5"]
+
+    _ = _touch(entry_dir / "corrected.rev1.h5", b"corrected")
+    _ = ds.write_tracks_raw_index(
+        [_scope_of(entry_dir, "seqA")], patterns=["corrected.rev*"]
+    )
+
+    assert _raw_files(ds) == [
+        "tracks_raw/seqA/corrected.rev1.h5",
+        "tracks_raw/seqA/sleap_analysis_h5/seqA.h5",
+    ]
+    assert _raw_rows_by_path(ds)[imported["abs_path"]] == imported
+
+
+def test_a_pattern_leaves_the_row_of_a_file_it_does_not_match(tmp_path: Path) -> None:
+    ds = make_dataset((tmp_path / "ds").resolve(), roots=RAW_AND_CONVERTED)
+    entry_dir = ds.base_dir / "tracks_raw" / "seqA"
+    _ = _touch(entry_dir / "sleap_analysis_h5" / "seqA.h5", b"imported")
+    _ = _touch(entry_dir / "notes.csv", b"a,b")
+    _ = ds.write_tracks_raw_index([_scope_of(entry_dir, "seqA")], patterns=["*.h5"])
+    before = _raw_rows_by_path(ds)
+
+    _ = ds.write_tracks_raw_index(
+        [_scope_of(entry_dir, "seqA", "calms21_npy")], patterns=["*.csv"]
+    )
+
+    after = _raw_rows_by_path(ds)
+    assert (
+        after["tracks_raw/seqA/sleap_analysis_h5/seqA.h5"]
+        == before["tracks_raw/seqA/sleap_analysis_h5/seqA.h5"]
+    )
+    assert sorted(after) == [
+        "tracks_raw/seqA/notes.csv",
+        "tracks_raw/seqA/sleap_analysis_h5/seqA.h5",
+    ]
+
+
+def test_an_exclude_pattern_leaves_the_row_of_a_file_it_matches(tmp_path: Path) -> None:
+    ds = make_dataset((tmp_path / "ds").resolve(), roots=RAW_AND_CONVERTED)
+    scope_dir = ds.base_dir / "tracks_raw" / "seqA"
+    _ = _touch(scope_dir / "keep.npy", b"keep")
+    _ = _touch(scope_dir / "sub" / "skip.npy", b"skip")
+    scope = _scope_of(scope_dir, "seqA", MERGING_FORMAT)
+    _ = ds.write_tracks_raw_index([scope], patterns=["*.npy"])
+    before = _raw_rows_by_path(ds)
+
+    _ = ds.write_tracks_raw_index(
+        [scope], patterns=["*.npy"], exclude_patterns=["skip*"]
+    )
+
+    after = _raw_rows_by_path(ds)
+    assert sorted(after) == [
+        "tracks_raw/seqA/keep.npy",
+        "tracks_raw/seqA/sub/skip.npy",
+    ]
+    assert (
+        after["tracks_raw/seqA/sub/skip.npy"] == before["tracks_raw/seqA/sub/skip.npy"]
+    )
+
+
+def test_a_flat_walk_leaves_the_row_of_a_file_below_a_subdirectory(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset((tmp_path / "ds").resolve(), roots=RAW_AND_CONVERTED)
+    scope_dir = ds.base_dir / "tracks_raw" / "seqA"
+    _ = _touch(scope_dir / "top.npy", b"top")
+    _ = _touch(scope_dir / "sub" / "deep.npy", b"deep")
+    scope = _scope_of(scope_dir, "seqA", MERGING_FORMAT)
+    _ = ds.write_tracks_raw_index([scope], patterns=["*.npy"])
+    before = _raw_rows_by_path(ds)
+    (scope_dir / "top.npy").unlink()
+
+    _ = ds.write_tracks_raw_index([scope], patterns=["*.npy"], recursive=False)
+
+    assert _raw_files(ds) == ["tracks_raw/seqA/sub/deep.npy"]
+    assert (
+        _raw_rows_by_path(ds)["tracks_raw/seqA/sub/deep.npy"]
+        == before["tracks_raw/seqA/sub/deep.npy"]
+    )
+
+
+def test_a_rewritten_target_of_a_link_with_another_name_replaces_its_row(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset((tmp_path / "ds").resolve(), roots=RAW_AND_CONVERTED)
+    scope_dir = ds.base_dir / "tracks_raw" / "seqA"
+    target = _touch(scope_dir / "real" / "data.bin", b"one")
+    (scope_dir / "link.npz").symlink_to(target)
+    scope = _scope_of(scope_dir, "seqA", MERGING_FORMAT)
+    _ = ds.write_tracks_raw_index([scope], patterns=["*.npz"])
+    assert [row["size_bytes"] for row in ds.read_tracks_raw_index()] == ["3"]
+
+    _ = target.write_bytes(b"twotwotwo")
+    _ = ds.write_tracks_raw_index([scope], patterns=["*.npz"])
+
+    rows = ds.read_tracks_raw_index()
+    assert [(row["abs_path"], row["size_bytes"]) for row in rows] == [
+        ("tracks_raw/seqA/real/data.bin", "9")
+    ]
+
+
+def test_a_row_whose_file_is_gone_is_dropped_only_when_the_walk_covers_it(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset((tmp_path / "ds").resolve(), roots=RAW_AND_CONVERTED)
+    scope_dir = ds.base_dir / "tracks_raw" / "seqA"
+    _ = _touch(scope_dir / "a.npy", b"a")
+    _ = _touch(scope_dir / "b.npy", b"b")
+    scope = _scope_of(scope_dir, "seqA", MERGING_FORMAT)
+    _ = ds.write_tracks_raw_index([scope], patterns=["*.npy"])
+    (scope_dir / "b.npy").unlink()
+
+    _ = ds.write_tracks_raw_index([scope], patterns=["*.csv"])
+    assert _raw_files(ds) == ["tracks_raw/seqA/a.npy", "tracks_raw/seqA/b.npy"]
+
+    _ = ds.write_tracks_raw_index([scope], patterns=["*.npy"])
+    assert _raw_files(ds) == ["tracks_raw/seqA/a.npy"]
+
+
+def test_two_files_of_one_entry_in_one_call_are_refused_and_write_nothing(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset((tmp_path / "ds").resolve(), roots=RAW_AND_CONVERTED)
+    scope_dir = ds.base_dir / "tracks_raw" / "seqA"
+    first = _touch(scope_dir / "one.h5", b"one")
+    second = _touch(scope_dir / "two.h5", b"two")
+    index_path = ds.get_root("tracks_raw") / "index.csv"
+
+    with pytest.raises(RawEntryNamedTwice) as refused:
+        _ = ds.write_tracks_raw_index([_scope_of(scope_dir, "seqA")], patterns=["*.h5"])
+
+    assert refused.value.entry == ("", "seqA")
+    assert refused.value.files == (first.resolve(), second.resolve())
+    assert not index_path.exists() or ds.read_tracks_raw_index() == []
+
+
+def test_a_file_beside_a_kept_row_of_its_entry_is_refused_and_writes_nothing(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset((tmp_path / "ds").resolve(), roots=RAW_AND_CONVERTED)
+    first_dir = ds.base_dir / "tracks_raw" / "first"
+    second_dir = ds.base_dir / "tracks_raw" / "second"
+    first = _touch(first_dir / "seqA.h5", b"first")
+    second = _touch(second_dir / "seqA.h5", b"second")
+    _ = ds.write_tracks_raw_index([_scope_of(first_dir, "seqA")], patterns=["*.h5"])
+    index_path = ds.get_root("tracks_raw") / "index.csv"
+    before = index_path.read_bytes()
+
+    with pytest.raises(RawEntryNamedTwice) as refused:
+        _ = ds.write_tracks_raw_index(
+            [_scope_of(second_dir, "seqA")], patterns=["*.h5"]
+        )
+
+    assert refused.value.entry == ("", "seqA")
+    assert refused.value.files == (first.resolve(), second.resolve())
+    assert index_path.read_bytes() == before
+
+
+def test_a_pair_of_kept_rows_of_another_entry_does_not_refuse_the_call(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset((tmp_path / "ds").resolve(), roots=RAW_AND_CONVERTED)
+    index_path = ds.get_root("tracks_raw") / "index.csv"
+    seeded: dict[str, object] = {column: "" for column in TRACKS_RAW_INDEX_COLUMNS}
+    twice = [
+        {
+            **seeded,
+            "sequence": "seqB",
+            "abs_path": f"tracks_raw/seqB/{name}.h5",
+            "src_format": SLEAP_FORMAT,
+            "size_bytes": 3,
+        }
+        for name in ("one", "two")
+    ]
+    write_tracks_raw_rows(index_path, frame_from_rows(twice))
+    scope_dir = ds.base_dir / "tracks_raw" / "seqA"
+    _ = _touch(scope_dir / "seqA.h5", b"a")
+
+    _ = ds.write_tracks_raw_index([_scope_of(scope_dir, "seqA")], patterns=["*.h5"])
+
+    assert _raw_files(ds) == [
+        "tracks_raw/seqA/seqA.h5",
+        "tracks_raw/seqB/one.h5",
+        "tracks_raw/seqB/two.h5",
+    ]
+
+
+def test_two_files_of_a_merging_format_name_one_entry(tmp_path: Path) -> None:
+    ds = make_dataset((tmp_path / "ds").resolve(), roots=RAW_AND_CONVERTED)
+    scope_dir = ds.base_dir / "tracks_raw" / "seqA"
+    _ = _touch(scope_dir / "seqA_fish0.npz", b"0")
+    _ = _touch(scope_dir / "seqA_fish1.npz", b"1")
+    scope = _scope_of(scope_dir, "seqA", "trex_npz")
+    _ = ds.write_tracks_raw_index([scope], patterns=["*.npz"])
+
+    other_dir = ds.base_dir / "tracks_raw" / "other"
+    _ = _touch(other_dir / "seqA_fish2.npz", b"2")
+    _ = ds.write_tracks_raw_index(
+        [_scope_of(other_dir, "seqA", "trex_npz")], patterns=["*.npz"]
+    )
+
+    assert _raw_files(ds) == [
+        "tracks_raw/other/seqA_fish2.npz",
+        "tracks_raw/seqA/seqA_fish0.npz",
+        "tracks_raw/seqA/seqA_fish1.npz",
+    ]
 
 
 # --- index_tracks_raw refactor regression ----------------------------------
@@ -2112,3 +2394,227 @@ def test_the_refusal_names_the_entry_both_files_and_each_source(
     assert "source 'one'" in message and "source 'two'" in message
     assert "keep one" in message
     assert (refusal.entry, refusal.files) == (("g", "t1"), (first, second))
+
+
+# --- The raw index as a row family and its digest records -------------------------
+
+DIGEST = "0123456789abcdef0123456789abcdef"
+RAW_INDEX = "tracks_raw/index.csv"
+
+
+def test_the_raw_index_is_a_row_family_of_its_eight_columns() -> None:
+    family = row_family("TracksRawRow")
+
+    assert family.row_cls is TracksRawRow
+    assert family.schema == TRACKS_RAW_FAMILY.schema
+    assert family.post_commit is rebuild_tracks_raw_compositions
+    assert list(family.schema) == TRACKS_RAW_INDEX_COLUMNS
+    assert family.schema["size_bytes"] == "Int64"
+    assert {
+        column for column, dtype in family.schema.items() if dtype == "string"
+    } == set(TRACKS_RAW_INDEX_COLUMNS) - {"size_bytes"}
+    assert family.dedup_keys is None
+    assert "mosaic.core.pipeline.tracks_raw_index" in CORE_ROW_MODULES
+
+
+def _digest_of(abs_path: str, md5: str = DIGEST, *, run_id: str = "r") -> RawDigests:
+    return RawDigests(
+        index=RAW_INDEX,
+        family="TracksRawRow",
+        run_id=run_id,
+        abs_path=abs_path,
+        size_bytes=10,
+        mtime_iso=RAW_STAMP,
+        md5=md5,
+        companions=(),
+    )
+
+
+def _committed_raw_index(ds: Dataset) -> Path:
+    index = ds.base_dir / RAW_INDEX
+    index.parent.mkdir(parents=True, exist_ok=True)
+    frame = raw_frame(
+        raw_row_cells("raw/a.npz"), raw_row_cells("raw/b.npz", sequence="t")
+    )
+    _ = index.write_text(csv_text(frame), encoding="utf-8")
+    return index
+
+
+@pytest.fixture
+def attempt_mode(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Put this process in attempt mode and drop the records it holds afterwards."""
+    forget_pending()
+    monkeypatch.setenv(ROWS_BATCH_VARIABLE, "array-77")
+    yield
+    forget_pending()
+
+
+def test_a_read_in_the_process_that_holds_a_pending_digest_sees_it(
+    tmp_path: Path, attempt_mode: None
+) -> None:
+    ds = make_dataset(tmp_path)
+    index = _committed_raw_index(ds)
+    plain = load_tracks_raw_index_frame(index)
+
+    hold_pending(ds.base_dir, [_digest_of("raw/a.npz")])
+
+    assert [row["md5"] for row in read_tracks_raw_index(index)] == [DIGEST, ""]
+    seen = load_tracks_raw_index_frame(index)
+    assert seen["md5"].tolist() == [DIGEST, ""]
+    assert seen["size_bytes"].tolist() == [10, 10]
+    assert seen["size_bytes"].dtype == plain["size_bytes"].dtype
+    assert list(seen.columns) == TRACKS_RAW_INDEX_COLUMNS
+    assert index.read_text(encoding="utf-8") == csv_text(
+        raw_frame(raw_row_cells("raw/a.npz"), raw_row_cells("raw/b.npz", sequence="t"))
+    )
+
+
+def test_a_read_in_another_process_does_not_see_a_pending_digest(
+    tmp_path: Path, attempt_mode: None
+) -> None:
+    ds = make_dataset(tmp_path)
+    index = _committed_raw_index(ds)
+    hold_pending(ds.base_dir, [_digest_of("raw/a.npz")])
+    code = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "from mosaic.core.pipeline.tracks_raw_index import read_tracks_raw_index\n"
+        "rows = read_tracks_raw_index(Path(sys.argv[1]))\n"
+        "print(','.join(row['md5'] for row in rows))\n"
+    )
+
+    ran = subprocess.run(
+        [sys.executable, "-c", code, str(index)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    assert ran.stdout.strip() == ","
+
+
+def test_a_read_in_shared_mode_sees_no_pending_digest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = make_dataset(tmp_path)
+    index = _committed_raw_index(ds)
+    forget_pending()
+    monkeypatch.setenv(ROWS_BATCH_VARIABLE, "array-77")
+    hold_pending(ds.base_dir, [_digest_of("raw/a.npz")])
+    monkeypatch.delenv(ROWS_BATCH_VARIABLE)
+
+    try:
+        assert [row["md5"] for row in read_tracks_raw_index(index)] == ["", ""]
+    finally:
+        forget_pending()
+
+
+def test_a_pending_digest_over_an_absent_raw_index_reads_no_rows(
+    tmp_path: Path, attempt_mode: None
+) -> None:
+    ds = make_dataset(tmp_path)
+    hold_pending(ds.base_dir, [_digest_of("raw/a.npz")])
+
+    assert read_tracks_raw_index(ds.base_dir / RAW_INDEX) == []
+    assert load_tracks_raw_index_frame(ds.base_dir / RAW_INDEX).empty
+
+
+HOOKED_INDEX = "raw_hooks/index.csv"
+HOOK_CALLS: list[tuple[Path, Path, str]] = []
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class RawHookRow(RunIndexRowBase):
+    """A row of an index whose family runs a hook after a commit."""
+
+    group: str = ""
+    sequence: str = ""
+
+
+def _record_hook(dataset_dir: Path, index: Path, run_id: str) -> None:
+    HOOK_CALLS.append((dataset_dir, index, run_id))
+
+
+_ = register_row_family(RawHookRow, dedup_keys=["run_id", "group", "sequence"])
+register_post_commit(RawHookRow, _record_hook)
+
+
+@pytest.fixture
+def commit_setup(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Dataset:
+    monkeypatch.setenv(VISIBILITY_LIMIT_VARIABLE, "30")
+    forget_pending()
+    HOOK_CALLS.clear()
+    return make_dataset(tmp_path)
+
+
+@pytest.mark.usefixtures("on_a_local_disk")
+def test_a_commit_of_digest_records_alone_runs_the_hook_of_the_family_each_names(
+    commit_setup: Dataset,
+) -> None:
+    ds = commit_setup
+    hooked = ds.base_dir / HOOKED_INDEX
+    hooked.parent.mkdir(parents=True)
+    _ = hooked.write_text(
+        csv_text(pd.DataFrame({"run_id": ["x"], "group": ["g"], "sequence": ["s"]})),
+        encoding="utf-8",
+    )
+    record = dataclasses.replace(
+        _digest_of("raw/a.npz", run_id="variant-1"),
+        index=HOOKED_INDEX,
+        family="RawHookRow",
+    )
+    written = write_attempt(ds.base_dir, BATCH, execution_id(1), [record, record])
+
+    ran = commit(ds, [written])
+
+    assert ran.outcome.status == "finished"
+    assert HOOK_CALLS == [(ds.base_dir, hooked, "variant-1")]
+    assert read_index_frame(hooked)["run_id"].tolist() == ["x"]
+
+
+@pytest.mark.usefixtures("on_a_local_disk")
+def test_a_commit_applies_digest_records_and_reports_no_dropped_entry(
+    commit_setup: Dataset,
+) -> None:
+    ds = commit_setup
+    index = _committed_raw_index(ds)
+    digesting = write_attempt(
+        ds.base_dir, BATCH, execution_id(1), [_digest_of("raw/a.npz")]
+    )
+    converting = write_attempt(
+        ds.base_dir,
+        BATCH,
+        execution_id(2),
+        [entry_append([("g", "s1")]), _digest_of("raw/b.npz", "second")],
+        entries=[("g__s1", True)],
+        run_id="r",
+    )
+
+    ran = commit(ds, [digesting, converting])
+
+    assert ran.outcome.status == "finished"
+    assert batch_commit_state(ds.base_dir, BATCH).entries_dropped == ()
+    assert pd.read_csv(index, dtype=str, keep_default_na=False)["md5"].tolist() == [
+        DIGEST,
+        "second",
+    ]
+
+
+def test_the_compositions_of_rows_are_those_of_their_members_by_sequence() -> None:
+    rows = [
+        raw_row_cells("raw/a.npz", md5=DIGEST),
+        raw_row_cells("raw/b.npz", sequence="t"),
+    ]
+
+    compositions = tracks_raw_compositions(rows)
+
+    assert compositions == {
+        ("g", "s"): tracks_raw_composition(
+            [SourceMember(name="a.npz", digest=DIGEST, algo="md5")]
+        ),
+        ("g", "t"): tracks_raw_composition(
+            [SourceMember(name="b.npz", digest="", algo="md5")]
+        ),
+    }
+    assert compositions[("g", "s")].digest
+    assert not compositions[("g", "t")].digest

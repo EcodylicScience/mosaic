@@ -29,10 +29,15 @@ from mosaic.core.pipeline.appearance import (
     appearance_path,
     write_appearance,
 )
+from mosaic.core.pipeline.raw_companions import CompanionRecord, companions_cell
 from mosaic.core.pipeline.tracks_identity import (
     convert_variant_payload,
     converter_op,
     tracks_run_id,
+)
+from mosaic.core.pipeline.tracks_raw_index import (
+    TRACKS_RAW_INDEX_COLUMNS,
+    TracksRawIndexScope,
 )
 from mosaic.core.pipeline.tracks_index import (
     read_tracks_index,
@@ -1150,6 +1155,66 @@ def converted_sleap_dataset(root: Path, frames: int = 4) -> tuple[Dataset, Path]
     return dataset, raw_file
 
 
+SLEAP_IMPORT_FILE = "t.h5"
+"""The name of the file :func:`write_sleap_import` writes into an entry's directory."""
+
+
+def sleap_import_dataset(root: Path) -> Dataset:
+    """An empty dataset whose SLEAP conversions run at 30 frames per second."""
+    from tests.helpers.datasets import make_dataset
+
+    dataset = make_dataset(root.resolve(), roots=("tracks_raw", "tracks"))
+    dataset.meta["fps_default"] = 30.0
+    dataset.save()
+    return dataset
+
+
+def write_sleap_import(
+    dataset: Dataset, sequence: str, value: float = 1.0, *, group: str = "g"
+) -> Path:
+    """Write one SLEAP file into an entry's directory and index it with no digest.
+
+    The file holds *value* at every position, so two values are two files of the
+    same size.
+
+    Returns:
+        The file.
+    """
+    path = (
+        dataset.base_dir
+        / "raw"
+        / group
+        / sequence
+        / "sleap_analysis_h5"
+        / SLEAP_IMPORT_FILE
+    )
+    write_sleap_analysis_h5(path, np.full((4, 1, 2, 2), value), np.full((4, 1, 2), 0.9))
+    index_sleap_import(dataset, path, sequence, group=group)
+    return path
+
+
+def index_sleap_import(
+    dataset: Dataset, path: Path, sequence: str, *, group: str = "g"
+) -> None:
+    """Write the row of the SLEAP file at *path* as an import writes it.
+
+    The row comes from ``write_tracks_raw_index`` with ``compute_md5=False``, so it
+    holds no digest, and replaces the rows of the file's directory.
+    """
+    _ = dataset.write_tracks_raw_index(
+        [
+            TracksRawIndexScope(
+                directory=path.parent,
+                group=group,
+                sequence=sequence,
+                src_format="sleap_analysis_h5",
+            )
+        ],
+        patterns=["*.h5"],
+        compute_md5=False,
+    )
+
+
 def _calms21_payload(
     pairs: Mapping[str, Mapping[str, int]],
     seed: int | None,
@@ -2120,3 +2185,36 @@ def set_companions_cell(index_path: Path, abs_path_suffix: str, cell: str) -> No
     assert selected.any(), f"no row of {index_path} ends in {abs_path_suffix}"
     rows.loc[selected, "companions"] = cell
     rows.to_csv(index_path, index=False)
+
+
+RAW_STAMP = "2026-12-01T10:00:00+00:00"
+"""The modification time that :func:`raw_row_cells` stamps unless it is given one."""
+
+
+def raw_row_cells(
+    abs_path: str,
+    *,
+    size_bytes: int = 10,
+    mtime_iso: str = RAW_STAMP,
+    md5: str = "",
+    companions: Iterable[CompanionRecord] = (),
+    group: str = "g",
+    sequence: str = "s",
+    src_format: str = "trex_npz",
+) -> dict[str, str]:
+    """The text cells of one ``tracks_raw/index.csv`` row, as the index file holds them."""
+    return {
+        "group": group,
+        "sequence": sequence,
+        "abs_path": abs_path,
+        "src_format": src_format,
+        "size_bytes": str(size_bytes),
+        "mtime_iso": mtime_iso,
+        "md5": md5,
+        "companions": companions_cell(companions),
+    }
+
+
+def raw_frame(*rows: Mapping[str, str]) -> pd.DataFrame:
+    """The rows of a raw tracks index as text cells, in the schema's column order."""
+    return pd.DataFrame(list(rows), columns=TRACKS_RAW_INDEX_COLUMNS, dtype=object)

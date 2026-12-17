@@ -44,6 +44,7 @@ from mosaic.core.pipeline.rows_file import (
     Finish,
     IndexMutation,
     MediaRows,
+    RawDigests,
     RowsRead,
     RowsWriter,
     UpdateCells,
@@ -73,6 +74,8 @@ from tests.helpers import (
     key_append,
     link_record,
     params_record,
+    raw_frame,
+    raw_row_cells,
     record_numbers,
     records_of,
     replace_file,
@@ -363,6 +366,53 @@ def test_a_replay_of_a_media_record_applies_it(tmp_path: Path, index: Path) -> N
     frame = pd.read_csv(index, dtype=str, keep_default_na=False)
     assert frame["abs_path"].tolist() == ["", "media/a.mp4", ""]
     assert frame["video_uuid"].tolist() == ["", "v", ""]
+
+
+def test_a_replay_of_a_generation_holding_raw_digests_reproduces_its_digest(
+    tmp_path: Path,
+) -> None:
+    raw_index = tmp_path / "tracks_raw" / "index.csv"
+    seeded = raw_frame(
+        raw_row_cells("raw/a.npz"), raw_row_cells("raw/b.npz", sequence="t")
+    )
+    _ = commit_over(
+        OsView(),
+        tmp_path,
+        raw_index,
+        lambda base: GenerationBuild(seeded.copy(), None),
+        SteppedClock(),
+    )
+    record = RawDigests(
+        index="tracks_raw/index.csv",
+        family="TracksRawRow",
+        run_id="convert.1-abcdef0123",
+        abs_path="raw/a.npz",
+        size_bytes=10,
+        mtime_iso="2026-12-01T10:00:00+00:00",
+        md5="0123456789abcdef0123456789abcdef",
+        companions=(),
+    )
+    file = write_rows_file(tmp_path, "1", [record])
+    _killed(
+        tmp_path,
+        raw_index,
+        rows_build(tmp_path, file, 1, 1, "tracks_raw/index.csv"),
+        raw_index,
+    )
+    clock = SteppedClock()
+
+    _ = commit_over(
+        OsView(),
+        tmp_path,
+        raw_index,
+        lambda base: GenerationBuild(base.copy(), None),
+        clock,
+        rules=ASKED_RULES,
+        wall_clock=wall_clock_of(clock),
+    )
+
+    frame = pd.read_csv(raw_index, dtype=str, keep_default_na=False)
+    assert frame["md5"].tolist() == ["0123456789abcdef0123456789abcdef", ""]
 
 
 def test_repair_waits_for_the_rows_of_its_ranges_to_be_visible(

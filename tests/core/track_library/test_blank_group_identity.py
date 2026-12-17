@@ -16,6 +16,7 @@ the index row naming it are the same identity written twice.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import numpy as np
@@ -159,10 +160,14 @@ def test_a_file_holding_several_sequences_does_not_borrow_a_blank_group(
     assert str(read_tracks_index(ds).iloc[0]["group"]) == "annotator0"
 
 
-def test_an_unhashed_source_records_no_checksum(tmp_path: Path) -> None:
-    """``md5`` is the same empty column, and reached the index the same way."""
+def test_a_source_with_no_digest_records_no_checksum(tmp_path: Path) -> None:
+    """``md5`` is the same empty column, and reached the index the same way.
+
+    The file moved after the scan, so the conversion has no digest to fill in.
+    """
     ds = make_dataset((tmp_path / "ds").resolve(), roots=_ROOTS)
-    _ = write_dlc_csv(ds.base_dir / "raw" / "myseq.csv", _BODYPARTS, n_frames=6)
+    source = ds.base_dir / "raw" / "myseq.csv"
+    _ = write_dlc_csv(source, _BODYPARTS, n_frames=6)
 
     ds.index_tracks_raw(
         [ds.base_dir / "raw"],
@@ -170,6 +175,8 @@ def test_an_unhashed_source_records_no_checksum(tmp_path: Path) -> None:
         src_format="deeplabcut",
         compute_md5=False,
     )
+    later = source.stat().st_mtime + 10
+    os.utime(source, (later, later))
     ds.convert_all_tracks(params={"fps": 30.0})
 
     assert str(read_tracks_index(ds).iloc[0]["source_md5"]) == ""

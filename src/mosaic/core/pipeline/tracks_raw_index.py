@@ -57,8 +57,6 @@ from __future__ import annotations
 
 import csv
 import fnmatch
-import json
-import math
 import os
 import re
 import sys
@@ -69,16 +67,37 @@ from typing import Literal, TypedDict
 
 import pandas as pd
 
-from mosaic.core.pipeline.composition import SourceMember
+from mosaic.core.pipeline.composition import (
+    SequenceComposition,
+    SourceMember,
+    tracks_raw_composition,
+)
 
 from mosaic.core.entry import validate_entry_name, validate_group_name
 from mosaic.core.helpers import make_entry_key
-from mosaic.core.narrowing import is_object_list, is_str_mapping
+from mosaic.core.pipeline.index_commit import (
+    overlaid_index,
+    read_committed_index,
+    write_untracked_projection,
+)
+from mosaic.core.pipeline.index_csv import SchemaRowBase
 from mosaic.core.pipeline.label_series import is_under_label_series
 from mosaic.core.pipeline.definitions.store import is_under_definitions_root
 from mosaic.core.pipeline.tracking_roots import TRACKING_ROOT, is_under_tracking_root
 from mosaic.core.pipeline.media_index import mtime_iso
+from mosaic.core.pipeline.raw_companions import (
+    CompanionRecord,
+    companions_cell,
+    companions_of,
+    is_blank,
+)
 from mosaic.core.pipeline.promotion import correction_revision
+from mosaic.core.pipeline.rows_file import frame_cells
+from mosaic.core.pipeline.row_families import (
+    register_post_commit,
+    register_row_family,
+)
+from mosaic.core.pipeline.sequence_index import sequence_composition_frame
 
 # Column schema and order for ``tracks_raw/index.csv``. Owned here (not in the
 # ``core/media`` leaf like ``MEDIA_INDEX_COLUMNS``) because raw-tracks columns
@@ -145,23 +164,29 @@ class TracksRawIndexRow(TypedDict):
     companions: str
 
 
-@dataclass(frozen=True)
-class CompanionRecord:
-    """A file beside a raw source that its converter may read, as the scan saw it.
+@dataclass(frozen=True, slots=True)
+class TracksRawRow(SchemaRowBase):
+    """One row of ``tracks_raw/index.csv`` as the row family of the index.
 
-    Attributes:
-        name: The companion's basename. A companion is always beside its source,
-            and a basename survives a dataset moving between machines.
-        size_bytes: Its size when scanned.
-        mtime_iso: Its modification time when scanned, spelled as the index
-            spells one.
-        md5: Its checksum, empty when the scan did not hash.
+    The fields are the :data:`TRACKS_RAW_INDEX_COLUMNS`, in their order, with the
+    meaning :class:`TracksRawIndexRow` gives them. The family has no dedup keys: the
+    writers of the raw index replace rows by the files they walk, and the digest
+    record of a rows file sets cells of one row by its path, size and modification
+    time (:func:`~mosaic.core.pipeline.row_families.apply_raw_digests`).
     """
 
-    name: str
-    size_bytes: int
-    mtime_iso: str
-    md5: str
+    group: str = ""
+    sequence: str = ""
+    abs_path: str = ""
+    src_format: str = ""
+    size_bytes: int = 0
+    mtime_iso: str = ""
+    md5: str = ""
+    companions: str = ""
+
+
+TRACKS_RAW_FAMILY = register_row_family(TracksRawRow)
+"""The row family of the raw tracks index, which a rows file's digest record names."""
 
 
 type CompanionRule = Callable[[Path], tuple[Path, ...]]
@@ -176,109 +201,6 @@ def no_companions(path: Path) -> tuple[Path, ...]:
     """
     _ = path
     return ()
-
-
-def _is_blank(value: object) -> bool:
-    """Whether a cell holds nothing: absent, ``None`` or the NaN of a missing cell."""
-    return (
-        value is None
-        or value is pd.NA
-        or (isinstance(value, float) and math.isnan(value))
-    )
-
-
-def companions_cell(records: Iterable[CompanionRecord]) -> str:
-    """The ``companions`` cell for *records*: compact JSON sorted by name, or ``""``.
-
-    Each value has one spelling. The same companions give the same bytes whatever
-    order they were listed in.
-    """
-    ordered = sorted(records, key=lambda record: record.name)
-    if not ordered:
-        return ""
-    return json.dumps(
-        [
-            {
-                "name": record.name,
-                "size_bytes": record.size_bytes,
-                "mtime_iso": record.mtime_iso,
-                "md5": record.md5,
-            }
-            for record in ordered
-        ],
-        separators=(",", ":"),
-    )
-
-
-def _companion_from(entry: object) -> CompanionRecord | None:
-    """The record an array entry spells, or ``None`` when it is not one."""
-    if not is_str_mapping(entry) or set(entry) != {
-        "name",
-        "size_bytes",
-        "mtime_iso",
-        "md5",
-    }:
-        return None
-    name, size_bytes = entry["name"], entry["size_bytes"]
-    mtime, digest = entry["mtime_iso"], entry["md5"]
-    if (
-        not isinstance(name, str)
-        or not name
-        or not isinstance(size_bytes, int)
-        or isinstance(size_bytes, bool)
-        or not isinstance(mtime, str)
-        or not isinstance(digest, str)
-    ):
-        return None
-    return CompanionRecord(
-        name=name, size_bytes=size_bytes, mtime_iso=mtime, md5=digest
-    )
-
-
-def companions_of(row: Mapping[str, object]) -> tuple[CompanionRecord, ...]:
-    """The companions a row's ``companions`` cell records, in the cell's order.
-
-    A blank, absent, ``None`` or NaN cell reads as no companions, because an
-    index written before the column holds no cell and rows built from one hold a
-    missing value.
-
-    Raises:
-        ValueError: The cell is not the array :func:`companions_cell` writes.
-            The message names the row's ``abs_path``.
-    """
-    cell = row.get("companions")
-    if _is_blank(cell) or cell == "":
-        return ()
-    where = str(row.get("abs_path", "") or "")
-    problem = (
-        f"the companions cell of {where} is not the JSON array of objects with "
-        "name, size_bytes, mtime_iso and md5 that a scan writes"
-    )
-    if not isinstance(cell, str):
-        raise ValueError(problem)
-    try:
-        entries: object = json.loads(cell)
-    except json.JSONDecodeError as error:
-        raise ValueError(problem) from error
-    if not is_object_list(entries):
-        raise ValueError(problem)
-    records: list[CompanionRecord] = []
-    for entry in entries:
-        record = _companion_from(entry)
-        if record is None:
-            raise ValueError(problem)
-        records.append(record)
-    return tuple(records)
-
-
-def refuse_malformed_companions(rows: Iterable[Mapping[str, object]]) -> None:
-    """Parse every row's ``companions`` cell, so a malformed one is refused.
-
-    Raises:
-        ValueError: A cell does not parse. The message names the row's file.
-    """
-    for row in rows:
-        _ = companions_of(row)
 
 
 def companion_records(
@@ -319,7 +241,17 @@ def read_tracks_raw_index(index_path: Path) -> list[dict[str, str]]:
     The record form (string cells, not pandas) is what identity-reading callers
     want; it is the drop-in a future API reader uses instead of its own
     ``csv.DictReader``.
+
+    A process in attempt mode reads the rows with its own uncommitted changes applied
+    (:func:`~mosaic.core.pipeline.index_commit.overlaid_index`), as the readers of an
+    :class:`~mosaic.core.pipeline.index_csv.IndexCSV` do. No other process sees them.
     """
+    overlaid = overlaid_index(index_path)
+    if overlaid is not None:
+        return [
+            {str(column): str(cell) for column, cell in row.items()}
+            for row in overlaid.to_dict("records")
+        ]
     if not index_path.exists():
         return []
     with index_path.open(newline="") as handle:
@@ -345,9 +277,16 @@ def load_tracks_raw_index_frame(index_path: Path) -> pd.DataFrame:
     Missing columns are added, so an index written before a column existed still
     reads: an index of seven columns reads a blank ``companions`` cell, which is
     no companions.
+
+    A process in attempt mode reads the rows with its own uncommitted changes applied
+    (:func:`~mosaic.core.pipeline.index_commit.overlaid_index`), typed as the file's
+    rows are.
     """
     df = pd.DataFrame(columns=TRACKS_RAW_INDEX_COLUMNS)
-    if index_path.exists():
+    overlaid = overlaid_index(index_path)
+    if overlaid is not None:
+        df = overlaid
+    elif index_path.exists():
         try:
             df = pd.read_csv(index_path, keep_default_na=False, dtype=str)
         except pd.errors.EmptyDataError:
@@ -382,7 +321,7 @@ def frame_from_rows(rows: Sequence[Mapping[str, object]]) -> pd.DataFrame:
     for column in TRACKS_RAW_INDEX_COLUMNS:
         if column not in TRACKS_RAW_NUMERIC_COLUMNS:
             frame[column] = [
-                "" if _is_blank(value) else value for value in frame[column].tolist()
+                "" if is_blank(value) else value for value in frame[column].tolist()
             ]
     return frame
 
@@ -1005,3 +944,59 @@ def source_members_from_rows(
                     SourceMember(name=companion.name, digest=companion.md5, algo="md5")
                 )
     return members
+
+
+def tracks_raw_compositions(
+    rows: Iterable[Mapping[str, object]],
+) -> dict[tuple[str, str], SequenceComposition]:
+    """The ``tracks_raw`` composition of each sequence that *rows* name.
+
+    Each key is a ``(group, sequence)``. The members of a sequence are those of
+    :func:`source_members_from_rows`, so a row without a digest, or a companion
+    without one, leaves its sequence's composition not established.
+    """
+    members = source_members_from_rows(rows)
+    return {key: tracks_raw_composition(group) for key, group in members.items()}
+
+
+def rebuild_tracks_raw_compositions(
+    dataset_dir: Path, index_path: Path, run_id: str
+) -> None:
+    """Rewrite ``tracks_raw/sequences.csv`` from the committed rows of the raw index.
+
+    The post-commit hook of :class:`TracksRawRow`. A queued conversion records the
+    digests it fills as ``raw_digests`` records, and the commit that applies them calls
+    this once for each tracks variant they name. The rows are read as the generation
+    record of the index's latest write vouches for them
+    (:func:`~mosaic.core.pipeline.index_commit.read_committed_index`), the composition
+    of each sequence is minted from them, and the file is replaced under a fenced lock,
+    because the commit's own writes run on a caching mount.
+
+    The write does not go through
+    :func:`~mosaic.core.pipeline.sequence_index.write_sequence_compositions`, whose
+    writer refuses inside an attempt and takes the unfenced lock. The projection has no
+    generation records.
+
+    Nothing is written when the index is absent, which is the state of a dataset with
+    no ``tracks_raw`` root. The hook opens no dataset. A commit placed again runs it
+    again, and it writes the same rows apart from ``computed_at``.
+
+    Args:
+        dataset_dir: The dataset root. The raw index path names everything else.
+        index_path: The raw index, ``tracks_raw/index.csv``.
+        run_id: The tracks variant a record named. It keys the call and decides nothing.
+    """
+    _ = (dataset_dir, run_id)
+    if not index_path.exists():
+        return
+    compositions = tracks_raw_compositions(
+        frame_cells(read_committed_index(index_path))
+    )
+    write_untracked_projection(
+        index_path.parent / "sequences.csv",
+        sequence_composition_frame("tracks_raw", compositions),
+        fenced=True,
+    )
+
+
+register_post_commit(TracksRawRow, rebuild_tracks_raw_compositions)

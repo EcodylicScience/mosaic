@@ -25,6 +25,11 @@ never committed -- a confident value nothing on disk supports. A crash between
 the two leaves the projection absent or stale, which over-reports on the next
 comparison and heals on the next write.
 
+A queued conversion records the digests it fills and writes no projection. The
+commit that applies them rebuilds ``tracks_raw/sequences.csv`` afterwards, from the
+committed rows, through :func:`sequence_composition_frame`
+(:func:`~mosaic.core.pipeline.tracks_raw_index.rebuild_tracks_raw_compositions`).
+
 Two files, two locks, and still never nested -- no longer for safety, since
 ``index_lock`` holds a sidecar the atomic rename never touches (see
 :mod:`mosaic.core.pipeline.index_lock`), but because nesting two different
@@ -58,6 +63,7 @@ from mosaic.core.pipeline.composition import (
 from mosaic.core.pipeline.index_commit import IndexBuild, write_index_file
 from mosaic.core.pipeline.index_csv import IndexCSV, SchemaRowBase, family_index
 from mosaic.core.pipeline.row_families import register_row_family
+from mosaic.core.pipeline.rows_file import rows_frame
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
@@ -73,6 +79,7 @@ __all__ = [
     "empty_sequence_frame",
     "read_sequence_index",
     "recorded_compositions",
+    "sequence_composition_frame",
     "sequence_index",
     "sequence_index_path",
     "write_sequence_compositions",
@@ -242,6 +249,43 @@ def read_sequence_index(ds: Dataset, root: SourceRoot) -> pd.DataFrame:
     return adopt_sequence_columns(raw)
 
 
+def _composition_rows(
+    root: SourceRoot, compositions: Mapping[tuple[str, str], SequenceComposition]
+) -> list[SequenceIndexRow]:
+    """The rows of *root*'s per-sequence index for exactly *compositions*, in key order."""
+    scheme = _SCHEME_BY_ROOT[root]
+    stamped = now_iso()
+    return [
+        SequenceIndexRow(
+            group=group,
+            sequence=sequence,
+            composition=value.digest,
+            member_count=value.member_count,
+            # Only a real digest was minted under a scheme. Stamping one on an
+            # unestablishable row would claim it was produced by a contract that
+            # never ran.
+            identity_scheme=scheme if value.digest else "",
+            computed_at=stamped,
+        )
+        for (group, sequence), value in sorted(compositions.items())
+    ]
+
+
+def sequence_composition_frame(
+    root: SourceRoot, compositions: Mapping[tuple[str, str], SequenceComposition]
+) -> pd.DataFrame:
+    """The frame of *root*'s per-sequence index for exactly *compositions*.
+
+    The rows are those :func:`write_sequence_compositions` writes: one for each
+    ``(group, sequence)`` in key order, carrying the root's identity scheme only where
+    a digest was minted. The post-commit hook of the raw tracks index writes this frame
+    directly.
+    """
+    rows = _composition_rows(root, compositions)
+    frame = rows_frame(rows) if rows else SEQUENCE_FAMILY.empty_frame()
+    return frame[list(SEQUENCE_INDEX_COLUMNS)]
+
+
 def write_sequence_compositions(
     ds: Dataset,
     root: SourceRoot,
@@ -261,23 +305,7 @@ def write_sequence_compositions(
     path = _root_or_none(ds, root)
     if path is None:
         return None
-    scheme = _SCHEME_BY_ROOT[root]
-    stamped = now_iso()
-    rows = [
-        SequenceIndexRow(
-            group=group,
-            sequence=sequence,
-            composition=value.digest,
-            member_count=value.member_count,
-            # Only a real digest was minted under a scheme. Stamping one on an
-            # unestablishable row would claim it was produced by a contract that
-            # never ran.
-            identity_scheme=scheme if value.digest else "",
-            computed_at=stamped,
-        )
-        for (group, sequence), value in sorted(compositions.items())
-    ]
-    sequence_index(path).replace(rows)
+    sequence_index(path).replace(_composition_rows(root, compositions))
     return path
 
 

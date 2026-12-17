@@ -34,10 +34,10 @@ from .labels_index import (
     read_labels_index,
     select_label_variant_rows,
 )
+from .raw_companions import refuse_malformed_companions
 from .tracks_raw_index import (
     frame_from_rows,
     read_tracks_raw_index,
-    refuse_malformed_companions,
     tracks_raw_index_frame,
 )
 

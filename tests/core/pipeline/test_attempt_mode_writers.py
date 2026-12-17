@@ -11,6 +11,7 @@ uses, so a process that holds them still reads its own indexes.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Sequence
 from contextlib import AbstractContextManager
@@ -31,9 +32,12 @@ from mosaic.core.pipeline.index_commit import (
     overlaid_index,
     read_index_frame,
 )
+from mosaic.core.pipeline.composition import SourceMember, tracks_raw_composition
 from mosaic.core.pipeline.job import JobContext, job_context
 from mosaic.core.pipeline.ops import run_op
 from mosaic.core.pipeline.promotion import promote_correction
+from mosaic.core.pipeline.sequence_index import read_sequence_index
+from mosaic.core.pipeline.tracks_raw_index import frame_from_rows, read_tracks_raw_index
 from mosaic.core.pipeline.labels_index import labels_index, write_labels_row
 from mosaic.core.pipeline.preprocess_index import media_variant_index_path
 from mosaic.core.pipeline.rows_file import (
@@ -42,6 +46,7 @@ from mosaic.core.pipeline.rows_file import (
     IndexMutation,
     MediaLink,
     MediaRows,
+    RawDigests,
     VariantCorrection,
     VariantParams,
 )
@@ -65,8 +70,11 @@ from tests.helpers import (
     copy_of,
     make_dataset,
     recorded_mutations,
+    sleap_import_dataset,
     stub_media_dataset,
     track_table,
+    write_sleap_import,
+    write_tracks_raw_rows,
     write_trex_npz,
 )
 
@@ -508,10 +516,12 @@ def _attempt_ids(ds: Dataset) -> list[str]:
     )
 
 
-def _queued_conversion(ds: Dataset, monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """Run the conversion of ``trex_npz`` in attempt mode and leave attempt mode."""
+def _queued_conversion(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch, source_format: str = "trex_npz"
+) -> list[str]:
+    """Run the conversion of *source_format* in attempt mode and leave attempt mode."""
     monkeypatch.setenv(ROWS_BATCH_VARIABLE, BATCH)
-    _ = run_op(ds, "convert-tracks", {"source_format": "trex_npz"})
+    _ = run_op(ds, "convert-tracks", {"source_format": source_format})
     ids = _attempt_ids(ds)
     monkeypatch.delenv(ROWS_BATCH_VARIABLE)
     forget_pending()
@@ -567,3 +577,172 @@ def test_a_direct_conversion_of_a_promoted_correction_writes_the_params_files_th
 
     assert _variant_params_files(direct) == _variant_params_files(queued)
     assert "correction" in b"".join(_variant_params_files(direct).values()).decode()
+
+
+# --- The blank digests of a queued conversion -------------------------------------------
+
+SLEAP_FORMAT = "sleap_analysis_h5"
+
+
+def _md5_of(path: Path) -> str:
+    return hashlib.md5(path.read_bytes()).hexdigest()
+
+
+def _raw_index(ds: Dataset) -> Path:
+    return ds.get_root("tracks_raw") / "index.csv"
+
+
+def _two_blank_imports(tmp_path: Path) -> tuple[Dataset, Path, Path]:
+    ds = sleap_import_dataset(tmp_path / "ds")
+    first = write_sleap_import(ds, "a", 1.0)
+    second = write_sleap_import(ds, "b", 2.0)
+    return ds, first, second
+
+
+def _digest_records(ds: Dataset) -> list[RawDigests]:
+    return sorted(
+        (record for record in _recorded(ds) if isinstance(record, RawDigests)),
+        key=lambda record: record.abs_path,
+    )
+
+
+def test_a_queued_conversion_records_the_blank_digests_and_changes_no_index(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds, first, second = _two_blank_imports(tmp_path)
+    watched = [_raw_index(ds), ds.get_root("tracks_raw") / "sequences.csv"]
+    before = _bytes_of(watched)
+
+    ids = _queued_conversion(ds, monkeypatch, SLEAP_FORMAT)
+
+    assert _bytes_of(watched) == before
+    records = _digest_records(ds)
+    assert [record.md5 for record in records] == [_md5_of(first), _md5_of(second)]
+    assert {record.run_id for record in records} == {
+        ds.track_conversion_variant(SLEAP_FORMAT)
+    }
+    assert {record.family for record in records} == {"TracksRawRow"}
+    assert [row["md5"] for row in read_tracks_raw_index(_raw_index(ds))] == ["", ""]
+    assert commit(ds, ids, batch=BATCH).outcome.status == "finished"
+    assert [row["md5"] for row in read_tracks_raw_index(_raw_index(ds))] == [
+        _md5_of(first),
+        _md5_of(second),
+    ]
+
+
+def test_a_queued_conversion_records_the_composition_of_the_digests_it_filled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds, first, _ = _two_blank_imports(tmp_path)
+
+    _ = _queued_conversion(ds, monkeypatch, SLEAP_FORMAT)
+
+    composed = {
+        row["sequence"]: row["consumed_composition"]
+        for record in _recorded(ds)
+        if isinstance(record, Append)
+        for row in record.cells
+    }
+    expected = tracks_raw_composition(
+        [SourceMember(name=first.name, digest=_md5_of(first), algo="md5")]
+    ).digest
+    assert expected
+    assert composed["a"] == expected
+    assert composed["b"] != ""
+
+
+def test_a_read_in_the_process_of_a_queued_conversion_sees_the_digests_it_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds, first, second = _two_blank_imports(tmp_path)
+    monkeypatch.setenv(ROWS_BATCH_VARIABLE, BATCH)
+
+    _ = run_op(ds, "convert-tracks", {"source_format": SLEAP_FORMAT})
+
+    assert [row["md5"] for row in ds.read_tracks_raw_index()] == [
+        _md5_of(first),
+        _md5_of(second),
+    ]
+    forget_pending()
+
+
+def test_after_the_commit_the_projection_holds_the_filled_composition_and_a_later_conversion_is_current(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds, first, second = _two_blank_imports(tmp_path)
+    ids = _queued_conversion(ds, monkeypatch, SLEAP_FORMAT)
+    assert commit(ds, ids, batch=BATCH).outcome.status == "finished"
+
+    composed = read_sequence_index(ds, "tracks_raw")
+    assert dict(zip(composed["sequence"], composed["composition"], strict=True)) == {
+        path.parent.parent.name: tracks_raw_composition(
+            [SourceMember(name=path.name, digest=_md5_of(path), algo="md5")]
+        ).digest
+        for path in (first, second)
+    }
+    outcome = ds.convert_all_tracks(source_format=SLEAP_FORMAT)
+    assert outcome.current == 2
+
+
+def test_a_queued_conversion_judges_currency_against_the_digests_it_filled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = sleap_import_dataset(tmp_path / "ds")
+    _ = write_sleap_import(ds, "a", 1.0)
+    _ = ds.convert_all_tracks(source_format=SLEAP_FORMAT)
+    _ = write_sleap_import(ds, "a", 2.0)
+
+    _ = _queued_conversion(ds, monkeypatch, SLEAP_FORMAT)
+
+    appended = [
+        row["sequence"]
+        for record in _recorded(ds)
+        if isinstance(record, Append)
+        for row in record.cells
+    ]
+    assert appended == ["a"]
+
+
+def test_a_digest_record_whose_row_a_writer_removed_applies_to_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds, _, second = _two_blank_imports(tmp_path)
+    ids = _queued_conversion(ds, monkeypatch, SLEAP_FORMAT)
+    kept = [
+        row for row in read_tracks_raw_index(_raw_index(ds)) if row["sequence"] == "b"
+    ]
+    write_tracks_raw_rows(_raw_index(ds), frame_from_rows(kept))
+
+    assert commit(ds, ids, batch=BATCH).outcome.status == "finished"
+
+    rows = read_tracks_raw_index(_raw_index(ds))
+    assert [(row["sequence"], row["md5"]) for row in rows] == [("b", _md5_of(second))]
+
+
+def test_a_queued_merge_records_the_composition_of_all_the_files_it_merged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    raw = ds.base_dir / "raw"
+    files = [raw / "x_fish0.npz", raw / "x_fish1.npz"]
+    write_trex_npz(files[0])
+    write_trex_npz(files[1], individual=1)
+    _ = ds.index_tracks_raw(
+        [raw], patterns=["*.npz"], src_format="trex_npz", compute_md5=False
+    )
+
+    _ = _queued_conversion(ds, monkeypatch, "trex_npz")
+
+    expected = tracks_raw_composition(
+        [
+            SourceMember(name=file.name, digest=_md5_of(file), algo="md5")
+            for file in files
+        ]
+    ).digest
+    assert expected
+    assert [
+        row["consumed_composition"]
+        for record in _recorded(ds)
+        if isinstance(record, Append)
+        for row in record.cells
+    ] == [expected]

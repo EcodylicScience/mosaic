@@ -267,32 +267,35 @@ are in `graph/AGENTS.md`.
   driver pass as `commit_own_attempt`: `commit.py` runs its own attempt through
   `job_context`, so `job.py` imports no commit module
   (`tests/meta/test_job_commit_layering.py`).
-- **A rows file is one process's record of its index changes** (`rows_file.py`, a leaf
-  over `mosaic.runlog`). It is `.mosaic/rows/<batch>/<execution_id>.<process>.jsonl`,
-  where `<process>` is a ULID that `job_context` mints once for the attempt, and a
-  shared-mode writer of a tracked index records to
-  `.mosaic/rows/direct/<process>.jsonl`. The directory lies outside every index root.
-  `RowsWriter` creates the file with `O_EXCL` and `fsync`s its header (`rows_format`,
-  `batch`, `execution_id`, `process`, `task`, `host`, `boot_id`, `pid`,
-  `mosaic_version`) before the `started` event names it. `task` is `MOSAIC_ROWS_TASK`,
-  else `SLURM_ARRAY_TASK_ID`, else empty. Each later line is a numbered record
-  (`append`, `drop_entries`, `update_cells`, `finish`, `media_rows`, `media_link`,
-  `feature_params`, `variant_params`, `variant_correction`, `replace`), and a process
-  that ends normally writes `{"op": "end", "count": n}` and `fsync`s it before its
-  terminal event. A record is acknowledged once a `rows` event covers its sequence
-  number, after the `fsync`.
-  `parse_rows_file` reports the first sequence number it cannot vouch for, which a hole,
-  a NUL run, an undecodable line or a torn tail leaves, and the commit decides what it
-  means. A process with its own terminal event must show the counts of its `rows_final`
-  with no gap below them, and a count that stays invisible past the visibility limit
-  raises `RowsFileCorrupt` and drops nothing. After any other end (a terminal written by
-  the gate or the launcher, or a dead heartbeat) the commit waits the limit and then
-  takes the records up to the first gap and reports the entries past it. A newer
-  `rows_format` and a record kind the commit does not know raise `RowsFileCorrupt`. The
-  local exception to `rw-safe-concurrency` is here: a rows-file append is not atomic, as
-  a run-log append is not. Each file has one writer, each append is `fsync`ed before a
-  `rows` event acknowledges it, and holes and torn tails are read by rule. Every other
-  index write stays locked and atomic (`tests/core/pipeline/test_rows_file.py`).
+- **A rows file is one process's record of its index changes** (`rows_file.py`,
+  a leaf over `mosaic.runlog` and `raw_companions.py`). It is
+  `.mosaic/rows/<batch>/<execution_id>.<process>.jsonl`, where `<process>` is a
+  ULID that `job_context` mints once for the attempt, and a shared-mode writer
+  of a tracked index records to `.mosaic/rows/direct/<process>.jsonl`. The
+  directory lies outside every index root. `RowsWriter` creates the file with
+  `O_EXCL` and `fsync`s its header (`rows_format`, `batch`, `execution_id`,
+  `process`, `task`, `host`, `boot_id`, `pid`, `mosaic_version`) before the
+  `started` event names it. `task` is `MOSAIC_ROWS_TASK`, else
+  `SLURM_ARRAY_TASK_ID`, else empty. Each later line is a numbered record
+  (`append`, `drop_entries`, `update_cells`, `finish`, `media_rows`,
+  `media_link`, `feature_params`, `variant_params`, `variant_correction`,
+  `raw_digests`, `replace`), and a process that ends normally writes
+  `{"op": "end", "count": n}` and `fsync`s it before its terminal event. A
+  record is acknowledged once a `rows` event covers its sequence number, after
+  the `fsync`. `parse_rows_file` reports the first sequence number it cannot
+  vouch for, which a hole, a NUL run, an undecodable line or a torn tail
+  leaves, and the commit decides what it means. A process with its own terminal
+  event must show the counts of its `rows_final` with no gap below them, and a
+  count that stays invisible past the visibility limit raises `RowsFileCorrupt`
+  and drops nothing. After any other end (a terminal written by the gate or the
+  launcher, or a dead heartbeat) the commit waits the limit and then takes the
+  records up to the first gap and reports the entries past it. A newer
+  `rows_format` and a record kind the commit does not know raise
+  `RowsFileCorrupt`. The local exception to `rw-safe-concurrency` is here: a
+  rows-file append is not atomic, as a run-log append is not. Each file has one
+  writer, each append is `fsync`ed before a `rows` event acknowledges it, and
+  holes and torn tails are read by rule. Every other index write stays locked
+  and atomic (`tests/core/pipeline/test_rows_file.py`).
 - **A tracked index is rewritten through the generation fence** (`generations.py`,
   `commit_generation`). `.mosaic/index-generations/<key>/<N>.json` is a write-once
   record of generation N. It holds the digest the writer read (`base`), the digest it
@@ -438,6 +441,45 @@ are in `graph/AGENTS.md`.
   calls for the two media records) are the one implementation of each change: the
   mutators of `IndexCSV` and the media writers call them, and they build rows from text
   cells and construct no row class (`tests/core/pipeline/test_row_families.py`).
+- **The raw tracks index is a row family, and a digest is a record of its
+  own.** `TracksRawRow` (`tracks_raw_index.py`) registers `TRACKS_RAW_FAMILY`
+  with no dedup keys. A `raw_digests` record (`RawDigests`) names one row by
+  its stored `abs_path`, `size_bytes` and `mtime_iso` and carries the `md5` and
+  the companion digests made against them. `apply_raw_digests`
+  (`row_families.py`) sets a blank `md5`, and the blank `md5` of each companion
+  whose name, size and mtime match, on that row alone, so a row a writer
+  replaced or removed meanwhile takes nothing. Its `run_id` is the tracks
+  variant the row converts into, which gives `_touched` a key for the family's
+  hook, and `_widths_of` leaves it out because the raw index has no run column
+  to lose an entry from. The companion cell helpers (`CompanionRecord`,
+  `companions_cell`, `companions_of`) live in the leaf `raw_companions.py`,
+  because `rows_file.py` and `row_families.py` need them and neither can import
+  `tracks_raw_index.py` (`tests/core/pipeline/test_rows_file.py`,
+  `test_row_families.py`, `test_tracks_raw_index.py`). The readers of the raw
+  index apply the process's pending records (`overlaid_index`).
+- **A commit that applies digests rebuilds `tracks_raw/sequences.csv`.** The family's
+  hook, `rebuild_tracks_raw_compositions` (`tracks_raw_index.py`), reads the committed
+  raw index through `read_committed_index`, composes each sequence and writes the
+  projection through `write_untracked_projection` (`index_commit.py`) under a fenced
+  lock, so it runs on a caching mount and inside an attempt's own commit, where
+  `write_sequence_compositions` would be refused. The projection never has generation
+  records, and the writer raises `RuntimeError` for an index that has them. The hook
+  returns when the raw index is absent
+  (`tests/core/pipeline/test_commit.py`).
+- **A conversion fills the blank digests of the rows it reads.**
+  `convert_all_tracks` and `convert_one_track` hash the source and each
+  companion whose digest is blank (`Dataset._filled_raw_digests`) in the process
+  that owns the run, because a pool worker cannot write an index and the
+  composition must exist before currency is judged. A file is hashed only while
+  its size and mtime equal its row's, and keeps its digest only if they still do
+  after the read. A direct run writes one `RawDigests` record for each row it
+  filled through `write_index_file` and rewrites `tracks_raw/sequences.csv` from
+  the rows that write returns. A queued run records them and leaves the
+  projection to the hook above. Either way each entry's composition is composed
+  in memory from the filled rows and handed to `conversion_facts`, which judges
+  currency against it and gives each table's draft its `consumed_composition`,
+  so no draft leaves it `None` (`tests/core/pipeline/test_convert_ops.py`,
+  `test_attempt_mode_writers.py`).
 - A caller whose decision reads the index makes it inside `build`, over the rows it is
   handed (`IndexCSV.appended` merges new rows into them). `build` creates and writes
   nothing beside the index. A directory or file beside it is reserved by an exclusive
@@ -450,51 +492,54 @@ are in `graph/AGENTS.md`.
   enumerates a root expects the sidecars
   (`tests/core/pipeline/test_index_lock_serialization.py`).
 - `index_lock` creates the guarded file empty when it is absent.
-- **A run's and a variant's `params.json` are sidecars of their index.** A feature
-  run's document (`run.py`) and a tracks variant's (`write_tracks_variant`) go
-  through `write_index_file` as a `feature_params` or `variant_params` record whose
-  `build` returns no frame. A variant that converts a promoted correction records its
-  revision as a `variant_correction` record in the same write, and every other
-  variant's file has no `correction` key. The index is not rewritten and an absent one
-  is not created. On an untracked index the record is merged over the file under the index's
-  lock. On a tracked index it is a generation whose `base` equals its `digest`, with
-  the file under `sidecars` and the record in the process's `direct` rows file. In
-  attempt mode the worker records the arguments, and the commit merges the records of
-  a run: `_scope.asked` as a union, `asked_all` as a disjunction, every other field
-  from the last record, and a variant's models as a union in commit order
-  (`run_params_sidecar.py`, `variant_sidecar.py`). Both rules sit below
-  `generations.py`, and `sidecar_rules.SIDECAR_RULES` lists them. Every caller of
-  `commit_generation` passes `rules=`, and `sidecars_over` takes them, so a repair or a
-  replay rebuilds the file (`tests/core/pipeline/test_commit_sidecars.py`). A sidecar
-  that a repair does not reproduce, edited by hand or written by an older release,
-  stops its index's writers with an `IndexGenerationStale` that names the file and
-  `mosaic runs commit -m dataset.yaml --accept-current INDEX`. `accept_current` then
-  records the file's current digest in a `foreign` generation, whether or not the
-  index matches (`GenerationRecord.adopted_sidecars`) without writing the file again,
-  rebuilds a missing file from the retained records (and writes it), and leaves alone
-  a file that a repair reproduces. A repair or replay merges only the records after
-  the newest generation that adopted the file. A generation that rebuilt a file and
-  died before writing it is put right by the same merge over the retained records
-  before it, in a writer's repair and in `accept_current`, which returns
-  `Accepted(restored, sidecars)` and the CLI prints as `restored` and `sidecars`.
-  Only a committing writer applies retention, after it publishes, so on a host
-  that sees the folder the records that a generation merged are still there when it
-  died before writing the file (`tests/core/pipeline/test_accept_sidecar.py`). A
-  file that is present is never put back: one that differs from an adopted digest
-  stops the writers, and `accept_current` takes it as it is. A process
-  with no recorder writes no index in attempt mode. A tracker names its variant before
-  it opens its attempt, inside `records_before_job` (`mint_tracker_run`), which
-  yields the record it would have recorded and applies nothing. The record rides on
+- **A run's and a variant's `params.json` are sidecars of their index.** A
+  feature run's document (`run.py`) and a tracks variant's
+  (`write_tracks_variant`) go through `write_index_file` as a `feature_params`
+  or `variant_params` record whose `build` returns no frame. A variant that
+  converts a promoted correction records its revision as a `variant_correction`
+  record in the same write, and every other variant's file has no `correction`
+  key. The index is not rewritten and an absent one is not created. On an
+  untracked index the record is merged over the file under the index's lock. On
+  a tracked index it is a generation whose `base` equals its `digest`, with the
+  file under `sidecars` and the record in the process's `direct` rows file. In
+  attempt mode the worker records the arguments, and the commit merges the
+  records of a run: `_scope.asked` as a union, `asked_all` as a disjunction,
+  every other field from the last record, and a variant's models as a union in
+  commit order (`run_params_sidecar.py`, `variant_sidecar.py`). Both rules sit
+  below `generations.py`, and `sidecar_rules.SIDECAR_RULES` lists them. Every
+  caller of `commit_generation` passes `rules=`, and `sidecars_over` takes
+  them, so a repair or a replay rebuilds the file
+  (`tests/core/pipeline/test_commit_sidecars.py`). A sidecar that a repair does
+  not reproduce, edited by hand or written by an older release, stops its
+  index's writers with an `IndexGenerationStale` that names the file and
+  `mosaic runs commit -m dataset.yaml --accept-current INDEX`. `accept_current`
+  then records the file's current digest in a `foreign` generation, whether or
+  not the index matches (`GenerationRecord.adopted_sidecars`) without writing
+  the file again, rebuilds a missing file from the retained records (and writes
+  it), and leaves alone a file that a repair reproduces. A repair or replay
+  merges only the records after the newest generation that adopted the file. A
+  generation that rebuilt a file and died before writing it is put right by the
+  same merge over the retained records before it, in a writer's repair and in
+  `accept_current`, which returns `Accepted(restored, sidecars)` and the CLI
+  prints as `restored` and `sidecars`. Only a committing writer applies
+  retention, after it publishes, so on a host that sees the folder the records
+  that a generation merged are still there when it died before writing the file
+  (`tests/core/pipeline/test_accept_sidecar.py`). A file that is present is
+  never put back: one that differs from an adopted digest stops the writers,
+  and `accept_current` takes it as it is. A process with no recorder writes no
+  index in attempt mode. A tracker names its variant before it opens its
+  attempt, inside `records_before_job` (`mint_tracker_run`), which yields the
+  record it would have recorded and applies nothing. The record rides on
   `MintedRun.records_before`, `run_tracker` passes it to its own `job_context`
-  (`records_before=`), and that attempt writes it to its rows file before any other
-  record. Only a sidecar record is accepted there (`require_sidecar_records`). A
-  tracker that opens no attempt writes nothing and leaves nothing behind: the
-  record is dropped with the `MintedRun`, where shared mode wrote the file at once,
-  and no later job, thread or forked process can take it
-  (`tests/tracking/common/test_tracker_conformance.py`). The variant's folder is made
-  in both modes. A relocation writes the new file and remaps the rows in one
-  `remap_run_id` call (`sidecars=`), and `Pipeline.clean` drops the rows of a run
-  before it removes the folder.
+  (`records_before=`), and that attempt writes it to its rows file before any
+  other record. Only a sidecar record is accepted there
+  (`require_sidecar_records`). A tracker that opens no attempt writes nothing
+  and leaves nothing behind: the record is dropped with the `MintedRun`, where
+  shared mode wrote the file at once, and no later job, thread or forked
+  process can take it (`tests/tracking/common/test_tracker_conformance.py`).
+  The variant's folder is made in both modes. A relocation writes the new file
+  and remaps the rows in one `remap_run_id` call (`sidecars=`), and
+  `Pipeline.clean` drops the rows of a run before it removes the folder.
 - `attempt_lock` (`index_lock.py`) is the one reader of a lock refusal, for the index
   locks and the dataset lock. An errno that is neither contention nor unsupported is
   retried every 0.1 s, and attempts failing for 1 s raise `IndexLockUnsupported` naming

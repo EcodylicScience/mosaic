@@ -10,7 +10,7 @@ import multiprocessing
 import os
 import re
 import sys
-from collections.abc import Collection, Iterator, Sequence
+from collections.abc import Collection, Hashable, Iterator, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from contextlib import AbstractContextManager, nullcontext
@@ -271,10 +271,10 @@ from .pipeline.composition import (
     SequenceComposition,
     labels_raw_composition,
     media_composition,
-    tracks_raw_composition,
 )
 from .pipeline.index_commit import (
     IndexBuild,
+    attempt_mode_active,
     read_committed_index,
     read_index_frame,
     write_index_file,
@@ -381,8 +381,6 @@ from .pipeline.tracks_raw_index import (
     TracksRawIndexScope,
     build_tracks_raw_row,
     companion_records,
-    companions_cell,
-    companions_of,
     entries_named_twice,
     frame_from_rows as _tracks_frame_from_rows,
     group_for_path,
@@ -390,15 +388,25 @@ from .pipeline.tracks_raw_index import (
     load_tracks_raw_index_frame,
     no_companions,
     read_tracks_raw_index as _read_tracks_raw_index,
-    refuse_malformed_companions,
     sequence_rule,
+    SourceFileFilter,
     source_file_filter,
     source_label,
     source_members_from_rows,
+    TRACKS_RAW_FAMILY,
+    tracks_raw_compositions,
     tracks_raw_index_frame,
     walked_files,
 )
 from mosaic.core.pipeline._utils import atomic_savez
+from .pipeline.raw_companions import (
+    CompanionRecord,
+    companions_cell,
+    companions_of,
+    refuse_malformed_companions,
+)
+from .pipeline.row_families import apply_raw_digests
+from .pipeline.rows_file import RawDigests, frame_cells
 from mosaic.user_paths import user_path
 
 if TYPE_CHECKING:
@@ -650,6 +658,60 @@ def _digests(
     return {path: known.get(path) or computed[path] for path in distinct}
 
 
+def _file_unmoved(path: Path, size: object, mtime: object) -> bool:
+    """Whether the file at *path* still has the size and modification time recorded.
+
+    Compared as text, the way the index spells them. A file that cannot be read has
+    moved.
+    """
+    try:
+        found = path.stat()
+    except OSError:
+        return False
+    return str(size) == str(found.st_size) and str(mtime) == mtime_iso(found.st_mtime)
+
+
+@dataclass(frozen=True, slots=True)
+class _BlankDigests:
+    """A raw row with a digest to fill, and the files its digests come from.
+
+    Attributes:
+        label: The row's label in the frame it comes from.
+        stored: The row's stored path.
+        variant: The tracks variant the row converts into.
+        source: The resolved file the row names.
+        size: The size the row records, as the index spells it.
+        mtime: The modification time the row records.
+        wants_source: Whether the row's own ``md5`` is blank.
+        companions: Every companion the row records.
+    """
+
+    label: Hashable
+    stored: str
+    variant: str
+    source: Path
+    size: str
+    mtime: str
+    wants_source: bool
+    companions: tuple[CompanionRecord, ...]
+
+    def blank_companions(self) -> tuple[CompanionRecord, ...]:
+        """The companions whose digest is blank."""
+        return tuple(record for record in self.companions if not record.md5)
+
+    def beside(self, record: CompanionRecord) -> Path:
+        """The file that *record* names, beside the source."""
+        return self.source.with_name(record.name)
+
+    def unmoved_source(self) -> bool:
+        """Whether the source still has the size and time its row records."""
+        return _file_unmoved(self.source, self.size, self.mtime)
+
+    def unmoved_companion(self, record: CompanionRecord) -> bool:
+        """Whether a companion still has the size and time its record holds."""
+        return _file_unmoved(self.beside(record), record.size_bytes, record.mtime_iso)
+
+
 def _probe_outcomes(
     paths: Sequence[Path],
 ) -> dict[Path, ProbeMetadata | OSError | MediaProbeError]:
@@ -789,6 +851,23 @@ def track_variant_record(
 
 _RAW_ENTRY_COLUMNS: Final = ["group", "sequence", "src_format"]
 """The raw-index columns that name one entry of one format."""
+
+
+def _conversion_entry_named_twice(
+    src_format: str, found: EntryNamedTwice
+) -> ValueError:
+    """The error for an entry that two files of one format name at conversion.
+
+    It names every file and says how to resolve it, because the format converts
+    one file per entry and the conversion cannot choose between them.
+    """
+    files = ", ".join(str(file) for file in found.files)
+    return ValueError(
+        f"{src_format} files {files} all name the entry "
+        f"{make_entry_key(*found.entry)!r}, and a conversion takes one file per "
+        "entry. Remove the extra files from the raw index, or give each of them a "
+        "sequence of its own, and convert again."
+    )
 
 
 def _converting_rows(df: pd.DataFrame) -> pd.DataFrame:
@@ -2299,8 +2378,9 @@ class ConversionFacts:
         recorded: For each ``(group, sequence)`` that has a row under a variant,
             the composition the row of each variant records. An entry with no row
             is absent.
-        current: The composition the raw source of each of those entries holds
-            now.
+        current: The composition the raw source of each entry holds now. It names
+            the entries that have a row, and every entry of the raw index when the
+            run composed them.
         tables: For each entry of *recorded*, the table that the row of each
             variant names, or ``None`` when that file is absent, as
             :func:`~mosaic.core.pipeline.tracks_index.tracks_row_table` answers.
@@ -5736,6 +5816,28 @@ class Dataset:
             return facts.located_table(run_id, *entry)
         return located_tracks_table(self, run_id, entry)
 
+    @staticmethod
+    def _consumed_composition(
+        facts: ConversionFacts | None,
+        entry: tuple[str, str],
+        rows: Iterable[Mapping[str, object]],
+    ) -> str:
+        """The composition that a table of *entry* records as its raw source.
+
+        The composition the *facts* hold for the entry, which the run composed from
+        the digests it filled. Without it, the composition of *rows*, the raw rows of
+        the entry that the call was handed: a row whose digest or companion digest
+        is blank leaves it empty.
+        """
+        if facts is not None and entry in facts.current:
+            return facts.current[entry]
+        cells = [
+            {str(column): text_cell(cell) for column, cell in row.items()}
+            for row in rows
+        ]
+        found = tracks_raw_compositions(cells).get(entry)
+        return "" if found is None else found.digest
+
     def _conversion_is_current(
         self,
         run_id: str,
@@ -8078,12 +8180,11 @@ class Dataset:
         compositions = {key: media_composition(group) for key, group in members.items()}
         _ = write_sequence_compositions(self, "media_raw", compositions=compositions)
 
-    def _write_tracks_raw_compositions(self, rows: list[dict[str, object]]) -> None:
+    def _write_tracks_raw_compositions(
+        self, rows: Sequence[Mapping[str, object]]
+    ) -> None:
         """Project the raw-track rows just committed into ``tracks_raw/sequences.csv``."""
-        members = source_members_from_rows(rows)
-        compositions = {
-            key: tracks_raw_composition(group) for key, group in members.items()
-        }
+        compositions = tracks_raw_compositions(rows)
         _ = write_sequence_compositions(self, "tracks_raw", compositions=compositions)
 
     def _write_labels_raw_compositions(self, rows: list[dict[str, object]]) -> None:
@@ -8203,15 +8304,6 @@ class Dataset:
         skips the comparison that IS the check.
         """
 
-        def unmoved(path: Path, size: object, mtime: object) -> bool:
-            try:
-                stat_result = path.stat()
-            except OSError:
-                return False
-            return str(size) == str(stat_result.st_size) and str(mtime) == mtime_iso(
-                stat_result.st_mtime
-            )
-
         digests: dict[Path, str] = {}
         for row in _read_tracks_raw_index(index_path):
             stored = str(row.get("abs_path", "") or "").strip()
@@ -8219,7 +8311,7 @@ class Dataset:
                 continue
             resolved = self.resolve_path(stored).resolve()
             digest = str(row.get("md5", "") or "").strip()
-            if digest and unmoved(
+            if digest and _file_unmoved(
                 resolved, row.get("size_bytes", ""), row.get("mtime_iso", "")
             ):
                 digests[resolved] = digest
@@ -8229,7 +8321,7 @@ class Dataset:
                 continue
             for companion in recorded:
                 beside = resolved.parent / companion.name
-                if companion.md5 and unmoved(
+                if companion.md5 and _file_unmoved(
                     beside, companion.size_bytes, companion.mtime_iso
                 ):
                     digests[beside.resolve()] = companion.md5
@@ -11296,20 +11388,104 @@ class Dataset:
             RawEntryNamedTwice: Naming the entry, both files, and for each file
                 the source that scanned or claims it.
         """
+        found = self._first_entry_named_twice(
+            [*(row for plan in plans for row in plan.rows), *kept]
+        )
+        if found is not None:
+            raise self._entry_named_twice(found, plans)
+
+    def _first_entry_named_twice(
+        self, rows: Iterable[Mapping[str, object]]
+    ) -> EntryNamedTwice | None:
+        """The first entry that two files of one non-merging format of *rows* name.
+
+        Each format is checked on its own, in format order, and a format whose
+        converter merges several files per sequence is not checked
+        (:func:`format_merges_per_sequence`).
+        """
+        found = self._entries_named_twice(rows, format_merges_per_sequence)
+        return found[0][1] if found else None
+
+    def _entries_named_twice(
+        self,
+        rows: Iterable[Mapping[str, object]],
+        merges: Callable[[str], bool],
+    ) -> list[tuple[str, EntryNamedTwice]]:
+        """Every entry that two files of one non-merging format of *rows* name.
+
+        Each format is checked on its own, in format order, and an entry of a
+        format for which *merges* answers true is not checked, because the format
+        takes several files per sequence.
+
+        Returns:
+            The ``(src_format, entry)`` pairs, ordered by format and entry.
+        """
         by_format: dict[str, list[Mapping[str, object]]] = {}
-        for plan in plans:
-            for row in plan.rows:
-                by_format.setdefault(row["src_format"], []).append(row)
-        for row in kept:
-            by_format.setdefault(str(row.get("src_format", "") or ""), []).append(row)
-        for src_format in sorted(by_format):
-            found = entries_named_twice(
+        for row in rows:
+            by_format.setdefault(text_cell(row.get("src_format")), []).append(row)
+        return [
+            (src_format, found)
+            for src_format in sorted(by_format)
+            for found in entries_named_twice(
                 by_format[src_format],
-                one_file_per_sequence=not format_merges_per_sequence(src_format),
+                one_file_per_sequence=not merges(src_format),
                 resolve=self._resolved_stored_path,
             )
-            if found:
-                raise self._entry_named_twice(found[0], plans)
+        ]
+
+    def _row_replaced(
+        self,
+        row: Mapping[str, object],
+        walks: Sequence[SourceFileFilter],
+        walked: set[Path],
+    ) -> bool:
+        """True if a write replaces the row, which names a file its walks cover.
+
+        A file is covered when some *walks* filter accepts its resolved path, or
+        when it is one of the *walked* files the write found, which a link
+        inside a scope with another name reaches though no filter accepts its
+        target's name. A row with no ``abs_path`` is replaced by no write, as in
+        :meth:`_row_claimed`.
+        """
+        stored = str(row.get("abs_path", "") or "").strip()
+        if not stored:
+            return False
+        resolved = self._resolved_stored_path(stored)
+        return resolved in walked or any(walk.accepts(resolved) for walk in walks)
+
+    def _refuse_assigned_entries_named_twice(
+        self,
+        fresh: Sequence[Mapping[str, object]],
+        kept: Sequence[Mapping[str, object]],
+    ) -> None:
+        """Refuse two files of one tracks format that name an entry *fresh* assigns.
+
+        Checks *fresh* and the *kept* rows of the entries *fresh* names, each
+        format on its own, and no other entry: a pair of rows elsewhere in the
+        index, which an older index or :meth:`adopt_raw_rows` can hold, does not
+        refuse an unrelated write.
+
+        Raises:
+            RawEntryNamedTwice: Naming the entry and both files.
+        """
+        assigned = entries_of_rows(fresh)
+        found = self._first_entry_named_twice(
+            row for row in [*kept, *fresh] if entries_of_rows([row]) <= assigned
+        )
+        if found is None:
+            return
+        fresh_files = {
+            self._resolved_stored_path(str(row["abs_path"])) for row in fresh
+        }
+        first, second = found.files[0], found.files[1]
+        raise RawEntryNamedTwice(
+            found.entry,
+            (first, second),
+            tuple(
+                "this write" if file in fresh_files else "the index"
+                for file in (first, second)
+            ),
+        )
 
     def _resolved_stored_path(self, stored: str) -> Path:
         """The file a row's stored ``abs_path`` names, with links followed."""
@@ -11396,6 +11572,194 @@ class Dataset:
             )
             hashed.append(digested)
         return hashed
+
+    def _filled_raw_digests(
+        self,
+        rows: pd.DataFrame,
+        params: dict[str, object] | None,
+        *,
+        checksum_workers: int = 1,
+    ) -> tuple[pd.DataFrame, list[RawDigests]]:
+        """*rows* with the digests of the files whose digest is blank, and the records.
+
+        Hashes the source of each row whose ``md5`` is blank and each companion whose
+        digest is blank, in one :func:`_digests` call that reads a file listed twice
+        once. A file is hashed only while its size and modification time equal what
+        its row records, and a digest is kept only if they still do after the read, so
+        a file rewritten before or during its hash gets none. A row whose converter
+        or params do not build is not hashed, because its conversion fails it. A row
+        with every digest is not read again.
+
+        The result holds each digest in its row and a :class:`RawDigests` record, in
+        the order of the stored paths, for each row that got one. The record names
+        the tracks variant the row converts into. *rows* is not changed.
+
+        Args:
+            rows: Raw index rows, typed or as text.
+            params: The conversion's params, which name each row's variant.
+            checksum_workers: Threads that read files.
+
+        Returns:
+            The rows with the digests set, and one record for each row filled.
+        """
+        index = str(self.get_root("tracks_raw") / "index.csv")
+        variants: dict[tuple[str, int], str | None] = {}
+        blanks: list[_BlankDigests] = []
+        for label, cells in zip(rows.index, rows.to_dict("records"), strict=True):
+            stored = text_cell(cells.get("abs_path"))
+            src_format = text_cell(cells.get("src_format"))
+            if not stored or not src_format:
+                continue
+            revision = correction_revision(stored)
+            if (src_format, revision) not in variants:
+                variants[src_format, revision] = self._row_variant(
+                    src_format, params, revision
+                )
+            variant = variants[src_format, revision]
+            if variant is None:
+                continue
+            try:
+                companions = companions_of(cells)
+            except ValueError:
+                companions = ()
+            wants_source = not text_cell(cells.get("md5"))
+            if not wants_source and all(record.md5 for record in companions):
+                continue
+            blanks.append(
+                _BlankDigests(
+                    label=label,
+                    stored=stored,
+                    variant=variant,
+                    source=self.resolve_path(stored).resolve(),
+                    size=text_cell(cells.get("size_bytes")),
+                    mtime=text_cell(cells.get("mtime_iso")),
+                    wants_source=wants_source,
+                    companions=companions,
+                )
+            )
+        blanks.sort(key=lambda blank: blank.stored)
+        to_read = [
+            path
+            for blank in blanks
+            for path in (
+                *(
+                    [blank.source]
+                    if blank.wants_source and blank.unmoved_source()
+                    else []
+                ),
+                *(
+                    blank.beside(record)
+                    for record in blank.blank_companions()
+                    if blank.unmoved_companion(record)
+                ),
+            )
+        ]
+        digests = _digests(to_read, {}, workers=checksum_workers) if to_read else {}
+        filled = rows.copy()
+        records: list[RawDigests] = []
+        for blank in blanks:
+            source_digest = (
+                digests.get(blank.source, "")
+                if blank.wants_source and blank.unmoved_source()
+                else ""
+            )
+            hashed = tuple(
+                dataclasses.replace(record, md5=digest)
+                for record in blank.blank_companions()
+                if blank.unmoved_companion(record)
+                and (digest := digests.get(blank.beside(record).resolve(), ""))
+            )
+            if not source_digest and not hashed:
+                continue
+            try:
+                size = int(blank.size)
+            except ValueError:
+                continue
+            records.append(
+                RawDigests(
+                    index=index,
+                    family=TRACKS_RAW_FAMILY.name,
+                    run_id=blank.variant,
+                    abs_path=blank.stored,
+                    size_bytes=size,
+                    mtime_iso=blank.mtime,
+                    md5=source_digest,
+                    companions=hashed,
+                )
+            )
+            if source_digest:
+                filled.at[blank.label, "md5"] = source_digest
+            found = {record.name: record.md5 for record in hashed}
+            if found and "companions" in filled.columns:
+                filled.at[blank.label, "companions"] = companions_cell(
+                    dataclasses.replace(
+                        record, md5=record.md5 or found.get(record.name, "")
+                    )
+                    for record in blank.companions
+                )
+        return filled, records
+
+    def _record_raw_digests(
+        self, index_path: Path, records: Sequence[RawDigests]
+    ) -> pd.DataFrame:
+        """Write *records* into the raw index at *index_path* and give its rows.
+
+        Outside an attempt the build applies the records under the index's lock over
+        the rows it finds, and the projection ``tracks_raw/sequences.csv`` is
+        rewritten from the rows that write returns. In attempt mode the records go to
+        the rows file, the index and the projection are left, and the commit applies
+        the records and rebuilds the projection. The rows returned are those the
+        records give over what this process reads.
+        """
+
+        def apply(base: pd.DataFrame) -> IndexBuild[pd.DataFrame]:
+            applied = base
+            for record in records:
+                applied = apply_raw_digests(applied, record)
+            if applied.equals(base):
+                return IndexBuild(None, base)
+            return IndexBuild(applied, applied, mutations=tuple(records))
+
+        rows = write_index_file(index_path, apply, dataset_dir=self.base_dir)
+        if not attempt_mode_active():
+            self._write_tracks_raw_compositions(frame_cells(rows))
+        return rows
+
+    def _fill_raw_digests(
+        self,
+        rows: pd.DataFrame,
+        params: dict[str, object] | None,
+        index_rows: pd.DataFrame,
+        *,
+        checksum_workers: int = 1,
+    ) -> tuple[pd.DataFrame, dict[tuple[str, str], str]]:
+        """Fill the blank digests of *rows* and compose every entry of the raw index.
+
+        The digests are recorded as :meth:`_record_raw_digests` does. The
+        compositions are composed in memory from the raw index's rows with the
+        digests applied, so a queued conversion, whose digests wait for the commit,
+        and a direct one judge and record the same composition.
+
+        Args:
+            rows: The rows that convert.
+            params: The conversion's params.
+            index_rows: Every row of the raw index, as it was read.
+            checksum_workers: Threads that read files.
+
+        Returns:
+            *rows* with the digests set, and each entry's composition digest, empty
+            for an entry whose composition cannot be established.
+        """
+        filled, records = self._filled_raw_digests(
+            rows, params, checksum_workers=checksum_workers
+        )
+        held = index_rows
+        if records:
+            held = self._record_raw_digests(
+                self.get_root("tracks_raw") / "index.csv", records
+            )
+        compositions = tracks_raw_compositions(frame_cells(held))
+        return filled, {entry: found.digest for entry, found in compositions.items()}
 
     @staticmethod
     def _report_missed_files(
@@ -11648,12 +12012,17 @@ class Dataset:
         file's identity from its name, the caller passes one
         :class:`TracksRawIndexScope` per affected (group, sequence) -- its
         tracks_raw subdir and the explicit (group, sequence, src_format). Every
-        file under a scope directory matching *patterns* is (re)stat-ed and given
-        that scope's identity (no ``_fishN`` strip -- the caller owns grouping);
-        every existing row not under any scope directory (other sequences,
-        external ``abs_path`` values) is preserved verbatim; and the index is
-        written atomically with root-relative ``abs_path``. Tracks are unordered,
-        so there is no ``video_order`` densifier.
+        file the call's walk reaches under a scope directory (it matches
+        *patterns* and none of *exclude_patterns*, lies at any depth or only
+        directly under the directory per *recursive*, and is outside ``_tracking``,
+        ``feature_definitions`` and a label series) is (re)stat-ed and given that
+        scope's identity (no ``_fishN`` strip -- the caller owns grouping). An
+        existing row is replaced only when its resolved path lies in that set,
+        whether or not its file still exists; every other row (other sequences,
+        external ``abs_path`` values, and a file below a scope directory that the
+        patterns, the excludes or *recursive* leave out) is preserved verbatim.
+        The index is written atomically with root-relative ``abs_path``. Tracks
+        are unordered, so there is no ``video_order`` densifier.
 
         Overlapping scope directories are caller error: a file scanned by two
         scopes is written once (first occurrence wins, via the merged dedup).
@@ -11665,12 +12034,29 @@ class Dataset:
         that format does. A sequence's composition then does not depend on which
         writer wrote it. A format with no registered converter lists none. A kept
         row whose ``companions`` cell does not parse refuses the write.
+
+        A write that would leave two files of a format that does not merge files
+        into a sequence naming one entry the call assigns, whether the second
+        file comes from the call or from a kept row, is refused before anything
+        is written. Rows of other entries are not checked.
+
+        Raises:
+            RawEntryNamedTwice: Two files of one non-merging format name one
+                entry that the call assigns.
         """
         out_csv = self.get_root("tracks_raw") / index_filename
         scope_list = list(scopes)
-        scope_dirs = [scope.directory.resolve() for scope in scope_list]
         pat_list = _normalize_patterns(patterns)
         exc_list = _normalize_patterns(exclude_patterns)
+        walks = [
+            source_file_filter(
+                scope.directory,
+                pat_list,
+                recursive=recursive,
+                exclude_patterns=exc_list,
+            )
+            for scope in scope_list
+        ]
 
         # --- Scan phase: expensive, read-only, unlocked. ---
         # Stat-ing (and, with compute_md5, hashing) every file under every scope
@@ -11705,27 +12091,30 @@ class Dataset:
         )
 
         # --- Commit phase: cheap, and locked. ---
-        # Preserve every existing row no scope directory covers. _row_under_dirs
-        # resolves the stored path first, so containment is correct whether
-        # abs_path is stored root-relative or absolute. Read inside the lock: a
-        # writer that landed rows while this one scanned wrote exactly the rows
-        # this one must preserve.
+        # Preserve every existing row no scope's walk covers. A filter judges the
+        # resolved stored path, so the answer is the same whether abs_path is
+        # stored root-relative or absolute, and a row whose file is gone is
+        # replaced exactly when a walk would have taken the file. A row for a
+        # file the walk just found is replaced too, whatever its name. Read
+        # inside the lock: a writer that landed rows while this one scanned wrote
+        # exactly the rows this one must preserve.
         out_csv.parent.mkdir(parents=True, exist_ok=True)
+        walked = {self._resolved_stored_path(row["abs_path"]) for row in fresh}
 
         def merge(base: pd.DataFrame) -> IndexBuild[pd.DataFrame]:
             existing = index_records(base)
             preserved = [
-                row for row in existing if not self._row_under_dirs(row, scope_dirs)
+                row for row in existing if not self._row_replaced(row, walks, walked)
             ]
             written = entries_of_rows(fresh)
             self.refuse_entry_key_collision(
                 written,
                 self._entries_beside_tracks_raw_write(written, existing, preserved),
             )
-            # Merge preserved (string records) + fresh (typed rows).
-            # _row_under_dirs already guarantees the two are disjoint by resolved
-            # path, so the dedup only ever fires fresh-vs-fresh across
-            # overlapping scopes (caller error).
+            self._refuse_assigned_entries_named_twice(fresh, preserved)
+            # Merge preserved (string records) + fresh (typed rows). The two are
+            # disjoint by resolved path, so the dedup only ever fires
+            # fresh-vs-fresh across overlapping scopes (caller error).
             merged = [*preserved, *fresh]
             refuse_malformed_companions(merged)
             frame = _tracks_frame_from_rows(merged).drop_duplicates(subset=["abs_path"])
@@ -11769,6 +12158,7 @@ class Dataset:
         """
         outcome = TrackFileOutcome()
         lost: list[EntryFailure] = []
+        raw_row = self._filled_raw_row(raw_row, params)
         try:
             self._convert_track_file_into(raw_row, params or {}, overwrite, outcome)
         finally:
@@ -11785,6 +12175,22 @@ class Dataset:
             raise outcome.entry_failures[0][1].error
         assert outcome.path is not None
         return outcome.path
+
+    def _filled_raw_row(
+        self, raw_row: pd.Series, params: dict[str, object] | None
+    ) -> pd.Series:
+        """*raw_row* with the digests that its row of the raw index lacks.
+
+        The digests are recorded in the raw index as a conversion of many rows
+        records them. A row that the index does not hold is filled in the copy that is
+        returned.
+        """
+        one = pd.DataFrame([raw_row.to_dict()])
+        filled, records = self._filled_raw_digests(one, params)
+        raw_index = self.get_root("tracks_raw") / "index.csv"
+        if records and raw_index.exists():
+            _ = self._record_raw_digests(raw_index, records)
+        return filled.iloc[0]
 
     def convert_track_file(
         self,
@@ -12038,6 +12444,11 @@ class Dataset:
                                 carries_tracklets=converter.tracklets(conv_params),
                                 converter_origin=track_converter_origin(src_format),
                                 frames_read=file_frames_read,
+                                consumed_composition=self._consumed_composition(
+                                    facts,
+                                    (out_group_canon, canon_seq),
+                                    [raw_row.to_dict()],
+                                ),
                             ),
                         )
                     )
@@ -12130,6 +12541,9 @@ class Dataset:
                     carries_tracklets=converter.tracklets(conv_params),
                     converter_origin=track_converter_origin(src_format),
                     frames_read=frames_read,
+                    consumed_composition=self._consumed_composition(
+                        facts, (group_value, seq_value), [raw_row.to_dict()]
+                    ),
                 ),
             )
         )
@@ -12314,7 +12728,9 @@ class Dataset:
             on_failure: Called as ``on_failure(key, exc)`` from inside the ``except``
                 block that caught the failure, where a caller can record the traceback.
                 *key* is the path of each raw file that failed and the entry key of each
-                sequence that failed in a file that holds several.
+                sequence that failed in a file that holds several, and of each entry
+                that two files of a format that converts one file per entry name.
+                That entry converts neither file, and the other entries convert.
             parallel: How many raw files, or merged sequences, are converted at once.
                 None converts them in turn. A worker writes the tables, and this process
                 writes the index rows, reports each failure and the progress, and runs
@@ -12338,13 +12754,14 @@ class Dataset:
             # Through the typed reader, not a bare read: a blank ``group`` cell
             # has to arrive as "" rather than as the float NaN whose ``str()``
             # is the word "nan", which is truthy and would reach a filename.
-            df = load_tracks_raw_index_frame(raw_idx)
+            raw_rows = load_tracks_raw_index_frame(raw_idx)
         except pd.errors.EmptyDataError:
             raise ValueError(
                 f"tracks_raw/index.csv is empty or malformed: {raw_idx}\n"
                 "This usually means index_tracks_raw() found no matching files.\n"
                 "Check your search_dirs and patterns parameters."
             )
+        df = raw_rows
         if source_format is not None:
             df = df[[text_cell(fmt) == source_format for fmt in df["src_format"]]]
             if df.empty:
@@ -12421,10 +12838,52 @@ class Dataset:
         # of converted entries leaves them out while ``covered`` keeps naming them.
         unconverted: set[str] = set()
 
+        # A format that takes one file per entry cannot convert two files of one
+        # entry: the first would convert and the second read as current. The
+        # entry fails whole, naming every file, and the other entries convert.
+        refusals = self._entries_named_twice(
+            df.to_dict("records"), lambda src_format: src_format in merging
+        )
+        if refusals:
+            refused = {(*found.entry, src_format) for src_format, found in refusals}
+            keep = [
+                (group, sequence, src_format) not in refused or revision != 0
+                for group, sequence, src_format, revision in zip(
+                    df["group"],
+                    df["sequence"],
+                    df["src_format"],
+                    df[_CORRECTION_COL],
+                    strict=True,
+                )
+            ]
+            advance(len(df) - sum(keep))
+            df = df[keep]
+        for src_format, found in refusals:
+            refusal = _conversion_entry_named_twice(src_format, found)
+            key = make_entry_key(*found.entry)
+            print(f"[WARN] convert failed for entry {key}: {refusal}", file=sys.stderr)
+            failures.append(
+                ConversionFailure(key=key, error=str(refusal), entry=found.entry)
+            )
+            covered.add(found.entry)
+            unconverted.add(key)
+            if on_failure is not None:
+                try:
+                    raise refusal
+                except ValueError as raised:
+                    on_failure(key, raised)
+
         settings = parallel or ParallelSettings()
         works: dict[int, _TrackWork] = {}
         committer = TableCommitter(
             self, overwrite=overwrite, on_entry_rowed=on_entry_rowed
+        )
+        # The rows that convert get the digests they lack, and every entry's
+        # composition is composed from the rows with them. Currency is judged and
+        # each table's source recorded against that composition, which the
+        # projection file holds only after the commit of a queued conversion.
+        df, compositions = self._fill_raw_digests(
+            df, params, raw_rows, checksum_workers=settings.workers
         )
         # Files that a run killed before this one left staged are no table of any
         # row, and a worker of this run stages under names of its own. The same
@@ -12434,7 +12893,7 @@ class Dataset:
             variant_root = tracks_variant_root(self.get_root("tracks"), variant_id)
             _ = sweep_staged(variant_root, self.base_dir, execution_id)
             _ = sweep_atomic_temps(variant_root, self.base_dir, execution_id)
-        facts = self.conversion_facts(variant_ids)
+        facts = self.conversion_facts(variant_ids, compositions)
 
         def report_lost(lost: EntryFailure) -> None:
             """Report a table that was gone when it was published, as a failure."""
@@ -12567,7 +13026,11 @@ class Dataset:
             )
         return outcome
 
-    def conversion_facts(self, variant_ids: set[str]) -> ConversionFacts:
+    def conversion_facts(
+        self,
+        variant_ids: set[str],
+        compositions: Mapping[tuple[str, str], str] | None = None,
+    ) -> ConversionFacts:
         """Read, once, what the tracks index and the raw sources say of *variant_ids*.
 
         The facts that ``_located_table`` and ``_conversion_is_current`` would
@@ -12575,6 +13038,12 @@ class Dataset:
         the composition it records, and what the raw source of each such entry
         holds now. The rows are those of :func:`tracks_rows`, linked ones
         included.
+
+        *compositions* is what the raw source of each entry holds now, as a
+        conversion composed it from the digests it filled. It stands for every
+        entry it names. Without it the facts read ``tracks_raw/sequences.csv``, for
+        the entries that have a row, which is all a caller that fills no digest
+        can know.
         """
         index = tracks_rows(self)
         recorded: dict[tuple[str, str], dict[str, str]] = {}
@@ -12597,13 +13066,17 @@ class Dataset:
                     self, table
                 )
         entries = sorted(recorded)
-        cells = consumed_compositions_for(
-            self, [(entry, ("tracks_raw",)) for entry in entries]
-        )
+        if compositions is None:
+            cells = consumed_compositions_for(
+                self, [(entry, ("tracks_raw",)) for entry in entries]
+            )
+            current = dict(zip(entries, cells, strict=True))
+        else:
+            current = dict(compositions)
         return ConversionFacts(
             variants=frozenset(variant_ids),
             recorded=recorded,
-            current=dict(zip(entries, cells, strict=True)),
+            current=current,
             tables=tables,
         )
 
@@ -12655,15 +13128,27 @@ class Dataset:
         pairs = {(fmt, 0) for fmt, _ in corrections} | corrections
         ids: set[str] = set()
         for fmt, correction in pairs:
-            if not fmt:
-                continue
-            try:
-                converter = get_track_converter(fmt)
-                named = self._converter_params(converter, params, fmt)
-                ids.add(_track_variant_id(converter, named, correction))
-            except Exception:
-                continue
+            variant = self._row_variant(fmt, params, correction)
+            if variant is not None:
+                ids.add(variant)
         return ids
+
+    def _row_variant(
+        self, src_format: str, params: dict[str, object] | None, correction: int
+    ) -> str | None:
+        """The tracks variant that converting a raw row of *src_format* writes into.
+
+        ``None`` when the row's converter or params do not build: the conversion
+        fails that row, and it names no variant.
+        """
+        if not src_format:
+            return None
+        try:
+            converter = get_track_converter(src_format)
+            named = self._converter_params(converter, params, src_format)
+            return _track_variant_id(converter, named, correction)
+        except Exception:
+            return None
 
     def _track_conversion_work(
         self,
@@ -12893,6 +13378,9 @@ class Dataset:
                     carries_tracklets=converter.tracklets(conv_params),
                     converter_origin=track_converter_origin(src_format),
                     frames_read=frames_read,
+                    consumed_composition=self._consumed_composition(
+                        facts, entry, group_df.to_dict("records")
+                    ),
                 ),
             )
         )
