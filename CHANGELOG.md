@@ -8,6 +8,32 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: overlay ground truth from a labels source, and refused label reads
+
+Overlay run ids move within the unreleased `0.2`: the default golden goes from
+`0.2-f65505be41` to `0.2-26c63038e2`. No feature changes version, and every other run
+id and golden keeps its value.
+
+- Changed: overlay 0.2 (unreleased) replaces `label_kind` with `labels`, a
+  `GroundTruthLabelsSource` (`{"kind": "behavior"}` by default, `null` draws none). It
+  reads the converted labels of a kind or the revisions of a scoring, and refuses
+  `behavior`, `remap` and `mask`. A recipe that sets `label_kind` is refused. The drawn
+  labels enter the run identity. An entry without ground truth is still drawn, with a
+  warning. Scene-level `[-1, -1]` events label the whole frame, and ground-truth labels
+  and pair boxes take the palette ranked over the run's entries.
+  `load_ground_truth_labels` takes a label file or revision entry, and `build_overlay`,
+  `play_video` and `play_video_with_spec` take `ground_truth` in place of `label_kind`.
+- Changed: a label read over rows without ids is refused when the file holds a pair
+  event stored in one direction with the first id larger and no mirrored event at its
+  frame, because symmetric deduplication would silently leave that frame unlabeled. The
+  refusal names the file and up to five events. It covers
+  `load_labels_for_feature_frames`, `events_for_frames`, `events_for_rows` and
+  `load_values`. `deduplicate_symmetric=False` reads the events.
+- Changed: a label file whose `labels` array has more than one dimension is refused,
+  naming the file and its shape, where it was flattened before. The check covers
+  `load_labels_auto`, the label event readers, `load_ground_truth_labels` and
+  `label-statistics`.
+
 ## Unreleased: Gaussian HMMs over latents, and average precision in evaluate-labels
 
 No feature changes version and no run id moves in 0.29.0 for these changes. Every
@@ -562,8 +588,12 @@ their run ids.
 
 ## Unreleased: overlay label colors and columns, and run-reference fields of features
 
-No identifier moves. Overlay run ids stay at the unreleased `0.2`, and every other run
-id and golden keeps its value.
+Overlay run ids move in 0.29.0 within the unreleased `0.2`, and every other run id and
+golden keeps its value. The overlay's params break: `labels`, a
+`GroundTruthLabelsSource` (`{"kind": "behavior"}` by default, `null` for none), replaces
+`label_kind`, and a recipe that sets `label_kind` is refused. A `labels` source of
+`behavior`, `remap` or `mask` is refused. The drawn labels enter the run identity, so the
+default golden goes from `0.2-f65505be41` to `0.2-26c63038e2`.
 
 - Changed: overlay 0.2 (unreleased) falls back past time, `entity_level` and `prob_`
   columns for the drawn label column, and prefers `syllable`. Labels take their colors
