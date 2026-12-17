@@ -1638,6 +1638,46 @@ def add_raw_track_files(
     _ = ds.scan_tracks()
 
 
+def trex_groups_dataset(base: Path, groups: Mapping[str, Sequence[str]]) -> Dataset:
+    """A dataset whose raw index holds one TREx export for each sequence of each group.
+
+    Every row names its sequence, so the raw rows of the format are all named. The
+    group is the folder the export sits in. Nothing is converted.
+
+    Args:
+        base: The dataset directory. Created if absent.
+        groups: Each group mapped to the sequences filed under it.
+
+    Returns:
+        The saved dataset, scanned and not converted.
+    """
+    from tests.helpers.datasets import make_dataset
+
+    ds = make_dataset(base.resolve())
+    add_trex_groups(ds, groups)
+    return ds
+
+
+def add_trex_groups(ds: Dataset, groups: Mapping[str, Sequence[str]]) -> None:
+    """Write a TREx export for each sequence of each group and index every one.
+
+    Args:
+        ds: The dataset whose ``raw`` folder takes the exports. A sequence that an
+            earlier call wrote is written and indexed again, unchanged.
+        groups: Each group mapped to the sequences filed under it.
+    """
+    raw = ds.base_dir / "raw"
+    for group, sequences in groups.items():
+        for sequence in sequences:
+            write_trex_npz(raw / group / f"{sequence}_fish0.npz")
+    _ = ds.index_tracks_raw(
+        [raw],
+        patterns=["*.npz"],
+        src_format="trex_npz",
+        group_from_path=lambda path: path.parent.name,
+    )
+
+
 def _dlc_header_rows(
     columns: Sequence[tuple[str, str, str]],
     *,

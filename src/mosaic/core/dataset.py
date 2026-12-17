@@ -2611,10 +2611,13 @@ class TrackConversionSources:
             sequence yields one entry for the rows of a sequence.
         files: The raw files that name no sequence, which the converter expands
             into entries of its own that only reading the file can list.
+        file_groups: Each of *files*, mapped to the group its raw row names,
+            ``""`` when blank.
     """
 
     entries: frozenset[tuple[str, str]]
     files: tuple[Path, ...]
+    file_groups: Mapping[Path, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -2685,6 +2688,62 @@ def raw_row_cells(row: pd.Series) -> tuple[str, str]:
     its file holds several, which the converter lists.
     """
     return text_cell(row.get("group", "")), text_cell(row.get("sequence", ""))
+
+
+def file_entry_group(group_cell: str, group_from: str | None) -> str | None:
+    """The group that every entry of a file naming no sequence is filed under.
+
+    The raw row's own group when the policy takes the group from the file name and
+    the row has one, and ``None`` when the groups the file records decide, which
+    only reading the file lists.
+
+    Args:
+        group_cell: The raw row's group, ``""`` when blank.
+        group_from: ``filename``, ``infile`` or ``both``. ``None`` and any other
+            value read as the default.
+    """
+    policy = (group_from or _GROUP_FROM_DEFAULT).lower()
+    if policy not in {"infile", "filename", "both"}:
+        policy = _GROUP_FROM_DEFAULT
+    if policy in {"filename", "both"} and group_cell:
+        return group_cell
+    return None
+
+
+def unnamed_file_selected(
+    scope: Scope | None, src_format: str, group_cell: str, group_from: str | None
+) -> bool:
+    """Whether a conversion under *scope* reads a raw file that names no sequence.
+
+    A file whose converter lists its sequences is filed under the group
+    :func:`file_entry_group` gives, so a scope that selects no entry of that group
+    selects no entry of the file, and the conversion leaves it unread. A scope
+    that names sequences alone, a file whose groups only reading it lists, a
+    converter that does not list sequences and a format with no converter leave
+    the file in.
+
+    Args:
+        scope: The conversion's scope, ``None`` for none.
+        src_format: The raw row's format.
+        group_cell: The raw row's group, ``""`` when blank.
+        group_from: The conversion's group policy.
+    """
+    if scope is None or scope.is_unset:
+        return True
+    try:
+        enumerable = get_track_converter(src_format).enumerable
+    except ValueError:
+        # A format with no converter fails its own file when it is converted.
+        return True
+    if not enumerable:
+        return True
+    group = file_entry_group(group_cell, group_from)
+    if group is None:
+        return True
+    pairs = scope.entry_pairs
+    if pairs is not None:
+        return any(entry_group == group for entry_group, _ in pairs)
+    return scope.groups is None or group in scope.groups
 
 
 @dataclass(frozen=True, slots=True)
@@ -12775,9 +12834,8 @@ class Dataset:
         # file into multiple per-sequence outputs
         if (not seq_value) and converter.enumerable:
             # policy: 'filename' (default), 'infile', 'both'
-            policy = str(params.get("group_from", _GROUP_FROM_DEFAULT)).lower()
-            if policy not in {"infile", "filename", "both"}:
-                policy = _GROUP_FROM_DEFAULT
+            policy = str(params.get("group_from", _GROUP_FROM_DEFAULT))
+            fixed_group = file_entry_group(group_value, policy)
 
             pairs = converter.enumerate_sequences(src_path)
             if not pairs:
@@ -12794,9 +12852,9 @@ class Dataset:
                 canon_seq = s
                 # decide output group by policy
                 canon_group_infile = g or ""
-                out_group_canon = canon_group_infile
-                if policy in {"filename", "both"} and group_value:
-                    out_group_canon = group_value
+                out_group_canon = (
+                    canon_group_infile if fixed_group is None else fixed_group
+                )
                 if selected is not None and not selected((out_group_canon, canon_seq)):
                     continue
 
@@ -13239,15 +13297,27 @@ class Dataset:
                 )
                 raise ValueError(msg)
 
+        # normalize group_from
+        group_from = (group_from or _GROUP_FROM_DEFAULT).lower()
+        if group_from not in {"infile", "filename", "both"}:
+            raise ValueError(
+                f"group_from must be one of 'infile', 'filename', 'both'; got {group_from}"
+            )
+
         df = _converting_rows(df)
         if scope is not None:
-            # A row with a blank sequence holds several, and the conversion keeps
-            # the ones that *scope* selects.
+            # A row with a blank sequence holds several. The conversion reads it
+            # when *scope* can select an entry of its group, and keeps the
+            # entries *scope* selects.
             selected = scope.selecting()
             df = df[
                 [
-                    not sequence or selected((group, sequence))
-                    for group, sequence in zip(df["group"], df["sequence"], strict=True)
+                    selected((group, sequence))
+                    if sequence
+                    else unnamed_file_selected(scope, text_cell(fmt), group, group_from)
+                    for group, sequence, fmt in zip(
+                        df["group"], df["sequence"], df["src_format"], strict=True
+                    )
                 ]
             ]
         total = int(len(df))
@@ -13282,13 +13352,6 @@ class Dataset:
             merging = present
         else:
             merging = set()
-
-        # normalize group_from
-        group_from = (group_from or _GROUP_FROM_DEFAULT).lower()
-        if group_from not in {"infile", "filename", "both"}:
-            raise ValueError(
-                f"group_from must be one of 'infile', 'filename', 'both'; got {group_from}"
-            )
 
         # Sequences that raised, so the return value can say so. A refusal under
         # ``strict_schema`` never lands here: it propagates, because it is the
@@ -13671,6 +13734,7 @@ class Dataset:
             return TrackConversionSources(frozenset(), ())
         entries: set[tuple[str, str]] = set()
         files: list[Path] = []
+        file_groups: dict[Path, str] = {}
         for _, row in df.iterrows():
             if text_cell(row["src_format"]) != source_format:
                 continue
@@ -13680,8 +13744,10 @@ class Dataset:
             if sequence:
                 entries.add((group, sequence))
             else:
-                files.append(self.resolve_path(row["abs_path"]))
-        return TrackConversionSources(frozenset(entries), tuple(files))
+                file = self.resolve_path(row["abs_path"])
+                files.append(file)
+                file_groups[file] = group
+        return TrackConversionSources(frozenset(entries), tuple(files), file_groups)
 
     def _conversion_variant_ids(
         self,

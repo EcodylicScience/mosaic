@@ -16,6 +16,7 @@ import shlex
 from dataclasses import replace
 from pathlib import Path
 
+import pandas as pd
 import pytest
 from pydantic import TypeAdapter, ValidationError
 
@@ -39,11 +40,18 @@ from mosaic.core.pipeline.graph import (
 from mosaic.core.pipeline.graph.plan import MAX_SCOPE_SUGGESTION_CHARS, PlannedStep
 from mosaic.core.pipeline.graph.step_preflight import preflight, refuse_shortfall
 from mosaic.core.pipeline.index import feature_index_path
+from mosaic.core.pipeline.tracks_index import read_tracks_index
 from mosaic.core.pipeline.inventory import FeatureRunRef, inventory
 from mosaic.core.pipeline.inventory.model import Coverage
 from mosaic.core.scope import Scope
+from mosaic.core.selections import save_selection, selection_scope
 from mosaic.runlog import DroppedEntry
-from tests.helpers import calms21_dataset
+from tests.helpers import (
+    add_raw_track_files,
+    add_trex_groups,
+    calms21_dataset,
+    trex_groups_dataset,
+)
 
 TRAIN = Scope(groups=["train"])
 TEST = Scope(groups=["test"])
@@ -165,20 +173,20 @@ def test_a_step_scope_naming_no_step_is_a_problem(split: Dataset) -> None:
         _ = plan_pipeline(split, _recipe(SPEED), step_scopes={"nope": TRAIN})
 
 
-def test_a_step_scope_on_an_unscoped_op_or_a_bound_step_is_a_problem(
+def test_a_step_scope_on_an_op_taking_no_scope_or_a_bound_step_is_a_problem(
     split: Dataset,
 ) -> None:
-    converting = _recipe(
+    labeling = _recipe(
         {
-            "id": "tracks",
+            "id": "labels",
             "type": "op",
-            "kind": "convert-tracks",
-            "params": {"source_format": "calms21_npy"},
+            "kind": "convert-labels",
+            "params": {"kind": "behavior", "source_format": "calms21_npy"},
         },
         SPEED,
     )
     op_plan = plan_pipeline(
-        split, converting, step_scopes={"tracks": TRAIN}, refuse=False
+        split, labeling, step_scopes={"labels": TRAIN}, refuse=False
     )
     request = Request(
         request_id="r",
@@ -188,8 +196,8 @@ def test_a_step_scope_on_an_unscoped_op_or_a_bound_step_is_a_problem(
     )
     bound_plan = plan_pipeline(split, _recipe(SPEED), request=request, refuse=False)
 
-    assert _where(op_plan) == [("tracks", "step_scopes.tracks")]
-    assert "cannot be narrowed" in op_plan.problems[0].message
+    assert _where(op_plan) == [("labels", "step_scopes.labels")]
+    assert "takes no entry scope" in op_plan.problems[0].message
     # The bind names no run of the dataset, which is a problem of its own.
     assert _where(bound_plan) == [
         ("speed", "step_scopes.speed"),
@@ -922,3 +930,499 @@ def test_an_entry_dropped_from_an_op_parents_tracks_variant_is_failed_for_the_ch
 
     assert (raised.value.covered, raised.value.target) == (2, 3)
     assert "missing ('train', 's1')" in str(raised.value)
+
+
+# --- a conversion step -------------------------------------------------------
+
+CONVERT: dict[str, JsonValue] = {
+    "id": "convert",
+    "type": "op",
+    "kind": "convert-tracks",
+    "params": {"source_format": "trex_npz"},
+}
+SPEED_OF_CONVERTED: dict[str, JsonValue] = {
+    "id": "speed",
+    "type": "feature",
+    "feature": "speed-angvel",
+    "inputs": ["tracks"],
+    "tracks": {"step": "convert"},
+}
+RAW_GROUPS = {"train": ["t0", "t1"], "test": ["e0"]}
+"""Three raw TREx exports, each naming its sequence, in a train and a test group."""
+
+
+@pytest.fixture
+def raw_groups(tmp_path: Path) -> Dataset:
+    """Raw exports of two groups, scanned and not converted."""
+    return trex_groups_dataset(tmp_path / "raw", RAW_GROUPS)
+
+
+def _converted(ds: Dataset) -> set[tuple[str, str]]:
+    frame = read_tracks_index(ds)
+    return set(zip(frame["group"], frame["sequence"], strict=True))
+
+
+def test_a_step_scope_by_entries_narrows_a_conversion_and_its_remainder(
+    raw_groups: Dataset,
+) -> None:
+    scope = Scope(entries=[("train", "t0"), ("test", "e0")])
+    recipe = _recipe(CONVERT)
+
+    plan = plan_pipeline(raw_groups, recipe, step_scopes={"convert": scope})
+
+    step = plan.step("convert")
+    assert plan.problems == ()
+    assert step.coverage.target == {("train", "t0"), ("test", "e0")}
+    assert step.coverage.missing == step.coverage.target
+    assert step.selected_entries == (("test", "e0"), ("train", "t0"))
+    assert step.spec.entries == Scope(entries=[("test", "e0"), ("train", "t0")])
+    assert len(plan_pipeline(raw_groups, recipe).step("convert").coverage.target) == 3
+
+    _ = run_pipeline(raw_groups, recipe, step_scopes={"convert": scope})
+
+    assert _converted(raw_groups) == {("train", "t0"), ("test", "e0")}
+    after = plan_pipeline(raw_groups, recipe, step_scopes={"convert": scope})
+    assert after.step("convert").is_complete
+    assert after.step("convert").coverage.target == {("train", "t0"), ("test", "e0")}
+    assert not plan_pipeline(raw_groups, recipe).step("convert").is_complete
+
+
+def test_a_step_scope_by_groups_narrows_a_conversion_and_its_remainder(
+    raw_groups: Dataset,
+) -> None:
+    recipe = _recipe(CONVERT)
+
+    plan = plan_pipeline(raw_groups, recipe, step_scopes={"convert": TRAIN})
+
+    step = plan.step("convert")
+    assert step.coverage.target == {("train", "t0"), ("train", "t1")}
+    assert step.selected_entries == (("train", "t0"), ("train", "t1"))
+
+    _ = run_pipeline(raw_groups, recipe, step_scopes={"convert": TRAIN})
+
+    assert _converted(raw_groups) == {("train", "t0"), ("train", "t1")}
+    assert (
+        plan_pipeline(raw_groups, recipe, step_scopes={"convert": TRAIN})
+        .step("convert")
+        .is_complete
+    )
+
+
+def test_a_step_scope_by_sequences_narrows_a_conversion(raw_groups: Dataset) -> None:
+    scope = Scope(sequences=["t1"])
+
+    plan = plan_pipeline(raw_groups, _recipe(CONVERT), step_scopes={"convert": scope})
+
+    assert plan.step("convert").coverage.target == {("train", "t1")}
+
+
+def test_a_step_scope_by_a_saved_selection_narrows_a_conversion(
+    raw_groups: Dataset,
+) -> None:
+    """A selection names entries the dataset holds, so one is converted first."""
+    _ = raw_groups.convert_all_tracks(scope=TRAIN)
+    _ = save_selection(raw_groups, "first", [("train", "t0")])
+    recipe = _recipe(CONVERT)
+    scope = selection_scope(raw_groups, "first")
+
+    narrowed = plan_pipeline(raw_groups, recipe, step_scopes={"convert": scope})
+
+    assert narrowed.problems == ()
+    assert narrowed.step("convert").selected_entries == (("train", "t0"),)
+    assert narrowed.step("convert").coverage.target == {("train", "t0")}
+    assert narrowed.step("convert").is_complete
+    assert not plan_pipeline(raw_groups, recipe).step("convert").is_complete
+
+
+def test_a_step_scope_selecting_no_raw_row_over_named_rows_is_a_problem(
+    raw_groups: Dataset,
+) -> None:
+    plan = plan_pipeline(
+        raw_groups,
+        _recipe(CONVERT),
+        step_scopes={"convert": Scope(groups=["absent"])},
+        refuse=False,
+    )
+
+    assert _where(plan) == [("convert", "step_scopes.convert")]
+    assert "selects no raw row" in plan.problems[0].message
+    with pytest.raises(RecipeRefused):
+        _ = plan_pipeline(
+            raw_groups,
+            _recipe(CONVERT),
+            step_scopes={"convert": Scope(entries=[("train", "absent")])},
+        )
+
+
+def test_a_step_scope_selecting_no_raw_row_over_a_row_naming_none_plans(
+    tmp_path: Path,
+) -> None:
+    """A scope by sequences cannot bound the group of a file of several."""
+    ds = calms21_dataset(tmp_path / "ds", {"train": {"a": {"s1": 4}}})
+    recipe = _recipe({**CONVERT, "params": {"source_format": "calms21_npy"}})
+    scope = Scope(sequences=["absent"])
+
+    plan = plan_pipeline(ds, recipe, step_scopes={"convert": scope})
+
+    assert plan.problems == ()
+    step = plan.step("convert")
+    assert step.selected_entries == ()
+    assert step.spec.entries == scope
+
+
+TWO_FILES = {"train": {"a": {"s1": 30}}, "test": {"b": {"s1": 30}}}
+"""Two CalMS21 files, each naming no sequence, filed as a train and a test group."""
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [Scope(groups=["train"]), Scope(entries=[("train", "s1")])],
+    ids=["groups", "entries"],
+)
+def test_a_scoped_conversion_leaves_a_file_of_another_group_unread_and_completes(
+    tmp_path: Path, scope: Scope
+) -> None:
+    """A file no entry of the scope can come from is not pending work."""
+    ds = calms21_dataset(tmp_path / "ds", TWO_FILES)
+    recipe = _recipe({**CONVERT, "params": {"source_format": "calms21_npy"}})
+    scopes = {"convert": scope}
+
+    before = plan_pipeline(ds, recipe, step_scopes=scopes).step("convert")
+    assert len(before.coverage.missing) == 1
+
+    first = run_pipeline(ds, recipe, step_scopes=scopes)
+
+    assert [outcome.state for outcome in first.outcomes] == ["ran"]
+    assert _converted(ds) == {("train", "s1")}
+    after = plan_pipeline(ds, recipe, step_scopes=scopes).step("convert")
+    assert after.is_complete
+    assert after.coverage.missing == frozenset()
+    assert after.coverage.target == {("train", "s1")}
+
+    again = run_pipeline(ds, recipe, step_scopes=scopes)
+
+    assert [outcome.state for outcome in again.outcomes] == ["cached"]
+    assert _converted(ds) == {("train", "s1")}
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [Scope(groups=["train"]), Scope(entries=[("train", "s1")])],
+    ids=["groups", "entries"],
+)
+def test_a_scoped_conversion_does_not_open_a_file_of_another_group(
+    tmp_path: Path, scope: Scope
+) -> None:
+    ds = calms21_dataset(tmp_path / "ds", TWO_FILES)
+    (ds.base_dir / "raw" / "test.npy").write_bytes(b"not an array")
+
+    outcome = ds.convert_all_tracks(source_format="calms21_npy", scope=scope)
+
+    assert outcome.failures == ()
+    assert _converted(ds) == {("train", "s1")}
+
+
+def test_a_scoped_conversion_of_every_format_reports_a_row_of_no_registered_format(
+    tmp_path: Path,
+) -> None:
+    """The row that names no sequence fails alone, and the rest convert."""
+    ds = calms21_dataset(tmp_path / "ds", TWO_FILES)
+    index = ds.get_root("tracks_raw") / "index.csv"
+    frame = pd.read_csv(index, dtype=str, keep_default_na=False)
+    odd = frame.iloc[[0]].copy()
+    odd["group"] = "train"
+    odd["abs_path"] = "raw/odd.bin"
+    odd["src_format"] = "no_such_format"
+    pd.concat([frame, odd]).to_csv(index, index=False)
+
+    outcome = ds.convert_all_tracks(scope=Scope(groups=["train"]))
+
+    assert [failure.key for failure in outcome.failures] == ["raw/odd.bin"]
+    assert "no_such_format" in outcome.failures[0].error
+    assert _converted(ds) == {("train", "s1")}
+
+
+def test_a_sequences_scope_keeps_every_file_pending_until_it_is_read(
+    tmp_path: Path,
+) -> None:
+    """A sequence name says nothing of the file it is in, so no file is left out."""
+    ds = calms21_dataset(tmp_path / "ds", TWO_FILES)
+    recipe = _recipe({**CONVERT, "params": {"source_format": "calms21_npy"}})
+    scopes = {"convert": Scope(sequences=["s1"])}
+
+    before = plan_pipeline(ds, recipe, step_scopes=scopes).step("convert")
+    assert len(before.coverage.missing) == 2
+
+    _ = run_pipeline(ds, recipe, step_scopes=scopes)
+
+    assert _converted(ds) == {("train", "s1"), ("test", "s1")}
+    assert plan_pipeline(ds, recipe, step_scopes=scopes).step("convert").is_complete
+
+
+def test_a_mixed_format_hands_the_run_the_selector_and_names_the_selected_rows(
+    tmp_path: Path,
+) -> None:
+    ds = calms21_dataset(tmp_path / "ds", {"train": {"a": {"s1": 4}}})
+    add_raw_track_files(ds, named=["lone"])
+    recipe = _recipe({**CONVERT, "params": {"source_format": "calms21_npy"}})
+    scope = Scope(groups=["", "train"])
+
+    plan = plan_pipeline(ds, recipe, step_scopes={"convert": scope})
+
+    step = plan.step("convert")
+    assert plan.problems == ()
+    assert step.selected_entries == (("", "lone"),)
+    assert step.spec.entries == scope
+
+
+def test_a_reader_outside_the_conversions_scope_is_refused_with_the_narrowing_named(
+    raw_groups: Dataset,
+) -> None:
+    _ = raw_groups.convert_all_tracks()
+    recipe = _recipe(CONVERT, SPEED_OF_CONVERTED)
+
+    refused = plan_pipeline(
+        raw_groups, recipe, step_scopes={"convert": TRAIN}, refuse=False
+    )
+
+    assert _where(refused) == [("speed", "tracks")]
+    message = refused.problems[0].message
+    assert "1 entries of 'speed' are outside what 'convert' is asked for" in message
+    assert 'its step scope is {"groups":["train"]}' in message
+    assert "('test', 'e0')" in message
+
+    value, _tokens = _pasted(message)
+    plan = plan_pipeline(raw_groups, recipe, step_scopes=_scopes_of(value))
+    assert plan.problems == ()
+    assert plan.step("speed").coverage.target == {("train", "t0"), ("train", "t1")}
+
+
+# --- a request scope and a conversion step ----------------------------------
+
+
+def test_a_request_scope_over_two_of_three_entries_converts_those_two(
+    raw_groups: Dataset,
+) -> None:
+    scope = Scope(entries=[("train", "t0"), ("test", "e0")])
+    recipe = _recipe(CONVERT)
+
+    plan = plan_pipeline(raw_groups, recipe, scope=scope)
+
+    step = plan.step("convert")
+    assert plan.problems == ()
+    assert step.selected_entries == (("test", "e0"), ("train", "t0"))
+    assert step.coverage.target == {("train", "t0"), ("test", "e0")}
+    assert step.spec.entries == Scope(entries=[("test", "e0"), ("train", "t0")])
+
+    _ = run_pipeline(raw_groups, recipe, scope=scope)
+
+    assert _converted(raw_groups) == {("train", "t0"), ("test", "e0")}
+    assert plan_pipeline(raw_groups, recipe, scope=scope).step("convert").is_complete
+
+
+def test_an_unset_request_scope_converts_all_three_entries(
+    raw_groups: Dataset,
+) -> None:
+    recipe = _recipe(CONVERT)
+
+    for scope in (None, Scope()):
+        plan = plan_pipeline(raw_groups, recipe, scope=scope)
+        step = plan.step("convert")
+        assert step.selected_entries == ()
+        assert step.spec.entries.is_unset
+        assert len(step.coverage.target) == 3
+
+    _ = run_pipeline(raw_groups, recipe)
+
+    assert len(_converted(raw_groups)) == 3
+
+
+def test_a_request_scope_through_a_request_narrows_a_conversion(
+    raw_groups: Dataset,
+) -> None:
+    request = Request(
+        request_id="r", recipe_digest="d", scope=TRAIN, owner="", created_at=""
+    )
+
+    plan = plan_pipeline(raw_groups, _recipe(CONVERT), request=request)
+
+    assert plan.step("convert").selected_entries == (("train", "t0"), ("train", "t1"))
+
+
+def test_a_request_scope_and_a_step_scope_convert_the_entries_both_select(
+    raw_groups: Dataset,
+) -> None:
+    recipe = _recipe(CONVERT)
+    step_scope = Scope(sequences=["t1", "e0"])
+
+    plan = plan_pipeline(
+        raw_groups, recipe, scope=TRAIN, step_scopes={"convert": step_scope}
+    )
+
+    step = plan.step("convert")
+    assert plan.problems == ()
+    assert step.selected_entries == (("train", "t1"),)
+    assert step.coverage.target == {("train", "t1")}
+
+    _ = run_pipeline(
+        raw_groups, recipe, scope=TRAIN, step_scopes={"convert": step_scope}
+    )
+
+    assert _converted(raw_groups) == {("train", "t1")}
+
+
+def test_a_request_scope_by_entries_and_a_step_scope_by_groups_intersect(
+    raw_groups: Dataset,
+) -> None:
+    scope = Scope(entries=[("train", "t0"), ("test", "e0")])
+
+    plan = plan_pipeline(
+        raw_groups, _recipe(CONVERT), scope=scope, step_scopes={"convert": TEST}
+    )
+
+    assert plan.step("convert").selected_entries == (("test", "e0"),)
+
+
+def test_a_request_scope_by_groups_converts_its_raw_entries_without_tracks(
+    raw_groups: Dataset,
+) -> None:
+    """A dataset with no tracks has an empty tracks universe to enumerate."""
+    recipe = _recipe(CONVERT, SPEED_OF_CONVERTED)
+
+    plan = plan_pipeline(raw_groups, recipe, scope=TRAIN)
+
+    assert plan.problems == ()
+    assert plan.step("convert").selected_entries == (("train", "t0"), ("train", "t1"))
+    assert plan.step("convert").coverage.target == {("train", "t0"), ("train", "t1")}
+
+    _ = run_pipeline(raw_groups, recipe, scope=TRAIN)
+
+    assert _converted(raw_groups) == {("train", "t0"), ("train", "t1")}
+
+
+def test_a_request_scope_by_groups_converts_entries_imported_after_the_tracks(
+    raw_groups: Dataset,
+) -> None:
+    _ = raw_groups.convert_all_tracks()
+    add_trex_groups(raw_groups, {"train": ["t2"], "test": ["e1"]})
+    recipe = _recipe(CONVERT)
+
+    plan = plan_pipeline(raw_groups, recipe, scope=TRAIN)
+
+    step = plan.step("convert")
+    assert step.selected_entries == (("train", "t0"), ("train", "t1"), ("train", "t2"))
+    assert step.coverage.missing == {("train", "t2")}
+
+    _ = run_pipeline(raw_groups, recipe, scope=TRAIN)
+
+    assert _converted(raw_groups) == {
+        ("train", "t0"),
+        ("train", "t1"),
+        ("train", "t2"),
+        ("test", "e0"),
+    }
+
+
+def test_a_request_scope_selecting_no_raw_row_is_refused_at_the_conversion_step(
+    raw_groups: Dataset,
+) -> None:
+    scope = Scope(groups=["absent"])
+
+    plan = plan_pipeline(raw_groups, _recipe(CONVERT), scope=scope, refuse=False)
+
+    assert _where(plan) == [("convert", "scope")]
+    message = plan.problems[0].message
+    assert message.startswith("the request scope selects no raw row")
+    assert "step scope" not in message
+    with pytest.raises(RecipeRefused, match="the request scope selects no raw row"):
+        _ = plan_pipeline(raw_groups, _recipe(CONVERT), scope=scope)
+    with pytest.raises(RecipeRefused, match="the request scope selects no raw row"):
+        _ = plan_pipeline(
+            raw_groups,
+            _recipe(CONVERT),
+            scope=Scope(entries=[("train", "absent")]),
+        )
+
+
+def test_a_request_scope_and_a_step_scope_selecting_no_raw_row_together_are_refused(
+    raw_groups: Dataset,
+) -> None:
+    plan = plan_pipeline(
+        raw_groups,
+        _recipe(CONVERT),
+        scope=TRAIN,
+        step_scopes={"convert": TEST},
+        refuse=False,
+    )
+
+    assert _where(plan) == [("convert", "step_scopes.convert")]
+    assert "request scope and the step scope together" in plan.problems[0].message
+
+
+def test_a_step_scope_alone_selecting_no_raw_row_is_not_blamed_on_the_request(
+    raw_groups: Dataset,
+) -> None:
+    plan = plan_pipeline(
+        raw_groups,
+        _recipe(CONVERT),
+        scope=TRAIN,
+        step_scopes={"convert": Scope(groups=["absent"])},
+        refuse=False,
+    )
+
+    assert _where(plan) == [("convert", "step_scopes.convert")]
+    assert plan.problems[0].message.startswith("selects no raw row")
+
+
+def test_a_request_scope_over_a_row_naming_none_plans_while_the_file_can_be_read(
+    tmp_path: Path,
+) -> None:
+    """A scope by sequences alone cannot bound the group of a file of several."""
+    ds = calms21_dataset(tmp_path / "ds", {"train": {"a": {"s1": 4}}})
+    recipe = _recipe({**CONVERT, "params": {"source_format": "calms21_npy"}})
+    scope = Scope(sequences=["absent"])
+
+    plan = plan_pipeline(ds, recipe, scope=scope)
+
+    assert plan.problems == ()
+    assert plan.step("convert").spec.entries == scope
+
+
+@pytest.mark.parametrize("by", ["request", "step"])
+def test_a_scope_that_leaves_every_file_naming_no_sequence_unread_is_refused(
+    tmp_path: Path, by: str
+) -> None:
+    ds = calms21_dataset(tmp_path / "ds", {"train": {"a": {"s1": 4}}})
+    recipe = _recipe({**CONVERT, "params": {"source_format": "calms21_npy"}})
+    scope = Scope(groups=["absent"])
+    file_group = next(
+        iter(ds.track_conversion_sources("calms21_npy").file_groups.values())
+    )
+    assert file_group == "train"
+
+    plan = plan_pipeline(
+        ds,
+        recipe,
+        scope=scope if by == "request" else None,
+        step_scopes={"convert": scope} if by == "step" else None,
+        refuse=False,
+    )
+
+    expected = ("convert", "scope" if by == "request" else "step_scopes.convert")
+    assert _where(plan) == [expected]
+    message = plan.problems[0].message
+    assert "selects no raw row of the format that names a sequence" in message
+    assert "no file that names none" in message
+    assert ("the request scope" in message) is (by == "request")
+
+
+def test_a_scope_that_selects_the_group_of_a_file_naming_no_sequence_plans(
+    tmp_path: Path,
+) -> None:
+    ds = calms21_dataset(tmp_path / "ds", {"train": {"a": {"s1": 4}}})
+    recipe = _recipe({**CONVERT, "params": {"source_format": "calms21_npy"}})
+
+    plan = plan_pipeline(ds, recipe, scope=TRAIN)
+
+    assert plan.problems == ()
+    assert plan.step("convert").spec.entries == TRAIN

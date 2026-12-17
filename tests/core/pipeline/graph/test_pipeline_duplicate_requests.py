@@ -25,10 +25,12 @@ from mosaic.core.pipeline.graph import (
     BoundRef,
     DeclarationCatalog,
     DuplicateRequest,
+    IdentityUnresolved,
     Plan,
     Recipe,
     OpenDuplicate,
     Request,
+    asked_of,
     execute_step,
     computed_runs,
     computes_path,
@@ -46,15 +48,20 @@ from mosaic.core.pipeline.graph import (
 )
 from mosaic.core.pipeline.graph import request as request_module
 from mosaic.core.pipeline.graph.digest import document_digest
+from mosaic.core.pipeline.graph.plan import ConversionAdds
 from mosaic.core.pipeline.inventory.cache import InventoryCache
+from mosaic.core.pipeline.tracks_index import read_tracks_index
 from mosaic.core.scope import Scope
 from mosaic.runlog import JsonlRunLog, run_log_path
 from tests.helpers import (
     CHAIN_RECIPE,
     CONVERT_TRACKS_STEP,
     SPEED_RECIPE,
+    SPEED_OF_CONVERTED_STEP,
+    add_raw_track_files,
     add_tracks_variant,
     calms21_dataset,
+    converting_recipe,
     exited_pid,
     invoke_json,
     make_dataset,
@@ -62,6 +69,7 @@ from tests.helpers import (
     run_speed,
     speed_recipe,
     speed_recipe_stepping,
+    trex_groups_dataset,
     write_driver_lease,
 )
 
@@ -608,23 +616,152 @@ def test_per_entry_runs_over_disjoint_step_scopes_are_not_reported(
     assert second.duplicates == ()
 
 
-def test_an_op_taking_no_scope_is_reported_under_disjoint_request_scopes(
+def test_an_unscoped_conversion_is_a_duplicate_over_any_entries(
     tmp_path: Path,
 ) -> None:
-    """A conversion writes every entry its files hold, whatever the scope."""
+    """A conversion that no scope narrows writes every entry its files hold."""
+    raw = trex_groups_dataset(tmp_path / "raw", TREX_GROUPS)
+    first = submit_request(raw, _converting())
+
+    second = submit_request(raw, _converting())
+    third = submit_request(raw, _converting(), step_scopes={"convert": TRAIN})
+
+    assert second.duplicates == (
+        OpenDuplicate(first.request.request_id, steps=("convert",)),
+    )
+    assert third.duplicates == (
+        OpenDuplicate(second.request.request_id, steps=("convert",)),
+        OpenDuplicate(first.request.request_id, steps=("convert",)),
+    )
+
+
+def test_a_conversion_op_taking_no_scope_is_reported_under_disjoint_request_scopes(
+    tmp_path: Path,
+) -> None:
+    """A labels conversion writes every entry its files hold, whatever the scope."""
     raw = calms21_dataset(
         tmp_path / "raw", {"train": {"a": {"s1": 30}}, "test": {"a": {"s2": 30}}}
     )
     converting = Recipe.model_validate(
-        {"schema_version": 1, "name": "convert", "steps": [CONVERT_TRACKS_STEP]}
+        {
+            "schema_version": 1,
+            "name": "convert",
+            "steps": [
+                {
+                    "id": "labels",
+                    "type": "op",
+                    "kind": "convert-labels",
+                    "params": {"kind": "behavior", "source_format": "calms21_npy"},
+                }
+            ],
+        }
     )
     first = submit_request(raw, converting, scope=Scope(groups=["train"]))
 
     second = submit_request(raw, converting, scope=Scope(groups=["test"]))
 
     assert second.duplicates == (
-        OpenDuplicate(first.request.request_id, steps=("tracks",)),
+        OpenDuplicate(first.request.request_id, steps=("labels",)),
     )
+
+
+TREX_CONVERT: dict[str, JsonValue] = {
+    "id": "convert",
+    "type": "op",
+    "kind": "convert-tracks",
+    "params": {"source_format": "trex_npz"},
+}
+TREX_GROUPS = {"train": ["t0", "t1"], "test": ["e0"]}
+TRAIN = Scope(groups=["train"])
+TEMPLATES_AFTER_SPEED: dict[str, JsonValue] = {
+    "id": "templates",
+    "type": "feature",
+    "feature": "extract-templates",
+    "inputs": [{"step": "speed"}],
+    "params": {"n_templates": 4},
+}
+
+
+def _converting(*steps: dict[str, JsonValue]) -> Recipe:
+    return Recipe.model_validate(
+        {"schema_version": 1, "name": "convert", "steps": [TREX_CONVERT, *steps]}
+    )
+
+
+def test_a_scoped_conversion_is_asked_for_the_entries_its_scope_selects(
+    tmp_path: Path,
+) -> None:
+    raw = trex_groups_dataset(tmp_path / "raw", TREX_GROUPS)
+    recipe = _converting()
+
+    scoped = plan_pipeline(
+        raw, recipe, step_scopes={"convert": Scope(groups=["train"])}
+    )
+    unscoped = plan_pipeline(raw, recipe)
+
+    assert asked_of(scoped.step("convert"), scoped) == (
+        ("train", "t0"),
+        ("train", "t1"),
+    )
+    assert asked_of(unscoped.step("convert"), unscoped) == ()
+
+
+def test_a_scoped_conversion_over_a_row_naming_no_sequence_is_asked_without_raising(
+    tmp_path: Path,
+) -> None:
+    """The step holds a selector naming groups, which no entry list answers."""
+    raw = calms21_dataset(tmp_path / "raw", {"train": {"a": {"s1": 4}}})
+    add_raw_track_files(raw, named=["lone"])
+    recipe = Recipe.model_validate(
+        {
+            "schema_version": 1,
+            "name": "convert",
+            "steps": [{**CONVERT_TRACKS_STEP, "id": "convert"}],
+        }
+    )
+    scope = Scope(groups=["train", ""])
+
+    plan = plan_pipeline(raw, recipe, step_scopes={"convert": scope})
+
+    step = plan.step("convert")
+    assert step.spec.entries == scope
+    assert asked_of(step, plan) == step.selected_entries == (("", "lone"),)
+
+
+def test_a_step_after_a_scoped_conversion_that_writes_the_first_tracks_is_deferred(
+    tmp_path: Path,
+) -> None:
+    raw = calms21_dataset(tmp_path / "raw", {"train": {"a": {"s1": 30}}})
+    recipe = converting_recipe(SPEED_OF_CONVERTED_STEP, TEMPLATES_AFTER_SPEED)
+
+    plan = plan_pipeline(raw, recipe, step_scopes={"tracks": Scope(groups=["train"])})
+
+    assert plan.problems == ()
+    assert plan.scope == frozenset()
+    converting = plan.step("tracks")
+    assert converting.run_id == raw.track_conversion_variant("calms21_npy")
+    assert not isinstance(converting.reason, IdentityUnresolved)
+    templates = plan.step("templates")
+    assert templates.run_id is None
+    assert isinstance(templates.reason, IdentityUnresolved)
+    assert templates.reason.step == "tracks"
+
+
+def test_a_scoped_conversion_adds_its_entries_without_joining_the_tracks_universe(
+    tmp_path: Path,
+) -> None:
+    raw = trex_groups_dataset(tmp_path / "raw", TREX_GROUPS)
+    _ = raw.convert_all_tracks(scope=Scope(groups=["train"]))
+    recipe = _converting()
+    scope = Scope(groups=["test"])
+
+    scoped = plan_pipeline(raw, recipe, step_scopes={"convert": scope})
+    unscoped = plan_pipeline(raw, recipe)
+
+    assert scoped.scope == unscoped.scope == {("train", "t0"), ("train", "t1")}
+    assert scoped.conversion_adds == {
+        "convert": ConversionAdds(entries=frozenset({("test", "e0")}), unnamed_files=0)
+    }
 
 
 def test_a_duplicate_names_three_steps_and_counts_the_rest() -> None:
@@ -636,3 +773,83 @@ def test_a_duplicate_names_three_steps_and_counts_the_rest() -> None:
         "steps": ["a", "b", "c"],
         "steps_omitted": 2,
     }
+
+
+def test_requests_scoping_a_conversion_to_disjoint_entries_are_not_duplicates(
+    tmp_path: Path,
+) -> None:
+    raw = trex_groups_dataset(tmp_path / "raw", TREX_GROUPS)
+    recipe = _converting()
+    first_scope = Scope(entries=[("train", "t0")])
+    second_scope = Scope(entries=[("test", "e0")])
+    first = submit_request(raw, recipe, scope=first_scope, refuse_duplicates=True)
+
+    second = submit_request(raw, recipe, scope=second_scope, refuse_duplicates=True)
+
+    assert second.duplicates == ()
+    assert first.plan.step("convert").run_id == second.plan.step("convert").run_id
+    computes = load_computes(raw.base_dir, first.request.request_id) or []
+    assert [(run.step, run.whole) for run in computes] == [("convert", False)]
+    for submitted in (first, second):
+        outcome = execute_step(raw, submitted.request, "convert")
+        assert outcome.state == "ran"
+    frame = read_tracks_index(raw)
+    assert set(zip(frame["group"], frame["sequence"], strict=True)) == {
+        ("train", "t0"),
+        ("test", "e0"),
+    }
+    assert frame["run_id"].nunique() == 1
+
+
+def test_requests_scoping_a_conversion_to_disjoint_groups_are_not_duplicates(
+    tmp_path: Path,
+) -> None:
+    raw = trex_groups_dataset(tmp_path / "raw", TREX_GROUPS)
+    _ = submit_request(raw, _converting(), scope=TRAIN)
+
+    second = submit_request(
+        raw, _converting(), scope=Scope(groups=["test"]), refuse_duplicates=True
+    )
+
+    assert second.duplicates == ()
+
+
+def test_requests_scoping_a_conversion_to_overlapping_entries_are_duplicates(
+    tmp_path: Path,
+) -> None:
+    raw = trex_groups_dataset(tmp_path / "raw", TREX_GROUPS)
+    first = submit_request(raw, _converting(), scope=TRAIN)
+
+    with pytest.raises(DuplicateRequest) as raised:
+        _ = submit_request(
+            raw,
+            _converting(),
+            scope=Scope(entries=[("train", "t1"), ("test", "e0")]),
+            refuse_duplicates=True,
+        )
+
+    detail = error_envelope(raised.value).detail
+    assert detail is not None
+    assert detail["duplicates"] == [
+        {
+            "request_id": first.request.request_id,
+            "steps": ["convert"],
+            "steps_omitted": 0,
+        }
+    ]
+
+
+def test_a_conversion_scoped_by_a_step_scope_alone_compares_that_scope(
+    tmp_path: Path,
+) -> None:
+    raw = trex_groups_dataset(tmp_path / "raw", TREX_GROUPS)
+    _ = submit_request(raw, _converting(), step_scopes={"convert": TRAIN})
+
+    disjoint = submit_request(
+        raw,
+        _converting(),
+        step_scopes={"convert": Scope(groups=["test"])},
+        refuse_duplicates=True,
+    )
+
+    assert disjoint.duplicates == ()

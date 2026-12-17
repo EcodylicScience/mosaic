@@ -1,10 +1,11 @@
 """What a conversion step has left to convert, read from the raw index.
 
-A recipe plans ``convert-tracks`` with no scope, so a plan measuring it against
-the tables the dataset holds would read a conversion that stopped part way as
-complete. Its work is the raw rows of its format, so the plan measures it against
-them: each entry that the rows name, and each raw file that names no sequence, is
-held when a table of the step's variant answers for it.
+A recipe plans ``convert-tracks`` over every raw row of its format unless a step
+scope narrows it, so a plan measuring it against the tables the dataset holds would
+read a conversion that stopped part way as complete. Its work is the raw rows of its
+format, so the plan measures it against them: each entry that the rows name, and each
+raw file that names no sequence, is held when a table of the step's variant answers
+for it. A step scope narrows the entries the rows name to those it selects.
 
 A held entry that a raw row of the format names, and whose table was made from
 sources that have since changed, is missing again. The comparison is the one a
@@ -38,6 +39,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from mosaic.core.dataset import unnamed_file_selected
 from mosaic.core.entry import Entry
 from mosaic.core.pipeline.inventory.scan import existing_tracks_records
 from mosaic.core.pipeline.labels_index import (
@@ -49,6 +51,7 @@ from mosaic.core.pipeline.labels_index import (
     recorded_label_sources,
 )
 from mosaic.core.pipeline.tracks_index import tracks_rows
+from mosaic.core.scope import Scope
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
@@ -86,14 +89,27 @@ class ConversionRemainder:
 
 
 def conversion_remainder(
-    ds: Dataset, params: ConvertTracksParams, variant: str
+    ds: Dataset,
+    params: ConvertTracksParams,
+    variant: str,
+    scope: Scope | None = None,
 ) -> ConversionRemainder:
     """Measure the raw rows of *params*' format against the tables of *variant*.
+
+    A *scope* that is set narrows the measure to the entries it selects among the
+    rows that name a sequence. A file that names none stays unless the scope can
+    select no entry of its group (:func:`~mosaic.core.dataset.unnamed_file_selected`,
+    the test the conversion applies before it reads the file), because only
+    reading it lists its entries.
 
     Reads the raw index, the per-sequence compositions and the tracks rows of
     *ds* and its links, and writes nothing.
     """
     sources = ds.track_conversion_sources(params.source_format)
+    entries = sources.entries
+    if scope is not None and not scope.is_unset:
+        selects = scope.selecting()
+        entries = frozenset(entry for entry in entries if selects(entry))
     frame = tracks_rows(ds)
     frame = frame.loc[
         frame["run_id"] == variant, ["group", "sequence", "abs_path", "source_abs_path"]
@@ -107,9 +123,15 @@ def conversion_remainder(
         for record in records
         if record.get("source_abs_path")
     }
-    pending = [file for file in sources.files if file not in held_sources]
+    pending = [
+        file
+        for file in sources.files
+        if file not in held_sources
+        and unnamed_file_selected(
+            scope, params.source_format, sources.file_groups[file], params.group_from
+        )
+    ]
     unconverted = stand_ins(ds, pending)
-    entries = sources.entries
     facts = ds.conversion_facts({variant}, bounded_listed=False)
     stale = frozenset(
         entry

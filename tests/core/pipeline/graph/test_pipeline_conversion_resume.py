@@ -30,6 +30,7 @@ from mosaic.core.pipeline.graph import (
     submit_request,
 )
 from mosaic.core.pipeline.convert_ops import ConvertTracksParams
+from mosaic.core.scope import Scope
 from mosaic.core.pipeline.graph.conversion_remainder import (
     conversion_remainder,
     stand_ins,
@@ -154,6 +155,40 @@ def test_a_resubmit_converts_only_the_remainder(tmp_path: Path) -> None:
     assert len(after) == RAW_FILES
     assert all(after[path] == stamp for path, stamp in before.items())
     assert plan_pipeline(ds, recipe).step("convert").is_complete
+
+
+def test_a_scoped_conversion_that_stopped_part_way_resumes_within_its_scope(
+    tmp_path: Path,
+) -> None:
+    ds = _trex_dataset(tmp_path / "ds")
+    scope = Scope(sequences=[f"s{number:02d}" for number in range(CONVERTED + 2)])
+    recipe = _convert_recipe("trex_npz")
+    try:
+        _ = ds.convert_all_tracks(
+            source_format="trex_npz",
+            scope=scope,
+            cancel_check=_stop_after(CONVERTED),
+        )
+    except _Stop:
+        pass
+    assert len(read_tracks_index(ds)) == CONVERTED
+    before = _table_stamps(ds)
+
+    pending = plan_pipeline(ds, recipe, step_scopes={"convert": scope}).step("convert")
+
+    assert not pending.is_complete
+    assert len(pending.coverage.target) == CONVERTED + 2
+    assert len(pending.coverage.missing) == 2
+
+    run = run_pipeline(ds, recipe, step_scopes={"convert": scope})
+
+    assert [outcome.state for outcome in run.outcomes] == ["ran"]
+    assert len(read_tracks_index(ds)) == CONVERTED + 2
+    after = _table_stamps(ds)
+    assert all(after[path] == stamp for path, stamp in before.items())
+    done = plan_pipeline(ds, recipe, step_scopes={"convert": scope}).step("convert")
+    assert done.is_complete
+    assert not plan_pipeline(ds, recipe).step("convert").is_complete
 
 
 def test_a_finished_conversion_plans_complete(tmp_path: Path) -> None:

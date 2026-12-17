@@ -670,7 +670,10 @@ def computed_runs(plan: Plan) -> list[ComputedRun]:
     run. A step below it shows drift only once that run records new cells and is
     not listed. The GPU lease gives it a card through its
     ancestor's run. A feature that fits or names its run by its entries, and an
-    op that takes no scope, computes its run whole (``ComputedRun.whole``).
+    op that takes no scope, computes its run whole (``ComputedRun.whole``). A
+    ``convert-tracks`` step that the request's scope or its step scope narrows
+    does not (:func:`~.plan.takes_no_entries`), so two requests converting
+    disjoint entries into one variant are not duplicates.
 
     A complete step whose entries fail their feature's own output check also
     computes, but it is not listed: finding those entries reads each entry's

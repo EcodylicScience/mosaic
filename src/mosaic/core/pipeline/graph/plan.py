@@ -55,7 +55,7 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, ClassVar, Final, Literal, cast
 
 from mosaic.core.annotations.behavior_events import BEHAVIOR_SERIES
-from mosaic.core.dataset import LinkUnreachableError
+from mosaic.core.dataset import LinkUnreachableError, unnamed_file_selected
 from mosaic.core.filter_bounds import TimeWindow
 from mosaic.core.label_converter import TracksPlacementRefused
 from mosaic.core.media.facts_columns import AnalysisDerivativeMissingError
@@ -458,6 +458,12 @@ class PlannedStep:
             it is a step the request binds to a run or is itself unread
             (:func:`~.topo.unread_steps`). The step is not computed and is recorded
             as settled, whatever its coverage.
+        selected_entries: For a ``convert-tracks`` step that a scope narrows, the
+            entries that scope selects among the raw rows of the step's format
+            that name a sequence, sorted. ``spec.entries`` holds what the op is
+            handed, which is the selector itself when a row of the format names
+            no sequence. Empty for every other step, and for a conversion that no
+            scope narrows.
     """
 
     step_id: str
@@ -490,6 +496,7 @@ class PlannedStep:
     temporal_reach: Reach = UNDECLARED
     pairs: PairRead | None = None
     unread: bool = False
+    selected_entries: tuple[Entry, ...] = ()
 
     @property
     def drift_work(self) -> tuple[Entry, ...]:
@@ -749,8 +756,9 @@ def plans_without_scope(kind: str) -> bool:
 
     An op declaring ``scope_takes = "none"`` reads no entry. One declaring
     ``entries_from_sources`` writes the entries of its own raw sources, which
-    nothing enumerates before it runs. A scope given to such an op alone narrows
-    what it reads, and a recipe never gives it one.
+    nothing enumerates before it runs. A scope given to such an op alone
+    narrows what it reads, and only a step scope or the request's scope gives
+    it one in a recipe.
     """
     op_cls = op_class_for_kind(kind)
     return op_cls is not None and (
@@ -758,12 +766,34 @@ def plans_without_scope(kind: str) -> bool:
     )
 
 
+def _reads_raw_sources(kind: str) -> bool:
+    """Whether op *kind* declares ``entries_from_sources``."""
+    op_cls = op_class_for_kind(kind)
+    return op_cls is not None and op_cls.entries_from_sources
+
+
+def _is_scoped_conversion(planned: PlannedStep) -> bool:
+    """Whether *planned* is an op reading its raw sources that a scope narrows."""
+    return (
+        planned.kind == "op"
+        and _reads_raw_sources(planned.spec.op_kind)
+        and not planned.spec.entries.is_unset
+    )
+
+
 def takes_no_entries(planned: PlannedStep) -> bool:
     """Whether a recipe plans *planned* as an op with no scope.
 
-    See :func:`plans_without_scope`.
+    An op of ``scope_takes = "none"`` is always planned so. An op that declares
+    ``entries_from_sources`` is planned so while neither the request's scope nor
+    its step's scope is set, and covers the entries they select once one is. See
+    :func:`plans_without_scope`.
     """
-    return planned.kind == "op" and plans_without_scope(planned.spec.op_kind)
+    return (
+        planned.kind == "op"
+        and plans_without_scope(planned.spec.op_kind)
+        and not _is_scoped_conversion(planned)
+    )
 
 
 def asked_of(planned: PlannedStep, plan: Plan) -> tuple[Entry, ...]:
@@ -777,11 +807,14 @@ def asked_of(planned: PlannedStep, plan: Plan) -> tuple[Entry, ...]:
     truthy, and testing the selector itself keeps the whole-scope answer from
     ever being given.
 
-    An op that :func:`plans_without_scope` is the one step that computes no
+    An op that :func:`takes_no_entries` is the one step that computes no
     entry, and it returns ``()``. Its unset selector means it covers none of
-    them, inverting the rule above. The callers of this function query the
-    failure store by entry, and reading the whole plan scope here would
-    quarantine a training step over entries it never touched.
+    them, inverting the rule above. A ``convert-tracks`` step that a scope
+    narrows returns the entries that scope selects among its raw rows
+    (:attr:`PlannedStep.selected_entries`), and reads no ``spec.entries``. The
+    callers of this function query the failure store by entry, and reading the
+    whole plan scope here would quarantine a training step over entries it never
+    touched.
 
     A selector naming groups or sequences is refused. ``plan_pipeline``
     enumerates one against the tracks universe before any step is planned, and
@@ -794,6 +827,8 @@ def asked_of(planned: PlannedStep, plan: Plan) -> tuple[Entry, ...]:
     """
     if takes_no_entries(planned):
         return ()
+    if _is_scoped_conversion(planned):
+        return planned.selected_entries
     entries = planned.spec.entries
     if entries.groups is not None or entries.sequences is not None:
         raise ValueError(
@@ -1260,9 +1295,10 @@ def plan_pipeline(
                 scope=narrowing,
                 bound=exempt,
             )
-        # A converter of raw files is planned with no scope and writes whatever
-        # entries its files hold. Those entries need not have media. The media
-        # universe is therefore not its target, as it is a tracker's.
+        # A converter of raw files writes whatever entries its files hold,
+        # narrowed only by its step scope and the request's scope. Those
+        # entries need not have media. The media universe is therefore not its
+        # target, as it is a tracker's.
         unscoped_writers = frozenset(
             name
             for name, declared in catalog.entries.items()
@@ -1284,6 +1320,7 @@ def plan_pipeline(
         if step_scopes is None:
             step_scopes = request.step_scopes if request is not None else {}
         narrowed = dict(step_scopes)
+        scoped_conversions = _scoped_conversions(ds, recipe, narrowing, narrowed)
 
         held = InventoryCache(ds) if inventory is None else inventory
         if revalidate:
@@ -1330,6 +1367,7 @@ def plan_pipeline(
                 scorings=scorings,
                 levels=levels,
                 asks_currency=currency_of is None or step.id in currency_of,
+                scoped=scoped_conversions.get(step.id),
             )
             if (
                 isinstance(step, FeatureStepSpec)
@@ -1467,6 +1505,7 @@ def plan_pipeline(
                 catalog=catalog,
                 bind=bind,
                 deferred=deferred_by,
+                scoped=scoped_conversions,
             )
         )
         problems.extend(_bind_problems(ds, recipe, planned, bind))
@@ -1573,6 +1612,7 @@ def _plan_step(
     scorings: _ScoringSource,
     levels: _InputLevels,
     asks_currency: bool = True,
+    scoped: _ScopedConversion | None = None,
 ) -> PlannedStep:
     """Resolve one step against everything the walk has already established.
 
@@ -1602,6 +1642,9 @@ def _plan_step(
     planned from, and *levels* the entity level of each step's output.
     *asks_currency* is whether an op step is asked about its written tables
     (:func:`_op_currency`).
+    *scoped* is what the step's scope makes of a ``convert-tracks`` step
+    (:func:`_scoped_conversion`), ``None`` for any other step and for a
+    conversion no scope narrows.
     """
     pairs: Literal["once"] | None = "once" if pair_read == "once" else None
     declared = catalog[step.feature if isinstance(step, FeatureStepSpec) else step.kind]
@@ -1646,6 +1689,7 @@ def _plan_step(
                 resolved,
                 tracks_run_id=tracks_run_id,
                 pairs=pairs,
+                scoped=scoped,
             )
         )
         base = replace(resolution.step, reason=inherited)
@@ -1665,7 +1709,7 @@ def _plan_step(
             )
     elif isinstance(step, OpStepSpec):
         resolution = _resolve_op_step(
-            ds, recipe, step, target=target, resolved=resolved
+            ds, recipe, step, target=target, resolved=resolved, scoped=scoped
         )
         problems.extend(resolution.problems)
         base = resolution.step
@@ -1729,8 +1773,9 @@ def _plan_step(
             base.spec,
             entries=Scope()
             if pinned is not None
-            else _entries_for(step, resolution, target, view),
+            else _entries_for(step, resolution, target, view, scoped),
         ),
+        selected_entries=() if scoped is None else tuple(sorted(scoped.selected)),
         coverage=view.coverage,
         status=view.status,
         drift=view.drift,
@@ -2102,6 +2147,7 @@ def _unresolved(
     *,
     tracks_run_id: str | None = None,
     pairs: Literal["once"] | None = None,
+    scoped: _ScopedConversion | None = None,
 ) -> PlannedStep:
     """The record for a step whose identity nothing above it can supply.
 
@@ -2118,7 +2164,7 @@ def _unresolved(
         recipe,
         step.id,
         resolved,
-        entries=_op_scope(step.kind, target)
+        entries=_op_scope(step.kind, target, scoped=scoped)
         if isinstance(step, OpStepSpec)
         else Scope(),
         tracks_run_id=tracks_run_id,
@@ -2153,37 +2199,48 @@ def _step_scope_problems(
     catalog: DeclarationCatalog,
     bind: Mapping[str, BoundRef],
     deferred: str | None,
+    scoped: Mapping[str, _ScopedConversion],
 ) -> list[Problem]:
-    """What is wrong with the step scopes of a plan, at ``step_scopes.<id>``.
+    """The problems of a plan's scopes, at ``step_scopes.<id>`` or ``scope``.
 
-    A key naming no step, a scope on a step that takes none (an op that
-    :func:`plans_without_scope`, or a step a ``bind`` resolves), a scope naming
+    A refusal that the request scope alone causes is at ``scope``, and every
+    other one is at ``step_scopes.<id>``.
+
+    A key naming no step, a scope on a step that takes none (an op of
+    ``scope_takes = "none"``, or a step a ``bind`` resolves), a scope naming
     cameras, which a request refuses, and a scope that selects no entry are
-    refused. The last is skipped while a conversion of
-    this graph defers the entries, and the step refuses it when it runs. A
-    step reading another's entries through ``inputs`` or ``tracks`` must be
-    planned over a subset of that step's target, at the place it reads it. A
-    params reference and ``after`` carry no entry rule: a test-scoped step may
-    read a model fitted on the training entries.
+    refused. The last is skipped while a conversion of this graph defers the
+    entries, and the step refuses it when it runs. A ``convert-tracks`` step
+    takes a scope, which selects among the raw rows of its format and not among
+    the plan's entries. The request scope and the step scope narrow it together
+    (:func:`_scoped_conversion`), and it is refused, naming the scope that does
+    it, when they select no raw row that names a sequence and no raw file that
+    names none can be read under them
+    (:func:`~mosaic.core.dataset.unnamed_file_selected`). A scope that can
+    select an entry of such a file leaves the file to the run, which refuses
+    the scope if the file's entries fall outside it. A step reading another's
+    entries through ``inputs`` or ``tracks`` must be planned over a subset of
+    that step's target, at the place it reads it. A params reference and
+    ``after`` carry no entry rule: a test-scoped step may read a model fitted
+    on the training entries.
     """
-    if not step_scopes:
-        return []
     found: list[Problem] = []
     steps = {step.id: step for step in recipe.steps}
+    for step_id in sorted(scoped):
+        refusal = _unreadable_conversion(step_id, scoped[step_id])
+        if refusal is not None:
+            found.append(refusal)
     for step_id in sorted(step_scopes):
         where = f"step_scopes.{step_id}"
         step = steps.get(step_id)
         if step is None:
             found.append(Problem("", where, f"no step {step_id!r} in this recipe"))
             continue
-        if isinstance(step, OpStepSpec) and plans_without_scope(step.kind):
-            if catalog.entries[step.kind].scope_takes == "none":
-                message = f"{step.kind} takes no entry scope, so it cannot be narrowed"
-            else:
-                message = (
-                    f"{step.kind} converts every entry of its raw sources in a "
-                    "recipe, so it cannot be narrowed"
-                )
+        if (
+            isinstance(step, OpStepSpec)
+            and catalog.entries[step.kind].scope_takes == "none"
+        ):
+            message = f"{step.kind} takes no entry scope, so it cannot be narrowed"
             found.append(Problem(step_id, where, message))
             continue
         if step_id in bind:
@@ -2197,6 +2254,9 @@ def _step_scope_problems(
             )
             found.append(Problem(step_id, where, message))
             continue
+        if isinstance(step, OpStepSpec) and _reads_raw_sources(step.kind):
+            # Reported above, with every conversion step a scope narrows.
+            continue
         if not planned[step_id].coverage.target and deferred is None:
             message = (
                 "selects no entry of what the submission covers. A step scope "
@@ -2205,8 +2265,37 @@ def _step_scope_problems(
                 "whole dataset, and name entries or groups the dataset holds"
             )
             found.append(Problem(step_id, where, message))
-    found.extend(_input_coverage_problems(recipe, planned, step_scopes, bind))
+    if step_scopes:
+        found.extend(_input_coverage_problems(recipe, planned, step_scopes, bind))
     return found
+
+
+def _unreadable_conversion(step_id: str, scoped: _ScopedConversion) -> Problem | None:
+    """The problem of a conversion step whose scope selects nothing it can read.
+
+    Reported at the request scope when that scope alone selects nothing, and at
+    the step's scope otherwise. The message names the scope that selects nothing,
+    or both when only their intersection does.
+    """
+    if scoped.unreadable_by is None:
+        return None
+    subject, verb = {
+        "request": ("the request scope", "selects"),
+        "step": ("", "selects"),
+        "both": ("the request scope and the step scope together", "select"),
+    }[scoped.unreadable_by]
+    reason = (
+        "no file that names none can hold an entry of it, because each is filed "
+        "under a group that the scope leaves out"
+        if scoped.unnamed_rows
+        else "every raw row of the format names one"
+    )
+    message = (
+        f"{verb} no raw row of the format that names a sequence, and {reason}. "
+        "Name an entry, group or sequence that tracks_raw/index.csv holds"
+    )
+    where = "scope" if scoped.unreadable_by == "request" else f"step_scopes.{step_id}"
+    return Problem(step_id, where, f"{subject} {message}".strip())
 
 
 def _input_coverage_problems(
@@ -3055,6 +3144,7 @@ def _resolve_op_step(
     *,
     target: frozenset[Entry],
     resolved: Mapping[str, ResolvedStep],
+    scoped: _ScopedConversion | None = None,
 ) -> _Resolution:
     """One op step's identity, asked of the op rather than reconstructed.
 
@@ -3069,7 +3159,7 @@ def _resolve_op_step(
         recipe,
         step.id,
         resolved,
-        entries=_op_scope(step.kind, target),
+        entries=_op_scope(step.kind, target, scoped=scoped),
     )
     params = build_step_op_params(spec)
     try:
@@ -3352,7 +3442,9 @@ def conversion_view(
         convert_params = ConvertTracksParams.model_validate(params)
     except ValueError:
         return view, None
-    remainder = conversion_remainder(ds, convert_params, base.run_id)
+    remainder = conversion_remainder(
+        ds, convert_params, base.run_id, scope=base.spec.entries
+    )
     target = view.coverage.target | remainder.target
     coverage = Coverage[Entry](target=target, present=target - remainder.missing)
     record = inv.record(base.artifact) if base.artifact is not None else None
@@ -3862,10 +3954,148 @@ def _extraction_cameras(
     return {entry: frozenset(names) for entry, names in cameras.items()}
 
 
+_Narrower = Literal["request", "step", "both"]
+"""Which scope of a conversion step selects nothing it can read."""
+
+
+@dataclass(frozen=True, slots=True)
+class _ScopedConversion:
+    """What a request scope and a step scope make of a ``convert-tracks`` step.
+
+    Attributes:
+        handed: The scope the op is handed, the effective scope of the step. The
+            entries *selected* names, or the effective scope itself when a raw
+            row of the format names no sequence, because only reading such a
+            file lists its entries.
+        selected: The entries the effective scope selects among the raw rows of
+            the format that name a sequence.
+        unnamed_rows: Whether a raw row of the format names no sequence.
+        unreadable_by: ``None`` when the effective scope selects a raw row that
+            names a sequence or leaves a file that names none to be read. Else
+            the scope that selects nothing the run can read: the request scope,
+            the step scope, or ``"both"`` when only the two together do.
+    """
+
+    handed: Scope
+    selected: frozenset[Entry]
+    unnamed_rows: bool
+    unreadable_by: _Narrower | None = None
+
+
+def _scoped_conversions(
+    ds: Dataset,
+    recipe: Recipe,
+    request_scope: Scope | None,
+    step_scopes: Mapping[str, Scope],
+) -> dict[str, _ScopedConversion]:
+    """What the request scope and each step scope make of every conversion step."""
+    found: dict[str, _ScopedConversion] = {}
+    for step in recipe.steps:
+        if isinstance(step, OpStepSpec):
+            scoped = _scoped_conversion(
+                ds, step, request_scope, step_scopes.get(step.id)
+            )
+            if scoped is not None:
+                found[step.id] = scoped
+    return found
+
+
+def _scoped_conversion(
+    ds: Dataset,
+    step: OpStepSpec,
+    request_scope: Scope | None,
+    step_scope: Scope | None,
+) -> _ScopedConversion | None:
+    """Resolve a request scope and a step scope against a conversion's raw rows.
+
+    The effective scope is what both select, and either alone narrows it. It
+    resolves as :func:`~mosaic.core.pipeline.ops.resolve_op_scope` resolves a
+    scope for an op that reads its raw sources: against those rows and not the
+    media index, which a dataset with no tracks lacks and which leaves out every
+    raw entry not yet converted. ``None`` for a step of an op that does not read
+    its raw sources, for a step that neither scope narrows, and for a step whose
+    params do not build, which reports its own problem.
+    """
+    if not _reads_raw_sources(step.kind):
+        return None
+    narrowers = [
+        (name, scope)
+        for name, scope in (("request", request_scope), ("step", step_scope))
+        if scope is not None and not scope.is_unset
+    ]
+    if not narrowers:
+        return None
+    try:
+        params = ConvertTracksParams.model_validate(step.params)
+    except ValueError:
+        return None
+    sources = ds.track_conversion_sources(params.source_format)
+
+    def selected_by(scope: Scope) -> frozenset[Entry]:
+        selects = resolve_op_scope(ds, ConvertTracksOp, scope).selector.selecting()
+        return frozenset(entry for entry in sources.entries if selects(entry))
+
+    def reads_a_file(scope: Scope) -> bool:
+        return any(
+            unnamed_file_selected(
+                scope,
+                params.source_format,
+                sources.file_groups[file],
+                params.group_from,
+            )
+            for file in sources.files
+        )
+
+    effective = narrowers[0][1]
+    for _, scope in narrowers[1:]:
+        effective = _both_select(effective, scope)
+    selected = selected_by(effective)
+    unreadable_by: _Narrower | None = None
+    if not selected and not reads_a_file(effective):
+        alone = [
+            name
+            for name, scope in narrowers
+            if not selected_by(scope) and not reads_a_file(scope)
+        ]
+        unreadable_by = (
+            "both" if not alone else "request" if "request" in alone else "step"
+        )
+    unnamed_rows = bool(sources.files)
+    handed = effective if unnamed_rows else Scope(entries=sorted(selected))
+    return _ScopedConversion(
+        handed=handed,
+        selected=selected,
+        unnamed_rows=unnamed_rows,
+        unreadable_by=unreadable_by,
+    )
+
+
+def _both_select(first: Scope, second: Scope) -> Scope:
+    """The selector of the entries that *first* and *second* both select.
+
+    A scope naming entries keeps those that the other selects. Two scopes of
+    groups and sequences intersect field by field, ``None`` standing for every
+    name, so an empty list selects none.
+    """
+    named, other = (first, second) if first.entries is not None else (second, first)
+    if named.entries is not None:
+        selects = other.selecting()
+        return Scope(
+            entries=sorted(
+                entry for entry in (named.entry_pairs or ()) if selects(entry)
+            )
+        )
+    return Scope(
+        groups=_both(first.groups, second.groups),
+        sequences=_both(first.sequences, second.sequences),
+    )
+
+
 def _op_scope(
     kind: str,
     target: frozenset[Entry],
     linked_only: frozenset[Entry] = frozenset(),
+    scoped: _ScopedConversion | None = None,
 ) -> Scope:
     """What an op step of *kind* is asked to cover.
 
@@ -3883,13 +4113,18 @@ def _op_scope(
     for whole: such a step is complete unless its record is damaged, and a
     scope naming no entry would read as unset.
 
+    An op that declares ``entries_from_sources`` is given no scope while its
+    step's scopes are unset. With one set (*scoped*) it is given the entries that
+    scope selects among its raw rows, or the scope itself when a raw row of its
+    format names no sequence, which only the run can expand.
+
     Every other op step is all-or-nothing. An op that reads a scope reads the
     whole of it, and the target therefore goes through unnarrowed by what is
     already covered.
     """
     op_cls = op_class_for_kind(kind)
     if plans_without_scope(kind):
-        return Scope()
+        return Scope() if scoped is None else scoped.handed
     if op_cls is not None and op_cls.per_entry:
         return _named(sorted(target - linked_only or target))
     return _named(sorted(target))
@@ -3900,6 +4135,7 @@ def _entries_for(
     resolution: _Resolution,
     target: frozenset[Entry],
     view: ArtifactView,
+    scoped: _ScopedConversion | None = None,
 ) -> Scope:
     """What this step should be asked to compute, already narrowed.
 
@@ -3933,7 +4169,7 @@ def _entries_for(
     again.
     """
     if isinstance(step, OpStepSpec):
-        return _op_scope(step.kind, target, view.linked_only)
+        return _op_scope(step.kind, target, view.linked_only, scoped)
     if resolution.scope_dependent:
         return _named(sorted(target))
     if view.status in COMPLETE_STATUSES:
