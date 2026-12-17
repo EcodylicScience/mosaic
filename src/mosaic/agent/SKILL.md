@@ -568,6 +568,21 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   file was converted from that file as it is now, and a run then converts every lost
   entry. A file with another converted entry is not planned unless another file makes
   the step run, so run `mosaic convert-labels` again for it.
+- A step that reads a behavior scoring's revisions (see Reading results with labels) can
+  leave labels out, and does not become `partial`. The run-log gets a `labels_left_out`
+  event for each entry that loses any, with the revision's key and number and three
+  counts: `unlinked_events` (an event whose individual or partner has no linked object in
+  the tracks variant), `self_partner_events` and `overlap_frames` (frames that
+  overlapping categories leave unlabeled). `mosaic status` prints a line for each, and
+  the status tools of a run or request report `entries_labels_left_out` and list the
+  first 20 in `labels_left_out`. A nonzero count means the step trained or scored on
+  fewer labels than the scoring contains. Tell the user. In Python, `load_values` issues
+  one `LabelsLeftOutWarning` (`mosaic.core.pipeline`) for each such entry. A run and
+  `load_values` refuse a source whose events are all unlinked in the tracks variant, and
+  the message names `tracks_run_id`: name the variant the scoring was linked to. A run
+  alone refuses a source whose revisions hold no sequence of its entries, and the
+  message names the revision and the entries asked for: scope the run to entries the
+  scoring scored. `load_values` reads every frame of such a source as unlabeled.
 - A merge that drops rows or leaves entries out of a run does not mark it `partial`.
   The run-log gets a `rows_unmatched` event for each entry and input position with
   dropped rows. It gets one `entries_unmatched` event when the run's scope names entries
@@ -1460,6 +1475,26 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
   in a `labels` step reference: `1` where the behavior happens, `0` where it was scored
   as absent, `-1` elsewhere. Without `behavior`, a reader of frames refuses the file
   (https://ecodylicscience.github.io/mosaic/guides/analysis/classifier-score-and-evaluate/#select-one-behavior-of-a-multi-label-file).
+- A behavior scoring that the platform saved is read as revisions of the `behavior`
+  label series, with no `convert-labels` step. The `labels` value is `{"kind":
+  "behavior", "revisions": [{"key": "<scoring id>"}], "categories": [<ids>]}`
+  (`GroundTruthLabelsSource` with `revisions`). A reference without `revision` reads the
+  latest indexed one when the request is planned, and the submitted request keeps it
+  (`Request.scoring_revisions`, `Plan.scorings_read`). `categories` lists interval
+  categories by the API's ids, and unset reads all of them. Eleven features read
+  revisions: `calibrate-probabilities`, `evaluate-labels`, `event-response`,
+  `extract-labeled-templates`, `fit-label-map`, `label-statistics`, `lightning-action`,
+  `multi-head-classifier`, `probability-ensemble`, `sequence-classifier` and
+  `tune-threshold`. `mosaic pipeline catalog --json` lists the fields that take the form
+  as `revision_fields`, and `feral` and `label-predictions` refuse it. Per frame, a class
+  id is a category id, `0` is a frame inside an individual's scored span that no event
+  covers, and `-1` is unlabeled. `behavior` (an interval category's name) or
+  `multi-head-classifier` reads bouts as `multi_label_v1` does. The links of one tracks
+  variant place the events on tracked objects. Name the variant with `tracks_run_id`
+  when the step reads more than one. In Python, `load_values(ds, [...,
+  GroundTruthLabelsSource(revisions=(LabelRevisionRef(key="7"),))], tracks_run_id=...)`
+  reads them too
+  (https://ecodylicscience.github.io/mosaic/guides/analysis/classifier-scoring-revisions/).
 - Score a classifier or a clustering with an `evaluate-labels` step, narrowed to the
   held-out groups. Set `perspective` on pair output (`0`, `"pooled"` or
   `"mean_probabilities"`), and `average_over` to leave a catch-all class such as

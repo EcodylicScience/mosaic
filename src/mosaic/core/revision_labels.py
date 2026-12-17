@@ -351,14 +351,43 @@ def categories_read(
 
 
 def _check_digest(source: RevisionLabels) -> None:
+    """Check the payload against the recorded digest, once for one state of the file.
+
+    A run opens each entry of a revision, and every open would hash the whole
+    payload. The state is the one :func:`parsed_events` keys on, with the digest the
+    index recorded, so a file that changed is hashed again and a mismatch is never
+    held.
+    """
+    stat = source.payload.stat()
+    _checked(
+        str(source.payload),
+        stat.st_mtime_ns,
+        stat.st_size,
+        stat.st_ino,
+        source.key,
+        source.revision,
+        source.digest,
+    )
+
+
+@lru_cache(maxsize=16)
+def _checked(
+    path: str,
+    modified_ns: int,
+    size: int,
+    inode: int,
+    key: str,
+    revision: int,
+    recorded: str,
+) -> None:
     from mosaic.core.pipeline.label_series_index import check_revision_payload
 
     check_revision_payload(
-        source.payload,
+        Path(path),
         series=BEHAVIOR_SERIES,
-        key=source.key,
-        revision=source.revision,
-        recorded=source.digest,
+        key=key,
+        revision=revision,
+        recorded=recorded,
     )
 
 

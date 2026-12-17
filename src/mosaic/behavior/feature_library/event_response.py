@@ -39,6 +39,7 @@ import pandas as pd
 from pydantic import Field, field_validator, model_validator
 
 from mosaic.core.params import Declared, Params
+from mosaic.core.pipeline.behavior_reads import BEHAVIOR_ROOT
 from mosaic.core.pipeline.column_contract import (
     Column,
     ParamColumn,
@@ -198,7 +199,7 @@ class EventResponse:
     # One row per individual and event of the entry, which a neighbor's rows
     # would change.
     accepts_overlap = False
-    consumed_roots: tuple[str, ...] = ()
+    consumed_roots: tuple[str, ...] = (BEHAVIOR_ROOT,)
     emits: EmitsLevel = "individual"
     follows_ids: bool = True
     track_spaces: ClassVar[frozenset[TrackSpace]] = frozenset(TRACK_SPACES)

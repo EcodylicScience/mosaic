@@ -8,6 +8,120 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: behavior label series
+
+No run id and no output moves. Every golden line is unchanged, no feature or converter
+`version` bumps, and a run that reads no revision keeps its id and its output bytes. The
+two BORIS converters keep their outputs and variant ids. A new run of one of eleven
+readers records `behavior` in its index row and in `params.json`'s
+`_scope.consumed_roots`, a sidecar that declares `multi_label_reader` is written at
+version 3, and the breaking changes come last.
+
+- Changed: a new run of each of eleven readers (`calibrate-probabilities`,
+  `evaluate-labels`, `event-response`, `extract-labeled-templates`, `fit-label-map`,
+  `label-statistics`, `lightning-action`, `multi-head-classifier`,
+  `probability-ensemble`, `sequence-classifier` and `tune-threshold`) records `behavior`
+  in its index row's `consumed_roots` cell and in `params.json`'s
+  `_scope.consumed_roots`. The `behavior` composition cell stays blank while the run
+  reads no revision. A run written before keeps the cells it has. `feral` and
+  `label-predictions` do not declare the root and refuse a labels source with
+  `revisions`.
+- Added: the `behavior` label series. `labels_raw/behavior/<scoring id>/rev<N>/` contains
+  one scoring's events across its sequences as `events.mosaic.json`, a payload of
+  format `mosaic-behavior-events` version 1 that is the revision's identity, an
+  `events.csv` export beside it and `manifest.json`. `RESERVED_SERIES` is empty, so
+  `behavior` is no longer a reserved name. `mosaic.core.annotations.behavior_events`
+  exports `BehaviorEventSet`, `BehaviorEthogram`, `BehaviorCategory`,
+  `BehaviorModifier`, `BehaviorSequence`, `BehaviorIndividual`, `BehaviorEvent`,
+  `behavior_events_payload` and `read_behavior_events`, and
+  `mosaic.core.annotations.projection` exports
+  `write_scoring_revision(ds, *, scoring_key, events, csv, origin, origin_ref="")`,
+  which saves the next revision and writes nothing for events that did not change.
+- Added: `GroundTruthLabelsSource.revisions` (a tuple of `LabelRevisionRef`) reads
+  revisions of the `behavior` series in place of the labels index, and
+  `GroundTruthLabelsSource.categories` (a tuple of API category ids, all interval
+  categories when unset) selects the categories a reader learns. Both are refused
+  beside another `kind` and, for `categories`, without `revisions`, and neither enters
+  `_params`. A run that reads a revision adds a `_label_revisions` term and records
+  `ScopeBlock.behavior_reads` (`_scope.behavior_reads` in `params.json`), a
+  `BehaviorReadRecord` for each revision and source. `BEHAVIOR_ROOT`
+  (`mosaic.core.pipeline.behavior_reads`) names the root, and a status read rebuilds the
+  run's `behavior` cells from the record as a `BehaviorCompositionRead`. A reference
+  without `revision` reads the latest indexed revision.
+- Added: a revision reads per frame, as one `individual_pair_v1` class per ids pair and
+  frame, or, where the source sets `behavior` or the reader declares
+  `multi_label_reader`, as `multi_label_v1` bouts and scored ranges. `RevisionLabels`,
+  `LabelInput` and `open_label_arrays` in `mosaic.core.revision_labels` name and open
+  one entry of a revision, and the readers of a label file (`label_file_background`,
+  `load_labels_auto`, `load_labels_for_feature_frames`, `label_events`,
+  `multi_label_rows`) take a `str | LabelInput`. `path_lookup` in
+  `mosaic.core.pipeline.types` narrows a `DependencyLookup` to paths and refuses an entry
+  whose value is a revision. `reads_multi_label` answers the flag, and
+  `Flags.multi_label_reader` records it in a feature definition's sidecar. A sidecar
+  whose class declares `multi_label_reader`, `True` or `False`, is written at format
+  version 3, and an older toolkit refuses it by its format. Every other sidecar keeps
+  version 1 or 2.
+- Added: `resolve_labels_source` (`mosaic.core.pipeline.labels_source`) resolves a labels
+  source once for its lookup and its identity terms. It raises `RevisionsSourceRefused`,
+  a `ValueError` with `.field`, the params field of the source, for a refusal of
+  a source with `revisions`: a feature without the `behavior` root, a `remap` key,
+  `mask` id or selection the reading does not write, two revisions that share an entry
+  or differ in their ethogram, a set of tracks variants that is not one, and a key that
+  several datasets indexed with no `origin_uuid`. `resolve_feature_identity` raises it
+  too, and a plan reports it as a problem at `params.<field>` of the step. A revision
+  that is not indexed leaves the step unresolved.
+- Added: the keywords `scoring_revisions` (the revision of each scoring key that a
+  reference names without one) on `run_feature`, `resolve_feature_identity`,
+  `plan_pipeline`, `plan_with_cleanup`, `planning_request`, `submit_request` and
+  `run_pipeline`, and `scoring_payloads` (events not yet written, by key) on
+  `resolve_feature_identity`. `series_payloads` of the plan takes `("behavior", key)`.
+  `Request.scoring_revisions` records them in the request file, `Plan.scorings_read`
+  records the revision a plan read for each key, and `RetirementKeeper.scoring_revisions`
+  plans a kept pipeline against the revisions it read. Each is left out of its file
+  while empty, and a request without one reads in an older mosaic.
+- Added: `CatalogEntry.revision_fields`, the fields of `ground_truth_fields` that take
+  the form `GroundTruthLabelsSource(kind="behavior", revisions=[...])`: every such field
+  of a class that declares `behavior`, and none of any other class. A feature
+  definition lists none, because its params cannot type a field as that source.
+- Added: the `labels_left_out` run-log event, one for each entry that reads a revision
+  without some of its events or frames, with `key`, `revision_key`, `revision`,
+  `unlinked_events`, `self_partner_events`, `overlap_frames` and `message`. It is neither
+  a status nor terminal, and the run is not `partial`.
+  `RunLogSnapshot.entries_labels_left_out` counts it, `read_labels_left_out` lists it
+  (`LabelsLeftOutRecord`, `LabelsLeftOutPage`), `JsonlRunLog.labels_left_out` and
+  `JobContext.labels_left_out` write it, and
+  `StepAttempt`, `RunStatusWire` and `StepStatusWire` report `entries_labels_left_out`,
+  `labels_left_out` (`LabelsLeftOutWire`) and `labels_left_out_has_more`. The count is
+  required on `RunStatusWire`. `mosaic status` prints a line for each. A reader that
+  predates the event folds the log as before.
+- Added: `load_values` reads a source with `revisions`. `tracks_run_id` also names the
+  tracks variant whose links place the events, and without it the sources must read one
+  variant. It issues one `LabelsLeftOutWarning` (`mosaic.core.pipeline`) for each entry
+  that loses labels. It refuses a source whose read events are all unlinked in the
+  variant, as a run does, and the message names `tracks_run_id`. A run over a source
+  whose revisions hold no sequence of its entries is refused before its run root is
+  made, naming the revisions and the entries asked for. `load_values` reads such a
+  source as unlabeled.
+- Added: `read_boris_events` reads a BORIS aggregated-events export given as text, and
+  `BorisColumns.media_file` and `.fps` name two more columns. `NO_FOCAL_SUBJECT` is the
+  default of `read_boris_events` and of both BORIS converters' `no_focal_subject_name`.
+  `read_boris_events` refuses a file that is empty, lacks a column or has a start or stop
+  that is no number, with one readable message, and reads a point event without a stop
+  as stopping where it starts. A BORIS table whose subject column is empty on every row
+  converts.
+- Added: `LabelSeriesTamperedError.path`, the changed file's place in the series layout
+  (`labels_raw/<series>/<key>/rev<N>/<file>`). A caller need not parse the message.
+- Breaking: `DependencyLookup` is `dict[tuple[str, str], LabelInput]`, where it was
+  `dict[tuple[str, str], Path]`. A reader that opens a lookup's files by path calls
+  `path_lookup` on it.
+- Breaking: `ScoredEventRecord` has the required fields `media_file`, `file_fps` and
+  `partner_candidates`. `boris_event_records` is the one constructor in `src/`.
+- Breaking: `LabelSeriesTamperedError(message, path)` takes the path as a second
+  argument.
+- Breaking: `resolve_labels_variants` and `resolve_labels_content` of
+  `mosaic.core.pipeline.run` are replaced by `resolve_labels_source`, and
+  `sidecar_format_version` takes `(flags, attributes)`.
+
 ## Unreleased: COCO identity keys, idtracker.ai 6 files, YOLO keypoint names and point labels
 
 Run ids move for `prepare-training-data` (0.3 -> 0.4), and for every step that reads a

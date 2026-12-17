@@ -604,8 +604,8 @@ def _attributes(cls: type, findings: _Findings) -> dict[str, object]:
 def _run_tables(cls: type, attributes: dict[str, object], findings: _Findings) -> None:
     """Record a non-empty ``run_tables`` that passes the naming rule.
 
-    An empty tuple is no declaration, so it records nothing and the sidecar stays
-    at format version 1.
+    An empty tuple is no declaration, so it records nothing and adds no field of
+    format version 2.
     """
     declared = _declared(cls, "run_tables")
     if declared is _ABSENT:

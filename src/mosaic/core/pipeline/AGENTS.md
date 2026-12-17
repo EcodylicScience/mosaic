@@ -20,6 +20,21 @@ are in `graph/AGENTS.md`.
   lists them, and the request and run status wires carry both. The event is neither a
   status nor terminal, and a reader that predates it folds the log as before
   (`tests/core/test_irregular_time_notices.py`).
+- **A behavior revision's losses are a run-log event.** `run_feature` counts the events
+  and frames a run leaves out of each entry that reads a revision, from the resolutions
+  its identity came from. It writes one `labels_left_out` event for each entry that
+  loses any, cached or computed, after the attempt's `started` event and before any
+  entry runs (`_report_labels_left_out`, `JobContext.labels_left_out`). The event
+  records `key`, `revision_key`, `revision`, `unlinked_events`, `self_partner_events`,
+  `overlap_frames` and `message`. `entries_labels_left_out` counts the events and
+  `read_labels_left_out` lists them. The status wires, `StepAttempt` and `mosaic status`
+  report both beside `time_irregular`. The event is neither a status nor terminal, and
+  the run is not partial. A source whose read events are all unlinked in the tracks
+  variant is refused instead, before any entry runs and before the run root is made,
+  as is one whose revisions hold no sequence of the run's entries.
+  `load_values` refuses the first through the same check and reads the second as
+  unlabeled (`ResolvedLabelsSource.refuse_unlinked_events`, `refuse_empty_lookup`,
+  `tests/core/test_labels_left_out_notices.py`).
 - **A merge reports the rows and entries it leaves out as run-log events.** The merge of
   an entry collects an `UnmatchedRows` for each position that dropped rows, the entry's
   `EntryReport.unmatched` returns them from the worker, and `run_feature` writes one
@@ -164,9 +179,12 @@ are in `graph/AGENTS.md`.
   `_scope.labels_content`), `_label_revisions` (the sorted `[key, digest]` of each
   label series revision read, never its origin, number or payload digest; a tag read's
   digest covers the definitions of the named tags, each name and its type, and no
-  value), `_overlap_frames`, `_join` (`InputJoin.identity_dump()`, the declared merge)
-  and `_definition` (a feature definition's source digest) only when present. A new term
-  is omitted when absent, which leaves existing identifiers unchanged
+  value; a behavior read's digest covers the categories read, and for a
+  scope-dependent reader each of the run's entries' parts as well; the events of an
+  entry affect a scope-free reader's cache check through the `behavior` root and not
+  its id, `revision_digest`), `_overlap_frames`, `_join` (`InputJoin.identity_dump()`,
+  the declared merge) and `_definition` (a feature definition's source digest) only when
+  present. A new term is omitted when absent, which leaves existing identifiers unchanged
   (`tests/core/pipeline/test_feature_run_id_golden.py`). The neighbors an overlapped
   entry read are recorded on its row and left out of the identifier. `params.json`
   records `_join` always, `null` when unset, as it does `_overlap_frames`, because
@@ -1277,8 +1295,11 @@ are in `graph/AGENTS.md`.
   (`label_series_rows`), so a copy's first save numbers past the source's latest.
 - Only the payload is digested and compared. `revision_export` checks an export's
   digest where it is read. A revision whose payload changed raises
-  `LabelSeriesTamperedError` at scan, and `resolve_series_refs` raises it when a
-  plan or a run names the revision.
+  `LabelSeriesTamperedError` at scan, and `resolve_series_refs` and the opener of a
+  behavior revision (`check_revision_payload`) raise it when a plan or a run names the
+  revision. Its `path` is the changed file's place in the series layout,
+  `labels_raw/<series>/<key>/rev<N>/<file>`, whichever dataset stores the revision. A
+  caller does not parse the message for it.
 - A series is recognized by its `.mosaic-series` marker (`is_under_label_series`).
   `ensure_series_root` does not count mosaic's bookkeeping files as a squatter.
 - A prune verb, when one exists, keeps every consumed revision

@@ -22,6 +22,7 @@ from pydantic import BaseModel
 
 from mosaic.behavior.feature_library.registry import FEATURES
 from mosaic.core.narrowing import is_object_tuple
+from mosaic.core.pipeline.behavior_reads import BEHAVIOR_ROOT
 from mosaic.core.pipeline.column_contract import Column, declared_provides
 from mosaic.core.pipeline.graph.resolve import builtin_declaration_catalog
 from mosaic.core.pipeline.loading import CROSS_JOIN_FEATURES, reads_multi_label
@@ -630,6 +631,37 @@ def test_multi_head_classifier_alone_reads_labels_as_multi_label() -> None:
     readers = [cls.name for cls in FEATURE_CLASSES if reads_multi_label(cls)]
 
     assert readers == ["multi-head-classifier"]
+
+
+BEHAVIOR_READERS = frozenset(
+    {
+        "calibrate-probabilities",
+        "evaluate-labels",
+        "event-response",
+        "extract-labeled-templates",
+        "fit-label-map",
+        "label-statistics",
+        "lightning-action",
+        "multi-head-classifier",
+        "probability-ensemble",
+        "sequence-classifier",
+        "tune-threshold",
+    }
+)
+"""The features whose labels field takes a revision of a scoring.
+
+``feral`` and ``label-predictions`` take a labels source too and refuse revisions,
+and ``xgboost`` reads its labels through the templates step.
+"""
+
+
+def test_the_eleven_readers_of_revisions_declare_the_behavior_root() -> None:
+    """A feature reads a revision only where it declares the root that is compared."""
+    declaring = {
+        cls.name for cls in FEATURE_CLASSES if BEHAVIOR_ROOT in cls.consumed_roots
+    }
+
+    assert declaring == BEHAVIOR_READERS
 
 
 @pytest.mark.parametrize("cls", FEATURE_CLASSES, ids=FEATURE_IDS)

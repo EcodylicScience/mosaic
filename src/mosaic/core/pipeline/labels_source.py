@@ -31,7 +31,7 @@ from mosaic.core.annotations.behavior_events import (
     BehaviorEventSet,
     read_behavior_events,
 )
-from mosaic.core.entry import Entry
+from mosaic.core.entry import Entry, make_entry_key
 from mosaic.core.pipeline._utils import LabelRevisionTerm, ResolvedScope
 from mosaic.core.pipeline.behavior_reads import (
     behavior_cell,
@@ -94,6 +94,10 @@ __all__ = [
     "resolve_run_labels",
     "scoring_revisions_read",
 ]
+
+
+_ASKED_SHOWN = 3
+"""How many of the run's entries a refusal names."""
 
 
 class RevisionsSourceRefused(ValueError):
@@ -297,6 +301,35 @@ class ResolvedLabelsSource:
             for entry in self.entries
         }
 
+    def refuse_empty_lookup(self) -> None:
+        """Refuse a source whose revisions hold no sequence of the run's entries.
+
+        The lookup answers no entry, so a run has no labels to read. A notebook read
+        refuses nothing here: its frames read as unlabeled.
+
+        Raises:
+            ValueError: As above, naming :attr:`where`, each revision's key and
+                number and the entries the run asked for.
+        """
+        if not self.reads or self.entries:
+            return
+        named = ", ".join(
+            f"{read.key!r} revision {read.revision}"
+            if read.revision is not None
+            else f"{read.key!r} (a payload not written yet)"
+            for read in self.reads
+        )
+        asked = sorted(self.run_entries)
+        shown = ", ".join(make_entry_key(*entry) for entry in asked[:_ASKED_SHOWN])
+        more = len(asked) - _ASKED_SHOWN
+        listed = f"{shown}, and {more} more" if more > 0 else shown
+        msg = (
+            f"{self.where}: the revisions {named} hold no sequence of the entries "
+            f"the run asked for ({len(asked)}: {listed}), so there are no labels to "
+            "read. Scope the run to entries the scoring scored"
+        )
+        raise ValueError(msg)
+
     def refuse_unlinked_events(self) -> None:
         """Refuse a source whose read events all lack a link in the tracks variant.
 
@@ -389,8 +422,8 @@ def resolve_labels_source(
 
     The rows of the source's kind are selected with
     :func:`~mosaic.core.pipeline.labels_index.select_label_variant_rows`: an entry
-    takes the variant of the nearest dataset that holds a row of it, a labelled
-    row supersedes an unlabelled one within that dataset, and two genuine recipes
+    takes the variant of the nearest dataset that holds a row of it, a labeled
+    row supersedes an unlabeled one within that dataset, and two genuine recipes
     raise. The lookup, the variants and the digest all read that selection.
 
     A non-empty *labels_run_id* is taken as given. The variants then name it

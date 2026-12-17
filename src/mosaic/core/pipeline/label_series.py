@@ -187,10 +187,11 @@ LABEL_SERIES: Final = MappingProxyType(
 """Every series mosaic can write and read, by name."""
 
 RESERVED_SERIES: Final[frozenset[str]] = frozenset()
-"""Names held while a series is designed and not specified.
+"""Names of series that are designed and not specified.
 
-A name is held here so that no dataset grows a ``labels_raw/<name>/`` of some
-other meaning in the meantime. No name is held now.
+:func:`series_spec` refuses such a name as reserved, so no dataset grows a
+``labels_raw/<name>/`` of some other meaning before the series exists. The set is
+empty: every series mosaic names is in ``LABEL_SERIES``.
 """
 
 _REVISION_RE: Final = re.compile(r"^rev([1-9][0-9]*)$")

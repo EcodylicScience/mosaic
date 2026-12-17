@@ -333,6 +333,18 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   recorded, and from the revision its plan read where the step has no stored run or its
   run records none. `save_request` leaves the key out when it is `None`
   (`test_pipeline_tag_revision.py`).
+- `Request.scoring_revisions` is the revision of each scoring that a step reads without
+  naming a `revision`, by the scoring's key in the `behavior` series. `submit_request`
+  records the revisions it was given and, for each other such key, the one
+  `Plan.scorings_read` records, and a step passes the record to `run_feature`. A revision
+  saved after the submit changes neither the run id nor the labels. A key read from a
+  `series_payloads` entry of the `behavior` series has no revision and is not recorded.
+  `plan_pipeline` and `plan_with_cleanup` take `scoring_revisions` as an argument that
+  wins over the request's. A keeper's `scoring_revisions` goes to `plan_pipeline` as its
+  `tag_revision` does and joins `retirement_fingerprint`. Each is left out of a file
+  while empty. A labels source with `revisions` that the step refuses, or whose input
+  rows name no individual, is a problem at `params.<field>` of the step, and a revision
+  not yet indexed leaves the step unresolved (`test_pipeline_scoring_revisions.py`).
 - `refuse_mixed_schemas` (`step_preflight.py`) runs in `plan_pipeline` before the walk
   when `refuse` is set, and in `execute_step` for the starting step alone (`only`). A
   step answers for the variant it reads and no other. With no variant, a feature step

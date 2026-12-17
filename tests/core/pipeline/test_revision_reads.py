@@ -18,7 +18,6 @@ import pandas as pd
 import pytest
 from pydantic import Field, ValidationError
 
-from mosaic.cli._features import build_feature
 from mosaic.core.annotations.behavior_events import (
     BehaviorEventSet,
     BehaviorSequence,
@@ -52,7 +51,6 @@ from mosaic.core.pipeline.label_series import LabelRevisionRef
 from mosaic.core.pipeline.labels_source import (
     ResolvedLabelsSource,
     labels_kinds_read,
-    labels_sources,
     resolve_labels_source,
 )
 from mosaic.core.pipeline.ops import IdentityDeferred
@@ -567,18 +565,6 @@ def test_the_losses_of_each_entry_are_counted_over_what_the_run_reads(
 def test_a_feature_without_the_root_is_refused(ds: Dataset) -> None:
     with pytest.raises(ValueError, match=BEHAVIOR_ROOT):
         _ = _resolve(ds, _feature(RootlessReader))
-
-
-def test_a_registered_reader_refuses_revisions_with_the_root_message(
-    ds: Dataset,
-) -> None:
-    feature = build_feature(
-        "label-statistics", None, {FIELD: {"revisions": [{"key": KEY}]}}
-    )
-    ((field, source),) = labels_sources(feature)
-
-    with pytest.raises(ValueError, match="consumed_roots"):
-        _ = resolve_labels_source(ds, feature, field, source, scope=_scope())
 
 
 @pytest.mark.parametrize("category", [FLINCH, 99])
@@ -1351,6 +1337,46 @@ def test_a_run_in_which_no_event_maps_to_the_tracks_variant_is_refused(
 
     assert feature.applied == []
     assert latest_snapshot(run_ds)["status"] == "failed"
+    assert not _run_root(run_ds, feature, "0.1-0000000000").parent.exists()
+
+
+def _no_sequences(events: BehaviorEventSet) -> BehaviorEventSet:
+    return replace(events, sequences=())
+
+
+def test_a_run_over_a_revision_with_no_sequence_is_refused_before_its_run_root(
+    run_ds: Dataset,
+) -> None:
+    _ = _scenario(run_ds, _no_sequences)
+    feature = _stamping()
+
+    with pytest.raises(ValueError, match="hold no sequence") as refused:
+        _ = run_feature(run_ds, feature)
+
+    message = str(refused.value)
+    assert f"{KEY!r}" in message
+    assert "revision 2" in message
+    assert make_entry_key(*FIRST) in message
+    assert feature.applied == []
+    assert latest_snapshot(run_ds)["status"] == "failed"
+    assert not _run_root(run_ds, feature, "0.1-0000000000").parent.exists()
+
+
+def test_a_run_over_a_scope_holding_no_sequence_of_the_revision_is_refused(
+    run_ds: Dataset,
+) -> None:
+    other: Entry = ("g9", "elsewhere")
+    add_tracks_table(run_ds, FIRST_VARIANT, track_table(*other), std_format="mosaic_v1")
+    feature = _stamping()
+
+    with pytest.raises(ValueError, match="hold no sequence") as refused:
+        _ = run_feature(run_ds, feature, scope=Scope(entries=[other]))
+
+    message = str(refused.value)
+    assert f"{KEY!r}" in message
+    assert "revision 1" in message
+    assert make_entry_key(*other) in message
+    assert feature.applied == []
     assert not _run_root(run_ds, feature, "0.1-0000000000").parent.exists()
 
 

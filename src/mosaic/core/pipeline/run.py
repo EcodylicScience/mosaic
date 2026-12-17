@@ -554,12 +554,14 @@ def _report_labels_left_out(
         labels: The resolution of each labels field of the feature.
 
     Raises:
-        ValueError: A source reads events and none of them maps to a linked object of
-            the run's tracks variant, or its losses cannot be counted because the
-            tracks variant is not known or a payload is not written.
+        ValueError: A source's revisions hold no sequence of the run's entries, or it
+            reads events and none of them maps to a linked object of the run's tracks
+            variant, or its losses cannot be counted because the tracks variant is
+            not known or a payload is not written.
     """
     counted = [source for source in labels.values() if source.reads]
     for source in counted:
+        source.refuse_empty_lookup()
         source.refuse_unlinked_events()
     for source in counted:
         for entry, loss in sorted(source.losses.items()):
@@ -711,7 +713,9 @@ def _resolve_dependencies(
     Returns (artifact_paths, dependency_lookups) where:
     - artifact_paths maps field name to resolved file/directory Path
     - dependency_lookups maps field name (or ``_input_<i>`` for Results
-      referenced via ``feature.inputs``) to a (group, sequence) -> Path dict
+      referenced via ``feature.inputs``) to a :data:`DependencyLookup`, which maps
+      each ``(group, sequence)`` to a ``Path``, or to a ``RevisionLabels`` for a
+      labels source that reads a behavior revision
 
     *labels* holds the resolution of each labels field of *feature*, by field. A
     field's lookup is the one its resolution answers, the read of the index that

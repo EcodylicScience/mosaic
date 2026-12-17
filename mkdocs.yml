@@ -132,6 +132,7 @@ nav:
               - Cross-validate a classifier: guides/analysis/classifier-cross-validation.md
               - Thresholds, smoothing and blends: guides/analysis/classifier-thresholds-and-blends.md
               - Sequence context and networks: guides/analysis/classifier-sequence-networks.md
+              - Train on a scoring's revisions: guides/analysis/classifier-scoring-revisions.md
               - Score and evaluate a classifier: guides/analysis/classifier-score-and-evaluate.md
               - Train a FERAL video classifier: guides/analysis/classifier-feral.md
           - Classify mouse behavior with HiDRA: guides/analysis/hidra.md

@@ -24,8 +24,10 @@ import pandas as pd
 from numpy.typing import NDArray
 from pydantic import Field, model_validator
 
-# Its argument is a bare ``dict``, so its signature is partly Unknown.
+from mosaic.core.pipeline.behavior_reads import BEHAVIOR_ROOT
 from mosaic.core.pipeline.feature_levels import RelatesLevel
+
+# Its argument is a bare ``dict``, so its signature is partly Unknown.
 from mosaic.core.helpers import detect_label_format  # pyright: ignore[reportUnknownVariableType]
 from mosaic.core.individuals import series_columns
 from mosaic.core.label_intervals import (
@@ -589,7 +591,7 @@ class LabelStatistics:
     # labels are looked up by the one (group, sequence) its frame carries.
     relates: RelatesLevel = "none"
     accepts_overlap = False
-    consumed_roots: tuple[str, ...] = ()
+    consumed_roots: tuple[str, ...] = (BEHAVIOR_ROOT,)
     # One row per series of the input, so the output is keyed as the input is: by
     # id for individuals, by the subgroup column or not at all without an id.
     emits: EmitsLevel = "as-input"

@@ -47,18 +47,18 @@ class-balanced sample, fits `xgboost` and scores it with `evaluate-labels`. Save
 }
 ```
 
-Scan the dataset's sources before you run it (`mosaic scan`). Planning refuses a
-conversion step until its format has a scanned file.
+Scan the sources first (`mosaic scan`). Planning refuses a conversion step until its
+format has a scanned file.
 
 ```bash
 mosaic pipeline run -m dataset.yaml --recipe @supervised.json
 ```
 
-Run this way, every step covers every entry, and the score includes the sequences the
-model trained on. To score held-out groups, narrow the steps with `--step-scope`
+Run this way, every step covers every entry and the score includes the training
+sequences. To score held-out groups, narrow the steps with `--step-scope`
 ([Train and score in one request](classifier-score-and-evaluate.md#train-and-score-in-one-request)).
 
-`n_per_class` caps the frames each behavior contributes to the sample, and
+`n_per_class` caps the frames each behavior adds to the sample, and
 `default_class` names the majority or "other" class. `strategy` is `"multiclass"` by
 default, and `"one_vs_rest"` suits behaviors that co-occur. Class weights, the GPU and
 the rest are in [XGBoost parameters](classifier-score-and-evaluate.md#xgboost-parameters).
@@ -94,15 +94,16 @@ xgb_result = ds.run_feature(XgboostFeature(
   (`probability-ensemble`).
 - [Sequence context and networks](classifier-sequence-networks.md): `temporal-stack`,
   wavelets, `lightning-action` and `sequence-classifier`.
+- [Train on a scoring's revisions](classifier-scoring-revisions.md): labels from a
+  platform scoring.
 - [Score and evaluate a classifier](classifier-score-and-evaluate.md): XGBoost
   parameters, test-group scores, label remaps and masks, one behavior of a multi-label
   file, predictions made outside mosaic, and reading the predictions.
-- [Classify mouse behavior with HiDRA](hidra.md): pretrained heads for mouse social
-  behavior, without labels of your own.
+- [Classify mouse behavior with HiDRA](hidra.md): pretrained heads, without labels of
+  your own.
 - [Train a FERAL video classifier](classifier-feral.md): `feral`, from video, in an
   environment of its own.
-- [`calms21-template.ipynb`][template] runs features, wavelets, scaler, temporal stack,
-  labeled templates and XGBoost on CalMS21, then draws the predictions onto the t-SNE
-  embedding.
+- [`calms21-template.ipynb`][template] runs this chain with wavelets and a temporal
+  stack on CalMS21, then draws the predictions onto the t-SNE embedding.
 
 [template]: https://github.com/EcodylicScience/mosaic/blob/main/notebooks/calms21-template.ipynb

@@ -53,6 +53,26 @@ own environments.
   and keep the tuple short. They enter no run id or version, and a feature
   definition's keywords are not read (its sidecar has no such field).
   `test_declared_keywords_are_distinct_lowercase_stripped_phrases` pins the shape.
+- **A feature that reads labels as multi-label bouts declares `multi_label_reader =
+  True`**, a class attribute outside the protocol (`multi-head-classifier`).
+  `reads_multi_label` (`core/pipeline/loading.py`) answers it, `True` for a declared
+  `True` alone. A scoring revision named in the feature's labels source then opens as a
+  `multi_label_v1` entry of bouts and scored ranges in place of one label per frame,
+  as it does for a source that sets `behavior`. A feature definition may declare it,
+  and its sidecar records the flag at format version 3 (`SIDECAR_FORMAT_VERSION`), which
+  an older toolkit refuses by its version. The field is a bool
+  (`test_a_declared_multi_label_reader_is_a_bool`).
+- **A feature that reads scoring revisions declares `"behavior"` in `consumed_roots`**
+  (`BEHAVIOR_ROOT`, `core/pipeline/behavior_reads.py`), which makes the cache check
+  compare each entry's part of the revisions it read. Eleven readers declare it:
+  `calibrate-probabilities`, `evaluate-labels`, `event-response`,
+  `extract-labeled-templates`, `fit-label-map`, `label-statistics`, `lightning-action`,
+  `multi-head-classifier`, `probability-ensemble`, `sequence-classifier` and
+  `tune-threshold`. `feral` and `label-predictions` do not, and refuse a source with
+  `revisions`. A reader of a label file takes a `LabelInput`, a path or a
+  `RevisionLabels` that `open_label_arrays` (`core/revision_labels.py`) opens. A reader
+  of files by path calls `path_lookup` (`core/pipeline/types/feature.py`), which refuses
+  an entry whose value is a revision (`test_revision_reads.py`).
 - **A feature registers only when its module is imported.** `@register_feature` keys
   `FEATURES` by class name (`feature_library/registry.py`), and a recipe or the CLI
   finds it by its `name` slug. A new module joins the imports of

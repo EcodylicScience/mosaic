@@ -90,6 +90,7 @@ from pydantic import (
     model_validator,
 )
 
+from mosaic.core.pipeline.behavior_reads import BEHAVIOR_ROOT
 from mosaic.core.pipeline.feature_levels import RelatesLevel
 from mosaic.core.entry import Entry
 from mosaic.core.json_value import JsonValue
@@ -577,7 +578,7 @@ class SequenceClassifier(FitReporting):
     fits = True  # learns a network
     relates: RelatesLevel = "none"
     accepts_overlap = False  # reads each series as its own sequence
-    consumed_roots: tuple[str, ...] = ()
+    consumed_roots: tuple[str, ...] = (BEHAVIOR_ROOT,)
     prerequisites: tuple[Prerequisite, ...] = (TORCH,)
     emits: EmitsLevel = "as-input"
     follows_ids: bool = True

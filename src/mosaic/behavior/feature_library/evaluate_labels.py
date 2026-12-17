@@ -88,6 +88,7 @@ import numpy as np
 import pandas as pd
 from pydantic import Field, model_validator
 
+from mosaic.core.pipeline.behavior_reads import BEHAVIOR_ROOT
 from mosaic.core.pipeline.feature_levels import RelatesLevel
 from mosaic.core.evaluation import (
     NO_CLASS,
@@ -300,7 +301,7 @@ class EvaluateLabels:
     stacks_inputs = True  # several inputs are runs over disjoint entries
     relates: RelatesLevel = "none"
     accepts_overlap = False
-    consumed_roots: tuple[str, ...] = ()
+    consumed_roots: tuple[str, ...] = (BEHAVIOR_ROOT,)
     emits: EmitsLevel = "unidentified"
     follows_ids: bool = True
     track_spaces: ClassVar[frozenset[TrackSpace]] = frozenset(TRACK_SPACES)

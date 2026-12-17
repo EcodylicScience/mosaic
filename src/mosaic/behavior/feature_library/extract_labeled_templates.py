@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 from pydantic import Field, field_validator, model_validator
 
+from mosaic.core.pipeline.behavior_reads import BEHAVIOR_ROOT
 from mosaic.core.pipeline.feature_levels import RelatesLevel
 from mosaic.core.spaces import TRACK_SPACES, TrackSpace
 from mosaic.core.helpers import UNLABELED
@@ -306,7 +307,7 @@ class ExtractLabeledTemplates:
     relates: RelatesLevel = "none"
     accepts_overlap = False  # computes within a frame, so gains nothing
     temporal_reach = 0  # draws rows of its inputs as they are
-    consumed_roots: tuple[str, ...] = ()
+    consumed_roots: tuple[str, ...] = (BEHAVIOR_ROOT,)
     emits: EmitsLevel = "as-input"
     follows_ids: bool = True
     track_spaces: ClassVar[frozenset[TrackSpace]] = frozenset(TRACK_SPACES)

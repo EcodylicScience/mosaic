@@ -51,11 +51,9 @@ __all__ = [
     "behavior_cell",
     "behavior_compositions",
     "behavior_root_problem",
-    "cached_behavior_events",
     "dataset_part",
     "entry_part",
     "part_digest",
-    "read_split",
     "revision_digest",
 ]
 
@@ -235,7 +233,7 @@ def behavior_cell(parts: Iterable[tuple[str, str]]) -> str:
     return payload_digest(_serialize([[key, digest] for key, digest in pairs]))
 
 
-def read_split(record: BehaviorReadRecord) -> tuple[tuple[int, ...], tuple[int, ...]]:
+def _read_split(record: BehaviorReadRecord) -> tuple[tuple[int, ...], tuple[int, ...]]:
     """The recorded categories whose events are read, and those read for their name.
 
     The multi-label reading leaves the events of a masked category out and keeps its
@@ -289,7 +287,7 @@ def behavior_compositions(
     wanted = list(entries)
     resolved: list[tuple[BehaviorReadRecord, BehaviorEventSet]] = []
     for record in read.records:
-        events = cached_behavior_events(
+        events = _cached_behavior_events(
             ds, LabelRevisionRef(key=record.key, origin_uuid=record.origin_uuid)
         )
         if events is None:
@@ -297,7 +295,7 @@ def behavior_compositions(
         resolved.append((record, events))
     datasets: list[bytes] = []
     for record, events in resolved:
-        read_ids, name_ids = read_split(record)
+        read_ids, name_ids = _read_split(record)
         datasets.append(dataset_part(events, read_ids, name_ids))
     return {
         entry: behavior_cell(
@@ -306,7 +304,7 @@ def behavior_compositions(
                 part_digest(
                     dataset,
                     entry_part(
-                        events, entry, record.tracks_run_id, read_split(record)[0]
+                        events, entry, record.tracks_run_id, _read_split(record)[0]
                     ),
                 ),
             )
@@ -316,7 +314,7 @@ def behavior_compositions(
     }
 
 
-def cached_behavior_events(
+def _cached_behavior_events(
     ds: Dataset, revision: LabelRevisionRef
 ) -> BehaviorEventSet | None:
     """The parsed payload of *revision*, resolved again only when a file changed.

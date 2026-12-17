@@ -152,6 +152,7 @@ __all__ = [
     "read_time_irregular",
     "record_commit_given_up",
     "record_count",
+    "labels_left_out_sentence",
     "time_irregular_sentence",
     "record_exited_attempt",
     "record_flag",

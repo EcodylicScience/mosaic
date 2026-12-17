@@ -99,6 +99,7 @@ import numpy.typing as npt
 import pandas as pd
 from pydantic import Field, model_validator
 
+from mosaic.core.pipeline.behavior_reads import BEHAVIOR_ROOT
 from mosaic.core.pipeline.feature_levels import RelatesLevel
 from mosaic.core.entry import Entry
 from mosaic.core.evaluation import NO_CLASS
@@ -501,7 +502,7 @@ class TuneThresholdFeature:
     temporal_reach = 0  # assigns each row from its own probabilities
     relates: RelatesLevel = "none"
     accepts_overlap = False  # computes within a row
-    consumed_roots: tuple[str, ...] = ()
+    consumed_roots: tuple[str, ...] = (BEHAVIOR_ROOT,)
     emits: EmitsLevel = "as-input"
     follows_ids: bool = True
     track_spaces: ClassVar[frozenset[TrackSpace]] = frozenset(TRACK_SPACES)

@@ -24,6 +24,7 @@ from mosaic.core.annotations.behavior_events import (
 )
 from mosaic.core.label_intervals import segments_from_npz
 from mosaic.core.multi_label import MultiLabelFile
+from mosaic.core.pipeline import label_series_index
 from mosaic.core.pipeline.label_series_index import LabelSeriesTamperedError
 from mosaic.core.revision_labels import (
     CategoriesRead,
@@ -646,6 +647,58 @@ def test_a_changed_payload_is_refused_with_its_place_in_the_series(
     with pytest.raises(LabelSeriesTamperedError) as raised:
         open_label_arrays(source)
     assert raised.value.path == "labels_raw/behavior/7/rev1/events.mosaic.json"
+
+
+def test_the_payload_is_hashed_once_across_opens_of_an_unchanged_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = revision_source(
+        tmp_path,
+        [linked_individual(1, 10, scored=(0, 2))],
+        [scored_event(1, GROOM, 1, 1)],
+    )
+    hashed: list[Path] = []
+    measure = label_series_index.file_digest
+
+    def counting(path: Path, **keywords: int) -> str:
+        hashed.append(path)
+        return measure(path, **keywords)
+
+    monkeypatch.setattr(label_series_index, "file_digest", counting)
+
+    for _ in range(3):
+        _ = open_label_arrays(source)
+    assert hashed == [source.payload]
+
+    source.payload.write_bytes(source.payload.read_bytes() + b"\n")
+    with pytest.raises(LabelSeriesTamperedError):
+        _ = open_label_arrays(source)
+    assert hashed == [source.payload, source.payload]
+
+
+def test_a_refused_payload_is_hashed_again_on_every_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = revision_source(
+        tmp_path,
+        [linked_individual(1, 10, scored=(0, 2))],
+        [scored_event(1, GROOM, 1, 1)],
+    )
+    source.payload.write_bytes(source.payload.read_bytes() + b"\n")
+    hashed: list[Path] = []
+    measure = label_series_index.file_digest
+
+    def counting(path: Path, **keywords: int) -> str:
+        hashed.append(path)
+        return measure(path, **keywords)
+
+    monkeypatch.setattr(label_series_index, "file_digest", counting)
+
+    for _ in range(2):
+        with pytest.raises(LabelSeriesTamperedError):
+            _ = open_label_arrays(source)
+
+    assert len(hashed) == 2
 
 
 def test_an_entry_the_payload_lacks_is_refused(tmp_path: Path) -> None:

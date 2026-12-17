@@ -68,6 +68,7 @@ from scipy.special import expit
 
 from mosaic.core.entry import Entry
 from mosaic.core.params import Declared, Params
+from mosaic.core.pipeline.behavior_reads import BEHAVIOR_ROOT
 from mosaic.core.pipeline._utils import atomic_write
 from mosaic.core.pipeline.column_contract import (
     META_COLUMNS_KEPT,
@@ -311,7 +312,7 @@ class CalibrateProbabilitiesFeature:
     temporal_reach = 0  # maps each row from its own probabilities
     relates: RelatesLevel = "none"
     accepts_overlap = False  # computes within a row
-    consumed_roots: tuple[str, ...] = ()
+    consumed_roots: tuple[str, ...] = (BEHAVIOR_ROOT,)
     emits: EmitsLevel = "as-input"
     follows_ids: bool = True
     track_spaces: ClassVar[frozenset[TrackSpace]] = frozenset(TRACK_SPACES)

@@ -166,7 +166,8 @@ def collect_runs[T: np.generic](
         inputs: The entries of the step's scope.
         name: The feature, which a message names.
         train_entries: The entries to train on.
-        label_files: The label file of each entry that has one.
+        label_files: The label file of each entry that has one, or its entry of a
+            scoring revision.
         columns: The columns the network reads, or ``None`` for every numeric
             payload column of the first train entry.
         min_run: The fewest frames a run holds.

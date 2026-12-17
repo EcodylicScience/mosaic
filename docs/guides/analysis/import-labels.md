@@ -10,6 +10,11 @@ Keypoint annotations for training a pose model are a different kind of label and
 arrive a different way, as saved revisions: see [train a pose
 model](../tracking/train-a-pose-model.md#5-train-one-model-from-several-datasets).
 
+A behavior scoring that the platform stores is read as saved revisions as well, with no
+conversion: a classifier step names the scoring in its `labels` value, as
+[Train on a scoring's revisions](classifier-scoring-revisions.md)
+describes.
+
 ```bash
 mosaic sources add -m dataset.yaml --kind labels \
     --path /data/boris_exports --patterns '*.csv' --src-format boris_aggregated_csv

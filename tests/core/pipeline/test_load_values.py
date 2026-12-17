@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import warnings
 from collections.abc import Mapping
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -731,6 +732,21 @@ def test_a_read_in_which_no_event_links_to_the_variant_is_refused(
 
     assert f"tracks variant {FIRST_VARIANT}" in str(refused.value)
     assert "tracks_run_id" in str(refused.value)
+
+
+def test_a_revision_with_no_sequence_reads_every_frame_unlabeled(
+    tmp_path: Path,
+) -> None:
+    ds = _tracked(tmp_path)
+    _ = write_revision(ds, KEY, replace(_scoring({FIRST_VARIANT: (0,)}), sequences=()))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        values = load_values(
+            ds, [TracksColumn(column="X"), REVISIONS], tracks_run_id=FIRST_VARIANT
+        )
+
+    assert len(values) > 0
+    assert values["labels-behavior"].eq(-1).all()
 
 
 def test_the_warning_is_a_user_warning_that_a_filter_can_name(tmp_path: Path) -> None:

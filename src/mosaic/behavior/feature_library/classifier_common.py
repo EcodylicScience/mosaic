@@ -1976,7 +1976,8 @@ class FoldFitInputs:
         table_path: The input's ``cv_folds.parquet``, or ``None`` when it writes none.
         table: The fold table read from *table_path*.
         folds: The fold of each row, from *table*.
-        label_files: The label file of each entry.
+        label_files: The label file of each entry, or its entry of a scoring
+            revision.
         controls_in_play: Whether the labels or any step upstream sets ``remap`` or
             ``mask``.
     """

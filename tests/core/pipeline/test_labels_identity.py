@@ -27,7 +27,12 @@ from mosaic.core.pipeline.labels_identity import (
 from mosaic.core.pipeline.op_identity import parse_op_run_id
 from mosaic.core.pipeline.tracks_identity import converter_op
 from mosaic.core.pipeline.types import GroundTruthLabelsSource
-from tests.helpers import calms21_dataset, labels_terms_of, tree_snapshot
+from tests.helpers import (
+    LabelsClassifier,
+    calms21_dataset,
+    labels_terms_of,
+    tree_snapshot,
+)
 
 
 def test_scheme_is_born_marked() -> None:
@@ -141,20 +146,9 @@ def test_a_pinned_labels_variant_is_taken_as_given_before_conversion(
     tmp_path: Path,
 ) -> None:
     """A graph pins the variant it will convert, and no row of it exists yet."""
-    from typing import cast
-
-    from mosaic.core.params import Params
-    from mosaic.core.pipeline.types import Feature, GroundTruthLabelsSource
-
-    class LabelsParams(Params):
-        labels: GroundTruthLabelsSource = GroundTruthLabelsSource()
-
-    class Reader:
-        params = LabelsParams()
-
     ds = calms21_dataset(tmp_path / "ds", {"train": {"a": {"s1": 4}}})
     variant = ds.label_conversion_variant("behavior", "calms21_npy")
-    feature = cast("Feature", Reader())
+    feature = LabelsClassifier()
 
     assert labels_terms_of(ds, feature).variants == ()
     assert labels_terms_of(ds, feature, variant).variants == (variant,)
@@ -168,24 +162,14 @@ def test_a_source_stats_no_label_file_until_its_lookup_is_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The terms of an identity come from the rows alone; only a reader needs the files."""
-    from typing import cast
-
-    from mosaic.core.params import Params
     from mosaic.core.pipeline.labels_source import (
         labels_sources,
         resolve_labels_source,
     )
-    from mosaic.core.pipeline.types import Feature
-
-    class LabelsParams(Params):
-        labels: GroundTruthLabelsSource = GroundTruthLabelsSource()
-
-    class Reader:
-        params = LabelsParams()
 
     ds = calms21_dataset(tmp_path / "ds", {"train": {"a": {"s1": 4, "s2": 4}}})
     _ = ds.convert_all_labels(kind="behavior", source_format="calms21_npy")
-    feature = cast("Feature", Reader())
+    feature = LabelsClassifier()
     ((field, source),) = labels_sources(feature)
     resolved_paths: list[str | Path] = []
     resolve_path = ds.resolve_path

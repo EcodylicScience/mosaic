@@ -57,6 +57,7 @@ import numpy as np
 import pandas as pd
 from pydantic import Field, model_validator
 
+from mosaic.core.pipeline.behavior_reads import BEHAVIOR_ROOT
 from mosaic.core.pipeline.feature_levels import RelatesLevel
 from mosaic.core.pipeline.writers import write_parquet_atomic
 from mosaic.core.entry import Entry
@@ -486,7 +487,7 @@ class LightningActionFeature(FitReporting):
     fits = True  # learns a network
     relates: RelatesLevel = "none"
     accepts_overlap = False  # reads each series as its own sequence
-    consumed_roots: tuple[str, ...] = ()
+    consumed_roots: tuple[str, ...] = (BEHAVIOR_ROOT,)
     prerequisites: tuple[Prerequisite, ...] = (LIGHTNING_ACTION,)
     emits: EmitsLevel = "as-input"
     follows_ids: bool = True

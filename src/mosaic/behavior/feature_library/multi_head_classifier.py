@@ -73,6 +73,7 @@ from mosaic.core.multi_label import (
     multi_label_rows,
 )
 from mosaic.core.params import HASH_EXCLUDE, Declared
+from mosaic.core.pipeline.behavior_reads import BEHAVIOR_ROOT
 from mosaic.core.pipeline.column_contract import (
     META_COLUMNS_KEPT,
     Column,
@@ -708,7 +709,7 @@ class MultiHeadClassifier(FitReporting):
     # within an arena.
     relates: RelatesLevel = "arena-aware"
     accepts_overlap = False  # reads each series as its own sequence
-    consumed_roots: tuple[str, ...] = ()
+    consumed_roots: tuple[str, ...] = (BEHAVIOR_ROOT,)
     prerequisites = (TORCH,)
     emits: EmitsLevel = "as-input"
     follows_ids: bool = True
