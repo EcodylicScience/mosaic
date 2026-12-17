@@ -1951,6 +1951,35 @@ def test_a_column_on_a_set_field_is_met_by_any_value() -> None:
     assert "z" in output.guaranteed
 
 
+_NESTED = Provides(
+    conditional=(Conditional(Column("z"), when_param="interpolation.keep_untracked"),)
+)
+"""One column, written while a field of a nested params model is set."""
+
+
+@pytest.mark.parametrize(
+    ("values", "guaranteed", "possible"),
+    [
+        ({"interpolation": {"keep_untracked": True}}, True, True),
+        ({"interpolation": {"keep_untracked": False}}, False, False),
+        ({"interpolation": {}}, False, True),
+        ({}, False, True),
+    ],
+    ids=["set", "unset", "field-unread", "unread"],
+)
+def test_a_column_on_a_nested_field_reads_the_field_inside_its_model(
+    values: dict[str, JsonValue], guaranteed: bool, possible: bool
+) -> None:
+    output = output_columns(_NESTED, ColumnSet(), values)
+
+    assert ("z" in output.guaranteed) is guaranteed
+    assert output.admits("z") is possible
+
+
+def test_a_condition_on_a_nested_field_reads_the_params_field_it_starts_at() -> None:
+    assert contract_fields((), _NESTED) == {"interpolation"}
+
+
 def test_the_wire_carries_the_value_in_the_entry_and_in_its_family_entry() -> None:
     provides = Provides(
         adds=(_SHARES,),

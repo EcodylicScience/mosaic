@@ -90,7 +90,13 @@ in meters and radians, as float64, and `pair-posedistance-pca` with `dimensions:
 measures its keypoint distances in 3D. `visual-network` says which individuals each one can see, by
 casting rays from its eyes against every body outline, and writes only the visible
 pairs. Set its `include_hidden` before `temporal-stack` or `frame-aggregate`, which
-expect every pair in every frame.
+expect every pair in every frame. `pair-position`, `pair-egocentric`,
+`approach-avoidance` and `pair-posedistance-pca` drop a frame where either animal has
+no row after cleaning. Their `interpolation.keep_untracked_frames` keeps the frames
+where one animal is tracked, with a tracked flag per animal. [A pair row where one
+animal is
+untracked](../../concepts/features.md#a-pair-row-where-one-animal-is-untracked) has
+what a kept frame holds.
 
 **Neighbors and social forces.** `nearest-neighbor` and its `nn-delta-response` /
 `nn-delta-bins` chain, and `attention-target`. These describe an individual's
@@ -815,8 +821,8 @@ the finest rows goes first. A table that names nobody and shares `frame` or `tim
 on them like any input. [Tables that name
 nobody](../../concepts/features.md#tables-that-name-nobody) gives the cases.
 
-Two pair results join one-to-one only when both carry `perspective`, which is what
-separates the two orderings of a pair. [What identifies a pair
-row](../../concepts/features.md#what-identifies-a-pair-row) has the key and why every
-column of it matters; [Features and composition](../../concepts/features.md) has the
+Two pair results join one-to-one on `frame`, `id1` and `id2`, and both carry
+`perspective`. [What identifies a pair
+row](../../concepts/features.md#what-identifies-a-pair-row) has the key and what
+`perspective` holds; [Features and composition](../../concepts/features.md) has the
 tracks-variant rule.

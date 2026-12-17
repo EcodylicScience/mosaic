@@ -87,8 +87,8 @@ class OrientationRelativeFeature:
         other's points in the focal's frame, and nearest-k distances.
 
     One row per ordered pair per frame: ``id1`` is the focal, ``id2`` the other,
-    and ``perspective`` says which ordering, so the key is
-    ``(frame, id1, id2, perspective)``.
+    so the key is ``(frame, id1, id2)``. ``perspective`` is 0 when ``id1`` is the
+    lower id and 1 on the mirror row.
     """
 
     category = "per-frame"

@@ -12,7 +12,7 @@ import json
 import logging
 from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Final, Literal
 
 import numpy as np
 import pandas as pd
@@ -52,7 +52,10 @@ __all__ = [
     "ExcludeScope",
     "Run",
     "RunExclusions",
+    "ID_TRACKED_COLUMNS",
     "SeriesRuns",
+    "TRACKED_A",
+    "TRACKED_B",
     "apply_exclude_cols",
     "block_rows",
     "body_frame",
@@ -76,6 +79,7 @@ __all__ = [
     "gradient_along",
     "identity_columns",
     "iter_runs",
+    "join_pair_tracks",
     "iter_series_positions",
     "label_individuals",
     "label_rows",
@@ -875,6 +879,79 @@ def clean_tracks_grouped(
     )
 
 
+TRACKED_A: Final = "tracked_A"
+"""The column of :func:`join_pair_tracks` that is 1 where the first animal is tracked."""
+
+TRACKED_B: Final = "tracked_B"
+"""The column of :func:`join_pair_tracks` that is 1 where the second animal is tracked."""
+
+ID_TRACKED_COLUMNS: Final[tuple[str, str]] = ("id1_tracked", "id2_tracked")
+"""Whether the focal animal (``id1``) and the other animal (``id2``) are tracked.
+
+Written beside the ``id1`` and ``id2`` of a pair table while its feature keeps the
+frames where one animal is untracked: 1 where the animal is tracked and 0 where
+the frame holds its interpolated values.
+"""
+
+
+def join_pair_tracks(
+    track_a: pd.DataFrame,
+    track_b: pd.DataFrame,
+    *,
+    on: str,
+    keep_untracked: bool,
+    carried: Sequence[str] = (),
+) -> pd.DataFrame:
+    """Join the cleaned tracks of two animals on *on*, the frame of each row.
+
+    Each track holds *on*, the *carried* columns and the same value columns, which
+    the result names with an ``_A`` and a ``_B`` suffix. A carried column, such as
+    ``time``, is one column in the result.
+
+    Without *keep_untracked* the join is inner: a frame that either animal lacks
+    has no row. With it the join is outer, so a frame that either animal is
+    tracked in has a row. The values of the animal that lacks the frame are
+    interpolated linearly in *on* between its tracked frames, and held at its
+    nearest tracked value before its first frame and after its last. A median fill
+    would put a false jump into every velocity beside the gap. A carried column
+    comes from the animal that is tracked, the first when both are.
+    :data:`TRACKED_A` and :data:`TRACKED_B` say which animals are.
+
+    Args:
+        track_a: The first animal's cleaned rows, sorted by *on*, one row a frame.
+        track_b: The second animal's, with the columns of *track_a*.
+        on: The column the two tracks join on.
+        keep_untracked: Whether to keep a frame while one animal is tracked.
+        carried: The columns that name the frame rather than measure an animal.
+
+    Returns:
+        The joined rows, sorted by *on*.
+    """
+    values = [
+        column for column in track_a.columns if column != on and column not in carried
+    ]
+    first = track_a[[on, *carried, *values]]
+    if not keep_untracked:
+        return first.merge(track_b[[on, *values]], on=on, suffixes=("_A", "_B"))
+    second = track_b[[on, *carried, *values]]
+    joined = first.merge(
+        second, on=on, how="outer", suffixes=("_A", "_B"), sort=True
+    ).reset_index(drop=True)
+    measured = [f"{column}_{side}" for side in ("A", "B") for column in values]
+    filled = (
+        joined.set_index(on)[measured]
+        .interpolate(method="index", limit_direction="both")
+        .to_numpy()
+    )
+    joined[measured] = filled
+    for column in carried:
+        joined[column] = joined[f"{column}_A"].fillna(joined[f"{column}_B"])
+        joined = joined.drop(columns=[f"{column}_A", f"{column}_B"])
+    joined[TRACKED_A] = joined[on].isin(first[on]).astype(np.int8)
+    joined[TRACKED_B] = joined[on].isin(second[on]).astype(np.int8)
+    return joined
+
+
 _LARGEST_LOSSES_SHOWN = 3
 
 
@@ -927,35 +1004,44 @@ def _count_pair(
     sequence: str,
     id_a: int,
     id_b: int,
-    written: int,
+    written: npt.NDArray[np.generic] | None,
 ) -> PairFrames:
     """Count the frames that the tracks of one pair span, with the frames written.
 
     A frame an animal has no row for is spanned when the other animal's track
-    brackets it.
+    brackets it. A written frame outside what the tracks span counts for nothing:
+    a kept frame that only one animal's track reaches is no frame the pair lacked.
     """
     frames_a = tracks.get((sequence, id_a))
     frames_b = tracks.get((sequence, id_b))
     if frames_a is None or frames_b is None:
-        return PairFrames(sequence, id_a, id_b, 0, written)
+        return PairFrames(sequence, id_a, id_b, 0, 0)
     first = max(frames_a[0], frames_b[0])
     last = min(frames_a[-1], frames_b[-1])
     union = np.union1d(frames_a, frames_b)
-    spanned = int(np.count_nonzero((union >= first) & (union <= last)))
-    return PairFrames(sequence, id_a, id_b, spanned, written)
+    within = (union >= first) & (union <= last)
+    spanned = int(np.count_nonzero(within))
+    if written is None:
+        return PairFrames(sequence, id_a, id_b, spanned, 0)
+    kept = np.count_nonzero((written >= first) & (written <= last))
+    return PairFrames(sequence, id_a, id_b, spanned, int(kept))
 
 
 def report_pair_frames(
     who: str,
     df: pd.DataFrame,
     tracks: Mapping[tuple[str, int], npt.NDArray[np.generic]],
-    written: Mapping[tuple[str, int, int], int],
+    written: Mapping[tuple[str, int, int], npt.NDArray[np.generic]],
+    *,
+    keep_untracked: bool = False,
 ) -> None:
     """Log how many of the frames that both animals span a pair feature wrote.
 
     The pairs are those of the animals the tracks name before cleaning, so a pair
     whose animal cleaning removed counts as written 0. A loss is a warning, and it
     names the pairs that lost the most. A table that lost none is an info line.
+    A frame the span holds that a feature wrote a row for counts as written, and a
+    row that only one animal's track reaches, outside the span, counts for nothing.
 
     Args:
         who: The feature, which the message names.
@@ -964,6 +1050,8 @@ def report_pair_frames(
             :func:`track_frames`.
         written: The frames the feature wrote a row for, by ``(sequence, id_a,
             id_b)``. A pair that is absent wrote none.
+        keep_untracked: Whether the feature keeps a frame while one animal is
+            tracked, which the warning says.
     """
     sequences = sorted({sequence for sequence, _ in tracks})
     arenas = id_arenas(df)
@@ -973,7 +1061,7 @@ def report_pair_frames(
             sequence,
             int(id_a),
             int(id_b),
-            written.get((sequence, id_a, id_b), 0),
+            written.get((sequence, id_a, id_b)),
         )
         for sequence in sequences
         for id_a, id_b in individual_pairs(
@@ -1003,13 +1091,12 @@ def report_pair_frames(
         for count in worst
         if count.spanned > count.written
     )
-    log.warning(
-        "[%s] %s. A frame where either animal has no row after cleaning gets none. "
-        "Largest losses: %s",
-        who,
-        summary,
-        pairs,
+    rule = (
+        "A frame where neither animal has a row after cleaning gets none"
+        if keep_untracked
+        else "A frame where either animal has no row after cleaning gets none"
     )
+    log.warning("[%s] %s. %s. Largest losses: %s", who, summary, rule, pairs)
 
 
 def _entry_label(df: pd.DataFrame, sequences: Sequence[str]) -> str:

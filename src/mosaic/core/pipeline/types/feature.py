@@ -199,8 +199,9 @@ class Feature(Protocol):
       per-sequence summary. ``speed-angvel``, ``nearest-neighbor``,
       ``individual-aggregate``.
     - ``"pair"`` -- one row per **ordered** pair per frame: ``id1`` the focal,
-      ``id2`` the other, and ``perspective`` saying which ordering, so the key is
-      ``(frame, id1, id2, perspective)``. The ``pair-*`` family,
+      ``id2`` the other, so the key is ``(frame, id1, id2)``. ``perspective``
+      is 0 when ``id1`` is the lower id and 1 on the mirror row, and -1 with an
+      ``id2`` of -1 on a ``multi-head-classifier`` self row. The ``pair-*`` family,
       ``orientation-rel``, ``interaction-crop-pipeline``.
 
       The ordering is not decoration. A producer that wrote the ids unswapped on

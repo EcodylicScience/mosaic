@@ -17,6 +17,7 @@ from typing import (
 
 import joblib
 import numpy as np
+import numpy.typing as npt
 import pandas as pd
 from pydantic import Field
 from sklearn.decomposition import IncrementalPCA
@@ -27,6 +28,7 @@ from mosaic.core.pipeline.feature_levels import RelatesLevel
 from mosaic.core.pipeline.column_contract import (
     ORDER_COLUMN,
     Column,
+    Conditional,
     Keypoints,
     ParamIs,
     Prefix,
@@ -51,9 +53,13 @@ from mosaic.core.params import Declared, Params
 from mosaic.core.spaces import TRACK_SPACES, TrackSpace
 
 from .helpers import (
+    ID_TRACKED_COLUMNS,
+    TRACKED_A,
+    TRACKED_B,
     with_source_time,
     clean_tracks_grouped,
     ensure_columns,
+    join_pair_tracks,
     point_distances,
     refuse_dimension_mismatch,
     report_pair_frames,
@@ -61,7 +67,12 @@ from .helpers import (
     write_bundle,
 )
 from .registry import register_feature
-from .types import INTERPOLATION_CONFIG_DESCRIPTION, Dimensions, InterpolationConfig
+from .types import (
+    INTERPOLATION_CONFIG_DESCRIPTION,
+    KEEP_UNTRACKED_FIELD,
+    Dimensions,
+    InterpolationConfig,
+)
 
 _INCLUDE_INTRA_A_DESCRIPTION = (
     "Include the pairwise distances between the focal individual's own keypoints."
@@ -169,6 +180,9 @@ class _BatchMeta:
     frames: np.ndarray | None
     id1: np.ndarray
     id2: np.ndarray
+    tracked1: np.ndarray | None = None
+    tracked2: np.ndarray | None = None
+    """Whether ``id1`` and ``id2`` are tracked in each row, with the frames kept."""
 
 
 @final
@@ -182,8 +196,11 @@ class PairPoseDistancePCA:
     al. (2014), MotionMapper, with keypoint distances in place of image eigenmodes.
 
     One row per **ordered** pair per frame: ``id1`` is the focal, ``id2`` the other,
-    and ``perspective`` says which ordering, so the key is
-    ``(frame, id1, id2, perspective)``.
+    so the key is ``(frame, id1, id2)``. ``perspective`` is 0 when ``id1`` is the
+    lower id and 1 on the mirror row. A frame where either animal has no row after
+    cleaning gets none, unless ``interpolation.keep_untracked_frames`` keeps it while
+    one animal is tracked. The rows then carry ``id1_tracked`` and ``id2_tracked``,
+    and the basis is fitted on the frames where both animals are tracked.
 
     The basis is fitted on the entries in scope, so a different scope is a
     different fit. ``model`` names a fitted run's ``model.joblib`` instead: the
@@ -229,7 +246,13 @@ class PairPoseDistancePCA:
             Column("id2"),
             Column(C.seq_col),
         ),
-        conditional=kept(C.frame_col, C.time_col, C.group_col),
+        conditional=(
+            *kept(C.frame_col, C.time_col, C.group_col),
+            *(
+                Conditional(Column(name), when_param=KEEP_UNTRACKED_FIELD)
+                for name in ID_TRACKED_COLUMNS
+            ),
+        ),
     )
 
     ModelArtifact = PairPoseDistancePCAModelArtifact
@@ -400,6 +423,10 @@ class PairPoseDistancePCA:
             out["perspective"] = persp
             out["id1"] = meta.id1
             out["id2"] = meta.id2
+            if meta.tracked1 is not None and meta.tracked2 is not None:
+                focal_name, other_name = ID_TRACKED_COLUMNS
+                out[focal_name] = meta.tracked1
+                out[other_name] = meta.tracked2
             for col in (C.seq_col, C.group_col):
                 if col in df.columns:
                     out[col] = df[col].iloc[0]
@@ -606,19 +633,27 @@ class PairPoseDistancePCA:
         order_col = resolve_order_col(df)
 
         df_small, pairs, tri_i, tri_j, spans = self._prep_pairs(df)
-        written: dict[tuple[str, int, int], int] = {}
         bs = self.params.batch_size
         dup = self.params.duplicate_perspective
         has_frames = C.frame_col in df.columns
 
+        keep = self.params.interpolation.keep_untracked_frames
+        written: dict[tuple[str, int, int], npt.NDArray[np.generic]] = {}
         for seq_key, id_a, id_b in pairs:
             gseq = df_small[df_small[C.seq_col] == seq_key]
             df_a = gseq[gseq[C.id_col] == id_a][[order_col] + pose_cols]
             df_b = gseq[gseq[C.id_col] == id_b][[order_col] + pose_cols]
+            if df_a.empty or df_b.empty:
+                continue
             df_a = df_a.sort_values(order_col)
             df_b = df_b.sort_values(order_col)
-            merged = df_a.merge(df_b, on=order_col, suffixes=("_A", "_B"))
-            written[(seq_key, id_a, id_b)] = len(merged)
+            merged = join_pair_tracks(df_a, df_b, on=order_col, keep_untracked=keep)
+            written[(seq_key, id_a, id_b)] = merged[order_col].to_numpy()
+            if keep and for_fit:
+                # The basis describes poses of two measured animals, not a
+                # stretch of interpolated values.
+                both = (merged[TRACKED_A] == 1) & (merged[TRACKED_B] == 1)
+                merged = merged[both].reset_index(drop=True)
             if merged.empty:
                 continue
 
@@ -638,6 +673,8 @@ class PairPoseDistancePCA:
                 id1 = np.full(n_base, id_a, dtype=np.int64)
                 id2 = np.full(n_base, id_b, dtype=np.int64)
                 frame_arr = chunk[order_col].to_numpy() if has_frames else None
+                tracked1 = chunk[TRACKED_A].to_numpy() if keep else None
+                tracked2 = chunk[TRACKED_B].to_numpy() if keep else None
 
                 if dup:
                     feat_rows2 = [
@@ -655,14 +692,23 @@ class PairPoseDistancePCA:
                     id2 = np.concatenate([id2, np.full(n_dup, id_a, dtype=np.int64)])
                     if frame_arr is not None:
                         frame_arr = np.concatenate([frame_arr, frame_arr], axis=0)
+                    if tracked1 is not None and tracked2 is not None:
+                        tracked1, tracked2 = (
+                            np.concatenate([tracked1, tracked2]),
+                            np.concatenate([tracked2, tracked1]),
+                        )
 
                 if self._feat_len is not None and feat_mat.shape[1] != self._feat_len:
                     msg = f"Feature length mismatch: got {feat_mat.shape[1]}, expected {self._feat_len}"
                     raise ValueError(msg)
 
-                yield feat_mat, _BatchMeta(frame_arr, id1, id2), persp
+                yield (
+                    feat_mat,
+                    _BatchMeta(frame_arr, id1, id2, tracked1, tracked2),
+                    persp,
+                )
 
-        report_pair_frames(self.name, df, spans, written)
+        report_pair_frames(self.name, df, spans, written, keep_untracked=keep)
 
     def _pose_to_points(self, row_vals: np.ndarray) -> np.ndarray:
         return row_vals.reshape(self.params.dimensions, -1).T

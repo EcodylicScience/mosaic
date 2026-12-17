@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Annotated, ClassVar, final
 
 import numpy as np
+import numpy.typing as npt
 import pandas as pd
 from pydantic import Field
 
@@ -42,13 +43,18 @@ from .helpers import (
     clean_tracks_grouped,
     ensure_columns,
     gradient_along,
+    join_pair_tracks,
     pair_sample_times,
     report_pair_frames,
     smooth_1d,
     track_frames,
     unwrap_diff,
 )
-from .pair_egocentric import EGOCENTRIC_PAIR_COLUMNS, PAIR_EGOCENTRIC_PROVIDES
+from .pair_egocentric import (
+    EGOCENTRIC_PAIR_COLUMNS,
+    PAIR_EGOCENTRIC_PROVIDES,
+    add_tracked_flags,
+)
 from .registry import register_feature
 from .types import InterpolationConfig, SamplingConfig
 
@@ -77,7 +83,12 @@ class PairPositionFeatures:
       - AB_dx_egoA, AB_dy_egoA: partner position in focal's egocentric frame
       - rel_heading_cos, rel_heading_sin: relative heading
       - B_speed, B_v_para, B_v_perp, B_ang_speed: partner kinematics
+      - A_tracked, B_tracked: 1 where the focal and the partner are tracked, with
+        ``interpolation.keep_untracked_frames`` set
       - sequence, and group when the input has it
+
+    A frame where either animal has no row after cleaning gets none, unless
+    ``interpolation.keep_untracked_frames`` keeps it while one animal is tracked.
 
     Field documentation is on
     :class:`~mosaic.behavior.feature_library.pair_position.PairPositionFeatures.Params`.
@@ -150,6 +161,7 @@ class PairPositionFeatures:
         group_cols = [C.seq_col, C.id_col]
         data_cols = [C.x_col, C.y_col, C.orientation_col]
 
+        keep = self.params.interpolation.keep_untracked_frames
         spans = track_frames(df_small, order_col)
         df_small = clean_tracks_grouped(
             df_small, group_cols, data_cols, order_col, self.params.interpolation
@@ -157,7 +169,7 @@ class PairPositionFeatures:
 
         # Build all pairs for each sequence
         out_frames: list[pd.DataFrame] = []
-        written: dict[tuple[str, int, int], int] = {}
+        written: dict[tuple[str, int, int], npt.NDArray[np.generic]] = {}
 
         for sequence, gseq in df_small.groupby(C.seq_col):
             ids = sorted(gseq[C.id_col].unique())
@@ -169,11 +181,11 @@ class PairPositionFeatures:
                 pair_df = self._compute_pair_features(gseq, id_a, id_b, order_col, df)
                 if pair_df is not None and not pair_df.empty:
                     out_frames.append(pair_df)
-                    written[(str(sequence), int(id_a), int(id_b))] = int(
-                        pair_df[C.frame_col].nunique()
-                    )
+                    written[(str(sequence), int(id_a), int(id_b))] = pair_df[
+                        C.frame_col
+                    ].unique()
 
-        report_pair_frames(self.name, df, spans, written)
+        report_pair_frames(self.name, df, spans, written, keep_untracked=keep)
         if not out_frames:
             # Return empty DataFrame with expected columns
             return pd.DataFrame(
@@ -203,11 +215,11 @@ class PairPositionFeatures:
         """Compute features for a single pair (A, B) with both perspectives."""
         # Extract data for each animal
         kinematic = [C.x_col, C.y_col, C.orientation_col]
-        # The partner's time is the first animal's, so only one side carries it.
-        df_a = gseq[gseq[C.id_col] == id_a][
-            list(dict.fromkeys([order_col, C.time_col, *kinematic]))
-        ]
-        df_b = gseq[gseq[C.id_col] == id_b][[order_col, *kinematic]]
+        # The frame's time is one animal's, so only one side carries it.
+        carried = [C.time_col] if order_col != C.time_col else []
+        columns = [order_col, *carried, *kinematic]
+        df_a = gseq[gseq[C.id_col] == id_a][columns]
+        df_b = gseq[gseq[C.id_col] == id_b][columns]
 
         if df_a.empty or df_b.empty:
             return None
@@ -216,8 +228,10 @@ class PairPositionFeatures:
         df_a = df_a.sort_values(order_col).rename(columns={order_col: C.frame_col})
         df_b = df_b.sort_values(order_col).rename(columns={order_col: C.frame_col})
 
-        # Inner join on frame
-        j = df_a.merge(df_b, on=C.frame_col, suffixes=("_A", "_B"))
+        keep = self.params.interpolation.keep_untracked_frames
+        j = join_pair_tracks(
+            df_a, df_b, on=C.frame_col, keep_untracked=keep, carried=carried
+        )
         if j.empty:
             return None
 
@@ -239,6 +253,8 @@ class PairPositionFeatures:
         dfB["perspective"] = 1
         dfB["id1"] = id_b  # Swap: B is now the focal
         dfB["id2"] = id_a
+        if keep:
+            add_tracked_flags(dfA, dfB, j)
 
         # Pass through group/sequence
         for col in (C.seq_col, C.group_col):

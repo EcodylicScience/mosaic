@@ -262,9 +262,9 @@ class PoseConfig(DeclaredModel):
 
 
 # What identifies a pair row. A pair feature emits one row per *ordered* pair per
-# frame -- ``id1`` the focal, ``id2`` the other -- and ``perspective`` says which
-# ordering, so ``(frame, id1, id2)`` is not a key and ``(frame, id1, id2,
-# perspective)`` is.
+# frame -- ``id1`` the focal, ``id2`` the other -- so ``(frame, id1, id2)`` is the
+# key. ``perspective`` is derived from the ids: 0 when ``id1`` is the lower id, 1 on
+# the mirror row, and -1 with ``id2`` of -1 on a ``multi-head-classifier`` self row.
 #
 # ``perspective`` belongs here rather than among the measurements because leaving it
 # out made it neither a join key nor carried metadata, and the two halves of that

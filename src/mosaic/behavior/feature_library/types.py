@@ -1,13 +1,14 @@
 from __future__ import annotations
 
-from typing import Annotated, Literal, TypeAlias
+from typing import Annotated, Final, Literal, TypeAlias, override
 
 from pydantic import AfterValidator, Field
 
-from mosaic.core.params import Declared, DeclaredModel
+from mosaic.core.params import Declared, DeclaredModel, NestedParams
 
 __all__ = [
     "INTERPOLATION_CONFIG_DESCRIPTION",
+    "KEEP_UNTRACKED_FIELD",
     "PAYLOAD_COLUMNS_DESCRIPTION",
     "Dimensions",
     "InterpolationConfig",
@@ -27,6 +28,17 @@ _EDGE_FILL_LIMIT_DESCRIPTION = (
 
 _MAX_MISSING_FRACTION_DESCRIPTION = (
     "Fraction of missing columns above which a row is dropped entirely."
+)
+
+_KEEP_UNTRACKED_FRAMES_DESCRIPTION = (
+    "Keep the frames where one animal of a pair is untracked after cleaning, "
+    "which a pair feature otherwise drops. A kept frame holds the untracked "
+    "animal's values interpolated linearly between its tracked frames, and "
+    "held at its nearest tracked value before the first and after the last. "
+    "Each animal also gets a 0 or 1 tracked column: 1 where it is tracked and "
+    "0 where its values are interpolated. The time of a kept frame is the "
+    "tracked animal's. A frame where neither animal is tracked has no row. "
+    "Unset, the frames are dropped and the field leaves the run's identity."
 )
 
 _SMOOTH_WIN_DESCRIPTION = (
@@ -103,7 +115,7 @@ type Dimensions = Literal[2, 3]
 """The number of spatial axes a feature measures in: 2 for the plane, 3 for space."""
 
 
-class InterpolationConfig(DeclaredModel):
+class InterpolationConfig(NestedParams):
     """Interpolation parameters for missing pose/position data."""
 
     linear_interp_limit: Annotated[
@@ -115,6 +127,26 @@ class InterpolationConfig(DeclaredModel):
     max_missing_fraction: Annotated[
         float, Declared(_MAX_MISSING_FRACTION_DESCRIPTION)
     ] = Field(default=0.10, ge=0.0, le=1.0)
+    keep_untracked_frames: Annotated[
+        bool, Declared(_KEEP_UNTRACKED_FRAMES_DESCRIPTION)
+    ] = False
+
+    @override
+    def identity_dump(self) -> dict[str, object]:
+        """The ``model_dump()``, without ``keep_untracked_frames`` while it is unset.
+
+        A run that drops the frames keeps the identifier it had before the field
+        existed.
+        """
+        return self.drop_at_default(self.model_dump(), ("keep_untracked_frames",))
+
+
+KEEP_UNTRACKED_FIELD: Final = "interpolation.keep_untracked_frames"
+"""The params path of :attr:`InterpolationConfig.keep_untracked_frames` in a pair feature.
+
+A feature's output declaration names it where the tracked columns of a pair table
+appear only while it is set.
+"""
 
 
 class SamplingConfig(DeclaredModel):

@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Annotated, ClassVar, Final, Literal, final
 
 import numpy as np
+import numpy.typing as npt
 import pandas as pd
 from pydantic import Field
 
@@ -17,6 +18,7 @@ from mosaic.core.individuals import id_arenas, individual_pairs
 from mosaic.core.pipeline.feature_levels import RelatesLevel
 from mosaic.core.pipeline.column_contract import (
     Column,
+    Conditional,
     Keypoints,
     Provides,
     Requirement,
@@ -38,7 +40,10 @@ from ._sampling_descriptions import SAMPLING_WITH_SMOOTHING_DESCRIPTION
 from .helpers import (
     clean_tracks_grouped,
     ensure_columns,
+    TRACKED_A,
+    TRACKED_B,
     gradient_along,
+    join_pair_tracks,
     pair_sample_times,
     report_pair_frames,
     smooth_1d,
@@ -48,6 +53,7 @@ from .helpers import (
 from .registry import register_feature
 from .types import (
     INTERPOLATION_CONFIG_DESCRIPTION,
+    KEEP_UNTRACKED_FIELD,
     InterpolationConfig,
     SamplingConfig,
 )
@@ -99,6 +105,33 @@ EGOCENTRIC_PAIR_COLUMNS: Final[tuple[str, ...]] = (
 step reading the output of one reads the output of the other.
 """
 
+TRACKED_PAIR_COLUMNS: Final[tuple[str, str]] = ("A_tracked", "B_tracked")
+"""Whether the focal animal and the other animal are tracked in the frame.
+
+Written while ``interpolation.keep_untracked_frames`` is set, 1 where the animal
+is tracked and 0 where the frame holds its interpolated values. ``A_`` names the
+focal on both perspective rows, as it does in :data:`EGOCENTRIC_PAIR_COLUMNS`.
+"""
+
+
+def add_tracked_flags(
+    a_to_b: pd.DataFrame, b_to_a: pd.DataFrame, joined: pd.DataFrame
+) -> None:
+    """Add the tracked columns to the rows of a pair's two perspectives, in place.
+
+    Args:
+        a_to_b: The rows of the perspective whose focal is the first animal.
+        b_to_a: The rows of the other, whose focal is the second animal.
+        joined: The pair's rows from :func:`join_pair_tracks` with
+            ``keep_untracked`` set, in the order of both perspectives' rows.
+    """
+    focal, other = TRACKED_PAIR_COLUMNS
+    a_to_b[focal] = joined[TRACKED_A].to_numpy()
+    a_to_b[other] = joined[TRACKED_B].to_numpy()
+    b_to_a[focal] = joined[TRACKED_B].to_numpy()
+    b_to_a[other] = joined[TRACKED_A].to_numpy()
+
+
 PAIR_EGOCENTRIC_PROVIDES: Final = Provides(
     adds=(
         Column(C.frame_col),
@@ -109,7 +142,13 @@ PAIR_EGOCENTRIC_PROVIDES: Final = Provides(
         Column(C.seq_col),
         *(Column(name) for name in EGOCENTRIC_PAIR_COLUMNS),
     ),
-    conditional=kept(C.group_col),
+    conditional=(
+        *kept(C.group_col),
+        *(
+            Conditional(Column(name), when_param=KEEP_UNTRACKED_FIELD)
+            for name in TRACKED_PAIR_COLUMNS
+        ),
+    ),
     # One distance in both perspectives, and cos(-dth) = cos(dth). The rest swap
     # roles or flip sign.
     symmetric=(Column("AB_dist"), Column("rel_heading_cos")),
@@ -118,7 +157,9 @@ PAIR_EGOCENTRIC_PROVIDES: Final = Provides(
 
 Each renames the order column to ``frame``, whether its values are frames or times.
 Each reads ``sequence`` and copies it, and writes ``time``, the seconds of each row,
-which a velocity divides by and a later step reads its frame rate from.
+which a velocity divides by and a later step reads its frame rate from. Each writes
+the tracked columns of the focal and the other animal while it keeps the frames
+where one is untracked.
 """
 
 
@@ -133,11 +174,16 @@ class PairEgocentricFeatures:
       - perspective: 0 for A->B, 1 for B->A
       - id1, id2: pair identifiers
       - feature columns (e.g., A_speed, AB_dx_egoA, ...)
+      - A_tracked, B_tracked: 1 where the focal and the partner are tracked, with
+        ``interpolation.keep_untracked_frames`` set
       - sequence, and group when the input has it
 
     This feature is *stateless* (no fitting). It computes features for all C(n,2)
-    pairs per sequence, cleans/interpolates pose per animal, inner-joins by the
-    chosen order column, and computes A->B and B->A features for each pair.
+    pairs per sequence, cleans/interpolates pose per animal, joins by the
+    chosen order column, and computes A->B and B->A features for each pair. The
+    join is inner, so a frame where either animal has no row after cleaning gets
+    none, unless ``interpolation.keep_untracked_frames`` keeps it while one animal
+    is tracked.
 
     Field documentation is on
     :class:`~mosaic.behavior.feature_library.pair_egocentric.PairEgocentricFeatures.Params`.
@@ -233,6 +279,7 @@ class PairEgocentricFeatures:
 
         group_cols = [C.seq_col, C.id_col]
 
+        keep = p.interpolation.keep_untracked_frames
         spans = track_frames(df_small, order_col)
         df_small = clean_tracks_grouped(
             df_small, group_cols, pose_cols, order_col, p.interpolation
@@ -252,21 +299,27 @@ class PairEgocentricFeatures:
             )
 
         out_frames: list[pd.DataFrame] = []
-        written: dict[tuple[str, int, int], int] = {}
+        written: dict[tuple[str, int, int], npt.NDArray[np.generic]] = {}
         for seq_key, id_a, id_b in pairs:
             gseq = df_small[df_small[C.seq_col] == seq_key]
-            # The partner's time is the first animal's, so only one side carries it.
-            df_a = gseq[gseq[C.id_col] == id_a][
-                list(dict.fromkeys([order_col, C.time_col, *pose_cols]))
-            ]
-            df_b = gseq[gseq[C.id_col] == id_b][[order_col] + pose_cols]
+            # The frame's time is one animal's, so only one side carries it.
+            carried = [C.time_col] if order_col != C.time_col else []
+            columns = [order_col, *carried, *pose_cols]
+            df_a = gseq[gseq[C.id_col] == id_a][columns]
+            df_b = gseq[gseq[C.id_col] == id_b][columns]
             if df_a.empty or df_b.empty:
                 continue
 
             df_a = df_a.sort_values(order_col).rename(columns={order_col: C.frame_col})
             df_b = df_b.sort_values(order_col).rename(columns={order_col: C.frame_col})
-            j = df_a.merge(df_b, on=C.frame_col, suffixes=("_A", "_B"))
-            written[(seq_key, id_a, id_b)] = len(j)
+            j = join_pair_tracks(
+                df_a,
+                df_b,
+                on=C.frame_col,
+                keep_untracked=keep,
+                carried=carried,
+            )
+            written[(seq_key, id_a, id_b)] = j[C.frame_col].to_numpy()
             if j.empty:
                 continue
 
@@ -289,6 +342,8 @@ class PairEgocentricFeatures:
             dfB["perspective"] = 1
             dfB["id1"] = id_b
             dfB["id2"] = id_a
+            if keep:
+                add_tracked_flags(dfA, dfB, j)
 
             # optional pass-through for convenience (constant per call)
             for col in (C.seq_col, C.group_col):
@@ -298,7 +353,7 @@ class PairEgocentricFeatures:
 
             out_frames.extend([dfA, dfB])
 
-        report_pair_frames(self.name, df, spans, written)
+        report_pair_frames(self.name, df, spans, written, keep_untracked=keep)
         if not out_frames:
             return pd.DataFrame(columns=["perspective", C.frame_col, "id1", "id2"])
 

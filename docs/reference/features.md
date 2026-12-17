@@ -47,6 +47,7 @@ Approach-avoidance events between every pair of individuals in a sequence.
     | `linear_interp_limit` | `integer` | `10` | >= `1` | Maximum run of consecutive missing values filled by linear interpolation. [frames] |
     | `edge_fill_limit` | `integer` | `3` | >= `0` | Maximum run of consecutive missing values forward-filled, then back-filled, after interpolation leaves them unresolved. [frames] |
     | `max_missing_fraction` | `number` | `0.1` | >= `0.0`, <= `1.0` | Fraction of missing columns above which a row is dropped entirely. |
+    | `keep_untracked_frames` | `boolean` | `false` |  | Keep the frames where one animal of a pair is untracked after cleaning, which a pair feature otherwise drops. A kept frame holds the untracked animal's values interpolated linearly between its tracked frames, and held at its nearest tracked value before the first and after the last. Each animal also gets a 0 or 1 tracked column: 1 where it is tracked and 0 where its values are interpolated. The time of a kept frame is the tracked animal's. A frame where neither animal is tracked has no row. Unset, the frames are dropped and the field leaves the run's identity. |
 
 ### `attention-target`
 
@@ -396,6 +397,7 @@ Egocentric and kinematic features of every pair, from pose keypoints.
     | `linear_interp_limit` | `integer` | `10` | >= `1` | Maximum run of consecutive missing values filled by linear interpolation. [frames] |
     | `edge_fill_limit` | `integer` | `3` | >= `0` | Maximum run of consecutive missing values forward-filled, then back-filled, after interpolation leaves them unresolved. [frames] |
     | `max_missing_fraction` | `number` | `0.1` | >= `0.0`, <= `1.0` | Fraction of missing columns above which a row is dropped entirely. |
+    | `keep_untracked_frames` | `boolean` | `false` |  | Keep the frames where one animal of a pair is untracked after cleaning, which a pair feature otherwise drops. A kept frame holds the untracked animal's values interpolated linearly between its tracked frames, and held at its nearest tracked value before the first and after the last. Each animal also gets a 0 or 1 tracked column: 1 where it is tracked and 0 where its values are interpolated. The time of a kept frame is the tracked animal's. A frame where neither animal is tracked has no row. Unset, the frames are dropped and the field leaves the run's identity. |
 
 ??? note "`PoseConfig`"
 
@@ -493,6 +495,7 @@ Principal components of the pose distances between every pair, per frame.
     | `linear_interp_limit` | `integer` | `10` | >= `1` | Maximum run of consecutive missing values filled by linear interpolation. [frames] |
     | `edge_fill_limit` | `integer` | `3` | >= `0` | Maximum run of consecutive missing values forward-filled, then back-filled, after interpolation leaves them unresolved. [frames] |
     | `max_missing_fraction` | `number` | `0.1` | >= `0.0`, <= `1.0` | Fraction of missing columns above which a row is dropped entirely. |
+    | `keep_untracked_frames` | `boolean` | `false` |  | Keep the frames where one animal of a pair is untracked after cleaning, which a pair feature otherwise drops. A kept frame holds the untracked animal's values interpolated linearly between its tracked frames, and held at its nearest tracked value before the first and after the last. Each animal also gets a 0 or 1 tracked column: 1 where it is tracked and 0 where its values are interpolated. The time of a kept frame is the tracked animal's. A frame where neither animal is tracked has no row. Unset, the frames are dropped and the field leaves the run's identity. |
 
 ??? note "`JoblibLoadSpec`"
 
@@ -543,6 +546,7 @@ Egocentric and kinematic features of every pair, from position and heading.
     | `linear_interp_limit` | `integer` | `10` | >= `1` | Maximum run of consecutive missing values filled by linear interpolation. [frames] |
     | `edge_fill_limit` | `integer` | `3` | >= `0` | Maximum run of consecutive missing values forward-filled, then back-filled, after interpolation leaves them unresolved. [frames] |
     | `max_missing_fraction` | `number` | `0.1` | >= `0.0`, <= `1.0` | Fraction of missing columns above which a row is dropped entirely. |
+    | `keep_untracked_frames` | `boolean` | `false` |  | Keep the frames where one animal of a pair is untracked after cleaning, which a pair feature otherwise drops. A kept frame holds the untracked animal's values interpolated linearly between its tracked frames, and held at its nearest tracked value before the first and after the last. Each animal also gets a 0 or 1 tracked column: 1 where it is tracked and 0 where its values are interpolated. The time of a kept frame is the tracked animal's. A frame where neither animal is tracked has no row. Unset, the frames are dropped and the field leaves the run's identity. |
 
 ??? note "`SamplingConfig`"
 

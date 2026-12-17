@@ -109,30 +109,61 @@ the narrowest key it can:
 
 ### What identifies a pair row
 
-A pair result is keyed by `(frame, id1, id2, perspective)`, and every column of that
-key matters.
+A pair result is keyed by `(frame, id1, id2)`.
 
 Pairs are **ordered**: with two individuals A and B, a frame carries a row for A
 looking at B and another for B looking at A. `id1` is the focal — whose frame of
-reference the row is written in — and `id2` is the other. `perspective` says which
-of the two orderings the row is, `0` for the first and `1` for the mirror.
+reference the row is written in — and `id2` is the other. The two rows of a pair
+differ in `(id1, id2)`, so the ordered pair names the row.
 
-That makes `(frame, id1, id2)` alone *not* a key, which is why two pair results merge
-one-to-one only when both carry `perspective`. It is also why a feature that rewrites
-its columns has to carry `perspective` through: an output that drops it holds two rows
-per frame with nothing to tell them apart, and mosaic will then refuse to join those
-predictions back to the embedding they came from — correctly, since the key was
-destroyed upstream rather than at the join.
+`perspective` is derived from the ids: `0` when `id1` is the lower id and `1` on the
+mirror row. A row of `multi-head-classifier` that holds the self behaviors of one
+individual has an `id2` and a `perspective` of `-1`, and the ordered pair still names
+it. The column adds nothing to the key, and every pair table keeps it beside `id1` and
+`id2`. Mosaic reads it as part of a row's identity: a merge does not rename it to
+`perspective__1` and fit it as a measurement, and a feature that rewrites its columns
+carries it through with `id1` and `id2`.
 
-The same holds for a model that reads frames in order. An autoregressive model reads
-each frame after the one before it, so `arhmm` takes each `(id1, id2, perspective)` as a
-sequence of its own and writes those columns, with `group` and `sequence`, beside its
-states. `lightning-action` and `sequence-classifier` do the same, and train and predict on
+An autoregressive model reads each frame after the one before it, so `arhmm` takes each
+`(id1, id2, perspective)` as a sequence of its own and writes those columns, with
+`group` and `sequence`, beside its states. `lightning-action` and `sequence-classifier` do the same, and train and predict on
 each series in frame order.
 
 A symmetric quantity, such as the distance between the two, is written the same on
 both rows rather than stored once. One shape with no special case is what lets any
 two pair results join.
+
+### A pair row where one animal is untracked
+
+`pair-egocentric`, `pair-position`, `approach-avoidance` and `pair-posedistance-pca`
+clean each animal's track and then join the two animals on the frame. A frame that
+either animal lacks after cleaning has no row, and the run reports how many frames
+both animals' tracks span and how many it wrote. A sequence model that reads the
+table cuts a run at every missing frame, so a bout in which one animal is hidden, as
+when two animals overlap, falls out of its training runs.
+
+`interpolation.keep_untracked_frames` keeps those frames. Unset, the default, a run
+keeps its run id and its output. Set, the run keeps a frame while at least one animal
+is tracked in it:
+
+- The untracked animal's values are interpolated linearly across the gap between its
+  tracked frames, and held at its nearest tracked value before its first frame and
+  after its last. The time of a kept frame is the tracked animal's.
+- Each row carries a 0 or 1 column per animal that says whether the animal is tracked
+  in the frame: `A_tracked` and `B_tracked` on `pair-egocentric` and `pair-position`,
+  where `A_` is the focal as in `A_speed`, and `id1_tracked` and `id2_tracked` on
+  `approach-avoidance` and `pair-posedistance-pca`. They swap between a pair's two
+  rows with the focal.
+- A frame where neither animal is tracked has no row, so a sequence model's run is
+  cut only there. The model reads the flags as input columns when it reads every
+  payload column. A fit that lists its `columns` has to list the flags too.
+- `pair-posedistance-pca` fits its basis only on the frames where both animals are
+  tracked, so the components are those of a run that drops the frames. It projects
+  every kept frame.
+- A table with fewer than two animals in every sequence is still refused.
+
+A value or an event computed on a kept frame, such as a distance or an
+`approach-avoidance` event, rests on the interpolated values wherever a flag is 0.
 
 ### Columns that two inputs write
 

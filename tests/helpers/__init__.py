@@ -31,6 +31,8 @@ What lives where:
   the names of both.
 - ``dropped_frames`` -- a tracks table that dropped frames, with individuals on an
   analytic trajectory, for the tests of the features that read ``time``.
+- ``hidden_partner`` -- pair tables where one animal is hidden for a stretch, and the
+  four pair features run on them.
 - ``features`` -- the templates and per-sequence frames the global
   fit-then-apply features are tested on.
 - ``latents`` names the frames at the centers of VAME's windows, and checks that
@@ -611,6 +613,17 @@ from tests.helpers.guide_recipes import (
     step_scopes,
     step_states,
     with_params,
+)
+from tests.helpers.hidden_partner import (
+    HIDDEN_COUNT,
+    HIDDEN_RANGE,
+    NAN_RANGE,
+    PAIR_FRAME_RATE,
+    TRACK_FRAMES,
+    apply_pair_feature,
+    fitted_pca,
+    hidden_partner_tracks,
+    untracked_animal_tracks,
 )
 from tests.helpers.mat_files import (
     MAT_COMPLEX_FLAG,
@@ -1731,6 +1744,15 @@ __all__ = [
     "count_process_tree_walks",
     "example_fixture",
     "hardlink_member",
+    "HIDDEN_COUNT",
+    "HIDDEN_RANGE",
+    "NAN_RANGE",
+    "PAIR_FRAME_RATE",
+    "TRACK_FRAMES",
+    "apply_pair_feature",
+    "fitted_pca",
+    "hidden_partner_tracks",
+    "untracked_animal_tracks",
     "exited_pid",
     "kill_marked",
     "kill_running",

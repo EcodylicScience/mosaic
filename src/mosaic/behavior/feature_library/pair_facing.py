@@ -114,7 +114,7 @@ class PairFacing:
     Per-frame directional facing metric for all ordered pairs of individuals.
 
     Output columns (one row per ordered pair per frame, keyed by
-    ``(frame, id1, id2, perspective)``):
+    ``(frame, id1, id2)``):
       - frame
       - id1 (the focal), id2 (the target), perspective
       - body_angle_deg

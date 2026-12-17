@@ -246,7 +246,7 @@ class PairInteractionFilter:
       - ``use_pixel_coords=False``: ``X``/``Y``.
 
     Output columns (two rows per frame per interaction segment, one per ordered
-    pair, keyed by ``(frame, id1, id2, perspective)``):
+    pair, keyed by ``(frame, id1, id2)``):
       - frame: frame number
       - id1: the focal individual, id2: the other
       - perspective: 0 for the ordering with the lower id focal, 1 for its mirror

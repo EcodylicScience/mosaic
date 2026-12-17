@@ -349,7 +349,7 @@ class VisualNetwork:
     visible. ``temporal-stack`` and ``frame-aggregate`` expect every pair in
     every frame, so run this feature with ``include_hidden=True`` before them.
 
-    Output columns, keyed by ``(frame, id1, id2, perspective)``:
+    Output columns, keyed by ``(frame, id1, id2)``:
 
     - ``frame``
     - ``id1`` (the observer), ``id2`` (the target), ``perspective``: 0 when

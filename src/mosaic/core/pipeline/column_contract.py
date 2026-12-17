@@ -380,7 +380,8 @@ class Conditional:
     Attributes:
         column: The column, or columns.
         when_param: A params field that must be set (see :func:`is_set`), or
-            with *when_equals*, hold that value.
+            with *when_equals*, hold that value. A dotted field reads a nested
+            params model, as in :class:`ParamIs`.
         when_equals: The value that *when_param* must hold, as
             :attr:`ParamIs.equals` reads it: a list-valued field holds a value
             it contains. ``None`` asks only that the field is set.
@@ -724,7 +725,7 @@ def contract_fields(
     )
     if provides is not None:
         found.extend(
-            conditional.when_param
+            _top_field(conditional.when_param)
             for conditional in provides.conditional
             if conditional.when_param
         )

@@ -1097,6 +1097,19 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   `heading` for the animal itself, and from `pair-keypoints` for its partner, whose
   keypoints and velocities it places in the focal's frame. `pair-egocentric` averages
   the keypoints it selects into one center per animal.
+- A pair row is keyed `(frame, id1, id2)`: `id1` is the focal and `id2` the other.
+  `perspective` is derived from the ids, 0 when `id1` is the lower id and 1 on the mirror
+  row, and `-1` with an `id2` of `-1` on a `multi-head-classifier` self row. Keep the
+  column beside the ids: mosaic reads it as part of a row's identity.
+- `pair-egocentric`, `pair-position`, `approach-avoidance` and `pair-posedistance-pca`
+  write no row for a frame where either animal has no row after cleaning, and report
+  the loss. `interpolation.keep_untracked_frames: true` keeps a frame while one animal
+  is tracked: the untracked animal's values are interpolated linearly across the gap,
+  and each animal gets a 0 or 1 tracked column (`A_tracked` and `B_tracked`, or
+  `id1_tracked` and `id2_tracked`). A sequence model then cuts its runs only where
+  neither animal is tracked, and reads the flags when it reads every payload column.
+  A fit that lists `columns` has to name them. `pair-posedistance-pca` fits on the
+  frames where both are tracked. Unset, run ids and output are unchanged.
 - `individual-wavelet` gives each individual the log power of the columns `cols` names
   at `n_freq` frequencies from `f_min` to `f_max`. Wavelets of speeds and signed
   velocities (`keypoint-kinematics`) improved a classifier on CalMS21, and wavelets of

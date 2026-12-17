@@ -1,8 +1,8 @@
 """One rule for what identifies a pair row, asserted against the producers.
 
 A pair-level feature emits one row per **ordered** pair per frame: ``id1`` is the
-focal, ``id2`` the other, and ``perspective`` says which ordering. So the key is
-``(frame, id1, id2, perspective)``, and ``(frame, id1, id2)`` alone is one too.
+focal and ``id2`` the other, so ``(frame, id1, id2)`` is the key. ``perspective`` is
+derived from the ids: 0 when ``id1`` is the lower id and 1 on the mirror row.
 
 Two producers followed that and one did not. ``pair-position`` and
 ``pair-egocentric`` swap the ids between perspectives; ``pair-posedistance-pca``
@@ -18,6 +18,8 @@ what those are.
 """
 
 from __future__ import annotations
+
+from collections.abc import Callable
 
 import numpy as np
 import pandas as pd
@@ -230,3 +232,49 @@ def test_every_pair_producer_writes_the_same_shape(produce) -> None:  # noqa: AN
     first = out.loc[out["perspective"] == 0, ["id1", "id2"]].drop_duplicates()
     second = out.loc[out["perspective"] == 1, ["id1", "id2"]].drop_duplicates()
     assert list(first.iloc[0]) == list(second.iloc[0])[::-1]
+
+
+def _pair_series_correlation() -> pd.DataFrame:
+    """One row per ordered pair, with no ``frame``: the ids are its key."""
+    from mosaic.behavior.feature_library.pair_series_correlation import (
+        PairSeriesCorrelation,
+    )
+
+    return PairSeriesCorrelation().apply(_tracks())
+
+
+def _neighbor_delta_response() -> pd.DataFrame:
+    from mosaic.behavior.feature_library.neighbor_delta_response import (
+        NeighborDeltaResponse,
+    )
+
+    return NeighborDeltaResponse(params={"speed_col": "speed"}).apply(
+        _tracks().assign(speed=1.0)
+    )
+
+
+NEWER_PRODUCERS = [
+    pytest.param(_pair_series_correlation, id="pair-series-correlation"),
+    pytest.param(_neighbor_delta_response, id="neighbor-delta-response"),
+]
+
+
+@pytest.mark.parametrize("produce", [*PRODUCERS, *LATE_PRODUCERS, *NEWER_PRODUCERS])
+def test_perspective_is_zero_when_the_focal_has_the_lower_id(
+    produce: Callable[[], pd.DataFrame],
+) -> None:
+    """The column follows from the ids, so the ordered pair alone names a row."""
+    out = produce()
+
+    assert not out.empty, "the fixture produced no rows to assert on"
+    assert (out["perspective"] == (out["id1"] > out["id2"]).astype(int)).all()
+
+
+@pytest.mark.parametrize("produce", NEWER_PRODUCERS)
+def test_the_ordered_pair_names_each_row_of_a_producer_without_frames(
+    produce: Callable[[], pd.DataFrame],
+) -> None:
+    out = produce()
+    keys = ["id1", "id2"] + (["frame"] if "frame" in out.columns else [])
+
+    assert not out.duplicated(subset=keys).any()

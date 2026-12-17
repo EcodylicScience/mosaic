@@ -101,7 +101,7 @@ class PairSeriesCorrelation:
     Per-sequence feature correlating a column between the individuals of a pair.
 
     Output columns (one row per ordered pair, so two per pair of individuals,
-    keyed by ``(id1, id2, perspective)``):
+    keyed by ``(id1, id2)``):
       - group, sequence: the entry, copied from the frame
       - id1, id2, perspective: the pair, perspective 0 for the lower id first
         and 1 for the mirrored row

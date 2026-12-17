@@ -24,6 +24,8 @@ Output columns (per frame and ordered pair):
   - label_id: primary non-directional AA label for visualization compatibility
   - aa_event: 1 if either direction is active
   - aa_event_directed: 1 if id1 approaches and id2 avoids
+  - id1_tracked, id2_tracked: 1 where the focal and the other are tracked, with
+    interpolation.keep_untracked_frames set
   - sequence, and group when the input has it
 """
 
@@ -33,6 +35,7 @@ from pathlib import Path
 from typing import Annotated, ClassVar, Literal, final
 
 import numpy as np
+import numpy.typing as npt
 import pandas as pd
 from pydantic import Field
 
@@ -41,6 +44,7 @@ from mosaic.core.pipeline.feature_levels import RelatesLevel
 from mosaic.core.pipeline.column_contract import (
     ORDER_COLUMN,
     Column,
+    Conditional,
     ParamIs,
     Provides,
     Requirement,
@@ -61,14 +65,18 @@ from mosaic.core.params import Declared, Params
 from mosaic.core.timebase import step_seconds, uniform_grid_rate
 
 from .helpers import (
+    ID_TRACKED_COLUMNS,
+    TRACKED_A,
+    TRACKED_B,
     clean_tracks_grouped,
     ensure_columns,
+    join_pair_tracks,
     report_pair_frames,
     track_frames,
     with_source_time,
 )
 from .registry import register_feature
-from .types import InterpolationConfig
+from .types import KEEP_UNTRACKED_FIELD, InterpolationConfig
 
 _INTERPOLATION_DESCRIPTION = (
     "Interpolation settings applied to position and orientation gaps "
@@ -147,7 +155,7 @@ class ApproachAvoidance:
 
     For N animals per sequence, evaluates all N*(N-1)/2 unordered pairs, and
     writes each as two rows -- one per ordered pair, keyed by
-    ``(frame, id1, id2, perspective)``. ``id1`` is the focal, ``id2`` the other,
+    ``(frame, id1, id2)``. ``id1`` is the focal, ``id2`` the other,
     and ``aa_event_directed`` is 1 where the focal approaches and the other
     avoids. ``aa_event`` and ``label_id`` are the non-directional union and are
     the same on both rows, as any symmetric quantity is.
@@ -192,7 +200,13 @@ class ApproachAvoidance:
             Column("aa_event_directed"),
             Column(C.seq_col),
         ),
-        conditional=kept(C.time_col, C.group_col),
+        conditional=(
+            *kept(C.time_col, C.group_col),
+            *(
+                Conditional(Column(name), when_param=KEEP_UNTRACKED_FIELD)
+                for name in ID_TRACKED_COLUMNS
+            ),
+        ),
         # The union of both directions, written on both rows of the pair.
         symmetric=(Column("aa_event"), Column("label_id")),
     )
@@ -300,13 +314,14 @@ class ApproachAvoidance:
         if C.orientation_col in df_small.columns:
             data_cols.append(C.orientation_col)
 
+        keep = p.interpolation.keep_untracked_frames
         spans = track_frames(df_small, order_col)
         df_small = clean_tracks_grouped(
             df_small, group_cols, data_cols, order_col, p.interpolation
         )
 
         out_frames: list[pd.DataFrame] = []
-        written: dict[tuple[str, int, int], int] = {}
+        written: dict[tuple[str, int, int], npt.NDArray[np.generic]] = {}
 
         for sequence, gseq in df_small.groupby(C.seq_col):
             ids = sorted(gseq[C.id_col].unique())
@@ -316,11 +331,11 @@ class ApproachAvoidance:
                 pair_df = self._compute_pair(gseq, id_a, id_b, order_col, rate)
                 if pair_df is not None and not pair_df.empty:
                     out_frames.append(pair_df)
-                    written[(str(sequence), int(id_a), int(id_b))] = int(
-                        pair_df["frame"].nunique()
-                    )
+                    written[(str(sequence), int(id_a), int(id_b))] = pair_df[
+                        "frame"
+                    ].unique()
 
-        report_pair_frames(self.name, df, spans, written)
+        report_pair_frames(self.name, df, spans, written, keep_untracked=keep)
         if not out_frames:
             return pd.DataFrame(
                 columns=[
@@ -356,7 +371,9 @@ class ApproachAvoidance:
 
         ori_gate_cos = p.orientation_gate_cos
         cols = [order_col, C.x_col, C.y_col]
+        carried: list[str] = []
         if p.velocity_units == "per_second" and order_col != C.time_col:
+            carried.append(C.time_col)
             cols.append(C.time_col)
         if ori_gate_cos is not None and C.orientation_col in gseq.columns:
             cols.append(C.orientation_col)
@@ -369,7 +386,8 @@ class ApproachAvoidance:
         A = A.sort_values(order_col).rename(columns={order_col: "frame"})
         B = B.sort_values(order_col).rename(columns={order_col: "frame"})
 
-        j = A.merge(B, on="frame", suffixes=("_A", "_B"))
+        keep = p.interpolation.keep_untracked_frames
+        j = join_pair_tracks(A, B, on="frame", keep_untracked=keep, carried=carried)
         if j.empty or len(j) < 2:
             return None
 
@@ -399,9 +417,9 @@ class ApproachAvoidance:
 
         if p.velocity_units == "per_second":
             # Each displacement over the seconds between its two rows.
-            times = (
-                j["frame"] if order_col == C.time_col else j[f"{C.time_col}_A"]
-            ).to_numpy(dtype=np.float64)
+            times = (j["frame"] if order_col == C.time_col else j[C.time_col]).to_numpy(
+                dtype=np.float64
+            )
             seconds = step_seconds(times)
             v_ax /= seconds
             v_ay /= seconds
@@ -575,24 +593,37 @@ class ApproachAvoidance:
         # One row per ordered pair. The direction that used to sit in two columns
         # of one row is now which row you are on; the symmetric union is written
         # the same on both, as a symmetric quantity always is.
+        tracked_1, tracked_2 = (
+            ((j[TRACKED_A], j[TRACKED_B]) if a_is_id1 else (j[TRACKED_B], j[TRACKED_A]))
+            if keep
+            else (None, None)
+        )
         blocks: list[pd.DataFrame] = []
         for perspective, (focal, other, directed) in enumerate(
             ((id1, id2, aa_event_12), (id2, id1, aa_event_21))
         ):
-            blocks.append(
-                pd.DataFrame(
-                    {
-                        "frame": frames,
-                        "id1": focal,
-                        "id2": other,
-                        "perspective": perspective,
-                        # The preferred label column for viz/overlay loaders.
-                        "label_id": aa_event.astype(np.int8, copy=False),
-                        "aa_event": aa_event,
-                        "aa_event_directed": directed,
-                    }
-                )
+            block = pd.DataFrame(
+                {
+                    "frame": frames,
+                    "id1": focal,
+                    "id2": other,
+                    "perspective": perspective,
+                    # The preferred label column for viz/overlay loaders.
+                    "label_id": aa_event.astype(np.int8, copy=False),
+                    "aa_event": aa_event,
+                    "aa_event_directed": directed,
+                }
             )
+            if tracked_1 is not None and tracked_2 is not None:
+                focal_tracked, other_tracked = (
+                    (tracked_1, tracked_2)
+                    if perspective == 0
+                    else (tracked_2, tracked_1)
+                )
+                focal_name, other_name = ID_TRACKED_COLUMNS
+                block[focal_name] = focal_tracked.to_numpy()
+                block[other_name] = other_tracked.to_numpy()
+            blocks.append(block)
         out = pd.concat(blocks, ignore_index=True)
 
         for col in (C.seq_col, C.group_col):

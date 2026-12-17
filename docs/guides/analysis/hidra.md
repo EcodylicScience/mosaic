@@ -81,7 +81,7 @@ result = ds.run_feature(hidra)
 
 ## The output
 
-One row per frame and ordered pair, keyed `(frame, id1, id2, perspective)`, with:
+One row per frame and ordered pair, keyed `(frame, id1, id2)`, with:
 
 - `prob_<action>__<lab>`: the probability that `id1` performs the action toward `id2`.
   A self-directed head, such as `selfgroom`, has one value per animal, repeated on each

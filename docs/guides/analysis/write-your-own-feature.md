@@ -84,10 +84,10 @@ happens to share it.
 ### What a pair row looks like
 
 Declaring `"pair"` commits you to one row per **ordered** pair per frame: `id1` is the
-focal, `id2` the other, and `perspective` says which of the two orderings the row is.
-The key is `(frame, id1, id2, perspective)`. A symmetric quantity — a distance, a
-mutual-interaction flag — is written the same on both rows rather than collapsed into
-one.
+focal, `id2` the other. The key is `(frame, id1, id2)`. `perspective` is derived from
+the ids: 0 when `id1` is the lower id, and 1 on the mirror row. Write it anyway, beside
+the ids. A symmetric quantity — a distance, a mutual-interaction flag — is written the
+same on both rows rather than collapsed into one.
 
 Two habits to avoid, because neither raises:
 
@@ -96,8 +96,7 @@ Two habits to avoid, because neither raises:
   to the wrong perspective while silently dropping half of one side.
 - Rebuilding your output frame and copying the identity across by name. Use
   `meta_columns(df)` from `feature_library/helpers.py`; a hand-written list is how
-  `perspective` gets left behind, and without it the rows downstream cannot be told
-  apart at all.
+  `perspective` gets left behind, and mosaic reads it as part of a row's identity.
 
 ## Parameters are a Pydantic model
 
