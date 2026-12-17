@@ -72,6 +72,7 @@ __all__ = [
     "SeriesRevision",
     "SeveralOrigins",
     "carried_series_digests",
+    "check_revision_payload",
     "ensure_series_root",
     "label_series_index",
     "label_series_rows",
@@ -110,7 +111,21 @@ class LabelSeriesTamperedError(ValueError):
     A revision is immutable: a model may name it as what it was trained on. One
     that changed afterwards is refused rather than re-indexed under its new
     digest, because re-indexing would quietly rewrite what that model saw.
+
+    Attributes:
+        path: The changed file's place in the series layout,
+            ``labels_raw/<series>/<key>/rev<N>/<file>``. It is the file's path
+            from the root of a dataset that keeps ``labels_raw`` at its default
+            place, whichever dataset holds the revision, so the message, which
+            names the absolute file, need not be parsed for it.
     """
+
+    def __init__(self, message: str, path: str) -> None:
+        super().__init__(message)
+        self.path = path
+
+    def __reduce__(self) -> tuple[type[LabelSeriesTamperedError], tuple[str, str]]:
+        return (type(self), (str(self), self.path))
 
 
 class SeveralOrigins(KeyError):
@@ -155,14 +170,70 @@ class RevisionReservationStale(Exception):
         )
 
 
-def _tampered(path: Path, recorded: str, measured: str) -> LabelSeriesTamperedError:
-    """The refusal of a revision payload whose bytes differ from its recorded digest."""
+def _tampered(
+    where: Path,
+    *,
+    series: str,
+    key: str,
+    revision: int,
+    filename: str,
+    recorded: str,
+    measured: str,
+) -> LabelSeriesTamperedError:
+    """The refusal of a revision file whose bytes differ from its recorded digest.
+
+    Args:
+        where: The changed file on disk, which the message names.
+        series: The series the revision belongs to.
+        key: The revision's key.
+        revision: The revision's number.
+        filename: The changed file's name within the revision's directory.
+        recorded: The digest recorded when the revision was written.
+        measured: The digest of the file now.
+    """
+    layout = "/".join(
+        (LABEL_SERIES_ROOT, series, key, revision_dirname(revision), filename)
+    )
     return LabelSeriesTamperedError(
-        f"{path} was written with digest {recorded} and now measures {measured}. "
+        f"{where} was written with digest {recorded} and now measures {measured}. "
         "A revision is immutable -- a model may name it as what it was trained "
         "on -- so it is refused rather than re-indexed. Restore the file, or "
-        "save the changed state as a new revision."
+        "save the changed state as a new revision.",
+        layout,
     )
+
+
+def check_revision_payload(
+    payload: Path, *, series: str, key: str, revision: int, recorded: str
+) -> str:
+    """The payload's digest, after checking it against the *recorded* one.
+
+    Args:
+        payload: The revision's payload file.
+        series: The series the revision belongs to.
+        key: The revision's key.
+        revision: The revision's number.
+        recorded: The digest the index row recorded.
+
+    Returns:
+        The digest measured from the file's bytes, equal to *recorded*.
+
+    Raises:
+        FileNotFoundError: *payload* is not there.
+        LabelSeriesTamperedError: The bytes no longer match *recorded*.
+    """
+    measured = file_digest(payload)
+    if measured != recorded:
+        raise _tampered(
+            payload,
+            series=series,
+            key=key,
+            revision=revision,
+            filename=payload.name,
+            recorded=recorded,
+            measured=measured,
+        )
+    return measured
 
 
 @dataclass(frozen=True, slots=True)
@@ -550,8 +621,8 @@ def write_series_revision(
             in the revision's manifest. Where a database commit belongs.
         n_records: How many records *payload* holds, for the index.
         origin_ref: A short pointer into *origin* for the index row.
-        exports: The bytes of each export the series declares, generated from
-            *payload*. Written into the new revision and never compared: an
+        exports: The bytes of each export the series declares. Written into the
+            new revision beside *payload* and never compared: an
             unchanged payload is an unchanged state, whatever its exports hold.
         check: Called with no argument at the start of the write's decision, under
             the index's lock. It raises to refuse the save, which then writes no
@@ -766,11 +837,15 @@ def revision_export(payload_path: Path, filename: str) -> Path:
     path = payload_path.parent / filename
     measured = file_digest(path)
     if measured != recorded:
-        msg = (
-            f"{path} was written with digest {recorded} and now measures "
-            f"{measured}. A revision's files are immutable; restore it."
+        raise _tampered(
+            path,
+            series=manifest.series,
+            key=manifest.key,
+            revision=manifest.revision,
+            filename=filename,
+            recorded=recorded,
+            measured=measured,
         )
-        raise LabelSeriesTamperedError(msg)
     return path
 
 
@@ -811,7 +886,15 @@ def row_for_revision_file(
         raise ValueError(msg)
     measured = known_digest or file_digest(payload_path)
     if measured != manifest.digest:
-        raise _tampered(payload_path, manifest.digest, measured)
+        raise _tampered(
+            payload_path,
+            series=manifest.series,
+            key=manifest.key,
+            revision=manifest.revision,
+            filename=payload_path.name,
+            recorded=manifest.digest,
+            measured=measured,
+        )
     stat = payload_path.stat()
     return LabelSeriesIndexRow(
         abs_path=Path(ds.relative_to_root(payload_path)),
@@ -1068,16 +1151,20 @@ def resolve_series_refs(
                 f"{ref.key!r} ({payload}) is not on disk, and this run's "
                 "identity covers the content of what it reads",
             )
-        measured = file_digest(payload)
-        recorded = chosen.get("digest", "")
-        if measured != recorded:
-            raise _tampered(payload, recorded, measured)
+        revision = record_revision(chosen)
+        measured = check_revision_payload(
+            payload,
+            series=series,
+            key=ref.key,
+            revision=revision,
+            recorded=chosen.get("digest", ""),
+        )
         resolved.append(
             ResolvedRevision(
                 series=series,
                 origin_uuid=chosen.get("origin_uuid", ""),
                 key=ref.key,
-                revision=record_revision(chosen),
+                revision=revision,
                 digest=measured,
                 payload=payload,
             )

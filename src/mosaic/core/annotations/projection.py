@@ -1,4 +1,4 @@
-"""Saving a keypoint set or the tag table as a revision of a label series.
+"""Saving a keypoint set, the tag table or a scoring's events as a series revision.
 
 The authoring tool keeps its state somewhere editing is cheap -- a database
 with history. What a training run or an analysis reads has to be in the
@@ -12,7 +12,9 @@ A keypoint revision holds the full state
 generated from it (:mod:`mosaic.core.annotations.writers.coco`) for the tools
 that read COCO. Only the first is the revision's identity. A tag revision holds
 the whole tag table (:mod:`mosaic.core.annotations.tag_table`) and nothing
-else.
+else. A behavior revision holds one scoring's events across its sequences
+(:mod:`mosaic.core.annotations.behavior_events`) and the CSV the authoring
+store wrote from the same events; only the events are its identity.
 
 mosaic owns the layout under ``labels_raw/<series>/``. The caller chooses no
 filename and no revision number. See :mod:`mosaic.core.pipeline.label_series`
@@ -27,6 +29,10 @@ from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
+from mosaic.core.annotations.behavior_events import (
+    BehaviorEventSet,
+    behavior_events_payload,
+)
 from mosaic.core.annotations.pose_annotations import (
     FrameRecording,
     PoseAnnotationSet,
@@ -50,6 +56,7 @@ __all__ = [
     "KEYPOINTS_SERIES",
     "anchored_keypoint_set",
     "write_keypoint_set_revision",
+    "write_scoring_revision",
     "write_tag_table_revision",
 ]
 
@@ -58,6 +65,8 @@ KEYPOINTS_SERIES: Final = "keypoints"
 
 COCO_EXPORT_FILENAME: Final = series_spec(KEYPOINTS_SERIES).exports[0]
 """The COCO Keypoints export every revision holds beside its saved state."""
+
+_BEHAVIOR_SERIES: Final = "behavior"
 
 
 def anchored_keypoint_set(
@@ -193,4 +202,48 @@ def write_tag_table_revision(
         n_records=len(table.sequences),
         origin_ref=origin_ref,
         check=check,
+    )
+
+
+def write_scoring_revision(
+    ds: Dataset,
+    *,
+    scoring_key: str,
+    events: BehaviorEventSet,
+    csv: bytes,
+    origin: Mapping[str, JsonValue],
+    origin_ref: str = "",
+) -> SeriesRevision:
+    """Save *events* as the next revision of *scoring_key*, unless nothing changed.
+
+    A revision is one scoring's events across all its sequences, so pass every
+    sequence's events, not the change. The payload is deterministic, which makes
+    unchanged events an unchanged digest: the existing revision is returned and
+    nothing is written. *csv* is written beside the payload as the export
+    ``events.csv``. It is not part of the identity, so a changed CSV alone
+    writes nothing.
+
+    Args:
+        ds: The dataset the scoring's sequences belong to.
+        scoring_key: The scoring's id as text, such as ``"7"``. One path
+            component, and stable across saves.
+        events: The state to save.
+        csv: The export the authoring store wrote from *events*.
+        origin: Provenance from the authoring store, recorded verbatim beside
+            the payload. It is not part of the revision's identity.
+        origin_ref: A short pointer into *origin* for the index row.
+
+    Returns:
+        The revision, and whether this call wrote it.
+    """
+    spec = series_spec(_BEHAVIOR_SERIES)
+    return write_series_revision(
+        ds,
+        series=spec.name,
+        key=scoring_key,
+        payload=behavior_events_payload(events),
+        exports={spec.exports[0]: csv},
+        origin=origin,
+        n_records=sum(len(sequence.events) for sequence in events.sequences),
+        origin_ref=origin_ref,
     )

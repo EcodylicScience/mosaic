@@ -50,11 +50,13 @@ from mosaic.behavior.label_library._boris_descriptions import (
     SUBJECT_COL_DESCRIPTION,
     SUBJECT_ID_MAP_DESCRIPTION,
 )
+from mosaic.core.annotations.readers.scored_events import NO_FOCAL_SUBJECT
 from mosaic.core.helpers import to_safe_name
 from mosaic.behavior.label_library._boris_events import (
     BORIS_COLUMNS,
     boris_records_by_sequence,
     boris_sparse_events,
+    name_missing_subjects,
 )
 from mosaic.behavior.label_library._event_frames import EventFrames
 from mosaic.core.label_converter import (
@@ -93,7 +95,7 @@ class BorisAggregatedCSVParams(LabelConvertParams):
     background_label: Annotated[str, Declared(BACKGROUND_LABEL_DESCRIPTION)] = "none"
     no_focal_subject_name: Annotated[
         str, Declared(NO_FOCAL_SUBJECT_NAME_DESCRIPTION)
-    ] = "no_focal_subject"
+    ] = NO_FOCAL_SUBJECT
     include_point_events: Annotated[
         bool, Declared(INCLUDE_POINT_EVENTS_DESCRIPTION)
     ] = True
@@ -242,7 +244,7 @@ class BorisAggregatedCSVConverter(ClockedLabelConverter[BorisAggregatedCSVParams
         subj_col = params.subject_col
 
         # Handle NaN in subject column (treat as no focal subject)
-        df[subj_col] = df[subj_col].fillna(params.no_focal_subject_name)
+        df[subj_col] = name_missing_subjects(df[subj_col], params.no_focal_subject_name)
 
         records = boris_records_by_sequence(df, params)
 

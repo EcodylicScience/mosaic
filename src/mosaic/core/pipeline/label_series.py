@@ -5,13 +5,13 @@
 change moves a composition hash and blocks while derivatives exist.
 
 A **series** follows a different rule, on purpose. It is the committed state of an
-editor, such as the keypoint annotator, or the dataset's tag table, projected to
-disk whenever a consumer needs a fixed copy of it. The behavior scoring tool will
-have one. Such a state is *versioned*:
-each save that changed something is a new immutable revision, revisions coexist,
-nothing is ever replaced, and a consumer names the revision it read. That is what
-lets a trained model be tied to the exact annotations it saw, and it is why a new
-revision must never block anything: the revision a model consumed is still there.
+editor, such as the keypoint annotator, the dataset's tag table or a behavior
+scoring's events, projected to disk whenever a consumer needs a fixed copy of it.
+Such a state is *versioned*: each save that changed something is a new immutable
+revision, revisions coexist, nothing is ever replaced, and a consumer names the
+revision it read. That is what lets a trained model be tied to the exact annotations
+it saw, and it is why a new revision must never block anything: the revision a model
+consumed is still there.
 
 ```
 labels_raw/
@@ -21,19 +21,21 @@ labels_raw/
     index.csv                    one row per revision
     <key>/rev1/ ... rev<N>/      immutable
       <payload>                  e.g. annotations.mosaic.json: the saved state
-      <export> ...               e.g. annotations.coco.json: generated from it
+      <export> ...               e.g. annotations.coco.json: written beside it
       manifest.json              origin, revision, digests, counts
 ```
 
 A revision's identity is its payload: the payload is what is digested, what a
 repeated save is compared on, and what a consumer reads. An *export* is a file
-generated from the payload in another tool's format, written in the same
-revision and never read back by mosaic. Keeping the two apart is what lets an
+written beside the payload in another tool's format, in the same revision and
+never read back by mosaic. Keeping the two apart is what lets an
 export improve without an unchanged state becoming a new revision.
 
 Two rules under one root is a hazard if either is inferred, so **the rule is
 declared here, per series, and never read off a path**. Code that needs to know
 whether something is versioned asks this registry.
+
+The three series are ``keypoints``, ``tags`` and ``behavior``.
 
 This module is the dependency-light half: the registry, the layout, the
 recognition test, the reference that names one revision of a series
@@ -147,8 +149,8 @@ class SeriesSpec:
         payload_filename: The file every revision directory holds, and the one
             its identity is taken over.
         format: What that file is, for a reader choosing how to parse it.
-        exports: The files generated from the payload that every revision also
-            holds, for tools that read another format.
+        exports: The files written beside the payload that every revision also
+            holds.
     """
 
     name: str
@@ -173,16 +175,22 @@ LABEL_SERIES: Final = MappingProxyType(
             payload_filename="tags.mosaic.json",
             format="mosaic-tags",
         ),
+        "behavior": SeriesSpec(
+            name="behavior",
+            unit="set",
+            payload_filename="events.mosaic.json",
+            format="mosaic-behavior-events",
+            exports=("events.csv",),
+        ),
     }
 )
 """Every series mosaic can write and read, by name."""
 
-RESERVED_SERIES: Final[frozenset[str]] = frozenset({"behavior"})
-"""Names held for a series that is designed and not yet specified.
+RESERVED_SERIES: Final[frozenset[str]] = frozenset()
+"""Names held while a series is designed and not specified.
 
-``behavior`` is the scoring tool's. It will use this same mechanism, keyed by
-sequence, once its payload format is settled. Reserving the name now means no
-dataset grows a ``labels_raw/behavior/`` of some other meaning in the meantime.
+A name is held here so that no dataset grows a ``labels_raw/<name>/`` of some
+other meaning in the meantime. No name is held now.
 """
 
 _REVISION_RE: Final = re.compile(r"^rev([1-9][0-9]*)$")

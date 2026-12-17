@@ -191,18 +191,20 @@ notebook, should not open one: closing any handle on a lock file drops that proc
 lock. The dataset's own lock, `.mosaic/dataset.lock` and the records beside it, is the
 same.
 
-**`labels_raw/keypoints/` and `labels_raw/tags/` are versioned, and the rest of
-`labels_raw/` is not.** An uploaded label file is the current truth about its sequence:
-change it, and whatever was computed from it is stale. A keypoint annotation set is
-saved whenever a training run or an export needs a fixed copy of it, so each changed
-save becomes a new folder, `<set>/rev1`, `<set>/rev2`, and nothing is ever rewritten.
-Each folder holds the set's full saved state, `annotations.mosaic.json`, and a COCO
-Keypoints export of it, `annotations.coco.json`, for other tools. A trained model names
-the revision it read, which is how it stays tied to exactly those annotations. Treat a
-revision folder as read-only: one that was edited afterwards is refused.
-`labels_raw/behavior/` is reserved for saved behavior scorings, which will work the same
-way. `labels_raw/tags/dataset/` holds the [sequence tags](#sequence-tags) the same way,
-one table per `rev<N>` folder.
+**`labels_raw/keypoints/`, `labels_raw/tags/` and `labels_raw/behavior/` are versioned,
+and the rest of `labels_raw/` is not.** An uploaded label file is the current truth
+about its sequence: change it, and whatever was computed from it is stale. A keypoint
+annotation set is saved whenever a training run or an export needs a fixed copy of it,
+so each changed save becomes a new folder, `<set>/rev1`, `<set>/rev2`, and nothing is
+ever rewritten. Each folder holds the set's full saved state, `annotations.mosaic.json`,
+and a COCO Keypoints export of it, `annotations.coco.json`, for other tools. A trained
+model names the revision it read, which is how it stays tied to exactly those
+annotations. Treat a revision folder as read-only: one that was edited afterwards is
+refused. `labels_raw/behavior/<scoring id>/` holds a behavior scoring's saved events the
+same way, one `rev<N>` folder per changed save with `events.mosaic.json` and an
+`events.csv` export, and a run that reads one records the revision it read.
+`labels_raw/tags/dataset/` holds the [sequence tags](#sequence-tags) the same way, one
+table per `rev<N>` folder.
 
 ## Where a dataset can live
 

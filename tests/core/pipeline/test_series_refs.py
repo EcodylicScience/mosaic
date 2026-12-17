@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pickle
 from pathlib import Path
 
 import pytest
@@ -127,6 +128,32 @@ def test_a_payload_edited_in_place_is_refused(ds: Dataset) -> None:
         _ = resolve_series_refs(
             ds, TAGS_SERIES, (LabelRevisionRef(key=TAG_TABLE_KEY),), kind="any-op"
         )
+
+
+def test_a_payload_edited_in_place_names_its_place_in_the_series_layout(
+    ds: Dataset,
+) -> None:
+    saved = write_tags(ds, tag_table({("g", "s1"): {"treatment": "a"}}, TYPES))
+    _ = saved.path.write_bytes(saved.path.read_bytes() + b" ")
+
+    with pytest.raises(LabelSeriesTamperedError) as raised:
+        _ = resolve_series_refs(
+            ds, TAGS_SERIES, (LabelRevisionRef(key=TAG_TABLE_KEY),), kind="any-op"
+        )
+
+    assert (
+        raised.value.path == f"labels_raw/tags/{TAG_TABLE_KEY}/rev1/{saved.path.name}"
+    )
+    assert str(saved.path) in str(raised.value), "the message names the absolute file"
+
+
+def test_a_tampered_error_keeps_its_message_and_path_across_a_pickle() -> None:
+    error = LabelSeriesTamperedError("changed", "labels_raw/tags/k/rev1/tags.json")
+
+    restored = pickle.loads(pickle.dumps(error))
+
+    assert isinstance(restored, LabelSeriesTamperedError)
+    assert (str(restored), restored.path) == (str(error), error.path)
 
 
 def test_two_origins_without_an_origin_uuid_raise_key_error(ds: Dataset) -> None:

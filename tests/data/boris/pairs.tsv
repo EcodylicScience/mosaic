@@ -1,0 +1,10 @@
+Observation id	Subject	Behavior	Behavioral category	Modifiers (empty if none)	Behavior type	Start (s)	Stop (s)	Media file	FPS
+obs1	bee_0	trophallaxis	social	bee_1|slow	STATE	1.0	2.0	hive_a.mp4	2.0
+obs1	bee_0	approach	social		STATE	3.0	3.5	hive_a.mp4	2.0
+obs1	bee_1	approach	social	bee_2	STATE	0.0	0.5	hive_a.mp4	2.0
+obs1	bee_1	groom	social	bee_2|slow	STATE	4.0	5.0	hive_a.mp4	2.0
+obs1	bee_2	groom	social	bee_1	STATE	2.0	3.0	hive_a.mp4	2.0
+obs1		flight	motion		STATE	5.0	6.0	hive_a.mp4	2.0
+obs2	bee_0	approach	social		STATE	0.5	1.5	hive_b.mp4	2.0
+obs2	bee_1	trophallaxis	social	bee_0	STATE	1.0	1.5	hive_b.mp4	2.0
+obs2	No focal subject	flight	motion		STATE	2.0	3.0	hive_b.mp4	2.0

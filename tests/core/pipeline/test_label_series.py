@@ -44,10 +44,12 @@ from mosaic.core.pipeline.file_digest import file_digest
 from mosaic.core.pipeline.index_commit import IndexBuild, read_index_frame
 from mosaic.core.pipeline.inventory import inventory
 from mosaic.core.pipeline.label_series import (
+    RESERVED_SERIES,
     SERIES_MARKER,
     TAG_TABLE_KEY,
     TAGS_SERIES,
     LabelRevisionRef,
+    SeriesSpec,
     is_under_label_series,
     series_spec,
 )
@@ -282,6 +284,25 @@ def test_an_export_edited_after_the_fact_is_refused_where_it_is_read(
         _ = revision_export(saved.path, COCO_EXPORT_FILENAME)
 
 
+def test_a_tampered_export_names_its_place_in_the_series_layout(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "52", name="project")
+    saved = write_keypoint_set_revision(
+        ds, set_key="17-mice", annotations=_annotations(ds, 1.0), origin={}
+    )
+    export = saved.path.parent / COCO_EXPORT_FILENAME
+    _ = export.write_text(export.read_text().replace("1.0", "1.25"))
+
+    with pytest.raises(LabelSeriesTamperedError) as raised:
+        _ = revision_export(saved.path, COCO_EXPORT_FILENAME)
+
+    assert (
+        raised.value.path == f"labels_raw/keypoints/17-mice/rev1/{COCO_EXPORT_FILENAME}"
+    )
+    assert str(export) in str(raised.value), "the message names the absolute file"
+
+
 def test_an_export_the_series_does_not_declare_is_refused(tmp_path: Path) -> None:
     """Every revision holds the same exports, so a consumer can count on them."""
     ds = make_dataset(tmp_path / "52", name="project")
@@ -440,10 +461,21 @@ def test_the_rule_is_declared_not_inferred() -> None:
         "mosaic-tags",
         (),
     )
-    with pytest.raises(KeyError, match="reserved"):
-        _ = series_spec("behavior")
     with pytest.raises(KeyError, match="unknown"):
         _ = series_spec("poses")
+
+
+def test_the_behavior_series_is_declared_and_no_name_is_reserved() -> None:
+    assert series_spec("behavior") == SeriesSpec(
+        name="behavior",
+        unit="set",
+        payload_filename="events.mosaic.json",
+        format="mosaic-behavior-events",
+        exports=("events.csv",),
+    )
+    assert RESERVED_SERIES == frozenset()
+    source = LabelsScanSource(id="a", path="/x", series="behavior")
+    assert source.series == "behavior"
 
 
 # ------------------------------------------------------------- the boundary
@@ -605,13 +637,26 @@ def test_a_revision_edited_after_the_fact_is_refused(tmp_path: Path) -> None:
         _ = _library(tmp_path, project, revision_file(1))
 
 
+def test_a_claimed_revision_edited_after_the_fact_names_its_place_in_the_layout(
+    tmp_path: Path,
+) -> None:
+    project = make_dataset(tmp_path / "52", name="project")
+    _ = _save(project, 1.0)
+    payload = project.get_root("labels_raw") / "keypoints/17-mice" / revision_file(1)
+    _ = payload.write_text(payload.read_text().replace("1.0", "1.25"))
+
+    with pytest.raises(LabelSeriesTamperedError) as raised:
+        _ = _library(tmp_path, project, revision_file(1))
+
+    assert raised.value.path == f"labels_raw/keypoints/17-mice/{revision_file(1)}"
+    assert str(payload) in str(raised.value), "the message names the absolute file"
+
+
 def test_a_series_source_refuses_the_per_sequence_knobs() -> None:
     with pytest.raises(ValueError, match="do not apply"):
         _ = LabelsScanSource(
             id="a", path="/x", series="keypoints", src_format="boris_aggregated_csv"
         )
-    with pytest.raises(ValueError, match="reserved"):
-        _ = LabelsScanSource(id="a", path="/x", series="behavior")
 
 
 def test_a_series_never_enters_a_sequence_composition(tmp_path: Path) -> None:
@@ -701,6 +746,20 @@ def test_a_reference_on_a_copy_resolves_the_sources_latest_revision(
     assert (resolved.origin_uuid, resolved.revision) == (source.uuid, 3)
     assert resolved.payload.is_relative_to(source.base_dir.resolve())
     assert resolved.payload.read_bytes() == tag_table_payload(_tags("c"))
+
+
+def test_a_revision_changed_in_the_source_names_the_same_path_read_through_a_copy(
+    linked_pair: tuple[Dataset, Dataset],
+) -> None:
+    source, copy = linked_pair
+    payload = _resolve(source, _latest_ref()).payload
+    _ = payload.write_bytes(payload.read_bytes() + b" ")
+
+    with pytest.raises(LabelSeriesTamperedError) as raised:
+        _ = _resolve(copy, _latest_ref())
+
+    assert raised.value.path == f"labels_raw/tags/{TAG_TABLE_KEY}/rev3/{payload.name}"
+    assert str(payload) in str(raised.value), "the message names the source's file"
 
 
 def test_a_changed_save_on_a_copy_follows_the_sources_numbering(

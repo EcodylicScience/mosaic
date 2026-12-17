@@ -28,6 +28,7 @@ __all__ = [
     "BORIS_COLUMNS",
     "BorisEventParams",
     "boris_records_by_sequence",
+    "name_missing_subjects",
     "boris_sparse_events",
 ]
 
@@ -75,6 +76,20 @@ class BorisEventParams(Protocol):
 
     @property
     def modifiers_col(self) -> str: ...
+
+
+def name_missing_subjects(subjects: pd.Series, name: str) -> pd.Series:
+    """*subjects* with each empty cell replaced by *name*.
+
+    A column that is empty on every row is read as floats, and pandas refuses a
+    name filled into floats, so a column that is neither text nor objects is cast
+    to objects first.
+    """
+    if not (
+        pd.api.types.is_object_dtype(subjects) or pd.api.types.is_string_dtype(subjects)
+    ):
+        subjects = subjects.astype(object)
+    return subjects.fillna(name)
 
 
 def boris_records_by_sequence(

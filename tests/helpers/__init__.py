@@ -250,6 +250,9 @@ What lives where:
   whose label varies inside every group, with what it wrote and lost, and the
   rows of one individual at a steady step, the error text that a missing ``time``
   gives ``duration`` and ``share``, and the values of an ROI column.
+- ``behavior_events``: a small scoring as an event set, its ethogram of the three
+  scopes and a point category, its links in two tracks variants, in the canonical
+  order a ``behavior`` revision saves, and its write into a dataset as a revision.
 - ``tag_tables``: a table of sequence tags in the shape the ``tags`` series saves,
   and its write into a dataset, the index row of a second origin's copy of it, and a
   revision that another origin saved.
@@ -283,6 +286,13 @@ from tests.helpers.annotations import (
     pose_object,
     pose_set,
     revision_file,
+)
+from tests.helpers.behavior_events import (
+    BEHAVIOR_ETHOGRAM,
+    FIRST_VARIANT,
+    SECOND_VARIANT,
+    event_set,
+    write_revision,
 )
 from tests.helpers.catalogs import (
     RESULT_READING_FEATURES,
@@ -1213,18 +1223,22 @@ __all__ = [
     "run_killed_after_rowing",
     "set_attempt_mode_variables",
     "BATCH",
+    "BEHAVIOR_ETHOGRAM",
     "Ran",
     "commit",
     "commit_expecting",
+    "event_set",
     "execution_id",
     "hold_commit_claim",
     "kill_at",
     "write_commit_log",
+    "write_revision",
     "CAMERA_INDEX",
     "CHECKED_INDEX",
     "ENTRY_FAMILY",
     "ENTRY_INDEX",
     "FINISHED_AT",
+    "FIRST_VARIANT",
     "CameraRow",
     "CheckedRow",
     "EntryRow",
@@ -1475,6 +1489,7 @@ __all__ = [
     "RunMode",
     "RunModeKwargs",
     "RunnerJournal",
+    "SECOND_VARIANT",
     "SELF_REFERENCE",
     "SEPARATED_TOOLS",
     "SOURCE_ROOT",

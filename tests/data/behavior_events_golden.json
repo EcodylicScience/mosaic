@@ -1,0 +1,181 @@
+{
+  "ethogram": {
+    "categories": [
+      {
+        "id": 11,
+        "name": "chase",
+        "scope": "directed",
+        "type": "interval"
+      },
+      {
+        "id": 12,
+        "name": "huddle",
+        "scope": "symmetrical",
+        "type": "interval"
+      },
+      {
+        "id": 13,
+        "name": "groom",
+        "scope": "individual",
+        "type": "interval"
+      },
+      {
+        "id": 14,
+        "name": "flinch",
+        "scope": "individual",
+        "type": "point"
+      }
+    ],
+    "id": 3,
+    "modifiers": [
+      {
+        "id": 5,
+        "name": "intensity",
+        "type": "categorical",
+        "type_constraints": {
+          "options": [
+            "low",
+            "high"
+          ]
+        }
+      },
+      {
+        "id": 6,
+        "name": "count",
+        "type": "int",
+        "type_constraints": {}
+      }
+    ]
+  },
+  "format": "mosaic-behavior-events",
+  "sequences": [
+    {
+      "events": [
+        {
+          "category": 11,
+          "end_frame": 160,
+          "individual": 21,
+          "modifiers": {
+            "5": "high"
+          },
+          "partner": 22,
+          "point": false,
+          "start_frame": 100
+        },
+        {
+          "category": 13,
+          "end_frame": 90,
+          "individual": 23,
+          "modifiers": {},
+          "partner": null,
+          "point": false,
+          "start_frame": 60
+        },
+        {
+          "category": 14,
+          "end_frame": 20,
+          "individual": 23,
+          "modifiers": {
+            "6": 2
+          },
+          "partner": null,
+          "point": true,
+          "start_frame": 20
+        },
+        {
+          "category": 12,
+          "end_frame": 50,
+          "individual": 23,
+          "modifiers": {},
+          "partner": 21,
+          "point": false,
+          "start_frame": 10
+        }
+      ],
+      "fps": 30.0,
+      "group": "",
+      "individuals": [
+        {
+          "id": 21,
+          "links": {
+            "sleap.2.0-9f8e7d6c5b": [
+              3
+            ],
+            "ultralytics.0.4-1a2b3c4d5e": [
+              1,
+              7
+            ]
+          },
+          "scored": [
+            100,
+            160
+          ]
+        },
+        {
+          "id": 22,
+          "links": {
+            "ultralytics.0.4-1a2b3c4d5e": [
+              2
+            ]
+          },
+          "scored": null
+        },
+        {
+          "id": 23,
+          "links": {
+            "ultralytics.0.4-1a2b3c4d5e": [
+              4
+            ]
+          },
+          "scored": [
+            10,
+            90
+          ]
+        }
+      ],
+      "sequence": "day1-cage3"
+    },
+    {
+      "events": [
+        {
+          "category": 11,
+          "end_frame": 50,
+          "individual": 31,
+          "modifiers": {
+            "5": "low"
+          },
+          "partner": 32,
+          "point": false,
+          "start_frame": 0
+        }
+      ],
+      "fps": 25.0,
+      "group": "g1",
+      "individuals": [
+        {
+          "id": 31,
+          "links": {
+            "ultralytics.0.4-1a2b3c4d5e": [
+              0
+            ]
+          },
+          "scored": [
+            0,
+            50
+          ]
+        },
+        {
+          "id": 32,
+          "links": {
+            "ultralytics.0.4-1a2b3c4d5e": [
+              5
+            ]
+          },
+          "scored": null
+        }
+      ],
+      "sequence": "day2-cage1"
+    }
+  ],
+  "version": 1
+}

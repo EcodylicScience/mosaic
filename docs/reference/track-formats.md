@@ -377,11 +377,12 @@ Minimal T-Rex-like per-frame, per-id tracks with centroid/pose columns. `group` 
 
 An editor's saved states, kept as immutable revisions under
 `labels_raw/<series>/<key>/rev<N>/`. A revision holds its payload, which is
-what its identity and every consumer read, and exports generated from the
-payload for other tools.
+what its identity and every consumer read, and files written beside it for
+other tools.
 
 | Series | One key names | Payload | Format | Exports |
 | --- | --- | --- | --- | --- |
+| `behavior` | a set | `events.mosaic.json` | `mosaic-behavior-events` | `events.csv` |
 | `keypoints` | a set | `annotations.mosaic.json` | `mosaic-pose-annotations` | `annotations.coco.json` |
 | `tags` | a set | `tags.mosaic.json` | `mosaic-tags` | -- |
 
