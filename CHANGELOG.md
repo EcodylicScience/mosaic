@@ -8,6 +8,23 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: mosaic-media 0.3.6
+
+No run id moves and no golden line changes. The pixels of a video that mosaic writes
+through mosaic-media's writer do.
+
+- Changed: mosaic requires mosaic-media 0.3.6. Its writer converts frames to yuv420p
+  with exact rounding, so an AV1 media variant, a joined store export or an annotated
+  pose-inference video written from now on is about two gray levels brighter than
+  before, and closer to its source. A file written earlier keeps its pixels and its
+  run id.
+- Changed: an AV1 media variant with `allow_hardware` set is encoded by `av1_nvenc` on
+  a GPU that encodes AV1 (Ada and newer). Before, the writer's encoder probe failed on
+  every GPU and the variant was encoded by `libsvtav1`. `allow_hardware` stays out of
+  the run id, so the variant's bytes depend on the host that wrote it.
+- Changed: the writer refuses a frame rate that is not positive and finite with
+  `MediaProbeError`, before it creates a file.
+
 ## Unreleased: behavior label series
 
 No run id and no output moves. Every golden line is unchanged, no feature or converter

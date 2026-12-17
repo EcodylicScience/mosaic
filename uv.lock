@@ -2041,7 +2041,7 @@ requires-dist = [
     { name = "matplotlib", specifier = ">=3.7" },
     { name = "mcp", marker = "extra == 'mcp'", specifier = ">=2.3,<3" },
     { name = "mosaic-behavior", extras = ["deep-learning", "faiss"], marker = "extra == 'all'" },
-    { name = "mosaic-media", extras = ["io", "cli"], specifier = ">=0.3.5,<0.4.0" },
+    { name = "mosaic-media", extras = ["io", "cli"], specifier = ">=0.3.6,<0.4.0" },
     { name = "movement", marker = "extra == 'movement'", specifier = ">=0.17" },
     { name = "ndx-pose", marker = "extra == 'nwb'", specifier = ">=0.3" },
     { name = "numba", specifier = ">=0.58" },
@@ -2095,11 +2095,11 @@ test = [
 
 [[package]]
 name = "mosaic-media"
-version = "0.3.5"
+version = "0.3.6"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/16/2d/ce52292f551e10c4d1403d0a96754417b53f9c1aff56484be3478ba97567/mosaic_media-0.3.5.tar.gz", hash = "sha256:7b1f52155444de9776ace9ab02189ccb2a70cb73f4dffaedd6cb55cfc57bbcd5", size = 93498, upload-time = "2026-10-17T11:29:26.385Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/8f/19/ca07a743e36f75236e6bf0101be3015a6091809200d4b6d32b9e1345e8f6/mosaic_media-0.3.6.tar.gz", hash = "sha256:459869a31013093d7279b53fa4c51f65aad66278124d0a1b00e5d2278f7195d5", size = 95721, upload-time = "2026-12-17T06:55:35.254Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/3a/1d/e07d76262eb7148a4540f4258cb5cd46856e38854ff78186f15ee5862498/mosaic_media-0.3.5-py3-none-any.whl", hash = "sha256:f761c90bfbd1332e56788cfe657cee9367a033cfff2fc6929389878be1b99cac", size = 100234, upload-time = "2026-10-17T11:29:25.385Z" },
+    { url = "https://files.pythonhosted.org/packages/7e/91/81c9c3208a1fd4f7d3be711bb96135dafb8a1a952426ea271da738e24d2d/mosaic_media-0.3.6-py3-none-any.whl", hash = "sha256:e0ed7816030cf8555e4384b2639c587489d5a4a586807047451dcf8b31c92d07", size = 102078, upload-time = "2026-12-17T06:55:34.305Z" },
 ]
 
 [package.optional-dependencies]
