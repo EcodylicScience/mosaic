@@ -501,6 +501,7 @@ def _execute(
             subset is None and _asks_every_entry(ready.planned, ready.plan)
         ),
         tag_revision=ready.plan.tags_read,
+        scoring_revisions=ready.plan.scorings_read,
         attempt=attempt,
         overwrite=overwrite,
         refit=refit,
@@ -1097,6 +1098,7 @@ def _run(
     *,
     asks_every_entry: bool,
     tag_revision: LabelRevisionRef | None,
+    scoring_revisions: Mapping[str, int],
     attempt: str,
     overwrite: bool,
     refit: bool,
@@ -1185,6 +1187,7 @@ def _run(
             refit=refit,
             tracks_run_id=spec.tracks_run_id,
             tag_revision=tag_revision,
+            scoring_revisions=scoring_revisions,
             labels_run_id=spec.labels_run_id,
             overlap_frames=spec.overlap_frames,
             join=spec.join,

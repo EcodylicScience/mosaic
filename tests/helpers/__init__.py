@@ -307,6 +307,7 @@ from tests.helpers.behavior_events import (
     revision_source,
     scored_event,
     write_converted,
+    with_edited_modifier,
     write_revision,
 )
 from tests.helpers.catalogs import (
@@ -1003,6 +1004,7 @@ from tests.helpers.stand_in_features import (
     FeatureInputReader,
     FitControl,
     FittingFeature,
+    FittingRevisionReader,
     HOLD_DIRECTORY_VARIABLE,
     HoldsBC,
     HoldsUntilReleased,
@@ -1249,6 +1251,7 @@ __all__ = [
     "hold_commit_claim",
     "kill_at",
     "write_commit_log",
+    "with_edited_modifier",
     "write_revision",
     "CHASE",
     "FLINCH",
@@ -1437,6 +1440,7 @@ __all__ = [
     "FeatureInputReader",
     "FitControl",
     "FittingFeature",
+    "FittingRevisionReader",
     "ScopedFittingFeature",
     "LABELS_CLASSIFIER_STEP",
     "LabelsClassifier",

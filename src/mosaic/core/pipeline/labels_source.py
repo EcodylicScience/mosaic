@@ -44,6 +44,8 @@ from mosaic.core.pipeline.behavior_reads import (
 from mosaic.core.pipeline.inventory.params import BehaviorReadRecord
 from mosaic.core.pipeline.label_series import LabelRevisionRef
 from mosaic.core.pipeline.label_series_index import (
+    LabelSeriesTamperedError,
+    SeveralOrigins,
     payload_digest,
     resolve_series_refs,
 )
@@ -78,6 +80,7 @@ __all__ = [
     "LabelsTerms",
     "ResolvedLabelsSource",
     "RevisionRead",
+    "RevisionsSourceRefused",
     "behavior_cells",
     "behavior_payload_entries",
     "behavior_records",
@@ -89,7 +92,21 @@ __all__ = [
     "resolve_labels_source",
     "resolve_labels_sources",
     "resolve_run_labels",
+    "scoring_revisions_read",
 ]
+
+
+class RevisionsSourceRefused(ValueError):
+    """A source with ``revisions`` is refused, naming the rule and the params field.
+
+    Attributes:
+        field: The params field that holds the source, or its place among the label
+            sources of a ``load_values`` call.
+    """
+
+    def __init__(self, field: str, message: str) -> None:
+        super().__init__(message)
+        self.field: str = field
 
 
 @dataclass(frozen=True, eq=False)
@@ -414,28 +431,35 @@ def resolve_labels_source(
 
     Raises:
         AmbiguousLabelsVariant: An entry has two recipes and none is pinned.
-        ValueError: A source with ``revisions`` is refused. The message names the
-            rule: the feature declares no ``behavior`` root, a selection, ``remap``
-            key or ``mask`` id that the reading does not write, a ``remap`` target
-            outside a multi-label selection, two revisions that share an entry or
-            differ in their ethogram, a set of tracks variants that is not one, or a
-            pinned variant outside it.
+        RevisionsSourceRefused: A source with ``revisions`` is refused, naming its
+            *field*. It is a ``ValueError``. The message names the rule: the
+            feature declares no ``behavior`` root, a selection, ``remap`` key or
+            ``mask`` id that the reading does not write, a ``remap`` target outside
+            a multi-label selection, two revisions that share an entry or differ in
+            their ethogram, a set of tracks variants that is not one, a pinned
+            variant outside it, or a key that several datasets indexed with no
+            ``origin_uuid`` to choose one.
         IdentityDeferred: A revision is not indexed, or the tracks variants of a
             scope-dependent reader are not known yet.
         LabelSeriesTamperedError: A revision's bytes changed after it was indexed.
     """
     if reads_revisions(source):
-        return _resolve_revisions(
-            ds,
-            feature,
-            field,
-            source,
-            scope=scope,
-            upstream_runs=upstream_runs,
-            pinned_tracks_variant=pinned_tracks_variant,
-            scoring_revisions=scoring_revisions,
-            scoring_payloads=scoring_payloads,
-        )
+        try:
+            return _resolve_revisions(
+                ds,
+                feature,
+                field,
+                source,
+                scope=scope,
+                upstream_runs=upstream_runs,
+                pinned_tracks_variant=pinned_tracks_variant,
+                scoring_revisions=scoring_revisions,
+                scoring_payloads=scoring_payloads,
+            )
+        except LabelSeriesTamperedError:
+            raise
+        except ValueError as refusal:
+            raise RevisionsSourceRefused(field, str(refusal)) from refusal
     kind = source.kind
     rows = select_label_variant_rows(
         labels_rows(ds, kind), labels_run_id or None, kind=kind
@@ -616,10 +640,13 @@ def _resolve_revisions(
     )
     scope_dependent = feature is not None and feature.scope_dependent
 
-    resolved = [
-        _resolve_reference(ds, name, reference, scoring_revisions, scoring_payloads)
-        for reference in source.revisions
-    ]
+    try:
+        resolved = [
+            _resolve_reference(ds, name, reference, scoring_revisions, scoring_payloads)
+            for reference in source.revisions
+        ]
+    except SeveralOrigins as several:
+        raise ValueError(f"{where}: {several.args[0]}") from several
     ethogram = resolved[0][4].ethogram
     for reference, (_, _, _, _, events) in zip(source.revisions, resolved, strict=True):
         if events.ethogram != ethogram:
@@ -835,6 +862,29 @@ def resolve_run_labels(
         term for source in resolved.values() for term in source.terms
     )
     return resolved
+
+
+def scoring_revisions_read(
+    feature: Feature, terms: Iterable[LabelRevisionTerm]
+) -> dict[str, int]:
+    """The revision read for each scoring that *feature* names without a revision.
+
+    A reference with a ``revision`` reads it and is left out, and so is a key read
+    from a payload that is not written, which has no revision. *terms* are the
+    identity terms of the run, whose ``behavior`` terms hold the revisions read.
+    """
+    unnamed = {
+        reference.key
+        for _, source in labels_sources(feature)
+        if isinstance(source, GroundTruthLabelsSource) and source.revisions is not None
+        for reference in source.revisions
+        if reference.revision is None
+    }
+    return {
+        term.key: term.revision
+        for term in terms
+        if term.series == BEHAVIOR_SERIES and term.key in unnamed and term.revision
+    }
 
 
 def behavior_records(

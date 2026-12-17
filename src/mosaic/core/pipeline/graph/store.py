@@ -209,11 +209,11 @@ def save_request(base_dir: Path | str, request: Request) -> Path:
     """Write one submission's request file, and return its path.
 
     A request without step scopes, selections, a tracks variant, labels variants,
-    a tag revision, pins, refits, feature definitions, an applied request, locked
-    steps, a cleanup, or a cleanup that retires no recipe is written without those
-    keys. Its file is then what an older mosaic wrote, and reads there. An older
-    mosaic refuses a request file that records a selection, as it refuses one
-    with a cleanup.
+    a tag revision, scoring revisions, pins, refits, feature definitions, an
+    applied request, locked steps, a cleanup, or a cleanup that retires no recipe
+    is written without those keys. Its file is then what an older mosaic wrote,
+    and reads there. An older mosaic refuses a request file that records a
+    selection, as it refuses one with a cleanup.
 
     Raises:
         RequestIdMalformed: The request's id is not a ULID.
@@ -230,6 +230,8 @@ def save_request(base_dir: Path | str, request: Request) -> Path:
         exclude["labels_run_ids"] = True
     if request.tag_revision is None:
         exclude["tag_revision"] = True
+    if not request.scoring_revisions:
+        exclude["scoring_revisions"] = True
     if not request.pins:
         exclude["pins"] = True
     if not request.refit:

@@ -72,13 +72,17 @@ def write_tags(
     return write_tag_table_revision(ds, table=table, origin=origin or {})
 
 
-def index_a_second_origin(ds: Dataset) -> str:
-    """Index every revision of the ``tags`` series again as saved by another dataset.
+def index_a_second_origin(ds: Dataset, series: str = TAGS_SERIES) -> str:
+    """Index every revision of *series* again as saved by another dataset.
+
+    Args:
+        ds: The dataset whose index gains the rows.
+        series: The series to duplicate, the ``tags`` series by default.
 
     Returns:
         The ``origin_uuid`` of the added rows.
     """
-    path = series_index_path(ds, TAGS_SERIES)
+    path = series_index_path(ds, series)
     rows = pd.read_csv(path, dtype=str, keep_default_na=False)
     other = rows.copy()
     other["origin_uuid"] = "other-origin"

@@ -1892,6 +1892,8 @@ def resolve_feature_identity(
     join: InputJoin | None = None,
     tag_revision: LabelRevisionRef | None = None,
     tag_payload: bytes | None = None,
+    scoring_revisions: Mapping[str, int] | None = None,
+    scoring_payloads: Mapping[str, bytes] | None = None,
     reads: PlanReads | None = None,
 ) -> tuple[str, ResolvedScope]:
     """What a run of *feature* over *scope* will be called, without running it.
@@ -1937,6 +1939,12 @@ def resolve_feature_identity(
             that reads no tags.
         tag_payload: A tag table that has not been written, read in place of the
             latest revision when *tag_revision* names none.
+        scoring_revisions: The revision to read for each scoring key that a labels
+            source names without a ``revision``, or ``None`` for the latest indexed
+            one. Ignored by a feature whose sources read no revision.
+        scoring_payloads: The events of each such key that has not been written,
+            by key, read in place of the latest revision when *scoring_revisions*
+            names none for it.
         reads: The compositions and tracks variants that the other steps of a
             plan read too, or ``None`` to read them for this call.
 
@@ -1949,6 +1957,13 @@ def resolve_feature_identity(
         ValueError: *scope* names groups or sequences instead of entries, or a
             feature reading the tag table is refused by the table it resolves.
         IdentityDeferred: A feature reads the tag table and no revision is
+            indexed, or a labels source names a scoring revision that is not
+            indexed, or the tracks variants of a scope-dependent reader of
+            revisions are not known yet.
+        RevisionsSourceRefused: A labels source with ``revisions`` is refused,
+            among other reasons because several datasets indexed a key it names
+            and the reference names no ``origin_uuid``.
+        LabelSeriesTamperedError: A revision a source reads changed after it was
             indexed.
     """
     from mosaic.core.pipeline.definitions.loader import narrow_to_apply
@@ -1999,7 +2014,14 @@ def resolve_feature_identity(
             # of this runs, so the term is exact rather than predicted.
             compositions=compositions,
         )
-    _ = resolve_run_labels(ds, feature, resolved, labels_run_id=labels_run_id)
+    _ = resolve_run_labels(
+        ds,
+        feature,
+        resolved,
+        labels_run_id=labels_run_id,
+        scoring_revisions=scoring_revisions,
+        scoring_payloads=scoring_payloads,
+    )
     tags = feature_tag_read(ds, feature, tag_revision, tag_payload)
     if tags is not None:
         resolved.label_revisions = (*resolved.label_revisions, tags[1])
@@ -3310,6 +3332,7 @@ def run_feature(
     probe: ProbeRecord | None = None,
     phases: Sequence[ApplyPhase] | None = None,
     tag_revision: LabelRevisionRef | None = None,
+    scoring_revisions: Mapping[str, int] | None = None,
     refit: bool = False,
     join: InputJoin | None = None,
 ) -> Result:
@@ -3402,6 +3425,11 @@ def run_feature(
             naming the key ``dataset``. ``None``, and a reference without a revision,
             read the latest indexed revision, resolved once before the run id is
             computed. A feature that reads no tags ignores it.
+        scoring_revisions: For a labels source that reads scoring revisions, the
+            revision to read for each key a reference names without a ``revision``,
+            by key. A key left out reads the latest indexed revision, resolved once
+            before the run id is computed. A feature whose sources read no revision
+            ignores it.
         refit: Fit the run again under its run id, whatever its fit record says, and
             compute every entry the invocation asks for from the new fit. No record
             is read before the fit. An unreadable record, or a fit a linked dataset
@@ -3527,6 +3555,7 @@ def run_feature(
                         admission_margin=admission_margin,
                         phases=phases,
                         tag_revision=tag_revision,
+                        scoring_revisions=scoring_revisions,
                         refit=refit,
                         join=join,
                     )
@@ -3563,6 +3592,7 @@ def _run_feature_impl(
     admission_margin: float = 0.0,
     phases: Sequence[ApplyPhase] | None = None,
     tag_revision: LabelRevisionRef | None = None,
+    scoring_revisions: Mapping[str, int] | None = None,
     refit: bool = False,
     join: InputJoin | None = None,
 ) -> Result:
@@ -3729,7 +3759,13 @@ def _run_feature_impl(
     # The resolutions are handed to _resolve_dependencies below, so the variant
     # the identity is built from is the variant the fit actually reads, from one
     # read of the index.
-    labels = resolve_run_labels(ds, feature, resolved, labels_run_id=labels_run_id)
+    labels = resolve_run_labels(
+        ds,
+        feature,
+        resolved,
+        labels_run_id=labels_run_id,
+        scoring_revisions=scoring_revisions,
+    )
 
     # The tag table a feature reads is resolved once, here, and the same revision
     # feeds the identifier and the lookup handed to the feature below, so an

@@ -8,6 +8,7 @@ tracks variants. One builder keeps that set in one place.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Final, Literal
 
@@ -50,6 +51,7 @@ __all__ = [
     "linked_individual",
     "revision_source",
     "scored_event",
+    "with_edited_modifier",
     "write_converted",
     "write_revision",
 ]
@@ -192,6 +194,14 @@ def _csv_of(events: BehaviorEventSet) -> bytes:
         for event in sequence.events
     )
     return ("\n".join(lines) + "\n").encode("utf-8")
+
+
+def with_edited_modifier(events: BehaviorEventSet) -> BehaviorEventSet:
+    """*events* with the modifier of the first event changed, which no reader reads."""
+    first, *rest = events.sequences
+    event, *others = first.events
+    edited = replace(first, events=(replace(event, modifiers={"5": "low"}), *others))
+    return replace(events, sequences=(edited, *rest))
 
 
 def write_revision(ds: Dataset, key: str, events: BehaviorEventSet) -> SeriesRevision:

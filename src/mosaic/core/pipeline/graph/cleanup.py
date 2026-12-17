@@ -254,6 +254,7 @@ def plan_with_cleanup(
     tracks_run_id: str | None = None,
     labels_run_ids: Mapping[str, str] | None = None,
     tag_revision: LabelRevisionRef | None = None,
+    scoring_revisions: Mapping[str, int] | None = None,
     pins: Mapping[str, str] | None = None,
     refit: Iterable[str] | None = None,
     applies_request_id: str | None = None,
@@ -286,6 +287,7 @@ def plan_with_cleanup(
         tracks_run_id: As for :func:`~.plan.plan_pipeline`.
         labels_run_ids: As for :func:`~.plan.plan_pipeline`.
         tag_revision: As for :func:`~.plan.plan_pipeline`.
+        scoring_revisions: As for :func:`~.plan.plan_pipeline`.
         pins: As for :func:`~.plan.plan_pipeline`.
         refit: As for :func:`~.plan.plan_pipeline`.
         applies_request_id: As for :func:`~.plan.plan_pipeline`.
@@ -323,6 +325,7 @@ def plan_with_cleanup(
         tracks_run_id=tracks_run_id,
         labels_run_ids=labels_run_ids,
         tag_revision=tag_revision,
+        scoring_revisions=scoring_revisions,
         pins=pins,
         refit=refit,
         applies_request_id=applies_request_id,

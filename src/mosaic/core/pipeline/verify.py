@@ -666,13 +666,40 @@ def _tag_revision(
     return plan.tags_read
 
 
+def _scoring_revisions(ds: Dataset, planned: PlannedStep, plan: Plan) -> dict[str, int]:
+    """The scoring revisions a rebuild of *planned* reads.
+
+    The revision of a scoring is outside the run id when the run reads it through a
+    scope-free source, and a later run of the step may have recomputed edited
+    entries from a newer revision under the same id. The revisions the stored run
+    recorded in ``_scope.behavior_reads`` are the ones its fit read. A key the run
+    records none of reads the revision that *plan* records (``Plan.scorings_read``).
+    """
+    revisions = dict(plan.scorings_read)
+    if planned.run_id is not None:
+        recorded = read_linked_run_params(
+            ds, planned.storage_name, planned.run_id
+        ).params
+        if recorded is not None:
+            revisions.update(
+                {
+                    record.key: record.revision
+                    for record in recorded.scope.behavior_reads
+                    if record.revision is not None
+                }
+            )
+    return revisions
+
+
 def _build(ds: Dataset, planned: PlannedStep, plan: Plan, n_threads: int) -> _Rebuilt:
     """Rebuild a step's feature as the engine would before fitting it.
 
     A step that reads the tag table reads the revision its stored run recorded
     (:func:`_tag_revision`), and the revision that *plan* records (``Plan.tags_read``)
-    where the step has no stored run or the run records none. The identity and the
-    lookup come from that one revision.
+    where the step has no stored run or the run records none. A step that reads
+    scoring revisions reads the revisions its stored run recorded
+    (:func:`_scoring_revisions`). The identity and the lookup come from that one
+    revision.
 
     Raises:
         RuntimeError: The rebuilt feature is not the planned run.
@@ -707,7 +734,13 @@ def _build(ds: Dataset, planned: PlannedStep, plan: Plan, n_threads: int) -> _Re
             join=spec.join,
             series=reads_recording_series(feature),
         )
-    labels = resolve_run_labels(ds, feature, resolved, labels_run_id=spec.labels_run_id)
+    labels = resolve_run_labels(
+        ds,
+        feature,
+        resolved,
+        labels_run_id=spec.labels_run_id,
+        scoring_revisions=_scoring_revisions(ds, planned, plan),
+    )
     # Resolved once: the same table gives the term of the identity and the lookup
     # the feature is handed.
     tags = feature_tag_read(ds, feature, _tag_revision(ds, planned, plan))

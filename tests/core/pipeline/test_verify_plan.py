@@ -43,7 +43,14 @@ from mosaic.core.pipeline.verify import (
 from mosaic.core.pipeline.verify import _Found, _walk  # pyright: ignore[reportPrivateUsage]
 from mosaic.core.scope import Scope
 from tests.helpers import (
+    FIRST_VARIANT,
+    FittingRevisionReader,
+    add_tracks_table,
     assert_tree_unchanged,
+    event_set,
+    track_table,
+    with_edited_modifier,
+    write_revision,
     FilteredEchoWithOverlap,
     KeyedRows,
     declared_join_dataset,
@@ -1215,3 +1222,38 @@ def test_a_fit_whose_context_is_a_width_is_verified_on_each_entry_window(
     assert untouched.entries_checked == 4
     assert tampered.status == "differs"
     assert [e.sequence for e in tampered.entries if e.status == "differs"] == ["s01"]
+
+
+def test_a_fit_that_read_a_scoring_revision_is_verified_against_that_revision(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "scored")
+    first, second = ("", "day1-cage3"), ("g1", "day2-cage1")
+    add_tracks_variant(ds, FIRST_VARIANT, first[1], std_format="mosaic_v1")
+    add_tracks_table(ds, FIRST_VARIANT, track_table(*second), std_format="mosaic_v1")
+    _ = write_revision(ds, "7", event_set(sequences=2))
+    recipe = Recipe.model_validate(
+        {
+            "steps": [
+                {
+                    "id": "read",
+                    "type": "feature",
+                    "feature": FittingRevisionReader.name,
+                    "inputs": ["tracks"],
+                    "params": {"labels": {"revisions": [{"key": "7"}]}},
+                }
+            ]
+        }
+    )
+    with registered_features(FittingRevisionReader):
+        ran = run_pipeline(ds, recipe)
+        assert [outcome.state for outcome in ran.outcomes] == ["ran"]
+        _ = write_revision(ds, "7", with_edited_modifier(event_set(sequences=2)))
+        plan = plan_pipeline(ds, recipe)
+        report = verify_plan(ds, plan)
+
+    assert plan.scorings_read == {"7": 2}
+    assert plan.step("read").run_id == ran.outcomes[0].run_id
+    verdict = _verdict(report, "read")
+    assert (verdict.role, verdict.status) == ("fit", "ok"), verdict.reason
+    assert [diff.status for diff in verdict.state] == ["ok"]

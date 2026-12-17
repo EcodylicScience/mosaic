@@ -243,6 +243,10 @@ class CatalogEntry(GraphModel):
             accept the ``GroundTruthLabelsSource`` form, which reads the converted
             ground-truth labels of a kind, sorted. Such a field may accept another
             form beside it.
+        revision_fields: The fields of ``ground_truth_fields`` that read scoring
+            revisions through the form ``GroundTruthLabelsSource(kind="behavior",
+            revisions=[...])``: all of them for a class that declares ``behavior`` in
+            ``consumed_roots``, none for any other. Sorted.
         needs_ground_truth: Whether it depends on ground-truth labels: a required
             field of ``ground_truth_fields`` accepts that form alone, or a params
             field takes labeled templates. An optional field does not make it
@@ -280,6 +284,7 @@ class CatalogEntry(GraphModel):
     license_note: str | None = None
     keywords: tuple[str, ...] = ()
     ground_truth_fields: tuple[str, ...] = ()
+    revision_fields: tuple[str, ...] = ()
     needs_ground_truth: bool = False
     definition: DefinitionWire | None = None
 

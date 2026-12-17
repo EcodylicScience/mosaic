@@ -251,6 +251,7 @@ def planning_request(
     tracks_run_id: str | None = None,
     labels_run_ids: Mapping[str, str] | None = None,
     tag_revision: LabelRevisionRef | None = None,
+    scoring_revisions: Mapping[str, int] | None = None,
     pins: Mapping[str, str] | None = None,
     refit: Iterable[str] = (),
     applied: AppliedFit | None = None,
@@ -266,6 +267,7 @@ def planning_request(
     *labels_run_ids* is recorded as given.
     *tag_revision* is recorded as given. A caller passes the reference that
     :func:`~mosaic.core.pipeline.tag_reads.resolve_tag_ref` resolved.
+    *scoring_revisions* is recorded as given.
 
     Raises:
         ValueError: A choice the request refuses, such as a step both bound
@@ -283,6 +285,7 @@ def planning_request(
         tracks_run_id=tracks_run_id,
         labels_run_ids=dict(labels_run_ids or {}),
         tag_revision=tag_revision,
+        scoring_revisions=dict(scoring_revisions or {}),
         pins=dict(pins or {}),
         refit=sorted(set(refit)),
         applies_request_id=None if applied is None else applied.request_id,
@@ -311,6 +314,7 @@ def submit_request(
     tracks_run_id: str | None = None,
     labels_run_ids: Mapping[str, str] | None = None,
     tag_revision: LabelRevisionRef | None = None,
+    scoring_revisions: Mapping[str, int] | None = None,
     pins: Mapping[str, str] | None = None,
     refit: Iterable[str] = (),
     applies_request_id: str | None = None,
@@ -390,6 +394,13 @@ def submit_request(
             the request records none. A reference that names no origin while
             several datasets' revisions match is planned as it stands, so the
             plan refuses each step reading the table.
+        scoring_revisions: The revision of each scoring that a step reading it
+            without a ``revision`` reads, by the scoring's key. The request
+            records them, and for each other key that a step reads without a
+            ``revision`` the revision its plan read, so a step executed from the
+            request reads the revision recorded whichever one is indexed later. A
+            key read from a payload that is not written has no revision and is
+            not recorded.
         pins: The finished run each pinned step serves, keyed by step id,
             recorded on the request. A pinned step is not executed, and the
             steps below it derive their identity from its run.
@@ -443,8 +454,8 @@ def submit_request(
             *pins* and *applies_request_id* are both given, or *tag_revision*
             names another key than ``dataset``.
         IdentityDeferred: *tag_revision* names a revision that is not indexed.
-        LabelSeriesTamperedError: The revision *tag_revision* names changed after
-            it was indexed.
+        LabelSeriesTamperedError: The revision *tag_revision* names, or a revision
+            that a step reads of a scoring, changed after it was indexed.
         CleanupNeedsPlan: *cleanup* is given without *expect_plan*.
         CleanupOnManagedDataset: *cleanup* is given and a service manages the
             dataset.
@@ -496,6 +507,7 @@ def submit_request(
             tracks_run_id=tracks_run_id,
             labels_run_ids=labels_run_ids,
             tag_revision=pinned_tags or tag_revision,
+            scoring_revisions=scoring_revisions,
             pins=pins,
             refit=refit,
             applied=applied,
@@ -580,6 +592,10 @@ def submit_request(
                 "definitions": definitions,
                 "cleanup": removal,
                 "tag_revision": pinned_tags or plan.tags_read,
+                "scoring_revisions": {
+                    **plan.scorings_read,
+                    **planning.scoring_revisions,
+                },
             }
         )
         computes = computed_runs(plan)

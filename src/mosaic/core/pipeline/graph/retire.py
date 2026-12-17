@@ -153,8 +153,8 @@ def plan_retirement(
         retire: The digests of the saved recipes to retire, in any canonical
             form the dataset holds.
         keepers: The pipelines that stay, each with the recipe of its current
-            version, the scope to plan it over, and the tag revision and tracks
-            variant to plan it against.
+            version, the scope to plan it over, and the tag revision, scoring
+            revisions and tracks variant to plan it against.
         policy: The age and recency rules.
         manager: The manager the plan acts for. It lifts the ``managed_dataset``
             hold when it equals the manifest's ``managed_by``; ``""`` lifts
@@ -394,6 +394,7 @@ def _judge_retirement(
             keeper.recipe,
             scope=keeper.scope,
             tag_revision=keeper.tag_revision,
+            scoring_revisions=keeper.scoring_revisions,
             tracks_run_id=keeper.tracks_run_id,
             inventory=inventory,
             catalog=catalog,
@@ -436,12 +437,12 @@ def retirement_fingerprint(
     digest and not the plan fingerprint stands for a keeper, because the
     fingerprint also lists the keeper's complete steps, and a confirm must not
     go stale when another request finishes one of them. A keeper's tag revision
-    enters it, beside its plan's digest, only when there is one, because the
-    digest has no tag-revision term. A keeper's tracks variant enters through
-    its plan's digest. The instant
-    of the plan, the sizes and the kept runs are left out, so a plan made again
-    differs only when the runs it may remove, a keeper's plan or a keeper's tag
-    revision differ.
+    and its scoring revisions enter it, beside its plan's digest, only when
+    there are any, because the digest has no revision term. A keeper's tracks
+    variant enters through its plan's digest. The instant of the plan, the
+    sizes and the kept runs are left out, so a plan made again differs only
+    when the runs it may remove, a keeper's plan or a keeper's tag or scoring
+    revisions differ.
 
     Args:
         dataset_uuid: The ``uuid`` of the dataset's manifest.
@@ -478,4 +479,11 @@ def retirement_fingerprint(
     ]
     if tagged:
         document["keeper_tags"] = sorted(tagged, key=json.dumps)
+    scored: list[JsonValue] = [
+        [plan_digest(plan), dict(sorted(keeper.scoring_revisions.items()))]
+        for keeper, plan in zip(keepers, plans, strict=True)
+        if keeper.scoring_revisions
+    ]
+    if scored:
+        document["keeper_scorings"] = sorted(scored, key=json.dumps)
     return document_digest(document)

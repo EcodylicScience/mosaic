@@ -1179,9 +1179,26 @@ def _entry_of_class(
         license_note=license_notes(prerequisites),
         keywords=_keywords_of(cls),
         ground_truth_fields=ground_truth_fields,
+        revision_fields=_revision_fields_of(cls, ground_truth_fields),
         needs_ground_truth=fields_need_ground_truth(field_types),
         definition=definition,
     )
+
+
+def _revision_fields_of(
+    cls: type | None, ground_truth_fields: tuple[str, ...]
+) -> tuple[str, ...]:
+    """The fields of *ground_truth_fields* that *cls* reads scoring revisions through.
+
+    A class reads revisions on every ground-truth field when it declares the
+    ``behavior`` root, and on none otherwise.
+    """
+    from mosaic.core.pipeline.behavior_reads import BEHAVIOR_ROOT
+
+    roots: object = getattr(cls, "consumed_roots", ())
+    if is_object_tuple(roots) and BEHAVIOR_ROOT in roots:
+        return ground_truth_fields
+    return ()
 
 
 def _keywords_of(cls: type | None) -> tuple[str, ...]:

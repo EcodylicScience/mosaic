@@ -864,6 +864,10 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   accepts `None` does not (`event-response`, `probability-ensemble`). mosaic-app hides
   that form and leaves those entries out of its picker
   (`test_the_catalog_flags_each_field_and_entry_of_ground_truth_labels`).
+- `CatalogEntry.revision_fields` lists every field of `ground_truth_fields` of a class
+  that declares `behavior` in `consumed_roots`, and none of any other. A definition
+  lists none, because it cannot type a field `GroundTruthLabelsSource`. An editor
+  offers the revisions form on those fields alone (`test_catalog_revision_fields.py`).
 - `step_type_detail` extends an index row with one `ParamRow` per wired params
   field, nested models as dotted paths, and gives the compacted schema only under
   `detail="schema"`. Unwired fields stay in that schema and on the reference pages.

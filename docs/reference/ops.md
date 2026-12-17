@@ -981,6 +981,7 @@ Remove the runs an approved retirement of recipes found removable.
     | `recipe` | `Recipe` | _required_ |  |  |
     | `scope` | `Scope` | _constructed_ |  |  |
     | `tag_revision` | `LabelRevisionRef` \| `None` | `null` |  |  |
+    | `scoring_revisions` | `object` | _constructed_ |  |  |
     | `tracks_run_id` | `string` \| `None` | `null` |  |  |
 
 ??? note "`RetirementSpec`"

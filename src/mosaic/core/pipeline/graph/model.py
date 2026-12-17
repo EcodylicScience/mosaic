@@ -549,8 +549,8 @@ class RetirementKeeper(GraphModel):
     saved yet.
 
     ``tag_revision`` and ``tracks_run_id`` are left out of a dump when ``None``,
-    so a retirement without them reads in an older mosaic and keeps the run id
-    it had.
+    and ``scoring_revisions`` while it is empty, so a retirement without them reads
+    in an older mosaic and keeps the run id it had.
 
     Attributes:
         recipe: The recipe of the pipeline's current version.
@@ -558,6 +558,10 @@ class RetirementKeeper(GraphModel):
         tag_revision: The revision of the tag table that its steps reading it
             are planned against, as a submission records it. It names the key
             ``dataset``. ``None`` plans against the latest indexed revision.
+        scoring_revisions: The revision of each scoring that its steps reading
+            one without naming a revision are planned against, as a submission
+            records it, by the scoring's key. A key left out plans against the
+            latest indexed revision.
         tracks_run_id: The tracks variant that each feature step without a
             ``tracks`` reference reads, as a submission records it. ``None``
             reads each entry's one variant, and an entry of two variants leaves
@@ -567,6 +571,7 @@ class RetirementKeeper(GraphModel):
     recipe: Recipe
     scope: Scope = Field(default_factory=Scope)
     tag_revision: LabelRevisionRef | None = None
+    scoring_revisions: dict[str, int] = Field(default_factory=dict)
     tracks_run_id: str | None = None
 
     @model_validator(mode="after")
@@ -587,6 +592,8 @@ class RetirementKeeper(GraphModel):
         dumped: dict[str, object] = handler(self)
         if self.tag_revision is None:
             _ = dumped.pop("tag_revision", None)
+        if not self.scoring_revisions:
+            _ = dumped.pop("scoring_revisions", None)
         if self.tracks_run_id is None:
             _ = dumped.pop("tracks_run_id", None)
         return dumped
@@ -753,6 +760,17 @@ class Request(GraphModel):
     mean the latest indexed revision, which a submission records when a step reads
     the table. Left out of the request file when ``None``, so a request without
     one reads in an older mosaic.
+    """
+
+    scoring_revisions: dict[str, int] = Field(default_factory=dict)
+    """The revision of each scoring that the steps reading it without one read.
+
+    Keyed by the scoring's key in the ``behavior`` series. A reference that names a
+    ``revision`` reads it, and every other reference reads the revision recorded
+    here, whichever revision is indexed later. A submission records the revision
+    its plan read for each such key. A recorded revision selects within the
+    reference's own ``origin_uuid``. Left out of the request file while empty, so a
+    request without one reads in an older mosaic.
     """
 
     pins: dict[str, str] = Field(default_factory=dict)

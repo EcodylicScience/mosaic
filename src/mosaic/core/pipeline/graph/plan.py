@@ -54,6 +54,7 @@ import shlex
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, ClassVar, Final, Literal, cast
 
+from mosaic.core.annotations.behavior_events import BEHAVIOR_SERIES
 from mosaic.core.dataset import LinkUnreachableError
 from mosaic.core.filter_bounds import TimeWindow
 from mosaic.core.label_converter import TracksPlacementRefused
@@ -115,7 +116,13 @@ from ..preprocess_layout import PREPROCESS_KIND
 from ..label_series import TAG_TABLE_KEY, TAGS_SERIES, LabelRevisionRef
 from ..resolve import resolve_references
 from ..labels_index import AmbiguousLabelsVariant, labels_rows
-from ..labels_source import labels_kinds_read
+from ..labels_source import (
+    RevisionsSourceRefused,
+    labels_kinds_read,
+    labels_sources,
+    reads_revisions,
+    scoring_revisions_read,
+)
 from ..run import resolve_feature_identity
 from ..tag_reads import (
     ResolvedTagTable,
@@ -180,6 +187,7 @@ from .validate import (
     one_run_problems,
     pair_rules,
     reject_unless_valid,
+    resolved_levels,
 )
 from .wire import Problem
 
@@ -197,7 +205,7 @@ if TYPE_CHECKING:
     from ..artifact_kinds import LinkedKind
     from ..inventory.model import AnyRecord, DatasetInventory
     from .cleanup import CleanupPlan
-    from .compatibility import Declaration, DeclarationCatalog
+    from .compatibility import Declaration, DeclarationCatalog, EntityLevel
 
 __all__ = [
     "ArtifactView",
@@ -651,6 +659,10 @@ class Plan:
         tags_read: The revision of the tag table that the steps reading it were
             planned from, ``None`` when no step reads it or when the table was
             passed unwritten. Not part of the wire or the fingerprint.
+        scorings_read: The revision of each scoring that the steps naming it
+            without a ``revision`` were planned from, by the scoring's key. A key
+            that was read from a payload not yet written has no revision and is
+            absent. Not part of the wire or the fingerprint.
     """
 
     recipe_digest: str
@@ -682,6 +694,7 @@ class Plan:
         default_factory=dict[str, AmbiguousLabelsVariant], compare=False
     )
     tags_read: LabelRevisionRef | None = None
+    scorings_read: dict[str, int] = field(default_factory=dict[str, int])
     conversion_adds: Mapping[str, ConversionAdds] = field(
         default_factory=dict[str, ConversionAdds], compare=False
     )
@@ -912,6 +925,53 @@ class _TagSource:
         return None if self.resolved is None else self.resolved.ref
 
 
+@dataclass(slots=True)
+class _ScoringSource:
+    """The revisions of the scorings that a plan's reading steps are planned from.
+
+    A key a caller names, or the request records, reads that revision. Every other
+    key that a step names without a ``revision`` reads the latest indexed revision
+    the first time a step resolves it, and every later step reads the same one, so
+    a revision written while the plan is made cannot split it. A key that has a
+    payload and no revision is read from the payload, which has no revision to
+    record.
+
+    Attributes:
+        given: The revision to read for each key, from the call and the request.
+        payloads: The events not yet written, by scoring key.
+        read: The revision each step has read for a key it names without one.
+    """
+
+    given: Mapping[str, int]
+    payloads: Mapping[str, bytes]
+    read: dict[str, int] = field(default_factory=dict[str, int])
+
+    @property
+    def revisions(self) -> dict[str, int]:
+        """The revision to read for each key a step names without one."""
+        return {**self.read, **self.given}
+
+    def record(self, found: Mapping[str, int]) -> None:
+        """Keep the revisions that a step read, for the steps after it."""
+        for key, revision in found.items():
+            _ = self.read.setdefault(key, revision)
+
+
+@dataclass(slots=True)
+class _InputLevels:
+    """The entity level of each step's output, resolved when first asked."""
+
+    recipe: Recipe
+    catalog: DeclarationCatalog
+    resolved: dict[str, EntityLevel] | None = None
+
+    def of(self, step_id: str) -> EntityLevel | None:
+        """The level of step *step_id*'s output, ``None`` for a step not declared."""
+        if self.resolved is None:
+            self.resolved = resolved_levels(self.recipe, self.catalog)
+        return self.resolved.get(step_id)
+
+
 @dataclass(frozen=True, slots=True)
 class _Resolution:
     """One step's identity, plus the one fact narrowing needs beyond it."""
@@ -956,6 +1016,7 @@ def plan_pipeline(
     revalidate: bool = True,
     series_payloads: Mapping[tuple[str, str], bytes] | None = None,
     currency_of: Collection[str] | None = None,
+    scoring_revisions: Mapping[str, int] | None = None,
 ) -> Plan:
     """Resolve *recipe* against *ds*. Returns what to run; never submits it.
 
@@ -1049,11 +1110,24 @@ def plan_pipeline(
             it, and the plan then reads the view as held.
         series_payloads: Revisions of a label series that the caller has built
             and not written, keyed by ``(series, key)``. The one seam for an
-            unsaved revision. Only ``("tags", "dataset")`` is read, a tag table
-            from ``tag_table_payload``: a step reading the table reads it when
-            the request names no revision, in place of the latest one, so the
-            plan is of a table that is not written yet. With neither, a step
-            reading the table has no identity yet and reports it unresolved.
+            unsaved revision. ``("tags", "dataset")`` is a tag table from
+            ``tag_table_payload``: a step reading the table reads it when the
+            request names no revision, in place of the latest one, so the plan is
+            of a table that is not written yet. With neither, a step reading the
+            table has no identity yet and reports it unresolved. ``("behavior",
+            <key>)`` is the events of a scoring from ``behavior_events_payload``,
+            read by a reference to the key that names no ``revision`` and that
+            neither *scoring_revisions* nor the request gives one. The plan is
+            then of a revision that is not written yet, and ``scorings_read``
+            holds no revision of the key. A key with no revision and no payload
+            leaves the steps reading it with no identity yet.
+        scoring_revisions: The revision to read for each scoring key that a labels
+            source names without a ``revision``, by key. ``None`` falls back to
+            the request's. A key that both name reads the argument's, and a key
+            neither names reads a payload of *series_payloads*, then the latest
+            indexed revision. It decides the identity of each step reading the
+            scoring, and the plan records the revision each step read in
+            ``scorings_read``.
         currency_of: The op steps asked whether the tables they wrote are still
             current (:func:`_op_currency`), which reads every source table of a
             chained op. ``None`` asks every such step. A step that runs asks
@@ -1095,19 +1169,25 @@ def plan_pipeline(
             *applies_request_id* names cannot be applied, raised before the
             dataset's tracks are read.
         ValueError: *pins* and *applies_request_id* are both given, or
-            *series_payloads* holds a key other than ``("tags", "dataset")``.
-        LabelSeriesTamperedError: A step reads a revision of the tag table whose
-            bytes changed after it was indexed.
+            *series_payloads* holds a key that is neither ``("tags", "dataset")``
+            nor of the ``"behavior"`` series.
+        LabelSeriesTamperedError: A step reads a revision of the tag table or of a
+            scoring whose bytes changed after it was indexed.
         ScopeRefused: An op step's scope is one that op's declaration does not
             accept. Raised on the first such step rather than collected,
             because it takes the dataset to enumerate the selector against and
             so cannot be answered alongside the recipe problems above.
     """
-    unread = sorted(set(series_payloads or {}) - {(TAGS_SERIES, TAG_TABLE_KEY)})
+    unread = sorted(
+        pair
+        for pair in series_payloads or {}
+        if pair != (TAGS_SERIES, TAG_TABLE_KEY) and pair[0] != BEHAVIOR_SERIES
+    )
     if unread:
         msg = (
             f"series_payloads holds {unread[0]}, and only "
-            f"{(TAGS_SERIES, TAG_TABLE_KEY)} is read by a plan"
+            f"{(TAGS_SERIES, TAG_TABLE_KEY)} and the keys of the "
+            f"{BEHAVIOR_SERIES!r} series are read by a plan"
         )
         raise ValueError(msg)
     with definition_scope(ds, load=False):
@@ -1121,6 +1201,18 @@ def plan_pipeline(
             ref=tag_revision,
             payload=(series_payloads or {}).get((TAGS_SERIES, TAG_TABLE_KEY)),
         )
+        scorings = _ScoringSource(
+            given={
+                **(request.scoring_revisions if request is not None else {}),
+                **(scoring_revisions or {}),
+            },
+            payloads={
+                key: payload
+                for (series, key), payload in (series_payloads or {}).items()
+                if series == BEHAVIOR_SERIES
+            },
+        )
+        levels = _InputLevels(recipe, catalog)
 
         narrowing = scope
         if narrowing is None and request is not None:
@@ -1235,6 +1327,8 @@ def plan_pipeline(
                 pinned_inv=pinned_inv if step.id in pins else None,
                 pair_read=pair_reads.get(step.id),
                 tags=tags,
+                scorings=scorings,
+                levels=levels,
                 asks_currency=currency_of is None or step.id in currency_of,
             )
             if (
@@ -1422,6 +1516,7 @@ def plan_pipeline(
             track_space_refusals=refused_spaces,
             ambiguous_labels=findings.ambiguous_labels,
             tags_read=tags.read,
+            scorings_read=dict(scorings.read),
             conversion_adds=(
                 _conversion_adds(remainders, frozenset(intended.entries))
                 if intended.selector.is_unset and deferred_by is None and target
@@ -1475,6 +1570,8 @@ def _plan_step(
     pinned_inv: DatasetInventory | None = None,
     pair_read: PairRead | None = None,
     tags: _TagSource,
+    scorings: _ScoringSource,
+    levels: _InputLevels,
     asks_currency: bool = True,
 ) -> PlannedStep:
     """Resolve one step against everything the walk has already established.
@@ -1501,6 +1598,8 @@ def _plan_step(
     *pair_read* is the rows the step reads of a pair table, from
     :func:`~.validate.pair_rules`. A resolved ``once`` enters its params.
     *tags* is the tag table that every step reading it is planned from.
+    *scorings* holds the revisions of the scorings that every step reading them is
+    planned from, and *levels* the entity level of each step's output.
     *asks_currency* is whether an op step is asked about its written tables
     (:func:`_op_currency`).
     """
@@ -1583,6 +1682,8 @@ def _plan_step(
             pinned=pinned_inv is not None,
             pairs=pairs,
             tags=tags,
+            scorings=scorings,
+            levels=levels,
         )
         problems.extend(resolution.problems)
         if resolution.ambiguous_labels is not None and ambiguous_labels is not None:
@@ -2570,6 +2671,8 @@ def _resolve_feature_step(
     pinned: bool = False,
     pairs: Literal["once"] | None = None,
     tags: _TagSource,
+    scorings: _ScoringSource,
+    levels: _InputLevels,
 ) -> _Resolution:
     """One feature step's identity, from its params plus what is above it.
 
@@ -2589,6 +2692,11 @@ def _resolve_feature_step(
     found before the table is read, as a run raises it. What that table refuses
     in the step is a problem at the params path it names, and a table with no
     revision leaves the identity unresolved.
+    A labels source with ``revisions`` reads the revisions of *scorings*. What
+    the source refuses in the step is a problem at ``params.<field>`` of the labels
+    field, as is a source over an input whose rows carry no individual (*levels*).
+    A revision that is not indexed, or tracks variants not known yet, leaves the
+    identity unresolved. A revision that changed after it was indexed raises.
     *reads* holds the index reads that every step of the plan shares.
     """
     spec = resolve_step_spec(
@@ -2670,8 +2778,18 @@ def _resolve_feature_step(
             )
         tag_revision, tag_payload = tags.pin()
 
+    unidentified = _unidentified_input_problems(step, feature, levels)
+    if unidentified:
+        return _Resolution(
+            step=_unresolved_feature(step, spec, unidentified[0].message),
+            scope_dependent=scope_dependent,
+            fits=fits,
+            reach=reach,
+            problems=unidentified,
+        )
+
     try:
-        run_id, _ = resolve_feature_identity(
+        run_id, identified = resolve_feature_identity(
             ds,
             feature,
             scope=Scope(entries=sorted(target)),
@@ -2692,7 +2810,25 @@ def _resolve_feature_step(
             join=spec.join,
             tag_revision=tag_revision,
             tag_payload=tag_payload,
+            scoring_revisions=scorings.revisions,
+            scoring_payloads=scorings.payloads,
             reads=reads,
+        )
+    except RevisionsSourceRefused as refused:
+        problem = Problem(step.id, f"params.{refused.field}", str(refused))
+        return _Resolution(
+            step=_unresolved_feature(step, spec, problem.message),
+            scope_dependent=scope_dependent,
+            fits=fits,
+            reach=reach,
+            problems=(problem,),
+        )
+    except IdentityDeferred as deferred:
+        return _Resolution(
+            step=_unresolved_feature(step, spec, deferred.because),
+            scope_dependent=scope_dependent,
+            fits=fits,
+            reach=reach,
         )
     except AmbiguousLabelsVariant as ambiguous_labels:
         if pinned:
@@ -2722,6 +2858,7 @@ def _resolve_feature_step(
             reach=reach,
             problems=(problem,),
         )
+    scorings.record(scoring_revisions_read(feature, identified.label_revisions))
     return _Resolution(
         step=PlannedStep(
             step_id=step.id,
@@ -2736,6 +2873,33 @@ def _resolve_feature_step(
         scope_dependent=scope_dependent,
         fits=fits,
         reach=reach,
+    )
+
+
+def _unidentified_input_problems(
+    step: FeatureStepSpec, feature: Feature, levels: _InputLevels
+) -> tuple[Problem, ...]:
+    """A problem at each revisions source of a step whose rows carry no individual.
+
+    A revision labels the individuals of its events, so the rows a step reads must
+    name one. The rows of the step's first input are those of an output of
+    ``emits`` level ``unidentified``, which resolves to the entity level ``global``.
+    """
+    if not step.inputs or not isinstance(step.inputs[0], StepRef):
+        return ()
+    above = step.inputs[0].step
+    if levels.of(above) != "global":
+        return ()
+    return tuple(
+        Problem(
+            step.id,
+            f"params.{field_name}",
+            f"{feature.name}: params.{field_name} reads scoring revisions, which "
+            f"label individuals, and its input {above!r} writes rows of no "
+            f"individual (its output is unidentified)",
+        )
+        for field_name, source in labels_sources(feature)
+        if reads_revisions(source)
     )
 
 

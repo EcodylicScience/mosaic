@@ -234,6 +234,7 @@ def run_pipeline(
     tracks_run_id: str | None = None,
     labels_run_ids: Mapping[str, str] | None = None,
     tag_revision: LabelRevisionRef | None = None,
+    scoring_revisions: Mapping[str, int] | None = None,
     pins: Mapping[str, str] | None = None,
     applies_request_id: str | None = None,
 ) -> PipelineRun:
@@ -304,6 +305,10 @@ def run_pipeline(
         tag_revision: The revision of the tag table that each step reading it
             reads, as for :func:`~.request.submit_request`. Recorded on the
             request that is submitted, and ignored when *request* is given.
+        scoring_revisions: The revision of each scoring that a step reading it
+            without a ``revision`` reads, as for
+            :func:`~.request.submit_request`. Recorded on the request that is
+            submitted, and ignored when *request* is given.
         pins: The finished run each pinned step serves, keyed by step id.
             Recorded on the request that is submitted, and ignored when
             *request* is given.
@@ -349,6 +354,7 @@ def run_pipeline(
                 tracks_run_id=tracks_run_id,
                 labels_run_ids=labels_run_ids,
                 tag_revision=tag_revision,
+                scoring_revisions=scoring_revisions,
                 pins=pins,
                 applies_request_id=applies_request_id,
             ).request

@@ -52,17 +52,20 @@ from mosaic.core.params import Params
 from mosaic.core.pipeline import entry_task, writers
 from mosaic.core.pipeline._loaders import LoadSpec
 from mosaic.core.pipeline._utils import FeatureMeta, atomic_write
+from mosaic.core.pipeline.behavior_reads import BEHAVIOR_ROOT
 from mosaic.core.pipeline.types import (
     DependencyLookup,
     path_lookup,
     GroundTruthLabelsSource,
     Inputs,
     InputStream,
+    Result,
     TrackInput,
 )
 from mosaic.core.pipeline.feature_levels import EmitsLevel
 from mosaic.core.pipeline.loading import CoreSelector
 from mosaic.core.pipeline.writers import FeatureOutput
+from mosaic.core.revision_labels import RevisionLabels
 from tests.helpers.entry_writes import wrapped_write
 from tests.helpers.spies import around
 
@@ -807,6 +810,67 @@ class LabelsClassifier:
 
     def save_state(self, run_root: Path) -> None:
         pass
+
+    def apply(self, df: pd.DataFrame) -> pd.DataFrame:
+        return df
+
+
+class FittingRevisionReader:
+    """A scope-free reader of scoring revisions whose fit records the revisions it read.
+
+    It reads tracks or the output of another step, declares the ``behavior`` root and
+    saves the number of each revision that its ``labels`` lookup holds in
+    ``revisions.json``, so a refit that reads another revision than the stored run
+    did writes another file.
+    """
+
+    name = "prov-fitting-revision-reader"
+    version = "0.1"
+    fits = True
+    parallelizable = False
+    scope_dependent = False
+    accepts_overlap = False
+    emits: EmitsLevel = "individual"
+    consumed_roots: tuple[str, ...] = (BEHAVIOR_ROOT,)
+    state_file = "revisions.json"
+
+    class Inputs(Inputs[TrackInput | Result]):
+        pass
+
+    class Params(Params):
+        labels: GroundTruthLabelsSource = Field(default_factory=GroundTruthLabelsSource)
+
+    def __init__(
+        self,
+        inputs: FittingRevisionReader.Inputs | None = None,
+        params: dict[str, object] | None = None,
+    ) -> None:
+        self.inputs: FittingRevisionReader.Inputs = inputs or self.Inputs(("tracks",))
+        self.params: FittingRevisionReader.Params = self.Params.from_overrides(params)
+        self.revisions: list[int] = []
+
+    def load_state(
+        self,
+        run_root: Path,
+        artifact_paths: dict[str, Path],
+        dependency_lookups: dict[str, DependencyLookup],
+    ) -> bool:
+        lookup = dependency_lookups.get("labels", {})
+        self.revisions = sorted(
+            {
+                label.revision
+                for label in lookup.values()
+                if isinstance(label, RevisionLabels)
+            }
+        )
+        return (run_root / self.state_file).is_file()
+
+    def fit(self, inputs: InputStream) -> None:
+        pass
+
+    def save_state(self, run_root: Path) -> None:
+        document = json.dumps(self.revisions)
+        atomic_write(run_root / self.state_file, lambda temp: temp.write_text(document))
 
     def apply(self, df: pd.DataFrame) -> pd.DataFrame:
         return df
