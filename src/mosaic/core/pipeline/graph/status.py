@@ -34,12 +34,14 @@ from mosaic.runlog import (
     AttemptOutcome,
     EntryErrorRecord,
     ErrorSummary,
+    LabelsLeftOutRecord,
     ProgressEventRecord,
     TimeIrregularRecord,
     attempt_outcome,
     error_summary,
     parse_instant,
     read_entry_errors,
+    read_labels_left_out,
     read_removal_records,
     read_run,
     read_run_progress,
@@ -73,6 +75,7 @@ __all__ = [
     "CleanupRunWire",
     "CleanupStatusWire",
     "FailedEntryWire",
+    "LabelsLeftOutWire",
     "RecordedErrorWire",
     "RequestPageWire",
     "RequestStatusWire",
@@ -181,6 +184,32 @@ class TimeIrregularWire(GraphModel):
     recorded_at: str
 
 
+class LabelsLeftOutWire(GraphModel):
+    """One entry that reads a behavior revision without some of its labels.
+
+    Attributes:
+        key: The entry, as the attempt named it.
+        revision_key: The key of the revision's series.
+        revision: The revision's number.
+        unlinked_events: The events whose individual or partner has no linked
+            object in the run's tracks variant.
+        self_partner_events: The events whose partner is their individual.
+        overlap_frames: The distinct ``(individual, partner, frame)`` triples that
+            an overlap leaves unlabeled, a pair counted once.
+        message: The sentence a person reads.
+        recorded_at: When the attempt recorded the event.
+    """
+
+    key: str
+    revision_key: str
+    revision: int
+    unlinked_events: int
+    self_partner_events: int
+    overlap_frames: int
+    message: str
+    recorded_at: str
+
+
 class FailedEntryWire(GraphModel):
     """One entity that an attempt lost while it continued.
 
@@ -219,6 +248,12 @@ class RunStatusWire(GraphModel):
             published, and ``outcome`` does not move.
         time_irregular_has_more: Whether it recorded more than ``time_irregular``
             lists. ``entries_time_irregular`` counts them all.
+        labels_left_out: The first of its labels-left-out events, at most
+            :data:`FAILED_ENTRY_SAMPLE`: entries that read a behavior revision
+            without some of its events or frames. The entries ran, and ``outcome``
+            does not move.
+        labels_left_out_has_more: Whether it recorded more than ``labels_left_out``
+            lists. ``entries_labels_left_out`` counts them all.
         progress: Its progress events (:class:`~mosaic.runlog.ProgressEventRecord`),
             ``None`` unless asked for.
         liveness: Whether its process may still be running (:mod:`~.liveness`).
@@ -246,6 +281,7 @@ class RunStatusWire(GraphModel):
     entries_frame_tail_short: int
     entries_columns_dropped: int
     entries_time_irregular: int
+    entries_labels_left_out: int
     entries_rows_unmatched: int = 0
     entries_unmatched: int = 0
     cache_hit: bool
@@ -271,6 +307,8 @@ class RunStatusWire(GraphModel):
     failed_entries_has_more: bool
     time_irregular: tuple[TimeIrregularWire, ...] = ()
     time_irregular_has_more: bool = False
+    labels_left_out: tuple[LabelsLeftOutWire, ...] = ()
+    labels_left_out_has_more: bool = False
     progress: tuple[ProgressEventRecord, ...] | None = None
     liveness: AttemptLiveness | None = None
 
@@ -303,6 +341,11 @@ class StepStatusWire(GraphModel):
         entries_time_irregular: How many uneven-time events it recorded.
         time_irregular: The first of them, at most :data:`FAILED_ENTRY_SAMPLE`.
         time_irregular_has_more: Whether it recorded more than ``time_irregular``
+            lists.
+        entries_labels_left_out: How many entries read a behavior revision without
+            some of its labels.
+        labels_left_out: The first of them, at most :data:`FAILED_ENTRY_SAMPLE`.
+        labels_left_out_has_more: Whether it recorded more than ``labels_left_out``
             lists.
         entries_rows_unmatched: How many entries had rows that a merge left out.
         entries_unmatched: How many entries its inputs left out of the run.
@@ -347,6 +390,9 @@ class StepStatusWire(GraphModel):
     entries_time_irregular: int = 0
     time_irregular: tuple[TimeIrregularWire, ...] = ()
     time_irregular_has_more: bool = False
+    entries_labels_left_out: int = 0
+    labels_left_out: tuple[LabelsLeftOutWire, ...] = ()
+    labels_left_out_has_more: bool = False
     entries_rows_unmatched: int = 0
     entries_unmatched: int = 0
     host: str = ""
@@ -571,6 +617,9 @@ def run_status_wire(
     irregular, irregular_more = _time_irregular(
         logs, execution_id, snapshot["entries_time_irregular"]
     )
+    left_out, left_out_more = _labels_left_out(
+        logs, execution_id, snapshot["entries_labels_left_out"]
+    )
     events = tuple(read_run_progress(logs, execution_id)) if progress else None
     return RunStatusWire(
         **snapshot,
@@ -584,6 +633,8 @@ def run_status_wire(
         failed_entries_has_more=has_more,
         time_irregular=irregular,
         time_irregular_has_more=irregular_more,
+        labels_left_out=left_out,
+        labels_left_out_has_more=left_out_more,
         progress=events,
         liveness=snapshot_liveness(snapshot, now=now),
     )
@@ -1046,6 +1097,9 @@ def _step_status(
     irregular, irregular_more = _time_irregular(
         logs, attempt.execution_id, attempt.entries_time_irregular
     )
+    left_out, left_out_more = _labels_left_out(
+        logs, attempt.execution_id, attempt.entries_labels_left_out
+    )
     return StepStatusWire(
         step=attempt.step_id,
         execution_id=attempt.execution_id,
@@ -1067,6 +1121,9 @@ def _step_status(
         entries_time_irregular=attempt.entries_time_irregular,
         time_irregular=irregular,
         time_irregular_has_more=irregular_more,
+        entries_labels_left_out=attempt.entries_labels_left_out,
+        labels_left_out=left_out,
+        labels_left_out_has_more=left_out_more,
         entries_rows_unmatched=attempt.entries_rows_unmatched,
         entries_unmatched=attempt.entries_unmatched,
         host=attempt.host,
@@ -1100,22 +1157,53 @@ def _failed_entries(
     return tuple(failed_entry(record) for record in page["items"]), page["has_more"]
 
 
-def _time_irregular(
-    logs: Path, execution_id: str, count: int
-) -> tuple[tuple[TimeIrregularWire, ...], bool]:
-    """The first uneven-time events of one attempt, and whether it recorded more.
+def _sampled[Record, Wire](
+    count: int,
+    read: Callable[[], tuple[list[Record], bool]],
+    wire: Callable[[Record], Wire],
+) -> tuple[tuple[Wire, ...], bool]:
+    """The wires of the first records that *read* lists, and whether there are more.
 
     The run-log is read again only when the attempt counts such an event.
     """
     if count <= 0:
         return (), False
-    page = read_time_irregular(logs, execution_id, limit=FAILED_ENTRY_SAMPLE)
-    return tuple(_irregular_wire(record) for record in page["items"]), page["has_more"]
+    records, has_more = read()
+    return tuple(wire(record) for record in records), has_more
+
+
+def _time_irregular(
+    logs: Path, execution_id: str, count: int
+) -> tuple[tuple[TimeIrregularWire, ...], bool]:
+    """The first uneven-time events of one attempt, and whether it recorded more."""
+
+    def read() -> tuple[list[TimeIrregularRecord], bool]:
+        page = read_time_irregular(logs, execution_id, limit=FAILED_ENTRY_SAMPLE)
+        return page["items"], page["has_more"]
+
+    return _sampled(count, read, _irregular_wire)
 
 
 def _irregular_wire(record: TimeIrregularRecord) -> TimeIrregularWire:
     """Return one ``time_irregular`` record of a run-log as a wire model."""
     return TimeIrregularWire(**record)
+
+
+def _labels_left_out(
+    logs: Path, execution_id: str, count: int
+) -> tuple[tuple[LabelsLeftOutWire, ...], bool]:
+    """The first labels-left-out events of one attempt, and whether it recorded more."""
+
+    def read() -> tuple[list[LabelsLeftOutRecord], bool]:
+        page = read_labels_left_out(logs, execution_id, limit=FAILED_ENTRY_SAMPLE)
+        return page["items"], page["has_more"]
+
+    return _sampled(count, read, _left_out_wire)
+
+
+def _left_out_wire(record: LabelsLeftOutRecord) -> LabelsLeftOutWire:
+    """Return one ``labels_left_out`` record of a run-log as a wire model."""
+    return LabelsLeftOutWire(**record)
 
 
 def failed_entry(record: EntryErrorRecord) -> FailedEntryWire:

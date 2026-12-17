@@ -14,6 +14,7 @@ from typer.testing import CliRunner
 from mosaic.cli import app
 from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline.graph import (
+    FAILED_ENTRY_SAMPLE,
     MAX_WAIT_SECONDS,
     EntryErrorsWire,
     FileFailureStore,
@@ -594,3 +595,67 @@ def test_a_listing_option_before_runs_errors_is_refused(
 
     assert result.exit_code == 2
     assert "--limit given before 'errors'" in result.stderr
+
+
+def _write_labels_left_out(log: JsonlRunLog, count: int) -> None:
+    for index in range(count):
+        log.labels_left_out(
+            f"g__s{index}",
+            revision_key="scorer-a",
+            revision=3,
+            unlinked_events=index + 1,
+            self_partner_events=0,
+            overlap_frames=2,
+        )
+
+
+def test_status_prints_the_labels_left_out(dataset: tuple[Path, Dataset]) -> None:
+    manifest, ds = dataset
+    with JsonlRunLog(run_log_path(ds.base_dir, "E1"), "E1") as log:
+        log.started(kind="feature", target="speed")
+        _write_labels_left_out(log, 2)
+        log.finished()
+
+    plain = invoke_ok(["status", "-m", str(manifest), "--execution-id", "E1"])
+    payload = invoke_json(
+        ["status", "-m", str(manifest), "--execution-id", "E1", "--json"]
+    )
+
+    lines = plain.stdout.splitlines()
+    assert "entries_labels_left_out: 2" in lines
+    printed = [line for line in lines if line.startswith("labels left out ")]
+    assert [line.split(":")[0] for line in printed] == [
+        "labels left out g__s0",
+        "labels left out g__s1",
+    ]
+    assert all("scorer-a" in line for line in printed)
+    assert not any(line.startswith("labels left out entries") for line in lines)
+    report = RunStatusWire.model_validate(payload)
+    assert report.entries_labels_left_out == 2
+    assert [notice.key for notice in report.labels_left_out] == ["g__s0", "g__s1"]
+    assert not report.labels_left_out_has_more
+    assert report.outcome == "finished"
+
+
+def test_status_counts_the_labels_left_out_that_it_does_not_list(
+    dataset: tuple[Path, Dataset],
+) -> None:
+    manifest, ds = dataset
+    with JsonlRunLog(run_log_path(ds.base_dir, "E1"), "E1") as log:
+        log.started(kind="feature", target="speed")
+        _write_labels_left_out(log, FAILED_ENTRY_SAMPLE + 3)
+        log.finished()
+
+    plain = invoke_ok(["status", "-m", str(manifest), "--execution-id", "E1"])
+    payload = invoke_json(
+        ["status", "-m", str(manifest), "--execution-id", "E1", "--json"]
+    )
+
+    lines = plain.stdout.splitlines()
+    assert sum(line.startswith("labels left out g__") for line in lines) == (
+        FAILED_ENTRY_SAMPLE
+    )
+    assert "labels left out entries not listed: 3" in lines
+    report = RunStatusWire.model_validate(payload)
+    assert report.labels_left_out_has_more
+    assert report.entries_labels_left_out == FAILED_ENTRY_SAMPLE + 3

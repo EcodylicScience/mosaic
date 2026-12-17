@@ -435,6 +435,31 @@ class JobContext:
                 rate=notice.rate,
             )
 
+    def labels_left_out(
+        self,
+        key: str,
+        *,
+        revision_key: str,
+        revision: int,
+        unlinked_events: int,
+        self_partner_events: int,
+        overlap_frames: int,
+    ) -> None:
+        """Record that one entry reads a behavior revision without some of its labels.
+
+        A report like :meth:`columns_dropped`: the entry runs, nothing is appended
+        to ``failed_keys`` and no status moves. Without a run-log it is a no-op.
+        """
+        if self.run_log is not None:
+            self.run_log.labels_left_out(
+                key,
+                revision_key=revision_key,
+                revision=revision,
+                unlinked_events=unlinked_events,
+                self_partner_events=self_partner_events,
+                overlap_frames=overlap_frames,
+            )
+
     def rows_unmatched(self, key: str, record: UnmatchedRows) -> None:
         """Record that a merge left rows of one entry out at one input position.
 

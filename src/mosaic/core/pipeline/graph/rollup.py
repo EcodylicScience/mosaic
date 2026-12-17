@@ -84,6 +84,8 @@ class StepAttempt:
         entries_failed: How many entities it lost while carrying on.
         entries_written: How many entries it left holding an output row.
         entries_time_irregular: How many uneven-time events it recorded.
+        entries_labels_left_out: How many entries read a behavior revision without
+            some of its labels.
         entries_rows_unmatched: How many entries had rows that a merge left out.
         entries_unmatched: How many entries its inputs left out of the run.
         cache_hit: Whether it found the whole of its work already done.
@@ -127,6 +129,7 @@ class StepAttempt:
     entries_failed: int = 0
     entries_written: int = 0
     entries_time_irregular: int = 0
+    entries_labels_left_out: int = 0
     entries_rows_unmatched: int = 0
     entries_unmatched: int = 0
     cache_hit: bool = False
@@ -311,6 +314,7 @@ def _attempt(logs: Path, step_id: str, execution_id: str) -> StepAttempt:
         entries_failed=snapshot["entries_failed"],
         entries_written=snapshot["entries_written"],
         entries_time_irregular=snapshot["entries_time_irregular"],
+        entries_labels_left_out=snapshot["entries_labels_left_out"],
         entries_rows_unmatched=snapshot["entries_rows_unmatched"],
         entries_unmatched=snapshot["entries_unmatched"],
         cache_hit=snapshot["cache_hit"],

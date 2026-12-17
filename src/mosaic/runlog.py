@@ -110,6 +110,8 @@ __all__ = [
     "InFlightLevel",
     "JsonlRunLog",
     "JsonScalar",
+    "LabelsLeftOutPage",
+    "LabelsLeftOutRecord",
     "MachineFacts",
     "ProbeRecord",
     "ProgressEventRecord",
@@ -140,6 +142,7 @@ __all__ = [
     "parse_instant",
     "read_entry_error_keys",
     "read_entry_errors",
+    "read_labels_left_out",
     "read_machine",
     "read_removal_records",
     "read_run",
@@ -231,6 +234,14 @@ class RunLogSnapshot(TypedDict):
     ``resample-tracks`` as the remedy. A reader that predates the event folds the
     log as before.
 
+    ``entries_labels_left_out`` counts the ``labels_left_out`` events: one for each
+    entry whose behavior revision lost events or frames that the run could not
+    read, and so trained or scored on fewer labels than the revision holds. It
+    accumulates like ``entries_time_irregular`` and, like it, does not bear on the
+    attempt's success: the entry runs and the run is not partial. The event names
+    the revision and counts what it left out. A reader that predates the event
+    folds the log as before.
+
     ``entries_rows_unmatched`` counts the distinct entries named by the attempt's
     ``rows_unmatched`` events: each entry whose merge dropped rows at one input
     position or more. ``entries_unmatched`` is the ``count`` of the attempt's last
@@ -315,6 +326,7 @@ class RunLogSnapshot(TypedDict):
     entries_frame_tail_short: int
     entries_columns_dropped: int
     entries_time_irregular: int
+    entries_labels_left_out: int
     entries_rows_unmatched: int
     entries_unmatched: int
     cache_hit: bool
@@ -797,6 +809,46 @@ class TimeIrregularPage(TypedDict):
     """
 
     items: list[TimeIrregularRecord]
+    total: int
+    has_more: bool
+
+
+class LabelsLeftOutRecord(TypedDict):
+    """The labels one entry loses from a behavior revision, read by ``read_labels_left_out``.
+
+    Attributes:
+        key: The entry, as the attempt named it.
+        revision_key: The key of the revision's series.
+        revision: The revision's number.
+        unlinked_events: The events whose individual or partner has no linked
+            object in the run's tracks variant.
+        self_partner_events: The events whose partner is their individual.
+        overlap_frames: The distinct ``(individual, partner, frame)`` triples that
+            an overlap leaves unlabeled, a pair counted once.
+        message: The sentence a person reads.
+        recorded_at: When the attempt recorded the event.
+    """
+
+    key: str
+    revision_key: str
+    revision: int
+    unlinked_events: int
+    self_partner_events: int
+    overlap_frames: int
+    message: str
+    recorded_at: str
+
+
+class LabelsLeftOutPage(TypedDict):
+    """The first labels-left-out events of one attempt, read by ``read_labels_left_out``.
+
+    Attributes:
+        items: The records, in the order the attempt wrote them.
+        total: How many events the attempt recorded.
+        has_more: Whether *total* exceeds the records listed.
+    """
+
+    items: list[LabelsLeftOutRecord]
     total: int
     has_more: bool
 
@@ -1482,6 +1534,41 @@ class JsonlRunLog:
             rate=float(rate),
         )
 
+    def labels_left_out(
+        self,
+        key: str,
+        *,
+        revision_key: str,
+        revision: int,
+        unlinked_events: int,
+        self_partner_events: int,
+        overlap_frames: int,
+    ) -> None:
+        """Record that one entry reads a behavior revision without some of its labels.
+
+        The entry runs on the labels that remain, so the event reports the loss
+        without failing the entry or marking the run partial. The counts travel
+        with a sentence that names the revision, which the status prints as it
+        stands. It is an ordinary event kind, for the reason :meth:`entry_failed`
+        gives, and never a status.
+        """
+        self._emit(
+            "labels_left_out",
+            key=key,
+            revision_key=revision_key,
+            revision=int(revision),
+            unlinked_events=int(unlinked_events),
+            self_partner_events=int(self_partner_events),
+            overlap_frames=int(overlap_frames),
+            message=_labels_left_out_sentence(
+                revision_key,
+                revision,
+                unlinked_events,
+                self_partner_events,
+                overlap_frames,
+            ),
+        )
+
     def rows_unmatched(
         self,
         key: str,
@@ -2052,6 +2139,7 @@ def fold_run_records(
         "entries_frame_tail_short": 0,
         "entries_columns_dropped": 0,
         "entries_time_irregular": 0,
+        "entries_labels_left_out": 0,
         "entries_rows_unmatched": 0,
         "entries_unmatched": 0,
         "cache_hit": False,
@@ -2123,6 +2211,8 @@ def fold_run_records(
             snap["entries_columns_dropped"] += 1
         elif ev == "time_irregular":
             snap["entries_time_irregular"] += 1
+        elif ev == "labels_left_out":
+            snap["entries_labels_left_out"] += 1
         elif ev == "rows_unmatched":
             unmatched_entries.add(record_text(rec, "key"))
             snap["entries_rows_unmatched"] = len(unmatched_entries)
@@ -2179,6 +2269,7 @@ def _reset_for_start(snap: RunLogSnapshot) -> None:
     snap["entries_frame_tail_short"] = 0
     snap["entries_columns_dropped"] = 0
     snap["entries_time_irregular"] = 0
+    snap["entries_labels_left_out"] = 0
     snap["entries_rows_unmatched"] = 0
     snap["entries_unmatched"] = 0
     snap["cache_hit"] = False
@@ -2617,7 +2708,7 @@ def read_entry_errors(
         raise ValueError(f"limit must be at least 1, got {limit}")
     items: list[EntryErrorRecord] = []
     total = 0
-    for rec in _entry_error_events(run_dir, execution_id):
+    for rec in _attempt_events(run_dir, execution_id, "entry_error"):
         total += 1
         if limit is not None and len(items) >= limit:
             continue
@@ -2655,11 +2746,7 @@ def read_time_irregular(
     """
     if limit is not None and limit < 1:
         raise ValueError(f"limit must be at least 1, got {limit}")
-    events = [
-        rec
-        for rec in last_attempt_records(read_run_records(run_dir, execution_id))
-        if rec.get("ev") == "time_irregular"
-    ]
+    events = _attempt_events(run_dir, execution_id, "time_irregular")
     listed = events if limit is None else events[:limit]
     items: list[TimeIrregularRecord] = [
         {
@@ -2711,6 +2798,82 @@ def _irregular_message(rec: Mapping[str, object]) -> str:
     return f"[{record_text(rec, 'who')}] {sentence}"
 
 
+def read_labels_left_out(
+    run_dir: Path | str, execution_id: str, *, limit: int | None = None
+) -> LabelsLeftOutPage:
+    """Return the labels-left-out events that one attempt recorded, in file order.
+
+    Args:
+        run_dir: The run-log directory.
+        execution_id: The attempt.
+        limit: The most records to list, at least 1. ``None`` lists every one.
+
+    Returns:
+        One record per ``labels_left_out`` event after the last ``started`` event,
+        up to *limit*, with the count of all of them. An absent run-log lists none.
+
+    Raises:
+        ValueError: *limit* is below 1.
+    """
+    if limit is not None and limit < 1:
+        raise ValueError(f"limit must be at least 1, got {limit}")
+    events = _attempt_events(run_dir, execution_id, "labels_left_out")
+    listed = events if limit is None else events[:limit]
+    items: list[LabelsLeftOutRecord] = [
+        {
+            "key": record_text(rec, "key"),
+            "revision_key": record_text(rec, "revision_key"),
+            "revision": record_count(rec, "revision"),
+            "unlinked_events": record_count(rec, "unlinked_events"),
+            "self_partner_events": record_count(rec, "self_partner_events"),
+            "overlap_frames": record_count(rec, "overlap_frames"),
+            "message": record_text(rec, "message"),
+            "recorded_at": record_text(rec, "t"),
+        }
+        for rec in listed
+    ]
+    return {"items": items, "total": len(events), "has_more": len(events) > len(items)}
+
+
+def _labels_left_out_sentence(
+    revision_key: str,
+    revision: int,
+    unlinked_events: int,
+    self_partner_events: int,
+    overlap_frames: int,
+) -> str:
+    """The sentence that reports the labels one entry loses from a revision.
+
+    It names the revision and each count that is not zero.
+    """
+    parts: list[str] = []
+    if unlinked_events:
+        parts.append(
+            f"{_counted(unlinked_events, 'event')} whose individual or partner has "
+            "no linked object in the tracks variant"
+        )
+    if self_partner_events:
+        parts.append(
+            f"{_counted(self_partner_events, 'event')} whose partner is its individual"
+        )
+    if overlap_frames:
+        parts.append(
+            f"{_counted(overlap_frames, 'frame')} that overlapping labels leave unlabeled"
+        )
+    lost = "; ".join(parts) if parts else "nothing"
+    return f"the entry reads revision {revision} of {revision_key} without {lost}"
+
+
+def _counted(count: int, noun: str) -> str:
+    """*count* with *noun* in the plural unless the count is one.
+
+    The same wording as ``mosaic.core.wording.counted``. This module keeps its own
+    copy because it imports the standard library alone, and other repositories
+    import it.
+    """
+    return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
+
+
 def read_entry_error_keys(run_dir: Path | str, execution_id: str) -> list[str]:
     """Return the entry keys of the entities that one attempt lost, in file order.
 
@@ -2724,7 +2887,8 @@ def read_entry_error_keys(run_dir: Path | str, execution_id: str) -> list[str]:
         One key per ``entry_error`` event, empty for an absent run-log.
     """
     return [
-        record_text(rec, "key") for rec in _entry_error_events(run_dir, execution_id)
+        record_text(rec, "key")
+        for rec in _attempt_events(run_dir, execution_id, "entry_error")
     ]
 
 
@@ -2742,18 +2906,18 @@ def last_attempt_records(
     return records
 
 
-def _entry_error_events(
-    run_dir: Path | str, execution_id: str
+def _attempt_events(
+    run_dir: Path | str, execution_id: str, event: str
 ) -> list[Mapping[str, object]]:
-    """The ``entry_error`` records after the last ``started`` event, in file order.
+    """The records of kind *event* after the last ``started`` event, in file order.
 
-    A resumed attempt lists the entities that its latest process lost, as
-    :func:`reduce_run_log` counts them.
+    A resumed attempt lists what its latest process recorded, as
+    :func:`reduce_run_log` counts it.
     """
     return [
         rec
         for rec in last_attempt_records(read_run_records(run_dir, execution_id))
-        if rec.get("ev") == "entry_error"
+        if rec.get("ev") == event
     ]
 
 

@@ -25,6 +25,8 @@ _STRUCTURED_FIELDS: Final = frozenset(
         "failed_entries_has_more",
         "time_irregular",
         "time_irregular_has_more",
+        "labels_left_out",
+        "labels_left_out_has_more",
         "progress",
     }
 )
@@ -85,6 +87,11 @@ def _render_run_status(report: RunStatusWire) -> None:
     if report.time_irregular_has_more:
         hidden = report.entries_time_irregular - len(report.time_irregular)
         typer.echo(f"uneven time entries not listed: {hidden}")
+    for left_out in report.labels_left_out:
+        typer.echo(f"labels left out {left_out.key}: {left_out.message}")
+    if report.labels_left_out_has_more:
+        hidden = report.entries_labels_left_out - len(report.labels_left_out)
+        typer.echo(f"labels left out entries not listed: {hidden}")
     if report.progress is not None:
         typer.echo("progress:")
         render_json_block(payload["progress"])

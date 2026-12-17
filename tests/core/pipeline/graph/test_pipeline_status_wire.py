@@ -287,6 +287,108 @@ def test_the_run_and_request_wires_carry_the_unmatched_counts(tmp_path: Path) ->
     assert StepAttempt(step_id="speed", execution_id="E1").entries_rows_unmatched == 0
 
 
+def _leave_out(log: JsonlRunLog, count: int) -> None:
+    for index in range(count):
+        log.labels_left_out(
+            f"g__s{index}",
+            revision_key="scorer-a",
+            revision=3,
+            unlinked_events=index + 1,
+            self_partner_events=0,
+            overlap_frames=2,
+        )
+
+
+def test_the_run_wire_carries_the_labels_left_out(tmp_path: Path) -> None:
+    lost = FAILED_ENTRY_SAMPLE + 2
+    with _log(tmp_path, "E1") as log:
+        log.started(kind="feature", target="speed")
+        _leave_out(log, lost)
+        log.entries_written(lost)
+        log.finished()
+
+    report = run_status_wire(tmp_path, "E1")
+
+    assert report is not None
+    assert report.entries_labels_left_out == lost
+    assert len(report.labels_left_out) == FAILED_ENTRY_SAMPLE
+    assert report.labels_left_out_has_more
+    first = report.labels_left_out[0]
+    assert (first.key, first.revision_key, first.revision) == ("g__s0", "scorer-a", 3)
+    assert (first.unlinked_events, first.self_partner_events) == (1, 0)
+    assert first.overlap_frames == 2
+    assert "scorer-a" in first.message
+    assert (report.status, report.outcome) == ("finished", "finished")
+
+
+def test_the_run_wire_has_no_more_when_the_sample_holds_every_event(
+    tmp_path: Path,
+) -> None:
+    with _log(tmp_path, "E1") as log:
+        log.started(kind="feature", target="speed")
+        _leave_out(log, FAILED_ENTRY_SAMPLE)
+        log.finished()
+
+    report = run_status_wire(tmp_path, "E1")
+
+    assert report is not None
+    assert len(report.labels_left_out) == FAILED_ENTRY_SAMPLE
+    assert report.entries_labels_left_out == FAILED_ENTRY_SAMPLE
+    assert not report.labels_left_out_has_more
+
+
+def test_a_run_without_the_event_reports_none(tmp_path: Path) -> None:
+    with _log(tmp_path, "E1") as log:
+        log.started(kind="feature", target="speed")
+        log.finished()
+
+    report = run_status_wire(tmp_path, "E1")
+
+    assert report is not None
+    assert report.entries_labels_left_out == 0
+    assert report.labels_left_out == ()
+    assert not report.labels_left_out_has_more
+
+
+def test_the_rollup_and_step_wire_carry_the_labels_left_out(tmp_path: Path) -> None:
+    lost = FAILED_ENTRY_SAMPLE + 1
+    with _log(tmp_path, "E1") as log:
+        log.started(kind="feature", target="speed")
+        _leave_out(log, lost)
+        log.finished()
+
+    report = request_status_wire(tmp_path, _request(speed="E1", templates="E2"))
+
+    speed, templates = report.steps
+    assert speed.entries_labels_left_out == lost
+    assert len(speed.labels_left_out) == FAILED_ENTRY_SAMPLE
+    assert speed.labels_left_out_has_more
+    assert speed.labels_left_out[0].key == "g__s0"
+    assert speed.outcome == "finished"
+    assert templates.entries_labels_left_out == 0
+    assert templates.labels_left_out == ()
+    assert not templates.labels_left_out_has_more
+    attempt = StepAttempt(step_id="speed", execution_id="E1")
+    assert attempt.entries_labels_left_out == 0
+
+
+def test_a_finished_request_with_labels_left_out_is_not_partial(
+    tmp_path: Path,
+) -> None:
+    with _log(tmp_path, "E1") as log:
+        log.started(kind="feature", target="speed")
+        _leave_out(log, 2)
+        log.finished()
+
+    report = request_status_wire(tmp_path, _request(speed="E1"))
+
+    assert (report.status, report.verdict, report.terminal) == (
+        "finished",
+        "finished",
+        True,
+    )
+
+
 def test_a_finished_request_with_lost_entries_is_partial(tmp_path: Path) -> None:
     with _log(tmp_path, "E1") as log:
         log.started(kind="feature", target="speed")
