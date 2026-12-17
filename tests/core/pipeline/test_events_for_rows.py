@@ -30,7 +30,14 @@ Event = tuple[int, int, int, int]
 
 _EVENTS: dict[str, list[Event]] = {
     "individual": [(0, 0, -1, 1), (1, 1, -1, 2), (1, 0, -1, 0), (3, 0, -1, 2)],
-    "pair": [(0, 0, 1, 1), (0, 1, 0, 2), (1, 0, 1, 0), (1, 0, 2, 3), (2, 1, 0, 1)],
+    "pair": [
+        (0, 0, 1, 1),
+        (0, 1, 0, 2),
+        (1, 0, 1, 0),
+        (1, 0, 2, 3),
+        (2, 0, 1, 2),
+        (2, 1, 0, 1),
+    ],
     "scene": [(0, -1, -1, 1), (2, -1, -1, 2), (2, -1, -1, 0)],
 }
 
@@ -145,6 +152,15 @@ def test_a_reverse_pair_event_is_not_counted_on_a_row_without_ids(
     assert found.matches.tolist() == [1]
     assert found.positions.tolist() == [0]
     assert found.labels.tolist() == [2]
+
+
+def test_a_directed_pair_is_refused_on_a_row_without_ids(tmp_path: Path) -> None:
+    path = write_sparse_labels(tmp_path / "a.npz", [(0, 1, 0, 2)])
+
+    with pytest.raises(ValueError, match=r"frame 0.*\(1, 0\)"):
+        _ = events_for_rows(path, pd.DataFrame({"frame": [0]}))
+    with pytest.raises(ValueError, match=r"frame 0.*\(1, 0\)"):
+        _ = events_for_frames(path, np.array([0]))
 
 
 def test_events_for_frames_takes_one_filter_for_every_row(tmp_path: Path) -> None:

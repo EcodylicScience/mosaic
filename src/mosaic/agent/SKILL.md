@@ -1503,6 +1503,9 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
 - A frame or row no annotation covers is unlabeled, `-1`, and not class 0. Scores and
   templates leave it out and count it. Labels attach to rows: a pair row takes the
   label of its own direction, so a CalMS21 label labels the resident-focal row only.
+  A table without ids aligns by frame alone, and a label file that holds a pair in one
+  direction with its first id the larger and no mirrored event is refused over it, naming
+  the file and the events. A `labels` array of more than one dimension is refused too.
 - `remap` (`{"2": 0}`, a class id of the label file to the id every step reads) and
   `mask` (`[3]`, class ids whose frames become unlabeled) go on `labels`, also in a
   `labels` step reference. They apply to every entry a step reads. Give them to each

@@ -348,6 +348,69 @@ def _payload_path(source: LabelInput) -> Path:
     return source.payload if isinstance(source, RevisionLabels) else source
 
 
+def _labels_of(npz: Mapping[str, object], source: LabelInput) -> np.ndarray:
+    """The ``labels`` array of a label file as ``int64``, one value per event or frame.
+
+    Raises:
+        ValueError: The array has more than one dimension, such as a dense file with
+            one column per individual, which a flattening would misread.
+    """
+    labels = np.asarray(npz["labels"], dtype=np.int64)
+    if labels.ndim > 1:
+        raise ValueError(
+            f"{source}: `labels` has {labels.ndim} dimensions, shape "
+            f"{tuple(labels.shape)}. A label file holds one label per frame or per "
+            "event, so write one column per file and read each with its own "
+            "individual."
+        )
+    return labels.ravel()
+
+
+_DIRECTED_PAIRS_SHOWN = 5
+
+
+def _refuse_dropped_directed_pairs(path: LabelInput, events: "LabelEvents") -> None:
+    """Refuse rows without ids over a file the symmetric deduplication would thin.
+
+    A pair event with ``id1 > id2`` and no mirrored ``(id2, id1)`` event at its frame
+    is dropped by :func:`_frame_events`, and its frame then reads unlabeled with no
+    notice.
+
+    Raises:
+        ValueError: The file holds such an event, naming the file and the events.
+    """
+    ids = events.individual_ids
+    directed = (ids[:, 0] > ids[:, 1]) & (ids[:, 1] >= 0)
+    if not directed.any():
+        return
+    table = pd.DataFrame(
+        {"frame": events.frames, "id1": ids[:, 0], "id2": ids[:, 1]}
+    ).drop_duplicates()
+    mirrored = table.rename(columns={"id1": "id2", "id2": "id1"})
+    unmatched = (
+        table.loc[table["id1"].gt(table["id2"]) & table["id2"].ge(0)]
+        .merge(mirrored, on=["frame", "id1", "id2"], how="left", indicator=True)
+        .query("_merge == 'left_only'")
+        .sort_values(["frame", "id1", "id2"])
+    )
+    if unmatched.empty:
+        return
+    shown = ", ".join(
+        f"frame {row.frame} ({row.id1}, {row.id2})"
+        for row in unmatched.head(_DIRECTED_PAIRS_SHOWN).itertuples()
+    )
+    more = len(unmatched) - _DIRECTED_PAIRS_SHOWN
+    names = shown + (f" and {more} more" if more > 0 else "")
+    raise ValueError(
+        f"{_payload_path(path)}: the rows carry no ids, so they are aligned by frame "
+        f"alone, and {len(unmatched)} entries of the file are pairs stored in one "
+        f"direction with the first id larger ({names}). The symmetric deduplication "
+        "drops them as the second direction of a pair, so their frames would read "
+        "unlabeled. Give the rows their ids (an `id` column, or `id1` and `id2`), or "
+        "pass `deduplicate_symmetric=False` to `load_labels_for_feature_frames`."
+    )
+
+
 def _frame_events(
     feature_frames: np.ndarray,
     frames: np.ndarray,
@@ -467,6 +530,8 @@ def _row_events(
                 feature_frames, row_ids, events.frames, events.individual_ids
             )
         else:
+            if deduplicate_symmetric:
+                _refuse_dropped_directed_pairs(path, events)
             positions, matches = _frame_events(
                 feature_frames,
                 events.frames,
@@ -775,7 +840,7 @@ def load_labels_auto(
 
     if fmt == "individual_pair_v1":
         frames = np.asarray(npz["frames"], dtype=np.int64).ravel()
-        labels = np.asarray(npz["labels"], dtype=np.int64).ravel()
+        labels = _labels_of(npz, source)
         individual_ids = np.asarray(npz["individual_ids"])
         if individual_ids.ndim == 1:
             individual_ids = individual_ids.reshape(-1, 2)
@@ -799,7 +864,7 @@ def load_labels_auto(
         return dense
 
     elif fmt == "dense" or "labels" in npz:
-        labels = np.asarray(npz["labels"], dtype=np.int64).ravel()
+        labels = _labels_of(npz, source)
 
         if return_format == "sparse":
             # Convert dense to sparse format
@@ -844,7 +909,10 @@ def load_labels_for_feature_frames(
         deduplicate_symmetric: For individual_pair_v1 format with symmetric storage
             (both [i,j] and [j,i] stored), deduplicate by keeping only id1 <= id2 pair
             events. An event with a ``-1`` side is kept. Ignored when individual_filter
-            is set (filtering is more specific).
+            is set (filtering is more specific). Rows without ids over a file that
+            holds such an event with no mirrored one at its frame are refused, because
+            the deduplication would drop the event and its frame would read unlabeled;
+            ``False`` keeps every event and reads them.
         individual_filter: For individual_pair_v1 format, the individuals of each row:
             an array of shape ``(len(feature_frames), 2)`` gives each row's
             ``(id1, id2)``, and a tuple is the same pair for every row. An event
@@ -895,7 +963,8 @@ def events_for_frames(
     """The event labeling each row, by the rule of :func:`load_labels_for_feature_frames`.
 
     A row with individuals takes the last event matching them, and a row without
-    takes the last event of its frame once reverse pair events are dropped. A
+    takes the last event of its frame once reverse pair events are dropped, and is
+    refused when a pair event has no mirrored one to stand for it. A
     reader gathers any other per-event column from ``positions``, so a row's
     label and that column come from one event. A dense file gives each frame
     inside it its own position and a count of 1.
@@ -915,7 +984,9 @@ def events_for_frames(
     Raises:
         SegmentsOnlyLabels: The file is ``segments_v1``, which holds no frames.
         MultiLabelRefused: The file is ``multi_label_v1``, which a labels source reads.
-        ValueError: The file is of no known label format.
+        ValueError: The file is of no known label format, its ``labels`` have more than
+            one dimension, or *individual_filter* is unset and a pair event is stored in
+            one direction alone, with its first id the larger.
     """
     return _row_events(
         label_input(path),
@@ -977,11 +1048,11 @@ def _read_label_events(path: LabelInput, reader: str) -> LabelEvents:
     if fmt == "individual_pair_v1":
         return LabelEvents(
             frames=np.asarray(npz["frames"], dtype=np.int64).ravel(),
-            labels=np.asarray(npz["labels"], dtype=np.int64).ravel(),
+            labels=_labels_of(npz, path),
             individual_ids=_event_ids(npz),
         )
     if "labels" in _npz_keys(npz):
-        dense = np.asarray(npz["labels"], dtype=np.int64).ravel()
+        dense = _labels_of(npz, path)
         return LabelEvents(
             frames=np.arange(len(dense), dtype=np.int64),
             labels=dense,

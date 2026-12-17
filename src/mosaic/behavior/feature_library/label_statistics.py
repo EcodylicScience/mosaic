@@ -1064,10 +1064,11 @@ class LabelStatistics:
         Without a sidecar the file is told apart the way
         ``load_labels_for_feature_frames`` tells it apart -- an event file by
         ``detect_label_format``, otherwise the dense ``labels`` array -- but read
-        here rather than through it. Its symmetric deduplication keeps only the
-        events whose first id is at most the second, which drops every
-        individual-level ``[subject, -1]`` event a BORIS converter writes, and a
-        per-individual statistic needs those most.
+        here rather than through it. That reader's symmetric deduplication drops a
+        pair event whose first id is the larger, and keeps an individual-level
+        ``[subject, -1]`` event a BORIS converter writes. A per-individual
+        statistic needs the events of both directions of a pair, so this one keeps
+        them all.
         """
         archive = open_label_arrays(source, allow_pickle=True)
         refuse_multi_label(

@@ -333,6 +333,15 @@ the intruder, labels the resident-focal row and leaves the intruder-focal row
 unlabeled. An individual label applies to that individual's rows and to the pair rows
 focal on it, and a label with no subject applies to every row of the frame.
 
+A table with no `id` or `id1` and `id2` columns, such as the frames of a video, is
+aligned by frame alone, and a pair label stored in one direction with its first id the
+larger, such as a CalMS21 `[1, 0]` event, would be dropped there as the second direction
+of a pair. That read is refused, naming the file and the labels, instead of leaving
+their frames unlabeled. Give the table its ids, or store the pair in both directions.
+
+A label file holds one value per frame or per event. A `labels` array of more than one
+dimension is refused, naming the file and its shape.
+
 Files converted before mosaic recorded `background_id` still load. A BORIS file takes
 its background from the conversion's recorded parameters. Any other such file warns
 (`LegacyLabelFileWarning`) and reads unannotated frames as `-1`, or as a class named

@@ -2358,6 +2358,10 @@ def labels_for_rows(
     (``-1``) for a file with none. A :class:`GroundTruthLabelsSource` then
     applies its ``mask`` and ``remap`` (:meth:`GroundTruthLabelsSource.relabel`).
 
+    Rows without ids are aligned by frame alone, and are refused for a file that
+    holds a pair stored in one direction with its first id the larger and no mirrored
+    event, which that rule would drop and leave its frame unlabeled.
+
     A ``multi_label_v1`` file is read through the ``behavior`` of a
     :class:`GroundTruthLabelsSource`: its ``mask`` and ``remap`` act on the file's
     behaviors (:func:`~mosaic.core.multi_label.controlled_rows`), and the label is
@@ -2386,8 +2390,10 @@ def labels_for_rows(
     Raises:
         ValueError: *df* has no ``frame`` column; *labels* sets a ``behavior`` and
             the file is of another format; a ``multi_label_v1`` file is given
-            a ``default_label`` or a ``behavior`` its controls leave out; or a
-            revision is given a ``default_label`` or rows without ids.
+            a ``default_label`` or a ``behavior`` its controls leave out; a
+            revision is given a ``default_label`` or rows without ids; the file's
+            ``labels`` have more than one dimension; or *df* has no ids and the file
+            holds a pair stored in one direction alone, its first id the larger.
         MultiLabelRefused: The file is ``multi_label_v1`` and *labels* sets no
             ``behavior``.
     """

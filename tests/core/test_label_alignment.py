@@ -9,6 +9,7 @@ whose individuals it names.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
@@ -185,6 +186,141 @@ def test_a_filter_of_the_wrong_shape_is_refused(tmp_path: Path) -> None:
         _ = load_labels_for_feature_frames(
             path, np.array([0, 1]), individual_filter=_rows((0, 1))
         )
+
+
+def _two_column_dense(path: Path) -> Path:
+    """A dense file with one ``labels`` column per individual, which no converter writes."""
+    np.savez(path, labels=np.array([[1, 2], [1, 2], [1, 2]]))
+    return path
+
+
+def _two_dimensional_events(path: Path) -> Path:
+    """An event file whose ``labels`` hold two columns."""
+    np.savez(
+        path,
+        label_format=np.array("individual_pair_v1"),
+        frames=np.array([0, 1]),
+        individual_ids=np.array([[0, 1], [0, 1]]),
+        labels=np.array([[1, 2], [1, 2]]),
+        background_id=np.array(-1),
+    )
+    return path
+
+
+@pytest.mark.parametrize("write", [_two_column_dense, _two_dimensional_events])
+def test_a_multi_dimensional_labels_array_is_refused_by_the_frame_reader(
+    tmp_path: Path, write: Callable[[Path], Path]
+) -> None:
+    path = write(tmp_path / "a.npz")
+
+    with pytest.raises(
+        ValueError, match=r"labels.*2 dimensions.*shape \(\d, 2\)"
+    ) as raised:
+        _ = load_labels_for_feature_frames(path, np.arange(3))
+
+    assert str(path) in str(raised.value)
+
+
+@pytest.mark.parametrize("write", [_two_column_dense, _two_dimensional_events])
+def test_a_multi_dimensional_labels_array_is_refused_by_load_labels_auto(
+    tmp_path: Path, write: Callable[[Path], Path]
+) -> None:
+    path = write(tmp_path / "a.npz")
+
+    with pytest.raises(
+        ValueError, match=r"labels.*2 dimensions.*shape \(\d, 2\)"
+    ) as raised:
+        _ = load_labels_auto(path)
+
+    assert str(path) in str(raised.value)
+
+
+@pytest.mark.parametrize("write", [_two_column_dense, _two_dimensional_events])
+def test_a_multi_dimensional_labels_array_is_refused_by_label_events(
+    tmp_path: Path, write: Callable[[Path], Path]
+) -> None:
+    path = write(tmp_path / "a.npz")
+
+    with pytest.raises(
+        ValueError, match=r"labels.*2 dimensions.*shape \(\d, 2\)"
+    ) as raised:
+        _ = label_events(path)
+
+    assert str(path) in str(raised.value)
+
+
+def test_a_one_column_labels_array_of_a_dense_file_is_read(tmp_path: Path) -> None:
+    path = tmp_path / "dense.npz"
+    np.savez(path, labels=np.array([1, 2, 3]))
+
+    assert load_labels_auto(path).tolist() == [1, 2, 3]
+    assert load_labels_for_feature_frames(path, np.array([2, 0])).tolist() == [3, 1]
+
+
+def test_a_directed_pair_over_rows_without_ids_is_refused_naming_it(
+    tmp_path: Path,
+) -> None:
+    """A CalMS21-style ``[1, 0]`` event is dropped as the second direction of a pair."""
+    path = _sparse(tmp_path / "a.npz", [(3, 1, 0, 2)], background_id=UNLABELED)
+
+    with pytest.raises(ValueError, match=r"frame 3.*\(1, 0\)") as raised:
+        _ = load_labels_for_feature_frames(path, np.array([3]))
+
+    message = str(raised.value)
+    assert str(path) in message
+    assert "deduplicate_symmetric" in message
+
+
+def test_the_refusal_of_a_directed_pair_lists_each_entry_once(tmp_path: Path) -> None:
+    events = [(0, 1, 0, 2), (0, 1, 0, 3), (4, 2, 1, 2)]
+    path = _sparse(tmp_path / "a.npz", events, background_id=UNLABELED)
+
+    with pytest.raises(ValueError, match=r"2 entries") as raised:
+        _ = load_labels_for_feature_frames(path, np.array([0, 4]))
+
+    assert "frame 0" in str(raised.value)
+    assert "frame 4" in str(raised.value)
+
+
+def test_a_directed_pair_over_rows_without_ids_reads_when_not_deduplicated(
+    tmp_path: Path,
+) -> None:
+    path = _sparse(tmp_path / "a.npz", [(3, 1, 0, 2)], background_id=UNLABELED)
+
+    labels = load_labels_for_feature_frames(
+        path, np.array([2, 3]), deduplicate_symmetric=False
+    )
+
+    assert labels.tolist() == [UNLABELED, 2]
+
+
+def test_a_directed_pair_with_its_mirror_is_not_refused_over_rows_without_ids(
+    tmp_path: Path,
+) -> None:
+    path = _sparse(
+        tmp_path / "a.npz", [(0, 0, 1, 2), (0, 1, 0, 2)], background_id=UNLABELED
+    )
+
+    assert load_labels_for_feature_frames(path, np.array([0])).tolist() == [2]
+
+
+def test_a_directed_pair_is_not_refused_over_rows_with_ids(tmp_path: Path) -> None:
+    path = _sparse(tmp_path / "a.npz", [(3, 1, 0, 2)], background_id=UNLABELED)
+
+    labels = load_labels_for_feature_frames(
+        path, np.array([3, 3]), individual_filter=_rows((1, 0), (0, 1))
+    )
+
+    assert labels.tolist() == [2, UNLABELED]
+
+
+@pytest.mark.parametrize("events", [[(0, 0, -1, 2)], [(0, -1, -1, 2)], [(0, 0, 1, 2)]])
+def test_an_event_the_deduplication_keeps_is_not_refused(
+    tmp_path: Path, events: list[tuple[int, int, int, int]]
+) -> None:
+    path = _sparse(tmp_path / "a.npz", events, background_id=UNLABELED)
+
+    assert load_labels_for_feature_frames(path, np.array([0])).tolist() == [2]
 
 
 def _segments_only(path: Path) -> Path:
