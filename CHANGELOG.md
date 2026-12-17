@@ -8,6 +8,25 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: pair frames where one animal is untracked, and the pair key
+
+No feature changes version and no run id moves in 0.29.0 for these changes. Every
+golden line is unchanged: `interpolation.keep_untracked_frames` enters a run id only
+when set.
+
+- pair-egocentric, pair-position, approach-avoidance and pair-posedistance-pca: the new
+  `interpolation.keep_untracked_frames` keeps a frame while at least one animal of the
+  pair is tracked. The untracked animal's values are interpolated linearly across the
+  gap and held at the edges, headings turn the short way round, the frame takes the
+  tracked animal's time, and each animal gets a 0/1 tracked column (`A_tracked`/
+  `B_tracked`, or `id1_tracked`/`id2_tracked`). pair-posedistance-pca fits its basis
+  only on the frames where both animals are tracked. A sequence fit then cuts runs only
+  where neither animal is tracked; a fit that lists `columns` must name the flags.
+  Unset, run ids and outputs are unchanged.
+- Docs: a pair row is keyed by (frame, id1, id2). `perspective` is derived from the
+  ids: 0 when id1 is the lower id, 1 on the mirror row, and -1 (with id2 -1) on
+  multi-head-classifier self rows. The column stays.
+
 ## Unreleased: tracks import
 
 No run id moves. Every golden line is unchanged, no feature or converter `version`
