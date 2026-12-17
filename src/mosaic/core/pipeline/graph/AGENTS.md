@@ -589,6 +589,22 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   `failed` (`test_the_cli_exits_with_the_reserved_code_on_a_refusal`).
 - `allow_partial` answers only a coverage shortfall, from a short upstream of a
   `scope_dependent` step or from quarantined entries (`test_pipeline_partial_failure.py`).
+- A conversion that lost an entry reads `partial`, and the plan's scope holds only the
+  entries that have a table. `Plan.conversion_lost` keeps the entries each measured
+  conversion has yet to convert (the remainder's `missing` less its stand-ins, from the
+  remainder `conversion_view` already measured), and `Plan.conversion_unnamed` the groups
+  of its pending files that name no sequence (`UnnamedFiles`). `refuse_shortfall`
+  measures a `scope_dependent` step over its target, those entries and the stand-in of
+  each such file that the step's scope could select (`unnamed_file_selected`), for the
+  conversions it reads through its `inputs` and `tracks` parents
+  (`_awaiting_conversion`), so the refusal names the file and `allow_partial`.
+  `step_target` is unchanged, so a scope-free reader computes the entries that converted
+  and its output arrives under the same run id once a later attempt converts the rest. A
+  file that holds several sequences and loses only some of them keeps its table, so the
+  remainder cannot see the lost sequence: its `entry_error` and the run's `partial`
+  status report it, not coverage. A scope by sequences alone reads every such file, and
+  one that holds no selected entry keeps its stand-in, so the reader is refused until
+  `allow_partial`, as the conversion's own rerun is (`test_pipeline_partial_failure.py`).
 - A step that runs after a batch's commit (`MOSAIC_AFTER_BATCHES`, `mosaic run
   --after-batch`) waits for it first (`await_parent_batches`, `parent_commits.py`):
   `_before_run`, `step_input_size` and so `settle_step` call it before they plan or

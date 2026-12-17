@@ -138,6 +138,7 @@ from .heldout import deferred_scope_problem, held_out_fit_problem
 from .compatibility import Reach
 from .conversion_remainder import (
     ConversionRemainder,
+    UnnamedFiles,
     conversion_remainder,
     label_conversion_remainder,
 )
@@ -226,6 +227,7 @@ __all__ = [
     "conversion_view",
     "coverage_against",
     "is_stalled",
+    "narrow_to_step_scope",
     "plan_pipeline",
     "plans_without_scope",
     "step_target",
@@ -654,6 +656,15 @@ class Plan:
             dataset that holds tracks. A step that adds nothing is not listed.
             The whole-dataset caution reads it. Not part of the wire, the
             fingerprint or plan equality.
+        conversion_lost: The entries that each ``convert-tracks`` step's raw
+            rows name and that no table of its variant answers for, keyed by
+            step id, within the step's effective scope. A step with none is
+            not listed, and a file that names no sequence adds none, because
+            only reading it lists its entries. They lie outside ``scope``
+            while no table holds them, so a ``scope_dependent`` step that
+            reads the conversion's tracks is measured over them too
+            (:func:`~.step_preflight.refuse_shortfall`). Not part of the wire,
+            the fingerprint or plan equality.
         ambiguous_labels: The entry of two labeled variants that each feature
             step reading the labels of a kind with no variant named met, keyed
             by step id (:func:`~.step_preflight.labels_variant_refusal`). Each is
@@ -704,6 +715,12 @@ class Plan:
     scorings_read: dict[str, int] = field(default_factory=dict[str, int])
     conversion_adds: Mapping[str, ConversionAdds] = field(
         default_factory=dict[str, ConversionAdds], compare=False
+    )
+    conversion_lost: Mapping[str, frozenset[Entry]] = field(
+        default_factory=dict[str, frozenset[Entry]], compare=False
+    )
+    conversion_unnamed: Mapping[str, UnnamedFiles] = field(
+        default_factory=dict[str, UnnamedFiles], compare=False
     )
     growth: tuple[GrowthNote, ...] = field(default=(), compare=False)
 
@@ -1561,6 +1578,12 @@ def plan_pipeline(
                 if intended.selector.is_unset and deferred_by is None and target
                 else {}
             ),
+            conversion_lost=_conversion_lost(remainders),
+            conversion_unnamed={
+                step_id: remainder.files
+                for step_id, remainder in remainders.items()
+                if remainder.files.groups
+            },
             growth=(
                 _growth_notes(
                     steps,
@@ -2180,15 +2203,21 @@ def _unresolved(
     )
 
 
+def narrow_to_step_scope(
+    entries: frozenset[Entry], scope: Scope | None
+) -> frozenset[Entry]:
+    """The entries of *entries* that a step's *scope* selects, else all."""
+    if scope is None:
+        return entries
+    selected = scope.selecting()
+    return frozenset(entry for entry in entries if selected(entry))
+
+
 def _step_target(
     step_id: str, target: frozenset[Entry], step_scopes: Mapping[str, Scope]
 ) -> frozenset[Entry]:
     """The entries of *target* that *step_id*'s scope selects, all without one."""
-    narrowed = step_scopes.get(step_id)
-    if narrowed is None:
-        return target
-    selected = narrowed.selecting()
-    return frozenset(entry for entry in target if selected(entry))
+    return narrow_to_step_scope(target, step_scopes.get(step_id))
 
 
 def _step_scope_problems(
@@ -3505,6 +3534,22 @@ def _conversion_adds(
                 entries=named, unnamed_files=len(remainder.unnamed)
             )
     return adds
+
+
+def _conversion_lost(
+    remainders: Mapping[str, ConversionRemainder],
+) -> dict[str, frozenset[Entry]]:
+    """The entries each measured conversion has yet to convert, by step id.
+
+    The entries that the raw rows name and no table answers for, within the
+    scope the remainder was measured over. The stand-in of a file that names no
+    sequence is not one, so it is left out, as is a step with none.
+    """
+    return {
+        step_id: lost
+        for step_id, remainder in remainders.items()
+        if (lost := remainder.missing - remainder.unnamed)
+    }
 
 
 def _growth_notes(

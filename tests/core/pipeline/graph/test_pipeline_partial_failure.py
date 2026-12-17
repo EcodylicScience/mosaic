@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 
 import pandas as pd
@@ -31,8 +32,10 @@ from mosaic.core.pipeline.graph import (
     Recipe,
     entry_errors_wire,
     execute_step,
+    plan_pipeline,
     submit_request,
 )
+from mosaic.core.pipeline.graph.step_preflight import refuse_shortfall
 from mosaic.core.pipeline.types import (
     DependencyLookup,
     Inputs,
@@ -46,6 +49,8 @@ from tests.helpers import (
     SPEED_OF_CONVERTED_STEP,
     add_tracks_variant,
     CONVERT_TRACKS_STEP,
+    calms21_dataset,
+    fail_calms21_sequence,
     make_dataset,
     registered_features,
     write_trex_npz,
@@ -412,11 +417,14 @@ def test_allow_partial_records_the_excluded_entity_against_the_request(
 
 
 @pytest.fixture
-def converting(tmp_path: Path) -> Dataset:
+def converting(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Dataset:
     """Three TRex exports of which the file of ``s2`` cannot be read.
 
-    One file holds one sequence, so the raw index names the lost entry.
+    One file holds one sequence, so the raw index names the lost entry. The
+    fixture feature reads as scope-dependent here, for the readers that name
+    it, and refuses no entry of these sequences.
     """
+    monkeypatch.setattr(FailsOnOneSequence, "scope_dependent", True)
     dataset = make_dataset(tmp_path / "converting")
     raw = dataset.base_dir / "raw"
     for sequence in ("s1", "s2", "s3"):
@@ -443,6 +451,44 @@ def _converting_chain() -> Recipe:
             "schema_version": 1,
             "name": "converting",
             "steps": [convert, SPEED_OF_CONVERTED_STEP, reader],
+        }
+    )
+
+
+READERS: dict[str, Document] = {
+    "through a scope-free feature": {
+        "id": "whole",
+        "type": "feature",
+        "feature": "extract-templates",
+        "inputs": [{"step": "speed"}],
+        "params": {"n_templates": 4},
+    },
+    "directly": {
+        "id": "whole",
+        "type": "feature",
+        "feature": "test-partial-one",
+        "inputs": ["tracks"],
+        "tracks": {"step": "tracks"},
+    },
+}
+"""A scope-dependent step reading the conversion's tracks, in two ways.
+
+Through the scope-free ``speed`` step, whose output holds the entries that
+converted, or straight from the tracks the conversion wrote.
+"""
+
+
+def _whole_chain(reader: str) -> Recipe:
+    """The conversion, ``speed`` and the scope-dependent reader ``whole``."""
+    convert: Document = {
+        **CONVERT_TRACKS_STEP,
+        "params": {"source_format": "trex_npz"},
+    }
+    return Recipe.model_validate(
+        {
+            "schema_version": 1,
+            "name": "converting whole",
+            "steps": [convert, SPEED_OF_CONVERTED_STEP, READERS[reader]],
         }
     )
 
@@ -477,3 +523,287 @@ def test_a_scope_free_reader_of_a_partial_conversion_computes_the_other_entries(
 
     assert speed.state == "ran"
     assert speed.covered == 2
+
+
+@pytest.mark.parametrize("reader", list(READERS))
+def test_a_scope_dependent_reader_of_a_partial_conversion_is_refused(
+    converting: Dataset, reader: str
+) -> None:
+    request = submit_request(converting, _whole_chain(reader)).request
+    _ = execute_step(converting, request, "tracks")
+    _ = execute_step(converting, request, "speed")
+
+    with pytest.raises(CoverageShortfall) as raised:
+        _ = execute_step(converting, request, "whole")
+
+    assert (raised.value.covered, raised.value.target) == (2, 3)
+    assert "missing ('', 's2')" in str(raised.value)
+    assert "allow_partial" in str(raised.value)
+
+
+@pytest.mark.parametrize("reader", list(READERS))
+def test_allow_partial_lets_a_scope_dependent_reader_of_a_partial_conversion_run(
+    converting: Dataset, reader: str
+) -> None:
+    request = submit_request(
+        converting, _whole_chain(reader), allow_partial=True
+    ).request
+    _ = execute_step(converting, request, "tracks")
+    _ = execute_step(converting, request, "speed")
+
+    outcome = execute_step(converting, request, "whole")
+
+    assert outcome.state == "ran"
+    assert outcome.covered == 2
+
+
+def _repaired(dataset: Dataset) -> None:
+    """Make the file of ``s2`` readable and scan it again."""
+    raw = dataset.base_dir / "raw"
+    write_trex_npz(raw / "s2_fish0.npz")
+    _ = dataset.index_tracks_raw([raw], patterns=["*.npz"], src_format="trex_npz")
+
+
+def test_a_lost_entrys_output_arrives_under_the_same_identifier_once_converted(
+    converting: Dataset,
+) -> None:
+    request, _ = _run_conversion(converting)
+    partial = execute_step(converting, request, "speed")
+    assert (partial.state, partial.covered, partial.target) == ("ran", 2, 2)
+
+    _repaired(converting)
+    later = submit_request(converting, _converting_chain()).request
+    converted = execute_step(converting, later, "tracks")
+    assert (converted.covered, converted.target) == (3, 3)
+    complete = execute_step(converting, later, "speed")
+
+    assert complete.run_id == partial.run_id
+    assert (complete.covered, complete.target) == (3, 3)
+    run_root = next(Path(converting.get_root("features")).glob(f"*/{partial.run_id}"))
+    assert {path.stem for path in run_root.glob("s*.parquet")} == {"s1", "s2", "s3"}
+
+
+@pytest.mark.parametrize("reader", list(READERS))
+def test_a_scope_dependent_reader_runs_once_the_lost_entry_is_converted(
+    converting: Dataset, reader: str
+) -> None:
+    request = submit_request(converting, _whole_chain(reader)).request
+    _ = execute_step(converting, request, "tracks")
+    _repaired(converting)
+    later = submit_request(converting, _whole_chain(reader)).request
+    _ = execute_step(converting, later, "tracks")
+    _ = execute_step(converting, later, "speed")
+
+    outcome = execute_step(converting, later, "whole")
+
+    assert (outcome.state, outcome.covered, outcome.target) == ("ran", 3, 3)
+
+
+def test_a_reader_outside_the_lost_entry_through_its_step_scope_is_not_refused(
+    converting: Dataset,
+) -> None:
+    scopes = {
+        "speed": Scope(sequences=["s1", "s3"]),
+        "whole": Scope(sequences=["s1", "s3"]),
+    }
+    request = submit_request(
+        converting, _whole_chain("directly"), step_scopes=scopes
+    ).request
+    _ = execute_step(converting, request, "tracks")
+
+    outcome = execute_step(converting, request, "whole")
+
+    assert (outcome.state, outcome.covered, outcome.target) == ("ran", 2, 2)
+
+
+def test_a_reader_whose_step_scope_holds_the_lost_entry_is_refused_within_it(
+    converting: Dataset,
+) -> None:
+    scopes = {"whole": Scope(sequences=["s2", "s3"])}
+    request = submit_request(
+        converting, _whole_chain("directly"), step_scopes=scopes
+    ).request
+    _ = execute_step(converting, request, "tracks")
+
+    with pytest.raises(CoverageShortfall) as raised:
+        _ = execute_step(converting, request, "whole")
+
+    assert (raised.value.covered, raised.value.target) == (1, 2)
+    assert "missing ('', 's2')" in str(raised.value)
+
+
+def test_a_request_scope_selecting_the_lost_entry_refuses_a_scope_dependent_reader(
+    converting: Dataset,
+) -> None:
+    scope = Scope(sequences=["s1", "s2"])
+    request = submit_request(converting, _whole_chain("directly"), scope=scope).request
+    conversion = execute_step(converting, request, "tracks")
+    assert (conversion.covered, conversion.target) == (1, 2)
+
+    with pytest.raises(CoverageShortfall) as raised:
+        _ = execute_step(converting, request, "whole")
+
+    assert (raised.value.covered, raised.value.target) == (1, 2)
+    assert "missing ('', 's2')" in str(raised.value)
+
+
+def test_a_request_scope_leaving_the_lost_entry_out_does_not_refuse_the_reader(
+    converting: Dataset,
+) -> None:
+    scope = Scope(sequences=["s1", "s3"])
+    request = submit_request(converting, _whole_chain("directly"), scope=scope).request
+    conversion = execute_step(converting, request, "tracks")
+    assert (conversion.covered, conversion.target) == (2, 2)
+
+    outcome = execute_step(converting, request, "whole")
+
+    assert (outcome.state, outcome.covered, outcome.target) == ("ran", 2, 2)
+
+
+def test_a_conversion_step_scope_leaving_the_lost_entry_out_does_not_refuse_the_reader(
+    converting: Dataset,
+) -> None:
+    scopes = {
+        "tracks": Scope(sequences=["s1", "s3"]),
+        "speed": Scope(sequences=["s1", "s3"]),
+        "whole": Scope(sequences=["s1", "s3"]),
+    }
+    request = submit_request(
+        converting, _whole_chain("directly"), step_scopes=scopes
+    ).request
+    conversion = execute_step(converting, request, "tracks")
+    assert (conversion.covered, conversion.target) == (2, 2)
+
+    outcome = execute_step(converting, request, "whole")
+
+    assert (outcome.state, outcome.covered, outcome.target) == ("ran", 2, 2)
+
+
+def test_a_conversion_step_scope_holding_the_lost_entry_refuses_a_scoped_reader(
+    converting: Dataset,
+) -> None:
+    scopes = {
+        "tracks": Scope(sequences=["s2", "s3"]),
+        "speed": Scope(sequences=["s2", "s3"]),
+        "whole": Scope(sequences=["s2", "s3"]),
+    }
+    request = submit_request(
+        converting, _whole_chain("directly"), step_scopes=scopes
+    ).request
+    conversion = execute_step(converting, request, "tracks")
+    assert (conversion.covered, conversion.target) == (1, 2)
+
+    with pytest.raises(CoverageShortfall) as raised:
+        _ = execute_step(converting, request, "whole")
+
+    assert (raised.value.covered, raised.value.target) == (1, 2)
+
+
+def _lost_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Dataset:
+    """Two CalMS21 files, of which every sequence of the ``train`` file fails.
+
+    The ``train`` file names no sequence, so the conversion holds it as a
+    stand-in until a table records it, and the ``test`` file converts.
+    """
+    dataset = calms21_dataset(
+        tmp_path / "calms21",
+        {"train": {"a": {"s1": 4, "s2": 3}}, "test": {"a": {"s3": 5}}},
+    )
+    monkeypatch.setattr(FailsOnOneSequence, "scope_dependent", True)
+    fail_calms21_sequence(monkeypatch, "s1")
+    fail_calms21_sequence(monkeypatch, "s2")
+    return dataset
+
+
+LOST_FILE_CHAIN = Recipe.model_validate(
+    {
+        "schema_version": 1,
+        "name": "converting calms21",
+        "steps": [CONVERT_TRACKS_STEP, READERS["directly"]],
+    }
+)
+
+
+def test_a_lost_file_that_names_no_sequence_refuses_a_scope_dependent_reader(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dataset = _lost_file(tmp_path, monkeypatch)
+    request = submit_request(dataset, LOST_FILE_CHAIN).request
+    conversion = execute_step(dataset, request, "tracks")
+    assert conversion.covered < conversion.target
+
+    with pytest.raises(CoverageShortfall) as raised:
+        _ = execute_step(dataset, request, "whole")
+
+    assert (raised.value.covered, raised.value.target) == (1, 2)
+    assert "raw/train.npy" in str(raised.value)
+    assert "allow_partial" in str(raised.value)
+
+
+def test_allow_partial_lets_a_reader_run_over_a_lost_file_that_names_no_sequence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dataset = _lost_file(tmp_path, monkeypatch)
+    request = submit_request(dataset, LOST_FILE_CHAIN, allow_partial=True).request
+    _ = execute_step(dataset, request, "tracks")
+
+    outcome = execute_step(dataset, request, "whole")
+
+    assert (outcome.state, outcome.covered, outcome.target) == ("ran", 1, 1)
+
+
+def test_a_reader_whose_step_scope_cannot_select_the_lost_file_is_not_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The file is in the ``train`` group, which the reader leaves out."""
+    dataset = _lost_file(tmp_path, monkeypatch)
+    scopes = {"whole": Scope(groups=["test"])}
+    request = submit_request(dataset, LOST_FILE_CHAIN, step_scopes=scopes).request
+    _ = execute_step(dataset, request, "tracks")
+
+    outcome = execute_step(dataset, request, "whole")
+
+    assert (outcome.state, outcome.covered, outcome.target) == ("ran", 1, 1)
+
+
+def test_a_reader_scoped_by_sequences_alone_is_refused_over_the_lost_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A scope of sequences cannot bound the group of the file it may read."""
+    dataset = _lost_file(tmp_path, monkeypatch)
+    scopes = {"whole": Scope(sequences=["s3"])}
+    request = submit_request(dataset, LOST_FILE_CHAIN, step_scopes=scopes).request
+    _ = execute_step(dataset, request, "tracks")
+
+    with pytest.raises(CoverageShortfall) as raised:
+        _ = execute_step(dataset, request, "whole")
+
+    assert "raw/train.npy" in str(raised.value)
+
+
+def test_a_reader_through_a_params_reference_is_not_measured_over_the_lost_entry(
+    converting: Dataset,
+) -> None:
+    """Only a parent read entry by entry carries the conversion's loss.
+
+    ``whole`` reads ``other`` entry by entry and ``speed`` through a params
+    reference, as ``global-kmeans`` reads its templates. ``other`` is not
+    planned above the conversion, so the entry the conversion lost does not
+    enter the target of ``whole`` through ``speed``.
+    """
+    request = submit_request(converting, _whole_chain("through a scope-free feature"))
+    _ = execute_step(converting, request.request, "tracks")
+    _ = execute_step(converting, request.request, "speed")
+    plan = plan_pipeline(converting, _whole_chain("through a scope-free feature"))
+    assert plan.conversion_lost == {"tracks": frozenset({("", "s2")})}
+    other = replace(plan.step("speed"), step_id="other", parents=(), status_parents=())
+    reader = replace(
+        plan.step("whole"), parents=("other", "speed"), status_parents=("speed",)
+    )
+    plan = replace(plan, steps=(*plan.steps, other))
+
+    refuse_shortfall(plan, reader)
+
+    entry_by_entry = replace(reader, status_parents=())
+    with pytest.raises(CoverageShortfall):
+        refuse_shortfall(plan, entry_by_entry)

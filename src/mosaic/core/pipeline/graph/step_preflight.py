@@ -55,6 +55,7 @@ from .plan import (
     Plan,
     PlannedStep,
     RecipeRefused,
+    narrow_to_step_scope,
     step_target,
 )
 from .resolve import build_step_feature
@@ -72,6 +73,7 @@ if TYPE_CHECKING:
 
     from ..labels_index import AmbiguousLabelsVariant
     from .compatibility import DeclarationCatalog
+    from .conversion_remainder import UnnamedFiles
     from .wire import Problem
 
 
@@ -543,32 +545,37 @@ def refuse_shortfall(
     Only for a ``scope_dependent`` step, and the asymmetry is the point: a
     scope-free step running over 89 of 90 entries produces 89 correct outputs
     under the identifier they belong to, and the ninetieth arrives later under
-    the same one. A scope-dependent step running over 89 produces *one* artifact
-    that is not the artifact anyone asked for, under a name saying it is.
+    the same one. A scope-dependent step running over 89 produces *one*
+    artifact that is not the artifact anyone asked for, under a name saying it
+    is.
 
-    Measured against the step's own target (:func:`~.plan.step_target`). A
-    parent read through ``inputs`` or ``tracks`` must hold every entry of it. A
-    parent read otherwise -- through a params reference such as templates or a
-    label map, or by ``after`` alone (:attr:`~.plan.PlannedStep.status_parents`)
-    -- answers for the whole of what it was planned over, and must only be
-    complete: a test-scoped step reads a model fitted on the training entries.
+    Measured against the step's own target (:func:`~.plan.step_target`) and the
+    entries that a conversion it reads has yet to convert
+    (:func:`_awaiting_conversion`), since the plan's scope holds only the
+    entries that have a table. A parent read through ``inputs`` or ``tracks``
+    must hold every entry of it. A parent read otherwise -- through a params
+    reference such as templates or a label map, or by ``after`` alone
+    (:attr:`~.plan.PlannedStep.status_parents`) -- answers for the whole of
+    what it was planned over, and must only be complete: a test-scoped step
+    reads a model fitted on the training entries.
 
-    *failed* names, by parent, the entries that parent reports as failed. They lack
-    whatever the parent's coverage says of them: a parent whose commit dropped an entry
-    may still read as holding it. For a parent read entry by entry only those in the
-    step's target count.
+    *failed* names, by parent, the entries that parent reports as failed. They
+    lack whatever the parent's coverage says of them: a parent whose commit
+    dropped an entry may still read as holding it. For a parent read entry by
+    entry only those in the step's target count.
 
-    The entries lacking are the union over the parents, each named once. A parent
-    read entry by entry lacks only entries of the target. A parent read otherwise
-    and incomplete refuses the step whichever entries it lost, and names them
-    even where they lie outside the target. The step covers the entries of its
-    target that are not listed, so the count in the refusal agrees with the list.
+    The entries lacking are the union over the parents, each named once. A
+    parent read entry by entry lacks only entries of the target. A parent read
+    otherwise and incomplete refuses the step whichever entries it lost, and
+    names them even where they lie outside the target. The step covers the
+    entries of its target that are not listed, so the count in the refusal
+    agrees with the list.
     """
     if planned.kind != "feature":
         return
     if not build_step_feature(planned.spec).scope_dependent:
         return
-    target = step_target(planned, plan)
+    target = step_target(planned, plan) | _awaiting_conversion(plan, planned)
     by_status = frozenset(planned.status_parents)
     stacked = planned.stacked_parents
     reported = failed or {}
@@ -602,6 +609,41 @@ def refuse_shortfall(
         else f"missing {_sampled(missing)}"
     )
     raise CoverageShortfall(planned.step_id, len(target - missing), len(target), detail)
+
+
+def _awaiting_conversion(plan: Plan, planned: PlannedStep) -> frozenset[Entry]:
+    """The entries that a conversion above *planned* has yet to convert.
+
+    Found through the parents *planned* reads entry by entry, whether it
+    reads the conversion's tracks itself or the output of a step that does,
+    within the step's own scope. A parent read otherwise (a params reference,
+    ``after``) carries no entry of the conversion. The entries are those the
+    raw rows name and no table answers for, and the stand-in of each pending
+    file that names no sequence, when the step's scope could select an entry of
+    it: only reading such a file lists its entries, so the step is measured
+    over the file. The plan measured each conversion once
+    (:attr:`~.plan.Plan.conversion_lost` and
+    :attr:`~.plan.Plan.conversion_unnamed`), so this reads no raw row.
+    """
+    if not plan.conversion_lost and not plan.conversion_unnamed:
+        return frozenset()
+    awaiting: set[Entry] = set()
+    files: list[UnnamedFiles] = []
+    seen: set[str] = set()
+    pending = [planned]
+    while pending:
+        step = pending.pop()
+        for parent in step.parents:
+            if parent in step.status_parents or parent in seen:
+                continue
+            seen.add(parent)
+            awaiting |= plan.conversion_lost.get(parent, frozenset())
+            if parent in plan.conversion_unnamed:
+                files.append(plan.conversion_unnamed[parent])
+            pending.append(plan.step(parent))
+    narrowed = plan.step_scopes.get(planned.step_id)
+    found = narrow_to_step_scope(frozenset(awaiting), narrowed)
+    return found.union(*(unnamed.selected(narrowed) for unnamed in files))
 
 
 def _failed_by_parent(

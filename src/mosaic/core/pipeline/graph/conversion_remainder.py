@@ -35,7 +35,8 @@ its present checksum is held as a file with a row is.
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -62,10 +63,40 @@ if TYPE_CHECKING:
 
 __all__ = [
     "ConversionRemainder",
+    "UnnamedFiles",
     "conversion_remainder",
     "label_conversion_remainder",
     "stand_ins",
 ]
+
+
+@dataclass(frozen=True, slots=True)
+class UnnamedFiles:
+    """The pending raw files of one conversion that name no sequence.
+
+    Attributes:
+        source_format: The raw rows' format.
+        group_from: The conversion's group policy.
+        groups: The stand-in entry of each pending file, mapped to the group
+            its raw row names, ``""`` for a blank one.
+    """
+
+    source_format: str = ""
+    group_from: str | None = None
+    groups: Mapping[Entry, str] = field(default_factory=dict[Entry, str])
+
+    def selected(self, scope: Scope | None) -> frozenset[Entry]:
+        """The stand-ins of the files that a reader under *scope* could select.
+
+        A file is left out when its group is one that *scope* cannot select an
+        entry of (:func:`~mosaic.core.dataset.unnamed_file_selected`), because
+        a reader of that scope reads no entry of it.
+        """
+        return frozenset(
+            stand_in
+            for stand_in, group in self.groups.items()
+            if unnamed_file_selected(scope, self.source_format, group, self.group_from)
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,11 +112,13 @@ class ConversionRemainder:
             changed.
         unnamed: The stand-ins of *target*, one for each pending file that names
             no sequence.
+        files: The groups of the files behind *unnamed*.
     """
 
     target: frozenset[Entry]
     missing: frozenset[Entry]
     unnamed: frozenset[Entry]
+    files: UnnamedFiles = field(default_factory=UnnamedFiles)
 
 
 def conversion_remainder(
@@ -131,7 +164,8 @@ def conversion_remainder(
             scope, params.source_format, sources.file_groups[file], params.group_from
         )
     ]
-    unconverted = stand_ins(ds, pending)
+    pending_entries = _stand_in_by_file(ds, pending)
+    unconverted = frozenset(pending_entries.values())
     facts = ds.conversion_facts({variant}, bounded_listed=False)
     stale = frozenset(
         entry
@@ -142,6 +176,13 @@ def conversion_remainder(
         target=entries | unconverted | stale,
         missing=(entries - held_entries) | unconverted | stale,
         unnamed=unconverted,
+        files=UnnamedFiles(
+            source_format=params.source_format,
+            group_from=params.group_from,
+            groups={
+                pending_entries[file]: sources.file_groups[file] for file in pending
+            },
+        ),
     )
 
 
@@ -210,12 +251,17 @@ def stand_ins(ds: Dataset, files: list[Path]) -> frozenset[Entry]:
     file outside the dataset tree, so that no machine's absolute path reaches a
     plan. Two files that would share a label keep their full paths.
     """
+    return frozenset(_stand_in_by_file(ds, files).values())
+
+
+def _stand_in_by_file(ds: Dataset, files: list[Path]) -> dict[Path, Entry]:
+    """The stand-in entry of each of *files*, as :func:`stand_ins` names it."""
     labels = {file: _label(ds, file) for file in files}
     counts = Counter(labels.values())
-    return frozenset(
-        ("", label if counts[label] == 1 else str(file))
+    return {
+        file: ("", label if counts[label] == 1 else str(file))
         for file, label in labels.items()
-    )
+    }
 
 
 def _label(ds: Dataset, file: Path) -> str:
