@@ -48,7 +48,10 @@ if TYPE_CHECKING:
         FeatureStep as FeatureStep,
         Pipeline as Pipeline,
     )
-    from .run import load_values as load_values
+    from .run import (
+        LabelsLeftOutWarning as LabelsLeftOutWarning,
+        load_values as load_values,
+    )
     from .run_matrix import (
         RunMatrix as RunMatrix,
         RunRead as RunRead,
@@ -107,6 +110,7 @@ _MODULE_OF: Final[dict[str, str]] = {
     "CallbackStep": ".pipeline",
     "FeatureStep": ".pipeline",
     "Pipeline": ".pipeline",
+    "LabelsLeftOutWarning": ".run",
     "load_values": ".run",
     "ValuesPlan": ".values",
     "ValuesPlanRefused": ".values",
@@ -155,6 +159,7 @@ __all__ = [
     "InputJoin",
     "Inputs",
     "InputsLike",
+    "LabelsLeftOutWarning",
     "Manifest",
     "ManifestEntry",
     "Pipeline",

@@ -24,12 +24,12 @@ class _Header(BaseModel):
 
 
 def read_versioned_file[ModelT: BaseModel](
-    path: Path, model: type[ModelT], *, format_name: str, newest_version: int
+    path: Path | bytes, model: type[ModelT], *, format_name: str, newest_version: int
 ) -> ModelT:
     """Return *path* validated as *model*, a file of *format_name*.
 
     Args:
-        path: The file.
+        path: The file, or the bytes of one, which a message names "the payload".
         model: The strict model of the newest version this mosaic reads.
         format_name: The ``format`` the file must declare.
         newest_version: The newest ``version`` this mosaic reads.
@@ -38,7 +38,8 @@ def read_versioned_file[ModelT: BaseModel](
         ValueError: The file declares *format_name* at a version newer than
             *newest_version*, or *model* refuses it. The message names *path*.
     """
-    raw = path.read_bytes()
+    raw = path if isinstance(path, bytes) else path.read_bytes()
+    where = "the payload" if isinstance(path, bytes) else str(path)
     try:
         header = _Header.model_validate_json(raw)
     except ValidationError:
@@ -49,12 +50,12 @@ def read_versioned_file[ModelT: BaseModel](
         and header.version > newest_version
     ):
         msg = (
-            f"{path} is {format_name} version {header.version}, and this mosaic "
+            f"{where} is {format_name} version {header.version}, and this mosaic "
             f"reads up to version {newest_version}. Upgrade mosaic to read it."
         )
         raise ValueError(msg)
     try:
         return model.model_validate_json(raw)
     except ValidationError as exc:
-        msg = f"{path} is not a {format_name} file: {terse(exc)}"
+        msg = f"{where} is not a {format_name} file: {terse(exc)}"
         raise ValueError(msg) from exc

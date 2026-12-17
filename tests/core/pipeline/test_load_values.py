@@ -12,35 +12,57 @@ The message compounded it by naming ``build_manifest``, which has no
 
 from __future__ import annotations
 
+import warnings
+from collections.abc import Mapping
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pytest
 
+from mosaic.core.annotations.behavior_events import (
+    BehaviorEventSet,
+    BehaviorIndividual,
+    BehaviorSequence,
+)
 from mosaic.core.dataset import Dataset
+from mosaic.core.entry import Entry
 from mosaic.core.helpers import make_entry_key
 from mosaic.core.pipeline import run as run_module
+from mosaic.core.pipeline.label_series import LabelRevisionRef
 from mosaic.core.pipeline.loading import row_individual_pairs
 from mosaic.core.pipeline.manifest import UnrunFeatureInput
 from mosaic.core.pipeline.labels_index import _ambiguous_label_variant_message
 from mosaic.core.pipeline.labels_source import ResolvedLabelsSource
-from mosaic.core.pipeline.run import load_values
+from mosaic.core.pipeline.run import LabelsLeftOutWarning, load_values
 from mosaic.core.pipeline.types import (
     DependencyLookup,
     GroundTruthLabelsSource,
     LabelsSource,
+    Result,
     ResultColumn,
     TracksColumn,
 )
 from tests.helpers import (
+    CHASE,
+    FIRST_VARIANT,
+    GROOM,
     NO_INDIVIDUAL_ROWS,
+    REVISION_ETHOGRAM,
+    SECOND_VARIANT,
     MockDataset,
+    add_labels,
     add_track_sequences,
+    add_tracks_table,
     individual_rows_beside_empty,
     labels_source_of,
     make_dataset,
     result_run_root,
+    scored_event,
+    track_table,
+    tracks_edge,
+    write_revision,
+    write_run_params,
 )
 
 
@@ -352,3 +374,380 @@ def test_non_integer_ids_fall_back_to_frame_alignment() -> None:
 
     assert row_individual_pairs(named) is None
     assert row_individual_pairs(fractional) is None
+
+
+# --- A revisions source -----------------------------------------------------------
+
+KEY = "7"
+ENTRIES: tuple[Entry, ...] = (("g", "s1"), ("g", "s2"))
+"""The entries of the scoring and of the tracks that the notebook reads it over."""
+
+REVISIONS = GroundTruthLabelsSource(revisions=(LabelRevisionRef(key=KEY),))
+
+
+def _scoring(
+    links: Mapping[str, tuple[int, ...]], *, self_partner: bool = False
+) -> BehaviorEventSet:
+    """A scoring of both entries: individual 21 grooms over frames 0-3 and chases 22.
+
+    Individual 21 is scored over frames 0-5 and 22 is not scored. Each variant of
+    *links* names the objects of 21, and 22 takes the object of the same variant that
+    21 does not.
+    """
+    individuals = (
+        BehaviorIndividual(id=21, links=links, scored=(0, 5)),
+        BehaviorIndividual(
+            id=22,
+            links={variant: (1 - objects[0],) for variant, objects in links.items()},
+            scored=None,
+        ),
+    )
+    events = [scored_event(21, GROOM, 0, 3), scored_event(21, CHASE, 2, 5, partner=22)]
+    if self_partner:
+        events.append(scored_event(21, CHASE, 0, 1, partner=21))
+    return BehaviorEventSet(
+        ethogram=REVISION_ETHOGRAM,
+        sequences=tuple(
+            BehaviorSequence(
+                group=group,
+                sequence=sequence,
+                fps=30.0,
+                individuals=individuals,
+                events=tuple(events),
+            )
+            for group, sequence in ENTRIES
+        ),
+    )
+
+
+def _tracked(
+    tmp_path: Path,
+    *,
+    first: str = FIRST_VARIANT,
+    links: Mapping[str, tuple[int, ...]] | None = None,
+    self_partner: bool = False,
+) -> Dataset:
+    """A dataset with the scoring as revision 1 and both entries' tracks under *first*."""
+    ds = make_dataset(tmp_path / "project", name="project")
+    for group, sequence in ENTRIES:
+        add_tracks_table(
+            ds,
+            first,
+            track_table(group, sequence, n_rows=6, n_ids=2),
+            std_format="mosaic_v1",
+        )
+    _ = write_revision(
+        ds, KEY, _scoring(links or {first: (0,)}, self_partner=self_partner)
+    )
+    return ds
+
+
+def _by_object(values: pd.DataFrame, column: str, entry: Entry) -> dict[int, list[int]]:
+    """The labels of each tracked object of *entry* over its frames."""
+    in_entry = (values["group"] == entry[0]) & (values["sequence"] == entry[1])
+    objects = values["id"].to_numpy(dtype=np.int64)
+    frames = values["frame"].to_numpy(dtype=np.int64)
+    labels = values[column].to_numpy(dtype=np.int64)
+    found: dict[int, list[int]] = {}
+    for object_id in sorted({int(o) for o in objects[in_entry.to_numpy()]}):
+        chosen = in_entry.to_numpy() & (objects == object_id)
+        order = np.argsort(frames[chosen])
+        found[object_id] = labels[chosen][order].tolist()
+    return found
+
+
+def test_a_notebook_reads_a_revision_per_frame(tmp_path: Path) -> None:
+    ds = _tracked(tmp_path)
+
+    values = load_values(
+        ds, [TracksColumn(column="X"), REVISIONS], tracks_run_id=FIRST_VARIANT
+    )
+
+    for entry in ENTRIES:
+        assert _by_object(values, "labels-behavior", entry) == {
+            0: [GROOM, GROOM, GROOM, GROOM, 0, 0],
+            1: [-1] * 6,
+        }
+
+
+def test_a_notebook_reads_a_revision_by_its_behavior(tmp_path: Path) -> None:
+    ds = _tracked(tmp_path)
+    groom = GroundTruthLabelsSource(
+        revisions=(LabelRevisionRef(key=KEY),), behavior="groom"
+    )
+
+    values = load_values(
+        ds, [TracksColumn(column="X"), groom], tracks_run_id=FIRST_VARIANT
+    )
+
+    for entry in ENTRIES:
+        assert _by_object(values, "labels-behavior", entry) == {
+            0: [1, 1, 1, 1, 0, 0],
+            1: [-1] * 6,
+        }
+
+
+def test_a_reference_reads_its_own_revision_and_else_the_latest(tmp_path: Path) -> None:
+    ds = _tracked(tmp_path)
+    with_loss = _scoring({FIRST_VARIANT: (0,)}, self_partner=True)
+    _ = write_revision(ds, KEY, with_loss)
+    first = GroundTruthLabelsSource(revisions=(LabelRevisionRef(key=KEY, revision=1),))
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", LabelsLeftOutWarning)
+        pinned = load_values(
+            ds, [TracksColumn(column="X"), first], tracks_run_id=FIRST_VARIANT
+        )
+        assert not pinned.empty
+        with pytest.raises(LabelsLeftOutWarning, match="revision 2 of 7"):
+            _ = load_values(
+                ds, [TracksColumn(column="X"), REVISIONS], tracks_run_id=FIRST_VARIANT
+            )
+
+
+def test_a_revisions_source_and_an_index_source_of_one_kind_read_their_own_lookups(
+    tmp_path: Path,
+) -> None:
+    ds = _tracked(tmp_path)
+    for group, sequence in ENTRIES:
+        _ = add_labels(ds, group, sequence, [(frame, 0, 1, 2) for frame in range(6)])
+
+    values = load_values(
+        ds,
+        [TracksColumn(column="X"), REVISIONS, GroundTruthLabelsSource()],
+        tracks_run_id=FIRST_VARIANT,
+    )
+
+    entry = ENTRIES[0]
+    assert _by_object(values, "labels-behavior", entry)[0] == [GROOM] * 4 + [0, 0]
+    assert _by_object(values, "labels-behavior-1", entry)[0] == [2] * 6
+
+
+# --- The tracks variant -----------------------------------------------------------
+
+
+def test_a_single_variant_is_taken_without_the_keyword(tmp_path: Path) -> None:
+    ds = _tracked(tmp_path)
+
+    values = load_values(ds, [TracksColumn(column="X"), REVISIONS])
+
+    assert _by_object(values, "labels-behavior", ENTRIES[0])[0][0] == GROOM
+
+
+def test_the_pin_picks_the_variant_whose_links_a_tracks_column_reads(
+    tmp_path: Path,
+) -> None:
+    ds = _tracked(tmp_path, links={FIRST_VARIANT: (0,), SECOND_VARIANT: (1,)})
+    for group, sequence in ENTRIES:
+        add_tracks_table(
+            ds,
+            SECOND_VARIANT,
+            track_table(group, sequence, n_rows=6, n_ids=2),
+            std_format="mosaic_v1",
+        )
+
+    values = load_values(
+        ds, [TracksColumn(column="X"), REVISIONS], tracks_run_id=SECOND_VARIANT
+    )
+
+    assert _by_object(values, "labels-behavior", ENTRIES[0]) == {
+        0: [-1] * 6,
+        1: [GROOM, GROOM, GROOM, GROOM, 0, 0],
+    }
+
+
+def test_two_variants_without_the_keyword_are_refused_naming_both(
+    tmp_path: Path,
+) -> None:
+    ds = _tracked(tmp_path, links={FIRST_VARIANT: (0,), SECOND_VARIANT: (0,)})
+    add_tracks_table(
+        ds,
+        SECOND_VARIANT,
+        track_table("g", "s3", n_rows=6, n_ids=2),
+        std_format="mosaic_v1",
+    )
+
+    with pytest.raises(
+        ValueError, match="call reads more than one tracks variant"
+    ) as refused:
+        _ = load_values(ds, [TracksColumn(column="X"), REVISIONS])
+
+    assert "tracks_run_id" in str(refused.value)
+    assert FIRST_VARIANT in str(refused.value)
+    assert SECOND_VARIANT in str(refused.value)
+
+
+def test_no_variant_without_the_keyword_is_refused(tmp_path: Path) -> None:
+    ds = make_dataset(tmp_path / "project", name="project")
+    add_track_sequences(ds, *ENTRIES, n_rows=6, n_ids=2)
+    _ = write_revision(ds, KEY, _scoring({FIRST_VARIANT: (0,)}))
+
+    with pytest.raises(ValueError, match="call reads no tracks variant.*tracks_run_id"):
+        _ = load_values(ds, [TracksColumn(column="X"), REVISIONS])
+
+
+def test_a_refusal_of_a_notebook_source_names_the_call_and_the_source(
+    tmp_path: Path,
+) -> None:
+    ds = _tracked(tmp_path)
+    unwritten = GroundTruthLabelsSource(
+        revisions=(LabelRevisionRef(key=KEY),), remap={99: GROOM}
+    )
+
+    with pytest.raises(
+        ValueError, match=r"^load_values: label source 0: remap names 99"
+    ):
+        _ = load_values(
+            ds, [TracksColumn(column="X"), unwritten], tracks_run_id=FIRST_VARIANT
+        )
+
+
+def test_an_index_source_alone_needs_no_variant(tmp_path: Path) -> None:
+    ds = make_dataset(tmp_path / "project", name="project")
+    add_track_sequences(ds, *ENTRIES, n_rows=6, n_ids=2)
+    _ = add_labels(ds, "g", "s1", [(frame, 0, 1, 2) for frame in range(6)])
+
+    values = load_values(ds, [TracksColumn(column="X"), GroundTruthLabelsSource()])
+
+    assert _by_object(values, "labels-behavior", ENTRIES[0])[0] == [2] * 6
+
+
+def _read_by(ds: Dataset, result: Result, *variants: str) -> None:
+    """Record that the run of *result* read *variants*, or an unknown set for none."""
+    edges = [tracks_edge(variant) for variant in variants]
+    document: dict[str, object] = {"_inputs": ["tracks"], "_resolved": edges}
+    write_run_params(result_run_root(ds, result), document if variants else {})
+
+
+def _result_read(tmp_path: Path) -> tuple[Dataset, ResultColumn]:
+    """A dataset whose result run covers both entries, and a scoring linked in two variants."""
+    ds, full, _ = individual_rows_beside_empty(tmp_path, "s1", "s2")
+    _ = write_revision(ds, KEY, _scoring({FIRST_VARIANT: (0,), SECOND_VARIANT: (1,)}))
+    return ds, ResultColumn(feature=full.feature, run_id=full.run_id, column="speed")
+
+
+def test_a_result_reader_takes_the_one_variant_its_run_read(tmp_path: Path) -> None:
+    ds, column = _result_read(tmp_path)
+    _read_by(ds, Result(feature=column.feature, run_id=column.run_id), FIRST_VARIANT)
+
+    values = load_values(ds, [column, REVISIONS])
+
+    assert _by_object(values, "labels-behavior", ENTRIES[0])[0][0] == GROOM
+    assert _by_object(values, "labels-behavior", ENTRIES[0])[1] == [-1] * 6
+
+
+def test_the_pin_picks_a_variant_among_those_a_result_run_read(tmp_path: Path) -> None:
+    ds, column = _result_read(tmp_path)
+    result = Result(feature=column.feature, run_id=column.run_id)
+    _read_by(ds, result, FIRST_VARIANT, SECOND_VARIANT)
+
+    with pytest.raises(ValueError, match="call reads more than one tracks variant"):
+        _ = load_values(ds, [column, REVISIONS])
+    values = load_values(ds, [column, REVISIONS], tracks_run_id=SECOND_VARIANT)
+
+    assert _by_object(values, "labels-behavior", ENTRIES[0]) == {
+        0: [-1] * 6,
+        1: [GROOM, GROOM, GROOM, GROOM, 0, 0],
+    }
+
+
+def test_a_pin_outside_the_variants_a_result_run_read_is_refused(
+    tmp_path: Path,
+) -> None:
+    ds, column = _result_read(tmp_path)
+    _read_by(ds, Result(feature=column.feature, run_id=column.run_id), FIRST_VARIANT)
+
+    with pytest.raises(ValueError, match="tracks_run_id") as refused:
+        _ = load_values(ds, [column, REVISIONS], tracks_run_id=SECOND_VARIANT)
+
+    assert FIRST_VARIANT in str(refused.value)
+
+
+def test_a_result_run_that_read_no_variant_is_refused_without_the_keyword(
+    tmp_path: Path,
+) -> None:
+    ds, column = _result_read(tmp_path)
+
+    with pytest.raises(ValueError, match="call reads no tracks variant.*tracks_run_id"):
+        _ = load_values(ds, [column, REVISIONS])
+
+
+def test_an_unknown_set_is_refused_without_the_keyword_and_taken_with_it(
+    tmp_path: Path,
+) -> None:
+    ds, column = _result_read(tmp_path)
+    _read_by(ds, Result(feature=column.feature, run_id=column.run_id))
+
+    with pytest.raises(ValueError, match="not known.*tracks_run_id"):
+        _ = load_values(ds, [column, REVISIONS])
+    values = load_values(ds, [column, REVISIONS], tracks_run_id=FIRST_VARIANT)
+
+    assert _by_object(values, "labels-behavior", ENTRIES[0])[0][0] == GROOM
+
+
+# --- The losses -------------------------------------------------------------------
+
+
+def _warned(ds: Dataset) -> list[warnings.WarningMessage]:
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        _ = load_values(
+            ds,
+            [TracksColumn(column="X"), REVISIONS],
+            tracks_run_id=FIRST_VARIANT,
+        )
+    return [item for item in caught if issubclass(item.category, UserWarning)]
+
+
+def test_an_entry_that_loses_nothing_warns_of_nothing(tmp_path: Path) -> None:
+    assert _warned(_tracked(tmp_path)) == []
+
+
+def test_each_lossy_entry_has_one_warning_that_names_it(tmp_path: Path) -> None:
+    ds = _tracked(tmp_path, self_partner=True)
+
+    caught = _warned(ds)
+
+    assert len(caught) == len(ENTRIES)
+    assert all(item.category is LabelsLeftOutWarning for item in caught)
+    messages = sorted(str(item.message) for item in caught)
+    for message, entry in zip(messages, ENTRIES, strict=True):
+        assert make_entry_key(*entry) in message
+        assert "revision 1 of 7" in message
+        assert "1 event whose partner is its individual" in message
+
+
+def test_a_read_in_which_no_event_links_to_the_variant_is_refused(
+    tmp_path: Path,
+) -> None:
+    ds = _tracked(tmp_path, links={SECOND_VARIANT: (0,)})
+
+    with pytest.raises(
+        ValueError, match=r"^load_values: label source 0: no event of the revisions"
+    ) as refused:
+        _ = load_values(
+            ds, [TracksColumn(column="X"), REVISIONS], tracks_run_id=FIRST_VARIANT
+        )
+
+    assert f"tracks variant {FIRST_VARIANT}" in str(refused.value)
+    assert "tracks_run_id" in str(refused.value)
+
+
+def test_the_warning_is_a_user_warning_that_a_filter_can_name(tmp_path: Path) -> None:
+    ds = _tracked(tmp_path, self_partner=True)
+    assert issubclass(LabelsLeftOutWarning, UserWarning)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        warnings.simplefilter("ignore", LabelsLeftOutWarning)
+        values = load_values(
+            ds, [TracksColumn(column="X"), REVISIONS], tracks_run_id=FIRST_VARIANT
+        )
+
+    assert not values.empty
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", LabelsLeftOutWarning)
+        with pytest.raises(LabelsLeftOutWarning):
+            _ = load_values(
+                ds, [TracksColumn(column="X"), REVISIONS], tracks_run_id=FIRST_VARIANT
+            )

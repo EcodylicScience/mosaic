@@ -524,11 +524,11 @@ class _BehaviorEventsFile(StrictModel):
     )
 
 
-def read_behavior_events(path: str | Path) -> BehaviorEventSet:
-    """Read a file :func:`behavior_events_payload` wrote.
+def read_behavior_events(path: str | Path | bytes) -> BehaviorEventSet:
+    """Read a file :func:`behavior_events_payload` wrote, or the bytes it returned.
 
     Args:
-        path: The file.
+        path: The file, or the payload's bytes, which a message names "the payload".
 
     Raises:
         ValueError: The file is not this format, is a newer version of it than this
@@ -536,7 +536,7 @@ def read_behavior_events(path: str | Path) -> BehaviorEventSet:
             *path*.
     """
     parsed = read_versioned_file(
-        Path(path),
+        path if isinstance(path, bytes) else Path(path),
         _BehaviorEventsFile,
         format_name=BEHAVIOR_EVENTS_FORMAT,
         newest_version=BEHAVIOR_EVENTS_VERSION,

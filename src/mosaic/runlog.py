@@ -1560,7 +1560,7 @@ class JsonlRunLog:
             unlinked_events=int(unlinked_events),
             self_partner_events=int(self_partner_events),
             overlap_frames=int(overlap_frames),
-            message=_labels_left_out_sentence(
+            message=labels_left_out_sentence(
                 revision_key,
                 revision,
                 unlinked_events,
@@ -2835,7 +2835,7 @@ def read_labels_left_out(
     return {"items": items, "total": len(events), "has_more": len(events) > len(items)}
 
 
-def _labels_left_out_sentence(
+def labels_left_out_sentence(
     revision_key: str,
     revision: int,
     unlinked_events: int,

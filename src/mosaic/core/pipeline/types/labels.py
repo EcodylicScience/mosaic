@@ -19,6 +19,7 @@ from mosaic.core.pipeline.label_controls import (
     LabelRemap,
 )
 from mosaic.core.params import Declared, NestedParams
+from mosaic.core.pipeline.label_series import LabelRevisionRef
 from mosaic.core.pipeline.types.results import ResultColumn
 
 K = TypeVar("K", bound=str, default=str)
@@ -28,6 +29,18 @@ _KIND_DESCRIPTION = "Which labels/<kind> subdirectory this dependency resolves t
 _GROUND_TRUTH_KIND_DESCRIPTION = (
     "Which labels/<kind> subdirectory the ground-truth labels resolve to, "
     "through labels/<kind>/index.csv. Defaults to behavior."
+)
+
+_REVISIONS_DESCRIPTION = (
+    "Revisions of the behavior label series to read in place of labels/<kind>, by "
+    "scoring key. Each is read at its own revision, else at the revision the plan "
+    "records for its key, else the latest one indexed. Needs a feature that "
+    "declares the behavior root."
+)
+
+_CATEGORIES_DESCRIPTION = (
+    "The interval categories of the revisions that the reader learns, by API id. "
+    "Unset reads every interval category."
 )
 
 # The values of the withdrawn ``source``, ``load`` and ``pattern`` fields, which
@@ -77,6 +90,12 @@ class GroundTruthLabelsSource(LabelsSource[str]):
     remap: LabelRemap = None
     mask: LabelMask = None
     behavior: LabelBehavior = None
+    revisions: Annotated[
+        tuple[LabelRevisionRef, ...] | None, Declared(_REVISIONS_DESCRIPTION)
+    ] = None
+    categories: Annotated[tuple[int, ...] | None, Declared(_CATEGORIES_DESCRIPTION)] = (
+        None
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -113,6 +132,48 @@ class GroundTruthLabelsSource(LabelsSource[str]):
         """Sort the ids without repeats; empty is ``None``."""
         return sorted(set(mask or ())) or None
 
+    @field_validator("revisions")
+    @classmethod
+    def _at_least_one_revision(
+        cls, revisions: tuple[LabelRevisionRef, ...] | None
+    ) -> tuple[LabelRevisionRef, ...] | None:
+        """Refuse an empty tuple; ``None`` is the labels index."""
+        if revisions is not None and not revisions:
+            msg = "revisions names no revision: name at least one, or leave it unset"
+            raise ValueError(msg)
+        return revisions
+
+    @field_validator("categories")
+    @classmethod
+    def _canonical_categories(
+        cls, categories: tuple[int, ...] | None
+    ) -> tuple[int, ...] | None:
+        """Sort the ids without repeats and refuse an empty tuple.
+
+        An unset ``categories`` selects every category, so an empty one is not
+        another spelling of it.
+        """
+        if categories is None:
+            return None
+        if not categories:
+            msg = "categories names no category: name at least one, or leave it unset"
+            raise ValueError(msg)
+        return tuple(sorted(set(categories)))
+
+    @model_validator(mode="after")
+    def _revisions_read_the_behavior_series(self) -> Self:
+        """Refuse ``revisions`` beside another kind and ``categories`` without them."""
+        if self.revisions is not None and self.kind != "behavior":
+            msg = (
+                f"revisions reads the behavior series, so its kind is 'behavior', "
+                f"not {self.kind!r}"
+            )
+            raise ValueError(msg)
+        if self.categories is not None and self.revisions is None:
+            msg = "categories selects among the categories of revisions: set revisions"
+            raise ValueError(msg)
+        return self
+
     @model_validator(mode="after")
     def _one_control_per_id(self) -> Self:
         """Refuse an id both masked and remapped.
@@ -142,6 +203,10 @@ class GroundTruthLabelsSource(LabelsSource[str]):
         for name in LABEL_CONTROL_FIELDS:
             if dumped[name] is None:
                 del dumped[name]
+        # What a revision contributes enters a run through its own term, which
+        # carries what the run reads of it, so neither field is hashed here.
+        del dumped["revisions"]
+        del dumped["categories"]
         return dumped
 
     def refuse_behavior(self, reader: str, field: str) -> None:

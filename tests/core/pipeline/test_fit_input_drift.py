@@ -21,10 +21,21 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 import pytest
+from pydantic import Field
 
+from mosaic.core.annotations.behavior_events import (
+    BehaviorEventSet,
+    BehaviorSequence,
+)
 from mosaic.core.annotations.tag_table import TagRead, TagTable
 from mosaic.core.dataset import Dataset, LinkUnreachableError
 from mosaic.core.entry import Entry
+from mosaic.core.params import Params
+from mosaic.core.pipeline.behavior_reads import (
+    BEHAVIOR_ROOT,
+    BehaviorCompositionRead,
+    behavior_compositions,
+)
 from mosaic.core.pipeline.composition import input_part
 from mosaic.core.pipeline.feature_levels import EmitsLevel
 from mosaic.core.pipeline.fit_scope import (
@@ -52,6 +63,7 @@ from mosaic.core.pipeline.index import (
     refit_summary,
 )
 from mosaic.core.pipeline.inventory.params import (
+    BehaviorReadRecord,
     read_linked_run_params,
     read_run_params,
 )
@@ -61,14 +73,18 @@ from mosaic.core.pipeline.tag_reads import TagCompositionRead, tag_compositions
 from mosaic.core.pipeline.types import (
     DependencyLookup,
     Feature,
+    GroundTruthLabelsSource,
     Inputs,
     InputStream,
     Result,
 )
+from mosaic.core.revision_labels import selected_categories
 from mosaic.core.scope import Scope
 from mosaic.core.typed_attribute import TypedAttributeValue
 from mosaic.runlog import read_run_progress, run_log_dir
 from tests.helpers import (
+    CHASE,
+    FLINCH,
     CONVERT_LABELS_STEP,
     CONVERT_TRACKS_STEP,
     KMEANS,
@@ -77,6 +93,7 @@ from tests.helpers import (
     KMeansChain,
     KMeansFit,
     PlainFeature,
+    REVISION_ETHOGRAM,
     ScopedFittingFeature,
     add_tracks_table,
     add_tracks_variant,
@@ -89,6 +106,7 @@ from tests.helpers import (
     kmeans_apply_feature,
     kmeans_fit,
     kmeans_fit_and_apply,
+    linked_individual,
     make_dataset,
     model_cells,
     model_reference,
@@ -99,10 +117,12 @@ from tests.helpers import (
     result_run_root,
     run_step,
     scored_classifier_recipe,
+    scored_event,
     take_link_offline,
     track_table,
     tag_table,
     tree_snapshot,
+    write_revision,
     write_tags,
 )
 
@@ -2333,3 +2353,186 @@ def test_a_fit_over_no_recorded_entries_is_fitted_again_when_a_fitted_entry_gain
     again = run_feature(tracked, _UnpinnedTagFitter(control), track=False)
     assert again.run_id == fitted.run_id
     assert control.fits == 2
+
+
+SCORING: Final = "3"
+"""The key of the scoring that the revision fitters read."""
+
+
+def _scoring(
+    *,
+    first_end: int = 60,
+    flinch: bool = False,
+    sequences: tuple[str, ...] = SEQUENCES,
+) -> BehaviorEventSet:
+    """A scoring of one chase in each of *sequences*, ending at the frame given.
+
+    The chase of ``seq_a`` ends at *first_end*, and *flinch* adds a point event to it,
+    which a reader of the interval categories does not read.
+    """
+    ends = {"seq_a": first_end, "seq_b": 70}
+
+    def sequence(name: str) -> BehaviorSequence:
+        return BehaviorSequence(
+            group="",
+            sequence=name,
+            fps=30.0,
+            individuals=(
+                linked_individual(1, 0, variant=VARIANT),
+                linked_individual(2, 1, variant=VARIANT),
+            ),
+            events=(
+                scored_event(1, CHASE, 10, ends.get(name, 60), partner=2),
+                *(
+                    (scored_event(2, FLINCH, 20, 20),)
+                    if flinch and name == "seq_a"
+                    else ()
+                ),
+            ),
+        )
+
+    return BehaviorEventSet(
+        ethogram=REVISION_ETHOGRAM,
+        sequences=tuple(sequence(name) for name in sequences),
+    )
+
+
+class _RevisionFitter(FittingFeature):
+    """A fit that reads the chases of a scoring revision and records the entries it read."""
+
+    name = "fit-revision-fitter"
+    fits = True
+    consumed_roots: tuple[str, ...] = (BEHAVIOR_ROOT,)
+
+    class Params(Params):
+        labels: GroundTruthLabelsSource = Field(default_factory=GroundTruthLabelsSource)
+
+    def __init__(self, control: FitControl) -> None:
+        super().__init__(control)
+        self.params = self.Params.from_overrides(
+            {"labels": {"revisions": [{"key": SCORING}]}}
+        )
+
+
+class _RacingRevisionFitter(_RevisionFitter):
+    """A fit handed the dataset after its revision was resolved, which writes the next."""
+
+    def bind_dataset(self, ds: Dataset) -> None:
+        _ = write_revision(ds, SCORING, _scoring(first_end=90))
+
+
+def _behavior_cells(ds: Dataset, result: Result[str]) -> dict[Entry, str]:
+    """The ``behavior`` cell of each of ``seq_a`` and ``seq_b`` now, from the run's record."""
+    params = read_run_params(result_run_root(ds, result)).params
+    assert params is not None
+    read = params.behavior_composition_read()
+    assert read is not None
+    return behavior_compositions(ds, read, BOTH)
+
+
+def _recorded_cells(ds: Dataset, result: Result[str]) -> dict[Entry, str]:
+    return {
+        (item.group, item.sequence): item.cells.roots
+        for item in _record(ds, result).inputs or ()
+    }
+
+
+def _behavior_cells_of_first_revision(ds: Dataset) -> dict[Entry, str]:
+    record = BehaviorReadRecord(
+        key=SCORING,
+        origin_uuid=ds.uuid or "",
+        categories=list(selected_categories(REVISION_ETHOGRAM, None)),
+        tracks_run_id=VARIANT,
+    )
+    return behavior_compositions(ds, BehaviorCompositionRead(records=(record,)), BOTH)
+
+
+def test_a_fit_that_read_a_revision_records_each_entrys_cell(tracked: Dataset) -> None:
+    _ = write_revision(tracked, SCORING, _scoring())
+
+    fitted = run_feature(tracked, _RevisionFitter(FitControl()), track=False)
+
+    cells = _behavior_cells(tracked, fitted)
+    assert len(set(cells.values())) == 2
+    assert _recorded_cells(tracked, fitted) == cells
+    drift = _drift(tracked, fitted)
+    assert drift is not None
+    assert not drift.drifted
+
+
+def test_a_fit_that_read_a_revision_is_fitted_again_after_an_event_edit(
+    tracked: Dataset,
+) -> None:
+    control = FitControl()
+    _ = write_revision(tracked, SCORING, _scoring())
+    fitted = run_feature(tracked, _RevisionFitter(control), track=False)
+    assert control.fits == 1
+
+    _ = write_revision(tracked, SCORING, _scoring(first_end=90))
+
+    drift = _drift(tracked, fitted)
+    assert drift is not None
+    assert drift.moved == (("", "seq_a"),)
+    assert drift.drifted
+    again = run_feature(tracked, _RevisionFitter(control), track=False)
+    assert again.run_id == fitted.run_id
+    assert control.fits == 2
+    assert _recorded_cells(tracked, again) == _behavior_cells(tracked, again)
+    settled = _drift(tracked, again)
+    assert settled is not None
+    assert not settled.drifted
+
+
+def test_a_fit_that_read_a_revision_is_served_after_an_edit_it_did_not_read(
+    tracked: Dataset,
+) -> None:
+    control = FitControl()
+    _ = write_revision(tracked, SCORING, _scoring())
+    fitted = run_feature(tracked, _RevisionFitter(control), track=False)
+
+    _ = write_revision(tracked, SCORING, _scoring(flinch=True))
+    again = run_feature(tracked, _RevisionFitter(control), track=False)
+
+    assert again.run_id == fitted.run_id
+    assert again.cache_hit is True
+    assert control.fits == 1
+
+
+def test_a_fit_over_one_entry_records_the_cell_of_every_sequence_its_revision_holds(
+    tracked: Dataset,
+) -> None:
+    _ = write_revision(tracked, SCORING, _scoring())
+
+    fitted = run_feature(
+        tracked,
+        _RevisionFitter(FitControl()),
+        scope=Scope(entries=[("", "seq_a")]),
+        track=False,
+    )
+
+    assert _recorded_cells(tracked, fitted) == _behavior_cells(tracked, fitted)
+    assert set(_recorded_cells(tracked, fitted)) == set(BOTH)
+
+
+def test_a_fit_leaves_out_a_sequence_of_its_revision_that_the_inputs_do_not_hold(
+    tracked: Dataset,
+) -> None:
+    _ = write_revision(
+        tracked, SCORING, _scoring(sequences=(*SEQUENCES, "seq_without_tracks"))
+    )
+
+    fitted = run_feature(tracked, _RevisionFitter(FitControl()), track=False)
+
+    assert set(_recorded_cells(tracked, fitted)) == set(BOTH)
+
+
+def test_a_fit_records_the_revision_its_run_resolved(tracked: Dataset) -> None:
+    _ = write_revision(tracked, SCORING, _scoring())
+    before = _behavior_cells_of_first_revision(tracked)
+
+    fitted = run_feature(tracked, _RacingRevisionFitter(FitControl()), track=False)
+
+    assert _recorded_cells(tracked, fitted) == before
+    drift = _drift(tracked, fitted)
+    assert drift is not None
+    assert drift.moved == (("", "seq_a"),)

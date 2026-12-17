@@ -40,6 +40,7 @@ from mosaic.core.pipeline.dataset_indexes import feature_storages
 from mosaic.core.pipeline.inventory.params import (
     RunParams,
     RunParamsRead,
+    BehaviorReadRecord,
     TagReadRecord,
     read_run_params,
 )
@@ -203,6 +204,8 @@ class _RunRead:
     mosaic_version: str
     # The tag revision the run read, as recorded.
     tag_read: TagReadRecord | None
+    # What the run read of each behavior revision, as recorded.
+    behavior_reads: tuple[BehaviorReadRecord, ...] = ()
     # The scope rebuilt with upstreams substituted, filled by ``_classify`` and
     # read by ``_relocate`` to rewrite the run's recorded provenance so the next
     # pass reproduces its new identifier.
@@ -277,6 +280,9 @@ class FeatureReconciler:
             execution_id=params.execution_id if params is not None else "",
             mosaic_version=params.mosaic_version if params is not None else "",
             tag_read=params.scope.tag_read if params is not None else None,
+            behavior_reads=tuple(params.scope.behavior_reads)
+            if params is not None
+            else (),
         )
 
     def _build(
@@ -820,6 +826,7 @@ class FeatureReconciler:
             asked=read.asked,
             asked_all=read.asked_all,
             tag_read=read.tag_read,
+            behavior_reads=read.behavior_reads,
         )
 
 

@@ -136,11 +136,23 @@ class EntryLosses:
         overlap_frames: The distinct ``(individual, partner, frame)`` triples by API
             individual id that two selected categories cover, an unordered pair
             counted once, and the partner none for an individual-scope category.
+        mapped_events: Events the run reads whose individual and partner map to
+            linked objects of the run's tracks variant, so that they write labels.
+            Not a loss: a run whose read events are all unlinked in every entry is
+            refused.
     """
 
     unlinked_events: int
     self_partner_events: int
     overlap_frames: int
+    mapped_events: int
+
+    @property
+    def any_lost(self) -> bool:
+        """Whether the entry loses an event or a frame."""
+        return bool(
+            self.unlinked_events or self.self_partner_events or self.overlap_frames
+        )
 
 
 def selected_categories(
@@ -470,6 +482,7 @@ def _read_sequence(entry: _Entry, source: RevisionLabels) -> _Read:
 
     unlinked = 0
     self_partner = 0
+    mapped = 0
     blocks: list[pd.DataFrame] = []
     segments: list[tuple[int, int, int, int, int]] = []
     for event, scope, status, pairs in _written_events(entry):
@@ -479,6 +492,7 @@ def _read_sequence(entry: _Entry, source: RevisionLabels) -> _Read:
         if status == "self_partner":
             self_partner += 1
             continue
+        mapped += 1
         frames = np.arange(event.start_frame, event.end_frame + 1, dtype=np.int64)
         target = remap.get(event.category, event.category)
         key_category = event.category if event.category in remap else _NOT_A_KEY
@@ -541,6 +555,7 @@ def _read_sequence(entry: _Entry, source: RevisionLabels) -> _Read:
             unlinked_events=unlinked,
             self_partner_events=self_partner,
             overlap_frames=overlap_frames,
+            mapped_events=mapped,
         ),
     )
 
@@ -643,6 +658,7 @@ def _multi_label(source: RevisionLabels, counted: Collection[int]) -> _Read:
     entry = _entry_of(source)
     unlinked = 0
     self_partner = 0
+    mapped = 0
     bouts: set[tuple[int, int, int, int, int]] = set()
     ranges: dict[_Triple, list[tuple[int, int]]] = {}
     for event, _scope, status, pairs in _written_events(entry):
@@ -652,6 +668,7 @@ def _multi_label(source: RevisionLabels, counted: Collection[int]) -> _Read:
         if status == "self_partner":
             self_partner += event.category in counted
             continue
+        mapped += event.category in counted
         end = event.end_frame + 1
         for first, second in pairs:
             bouts.add((event.category, first, second, event.start_frame, end))
@@ -683,6 +700,7 @@ def _multi_label(source: RevisionLabels, counted: Collection[int]) -> _Read:
             unlinked_events=unlinked,
             self_partner_events=self_partner,
             overlap_frames=0,
+            mapped_events=mapped,
         ),
     )
 

@@ -69,6 +69,17 @@ def test_a_set_reads_back_as_the_set_that_was_written(
     assert read_behavior_events(_written(tmp_path, events)) == events
 
 
+def test_the_bytes_of_a_payload_read_as_the_file_does() -> None:
+    events = event_set(sequences=2)
+
+    assert read_behavior_events(behavior_events_payload(events)) == events
+
+
+def test_bytes_of_another_format_are_refused_naming_the_payload() -> None:
+    with pytest.raises(ValueError, match="the payload is not a mosaic-behavior-events"):
+        _ = read_behavior_events(b'{"format": "other", "version": 1}')
+
+
 def test_the_bytes_are_exactly_what_they_were() -> None:
     """The file is read outside mosaic, and a revision's digest is taken over it.
 

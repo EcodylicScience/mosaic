@@ -19,7 +19,7 @@ with. A read writes nothing, takes no lock and imports no feature definition.
 from __future__ import annotations
 
 import json
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
@@ -43,17 +43,20 @@ from mosaic.core.revision_labels import parsed_events
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
+    from mosaic.core.pipeline.types.feature import Feature
 
 __all__ = [
     "BEHAVIOR_ROOT",
     "BehaviorCompositionRead",
     "behavior_cell",
     "behavior_compositions",
+    "behavior_root_problem",
     "cached_behavior_events",
     "dataset_part",
     "entry_part",
     "part_digest",
     "read_split",
+    "revision_digest",
 ]
 
 BEHAVIOR_ROOT: Final = "behavior"
@@ -62,6 +65,25 @@ BEHAVIOR_ROOT: Final = "behavior"
 It is not a ``SourceRoot``. A feature reads it only where it declares it in
 ``consumed_roots``, and its digest is each entry's part of every revision the run reads.
 """
+
+
+def behavior_root_problem(feature: Feature) -> str | None:
+    """The message of a *feature* that reads revisions and does not declare the root.
+
+    What a run reads of a revision is compared per entry on the cache check, as the
+    composition of a source root is, and only a feature that declares ``behavior`` in
+    ``consumed_roots`` has it compared. One that did not would serve an entry as
+    current after its events were edited.
+
+    Returns:
+        The message, or ``None`` for a feature that declares :data:`BEHAVIOR_ROOT`.
+    """
+    if BEHAVIOR_ROOT in feature.consumed_roots:
+        return None
+    return (
+        f"{feature.name}: a feature that reads behavior revisions declares "
+        f"'{BEHAVIOR_ROOT}' in consumed_roots"
+    )
 
 
 def _serialize(document: JsonValue) -> bytes:
@@ -170,6 +192,31 @@ def entry_part(
 def part_digest(dataset: bytes, entry: bytes) -> str:
     """The digest of one revision's part for one entry: its dataset and entry parts."""
     return payload_digest(b"[" + dataset + b"," + entry + b"]")
+
+
+def revision_digest(dataset: bytes, entries: Mapping[Entry, bytes] | None) -> str:
+    """The digest of what a run reads of one revision, the term that names the run.
+
+    A scope-free reader gets one identifier for every scope, so its digest covers
+    the dataset part alone and the entry parts reach the cache check through the
+    ``behavior`` root. A scope-dependent reader computes each entry from its scope,
+    and its digest joins the dataset part with the entry part of each of the run's
+    entries.
+
+    Args:
+        dataset: The dataset part, from :func:`dataset_part`.
+        entries: The entry part of each of the run's entries, from :func:`entry_part`,
+            or ``None`` for a scope-free reader.
+    """
+    if entries is None:
+        return payload_digest(dataset)
+    joined = _serialize(
+        [
+            [group, sequence, payload_digest(part)]
+            for (group, sequence), part in sorted(entries.items())
+        ]
+    )
+    return payload_digest(b"[" + dataset + b"," + joined + b"]")
 
 
 def behavior_cell(parts: Iterable[tuple[str, str]]) -> str:

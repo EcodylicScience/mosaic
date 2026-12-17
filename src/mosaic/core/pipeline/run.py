@@ -6,6 +6,7 @@ import sys
 import tempfile
 import threading
 import time
+import warnings
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from functools import cache
@@ -24,7 +25,12 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel
 
-from mosaic.runlog import EntryMeasure, ProbeRecord, ResourceReport
+from mosaic.runlog import (
+    EntryMeasure,
+    ProbeRecord,
+    ResourceReport,
+    labels_left_out_sentence,
+)
 from mosaic.version import installed_version
 from mosaic.core.filter_bounds import TimeWindow, check_one_filter_per_boundary
 from mosaic.core.helpers import UNLABELED, make_entry_key
@@ -111,6 +117,7 @@ from .input_size import (
     tracks_covariates,
 )
 from .inventory.params import (
+    BehaviorReadRecord,
     RunParams,
     TagReadRecord,
     TracksVariantWalk,
@@ -184,7 +191,11 @@ from .fit_scope import (
 )
 from .labels_source import (
     ResolvedLabelsSource,
+    behavior_cells,
+    behavior_payload_entries,
+    behavior_records,
     is_labels_source,
+    reads_revisions,
     resolve_labels_source,
     resolve_run_labels,
 )
@@ -462,6 +473,19 @@ def _tag_composition_read(
     )
 
 
+def _add_root_compositions(
+    scope: ResolvedScope, root: str, digests: Mapping[Entry, str]
+) -> None:
+    """Set each entry's composition under *root* in *scope*, keeping its other roots."""
+    scope.compositions = {
+        **scope.compositions,
+        **{
+            entry: {**scope.compositions.get(entry, {}), root: digest}
+            for entry, digest in digests.items()
+        },
+    }
+
+
 def _record_tag_read(
     feature: Feature, scope: ResolvedScope, table: ResolvedTagTable
 ) -> TagReadRecord | None:
@@ -477,19 +501,79 @@ def _record_tag_read(
     read = _tag_composition_read(feature, table)
     if read is None:
         return None
-    digests = tag_compositions(table.table, read, scope.entries)
-    scope.compositions = {
-        **scope.compositions,
-        **{
-            entry: {**scope.compositions.get(entry, {}), TAGS_ROOT: digest}
-            for entry, digest in digests.items()
-        },
-    }
+    _add_root_compositions(
+        scope, TAGS_ROOT, tag_compositions(table.table, read, scope.entries)
+    )
     return TagReadRecord(
         sequence_tags=list(read.sequence_tags),
         origin_uuid=table.origin_uuid,
         revision=table.revision,
     )
+
+
+def _record_behavior_read(
+    scope: ResolvedScope, resolved: Mapping[str, ResolvedLabelsSource]
+) -> tuple[BehaviorReadRecord, ...]:
+    """Add each entry's digest of what the run read of its revisions, under ``behavior``.
+
+    The digest is built from the resolutions that the run's identity came from, so
+    the run, its rows and its fit record agree on the revisions they read and no
+    revision is read again. A run that reads no revision records no composition.
+
+    Args:
+        scope: The run's resolved scope, whose compositions gain the cells.
+        resolved: The resolution of each labels field of the feature.
+
+    Returns:
+        What the run read of each revision, for ``params.json``, empty for a run
+        that read none.
+    """
+    records = behavior_records(resolved.values())
+    if not records:
+        return ()
+    _add_root_compositions(
+        scope, BEHAVIOR_ROOT, behavior_cells(resolved.values(), scope.entries)
+    )
+    return records
+
+
+def _report_labels_left_out(
+    ctx: JobContext, labels: Mapping[str, ResolvedLabelsSource]
+) -> None:
+    """Record each entry's losses from the revisions the run reads, once for the attempt.
+
+    The counts come from the resolutions the run's identity came from, so they cover
+    the events the run reads and nothing else. One ``labels_left_out`` event goes to
+    the run-log for each entry that loses an event or a frame, whether the entry is
+    computed or served from cache. The opener and the readers record nothing, so an
+    entry that a feature opens several times has one event. The entry still runs on
+    the labels that remain, and the run is not partial.
+
+    Args:
+        ctx: The attempt's context, whose started event precedes the call.
+        labels: The resolution of each labels field of the feature.
+
+    Raises:
+        ValueError: A source reads events and none of them maps to a linked object of
+            the run's tracks variant, or its losses cannot be counted because the
+            tracks variant is not known or a payload is not written.
+    """
+    counted = [source for source in labels.values() if source.reads]
+    for source in counted:
+        source.refuse_unlinked_events()
+    for source in counted:
+        for entry, loss in sorted(source.losses.items()):
+            if not loss.any_lost:
+                continue
+            key, revision = source.revision_of(entry)
+            ctx.labels_left_out(
+                make_entry_key(*entry),
+                revision_key=key,
+                revision=revision,
+                unlinked_events=loss.unlinked_events,
+                self_partner_events=loss.self_partner_events,
+                overlap_frames=loss.overlap_frames,
+            )
 
 
 def _fit_input_record(
@@ -498,6 +582,7 @@ def _fit_input_record(
     resolved: ResolvedScope,
     run_params_now: RunParams | None,
     tags: ResolvedTagTable | None,
+    labels: Mapping[str, ResolvedLabelsSource],
 ) -> tuple[FitEntryInputs, ...] | None:
     """The cells of each entry a fit about to run reads, taken now.
 
@@ -515,6 +600,11 @@ def _fit_input_record(
     from the fits it pins, whose states the record's ``via`` carries. An entry
     the run's inputs no longer hold is left out.
 
+    A fit that reads a behavior revision records the cell the run built from its
+    resolution, for each entry it records, and a scope-free one records each entry
+    of the resolved scope and each sequence of every payload it read. A revision
+    written since is not read again, so an edit after the fit moves the cells.
+
     Args:
         ds: The dataset the run belongs to.
         feature: The feature about to fit, after the ``load_state`` that asked
@@ -523,6 +613,7 @@ def _fit_input_record(
         run_params_now: The run's ``params.json`` document as this invocation
             built it, ``None`` when it could not be built.
         tags: The tag table the run resolved, ``None`` for a run that reads none.
+        labels: The resolution of each labels field of *feature*.
 
     Returns:
         The cells of each entry, sorted by group and sequence, or ``None`` when
@@ -531,18 +622,18 @@ def _fit_input_record(
     if run_params_now is None:
         return None
     read = None if tags is None else _tag_composition_read(feature, tags)
+    reads_revisions = bool(behavior_records(labels.values()))
     reported = reported_fit_entries(feature)
     if reported is not None:
         entries = reported
     elif feature.scope_dependent:
         entries = tuple(sorted(resolved.entries))
-    elif tags is not None and read is not None:
-        entries = tuple(
-            sorted(
-                {(item.group, item.sequence) for item in tags.table.sequences}
-                | set(resolved.entries)
-            )
-        )
+    elif (tags is not None and read is not None) or reads_revisions:
+        named: set[Entry] = set(resolved.entries)
+        if tags is not None and read is not None:
+            named |= {(item.group, item.sequence) for item in tags.table.sequences}
+        named |= behavior_payload_entries(labels.values())
+        entries = tuple(sorted(named))
     else:
         entries = ()
     cells, held = current_entry_cells(
@@ -552,6 +643,9 @@ def _fit_input_record(
         tag_cells=None
         if tags is None or read is None
         else tag_compositions(tags.table, read, entries),
+        behavior_cells=behavior_cells(labels.values(), entries)
+        if reads_revisions
+        else None,
     )
     return tuple(
         FitEntryInputs(group=group, sequence=sequence, cells=cells[(group, sequence)])
@@ -1908,7 +2002,7 @@ def resolve_feature_identity(
     _ = resolve_run_labels(ds, feature, resolved, labels_run_id=labels_run_id)
     tags = feature_tag_read(ds, feature, tag_revision, tag_payload)
     if tags is not None:
-        resolved.label_revisions = (tags[1],)
+        resolved.label_revisions = (*resolved.label_revisions, tags[1])
     run_id, _ = compute_run_id(
         feature,
         frame_start,
@@ -1974,6 +2068,7 @@ def build_run_params_payload(
     asked: Iterable[tuple[str, str]] | None = None,
     asked_all: bool = False,
     tag_read: TagReadRecord | None = None,
+    behavior_reads: Sequence[BehaviorReadRecord] = (),
 ) -> dict[str, object]:
     """The ``params.json`` save payload -- provenance, deliberately not the digest.
 
@@ -2003,6 +2098,10 @@ def build_run_params_payload(
     it named and the origin and number of the revision it read (*tag_read*). A
     status read compares the run's recorded ``tags`` cells with the latest revision
     of that origin.
+
+    ``_scope.behavior_reads`` is written for a run that reads behavior revisions
+    only: what the run read of each (*behavior_reads*). A status read rebuilds the
+    run's ``behavior`` cells from it, over the latest revision of each origin.
 
     ``_resolved`` is which concrete upstream each reference pinned to. The digest
     already covers these (they were pinned before it was computed), so this is the
@@ -2107,6 +2206,11 @@ def build_run_params_payload(
                 for (group, sequence), per_root in sorted(scope.compositions.items())
             },
             **({} if tag_read is None else {"tag_read": tag_read.model_dump()}),
+            **(
+                {"behavior_reads": [record.model_dump() for record in behavior_reads]}
+                if behavior_reads
+                else {}
+            ),
             **(
                 {"labels_content": sorted(scope.labels_content)}
                 if scope.labels_content
@@ -3633,8 +3737,9 @@ def _run_feature_impl(
     tags = feature_tag_read(ds, feature, tag_revision)
     tag_record: TagReadRecord | None = None
     if tags is not None:
-        resolved.label_revisions = (tags[1],)
+        resolved.label_revisions = (*resolved.label_revisions, tags[1])
         tag_record = _record_tag_read(feature, resolved, tags[0])
+    behavior_record = _record_behavior_read(resolved, labels)
 
     # Run ID: content hash of params+inputs+frames (+scope). Attempt-level
     # identity (execution_id, progress, cancel) is deliberately NOT part of it.
@@ -3666,6 +3771,10 @@ def _run_feature_impl(
                 )[:UNMATCHED_SAMPLE]
             ],
         )
+
+    # The losses of each entry from the revisions the run reads, after the attempt's
+    # start and before the run root is made or any entry runs.
+    _report_labels_left_out(ctx, labels)
 
     # The inputs the fit recorded, compared before the run root is made, and a
     # refusal writes nothing. A fit whose inputs changed is fitted again. A refit
@@ -3729,6 +3838,7 @@ def _run_feature_impl(
             asked=asked,
             asked_all=asked_all,
             tag_read=tag_record,
+            behavior_reads=behavior_record,
         )
         run_params_now = RunParams.model_validate(save_payload)
         # One write of the feature's index that changes no row. Under the index's
@@ -4080,6 +4190,7 @@ def _run_feature_impl(
                         resolved,
                         run_params_now,
                         None if tags is None else tags[0],
+                        labels,
                     )
                     bind_fit_root(
                         feature,
@@ -5653,6 +5764,35 @@ def _note_skipped_entry(entry_key: str, exc: EntryRowsMissing) -> None:
     print(f"[load_values] skipping {entry_key!r}: {exc}", file=sys.stderr)
 
 
+class LabelsLeftOutWarning(UserWarning):
+    """An entry reads a behavior revision without some of its events or frames.
+
+    :func:`load_values` issues one for each entry that loses labels, as a run records
+    a ``labels_left_out`` event, so a notebook can filter them apart from other
+    warnings.
+    """
+
+
+def _warn_labels_left_out(resolved: ResolvedLabelsSource) -> None:
+    """Issue one :class:`LabelsLeftOutWarning` for each entry that loses labels."""
+    for entry, loss in sorted(resolved.losses.items()):
+        if not loss.any_lost:
+            continue
+        key, revision = resolved.revision_of(entry)
+        sentence = labels_left_out_sentence(
+            key,
+            revision,
+            loss.unlinked_events,
+            loss.self_partner_events,
+            loss.overlap_frames,
+        )
+        warnings.warn(
+            f"load_values: {make_entry_key(*entry)}: {sentence}",
+            LabelsLeftOutWarning,
+            stacklevel=3,
+        )
+
+
 def load_values(
     ds: Dataset,
     sources: Iterable[ValueSource],
@@ -5676,12 +5816,22 @@ def load_values(
     :class:`~mosaic.core.scope.Scope`. ``None``, the default, covers every entry
     the sources resolve.
 
-    ``tracks_run_id`` names one tracks variant, and is only consulted when a
-    ``TracksColumn`` is among the sources -- that is what puts the ``"tracks"``
-    literal into the synthetic inputs below. Without it a notebook reading a
-    column from a dataset holding two recipes for one sequence would meet the
-    resolver's refusal with no keyword able to answer it. ``labels_run_id`` is the
-    same argument for labels, which this function accepted no answer for at all.
+    ``tracks_run_id`` names the variant of a ``TracksColumn``'s tables and the
+    variant whose links a labels source with ``revisions`` reads, and is consulted
+    when either is among the sources. A ``TracksColumn`` puts the ``"tracks"``
+    literal into the synthetic inputs below, and without the keyword a notebook
+    reading a column from a dataset holding two recipes for one sequence would meet
+    the resolver's refusal with no keyword able to answer it. ``labels_run_id`` is
+    the same argument for the labels index, which this function accepted no answer
+    for at all.
+
+    A source with ``revisions`` reads the ``behavior`` series. Each reference reads
+    its own ``revision``, else the latest indexed one, and the reading is per frame
+    unless the source sets ``behavior``. Its links are those of one tracks variant,
+    taken from the variants that the ``TracksColumn`` and each ``ResultColumn``'s
+    run read. ``tracks_run_id`` picks it, and is refused outside a known set and
+    taken as given for an unknown one. Without it a set of one variant is taken, and
+    two, none or an unknown set is refused.
 
     A labels column holds one label per row, aligned by the row's frame and its
     own individuals (:func:`~mosaic.core.pipeline.loading.labels_for_rows`): a
@@ -5695,9 +5845,18 @@ def load_values(
     the result with a note on standard error, as an entry with a missing output
     is, so no entry's rows lack a column that the others carry.
 
+    An entry that reads a revision without some of its events or frames
+    (:func:`~mosaic.core.revision_labels.entry_losses`) has one
+    :class:`LabelsLeftOutWarning`, which names the entry, the revision's key and
+    number and the counts. The entry still reads the labels that remain.
+
     Raises:
         ValueError: An entry has a label file but its rows have no ``frame``
-            column to align it by.
+            column to align it by; a source with ``revisions`` is refused as
+            :func:`~mosaic.core.pipeline.labels_source.resolve_labels_source` states,
+            the sources read no single tracks variant and ``tracks_run_id`` does
+            not name one, or no event of a revisions source maps to the tracks
+            variant, because none of them is linked in it.
     """
     columns = tuple(sources)
     if not columns:
@@ -5723,13 +5882,27 @@ def load_values(
     labels: dict[int, DependencyLookup] = {}
     label_sources = [s for s in selection.sources if is_labels_source(s)]
     for position, source in enumerate(label_sources):
-        labels[position] = resolve_labels_source(
-            ds,
-            None,
-            f"label source {position}",
-            source,
-            labels_run_id=labels_run_id,
-        ).lookup
+        if reads_revisions(source):
+            resolved = resolve_labels_source(
+                ds,
+                None,
+                f"label source {position}",
+                source,
+                scope=resolved_scope,
+                upstream_runs=resolved_scope.feature_inputs,
+                pinned_tracks_variant=tracks_run_id or None,
+            )
+            resolved.refuse_unlinked_events()
+            _warn_labels_left_out(resolved)
+        else:
+            resolved = resolve_labels_source(
+                ds,
+                None,
+                f"label source {position}",
+                source,
+                labels_run_id=labels_run_id,
+            )
+        labels[position] = resolved.lookup
 
     frames: list[pd.DataFrame] = []
     for key, entry in manifest.items():

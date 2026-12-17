@@ -192,6 +192,16 @@ _TWO_RESULTS: list[object] = [
     {"feature": "heading", "run_id": "0.1-bbbbbbbbbb"},
 ]
 
+_BEHAVIOR_TERM = LabelRevisionTerm(
+    series="behavior",
+    origin_uuid="00000000-0000-0000-0000-000000000001",
+    key="7",
+    digest="9c8b7a6d5e4f3a2b",
+    revision=2,
+    payload_digest="1f2e3d4c5b6a7988",
+)
+"""One revision of the ``behavior`` series, as a resolution records it."""
+
 CASES: tuple[Case, ...] = (
     # --- every default-constructible feature, default everything ---
     *(
@@ -1246,6 +1256,48 @@ CASES: tuple[Case, ...] = (
             ),
         ),
     ),
+    # --- behavior revisions a run read ---
+    #
+    # A source with ``revisions`` leaves ``revisions`` and ``categories`` out of
+    # ``_params``, and the revision enters through its ``_label_revisions`` term
+    # alone. The first two cases differ only in the source's fields and agree, which
+    # is what drops them. A scope-free reader's term covers the categories the run
+    # reads and a scope-dependent reader's also covers each entry of its scope, so
+    # the terms are literals that stand in for what a resolution measures.
+    Case(
+        case_id="label-statistics/behavior-revision",
+        feature="label-statistics",
+        params={
+            "labels": {
+                "kind": "behavior",
+                "revisions": [{"key": "7", "revision": 2}],
+                "categories": [11, 12],
+            }
+        },
+        label_revisions=(_BEHAVIOR_TERM,),
+    ),
+    Case(
+        case_id="label-statistics/behavior-revision-fields-unset",
+        feature="label-statistics",
+        params={"labels": {"kind": "behavior"}},
+        label_revisions=(_BEHAVIOR_TERM,),
+    ),
+    Case(
+        case_id="evaluate-labels/behavior-revision",
+        feature="evaluate-labels",
+        inputs=[{"feature": "xgboost"}],
+        params={
+            "labels": {
+                "kind": "behavior",
+                "remap": {"12": 11},
+                "revisions": [{"key": "7"}],
+            },
+            "perspective": 0,
+            "average_over": [0, 1, 2],
+        },
+        scope=(("test", "s3"),),
+        label_revisions=(replace(_BEHAVIOR_TERM, digest="5a4b3c2d1e0f9a8b"),),
+    ),
     # --- archived analyses: identifiers that must never move ---
     #
     # The delivery document owes a manual re-run of the guppies analysis once per
@@ -1336,6 +1388,19 @@ def test_case_ids_are_unique() -> None:
     """A duplicated case id would silently drop coverage from the golden file."""
     ids = [case.case_id for case in CASES]
     assert len(ids) == len(set(ids)), "duplicate case ids in CASES"
+
+
+def test_a_source_with_and_without_revisions_has_one_identifier() -> None:
+    """``revisions`` and ``categories`` are not hashed: the term carries the revision."""
+    by_id = {case.case_id: case for case in CASES}
+
+    with_fields = _identifier(by_id["label-statistics/behavior-revision"])
+    without = _identifier(by_id["label-statistics/behavior-revision-fields-unset"])
+
+    assert with_fields == without
+    assert with_fields != _identifier(
+        replace(by_id["label-statistics/behavior-revision"], label_revisions=())
+    )
 
 
 @pytest.mark.parametrize(

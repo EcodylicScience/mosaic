@@ -213,6 +213,14 @@ Read a label kind of predictions onto the rows of one input.
 | `predictions` | `PredictionsLabelsSource` | _constructed_ |  | The label kind of predictions read onto the rows, predictions unless set, resolved from labels/<kind>/index.csv, where a {step: <id>} reference names a convert-labels step and pins the variant it writes. |
 | `missing_predictions` | `"null"` \| `"error"` | `"null"` |  | What an entry without a file of the variant writes: null writes its rows without a prediction, and error fails the entry. |
 
+??? note "`LabelRevisionRef`"
+
+    | Parameter | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- |
+    | `key` | `string` | _required_ |  | The revision's key in its label series. |
+    | `origin_uuid` | `string` | `""` |  | The manifest uuid of the dataset the revision was saved in. Needed only when two datasets' revisions share a key; empty matches the one that has it. |
+    | `revision` | `integer` \| `None` | `null` |  | Which revision to read. Left unset, the latest one indexed when the run is named. The number selects and is recorded; only the content it resolves to enters the run identifier. |
+
 ??? note "`PredictionsLabelsSource`"
 
     | Parameter | Type | Default | Constraints | Description |
@@ -221,6 +229,8 @@ Read a label kind of predictions onto the rows of one input.
     | `remap` | `object` \| `None` | `null` |  | Maps a class id of the label file to the id every reader sees, as {file_id: id}. |
     | `mask` | list of `integer` \| `None` | `null` |  | Class ids whose frames are unlabeled, so no step trains on or scores them. |
     | `behavior` | `string` \| `None` | `null` |  | label-predictions reads no behavior and refuses one. Leave it unset. |
+    | `revisions` | list of `LabelRevisionRef` \| `None` | `null` |  | Revisions of the behavior label series to read in place of labels/<kind>, by scoring key. Each is read at its own revision, else at the revision the plan records for its key, else the latest one indexed. Needs a feature that declares the behavior root. |
+    | `categories` | list of `integer` \| `None` | `null` |  | The interval categories of the revisions that the reader learns, by API id. Unset reads every interval category. |
 
 ### `local-order-metrics`
 
@@ -893,6 +903,8 @@ Score a run's predictions or clusters against ground-truth labels.
     | `remap` | `object` \| `None` | `null` |  | Maps a class id of the label file to the id every reader sees, as {file_id: id}. |
     | `mask` | list of `integer` \| `None` | `null` |  | Class ids whose frames are unlabeled, so no step trains on or scores them. |
     | `behavior` | `string` \| `None` | `null` |  | The behavior of a multi_label_v1 file to read as 1, 0 or unlabeled. |
+    | `revisions` | list of `LabelRevisionRef` \| `None` | `null` |  | Revisions of the behavior label series to read in place of labels/<kind>, by scoring key. Each is read at its own revision, else at the revision the plan records for its key, else the latest one indexed. Needs a feature that declares the behavior root. |
+    | `categories` | list of `integer` \| `None` | `null` |  | The interval categories of the revisions that the reader learns, by API id. Unset reads every interval category. |
 
 ??? note "`LabelMapRef`"
 
@@ -906,6 +918,14 @@ Score a run's predictions or clusters against ground-truth labels.
     | `entries_written` | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
     | `load` | `ParquetLoadSpec` | _constructed_ |  | How to load the matched files. |
     | `pattern` | `string` | `"label_map.parquet"` |  | Glob pattern. Auto-derived from load.kind when empty. |
+
+??? note "`LabelRevisionRef`"
+
+    | Parameter | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- |
+    | `key` | `string` | _required_ |  | The revision's key in its label series. |
+    | `origin_uuid` | `string` | `""` |  | The manifest uuid of the dataset the revision was saved in. Needed only when two datasets' revisions share a key; empty matches the one that has it. |
+    | `revision` | `integer` \| `None` | `null` |  | Which revision to read. Left unset, the latest one indexed when the run is named. The number selects and is recorded; only the content it resolves to enters the run identifier. |
 
 ??? note "`ParquetLoadSpec`"
 
@@ -944,6 +964,16 @@ Per-sequence feature measuring a value around each event, per individual.
     | `remap` | `object` \| `None` | `null` |  | Maps a class id of the label file to the id every reader sees, as {file_id: id}. |
     | `mask` | list of `integer` \| `None` | `null` |  | Class ids whose frames are unlabeled, so no step trains on or scores them. |
     | `behavior` | `string` \| `None` | `null` |  | The behavior of a multi_label_v1 file to read as 1, 0 or unlabeled. |
+    | `revisions` | list of `LabelRevisionRef` \| `None` | `null` |  | Revisions of the behavior label series to read in place of labels/<kind>, by scoring key. Each is read at its own revision, else at the revision the plan records for its key, else the latest one indexed. Needs a feature that declares the behavior root. |
+    | `categories` | list of `integer` \| `None` | `null` |  | The interval categories of the revisions that the reader learns, by API id. Unset reads every interval category. |
+
+??? note "`LabelRevisionRef`"
+
+    | Parameter | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- |
+    | `key` | `string` | _required_ |  | The revision's key in its label series. |
+    | `origin_uuid` | `string` | `""` |  | The manifest uuid of the dataset the revision was saved in. Needed only when two datasets' revisions share a key; empty matches the one that has it. |
+    | `revision` | `integer` \| `None` | `null` |  | Which revision to read. Left unset, the latest one indexed when the run is named. The number selects and is recorded; only the content it resolves to enters the run identifier. |
 
 ### `ffgroups-metrics`
 
@@ -1036,7 +1066,7 @@ Per-series behavioural statistics of a label sequence: a fingerprint.
 
 | Parameter | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- |
-| `labels` | `ResultColumn` \| `GroundTruthLabelsSource` | `{"kind": "behavior", "remap": null, "mask": null, "behavior": null}` |  | Where the label sequence comes from. A GroundTruthLabelsSource reads each entry's converted label file from labels/<kind>/, through its segment sidecar when the file carries one. A ResultColumn reads a categorical column of a feature's output: from that feature's run when it names a feature, from this feature's own input when its feature is left empty. |
+| `labels` | `ResultColumn` \| `GroundTruthLabelsSource` | `{"kind": "behavior", "remap": null, "mask": null, "behavior": null, "revisions": null, "categories": null}` |  | Where the label sequence comes from. A GroundTruthLabelsSource reads each entry's converted label file from labels/<kind>/, through its segment sidecar when the file carries one. A ResultColumn reads a categorical column of a feature's output: from that feature's run when it names a feature, from this feature's own input when its feature is left empty. |
 | `states` | list of (`string` \| `integer`) \| `None` | `null` |  | The fixed vocabulary of states, which gives every entry the same columns -- a state an entry never shows reads as zero usage and zero bouts rather than as a missing column. An integer names a label id or a numeric column value, a string a label name or a text column value. Required for a ResultColumn source. Unset for ground truth, it is the label file's label_names in file order, less those in ignore, so it can differ between entries whose files were converted with different vocabularies; a file that declares no label_ids has no vocabulary to default to and is refused. A label or value in neither states nor ignore is refused. A label file's quality_label_ids join ignore, unless states names them. |
 | `fps` | `number` \| `None` | `null` |  | The frame rate that converts bout lengths to seconds and bout counts to rates, the same for every row. Unset, each row lasts the seconds to the next row, read from the input's time column, so a bout across dropped frames lasts what the clock says, and an input without a usable time column is refused. [fps] |
 | `min_bout_frames` | `integer` | `1` | >= `1` | The shortest bout kept. A shorter run or segment is dropped before any statistic is taken: it adds to no usage and no coverage, is no bout, and takes part in no transition. A bout's length is its rows times the entry's frame step, so on a table holding every k-th frame a bout of r rows has length r*k. [frames] |
@@ -1051,6 +1081,16 @@ Per-series behavioural statistics of a label sequence: a fingerprint.
     | `remap` | `object` \| `None` | `null` |  | Maps a class id of the label file to the id every reader sees, as {file_id: id}. |
     | `mask` | list of `integer` \| `None` | `null` |  | Class ids whose frames are unlabeled, so no step trains on or scores them. |
     | `behavior` | `string` \| `None` | `null` |  | The behavior of a multi_label_v1 file to read as 1, 0 or unlabeled. |
+    | `revisions` | list of `LabelRevisionRef` \| `None` | `null` |  | Revisions of the behavior label series to read in place of labels/<kind>, by scoring key. Each is read at its own revision, else at the revision the plan records for its key, else the latest one indexed. Needs a feature that declares the behavior root. |
+    | `categories` | list of `integer` \| `None` | `null` |  | The interval categories of the revisions that the reader learns, by API id. Unset reads every interval category. |
+
+??? note "`LabelRevisionRef`"
+
+    | Parameter | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- |
+    | `key` | `string` | _required_ |  | The revision's key in its label series. |
+    | `origin_uuid` | `string` | `""` |  | The manifest uuid of the dataset the revision was saved in. Needed only when two datasets' revisions share a key; empty matches the one that has it. |
+    | `revision` | `integer` \| `None` | `null` |  | Which revision to read. Left unset, the latest one indexed when the run is named. The number selects and is recorded; only the content it resolves to enters the run identifier. |
 
 ??? note "`ResultColumn`"
 
@@ -1238,6 +1278,16 @@ Calibrate a cross-validated classifier's class probabilities.
     | `remap` | `object` \| `None` | `null` |  | Maps a class id of the label file to the id every reader sees, as {file_id: id}. |
     | `mask` | list of `integer` \| `None` | `null` |  | Class ids whose frames are unlabeled, so no step trains on or scores them. |
     | `behavior` | `string` \| `None` | `null` |  | The behavior of a multi_label_v1 file to read as 1, 0 or unlabeled. |
+    | `revisions` | list of `LabelRevisionRef` \| `None` | `null` |  | Revisions of the behavior label series to read in place of labels/<kind>, by scoring key. Each is read at its own revision, else at the revision the plan records for its key, else the latest one indexed. Needs a feature that declares the behavior root. |
+    | `categories` | list of `integer` \| `None` | `null` |  | The interval categories of the revisions that the reader learns, by API id. Unset reads every interval category. |
+
+??? note "`LabelRevisionRef`"
+
+    | Parameter | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- |
+    | `key` | `string` | _required_ |  | The revision's key in its label series. |
+    | `origin_uuid` | `string` | `""` |  | The manifest uuid of the dataset the revision was saved in. Needed only when two datasets' revisions share a key; empty matches the one that has it. |
+    | `revision` | `integer` \| `None` | `null` |  | Which revision to read. Left unset, the latest one indexed when the run is named. The number selects and is recorded; only the content it resolves to enters the run identifier. |
 
 ### `extract-labeled-templates`
 
@@ -1264,6 +1314,16 @@ Extract labeled, split-annotated templates, writing only the sampled rows.
     | `remap` | `object` \| `None` | `null` |  | Maps a class id of the label file to the id every reader sees, as {file_id: id}. |
     | `mask` | list of `integer` \| `None` | `null` |  | Class ids whose frames are unlabeled, so no step trains on or scores them. |
     | `behavior` | `string` \| `None` | `null` |  | The behavior of a multi_label_v1 file to read as 1, 0 or unlabeled. |
+    | `revisions` | list of `LabelRevisionRef` \| `None` | `null` |  | Revisions of the behavior label series to read in place of labels/<kind>, by scoring key. Each is read at its own revision, else at the revision the plan records for its key, else the latest one indexed. Needs a feature that declares the behavior root. |
+    | `categories` | list of `integer` \| `None` | `null` |  | The interval categories of the revisions that the reader learns, by API id. Unset reads every interval category. |
+
+??? note "`LabelRevisionRef`"
+
+    | Parameter | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- |
+    | `key` | `string` | _required_ |  | The revision's key in its label series. |
+    | `origin_uuid` | `string` | `""` |  | The manifest uuid of the dataset the revision was saved in. Needed only when two datasets' revisions share a key; empty matches the one that has it. |
+    | `revision` | `integer` \| `None` | `null` |  | Which revision to read. Left unset, the latest one indexed when the run is named. The number selects and is recorded; only the content it resolves to enters the run identifier. |
 
 ??? note "`PoolConfig`"
 
@@ -1380,6 +1440,8 @@ FERAL vision-transformer behavior classifier as a pipeline feature.
     | `remap` | `object` \| `None` | `null` |  | Maps a class id of the label file to the id every reader sees, as {file_id: id}. |
     | `mask` | list of `integer` \| `None` | `null` |  | Class ids whose frames are unlabeled, so no step trains on or scores them. |
     | `behavior` | `string` \| `None` | `null` |  | The behavior of a multi_label_v1 file to read as 1, 0 or unlabeled. |
+    | `revisions` | list of `LabelRevisionRef` \| `None` | `null` |  | Revisions of the behavior label series to read in place of labels/<kind>, by scoring key. Each is read at its own revision, else at the revision the plan records for its key, else the latest one indexed. Needs a feature that declares the behavior root. |
+    | `categories` | list of `integer` \| `None` | `null` |  | The interval categories of the revisions that the reader learns, by API id. Unset reads every interval category. |
 
 ??? note "`JoblibLoadSpec`"
 
@@ -1387,6 +1449,14 @@ FERAL vision-transformer behavior classifier as a pipeline feature.
     | --- | --- | --- | --- | --- |
     | `kind` | `"joblib"` | `"joblib"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
     | `key` | `string` \| `None` | `null` |  | Dict key extracted from the loaded object. Unset returns the object as loaded. |
+
+??? note "`LabelRevisionRef`"
+
+    | Parameter | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- |
+    | `key` | `string` | _required_ |  | The revision's key in its label series. |
+    | `origin_uuid` | `string` | `""` |  | The manifest uuid of the dataset the revision was saved in. Needed only when two datasets' revisions share a key; empty matches the one that has it. |
+    | `revision` | `integer` \| `None` | `null` |  | Which revision to read. Left unset, the latest one indexed when the run is named. The number selects and is recorded; only the content it resolves to enters the run identifier. |
 
 ??? note "`LabeledTemplatesRef`"
 
@@ -1433,6 +1503,16 @@ Map each cluster to the behavior class its labeled rows favor.
     | `remap` | `object` \| `None` | `null` |  | Maps a class id of the label file to the id every reader sees, as {file_id: id}. |
     | `mask` | list of `integer` \| `None` | `null` |  | Class ids whose frames are unlabeled, so no step trains on or scores them. |
     | `behavior` | `string` \| `None` | `null` |  | The behavior of a multi_label_v1 file to read as 1, 0 or unlabeled. |
+    | `revisions` | list of `LabelRevisionRef` \| `None` | `null` |  | Revisions of the behavior label series to read in place of labels/<kind>, by scoring key. Each is read at its own revision, else at the revision the plan records for its key, else the latest one indexed. Needs a feature that declares the behavior root. |
+    | `categories` | list of `integer` \| `None` | `null` |  | The interval categories of the revisions that the reader learns, by API id. Unset reads every interval category. |
+
+??? note "`LabelRevisionRef`"
+
+    | Parameter | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- |
+    | `key` | `string` | _required_ |  | The revision's key in its label series. |
+    | `origin_uuid` | `string` | `""` |  | The manifest uuid of the dataset the revision was saved in. Needed only when two datasets' revisions share a key; empty matches the one that has it. |
+    | `revision` | `integer` \| `None` | `null` |  | Which revision to read. Left unset, the latest one indexed when the run is named. The number selects and is recorded; only the content it resolves to enters the run identifier. |
 
 ### `global-identity-dinov2-temporal`
 
@@ -1952,6 +2032,8 @@ Supervised temporal action segmentation via lightning-action.
     | `remap` | `object` \| `None` | `null` |  | Maps a class id of the label file to the id every reader sees, as {file_id: id}. |
     | `mask` | list of `integer` \| `None` | `null` |  | Class ids whose frames are unlabeled, so no step trains on or scores them. |
     | `behavior` | `string` \| `None` | `null` |  | The behavior of a multi_label_v1 file to read as 1, 0 or unlabeled. |
+    | `revisions` | list of `LabelRevisionRef` \| `None` | `null` |  | Revisions of the behavior label series to read in place of labels/<kind>, by scoring key. Each is read at its own revision, else at the revision the plan records for its key, else the latest one indexed. Needs a feature that declares the behavior root. |
+    | `categories` | list of `integer` \| `None` | `null` |  | The interval categories of the revisions that the reader learns, by API id. Unset reads every interval category. |
 
 ??? note "`JoblibLoadSpec`"
 
@@ -1959,6 +2041,14 @@ Supervised temporal action segmentation via lightning-action.
     | --- | --- | --- | --- | --- |
     | `kind` | `"joblib"` | `"joblib"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
     | `key` | `string` \| `None` | `null` |  | Dict key extracted from the loaded object. Unset returns the object as loaded. |
+
+??? note "`LabelRevisionRef`"
+
+    | Parameter | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- |
+    | `key` | `string` | _required_ |  | The revision's key in its label series. |
+    | `origin_uuid` | `string` | `""` |  | The manifest uuid of the dataset the revision was saved in. Needed only when two datasets' revisions share a key; empty matches the one that has it. |
+    | `revision` | `integer` \| `None` | `null` |  | Which revision to read. Left unset, the latest one indexed when the run is named. The number selects and is recorded; only the content it resolves to enters the run identifier. |
 
 ??? note "`LabeledTemplatesRef`"
 
@@ -2045,6 +2135,8 @@ Neural multi-label classifier: one sigmoid output per behavior, and category.
     | `remap` | `object` \| `None` | `null` |  | Maps a class id of the label file to the id every reader sees, as {file_id: id}. |
     | `mask` | list of `integer` \| `None` | `null` |  | Class ids whose frames are unlabeled, so no step trains on or scores them. |
     | `behavior` | `string` \| `None` | `null` |  | The behavior of a multi_label_v1 file to read as 1, 0 or unlabeled. |
+    | `revisions` | list of `LabelRevisionRef` \| `None` | `null` |  | Revisions of the behavior label series to read in place of labels/<kind>, by scoring key. Each is read at its own revision, else at the revision the plan records for its key, else the latest one indexed. Needs a feature that declares the behavior root. |
+    | `categories` | list of `integer` \| `None` | `null` |  | The interval categories of the revisions that the reader learns, by API id. Unset reads every interval category. |
 
 ??? note "`HeadConfig`"
 
@@ -2058,6 +2150,14 @@ Neural multi-label classifier: one sigmoid output per behavior, and category.
     | --- | --- | --- | --- | --- |
     | `kind` | `"joblib"` | `"joblib"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
     | `key` | `string` \| `None` | `null` |  | Dict key extracted from the loaded object. Unset returns the object as loaded. |
+
+??? note "`LabelRevisionRef`"
+
+    | Parameter | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- |
+    | `key` | `string` | _required_ |  | The revision's key in its label series. |
+    | `origin_uuid` | `string` | `""` |  | The manifest uuid of the dataset the revision was saved in. Needed only when two datasets' revisions share a key; empty matches the one that has it. |
+    | `revision` | `integer` \| `None` | `null` |  | Which revision to read. Left unset, the latest one indexed when the run is named. The number selects and is recorded; only the content it resolves to enters the run identifier. |
 
 ??? note "`LabeledTemplatesRef`"
 
@@ -2122,6 +2222,16 @@ Average or blend the class probabilities of several classifier runs.
     | `remap` | `object` \| `None` | `null` |  | Maps a class id of the label file to the id every reader sees, as {file_id: id}. |
     | `mask` | list of `integer` \| `None` | `null` |  | Class ids whose frames are unlabeled, so no step trains on or scores them. |
     | `behavior` | `string` \| `None` | `null` |  | The behavior of a multi_label_v1 file to read as 1, 0 or unlabeled. |
+    | `revisions` | list of `LabelRevisionRef` \| `None` | `null` |  | Revisions of the behavior label series to read in place of labels/<kind>, by scoring key. Each is read at its own revision, else at the revision the plan records for its key, else the latest one indexed. Needs a feature that declares the behavior root. |
+    | `categories` | list of `integer` \| `None` | `null` |  | The interval categories of the revisions that the reader learns, by API id. Unset reads every interval category. |
+
+??? note "`LabelRevisionRef`"
+
+    | Parameter | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- |
+    | `key` | `string` | _required_ |  | The revision's key in its label series. |
+    | `origin_uuid` | `string` | `""` |  | The manifest uuid of the dataset the revision was saved in. Needed only when two datasets' revisions share a key; empty matches the one that has it. |
+    | `revision` | `integer` \| `None` | `null` |  | Which revision to read. Left unset, the latest one indexed when the run is named. The number selects and is recorded; only the content it resolves to enters the run identifier. |
 
 ??? note "`ParquetLoadSpec`"
 
@@ -2198,6 +2308,8 @@ Neural sequence classifier: a registered head on runs of consecutive frames.
     | `remap` | `object` \| `None` | `null` |  | Maps a class id of the label file to the id every reader sees, as {file_id: id}. |
     | `mask` | list of `integer` \| `None` | `null` |  | Class ids whose frames are unlabeled, so no step trains on or scores them. |
     | `behavior` | `string` \| `None` | `null` |  | The behavior of a multi_label_v1 file to read as 1, 0 or unlabeled. |
+    | `revisions` | list of `LabelRevisionRef` \| `None` | `null` |  | Revisions of the behavior label series to read in place of labels/<kind>, by scoring key. Each is read at its own revision, else at the revision the plan records for its key, else the latest one indexed. Needs a feature that declares the behavior root. |
+    | `categories` | list of `integer` \| `None` | `null` |  | The interval categories of the revisions that the reader learns, by API id. Unset reads every interval category. |
 
 ??? note "`HeadConfig`"
 
@@ -2211,6 +2323,14 @@ Neural sequence classifier: a registered head on runs of consecutive frames.
     | --- | --- | --- | --- | --- |
     | `kind` | `"joblib"` | `"joblib"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
     | `key` | `string` \| `None` | `null` |  | Dict key extracted from the loaded object. Unset returns the object as loaded. |
+
+??? note "`LabelRevisionRef`"
+
+    | Parameter | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- |
+    | `key` | `string` | _required_ |  | The revision's key in its label series. |
+    | `origin_uuid` | `string` | `""` |  | The manifest uuid of the dataset the revision was saved in. Needed only when two datasets' revisions share a key; empty matches the one that has it. |
+    | `revision` | `integer` \| `None` | `null` |  | Which revision to read. Left unset, the latest one indexed when the run is named. The number selects and is recorded; only the content it resolves to enters the run identifier. |
 
 ??? note "`LabeledTemplatesRef`"
 
@@ -2277,6 +2397,16 @@ Choose the probability thresholds of a cross-validated classifier.
     | `remap` | `object` \| `None` | `null` |  | Maps a class id of the label file to the id every reader sees, as {file_id: id}. |
     | `mask` | list of `integer` \| `None` | `null` |  | Class ids whose frames are unlabeled, so no step trains on or scores them. |
     | `behavior` | `string` \| `None` | `null` |  | The behavior of a multi_label_v1 file to read as 1, 0 or unlabeled. |
+    | `revisions` | list of `LabelRevisionRef` \| `None` | `null` |  | Revisions of the behavior label series to read in place of labels/<kind>, by scoring key. Each is read at its own revision, else at the revision the plan records for its key, else the latest one indexed. Needs a feature that declares the behavior root. |
+    | `categories` | list of `integer` \| `None` | `null` |  | The interval categories of the revisions that the reader learns, by API id. Unset reads every interval category. |
+
+??? note "`LabelRevisionRef`"
+
+    | Parameter | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- |
+    | `key` | `string` | _required_ |  | The revision's key in its label series. |
+    | `origin_uuid` | `string` | `""` |  | The manifest uuid of the dataset the revision was saved in. Needed only when two datasets' revisions share a key; empty matches the one that has it. |
+    | `revision` | `integer` \| `None` | `null` |  | Which revision to read. Left unset, the latest one indexed when the run is named. The number selects and is recorded; only the content it resolves to enters the run identifier. |
 
 ### `vame`
 

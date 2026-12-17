@@ -12,6 +12,8 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Literal
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 from numpy.typing import NDArray
@@ -205,7 +207,7 @@ def test_the_scored_span_is_an_individual_s_alone_and_a_pair_needs_a_linked_part
         _rows([50], 11, 20, CHASE),
     ), "no row names object 30, whose individual has no link in this variant"
     assert entry_losses(source, read=_read_of(source)) == EntryLosses(
-        unlinked_events=1, self_partner_events=0, overlap_frames=0
+        unlinked_events=1, self_partner_events=0, overlap_frames=0, mapped_events=2
     )
 
 
@@ -423,7 +425,7 @@ def test_an_unselected_category_does_not_overlap_and_its_events_are_not_counted(
         _rows([4, 5], 10, 20, 0),
     )
     assert entry_losses(source, read=_read_of(source)) == EntryLosses(
-        unlinked_events=0, self_partner_events=0, overlap_frames=0
+        unlinked_events=0, self_partner_events=0, overlap_frames=0, mapped_events=1
     ), "the self-partner event of an unselected category is not one the run reads"
 
 
@@ -457,7 +459,7 @@ def test_unlinked_and_self_partner_events_are_left_out_and_counted(
     )
     assert _segments(arrays) == [(2, 3, CHASE, 10, 20)]
     assert entry_losses(source, read=_read_of(source)) == EntryLosses(
-        unlinked_events=2, self_partner_events=1, overlap_frames=0
+        unlinked_events=2, self_partner_events=1, overlap_frames=0, mapped_events=1
     )
 
 
@@ -483,7 +485,7 @@ def test_a_link_in_another_tracks_variant_is_not_read(tmp_path: Path) -> None:
     )
     assert arrays["seg_start_frame"].size == 0
     assert entry_losses(source, read=_read_of(source)) == EntryLosses(
-        unlinked_events=3, self_partner_events=0, overlap_frames=0
+        unlinked_events=3, self_partner_events=0, overlap_frames=0, mapped_events=0
     ), "the point event is not one the run reads"
 
 
@@ -856,7 +858,7 @@ def test_overlapping_bouts_both_stay_and_nothing_is_left_unlabeled(
     assert _scored(arrays) == [(CHASE, 10, 20, 0, 10), (FOLLOW, 10, 20, 0, 10)]
     _ = _file(arrays)
     assert entry_losses(source, read=_read_of(source)) == EntryLosses(
-        unlinked_events=0, self_partner_events=0, overlap_frames=0
+        unlinked_events=0, self_partner_events=0, overlap_frames=0, mapped_events=2
     )
 
 
@@ -981,7 +983,7 @@ def test_unlinked_and_self_partner_events_write_no_bout_and_are_counted(
 
     assert _bouts(arrays) == [(CHASE, 10, 20, 2, 3), (GROOM, 10, -1, 0, 4)]
     assert entry_losses(source, read=_read_of(source)) == EntryLosses(
-        unlinked_events=2, self_partner_events=1, overlap_frames=0
+        unlinked_events=2, self_partner_events=1, overlap_frames=0, mapped_events=2
     )
 
 
@@ -1117,15 +1119,15 @@ def test_the_counts_leave_out_a_category_read_for_its_name_alone(
     assert read.events == (CHASE,)
     assert read.names_only == (FOLLOW,)
     assert entry_losses(source, read=read) == EntryLosses(
-        unlinked_events=1, self_partner_events=0, overlap_frames=0
+        unlinked_events=1, self_partner_events=0, overlap_frames=0, mapped_events=0
     )
     nothing = CategoriesRead(events=(), names_only=())
     assert entry_losses(source, read=nothing) == EntryLosses(
-        unlinked_events=0, self_partner_events=0, overlap_frames=0
+        unlinked_events=0, self_partner_events=0, overlap_frames=0, mapped_events=0
     )
     everything = CategoriesRead(events=selection, names_only=())
     assert entry_losses(source, read=everything) == EntryLosses(
-        unlinked_events=2, self_partner_events=1, overlap_frames=0
+        unlinked_events=2, self_partner_events=1, overlap_frames=0, mapped_events=1
     ), "the reading decides what is counted"
     assert len(open_label_arrays(source)["seg_label"]) == 1, (
         "the file still holds the bout of the category read for its name alone"
@@ -1151,3 +1153,14 @@ def test_the_per_frame_reading_counts_every_selected_category_whatever_is_read(
         source, read=_read_of(source)
     )
     assert entry_losses(source, read=nothing).self_partner_events == 2
+
+
+def test_an_entry_loses_something_when_any_count_is_above_zero() -> None:
+    kept = EntryLosses(
+        unlinked_events=0, self_partner_events=0, overlap_frames=0, mapped_events=3
+    )
+
+    assert not kept.any_lost
+    assert replace(kept, unlinked_events=1).any_lost
+    assert replace(kept, self_partner_events=1).any_lost
+    assert replace(kept, overlap_frames=1).any_lost

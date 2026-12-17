@@ -712,7 +712,7 @@ def _build(ds: Dataset, planned: PlannedStep, plan: Plan, n_threads: int) -> _Re
     # the feature is handed.
     tags = feature_tag_read(ds, feature, _tag_revision(ds, planned, plan))
     if tags is not None:
-        resolved.label_revisions = (tags[1],)
+        resolved.label_revisions = (*resolved.label_revisions, tags[1])
     time_window = TimeWindow(spec.filter_start_time, spec.filter_end_time)
     run_id, _ = compute_run_id(
         feature,

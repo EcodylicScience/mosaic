@@ -46,7 +46,7 @@ from mosaic.core.pipeline.index import (
 )
 from mosaic.core.pipeline.input_join import InputJoin
 from mosaic.core.pipeline.inventory import FeatureRunRef, inventory
-from mosaic.core.pipeline.inventory.params import read_run_params
+from mosaic.core.pipeline.inventory.params import BehaviorReadRecord, read_run_params
 from mosaic.core.pipeline.ops import run_op
 from mosaic.core.pipeline import reconcile as reconcile_module
 from mosaic.core.pipeline.commit import UncommittedRows, refuse_uncommitted_rows
@@ -853,6 +853,32 @@ def test_a_relocated_run_keeps_the_entries_every_invocation_asked_for(
     assert moved["_scope"]["entries"] == [["", "seq_b"]]
     assert moved["_scope"]["asked"] == [["", "seq_a"], ["", "seq_b"]]
     assert moved["_scope"]["asked_all"] is False
+
+
+def test_a_relocated_run_keeps_the_behavior_revisions_it_read(
+    scenario_dataset: Dataset, registered_feature: type[Feature]
+) -> None:
+    """The restamp carries ``_scope.behavior_reads``, from which a status read rebuilds the cells."""
+    del registered_feature
+    ds = scenario_dataset
+    true_run_id = _run(ds)
+    read = BehaviorReadRecord(
+        key="7",
+        origin_uuid="0b7c1d52-aaaa-bbbb-cccc-000000000001",
+        revision=2,
+        categories=[11, 12],
+        tracks_run_id="convert-trex.0.2-1111111111",
+    )
+    params_path = _run_root(ds, true_run_id) / "params.json"
+    recorded = json.loads(params_path.read_text())
+    recorded["_scope"]["behavior_reads"] = [read.model_dump()]
+    params_path.write_text(json.dumps(recorded))
+
+    _, true_root = _fabricate_shifted_run(ds, true_run_id, scheme="5")
+    _ = ds.reconcile(apply=True)
+
+    moved = json.loads((true_root / "params.json").read_text())
+    assert moved["_scope"]["behavior_reads"] == [read.model_dump()]
 
 
 def test_a_relocated_run_keeps_the_neighbors_each_entry_read(
