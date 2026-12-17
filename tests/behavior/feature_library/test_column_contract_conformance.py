@@ -527,6 +527,7 @@ LABELS: dict[str, Callable[[Path, str], Path]] = {
     "label-statistics": _behavior_labels,
     "tune-threshold": _behavior_labels,
     "calibrate-probabilities": _behavior_labels,
+    "overlay": _behavior_labels,
 }
 """The labels file that a feature reads, where it is not the ``id_tags`` one."""
 
