@@ -48,7 +48,6 @@ from mosaic.cli._io import (
     RunScopeOption,
     RunSequencesOption,
     WorkersOption,
-    choices_tag_table,
     command_line_params,
     command_line_scope,
     parallel_settings,
@@ -59,9 +58,8 @@ from mosaic.cli._io import (
     load_json_arg,
     log,
     refuse_scope_named_twice,
-    resolve_scope_choice,
+    resolve_choices,
     stdout_to_stderr,
-    scope_choice_refusals,
     with_command_line_scope,
 )
 from mosaic.cli._render import render_kv
@@ -339,9 +337,9 @@ def run_command(
     # The --feature arm and the --kind arm read one selector. A tag selection is
     # lowered against the revision that the feature run then reads.
     scope_choice = command_line_scope(entries, groups, sequences, scope_json)
-    with scope_choice_refusals(as_json=as_json):
-        tags = choices_tag_table(ds, scope_choice, {})
-        scope = resolve_scope_choice(ds, scope_choice, tags=tags)
+    chosen = resolve_choices(ds, scope_choice, None, as_json=as_json)
+    scope = chosen.scope
+    assert scope is not None
 
     exec_id = execution_id or new_execution_id()
     token = CancelToken()
@@ -429,7 +427,7 @@ def run_command(
                     refit=refit,
                     tracks_run_id=tracks_run_id,
                     labels_run_id=labels_run_id,
-                    tag_revision=None if tags is None else tags.ref,
+                    tag_revision=chosen.tag_revision,
                     execution_id=exec_id,
                     owner=owner,
                     cancel_token=token,

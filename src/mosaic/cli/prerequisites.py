@@ -26,16 +26,14 @@ from mosaic.cli._io import (
     RunParamsOption,
     RunScopeOption,
     RunSequencesOption,
-    choices_tag_table,
     command_line_params,
     command_line_scope,
     emit_json,
     fail,
     fail_classified,
     refuse_scope_named_twice,
-    resolve_scope_choice,
+    resolve_choices,
     stdout_to_stderr,
-    scope_choice_refusals,
     with_command_line_scope,
 )
 from mosaic.core.pipeline.run_commands import mosaic_run_command
@@ -146,10 +144,8 @@ def prerequisites_command(
     ds = load_dataset(manifest, read_only=True)
     params_dict = command_line_params(params)
     scope_choice = command_line_scope(entries, groups, sequences, scope_json)
-    with scope_choice_refusals(as_json=as_json):
-        scope = resolve_scope_choice(
-            ds, scope_choice, tags=choices_tag_table(ds, scope_choice, {})
-        )
+    scope = resolve_choices(ds, scope_choice, None, as_json=as_json).scope
+    assert scope is not None
     register_ops()
     try:
         op = registered_op(kind)

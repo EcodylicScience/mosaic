@@ -12,7 +12,10 @@ from mosaic.cli import app
 import mosaic.core.pipeline.parallelism as parallelism
 from mosaic.core.dataset import ConversionOutcome, Dataset
 from mosaic.core.pipeline.parallelism import ParallelSettings
+from mosaic.core.pipeline.tracks_index import read_tracks_index
+from mosaic.core.selections import save_selection
 from tests.helpers import (
+    MediaClip,
     copy_dataset,
     calms21_dataset,
     fail_calms21_sequence,
@@ -22,6 +25,7 @@ from tests.helpers import (
     tracks_index_rows,
     tree_bytes,
     write_calms21_npy,
+    write_media_index,
     write_trex_npz,
 )
 
@@ -302,3 +306,193 @@ def test_convert_tracks_with_workers_writes_what_one_worker_writes(
     assert tree_bytes(together.get_root("tracks")) == tree_bytes(
         alone.get_root("tracks")
     )
+
+
+# --- the scope options ------------------------------------------------------
+
+
+def _scoped_dataset(tmp_path: Path) -> Dataset:
+    """Three entries in two groups: ``train`` holds s1 and s2, ``test`` holds s3."""
+    return calms21_dataset(
+        tmp_path / "ds", {"train": {"a": {"s1": 4, "s2": 4}}, "test": {"a": {"s3": 4}}}
+    )
+
+
+def _converted_entries(ds: Dataset) -> list[tuple[str, str]]:
+    index = read_tracks_index(ds)
+    return sorted(zip(index["group"], index["sequence"], strict=True))
+
+
+def test_convert_tracks_entries_converts_only_the_entries_it_names(
+    tmp_path: Path,
+) -> None:
+    ds = _scoped_dataset(tmp_path)
+
+    payload = invoke_json(
+        [
+            "convert-tracks",
+            "-m",
+            str(ds.manifest_path),
+            "--entries",
+            "train:s2",
+            "--entries",
+            "test:s3",
+            "--json",
+        ]
+    )
+
+    assert payload["status"] == "ok"
+    assert payload["converted"] == 2
+    assert _converted_entries(ds) == [("test", "s3"), ("train", "s2")]
+
+
+def test_convert_tracks_groups_converts_every_entry_of_the_group(
+    tmp_path: Path,
+) -> None:
+    ds = _scoped_dataset(tmp_path)
+
+    payload = invoke_json(
+        ["convert-tracks", "-m", str(ds.manifest_path), "--groups", "train", "--json"]
+    )
+
+    assert payload["converted"] == 2
+    assert _converted_entries(ds) == [("train", "s1"), ("train", "s2")]
+
+
+def test_convert_tracks_sequences_converts_the_sequence_of_every_group(
+    tmp_path: Path,
+) -> None:
+    ds = _scoped_dataset(tmp_path)
+
+    payload = invoke_json(
+        ["convert-tracks", "-m", str(ds.manifest_path), "--sequences", "s3", "--json"]
+    )
+
+    assert payload["converted"] == 1
+    assert _converted_entries(ds) == [("test", "s3")]
+
+
+def test_convert_tracks_takes_a_saved_selection(tmp_path: Path) -> None:
+    """A selection holds converted entries only, so the run overwrites what it names."""
+    ds = _scoped_dataset(tmp_path)
+    assert ds.convert_all_tracks().converted == 3
+    _ = save_selection(ds, "pair", [("train", "s1"), ("test", "s3")])
+
+    payload = invoke_json(
+        [
+            "convert-tracks",
+            "-m",
+            str(ds.manifest_path),
+            "--entries",
+            "@pair",
+            "--overwrite",
+            "--json",
+        ]
+    )
+
+    assert (payload["converted"], payload["written"]) == (2, 2)
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [
+        ["--entries", "train:nope"],
+        ["--groups", "nope"],
+        ["--sequences", "nope"],
+        ["--groups", "test", "--sequences", "s1"],
+    ],
+    ids=["entries", "groups", "sequences", "cross-product"],
+)
+def test_convert_tracks_refuses_a_selection_that_names_no_raw_row(
+    tmp_path: Path, scope: list[str]
+) -> None:
+    ds = _scoped_dataset(tmp_path)
+
+    result = CliRunner().invoke(
+        app, ["convert-tracks", "-m", str(ds.manifest_path), *scope]
+    )
+
+    assert result.exit_code != 0
+    assert "names no entry" in result.stderr
+    assert not (ds.get_root("tracks") / "index.csv").exists()
+
+
+def test_convert_tracks_json_reports_a_selection_of_no_raw_row_as_an_envelope(
+    tmp_path: Path,
+) -> None:
+    ds = _scoped_dataset(tmp_path)
+
+    result = CliRunner().invoke(
+        app,
+        [
+            "convert-tracks",
+            "-m",
+            str(ds.manifest_path),
+            "--groups",
+            "nope",
+            "--json",
+        ],
+    )
+
+    assert result.exit_code == 1
+    envelope = json.loads(result.stdout)
+    assert envelope["kind"] == "invalid"
+    assert "The scope names no entry" in envelope["message"]
+    assert "--entries" in envelope["message"]
+    assert "--scope" not in envelope["message"]
+
+
+def test_convert_tracks_refuses_an_unknown_saved_selection(tmp_path: Path) -> None:
+    ds = _scoped_dataset(tmp_path)
+
+    result = CliRunner().invoke(
+        app, ["convert-tracks", "-m", str(ds.manifest_path), "--entries", "@missing"]
+    )
+
+    assert result.exit_code != 0
+    assert "missing" in result.stderr
+
+
+def test_a_scoped_conversion_does_not_call_the_entries_it_left_out_superseded(
+    tmp_path: Path,
+) -> None:
+    ds = calms21_dataset(tmp_path / "ds", {"train": {"a": {"s1": 4, "s2": 4}}})
+    base = ["convert-tracks", "-m", str(ds.manifest_path)]
+    _ = invoke_json([*base, "--json"])
+    write_calms21_npy(ds.base_dir / "raw" / "train.npy", {"a": {"s1": 4}})
+    _ = ds.scan_tracks()
+
+    scoped = CliRunner().invoke(app, [*base, "--entries", "train:s1"])
+    whole = CliRunner().invoke(app, base)
+
+    assert "claimed by no current raw source" not in scoped.stderr
+    assert "claimed by no current raw source" in whole.stderr
+
+
+def test_convert_tracks_reports_partial_for_an_entry_past_its_frame_bound(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    ds.meta["fps_default"] = 30.0
+    clips = [
+        MediaClip(sequence=name, filename=f"{name}.mp4", frame_count=6)
+        for name in ("fits", "toolong")
+    ]
+    write_media_index(ds, clips)
+    raw = ds.base_dir / "raw"
+    write_trex_npz(raw / "fits_fish0.npz", n=6)
+    write_trex_npz(raw / "toolong_fish0.npz", n=12)
+    _ = ds.index_tracks_raw([raw], patterns=["*.npz"], src_format="trex_npz")
+
+    result = CliRunner().invoke(
+        app, ["convert-tracks", "-m", str(ds.manifest_path), "--json"]
+    )
+
+    assert result.exit_code == 0, result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["status"] == "partial"
+    assert (payload["converted"], payload["failed"]) == (1, 1)
+    (failure,) = payload["failed_entries"]
+    assert failure["entry"] == {"group": "", "sequence": "toolong"}
+    assert "recorded 6 frames" in failure["error"]
+    assert _converted_entries(ds) == [("", "fits")]

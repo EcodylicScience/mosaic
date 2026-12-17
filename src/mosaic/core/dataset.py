@@ -12919,7 +12919,7 @@ class Dataset:
                 when the scope selects it, and a file that names none converts the
                 sequences of it that the scope selects. None converts every entry,
                 and a scope that selects no entry of the raw sources raises
-                ``ValueError``.
+                :class:`~mosaic.core.pipeline.ops.ScopeRefused`, a ``ValueError``.
             progress: Called as ``progress(done, total)`` with the raw rows handled so
                 far.
             cancel_check: Called before each raw row or merged sequence. It stops the
@@ -13210,11 +13210,13 @@ class Dataset:
             self._warn_superseded_entries(covered, present)
         elif not covered and not failures:
             of_format = "" if source_format is None else f" of format {source_format}"
+            from mosaic.core.pipeline.ops import ScopeRefused
+
             msg = (
                 f"The scope names no entry{of_format} in tracks_raw/index.csv: "
                 f"{scope.model_dump(exclude_none=True)}."
             )
-            raise ValueError(msg)
+            raise ScopeRefused(msg)
         outcome = ConversionOutcome(
             converted=sum(
                 1 for entry in covered if make_entry_key(*entry) not in unconverted

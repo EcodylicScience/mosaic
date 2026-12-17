@@ -12,15 +12,28 @@ from mosaic.cli._io import (
     AdmissionMarginOption,
     MinFreeMemoryOption,
     ParallelModeOption,
+    RunEntriesOption,
+    RunGroupsOption,
+    RunSequencesOption,
     WorkersOption,
+    command_line_scope,
     emit_json,
     fail,
+    fail_classified,
     failure_json,
     load_json_arg,
     parallel_settings,
+    resolve_choices,
     stdout_to_stderr,
+    with_command_line_scope,
 )
 from mosaic.core.pipeline.parallelism import effective_parallel
+
+_SCOPE_FLAGS_REMEDY = (
+    "--entries group:sequence (repeatable), or --groups / --sequences, which "
+    "combine as a cross product. Omit them all to cover everything."
+)
+"""How to name a scope with this command's flags, appended to a scope refusal."""
 
 
 def convert_tracks_command(
@@ -78,6 +91,9 @@ def convert_tracks_command(
             ),
         ),
     ] = False,
+    groups: RunGroupsOption = None,
+    sequences: RunSequencesOption = None,
+    entries: RunEntriesOption = None,
     workers: WorkersOption = None,
     parallel_mode: ParallelModeOption = None,
     min_free_memory_fraction: MinFreeMemoryOption = 0.0,
@@ -86,8 +102,13 @@ def convert_tracks_command(
         bool, typer.Option("--json", help="Emit the result as JSON.")
     ] = False,
 ) -> None:
-    """Convert all raw tracks into schema-valid parquet under tracks/."""
+    """Convert raw tracks into schema-valid parquet under tracks/.
+
+    Converts every raw row, or with --entries, --groups or --sequences only the
+    entries they name, read against the raw index.
+    """
     from mosaic.core.pipeline.convert_ops import ConvertTracksOp
+    from mosaic.core.pipeline.ops import ScopeRefused
 
     parallel = effective_parallel(
         parallel_settings(
@@ -96,6 +117,9 @@ def convert_tracks_command(
         parallelizable=ConvertTracksOp.parallelizable,
     )
     ds = load_dataset(manifest)
+    scope_choice = command_line_scope(entries, groups, sequences, None)
+    scope = resolve_choices(ds, scope_choice, None, as_json=as_json).scope
+    assert scope is not None
     params_value = load_json_arg(params)
     params_dict: dict[str, object] | None = None
     if params_value is not None:
@@ -116,8 +140,12 @@ def convert_tracks_command(
                 merge_per_sequence=merge_per_sequence,
                 group_from=group_from,
                 source_format=source_format,
+                scope=None if scope.is_unset else scope,
                 parallel=parallel,
             )
+    except ScopeRefused as refusal:
+        message = with_command_line_scope(str(refusal), _SCOPE_FLAGS_REMEDY)
+        fail_classified(refusal, as_json=as_json, message=message)
     except Exception as exc:  # noqa: BLE001 - surface conversion errors cleanly
         fail(f"convert-tracks failed: {exc}")
     status = "failed" if outcome.lost_everything else "ok" if outcome.ok else "partial"
