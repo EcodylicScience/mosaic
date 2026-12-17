@@ -8,7 +8,6 @@ attempt finishes with the rest, and a rerun converts only what is missing.
 from __future__ import annotations
 
 import functools
-import hashlib
 import json
 import os
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -63,6 +62,8 @@ from mosaic.core.pipeline.tracks_raw_index import (
 from mosaic.core.recording import OrderFacts
 from mosaic.core.scope import Scope
 from tests.helpers import (
+    md5_of,
+    tracks_raw_index_path,
     tables_on_disk,
     SLEAP_FORMAT,
     BATCH,
@@ -739,16 +740,8 @@ def test_a_key_the_converter_does_not_declare_is_refused(
 SLEAP_NAME = "t.h5"
 
 
-def _md5_of(path: Path) -> str:
-    return hashlib.md5(path.read_bytes()).hexdigest()
-
-
-def _raw_index(ds: Dataset) -> Path:
-    return ds.get_root("tracks_raw") / "index.csv"
-
-
 def _raw_digests(ds: Dataset) -> list[str]:
-    return [row["md5"] for row in read_tracks_raw_index(_raw_index(ds))]
+    return [row["md5"] for row in read_tracks_raw_index(tracks_raw_index_path(ds))]
 
 
 def _composition_of(digest: str, name: str = SLEAP_NAME) -> str:
@@ -764,7 +757,7 @@ def _recorded_compositions(ds: Dataset) -> list[str]:
 
 
 def hashed_by_md5(paths: Sequence[Path]) -> dict[Path, str]:
-    return {path.resolve(): _md5_of(path) for path in paths}
+    return {path.resolve(): md5_of(path) for path in paths}
 
 
 def _moved_past_the_scan(path: Path) -> None:
@@ -783,7 +776,7 @@ def test_a_conversion_fills_the_digests_of_rows_written_without_them(
     outcome = ds.convert_all_tracks(source_format=SLEAP_FORMAT)
 
     assert outcome.converted == 1
-    digest = _md5_of(source)
+    digest = md5_of(source)
     assert _raw_digests(ds) == [digest]
     composition = _composition_of(digest)
     assert _recorded_compositions(ds) == [composition]
@@ -803,22 +796,22 @@ def test_a_conversion_fills_the_blank_companion_digests_of_a_tracktor_row(
         src_format="tracktor_corrected_tsv",
         compute_md5=False,
     )
-    (blank,) = read_tracks_raw_index(_raw_index(ds))
+    (blank,) = read_tracks_raw_index(tracks_raw_index_path(ds))
     assert blank["md5"] == ""
     assert '"md5":""' in blank["companions"]
 
     assert ds.convert_all_tracks().failed == 0
 
-    (filled,) = read_tracks_raw_index(_raw_index(ds))
-    assert filled["md5"] == _md5_of(recording.tsv)
-    assert f'"md5":"{_md5_of(recording.csv)}"' in filled["companions"]
+    (filled,) = read_tracks_raw_index(tracks_raw_index_path(ds))
+    assert filled["md5"] == md5_of(recording.tsv)
+    assert f'"md5":"{md5_of(recording.csv)}"' in filled["companions"]
     expected = tracks_raw_composition(
         [
             SourceMember(
-                name=recording.tsv.name, digest=_md5_of(recording.tsv), algo="md5"
+                name=recording.tsv.name, digest=md5_of(recording.tsv), algo="md5"
             ),
             SourceMember(
-                name=recording.csv.name, digest=_md5_of(recording.csv), algo="md5"
+                name=recording.csv.name, digest=md5_of(recording.csv), algo="md5"
             ),
         ]
     ).digest
@@ -894,7 +887,8 @@ def test_a_scoped_conversion_hashes_only_the_files_of_its_entries(
     _ = ds.convert_all_tracks(source_format=SLEAP_FORMAT, scope=Scope(sequences=["a"]))
 
     filled = {
-        row["sequence"]: row["md5"] for row in read_tracks_raw_index(_raw_index(ds))
+        row["sequence"]: row["md5"]
+        for row in read_tracks_raw_index(tracks_raw_index_path(ds))
     }
     assert filled["a"] != ""
     assert filled["b"] == ""
@@ -939,7 +933,7 @@ def test_rewriting_an_entrys_rows_over_a_different_file_reconverts_its_table(
     outcome = ds.convert_all_tracks(source_format=SLEAP_FORMAT)
 
     assert outcome.current == 0
-    assert _recorded_compositions(ds) == [_composition_of(_md5_of(second_file))]
+    assert _recorded_compositions(ds) == [_composition_of(md5_of(second_file))]
     assert _recorded_compositions(ds) != [first]
 
 
@@ -967,12 +961,12 @@ def test_a_direct_caller_of_convert_track_file_gets_the_composition_of_the_rows_
     ds = sleap_import_dataset(tmp_path / "ds")
     source = write_sleap_import(ds, "a")
     _ = ds.convert_all_tracks(source_format=SLEAP_FORMAT)
-    (row,) = read_tracks_raw_index(_raw_index(ds))
+    (row,) = read_tracks_raw_index(tracks_raw_index_path(ds))
 
     outcome = ds.convert_track_file(pd.Series(row), {}, overwrite=True)
 
     (table,) = outcome.tables
-    assert table.row.consumed_composition == _composition_of(_md5_of(source))
+    assert table.row.consumed_composition == _composition_of(md5_of(source))
 
 
 def test_convert_one_track_fills_the_digest_of_the_row_it_is_handed(
@@ -980,12 +974,12 @@ def test_convert_one_track_fills_the_digest_of_the_row_it_is_handed(
 ) -> None:
     ds = sleap_import_dataset(tmp_path / "ds")
     source = write_sleap_import(ds, "a")
-    (row,) = read_tracks_raw_index(_raw_index(ds))
+    (row,) = read_tracks_raw_index(tracks_raw_index_path(ds))
 
     _ = ds.convert_one_track(pd.Series(row))
 
-    assert _raw_digests(ds) == [_md5_of(source)]
-    assert _recorded_compositions(ds) == [_composition_of(_md5_of(source))]
+    assert _raw_digests(ds) == [md5_of(source)]
+    assert _recorded_compositions(ds) == [_composition_of(md5_of(source))]
 
 
 def test_a_merged_entry_records_the_composition_of_all_its_files(
@@ -1005,12 +999,12 @@ def test_a_merged_entry_records_the_composition_of_all_its_files(
 
     expected = tracks_raw_composition(
         [
-            SourceMember(name=file.name, digest=_md5_of(file), algo="md5")
+            SourceMember(name=file.name, digest=md5_of(file), algo="md5")
             for file in files
         ]
     ).digest
     assert expected
-    assert _raw_digests(ds) == [_md5_of(file) for file in files]
+    assert _raw_digests(ds) == [md5_of(file) for file in files]
     assert _recorded_compositions(ds) == [expected]
 
 
@@ -1056,7 +1050,7 @@ def test_a_raw_file_replaced_during_a_merged_conversion_leaves_the_earlier_compo
     )
     earlier = tracks_raw_composition(
         [
-            SourceMember(name=file.name, digest=_md5_of(file), algo="md5")
+            SourceMember(name=file.name, digest=md5_of(file), algo="md5")
             for file in files
         ]
     ).digest
@@ -1293,7 +1287,7 @@ def _imported(tmp_path: Path) -> _Imports:
 def _raw_files(ds: Dataset) -> list[str]:
     return sorted(
         ds.resolve_path(row["abs_path"]).name
-        for row in read_tracks_raw_index(_raw_index(ds))
+        for row in read_tracks_raw_index(tracks_raw_index_path(ds))
     )
 
 
@@ -1424,7 +1418,7 @@ def test_the_raw_rows_are_written_before_the_tracks_rows(
 
     _ = ds.drop_raw_tracks([imports.sleap_a.parent])
 
-    assert written == [_raw_index(ds), tracks_index_path(ds)]
+    assert written == [tracks_raw_index_path(ds), tracks_index_path(ds)]
 
 
 def test_a_removal_stopped_after_the_raw_rows_is_completed_by_the_next_call(
@@ -1573,7 +1567,7 @@ def test_a_removal_in_an_attempt_is_refused_and_writes_nothing(
     imports = _imported(tmp_path)
     ds = imports.ds
     files = [
-        _raw_index(ds),
+        tracks_raw_index_path(ds),
         tracks_index_path(ds),
         ds.get_root("tracks_raw") / "sequences.csv",
     ]

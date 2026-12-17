@@ -507,8 +507,8 @@ def _make_corrected_sleap_variant(
 ) -> str:
     """A SLEAP variant converted from a promoted correction of *revision*.
 
-    The variant's ``params.json`` holds the revision when *recorded* is true, and is
-    the file a release before the record wrote when it is false.
+    The variant's ``params.json`` holds the revision when *recorded* is true, and
+    records none when it is false.
     """
     source = tmp_path / "raw" / f"corrected.rev{revision}.h5"
     source.parent.mkdir(exist_ok=True)

@@ -505,7 +505,7 @@ def _recorded_cell(ds: Dataset, result: Result, sequence: str) -> str:
 def _recomputed(
     err: str, sequences: Sequence[str] = ("seq_a", "seq_b"), group: str = ""
 ) -> set[str]:
-    """The sequences of *sequences* in *group* that a run refused to serve from its cache."""
+    """The sequences in *group* that a run refused to serve from its cache."""
     return {
         sequence
         for sequence in sequences
@@ -2426,7 +2426,7 @@ class TestDriftedMediaOfAConversion:
 
 
 COMPOSITION = "comp-x"
-"""The source composition that the rows of :class:`TestTheMediaAConversionNamesInTheCell` record."""
+"""The source composition that the rows of the media-in-the-cell tests record."""
 
 TRACKER = "tracktor-bbbbbbbbbb"
 """A tracks variant of a tracker, whose row is no conversion row."""
@@ -2558,7 +2558,7 @@ def _timed_variant(ds: Dataset) -> str:
 
 
 class TestAFeatureOverATimedConversion:
-    """A feature over a re-timed table recomputes, and one over an unchanged table does not."""
+    """A feature over a re-timed table recomputes, an unchanged one does not."""
 
     SEQUENCES = ("s1", "s2")
 
@@ -2645,7 +2645,8 @@ class TestAFeatureOverATimedConversion:
         assert ds.convert_all_tracks().ok
         variant = _timed_variant(ds)
         before = tracks_compositions(ds, (variant,))[("rec", "s2")]
-        # The row as the release before this one wrote it: no media, no first frame.
+        # A row without a media cell or a first frame, as conversions wrote before they
+        # recorded media.
         set_tracks_cell(ds, "consumed_media_composition", "")
         set_tracks_cell(ds, "first_frame", "")
         _ = run_feature(ds, _Upstream(), tracks_run_id=variant)
@@ -2679,7 +2680,7 @@ class TestADeletedImport:
 
     @staticmethod
     def _imports(tmp_path: Path) -> tuple[Dataset, Path, str]:
-        """Two SLEAP imports converted into one variant. Returns the first's file too."""
+        """Two SLEAP imports converted into one variant, and the first's file."""
         ds = make_dataset(tmp_path / "ds")
         ds.meta["fps_default"] = 30.0
         ds.save()

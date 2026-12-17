@@ -622,8 +622,8 @@ def _awaiting_conversion(plan: Plan, planned: PlannedStep) -> frozenset[Entry]:
     file that names no sequence, when the step's scope could select an entry of
     it: only reading such a file lists its entries, so the step is measured
     over the file. The plan measured each conversion once
-    (:attr:`~.plan.Plan.conversion_lost` and
-    :attr:`~.plan.Plan.conversion_unnamed`), so this reads no raw row.
+    (:attr:`~.plan.Plan.conversion_lost` and :attr:`~.plan.Plan.conversion_unnamed`),
+    so this reads no raw row.
     """
     if not plan.conversion_lost and not plan.conversion_unnamed:
         return frozenset()

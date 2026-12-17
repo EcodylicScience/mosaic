@@ -14,7 +14,6 @@ manifest resolves to the manifest path rather than its parent.
 
 import dataclasses
 import fnmatch
-import hashlib
 import os
 import re
 import subprocess
@@ -79,6 +78,7 @@ from mosaic.core.pipeline.tracks_raw_index import (
 )
 
 from tests.helpers import (
+    md5_of,
     SLEAP_FORMAT,
     BATCH,
     RAW_STAMP,
@@ -1595,10 +1595,6 @@ RAW_NAME = f"{TRACKTOR_STEM}_tracked.csv"
 CORRECTED_NAME = f"{TRACKTOR_STEM}_tracked_fixed_final.tsv"
 
 
-def _md5_of(path: Path) -> str:
-    return hashlib.md5(path.read_bytes()).hexdigest()
-
-
 def _companions_in(
     ds: Dataset, root: str = "tracks_raw"
 ) -> dict[str, tuple[CompanionRecord, ...]]:
@@ -1848,10 +1844,10 @@ def test_a_scan_records_each_companion_of_a_tracktor_table(tmp_path: Path) -> No
 
     assert record.name == CORRECTED_NAME
     assert record.size_bytes == recording.tsv.stat().st_size
-    assert record.md5 == _md5_of(recording.tsv)
+    assert record.md5 == md5_of(recording.tsv)
     members = [
-        SourceMember(name=RAW_NAME, digest=_md5_of(recording.csv), algo="md5"),
-        SourceMember(name=CORRECTED_NAME, digest=_md5_of(recording.tsv), algo="md5"),
+        SourceMember(name=RAW_NAME, digest=md5_of(recording.csv), algo="md5"),
+        SourceMember(name=CORRECTED_NAME, digest=md5_of(recording.tsv), algo="md5"),
     ]
     (composition,) = read_sequence_index(ds, "tracks_raw")["composition"]
     assert composition == tracks_raw_composition(members).digest
@@ -1883,7 +1879,7 @@ def _hashed(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
     def counted(path: Path, chunk: int = 1 << 20) -> str:
         names.append(path.name)
-        return _md5_of(path)
+        return md5_of(path)
 
     monkeypatch.setattr("mosaic.core.dataset._md5", counted)
     return names
@@ -1928,7 +1924,7 @@ def test_a_companions_digest_is_recomputed_when_its_size_or_mtime_moves(
 
     assert names == [CORRECTED_NAME]
     (record,) = _companions_in(ds)[RAW_NAME]
-    assert record.md5 == _md5_of(recording.tsv)
+    assert record.md5 == md5_of(recording.tsv)
 
 
 def test_a_companion_is_one_member_per_name_within_a_merged_sequence() -> None:
@@ -1980,7 +1976,7 @@ def test_calms21_and_trex_compositions_are_those_of_their_own_files(
             [
                 SourceMember(
                     name=f"alpha_fish{n}.npz",
-                    digest=_md5_of(source_a / f"alpha_fish{n}.npz"),
+                    digest=md5_of(source_a / f"alpha_fish{n}.npz"),
                     algo="md5",
                 )
                 for n in (0, 1)
@@ -1991,7 +1987,7 @@ def test_calms21_and_trex_compositions_are_those_of_their_own_files(
                 [
                     SourceMember(
                         name=f"{name}.npy",
-                        digest=_md5_of(source_b / f"{name}.npy"),
+                        digest=md5_of(source_b / f"{name}.npy"),
                         algo="md5",
                     )
                 ]
@@ -2032,7 +2028,7 @@ def test_write_tracks_raw_index_records_the_companions_of_its_scopes_format(
 
     found = _companions_in(ds)
     assert [record.name for record in found[RAW_NAME]] == [CORRECTED_NAME]
-    assert found[RAW_NAME][0].md5 == _md5_of(recording.tsv)
+    assert found[RAW_NAME][0].md5 == md5_of(recording.tsv)
     assert found["x.npz"] == ()
 
 
@@ -2097,7 +2093,7 @@ def test_the_digests_do_not_depend_on_the_order_the_workers_finish(
     def slower_for_earlier_names(path: Path, chunk: int = 1 << 20) -> str:
         time.sleep(0.01 * (len(ranked) - ranked.index(path.name)))
         finished.append(path.name)
-        return _md5_of(path)
+        return md5_of(path)
 
     monkeypatch.setattr("mosaic.core.dataset._md5", slower_for_earlier_names)
 
@@ -2115,7 +2111,7 @@ def test_workers_hash_in_threads_of_the_scan(
 
     def noting(path: Path, chunk: int = 1 << 20) -> str:
         threads.add(threading.get_ident())
-        return _md5_of(path)
+        return md5_of(path)
 
     monkeypatch.setattr("mosaic.core.dataset._md5", noting)
 
@@ -2183,7 +2179,7 @@ def test_write_tracks_raw_index_hashes_each_file_once_and_carries_it_after(
 
     assert sorted(names) == sorted([RAW_NAME, CORRECTED_NAME])
     (record,) = _companions_in(ds)[RAW_NAME]
-    assert record.md5 == _md5_of(recording.tsv)
+    assert record.md5 == md5_of(recording.tsv)
     names.clear()
 
     _ = ds.write_tracks_raw_index([scope], patterns=["*_tracked.csv"])
@@ -2220,7 +2216,7 @@ def test_a_companion_that_is_a_symlink_is_hashed_through_to_its_target(
 
     (record,) = _companions_in(ds)[RAW_NAME]
     assert record.name == CORRECTED_NAME
-    assert record.md5 == _md5_of(target)
+    assert record.md5 == md5_of(target)
 
 
 def test_write_tracks_raw_index_hashes_a_companion_that_is_a_symlink(
@@ -2239,7 +2235,7 @@ def test_write_tracks_raw_index_hashes_a_companion_that_is_a_symlink(
     _ = ds.write_tracks_raw_index([scope], patterns=["*_tracked.csv"])
 
     (record,) = _companions_in(ds)[RAW_NAME]
-    assert record.md5 == _md5_of(target)
+    assert record.md5 == md5_of(target)
 
 
 @pytest.mark.parametrize("method", ["index_tracks_raw", "index_labels_raw"])

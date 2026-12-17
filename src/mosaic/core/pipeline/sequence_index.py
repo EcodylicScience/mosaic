@@ -252,7 +252,7 @@ def read_sequence_index(ds: Dataset, root: SourceRoot) -> pd.DataFrame:
 def _composition_rows(
     root: SourceRoot, compositions: Mapping[tuple[str, str], SequenceComposition]
 ) -> list[SequenceIndexRow]:
-    """The rows of *root*'s per-sequence index for exactly *compositions*, in key order."""
+    """The rows of *root*'s per-sequence index for *compositions*, in key order."""
     scheme = _SCHEME_BY_ROOT[root]
     stamped = now_iso()
     return [

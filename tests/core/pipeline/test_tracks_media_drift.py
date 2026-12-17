@@ -76,7 +76,7 @@ def test_a_bridged_row_records_what_its_media_was(scenario_dataset: Dataset) -> 
 def test_a_row_that_records_no_media_has_a_blank_media_cell(
     scenario_dataset: Dataset,
 ) -> None:
-    """A row that neither records media nor carries a composition leaves the cell blank."""
+    """A row that records no media and carries no composition leaves the cell blank."""
     _write_row(
         scenario_dataset,
         "convert-calms21_npy.0.2-bbbbbbbbbb",

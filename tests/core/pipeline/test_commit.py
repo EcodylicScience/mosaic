@@ -968,7 +968,7 @@ def test_the_records_of_a_file_that_the_index_does_not_hold_are_kept(
     assert pending_count(index) == 1
 
 
-# --- The raw-track projection after a commit -------------------------------------------
+# --- The raw-track projection after a commit ------------------------------------------
 
 RAW_INDEX_NAME: Final = "tracks_raw/index.csv"
 DIGEST: Final = "0123456789abcdef0123456789abcdef"

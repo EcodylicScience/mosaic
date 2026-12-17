@@ -664,6 +664,42 @@ class ResolvedChoices:
         return None if self.tags is None else self.tags.ref
 
 
+@dataclass(frozen=True, slots=True)
+class ScopedChoices(ResolvedChoices):
+    """The choices of a command that always has a scope.
+
+    :func:`resolve_choices` returns this when it is given a choice for the
+    scope.
+
+    Attributes:
+        scope: The command's scope as entries.
+    """
+
+    scope: Scope
+
+
+@overload
+def resolve_choices(
+    ds: Dataset,
+    scope: ScopeChoice,
+    step_scope: list[str] | None,
+    *,
+    as_json: bool,
+    revision: int | None = None,
+) -> ScopedChoices: ...
+
+
+@overload
+def resolve_choices(
+    ds: Dataset,
+    scope: ScopeChoice | None,
+    step_scope: list[str] | None,
+    *,
+    as_json: bool,
+    revision: int | None = None,
+) -> ResolvedChoices: ...
+
+
 def resolve_choices(
     ds: Dataset,
     scope: ScopeChoice | None,
@@ -693,11 +729,16 @@ def resolve_choices(
             None if scope is None else resolve_scope_choice(ds, scope, tags=tags)
         )
         step_scopes = resolve_step_choices(ds, step_choices, tags=tags)
-    return ResolvedChoices(
+    selections = _selection_names(scope, step_choices)
+    if resolved_scope is None:
+        return ResolvedChoices(
+            scope=None, step_scopes=step_scopes, tags=tags, selections=selections
+        )
+    return ScopedChoices(
         scope=resolved_scope,
         step_scopes=step_scopes,
         tags=tags,
-        selections=_selection_names(scope, step_choices),
+        selections=selections,
     )
 
 

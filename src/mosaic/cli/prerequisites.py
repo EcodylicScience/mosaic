@@ -145,7 +145,6 @@ def prerequisites_command(
     params_dict = command_line_params(params)
     scope_choice = command_line_scope(entries, groups, sequences, scope_json)
     scope = resolve_choices(ds, scope_choice, None, as_json=as_json).scope
-    assert scope is not None
     register_ops()
     try:
         op = registered_op(kind)

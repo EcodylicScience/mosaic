@@ -366,7 +366,7 @@ def test_a_batch_naming_a_colliding_entry_is_refused_before_any_table_moves(
     assert tracks_sequences(ds) == ["a__x"]
 
 
-# --- Staged names carry the attempt that wrote them ------------------------------------
+# --- Staged names carry the attempt that wrote them -----------------------------------
 
 _SHARD_A = "01J0000000000000000000AAAA"
 _SHARD_B = "01J0000000000000000000BBBB"
@@ -541,7 +541,7 @@ def test_sweeping_by_an_attempt_still_removes_the_files_of_the_old_name(
     assert not old.staged.exists()
 
 
-# --- A table whose raw row is gone is not rowed -----------------------------------------
+# --- A table whose raw row is gone is not rowed ---------------------------------------
 
 
 def _raw_index_path(ds: Dataset) -> Path:
@@ -934,7 +934,7 @@ def test_the_entry_of_a_row_that_is_left_out_takes_no_part_in_the_key_check_of_t
     )
     _ = ds.drop_raw_tracks([file.parent])
 
-    # Joined with its group, the entry of the left-out row names the key of ("", "a__x").
+    # Joined with its group, the left-out row's entry names the key of ("", "a__x").
     # The check before the write sees no index, as a writer that ran before the first
     # write landed does, and the decision of the write sees the row.
     def nothing_indexed(_path: Path) -> set[Entry]:
@@ -948,7 +948,7 @@ def test_the_entry_of_a_row_that_is_left_out_takes_no_part_in_the_key_check_of_t
     assert tracks_sequences(ds) == ["a__x"]
 
 
-# --- A delete interleaved with a conversion's commit ------------------------------------
+# --- A delete interleaved with a conversion's commit ----------------------------------
 
 _BEFORE_THE_RAW_WRITE = "before the raw-row write"
 _BETWEEN_THE_WRITES = "between the two writes"

@@ -339,7 +339,6 @@ def run_command(
     scope_choice = command_line_scope(entries, groups, sequences, scope_json)
     chosen = resolve_choices(ds, scope_choice, None, as_json=as_json)
     scope = chosen.scope
-    assert scope is not None
 
     exec_id = execution_id or new_execution_id()
     token = CancelToken()

@@ -273,7 +273,7 @@ class VariantCorrection(IndexMutation):
 
 @dataclass(frozen=True, slots=True)
 class RawDigests(IndexMutation):
-    """The digests of one raw track file, to set on the row of the raw index that names it.
+    """The digests of one raw track file, to set on the raw index row that names it.
 
     The record names its row by the stored path and by the size and modification time
     that the hash was made against. It applies to the row whose three cells all equal

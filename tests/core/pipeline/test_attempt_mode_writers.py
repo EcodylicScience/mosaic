@@ -11,7 +11,6 @@ uses, so a process that holds them still reads its own indexes.
 
 from __future__ import annotations
 
-import hashlib
 import json
 from collections.abc import Sequence
 from contextlib import AbstractContextManager
@@ -59,6 +58,8 @@ from mosaic.core.pipeline.types import InputRequire, Inputs, Result
 from mosaic.core.scope import Scope
 from mosaic.core.track_converter import ensure_track_converters_registered
 from tests.helpers import (
+    md5_of,
+    tracks_raw_index_path,
     SLEAP_FORMAT,
     LossyFeature,
     PlainFeature,
@@ -480,7 +481,7 @@ def _trex_npz(path: Path, value: float) -> None:
 
 
 def _with_a_promoted_correction(tmp_path: Path) -> Dataset:
-    """A dataset whose upload of entry ``vidA`` has a promoted correction, nothing converted."""
+    """A dataset whose upload of ``vidA`` has a promoted correction and no table."""
     ensure_track_converters_registered()
     ds = make_dataset(tmp_path / "ds", name="promote")
     raw = ds.get_root("tracks_raw")
@@ -563,15 +564,7 @@ def test_a_direct_conversion_of_a_promoted_correction_writes_the_params_files_th
     assert "correction" in b"".join(_variant_params_files(direct).values()).decode()
 
 
-# --- The blank digests of a queued conversion -------------------------------------------
-
-
-def _md5_of(path: Path) -> str:
-    return hashlib.md5(path.read_bytes()).hexdigest()
-
-
-def _raw_index(ds: Dataset) -> Path:
-    return ds.get_root("tracks_raw") / "index.csv"
+# --- The blank digests of a queued conversion -----------------------------------------
 
 
 def _two_blank_imports(tmp_path: Path) -> tuple[Dataset, Path, Path]:
@@ -592,23 +585,26 @@ def test_a_queued_conversion_records_the_blank_digests_and_changes_no_index(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ds, first, second = _two_blank_imports(tmp_path)
-    watched = [_raw_index(ds), ds.get_root("tracks_raw") / "sequences.csv"]
+    watched = [tracks_raw_index_path(ds), ds.get_root("tracks_raw") / "sequences.csv"]
     before = _bytes_of(watched)
 
     ids = queued_conversion(ds, monkeypatch, BATCH, SLEAP_FORMAT)
 
     assert _bytes_of(watched) == before
     records = _digest_records(ds)
-    assert [record.md5 for record in records] == [_md5_of(first), _md5_of(second)]
+    assert [record.md5 for record in records] == [md5_of(first), md5_of(second)]
     assert {record.run_id for record in records} == {
         ds.track_conversion_variant(SLEAP_FORMAT)
     }
     assert {record.family for record in records} == {"TracksRawRow"}
-    assert [row["md5"] for row in read_tracks_raw_index(_raw_index(ds))] == ["", ""]
+    assert [row["md5"] for row in read_tracks_raw_index(tracks_raw_index_path(ds))] == [
+        "",
+        "",
+    ]
     assert commit(ds, ids, batch=BATCH).outcome.status == "finished"
-    assert [row["md5"] for row in read_tracks_raw_index(_raw_index(ds))] == [
-        _md5_of(first),
-        _md5_of(second),
+    assert [row["md5"] for row in read_tracks_raw_index(tracks_raw_index_path(ds))] == [
+        md5_of(first),
+        md5_of(second),
     ]
 
 
@@ -626,7 +622,7 @@ def test_a_queued_conversion_records_the_composition_of_the_digests_it_filled(
         for row in record.cells
     }
     expected = tracks_raw_composition(
-        [SourceMember(name=first.name, digest=_md5_of(first), algo="md5")]
+        [SourceMember(name=first.name, digest=md5_of(first), algo="md5")]
     ).digest
     assert expected
     assert composed["a"] == expected
@@ -642,8 +638,8 @@ def test_a_read_in_the_process_of_a_queued_conversion_sees_the_digests_it_record
     _ = run_op(ds, "convert-tracks", {"source_format": SLEAP_FORMAT})
 
     assert [row["md5"] for row in ds.read_tracks_raw_index()] == [
-        _md5_of(first),
-        _md5_of(second),
+        md5_of(first),
+        md5_of(second),
     ]
     forget_pending()
 
@@ -658,7 +654,7 @@ def test_after_the_commit_the_projection_holds_the_filled_composition_and_a_late
     composed = read_sequence_index(ds, "tracks_raw")
     assert dict(zip(composed["sequence"], composed["composition"], strict=True)) == {
         path.parent.parent.name: tracks_raw_composition(
-            [SourceMember(name=path.name, digest=_md5_of(path), algo="md5")]
+            [SourceMember(name=path.name, digest=md5_of(path), algo="md5")]
         ).digest
         for path in (first, second)
     }
@@ -691,14 +687,16 @@ def test_a_digest_record_whose_row_a_writer_removed_applies_to_nothing(
     ds, _, second = _two_blank_imports(tmp_path)
     ids = queued_conversion(ds, monkeypatch, BATCH, SLEAP_FORMAT)
     kept = [
-        row for row in read_tracks_raw_index(_raw_index(ds)) if row["sequence"] == "b"
+        row
+        for row in read_tracks_raw_index(tracks_raw_index_path(ds))
+        if row["sequence"] == "b"
     ]
-    write_tracks_raw_rows(_raw_index(ds), frame_from_rows(kept))
+    write_tracks_raw_rows(tracks_raw_index_path(ds), frame_from_rows(kept))
 
     assert commit(ds, ids, batch=BATCH).outcome.status == "finished"
 
-    rows = read_tracks_raw_index(_raw_index(ds))
-    assert [(row["sequence"], row["md5"]) for row in rows] == [("b", _md5_of(second))]
+    rows = read_tracks_raw_index(tracks_raw_index_path(ds))
+    assert [(row["sequence"], row["md5"]) for row in rows] == [("b", md5_of(second))]
 
 
 def test_a_queued_merge_records_the_composition_of_all_the_files_it_merged(
@@ -717,7 +715,7 @@ def test_a_queued_merge_records_the_composition_of_all_the_files_it_merged(
 
     expected = tracks_raw_composition(
         [
-            SourceMember(name=file.name, digest=_md5_of(file), algo="md5")
+            SourceMember(name=file.name, digest=md5_of(file), algo="md5")
             for file in files
         ]
     ).digest

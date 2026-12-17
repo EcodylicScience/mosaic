@@ -258,10 +258,14 @@ to entries.
   drawn from the training groups is applied to the test groups.
 - The plan refuses a step scope naming no step, on an op that takes no scope or a
   step `bind` pins, or selecting no entry.
-- A `convert-tracks` step takes a step scope too. It converts the raw entries the scope
-  selects and not the plan's entries, and the plan refuses a scope that selects no raw
-  file when every raw file of its format names its sequence. A step that reads its
-  tracks must be narrowed to entries the conversion is narrowed to.
+- A `convert-tracks` step takes a step scope, and the request's own scope narrows it
+  too. It converts the raw entries that both select, or that the one that is set
+  selects, read against the raw files of its format and not the plan's entries. The plan
+  refuses a scope that selects no raw file, and one that selects no file naming its
+  sequence while leaving every file of several sequences unread, naming the scope. A
+  step that reads its tracks must be narrowed to entries the conversion is narrowed to.
+  Two requests that scope one conversion to disjoint entries are not duplicates of each
+  other.
 
 A request without step scopes is written as before, and older mosaic reads it. A
 request with them is read by this version and later.

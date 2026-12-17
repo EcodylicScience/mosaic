@@ -37,18 +37,20 @@ mosaic convert-tracks -m dataset.yaml \
     --params '{"params_by_format": {"sleap_analysis_h5": {"fps": 45.0}}}'
 ```
 
-To convert some entries only, run the op with a scope. A file that holds several
-sequences converts the ones the scope names:
+To convert some entries only, scope the command with `--entries group:sequence`
+(repeatable), `--groups` or `--sequences`, which combine as a cross product, or
+`--entries @name` for a saved selection. `mosaic run --kind convert-tracks` takes the
+same options. A file that holds several sequences converts the ones the scope names:
 
 ```bash
-mosaic run -m dataset.yaml --kind convert-tracks \
-    --params '{"source_format": "sleap_analysis_h5"}' --entries group_a:seq_1
+mosaic convert-tracks -m dataset.yaml --source-format sleap_analysis_h5 \
+    --entries group_a:seq_1
 ```
 
-`--groups` and `--sequences` select among the entries of the raw sources, so they work
-on a dataset with no media and on one whose media covers only some of its entries. A
-scope that names no entry of the raw sources is refused. A recipe's `convert-tracks`
-step takes no scope: it converts every entry of its format.
+The scope is read against the raw files, so it works on a dataset with no media and on
+one whose media covers only some of its entries. A scope that names no entry of the raw
+files is refused. In a recipe, a step scope and the request's scope narrow a
+[`convert-tracks` step](#convert-as-a-recipe-step) the same way.
 
 A run in which some entries fail reports `partial` and exits 0. A run in which every
 entry fails reports `failed` and exits 1; `converted` counts only the entries written
@@ -80,6 +82,89 @@ On a dataset with no tracks yet, the plan cannot know which entries the conversi
 will write, so a step whose identity covers its entries, such as `extract-templates`,
 shows as unresolved until the conversion has run. Each step names its run when it
 starts.
+
+A conversion step takes a step scope, and the request's own scope (`--group`, `--entry`)
+narrows it too. With both set, the step converts the entries both select. The plan reads
+the scope against the raw files of the step's format, so a request on a dataset that
+holds no tracks yet still converts the raw entries it names:
+
+```bash
+mosaic pipeline run -m dataset.yaml --recipe @recipe.json \
+    --step-scope 'tracks={"groups": ["day1"]}'
+```
+
+The plan refuses a scope that selects no raw file, naming the scope. A step that reads
+the conversion's tracks must be narrowed to entries the conversion is narrowed to. Two
+requests that scope one conversion to disjoint entries are not duplicates of each other,
+and can run at once.
+
+## One file per sequence
+
+A format converts one raw file per sequence, apart from `trex_npz`, which merges the
+files of one sequence, one per individual. A recording kept as several clips is one
+sequence whose frames count across its clips, so give it one file numbered across them,
+and not a file per clip. Two files of one format that name one sequence are refused: the
+scan and `write_tracks_raw_index` refuse them, and a conversion that meets such rows in
+an older index fails the sequence, naming both files, before it converts either. The
+other sequences of the run convert. Remove the extra file from the raw index, or give
+each file a sequence of its own, and convert again. A file that holds several sequences,
+such as a CalMS21 file, names its sequences inside, and is not affected.
+
+A [continuous group you declared
+by hand](../../dataset.md#declare-a-recording-divided-by-hand) is not placed, and its
+frames are not bounded. Number each of its files across the whole recording, as that
+section says.
+
+## Frames and positions inside the media
+
+When a sequence's media is indexed, the conversion reads its frame count and picture
+size from the media index, with no video opened, and refuses a table that lies outside
+them:
+
+- A table that holds a frame at or past the media's recorded frame count, plus 2 frames
+  for each clip, is refused. A division of a stored recording keeps no such margin: a
+  table numbered on the whole recording's axis is refused, and its frames must be
+  numbered from 0.
+- A table whose body center `X` lies more than 5% of the picture's width outside
+  `[0, width]`, or `Y` more than 5% of its height outside `[0, height]`, is refused. The
+  limit is the largest picture among the sequence's clips, and applies to a converter
+  that emits pixels, not to `mosaic_cm_v1`.
+
+A refusal is an entry error that names the sequence, the first frame or value outside,
+and the limit. It usually means the file belongs to another sequence or was made at
+another resolution. A sequence without indexed media, or whose media records no frame
+count or size, is not bounded on that axis.
+
+## A conversion that loses entries
+
+A run that loses some entries finishes, lists each lost entry in `failed_entries`, and
+reports `partial`. A run that loses every entry fails. In a request, the conversion step
+then reads `partial` and its coverage lacks the lost entries. A step that does not
+depend on which entries were in scope computes the entries that converted, and a lost
+entry's output arrives under the same identifier once a later attempt converts it. A
+step that does depend on its scope (a fit) is refused with a shortfall that names the
+missing entries, or a file that holds several sequences and was lost whole, until the
+request allows partial results (`--allow-partial`).
+
+A file of several sequences that loses only some of them still reads complete, because
+the sequences it did convert have tables. The lost sequence is reported by its entry
+error and by the run's `partial` status, and not by coverage.
+
+### Scope a multi-sequence import by groups or entries
+
+Files of several sequences are rare (CalMS21 is the usual case). Scope an import of them
+by `groups` or `entries`, which bound the file by its group. A scope by `sequences`
+alone, a blank group, or the `infile` group policy cannot bound the file, so the
+conversion reads every such file. The step then never reads complete, a rerun stalls,
+and a step that depends on its scope is refused until `--allow-partial`.
+
+## Converting at once
+
+Do not run two conversions of one tracks variant at once from the command line. A run
+removes the staged tables it finds that belong to no running attempt, and so removes
+those of the other conversion, which then fails its entries as lost. A rerun converts
+them, and no data is damaged. Two requests, or two queued conversions, that scope one
+conversion to different entries are safe.
 
 ## The formats mosaic reads
 
@@ -305,6 +390,15 @@ An idtracker.ai export records its rate in the `attributes.json` beside
 `trajectories.csv`, or in the `frames_per_second` attribute of `trajectories.h5`, so its
 order is `fps`, then that value, then the media's rate, then `fps_default`. [The idtracker.ai
 section](#idtrackerai-trajectories) gives the refusals.
+
+A table timed at the measured rate records the media it was timed against. After a
+re-probe changes an entry's media, the next conversion converts that entry again, and
+the features over it recompute. A table converted before mosaic recorded its media is
+converted once more in the same way. On a dataset whose media root is `media`, which
+holds derivatives beside the originals, no media is recorded, and a table timed at a
+measured rate is served as current after a re-probe. Convert it again by hand with
+`--overwrite`, and compute each feature over it again, for example with
+`mosaic run --overwrite`: the features read the table as unchanged.
 
 An earlier mosaic never read the media's rate. It timed a table at `fps`, else
 `fps_default`, else 30 fps, whether or not the media was indexed. Convert again any

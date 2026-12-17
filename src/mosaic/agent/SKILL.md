@@ -321,6 +321,27 @@ than that without asking the user.
   convert, in raw index order, as `key`, `entry` (`group` and `sequence`, or `null` when
   the failure reached no entry) and `error`. `convert-labels --json` lists the entries
   that have no tracks in the same fields.
+- `mosaic convert-tracks` takes `--entries`, `--groups` and `--sequences` as `mosaic
+  run` does, read against the raw files and not the media. A scope that selects no raw
+  file is refused. In a recipe, a `convert-tracks` step takes a step scope, and the
+  request's scope narrows it too: it converts the entries both select. A step that reads
+  its tracks must be narrowed to entries the conversion is. Scope a conversion of files
+  that hold several sequences (CalMS21) by `groups` or `entries`. A scope by `sequences`
+  alone, a blank group or `--group-from infile` reads every such file, so the step never
+  reads complete, a rerun stalls and a step that depends on its scope is refused until
+  `--allow-partial`.
+- A conversion refuses a table that lies outside its entry's indexed media, as an entry
+  error: a frame at or past the recorded frame count plus 2 frames for each clip (a
+  division of a stored recording takes no margin and its table must be numbered from 0),
+  or a body center more than 5% of the picture outside it. Two raw files of one format
+  that name one sequence are refused too, apart from `trex_npz`. Give one file per
+  sequence, numbered across its clips. A run that loses entries finishes as `partial`: a
+  step that does not depend on its scope computes the entries that converted, and one
+  that does is refused until `--allow-partial`. A file of several sequences that loses
+  some of them still reads complete, and its entry errors and `partial` status report
+  the loss.
+- Do not run two `mosaic convert-tracks` of one tracks variant at once. Each can remove
+  the other's staged tables, which fails those entries, and a rerun converts them.
 - A recording split into clips is one entry, with frames numbered across its clips.
   Divide a recording into the sequences of a continuous group only for parts kept as
   separate sequences, following
@@ -636,7 +657,11 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   The published s-DANNCE files (`sdannce_mat`, indexed with `--patterns '*.mat'`) run at
   50 Hz, so their dataset sets `fps_default: 50`. The release publishes a dyad session
   as two files, one per focal animal. Index one file per session, or its animals appear
-  twice. An older mosaic never read the media's rate for SLEAP, DeepLabCut or
+  twice. A table timed at the media's rate is converted again after a re-probe changes
+  the entry's media, except on a dataset whose media root is `media`, where it stays
+  current. There, convert it again with `--overwrite` and compute each feature over it
+  again, for example with `mosaic run --overwrite`, because the features read the table
+  as unchanged. An older mosaic never read the media's rate for SLEAP, DeepLabCut or
   Ultralytics. It timed a table at `fps`, else `fps_default`, else 30 fps. Convert again
   any table converted without `fps` or `fps_default`.
 - A zebrafish 3D workflow `.h5` is read by `zebrafish_3d_workflow_h5` into
@@ -1425,9 +1450,10 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
   '{"source_format": "..."}'` takes `--entries`, `--groups`, `--sequences` and
   `--scope`, read against the raw sources, so it works with no media and with media
   that covers only some entries. A scope that names no raw entry is refused. A recipe
-  step takes no scope. `params_by_format` gives each format its own converter
-  settings, including a format whose files do not merge; a format it does not name
-  takes only the top-level settings, and a named format's entry overrides them.
+  step narrows the same way through a step scope or the request's scope.
+  `params_by_format` gives each format its own converter settings, including a format
+  whose files do not merge; a format it does not name takes only the top-level
+  settings, and a named format's entry overrides them.
 - A train/test split is one request: step scopes narrow single steps
   (`--step-scope 'fit={"groups": ["train"]}'`). A step reading another through
   `inputs` or `tracks` must be narrowed to entries the other covers; a params

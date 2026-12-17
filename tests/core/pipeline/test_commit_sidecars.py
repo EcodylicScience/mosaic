@@ -173,7 +173,7 @@ def _variant_oracle(path: Path, *models: tuple[str, str]) -> bytes:
     return (tracks / VARIANT / "params.json").read_bytes()
 
 
-# --- The merge of a run's records ---------------------------------------------------------
+# --- The merge of a run's records -----------------------------------------------------
 
 
 def test_the_asked_scope_of_three_shards_is_a_union_and_the_rest_comes_from_the_last(
@@ -289,7 +289,7 @@ def test_rows_and_params_of_one_attempt_are_one_generation(ds: Dataset) -> None:
     assert read_index_frame(ds.base_dir / INDEX)["key"].tolist() == ["a"]
 
 
-# --- The rows file of a record that changes no row ------------------------------------------
+# --- The rows file of a record that changes no row ------------------------------------
 
 
 def test_a_rows_file_of_params_alone_is_uncommitted_until_a_generation_names_it(
@@ -327,7 +327,7 @@ def test_a_variant_rows_file_of_params_alone_is_named_by_the_tracks_index(
     )
 
 
-# --- A commit that stops after its record ---------------------------------------------------
+# --- A commit that stops after its record ---------------------------------------------
 
 
 def test_a_commit_killed_before_it_writes_the_file_is_completed_by_the_resume(
@@ -375,7 +375,7 @@ def test_a_variant_commit_killed_before_it_writes_the_file_is_completed_by_the_r
     )
 
 
-# --- A sidecar is read against the newest record that names it -----------------------------
+# --- A sidecar is read against the newest record that names it ------------------------
 
 
 def test_a_reader_checks_a_sidecar_against_the_newest_record_naming_it(
@@ -414,7 +414,7 @@ def test_a_reader_checks_a_sidecar_against_the_newest_record_naming_it(
     _ = read()
 
 
-# --- A shared-mode write -------------------------------------------------------------------
+# --- A shared-mode write --------------------------------------------------------------
 
 
 def _write_params(
@@ -544,7 +544,7 @@ def test_the_params_write_of_a_tracked_index_is_recorded_in_the_direct_rows_file
     assert str(first["file"]).startswith(".mosaic/rows/direct/")
 
 
-# --- A feature run, in each mode ----------------------------------------------------------
+# --- A feature run, in each mode ------------------------------------------------------
 
 
 def _normalized(path: Path) -> dict[str, object]:
@@ -642,7 +642,7 @@ def test_a_shared_feature_run_on_a_tracked_index_commits_a_generation_naming_its
     ]
 
 
-# --- A tracks variant ----------------------------------------------------------------------
+# --- A tracks variant -----------------------------------------------------------------
 
 
 def test_a_variant_write_before_any_tracks_index_exists_creates_none(
@@ -727,7 +727,7 @@ def test_a_variant_write_in_attempt_mode_makes_its_folder_and_writes_no_file(
     assert not (tracks / "index.csv").exists()
 
 
-# --- A variant's correction ---------------------------------------------------------------
+# --- A variant's correction -----------------------------------------------------------
 
 
 def _variant_document(**extra: object) -> dict[str, object]:
@@ -885,7 +885,7 @@ def test_a_corrected_variant_write_on_a_tracked_index_commits_the_file_with_its_
     )
 
 
-# --- A tracker names its variant before it opens its attempt ------------------------------
+# --- A tracker names its variant before it opens its attempt --------------------------
 
 
 def _tracked_tracks_index(ds: Dataset) -> Path:
@@ -1204,7 +1204,7 @@ def test_no_sidecar_rules_are_assumed_by_a_writer_that_names_none() -> None:
         assert rules.default is inspect.Parameter.empty, function.__name__
 
 
-# --- A cleanup and a relocation: the folder follows the index ------------------------------
+# --- A cleanup and a relocation: the folder follows the index -------------------------
 
 
 def _seeded_index(path: Path, columns: list[str], rows: list[dict[str, str]]) -> None:
@@ -1316,7 +1316,7 @@ def test_a_clean_of_a_run_that_the_latest_record_names_waits_for_nothing_and_lea
     assert generation_directory(ds.base_dir, index).is_dir()
 
 
-# --- A relocation: one write names the new file and remaps the rows ---------------------------
+# --- A relocation: one write names the new file and remaps the rows -------------------
 
 
 def test_a_feature_relocation_on_a_tracked_index_is_one_generation_that_names_the_new_file(

@@ -353,12 +353,13 @@ class Op(Generic[P]):
     entries_from_sources: ClassVar[bool] = False
     """Whether the entries this op writes are those its own raw sources hold.
 
-    A recipe plans such an op as it plans one that takes no scope: it is not asked
-    for the plan's entries, its sources decide what it writes, and the entries need
-    no media. A scope given to the op alone, as ``mosaic run`` or :func:`run_op`
-    gives one, narrows what it reads, as ``convert-tracks`` does. :func:`run_op`
-    leaves such a scope unresolved against the originals index, and the op reads
-    its ``groups`` and ``sequences`` against its sources.
+    A recipe plans such an op as it plans one that takes no scope while neither the
+    request's scope nor the step's narrows it: it is not asked for the plan's
+    entries, its sources decide what it writes, and the entries need no media. A
+    scope narrows what it reads, as ``convert-tracks`` does, whether the scope comes
+    from a recipe or from ``mosaic run`` or :func:`run_op`. :func:`run_op` leaves
+    such a scope unresolved against the originals index, and the op reads its
+    ``groups`` and ``sequences`` against its sources.
     """
 
     per_entry: ClassVar[bool] = False

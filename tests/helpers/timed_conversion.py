@@ -1,4 +1,4 @@
-"""A dataset whose SLEAP files are timed at their media's rate, and a re-probe of that media.
+"""A dataset whose SLEAP files are timed at their media's rate, and a media re-probe.
 
 A SLEAP analysis file records no frame rate, so a conversion times each table at the
 rate that its entry's indexed media measured. A table records the media it was timed

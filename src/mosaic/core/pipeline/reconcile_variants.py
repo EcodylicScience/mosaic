@@ -459,11 +459,11 @@ class TracksReconciler(_VariantReconciler):
             )
 
     def _terms(self, site: _VariantSite, sidecar: VariantSidecar) -> dict[str, object]:
-        """The payload of *sidecar*, with the revision its sources name when it has none.
+        """The payload of *sidecar*, with the revision its sources name if it has none.
 
-        A corrected variant recorded before its revision was has no ``correction`` key
-        in its file, and its index rows name the promoted file it converted. The file
-        is not written.
+        A corrected variant whose ``params.json`` records no revision has no
+        ``correction`` key, and its index rows name the promoted file it converted.
+        The file is not written.
         """
         if sidecar.correction or not site.source_revision:
             return _tracks_terms(sidecar)

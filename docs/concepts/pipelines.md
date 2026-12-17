@@ -74,8 +74,13 @@ before the conversion runs. Which entries the conversion writes is not known unt
 runs. On a dataset with no tracks yet, a step whose identity covers its entries, and
 an op that is asked for entries, are left unresolved with the conversion as the
 reason, rather than named over no entries. Each is named at its own start, when the
-tracks exist. A recipe plans a conversion with no scope (a standalone `mosaic run` can
-narrow one), and on a dataset that already holds tracks the plan covers those.
+tracks exist. A conversion step with no scope converts every entry of its raw files, and
+on a dataset that already holds tracks the plan covers those. A step scope or the
+request's scope narrows a conversion to the raw entries it selects, and two requests
+that scope one conversion to disjoint entries are not duplicates of each other. A
+conversion that loses entries reads `partial`: a step that does not depend on its scope
+computes what converted, and a step that does is refused until the request allows
+partial results.
 
 ## A step scope narrows one step
 

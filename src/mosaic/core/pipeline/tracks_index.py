@@ -411,7 +411,7 @@ _FIRST_FRAME: Final = "first_frame"
 """The cell of the first frame that a table was numbered from, named once likewise."""
 
 _MEDIA_TERM: Final = "media"
-"""The term that a conversion row's media composition adds to a feature's tracks cell."""
+"""The term a conversion row's media composition adds to a feature's tracks cell."""
 
 _CARRIES_TRACKLETS: Final = "carries_tracklets"
 """The cell recording whether ids follow an animal, named once likewise."""
@@ -2909,8 +2909,8 @@ def drifted_media_entries(ds: Dataset, run_id: str) -> tuple[tuple[str, str], ..
     identifier exactly where it was -- and a reuse gate keyed on identity alone
     serves the old tables over a different encode and reports the work done.
 
-    A blank cell on either side is not drift, except for the rows
-    :func:`media_drift` names.
+    A blank cell on either side is not drift, except for the rows :func:`media_drift`
+    names.
     """
     return media_drift(ds, _variant_rows(ds, run_id))
 

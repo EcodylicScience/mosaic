@@ -36,7 +36,7 @@ __all__ = [
 def before_the_tracks_write(
     monkeypatch: pytest.MonkeyPatch, action: Callable[[], object]
 ) -> None:
-    """Run *action* after a committer moves its tables and before it writes their rows."""
+    """Run *action* after a committer moves its tables, before it writes their rows."""
     original = staged_tables.write_tracks_rows
 
     def acting(

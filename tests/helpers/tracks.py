@@ -8,6 +8,7 @@ writes a shape no converter produces is measuring something that cannot occur.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import zlib
@@ -1210,7 +1211,7 @@ def tables_on_disk(ds: Dataset) -> list[str]:
 def sleap_imports(
     root: Path, *sequences: str, group: str = "g"
 ) -> tuple[Dataset, dict[str, Path]]:
-    """A dataset under ``root / "ds"`` that holds an indexed SLEAP file for each of *sequences*.
+    """A dataset under ``root / "ds"`` with an indexed SLEAP file per sequence.
 
     Each file holds a value of its own, the sequence's position, so that no two are
     the same file.
@@ -2229,6 +2230,16 @@ def _without_table_term(composition: str) -> str:
     return head if last.startswith("table=") else composition
 
 
+def md5_of(path: Path) -> str:
+    """The MD5 digest of the bytes of *path*, as a raw row records it."""
+    return hashlib.md5(path.read_bytes()).hexdigest()
+
+
+def tracks_raw_index_path(ds: Dataset) -> Path:
+    """The path of the dataset's ``tracks_raw/index.csv``."""
+    return ds.get_root("tracks_raw") / "index.csv"
+
+
 def raw_index_files(root: Path) -> dict[str, str]:
     """The text of a raw root's ``index.csv`` and ``sequences.csv``, without clocks.
 
@@ -2275,7 +2286,7 @@ def raw_row_cells(
     sequence: str = "s",
     src_format: str = "trex_npz",
 ) -> dict[str, str]:
-    """The text cells of one ``tracks_raw/index.csv`` row, as the index file holds them."""
+    """The text cells of one ``tracks_raw/index.csv`` row, as the file holds them."""
     return {
         "group": group,
         "sequence": sequence,

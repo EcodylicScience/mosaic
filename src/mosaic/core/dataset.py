@@ -1276,7 +1276,7 @@ def _adoption(
 
 @dataclass(frozen=True, slots=True)
 class _AdoptedCells:
-    """The form in which a dataset stores the cells of the files it adopts through a link.
+    """How a dataset stores the cells of the files it adopts through a link.
 
     Attributes:
         dataset: The dataset that adopts.
@@ -1294,7 +1294,7 @@ class _AdoptedCells:
 
     @classmethod
     def under(cls, dataset: Dataset, link: DatasetLink) -> _AdoptedCells:
-        """The form of *dataset*'s cells that name files of the dataset *link* reaches."""
+        """The form of *dataset*'s cells that name files in the dataset of *link*."""
         base = _dataset_base_dir(dataset)
         if user_path(link.path).is_absolute():
             return cls(dataset, base, None, None)
@@ -2442,14 +2442,14 @@ class TrackFileOutcome:
 
 
 _CLIP_FRAME_TOLERANCE: Final = 2
-"""The frames past its clips' recorded count that a standalone table may hold, per clip."""
+"""The frames past its clips' recorded count a standalone table may hold, per clip."""
 
 _CENTER_MARGIN: Final = 0.05
-"""The part of the width or the height that a body center may lie outside the picture."""
+"""The part of the width or height that a body center may lie outside the picture."""
 
 
 @dataclass(frozen=True, slots=True)
-class MediaExtent:
+class _MediaExtent:
     """What the original clips of an entry record of their frames and size.
 
     Read from the media index, with no video opened.
@@ -2478,7 +2478,7 @@ def _camera_bound(clips: Sequence[MediaFacts | None]) -> FrameBound | None:
     return FrameBound(sum(counts), _CLIP_FRAME_TOLERANCE * len(counts))
 
 
-def _media_extent(rows: pd.DataFrame) -> MediaExtent:
+def _media_extent(rows: pd.DataFrame) -> _MediaExtent:
     """The extent of the clips that the media index rows *rows* of one entry list."""
     cameras: dict[str, list[MediaFacts | None]] = {}
     for _, row in rows.iterrows():
@@ -2499,8 +2499,8 @@ def _media_extent(rows: pd.DataFrame) -> MediaExtent:
     ]
     known = [size for size in sizes if size is not None and min(size) > 0]
     if not known or len(known) != len(sizes):
-        return MediaExtent(frames, None, None)
-    return MediaExtent(
+        return _MediaExtent(frames, None, None)
+    return _MediaExtent(
         frames, max(width for width, _ in known), max(height for _, height in known)
     )
 
@@ -2546,7 +2546,7 @@ class ConversionFacts:
     recorded: Mapping[tuple[str, str], Mapping[str, str]]
     current: Mapping[tuple[str, str], str]
     tables: Mapping[tuple[str, str], Mapping[str, Path | None]]
-    extents: Mapping[tuple[str, str], MediaExtent]
+    extents: Mapping[tuple[str, str], _MediaExtent]
     media: Mapping[tuple[str, str], str]
     drifted: Mapping[tuple[str, str], frozenset[str]]
 
@@ -2690,7 +2690,7 @@ def raw_row_cells(row: pd.Series) -> tuple[str, str]:
     return text_cell(row.get("group", "")), text_cell(row.get("sequence", ""))
 
 
-def file_entry_group(group_cell: str, group_from: str | None) -> str | None:
+def _file_entry_group(group_cell: str, group_from: str | None) -> str | None:
     """The group that every entry of a file naming no sequence is filed under.
 
     The raw row's own group when the policy takes the group from the file name and
@@ -2716,11 +2716,11 @@ def unnamed_file_selected(
     """Whether a conversion under *scope* reads a raw file that names no sequence.
 
     A file whose converter lists its sequences is filed under the group
-    :func:`file_entry_group` gives, so a scope that selects no entry of that group
-    selects no entry of the file, and the conversion leaves it unread. A scope
-    that names sequences alone, a file whose groups only reading it lists, a
-    converter that does not list sequences and a format with no converter leave
-    the file in.
+    :func:`_file_entry_group` gives, so a scope that selects no entry of
+    that group selects no entry of the file, and the conversion leaves it
+    unread. A scope that names sequences alone, a file whose groups only
+    reading it lists, a converter that does not list sequences and a format
+    with no converter leave the file in.
 
     Args:
         scope: The conversion's scope, ``None`` for none.
@@ -2737,7 +2737,7 @@ def unnamed_file_selected(
         return True
     if not enumerable:
         return True
-    group = file_entry_group(group_cell, group_from)
+    group = _file_entry_group(group_cell, group_from)
     if group is None:
         return True
     pairs = scope.entry_pairs
@@ -4609,7 +4609,7 @@ class Dataset:
         entries: Collection[tuple[str, str]],
         src_format: str,
     ) -> int:
-        """Write *source*'s raw track rows of some entries and one format beside this index's.
+        """Append *source*'s raw track rows of some entries and one format to the index.
 
         Adopts again the rows that :meth:`drop_claimed_rows` removed from a dataset
         that :meth:`adopt_raw_rows` established, or adopts the rows of more entries
@@ -4657,7 +4657,7 @@ class Dataset:
         if not rows:
             return 0
         claim = ScanClaim.over_files(
-            self.resolve_path(str(row["abs_path"])).resolve() for row in rows
+            self.resolved_stored_path(str(row["abs_path"])) for row in rows
         )
         _ = self._refuse_indexed_files(self.read_tracks_raw_index(), claim)
 
@@ -4750,7 +4750,7 @@ class Dataset:
         form: _AdoptedCells,
         adopted: Callable[[Mapping[str, str]], bool],
     ) -> list[dict[str, object]]:
-        """The rows of *source*'s *root* index that *adopted* accepts, in this dataset's form."""
+        """The rows of *source*'s *root* index that *adopted* accepts, in this form."""
         return [
             {**record, "abs_path": form.raw_cell(source, record["abs_path"])}
             for record in _read_tracks_raw_index(source.get_root(root) / "index.csv")
@@ -6470,7 +6470,7 @@ class Dataset:
         return write_index_file(path, drop, dataset_dir=self.base_dir)
 
     def _unlink_tracks_tables(self, rows: Iterable[Mapping[str, str]]) -> None:
-        """Unlink each tracks row's table and appearance table. A missing file is fine."""
+        """Unlink each tracks row's table and appearance table if present."""
         for row in rows:
             self.resolve_path(row["abs_path"]).unlink(missing_ok=True)
             appearance = recorded_appearance_path(self, row)
@@ -12139,7 +12139,7 @@ class Dataset:
                     label=label,
                     stored=stored,
                     variant=variant,
-                    source=self.resolve_path(stored).resolve(),
+                    source=self.resolved_stored_path(stored),
                     size=text_cell(cells.get("size_bytes")),
                     mtime=text_cell(cells.get("mtime_iso")),
                     wants_source=wants_source,
@@ -12663,7 +12663,9 @@ class Dataset:
         *covered* collects the ``(group, sequence)`` entries the file names, and
         *variants* the tracks variant it was converted under. A sequence of a file
         that holds several that fails raises its error after the file's other
-        sequences are written, the first such error when several fail.
+        sequences are written, the first such error when several fail. A table whose
+        raw row was removed while the file converted gets no row, and its
+        ``RawRowRemoved`` error is raised.
         """
         outcome = TrackFileOutcome()
         lost: list[EntryFailure] = []
@@ -12835,7 +12837,7 @@ class Dataset:
         if (not seq_value) and converter.enumerable:
             # policy: 'filename' (default), 'infile', 'both'
             policy = str(params.get("group_from", _GROUP_FROM_DEFAULT))
-            fixed_group = file_entry_group(group_value, policy)
+            fixed_group = _file_entry_group(group_value, policy)
 
             pairs = converter.enumerate_sequences(src_path)
             if not pairs:
@@ -13648,7 +13650,7 @@ class Dataset:
 
     def _media_extents(
         self, entries: Iterable[tuple[str, str]], *, listed: bool = False
-    ) -> dict[tuple[str, str], MediaExtent]:
+    ) -> dict[tuple[str, str], _MediaExtent]:
         """Read, from the media index alone, what the clips of *entries* record.
 
         The index is read once and no video is opened. An entry is found as
@@ -13670,7 +13672,7 @@ class Dataset:
             for (group, sequence), rows in df.groupby(["group", "sequence"])
         }
         wanted = sorted({*entries, *(exact if listed else ())})
-        found: dict[tuple[str, str], MediaExtent] = {}
+        found: dict[tuple[str, str], _MediaExtent] = {}
         for entry in wanted:
             rows = exact.get(entry)
             if rows is None:

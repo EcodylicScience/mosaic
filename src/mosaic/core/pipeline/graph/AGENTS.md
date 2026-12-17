@@ -501,22 +501,20 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
 - A step scope and the request's scope narrow a `convert-tracks` step, and the step's
   effective scope is what both select. `_scoped_conversion` resolves them as
   `resolve_op_scope` does, against the raw rows of the step's format
-  (`Dataset.track_conversion_sources`) and not the media index, so the request scope
-  of a dataset with no tracks, or of one whose tracks lack new entries, still
-  converts its raw entries. `PlannedStep.selected_entries`
-  holds the entries it selects among the rows that name a sequence, and `asked_of` returns it
-  for a scoped conversion without reading `spec.entries`. `_op_scope` hands the op those
-  entries, or the selector itself when a row of the format names no sequence.
-  `takes_no_entries` answers false for an `entries_from_sources` op whose `spec.entries` is
-  set, so `ComputedRun.whole` is false and `open_duplicates` compares scopes with
-  `Scope.overlaps`. `conversion_remainder` measures within the scope.
-  `_step_scope_problems` refuses a step that the scopes leave nothing to read, at
-  `scope` for the request scope alone and at `step_scopes.<id>` otherwise, naming the
-  scope: none selects a row that names a sequence, and no file that names none can be read
-  under them (`unnamed_file_selected`). The
-  kind-level tests (`plans_without_scope`, `unscoped_writers`, the deferral guard in
-  `_plan_step`) stay as they are (`test_pipeline_step_scopes.py`,
-  `test_pipeline_duplicate_requests.py`).
+  (`Dataset.track_conversion_sources`) and not the media index, so the request scope of
+  a dataset with no tracks, or of one whose tracks lack new entries, still converts its
+  raw entries. `PlannedStep.selected_entries` holds the entries it selects among the
+  rows that name a sequence, and `asked_of` returns it for a scoped conversion without
+  reading `spec.entries`. `_op_scope` hands the op those entries, or the selector itself
+  when a row of the format names no sequence. `takes_no_entries` answers false for an
+  `entries_from_sources` op whose `spec.entries` is set, so `ComputedRun.whole` is false
+  and `open_duplicates` compares scopes with `Scope.overlaps`. `conversion_remainder`
+  measures within the scope. `_step_scope_problems` refuses a step that the scopes leave
+  nothing to read, at `scope` for the request scope alone and at `step_scopes.<id>`
+  otherwise, naming the scope: none selects a row that names a sequence, and no file
+  that names none can be read under them (`unnamed_file_selected`). The kind-level tests
+  (`plans_without_scope`, `unscoped_writers`, the deferral guard in `_plan_step`) stay
+  as they are (`test_pipeline_step_scopes.py`, `test_pipeline_duplicate_requests.py`).
 - A writer of tracks that a recipe plans with no scope (`plans_without_scope`: `scope_takes =
   "none"` or `entries_from_sources`, as `convert-tracks` declares) does not make the media
   universe the target. On a dataset with no tracks, a graph holding one leaves its
@@ -592,8 +590,8 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
 - A conversion that lost an entry reads `partial`, and the plan's scope holds only the
   entries that have a table. `Plan.conversion_lost` keeps the entries each measured
   conversion has yet to convert (the remainder's `missing` less its stand-ins, from the
-  remainder `conversion_view` already measured), and `Plan.conversion_unnamed` the groups
-  of its pending files that name no sequence (`UnnamedFiles`). `refuse_shortfall`
+  remainder `conversion_view` already measured), and `Plan.conversion_unnamed` the
+  groups of its pending files that name no sequence (`UnnamedFiles`). `refuse_shortfall`
   measures a `scope_dependent` step over its target, those entries and the stand-in of
   each such file that the step's scope could select (`unnamed_file_selected`), for the
   conversions it reads through its `inputs` and `tracks` parents
@@ -604,7 +602,8 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   remainder cannot see the lost sequence: its `entry_error` and the run's `partial`
   status report it, not coverage. A scope by sequences alone reads every such file, and
   one that holds no selected entry keeps its stand-in, so the reader is refused until
-  `allow_partial`, as the conversion's own rerun is (`test_pipeline_partial_failure.py`).
+  `allow_partial`, as the conversion's own rerun is
+  (`test_pipeline_partial_failure.py`).
 - A step that runs after a batch's commit (`MOSAIC_AFTER_BATCHES`, `mosaic run
   --after-batch`) waits for it first (`await_parent_batches`, `parent_commits.py`):
   `_before_run`, `step_input_size` and so `settle_step` call it before they plan or

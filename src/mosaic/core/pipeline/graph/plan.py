@@ -3448,9 +3448,9 @@ def conversion_view(
 ) -> tuple[ArtifactView, ConversionRemainder | None]:
     """What a ``convert-tracks`` step holds, measured against the raw rows it reads.
 
-    The step takes no scope, so its target is the tables that exist, and a
-    conversion that stopped part way would read complete. Its target is
-    instead the entries of the raw rows of its format
+    Measured against the tables that exist, a conversion that stopped part way
+    would read complete. Its target is instead the entries of the raw rows of its
+    format, within the step's scope
     (:func:`~.conversion_remainder.conversion_remainder`), joined with the target
     it was given so that a step reading its variant is never planned over
     entries outside it. An entry that no raw row names is not this step's work and

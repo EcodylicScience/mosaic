@@ -119,7 +119,6 @@ def convert_tracks_command(
     ds = load_dataset(manifest)
     scope_choice = command_line_scope(entries, groups, sequences, None)
     scope = resolve_choices(ds, scope_choice, None, as_json=as_json).scope
-    assert scope is not None
     params_value = load_json_arg(params)
     params_dict: dict[str, object] | None = None
     if params_value is not None:

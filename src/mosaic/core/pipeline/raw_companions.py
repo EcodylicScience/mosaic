@@ -55,7 +55,7 @@ def is_blank(value: object) -> bool:
 
 
 def companion_fields(record: CompanionRecord) -> dict[str, object]:
-    """The JSON object that spells *record*, in the order the cell and a rows file write."""
+    """The JSON object that spells *record*, in the order the cell and rows file use."""
     return {
         "name": record.name,
         "size_bytes": record.size_bytes,

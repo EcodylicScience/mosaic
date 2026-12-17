@@ -417,15 +417,15 @@ are in `graph/AGENTS.md`.
   `finished_commands` hold the finished ones with their `--leave-out` command
   (`tests/core/pipeline/test_commit_late_attempts.py`, `test_commit_left_out.py`).
 - **A process in attempt mode reads its own pending records.** The recorder keeps each
-  record it has written in memory (`hold_pending`), and the process holds them after
-  the attempt ends, so a later step of one `mosaic pipeline run` reads the rows of the
-  one before. `overlaid_index` (`index_commit.py`) applies them over the committed file
-  through `apply_records`, once per record, and gives `None` in shared mode. The reads of
-  the indexes a process writes call it: `IndexCSV.read`, `read_tracks_index`,
+  record it has written in memory (`hold_pending`), and the process holds them after the
+  attempt ends, so a later step of one `mosaic pipeline run` reads the rows of the one
+  before. `overlaid_index` (`index_commit.py`) applies them over the committed file
+  through `apply_records`, once per record, and gives `None` in shared mode. The reads
+  of the indexes a process writes call it: `IndexCSV.read`, `read_tracks_index`,
   `read_labels_index` and `index_entries`, and the `build` callback of an attempt-mode
   write is handed the same rows. `IndexStamp.pending` counts a path's records, which
-  `stamp_with_overlay` fills for `IndexReader.frame` and `InventoryCache`, so a held view
-  reads as moved after a record. An earlier attempt's rows file is never read
+  `stamp_with_overlay` fills for `IndexReader.frame` and `InventoryCache`, so a held
+  view reads as moved after a record. An earlier attempt's rows file is never read
   (`tests/core/pipeline/test_process_overlay.py`).
 - A row class registers its family with `register_row_family` (`row_families.py`),
   keyed by the class name, with its `dedup_keys`, its `adopt` hook and, through
@@ -629,10 +629,12 @@ are in `graph/AGENTS.md`.
   takes `index_lock` on the same file.
 - `write_tracks_rows` writes no row for a draft that consumes `tracks_raw` and records a
   source that no row of `tracks_raw/index.csv` names, and returns the last draft of each
-  such entry. The build reads that index through `read_committed_index` on every run.
-  `TableCommitter` unlinks the returned drafts' tables and fails each entry, keyed by its
-  source path, with no index lock held. The batch commit of an attempt applies the rows
-  an attempt recorded and checks no raw row.
+  such entry. The build reads that index through `read_committed_index` on every run,
+  while the tracks lock is held, so on a tracked raw index whose generation is out of
+  sync the write can wait up to the visibility limit (`MOSAIC_VISIBILITY_LIMIT_SECONDS`)
+  holding that lock. `TableCommitter` unlinks the returned drafts' tables and fails each
+  entry, keyed by its source path, with no index lock held. The batch commit of an
+  attempt applies the rows an attempt recorded and checks no raw row.
 - `index_tracks_variant` writes rows over tables already under `tracks/<run_id>/`
   through `write_tracks_rows`, without converting them. `index_labels_variant` does the
   same for `labels/<kind>/<run_id>/` through `write_labels_rows`, the batch writer of
@@ -692,7 +694,11 @@ are in `graph/AGENTS.md`.
   sources therefore recomputes
   (`tests/core/pipeline/test_tracks_source_staleness.py`).
   `tracks_compositions` adds a tracks row's `first_frame` past 0 to its composition, so
-  a table published again at a moved first frame recomputes its features.
+  a table published again at a moved first frame recomputes its features. It adds a
+  conversion row's `consumed_media_composition` as `;media=<composition>` when the cell
+  is not blank (`_numbered_composition`), so a table re-timed in place by a conversion
+  over unchanged raw files recomputes its features too. A tracker's row and a conversion
+  row with a blank media cell keep the spelling without the term.
 - A run with a feature input compares instead
   `ResolvedScope.input_tracks_compositions` (`build_manifest`): per entry, its inputs'
   cells joined with `+` in input order, a feature input's cell being its upstream

@@ -8,6 +8,110 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: tracks import
+
+No run id moves. Every golden line is unchanged, no feature or converter `version`
+bumps, and a conversion's variant keeps the id it had. A tracks table converted at a
+measured rate reconverts once, and the features over it recompute once, and two new
+record kinds need every committing host to run this release first. The changes that
+refuse something or change an outcome come first.
+
+- Changed: `Dataset.write_tracks_raw_index` replaces a row only when its path lies in
+  the set its walk covers (under a scope directory and not outside `_tracking`,
+  `feature_definitions` or a label series, matching the call's patterns and none of its
+  exclude patterns). It dropped every row under a scope directory and found again only
+  the files its patterns match, so a write into an entry's directory with a narrow
+  pattern no longer drops the rows of the files beside it. It also raises
+  `RawEntryNamedTwice` (`mosaic.core.pipeline.tracks_raw_index`, a `ValueError`) before
+  it writes anything, when two files of a format that converts one file per entry would
+  name one entry that the call assigns. The check covers the entries the call assigns
+  and no other row of the index.
+- Changed: a conversion refuses an entry that two raw files of one such format name, as
+  an entry error naming both files, before it converts either. It converted the first
+  file and skipped the second without a message. A dataset with such rows, from
+  `adopt_raw_rows` or an index written before 0.27.0, fails the entry on its next
+  conversion. Remove the second file from the raw index (delete it and scan again, or
+  narrow the source's patterns or add `exclude_patterns`), or give each file a sequence
+  of its own with `--sequence-path-pattern`, and convert again. `trex_npz` merges the
+  files of one sequence and is not affected.
+- Changed: a conversion refuses a table that lies outside its entry's indexed media, as
+  an entry error that names the entry, the first value outside and the limit. A
+  standalone entry's table that holds a frame at or past the recorded frame count plus 2
+  frames for each clip is refused, and so is a table whose body center `X` lies more
+  than 5% of the width outside `[0, width]`, or `Y` of the height, for a converter that
+  emits pixels. A division's frame bound has no tolerance and now names the first frame
+  outside. An entry without indexed media, or whose media lacks the count or the size,
+  is not bounded on that axis. The bounds apply on every path, the command line
+  included.
+- Changed: `convert_all_tracks` and `convert_one_track` write no row for a table whose
+  raw row was removed while the conversion ran, and fail the entry, keyed by the table's
+  source path. `write_tracks_row` and `TracksRowDraft.write` raise `RawRowRemoved`
+  (`mosaic.core.pipeline.tracks_index`) for a single row, and `write_tracks_rows`
+  returns the drafts it left out, whose tables the `TableCommitter` unlinks. A
+  conversion queued outside the API whose import is deleted between its flush and the
+  batch commit still leaves its table listed, and `Dataset.drop_raw_tracks` over the
+  same directories removes it.
+- Changed: a `convert-tracks` attempt that loses some entries ends `finished` with the
+  lost entries in `Result.failed_entries` and their `entry_error` events, where it ended
+  `failed`, and the command line reports `"status": "partial"`. A run that loses every
+  entry still raises `AllEntriesFailed`. In a request the conversion step reads
+  `partial`. A step that does not depend on its scope computes the entries that
+  converted, and a lost entry's output arrives under the same identifier once a later
+  attempt converts it. A `scope_dependent` step that reads the conversion's tracks,
+  directly or through scope-free steps, is refused with `CoverageShortfall` naming the
+  missing entries, or a lost file that names no sequence, until `allow_partial`. A file
+  of several sequences that loses only some of them keeps its table, so its loss is
+  reported by its `entry_error` and the run's `partial` status and not by coverage.
+- Changed: a table that a converter timed at the entry's measured frame rate now records
+  the media it was timed against, as every conversion of an entry with indexed media
+  does. A row of a timed converter written before, with no `fps` set, reads as not
+  current, so each such entry is converted again once and every feature over it
+  recomputes once. A re-probe that changes an entry's media converts that entry again.
+  The tracks cell of a feature over a conversion whose row records media carries a
+  `;media=` term, and one over a converted division placed past frame 0 carries its
+  `first_frame`, so each recomputes when its table is next converted. A TRex row, a row
+  of a variant with an explicit `fps`, and an entry with no indexed media stay current.
+  On a dataset whose media root is `media`, no media is recorded, and a table timed at a
+  measured rate is served as current after a re-probe.
+- Changed: a recipe's `convert-tracks` step takes a step scope, which the plan refused,
+  and the request's scope narrows it as well. The step converts the entries both select,
+  read against the raw rows of its format and not the media, so a request on a dataset
+  without tracks converts the raw entries it names. The plan refuses a scope that
+  selects no raw row, and one that selects none of the rows that name a sequence while
+  it leaves every file of several sequences unread, naming the scope. Two requests that
+  scope one conversion to disjoint entries are not duplicates. A scope by `sequences`
+  alone, a blank group or the `infile` group policy reads every file of several
+  sequences, so the step never reads complete. Scope such files by groups or entries.
+- Changed: a conversion fills the blank digests of the raw rows it reads, and of each
+  companion record without one, before it composes, and records them in
+  `tracks_raw/index.csv`. A table converted before from rows without digests stays
+  current.
+- Changed: a conversion records the `correction` revision of a promoted correction in
+  its variant's `params.json`, at 1 and above, and omits it at revision 0.
+  `mosaic reconcile` reads the revision of a variant recorded before from its index rows
+  and reports it `ok`.
+- Added: `mosaic convert-tracks` takes `--entries`, `--groups` and `--sequences`, with
+  the syntax and saved selections of `mosaic run`.
+- Added: two record kinds of a rows file, `raw_digests` (`RawDigests`) and
+  `variant_correction` (`VariantCorrection`, in `mosaic.core.pipeline.rows_file`). An
+  older host refuses a rows file that holds either as `RowsFileCorrupt`, so every host
+  that commits a batch, a queue's committer included, runs this release before any
+  attempt records them.
+- Added: `Dataset.drop_raw_tracks(directories)` removes an import's raw rows, then the
+  rows of every variant that were converted from its files, and their tables, and
+  returns a `DroppedImport`. `Dataset.adopt_tracks_raw_rows` adopts a linked dataset's
+  raw rows of one format for named entries.
+- Added: `TracksRawRow` and its row family `TRACKS_RAW_FAMILY`
+  (`mosaic.core.pipeline.tracks_raw_index`), with `rebuild_tracks_raw_compositions`,
+  which rewrites `tracks_raw/sequences.csv` after a commit that applies digests.
+  `CompanionRecord`, which holds one companion of a raw row, moves from
+  `mosaic.core.pipeline.tracks_raw_index` to `mosaic.core.pipeline.raw_companions`.
+  `FrameBound` (`mosaic.core.pipeline.placement`) carries the media's frame bound of a
+  table, and `write_tracks_rows` and `write_tracks_row` take a `media_composition` that
+  a conversion reads at its start.
+- Added: `PlannedStep.selected_entries` holds the entries a scoped conversion step
+  selects.
+
 ## Unreleased: mosaic-media 0.3.6
 
 No run id moves and no golden line changes. The pixels of a video that mosaic writes

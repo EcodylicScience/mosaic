@@ -35,7 +35,7 @@ The assignment-driven projection ``Dataset.write_tracks_raw_index(scopes)`` (wit
 for a future API track-import flow that uploads raw tracker files, assigns each
 an explicit ``(group, sequence, src_format)``, and imports them: it (re)stats
 each file under a scope directory, stamps the caller's identity, preserves rows
-outside the scopes, and atomic-writes -- without the media densifier, since
+its walk does not cover, and atomic-writes -- without the media densifier, since
 today's tracks are unordered. No API caller exists yet.
 
 Reserved axes (additive, not built): multi-camera / time-chunked raw tracks

@@ -1,4 +1,4 @@
-"""A converted table inside its entry's recorded frames and size converts, and one outside fails.
+"""A converted table inside its entry's recorded frames and size converts, else fails.
 
 A standalone entry's table may hold a frame up to two past its clips' recorded count
 for each clip, a division's table none past its division, and a group member
@@ -129,7 +129,7 @@ def _first_row(dataset: Dataset) -> pd.Series:
 
 
 def _convert_all(dataset: Dataset) -> list[str]:
-    """The messages of the entries that ``convert_all_tracks`` loses, merging a TRex set."""
+    """The messages of the entries ``convert_all_tracks`` loses, merging a TRex set."""
     failures: list[tuple[str, BaseException]] = []
     outcome = dataset.convert_all_tracks(
         on_failure=lambda key, exc: failures.append((key, exc))
@@ -391,7 +391,7 @@ def test_a_table_in_centimeters_is_still_bounded_by_frame(tmp_path: Path) -> Non
 
 
 def _blank_sequence_file_beside_a_tier_matched_entry(tmp_path: Path) -> Dataset:
-    """One entry that the media index names only apart from case, and a file with no sequence."""
+    """One entry the media index names only apart from case, and a file of none."""
     dataset = _dataset(
         tmp_path,
         {("", "S1"): _table(FRAMES + 3)},

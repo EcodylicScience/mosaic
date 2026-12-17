@@ -318,7 +318,7 @@ def test_the_cameras_of_an_entry_share_a_rate_or_leave_it_unknown(
 
 
 def _continuous_group_dataset(tmp_path: Path) -> Dataset:
-    """A dataset whose group ``rec`` is continuous, with a SLEAP file for ``s1`` and ``s2``."""
+    """A dataset whose group ``rec`` is continuous, with a SLEAP file per sequence."""
     dataset = make_dataset(tmp_path / "ds")
     write_media_index(
         dataset,
