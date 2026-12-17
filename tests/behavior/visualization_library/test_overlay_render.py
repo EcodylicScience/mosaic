@@ -1372,6 +1372,7 @@ def test_the_labels_variant_that_is_drawn_enters_the_run_id(
 
     assert not first.cache_hit
     assert not second.cache_hit
+    assert first.run_id != second.run_id
 
 
 def test_an_overlay_without_ground_truth_still_renders(
@@ -1479,3 +1480,6 @@ def test_the_overlay_draws_the_ground_truth_of_a_scoring_revision(
     assert built[1]["per_frame"][3]["ids"][0]["color"] == LABEL_PALETTE[GROOM]
     assert not first.cache_hit
     assert not second.cache_hit
+    # A revision's content is compared per entry on the cache check, as for every
+    # reader of a behavior revision, so the run id stays and the entry is redrawn.
+    assert first.run_id == second.run_id
