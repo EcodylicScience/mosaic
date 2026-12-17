@@ -302,6 +302,7 @@ from .pipeline.sequence_index import (
     read_sequence_index,
     read_sequence_labels,
     sequence_index_path,
+    sequence_compositions_current,
     sequence_label_path,
     sequence_labels,
     write_sequence_compositions,
@@ -1240,10 +1241,25 @@ def _refuse_adopting_into(index_path: Path, base: pd.DataFrame | None = None) ->
 
 @dataclass(frozen=True, slots=True)
 class _KeptRows:
-    """The rows an index keeps after a drop, and how many rows it dropped."""
+    """The rows an index keeps after a drop, and the rows it removed."""
 
     rows: list[dict[str, object]]
-    dropped: int
+    removed: list[dict[str, str]]
+
+
+@dataclass(frozen=True, slots=True)
+class DroppedImport:
+    """The rows :meth:`Dataset.drop_raw_tracks` removed.
+
+    Attributes:
+        raw: The rows of ``tracks_raw/index.csv`` whose files lay under the
+            directories.
+        tracks: The rows of ``tracks/index.csv``, in every variant, whose source
+            file lay under them.
+    """
+
+    raw: tuple[Mapping[str, str], ...]
+    tracks: tuple[Mapping[str, str], ...]
 
 
 def _adoption(
@@ -1256,6 +1272,65 @@ def _adoption(
         return IndexBuild(frame, None)
 
     return build
+
+
+@dataclass(frozen=True, slots=True)
+class _AdoptedCells:
+    """The form in which a dataset stores the cells of the files it adopts through a link.
+
+    Attributes:
+        dataset: The dataset that adopts.
+        base: The directory that *dataset*'s relative cells are read from.
+        target: The directory a relative link leads to, or ``None`` for an
+            absolute link.
+        tree: The directory that a cell may be stored relative to the dataset
+            from, or ``None`` for an absolute link.
+    """
+
+    dataset: Dataset
+    base: Path
+    target: Path | None
+    tree: Path | None
+
+    @classmethod
+    def under(cls, dataset: Dataset, link: DatasetLink) -> _AdoptedCells:
+        """The form of *dataset*'s cells that name files of the dataset *link* reaches."""
+        base = _dataset_base_dir(dataset)
+        if user_path(link.path).is_absolute():
+            return cls(dataset, base, None, None)
+        target = _link_directory(base, link.path)
+        return cls(dataset, base, target, link_tree(base, target))
+
+    def stored(
+        self, cell: str, resolved: Path, anchor: Path, lexical_anchor: Path | None
+    ) -> str:
+        """The cell that names *resolved*, a file that *cell* names from the source.
+
+        Under a relative link, a file inside the link's tree that neither the
+        link nor the file reaches through a symlink is stored relative to
+        *anchor*. Every other file is stored absolute through
+        :meth:`Dataset.recorded_form`.
+
+        Args:
+            cell: The source's cell.
+            resolved: The file the source's cell names.
+            anchor: The directory the dataset's cell is relative to.
+            lexical_anchor: The directory that the source's cell is relative to,
+                reached through the link without resolving it, or ``None`` when
+                the source's directory does not lie inside it.
+        """
+        if self.target is not None and lexical_anchor is not None:
+            lexical = Path(os.path.normpath(lexical_anchor / user_path(cell)))
+            relative = tree_relative_cell(
+                lexical, resolved, anchor, self.tree, self.target
+            )
+            if relative is not None:
+                return relative
+        return self.dataset.recorded_form(resolved)
+
+    def raw_cell(self, source: Dataset, cell: str) -> str:
+        """The cell that names the raw file *cell* names in *source*."""
+        return self.stored(cell, source.resolve_path(cell), self.base, self.target)
 
 
 def _unresolved_root_message(
@@ -4327,12 +4402,14 @@ class Dataset:
         of *source*'s ``media_raw``, ``tracks_raw`` and ``labels_raw`` indexes
         are written into this dataset's, each index atomically under the dataset
         lock held shared and the index's own lock, and followed by that root's
-        ``sequences.csv`` with *source*'s recorded compositions. The
-        derivative rows of *source*'s ``media/index.csv`` that an adopted
-        ``analysis_derivative_path`` or ``playback_derivative_path`` cell names
-        follow, so an analysis read finds the derivative's facts here, and then
-        the dataset-level ``sequences.csv`` with *source*'s labels. Label
-        series stay a linked kind and are not written.
+        ``sequences.csv`` with *source*'s recorded compositions. For
+        ``tracks_raw``, a sequence that *source* recorded no composition for gets
+        the composition its rows compose. The derivative rows of *source*'s
+        ``media/index.csv`` that an adopted ``analysis_derivative_path`` or
+        ``playback_derivative_path`` cell names follow, so an analysis read finds
+        the derivative's facts here, and then the dataset-level ``sequences.csv``
+        with *source*'s labels. Label series stay a linked kind and are not
+        written.
 
         Each cell names *source*'s file in the form of this dataset's link to
         it. Under a relative link, a file inside the directory that the link's
@@ -4366,6 +4443,7 @@ class Dataset:
         from mosaic.core.media.prune import LINK_COLUMNS
 
         link = self._link_to_adopt_from(source)
+        self._require_raw_media_roots(source)
         indexes = {
             root: self.get_root(root) / "index.csv"
             for root in ("media_raw", "tracks_raw", "labels_raw", "media")
@@ -4380,31 +4458,16 @@ class Dataset:
             return wanted is None or entry in wanted
 
         source_media = source.get_root("media")
-        base = _dataset_base_dir(self)
+        form = _AdoptedCells.under(self, link)
         media_anchor = self.get_root("media").resolve()
-        target: Path | None = None
-        tree: Path | None = None
         lexical_media: Path | None = None
-        if not user_path(link.path).is_absolute():
-            target = _link_directory(base, link.path)
-            tree = link_tree(base, target)
+        if form.target is not None:
             try:
                 media = source_media.resolve().relative_to(_dataset_base_dir(source))
             except ValueError:
                 media = None
             if media is not None:
-                lexical_media = target / media
-
-        def stored(
-            cell: str, resolved: Path, anchor: Path, lexical_anchor: Path | None
-        ) -> str:
-            if target is not None and lexical_anchor is not None:
-                path = user_path(cell)
-                lexical = Path(os.path.normpath(lexical_anchor / path))
-                relative = tree_relative_cell(lexical, resolved, anchor, tree, target)
-                if relative is not None:
-                    return relative
-            return self.recorded_form(resolved)
+                lexical_media = form.target / media
 
         live: set[Path] = set()
         media_rows: list[dict[str, object]] = []
@@ -4412,32 +4475,20 @@ class Dataset:
             if not adopted(record):
                 continue
             row: dict[str, object] = dict(record)
-            cell = record["abs_path"]
-            row["abs_path"] = stored(cell, source.resolve_path(cell), base, target)
+            row["abs_path"] = form.raw_cell(source, record["abs_path"])
             for column in LINK_COLUMNS:
                 cell = read_link_cell(record, column)
                 if cell:
                     derivative = source.resolve_path(cell, source_media)
                     live.add(derivative.resolve())
-                    row[column] = stored(cell, derivative, media_anchor, lexical_media)
+                    row[column] = form.stored(
+                        cell, derivative, media_anchor, lexical_media
+                    )
             media_rows.append(row)
-        raw_rows: dict[SourceRoot, list[dict[str, object]]] = {}
-        for root in ("tracks_raw", "labels_raw"):
-            raw_rows[root] = [
-                {
-                    **record,
-                    "abs_path": stored(
-                        record["abs_path"],
-                        source.resolve_path(record["abs_path"]),
-                        base,
-                        target,
-                    ),
-                }
-                for record in _read_tracks_raw_index(
-                    source.get_root(root) / "index.csv"
-                )
-                if adopted(record)
-            ]
+        raw_rows: dict[SourceRoot, list[dict[str, object]]] = {
+            root: self._adopted_raw_rows(source, root, form, adopted)
+            for root in ("tracks_raw", "labels_raw")
+        }
         derivative_rows: list[dict[str, object]] = []
         for record in _read_media_index(source_media / "index.csv"):
             if not record.get("abs_path"):
@@ -4447,7 +4498,9 @@ class Dataset:
                 derivative_rows.append(
                     {
                         **record,
-                        "abs_path": stored(record["abs_path"], resolved, base, target),
+                        "abs_path": form.stored(
+                            record["abs_path"], resolved, form.base, form.target
+                        ),
                     }
                 )
 
@@ -4490,13 +4543,112 @@ class Dataset:
             "media": len(derivative_rows),
         }
 
+    def adopt_tracks_raw_rows(
+        self,
+        source: Dataset,
+        *,
+        entries: Collection[tuple[str, str]],
+        src_format: str,
+    ) -> int:
+        """Write *source*'s raw track rows of some entries and one format beside this index's.
+
+        Adopts again the rows that :meth:`drop_claimed_rows` removed from a dataset
+        that :meth:`adopt_raw_rows` established, or adopts the rows of more entries
+        into a dataset whose ``tracks_raw`` index already holds rows. The rows take
+        the stored form that :meth:`adopt_raw_rows` writes, and are appended to the
+        index in one write, under the dataset lock held shared and the index's own
+        lock. ``tracks_raw/sequences.csv`` is then written with the composition
+        that *source* recorded for each adopted entry and what the other rows of
+        the index compose for every other entry. No media or labels row is
+        written, and no ``media_raw`` root is needed.
+
+        A row of another format is not adopted, and neither is a promoted
+        correction's row (:func:`~mosaic.core.pipeline.promotion.correction_revision`
+        above 0). A correction is this dataset's own work, and an index that
+        holds one beside the rows it adopts is not blocked by it.
+
+        Args:
+            source: The dataset whose raw rows are adopted.
+            entries: The ``(group, sequence)`` keys to adopt.
+            src_format: The source format of the rows to adopt.
+
+        Returns:
+            The rows written.
+
+        Raises:
+            ValueError: If *source* has this dataset's ``uuid``, no link of this
+                dataset records *source*'s ``uuid``, or a file of an adopted row
+                is already in the index. Nothing is written then.
+            ValueError: If a ``companions`` cell of *source*'s adopted rows or of
+                a row the index holds does not parse. Nothing is written then.
+        """
+        link = self._link_to_adopt_from(source)
+        form = _AdoptedCells.under(self, link)
+        wanted = set(entries)
+
+        def adopted(row: Mapping[str, str]) -> bool:
+            return (
+                (row.get("group", ""), row.get("sequence", "")) in wanted
+                and row.get("src_format", "") == src_format
+                and correction_revision(row.get("abs_path", "")) == 0
+            )
+
+        rows = self._adopted_raw_rows(source, "tracks_raw", form, adopted)
+        refuse_malformed_companions(rows)
+        if not rows:
+            return 0
+        claim = ScanClaim.over_files(
+            self.resolve_path(str(row["abs_path"])).resolve() for row in rows
+        )
+        _ = self._refuse_indexed_files(self.read_tracks_raw_index(), claim)
+
+        def build(base: pd.DataFrame) -> IndexBuild[list[dict[str, object]]]:
+            held = self._refuse_indexed_files(index_records(base), claim)
+            merged = [*held, *rows]
+            refuse_malformed_companions(merged)
+            return IndexBuild(
+                tracks_raw_index_frame(_tracks_frame_from_rows(merged)), held
+            )
+
+        held = write_index_file(
+            self.get_root("tracks_raw") / "index.csv",
+            build,
+            dataset_dir=self.base_dir,
+        )
+        self._adopt_compositions(source, "tracks_raw", rows, held=held)
+        return len(rows)
+
+    def _refuse_indexed_files(
+        self, rows: Sequence[dict[str, str]], claim: ScanClaim
+    ) -> list[dict[str, object]]:
+        """The index *rows*, refusing when one holds a file that *claim* names.
+
+        The first call, over rows read before any lock is taken, keeps a refusal
+        from touching the dataset. The second, over the rows read under the lock,
+        decides.
+
+        Returns:
+            Copies of *rows*.
+
+        Raises:
+            ValueError: If a row of *rows* names a file of *claim*.
+        """
+        held, indexed = self._split_claimed(rows, claim)
+        if indexed:
+            files = sorted(row["abs_path"] for row in indexed)
+            msg = (
+                f"the files {files} of the rows to adopt are already in the "
+                "tracks_raw index; nothing is written"
+            )
+            raise ValueError(msg)
+        return held
+
     def _link_to_adopt_from(self, source: Dataset) -> DatasetLink:
         """This dataset's link to *source*, refusing a source rows cannot come from.
 
         Raises:
-            ValueError: If *source* has this dataset's ``uuid``, no link records
-                *source*'s ``uuid``, or either dataset's media root is not
-                ``media_raw``.
+            ValueError: If *source* has this dataset's ``uuid`` or no link records
+                *source*'s ``uuid``.
         """
         if source.uuid == self.uuid:
             msg = (
@@ -4515,6 +4667,14 @@ class Dataset:
                 "raw rows"
             )
             raise ValueError(msg)
+        return link
+
+    def _require_raw_media_roots(self, source: Dataset) -> None:
+        """Refuse a pair of datasets that does not keep originals in ``media_raw``.
+
+        Raises:
+            ValueError: If either dataset's media root is not ``media_raw``.
+        """
         for dataset in (source, self):
             if dataset.resolve_media_root() != "media_raw":
                 msg = (
@@ -4523,21 +4683,42 @@ class Dataset:
                     "originals to adopt"
                 )
                 raise ValueError(msg)
-        return link
+
+    def _adopted_raw_rows(
+        self,
+        source: Dataset,
+        root: SourceRoot,
+        form: _AdoptedCells,
+        adopted: Callable[[Mapping[str, str]], bool],
+    ) -> list[dict[str, object]]:
+        """The rows of *source*'s *root* index that *adopted* accepts, in this dataset's form."""
+        return [
+            {**record, "abs_path": form.raw_cell(source, record["abs_path"])}
+            for record in _read_tracks_raw_index(source.get_root(root) / "index.csv")
+            if adopted(record)
+        ]
 
     def _adopt_compositions(
         self,
         source: Dataset,
         root: SourceRoot,
-        rows: Sequence[Mapping[str, object]],
+        adopted: Sequence[Mapping[str, object]],
+        *,
+        held: Sequence[Mapping[str, object]] = (),
     ) -> None:
         """Write *root*'s ``sequences.csv`` with *source*'s recorded compositions.
 
-        Only the sequences of *rows* are written. Called after the index write and
-        outside its lock, the order :mod:`mosaic.core.pipeline.sequence_index` requires.
+        The sequences of the *adopted* rows take the composition that *source*
+        recorded. For ``tracks_raw``, the sequences of the rows *held* beside them
+        keep what those rows compose, so the file names every sequence of the index.
+        Another root holds no row beside an adoption, and its file names the
+        adopted sequences alone.
+
+        Called after the index write and outside its lock, the order
+        :mod:`mosaic.core.pipeline.sequence_index` requires.
         """
         sequences = {
-            (str(row.get("group", "")), str(row.get("sequence", ""))) for row in rows
+            (str(row.get("group", "")), str(row.get("sequence", ""))) for row in adopted
         }
         recorded = read_sequence_index(source, root)
         compositions = {
@@ -4548,7 +4729,12 @@ class Dataset:
             for _, row in recorded.iterrows()
             if (str(row["group"]), str(row["sequence"])) in sequences
         }
-        _ = write_sequence_compositions(self, root, compositions=compositions)
+        if root == "tracks_raw":
+            self._write_tracks_raw_compositions(
+                [*held, *adopted], recorded=compositions
+            )
+        else:
+            _ = write_sequence_compositions(self, root, compositions=compositions)
 
     def _adopt_sequence_labels(
         self, source: Dataset, adopted: Callable[[Mapping[str, object]], bool]
@@ -4881,17 +5067,12 @@ class Dataset:
                 return 0
 
             def drop_revisions(base: pd.DataFrame) -> IndexBuild[int]:
-                revisions = index_records(base)
-                remaining = [
-                    row
-                    for row in revisions
-                    if not self._row_claimed(row, claim, spared)
-                ]
-                if len(remaining) == len(revisions):
-                    return IndexBuild(None, 0)
-                return IndexBuild(
-                    label_series_frame(remaining), len(revisions) - len(remaining)
+                remaining, removed = self._split_claimed(
+                    index_records(base), claim, spared
                 )
+                if not removed:
+                    return IndexBuild(None, 0)
+                return IndexBuild(label_series_frame(remaining), len(removed))
 
             return write_index_file(
                 index_path, drop_revisions, dataset_dir=self.base_dir
@@ -4900,17 +5081,11 @@ class Dataset:
             index_path = self.get_root(self.resolve_media_root()) / "index.csv"
 
             def drop_media(base: pd.DataFrame) -> IndexBuild[_KeptRows | None]:
-                committed = index_records(base)
-                kept: list[dict[str, object]] = [
-                    dict(row)
-                    for row in committed
-                    if not self._row_claimed(row, claim, spared)
-                ]
-                if len(kept) == len(committed):
+                kept, removed = self._split_claimed(index_records(base), claim, spared)
+                if not removed:
                     return IndexBuild(None, None)
                 return IndexBuild(
-                    media_index_frame(frame_from_rows(kept)),
-                    _KeptRows(kept, len(committed) - len(kept)),
+                    media_index_frame(frame_from_rows(kept)), _KeptRows(kept, removed)
                 )
 
             kept_media = write_index_file(
@@ -4919,33 +5094,40 @@ class Dataset:
             if kept_media is None:
                 return 0
             self._write_media_compositions(kept_media.rows)
-            return kept_media.dropped
+            return len(kept_media.removed)
 
-        index_path = self.get_root(_RAW_ROOT_FOR_KIND[kind]) / "index.csv"
-
-        def drop_raw(base: pd.DataFrame) -> IndexBuild[_KeptRows | None]:
-            committed = index_records(base)
-            raw_kept: list[dict[str, object]] = [
-                dict(row)
-                for row in committed
-                if not self._row_claimed(row, claim, spared)
-            ]
-            if len(raw_kept) == len(committed):
-                return IndexBuild(None, None)
-            refuse_malformed_companions(raw_kept)
-            return IndexBuild(
-                tracks_raw_index_frame(_tracks_frame_from_rows(raw_kept)),
-                _KeptRows(raw_kept, len(committed) - len(raw_kept)),
-            )
-
-        kept_raw = write_index_file(index_path, drop_raw, dataset_dir=self.base_dir)
-        if kept_raw is None:
-            return 0
+        kept_raw = self._remove_claimed_raw_rows(kind, claim, spared)
         if kind == "labels":
+            if not kept_raw.removed:
+                return 0
             self._write_labels_raw_compositions(kept_raw.rows)
         else:
-            self._write_tracks_raw_compositions(kept_raw.rows)
-        return kept_raw.dropped
+            self._write_tracks_raw_compositions(kept_raw.rows, if_changed=True)
+        return len(kept_raw.removed)
+
+    def _remove_claimed_raw_rows(
+        self, kind: RawKind, claim: ScanClaim, spared: ScanClaim | None = None
+    ) -> _KeptRows:
+        """Remove *kind*'s raw rows inside *claim* and outside *spared*, in one write.
+
+        Writes nothing when no row is claimed.
+
+        Returns:
+            The rows the index keeps and the rows it removed.
+        """
+        index_path = self.get_root(_RAW_ROOT_FOR_KIND[kind]) / "index.csv"
+
+        def drop_raw(base: pd.DataFrame) -> IndexBuild[_KeptRows]:
+            kept, removed = self._split_claimed(index_records(base), claim, spared)
+            if not removed:
+                return IndexBuild(None, _KeptRows(kept, []))
+            refuse_malformed_companions(kept)
+            return IndexBuild(
+                tracks_raw_index_frame(_tracks_frame_from_rows(kept)),
+                _KeptRows(kept, removed),
+            )
+
+        return write_index_file(index_path, drop_raw, dataset_dir=self.base_dir)
 
     def _edit_source_files(
         self, kind: SourceKind, source_id: str, files: Sequence[str], *, adding: bool
@@ -6155,30 +6337,86 @@ class Dataset:
         wanted = scope.entry_pairs or set()
         if not wanted:
             return 0
+        dropped = self._drop_tracks_rows(
+            lambda row: (
+                (row["group"], row["sequence"]) in wanted
+                and (run_id is None or row["run_id"] == run_id)
+            )
+        )
+        if delete_files:
+            self._unlink_tracks_tables(dropped)
+        return len(dropped)
+
+    def drop_raw_tracks(self, directories: Iterable[Path]) -> DroppedImport:
+        """Remove an import's raw rows and every table converted from its files.
+
+        An import's files lie in the directories it was written to. The raw rows
+        under them go first, then the rows of ``tracks/index.csv`` whose
+        ``source_abs_path`` lies under them, in every variant, and then those
+        rows' tables and appearance tables. A table of the same entry converted
+        from other files stays, and so does a variant derived from a removed
+        table, which no longer names its raw source.
+
+        The raw rows go first, so a conversion that writes its rows after that
+        write finds no raw row to keep them for. Two writes happen one after the
+        other and never nested. A call stopped between them, or before the
+        projection is rewritten, leaves rows whose raw rows are gone or a stale
+        projection, and the next call over the same directories removes them with
+        their tables and rewrites the projection, so the call is idempotent. A call
+        that finds nothing to remove and a current projection writes nothing.
+
+        Args:
+            directories: The directories of the import's files. A relative path
+                is read from the dataset's directory, as a stored path is.
+
+        Returns:
+            The rows removed from each index.
+
+        Raises:
+            DirectIndexWriteRefused: An attempt is recording this process's writes.
+        """
+        claim = ScanClaim.over_directories(self.resolve_path(d) for d in directories)
+        kept = self._remove_claimed_raw_rows("tracks", claim)
+        dropped = self._drop_tracks_rows(
+            lambda row: self._row_claimed(row, claim, column="source_abs_path")
+        )
+        self._unlink_tracks_tables(dropped)
+        self._write_tracks_raw_compositions(kept.rows, if_changed=True)
+        return DroppedImport(raw=tuple(kept.removed), tracks=tuple(dropped))
+
+    def _drop_tracks_rows(
+        self, selected: Callable[[Mapping[str, str]], bool]
+    ) -> list[dict[str, str]]:
+        """Remove the rows of ``tracks/index.csv`` that *selected* names, in one write.
+
+        Returns:
+            The removed rows. Nothing is written when no row is selected or the
+            index is absent.
+        """
         path = tracks_index_path(self)
         if not path.exists():
-            return 0
+            return []
 
-        def drop(base: pd.DataFrame) -> IndexBuild[pd.DataFrame]:
+        def drop(base: pd.DataFrame) -> IndexBuild[list[dict[str, str]]]:
             frame = adopt_legacy_columns(base)
-            keep_mask = [
-                (str(row["group"]), str(row["sequence"])) not in wanted
-                or (run_id is not None and str(row["run_id"]) != run_id)
-                for _, row in frame.iterrows()
-            ]
-            if all(keep_mask):
-                return IndexBuild(None, frame.iloc[0:0])
-            dropped = frame[[not keep for keep in keep_mask]]
-            return IndexBuild(frame[keep_mask], dropped)
+            rows = index_records(frame)
+            gone = [selected(row) for row in rows]
+            if not any(gone):
+                return IndexBuild(None, [])
+            return IndexBuild(
+                frame[[not removed for removed in gone]],
+                [row for row, removed in zip(rows, gone, strict=True) if removed],
+            )
 
-        dropped = write_index_file(path, drop, dataset_dir=self.base_dir)
-        if delete_files:
-            for _, row in dropped.iterrows():
-                self.resolve_path(str(row["abs_path"])).unlink(missing_ok=True)
-                appearance = recorded_appearance_path(self, row)
-                if appearance is not None:
-                    appearance.unlink(missing_ok=True)
-        return len(dropped)
+        return write_index_file(path, drop, dataset_dir=self.base_dir)
+
+    def _unlink_tracks_tables(self, rows: Iterable[Mapping[str, str]]) -> None:
+        """Unlink each tracks row's table and appearance table. A missing file is fine."""
+        for row in rows:
+            self.resolve_path(row["abs_path"]).unlink(missing_ok=True)
+            appearance = recorded_appearance_path(self, row)
+            if appearance is not None:
+                appearance.unlink(missing_ok=True)
 
     def reindex_features(
         self,
@@ -8349,10 +8587,27 @@ class Dataset:
         _ = write_sequence_compositions(self, "media_raw", compositions=compositions)
 
     def _write_tracks_raw_compositions(
-        self, rows: Sequence[Mapping[str, object]]
+        self,
+        rows: Sequence[Mapping[str, object]],
+        *,
+        if_changed: bool = False,
+        recorded: Mapping[tuple[str, str], SequenceComposition] | None = None,
     ) -> None:
-        """Project the raw-track rows just committed into ``tracks_raw/sequences.csv``."""
-        compositions = tracks_raw_compositions(rows)
+        """Project the raw-track rows just committed into ``tracks_raw/sequences.csv``.
+
+        Args:
+            rows: The rows of ``tracks_raw/index.csv``.
+            if_changed: Write only when the projection differs from what *rows*
+                compose, so a call that finds it current writes nothing.
+            recorded: Compositions that take the place of those *rows* compose
+                for the sequences they name, as a dataset's adopted rows take
+                the composition of the source that holds their files.
+        """
+        compositions = {**tracks_raw_compositions(rows), **(recorded or {})}
+        if if_changed and sequence_compositions_current(
+            self, "tracks_raw", compositions
+        ):
+            return
         _ = write_sequence_compositions(self, "tracks_raw", compositions=compositions)
 
     def _write_labels_raw_compositions(self, rows: list[dict[str, object]]) -> None:
@@ -9468,23 +9723,41 @@ class Dataset:
         resolved = self.resolve_path(key.abs_path).resolve()
         return dataclasses.replace(key, abs_path=str(resolved))
 
+    def _split_claimed(
+        self,
+        rows: Sequence[dict[str, str]],
+        claim: ScanClaim,
+        spared: ScanClaim | None = None,
+    ) -> tuple[list[dict[str, object]], list[dict[str, str]]]:
+        """Split *rows* into those a drop keeps and those *claim* removes.
+
+        Returns:
+            The kept rows as copies, then the removed rows, each in order.
+        """
+        claimed = [self._row_claimed(row, claim, spared) for row in rows]
+        kept = [dict(row) for row, gone in zip(rows, claimed, strict=True) if not gone]
+        removed = [row for row, gone in zip(rows, claimed, strict=True) if gone]
+        return kept, removed
+
     def _row_claimed(
         self,
         row: Mapping[str, object],
         claim: ScanClaim,
         spared: ScanClaim | None = None,
+        *,
+        column: str = "abs_path",
     ) -> bool:
-        """True if *row*'s ``abs_path`` falls inside *claim* and outside *spared*.
+        """True if *row*'s *column* path falls inside *claim* and outside *spared*.
 
         Resolve the stored path first (it may be root-relative), then ask the
         claim -- the resolver decoupling that keeps the check correct whether
-        ``abs_path`` is stored relative or absolute.
+        the path is stored relative or absolute.
 
-        A row with no ``abs_path`` is claimed by nobody, so it survives every
+        A row with no path in *column* is claimed by nobody, so it survives every
         scan. That is the conservative answer: a row a scan cannot locate is not
         a row a scan may delete.
         """
-        abs_cell = str(row.get("abs_path", "") or "").strip()
+        abs_cell = str(row.get(column, "") or "").strip()
         if not abs_cell:
             return False
         resolved = self.resolve_path(abs_cell).resolve()

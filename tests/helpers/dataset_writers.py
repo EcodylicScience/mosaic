@@ -53,7 +53,7 @@ from mosaic.tracking.frame_extraction.selection_index import (
 from tests.helpers.annotations import pose_frame, pose_object, pose_set
 from tests.helpers.datasets import make_dataset
 from tests.helpers.environment import require_ffmpeg
-from tests.helpers.linked import converted_source, raw_source
+from tests.helpers.linked import converted_source, copy_of, raw_source
 from tests.helpers.frame_selections import record_entry_selection
 from tests.helpers.media import (
     MediaClip,
@@ -171,6 +171,55 @@ def _adopt(tmp_path: Path) -> Writer:
         check=check,
         prepare=create_empty,
         refused_after_concurrent_row="already has rows",
+    )
+
+
+def _adopt_tracks_again(tmp_path: Path) -> Writer:
+    source = raw_source(tmp_path / "source")
+    copy = copy_of(source, tmp_path / "copy", entries={("g", "s2")})
+    index = copy.get_root("tracks_raw") / "index.csv"
+
+    def check() -> None:
+        rows = _kept(copy.read_tracks_raw_index())
+        assert sorted(row["sequence"] for row in rows) == ["s1", "s2"]
+
+    return Writer(
+        dataset=copy,
+        write=lambda: copy.adopt_tracks_raw_rows(
+            source, entries={("g", "s1")}, src_format="trex_npz"
+        ),
+        indexes=[index],
+        check=check,
+    )
+
+
+def _drop_raw_tracks(tmp_path: Path) -> Writer:
+    dataset = make_dataset(tmp_path / "imported", name="imported")
+    raw = dataset.base_dir / "raw"
+    for sequence in ("a", "b"):
+        write_trex_npz(raw / sequence / f"{sequence}_fish0.npz")
+    _ = dataset.index_tracks_raw(
+        [raw],
+        patterns=["*.npz"],
+        src_format="trex_npz",
+        group_from_path=lambda _path: "g",
+    )
+    _ = dataset.convert_all_tracks()
+    raw_index = dataset.get_root("tracks_raw") / "index.csv"
+    converted_index = tracks_index_path(dataset)
+
+    def check() -> None:
+        assert [row["sequence"] for row in _kept(dataset.read_tracks_raw_index())] == [
+            "a"
+        ]
+        converted = _kept_frame(pd.read_csv(converted_index, dtype=str))
+        assert set(converted["sequence"]) == {"a"}
+
+    return Writer(
+        dataset=dataset,
+        write=lambda: dataset.drop_raw_tracks([raw / "b"]),
+        indexes=[raw_index, converted_index],
+        check=check,
     )
 
 
@@ -537,6 +586,8 @@ def _select_frames(tmp_path: Path) -> Writer:
 
 WRITERS: dict[str, Callable[[Path], Writer]] = {
     "adopt_raw_rows": _adopt,
+    "adopt_tracks_raw_rows": _adopt_tracks_again,
+    "drop_raw_tracks": _drop_raw_tracks,
     "drop_claimed_rows of media": _drop_media_rows,
     "drop_claimed_rows of raw rows": _drop_raw_rows,
     "drop_claimed_rows of a series": _drop_series_rows,

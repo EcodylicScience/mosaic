@@ -62,6 +62,7 @@ from mosaic.core.pipeline.cache_disposition import cached_entry_disposition
 from mosaic.core.pipeline import parquet_reader, tag_reads
 from mosaic.core.pipeline.label_series import TAGS_SERIES, LabelRevisionRef
 from mosaic.core.pipeline.label_series_index import series_index_path
+from mosaic.core.pipeline.ops import run_op
 from mosaic.core.pipeline.run import run_feature
 from mosaic.core.helpers import text_cell
 from mosaic.core.pipeline.index_csv import index_records
@@ -71,6 +72,7 @@ from mosaic.core.pipeline.inventory.model import AnyRecord
 from mosaic.core.pipeline.inventory.params import RunParams, read_run_params
 from mosaic.core.pipeline.sequence_index import read_sequence_index
 from mosaic.core.pipeline.tracks_index import (
+    drifted_media_entries,
     read_tracks_index,
     tracks_compositions,
     tracks_index_path,
@@ -109,6 +111,7 @@ from tests.helpers import (
     tracktor_dataset,
     write_idtracker_recording,
     write_idtrackerai_csv,
+    write_sleap_import,
     write_media_index,
     write_tracktor_recording,
     write_trex_npz,
@@ -2661,3 +2664,91 @@ class TestAFeatureOverATimedConversion:
         assert f";first_frame={TIMED_FRAMES};media=" in before
         _ = run_feature(ds, _Upstream(), tracks_run_id=variant)
         assert _recomputed(capsys.readouterr().err, self.SEQUENCES, "rec") == set()
+
+
+SLEAP = "sleap_analysis_h5"
+
+
+class TestADeletedImport:
+    """What stays after an import's raw rows and tables are removed.
+
+    A feature run resolves the entries that still have a table. A variant derived
+    from a removed table keeps its rows and is not reported drifted: its source is
+    gone, which is not a change.
+    """
+
+    @staticmethod
+    def _imports(tmp_path: Path) -> tuple[Dataset, Path, str]:
+        """Two SLEAP imports converted into one variant. Returns the first's file too."""
+        ds = make_dataset(tmp_path / "ds")
+        ds.meta["fps_default"] = 30.0
+        ds.save()
+        first = write_sleap_import(ds, "a")
+        _ = write_sleap_import(ds, "b", 2.0)
+        assert ds.convert_all_tracks(source_format=SLEAP).ok
+        (variant,) = set(tracks_rows(ds)["run_id"])
+        return ds, first, variant
+
+    def test_a_feature_run_afterwards_resolves_only_the_remaining_entries(
+        self, tmp_path: Path
+    ) -> None:
+        ds, first, variant = self._imports(tmp_path)
+        earlier = run_feature(ds, _Upstream(), tracks_run_id=variant)
+        assert earlier.entries_written == 2
+        entries = [("g", "a"), ("g", "b")]
+        _, held = current_entry_cells(DriftReads(ds), _params_of(ds, earlier), entries)
+        assert held == set(entries)
+
+        _ = ds.drop_raw_tracks([first.parent])
+        _, held = current_entry_cells(DriftReads(ds), _params_of(ds, earlier), entries)
+        assert held == {("g", "b")}
+
+        whole = run_feature(ds, _Upstream(), tracks_run_id=variant)
+        assert whole.cache_hit
+        assert whole.entries_written == 1
+        removed = run_feature(
+            ds, _Upstream(), tracks_run_id=variant, scope=Scope(entries=[("g", "a")])
+        )
+        assert not removed.cache_hit
+        assert removed.entries_written == 0
+        assert not ds.conversion_facts({variant}).is_current(variant, "g", "a")
+
+    def test_a_new_import_of_the_sequence_recomputes_what_its_feature_held(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        ds, first, variant = self._imports(tmp_path)
+        _ = run_feature(ds, _Upstream(), tracks_run_id=variant)
+        _ = ds.drop_raw_tracks([first.parent])
+        _ = write_sleap_import(ds, "a", 5.0)
+        assert ds.convert_all_tracks(source_format=SLEAP).ok
+        _ = capsys.readouterr()
+
+        result = run_feature(ds, _Upstream(), tracks_run_id=variant)
+
+        assert _recomputed(capsys.readouterr().err, ("a", "b"), "g") == {"a"}
+        assert result.entries_written == 2
+
+    def test_a_resampled_variant_over_a_removed_table_keeps_its_rows_and_reads_complete(
+        self, tmp_path: Path
+    ) -> None:
+        ds, first, variant = self._imports(tmp_path)
+        resampled = run_op(
+            ds,
+            "resample-tracks",
+            {"target_fps": 15.0, "source_tracks_run_id": variant},
+        )
+        rows = tracks_rows(ds)
+        assert sorted(rows[rows["run_id"] == resampled]["sequence"]) == ["a", "b"]
+
+        dropped = ds.drop_raw_tracks([first.parent])
+
+        assert {row["run_id"] for row in dropped.tracks} == {variant}
+        rows = tracks_rows(ds)
+        assert sorted(rows[rows["run_id"] == resampled]["sequence"]) == ["a", "b"]
+        assert drifted_media_entries(ds, resampled) == ()
+        record = inventory(ds, kinds=["tracks-variant"]).record(
+            TracksVariantRef(run_id=resampled)
+        )
+        assert record is not None
+        assert record.drift == ()
+        assert record.status == "complete"

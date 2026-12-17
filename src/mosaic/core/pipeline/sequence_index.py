@@ -286,6 +286,27 @@ def sequence_composition_frame(
     return frame[list(SEQUENCE_INDEX_COLUMNS)]
 
 
+def sequence_compositions_current(
+    ds: Dataset,
+    root: SourceRoot,
+    compositions: Mapping[tuple[str, str], SequenceComposition],
+) -> bool:
+    """Whether *root*'s per-sequence index already holds exactly *compositions*.
+
+    Compares every column but ``computed_at``, which each write stamps anew. An
+    absent index holds none. Writes nothing.
+    """
+    held = read_sequence_index(ds, root)
+    wanted = sequence_composition_frame(root, compositions)
+    columns = [name for name in SEQUENCE_INDEX_COLUMNS if name != "computed_at"]
+    return bool(
+        held[columns]
+        .astype(str)
+        .reset_index(drop=True)
+        .equals(wanted[columns].astype(str).reset_index(drop=True))
+    )
+
+
 def write_sequence_compositions(
     ds: Dataset,
     root: SourceRoot,

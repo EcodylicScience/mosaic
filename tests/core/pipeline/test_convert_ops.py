@@ -10,7 +10,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -18,6 +19,7 @@ import pandas as pd
 import pytest
 from pydantic import ValidationError
 
+from mosaic.core import dataset as dataset_module
 from mosaic.core.dataset import (
     ConversionFacts,
     Dataset,
@@ -28,11 +30,20 @@ from mosaic.core.entry import make_entry_key
 from mosaic.core.helpers import text_cell
 from mosaic.core.pipeline.composition import SourceMember, tracks_raw_composition
 from mosaic.core.pipeline.convert_ops import ConvertLabelsParams, ConvertTracksParams
-from mosaic.core.pipeline.index_commit import IndexBuild, write_index_file
+from mosaic.core.pipeline.feature_levels import EmitsLevel
+from mosaic.core.pipeline.index_commit import (
+    read_index_frame,
+    ROWS_BATCH_VARIABLE,
+    DirectIndexWriteRefused,
+    IndexBuild,
+    write_index_file,
+)
+from mosaic.core.pipeline.job import job_context
 from mosaic.core.pipeline.labels_index import read_labels_index
 from mosaic.core.pipeline.ops import OPS, ScopeRefused, run_op
-from mosaic.core.pipeline.promotion import correction_revision
-from mosaic.core.pipeline.run import AllEntriesFailed
+from mosaic.core.pipeline.scan_claim import ScanClaim
+from mosaic.core.pipeline.promotion import correction_revision, promote_correction
+from mosaic.core.pipeline.run import AllEntriesFailed, run_feature
 from mosaic.core.pipeline.sequence_index import (
     media_compositions_for,
     read_sequence_index,
@@ -40,6 +51,7 @@ from mosaic.core.pipeline.sequence_index import (
 from mosaic.core.pipeline.tracks_index import read_tracks_index, tracks_index_path
 from mosaic.core.pipeline.tracks_raw_index import (
     TracksRawIndexRow,
+    TracksRawIndexScope,
     build_tracks_raw_row,
     frame_from_rows,
     read_tracks_raw_index,
@@ -47,7 +59,11 @@ from mosaic.core.pipeline.tracks_raw_index import (
 from mosaic.core.recording import OrderFacts
 from mosaic.core.scope import Scope
 from tests.helpers import (
+    PathState,
+    PlainFeature,
+    add_tracks_table,
     calms21_dataset,
+    track_table,
     copy_of,
     entry_error_lines,
     fail_calms21_sequence,
@@ -1133,3 +1149,473 @@ def test_a_reprobe_during_a_conversion_of_an_enumerated_file_leaves_the_earlier_
         ("train", "s2"): "",
         ("test", "s3"): "",
     }
+
+
+# --- An import's lifecycle and its delete ---------------------------------------------
+
+HAND_VARIANT = "convert-by-hand.0.1-0123456789"
+"""A variant whose rows were converted by hand from raw files, with other params."""
+
+ATTEMPT = "array-103"
+
+
+class _Reader(PlainFeature):
+    """A per-entry feature over tracks."""
+
+    name = "convert-ops-reader"
+    accepts_overlap = False
+    emits: EmitsLevel = "as-input"
+
+
+@dataclass(frozen=True)
+class _Imports:
+    """A dataset holding the imports whose delete the tests below exercise."""
+
+    ds: Dataset
+    sleap_a: Path
+    sleap_b: Path
+    trex_directory: Path
+    sleap_variant: str
+    correction_variant: str
+    tables: dict[tuple[str, str, str], Path]
+    """Each tracks row's ``(variant, group, sequence)`` and its table, as built."""
+    hand_appearance: Path
+    """The appearance table of the hand-converted row of the first import."""
+
+    @property
+    def first_import_rows(self) -> set[tuple[str, str, str]]:
+        """The rows converted from the first import's file, in two variants."""
+        return {(self.sleap_variant, "g", "a"), (HAND_VARIANT, "g", "a")}
+
+
+def _tables_of(ds: Dataset) -> dict[tuple[str, str, str], Path]:
+    """Each tracks row's ``(variant, group, sequence)`` and the table it records."""
+    return {
+        (str(row["run_id"]), str(row["group"]), str(row["sequence"])): ds.resolve_path(
+            str(row["abs_path"])
+        )
+        for _, row in read_tracks_index(ds).iterrows()
+    }
+
+
+def _imported(tmp_path: Path) -> _Imports:
+    """Two SLEAP imports into one variant, a correction of the first, and a TRex import.
+
+    The correction is converted into a variant of its own. A second variant is
+    converted by hand from the first import's file, with an appearance table,
+    and holds the table of another file beside it.
+    """
+    ds = sleap_import_dataset(tmp_path / "ds")
+    sleap_a = write_sleap_import(ds, "a")
+    sleap_b = write_sleap_import(ds, "b", 2.0)
+    corrected = tmp_path / "corrected.h5"
+    write_sleap_analysis_h5(
+        corrected, np.full((4, 1, 2, 2), 3.0), np.full((4, 1, 2), 0.9)
+    )
+    _ = promote_correction(
+        ds, "g", "a", corrected, src_format=SLEAP_FORMAT, apply=True, force=True
+    )
+    trex_directory = ds.base_dir / "raw" / "x" / "trex_npz"
+    for individual in range(3):
+        write_trex_npz(
+            trex_directory / f"x_fish{individual}.npz", individual=individual
+        )
+    _ = ds.write_tracks_raw_index(
+        [
+            TracksRawIndexScope(
+                directory=trex_directory, group="t", sequence="x", src_format="trex_npz"
+            )
+        ],
+        patterns=["*.npz"],
+        compute_md5=False,
+    )
+    assert ds.convert_all_tracks(source_format=SLEAP_FORMAT).ok
+    assert ds.convert_all_tracks(source_format="trex_npz").ok
+    other_file = tmp_path / "other.h5"
+    _ = other_file.write_bytes(b"other")
+    add_tracks_table(
+        ds,
+        HAND_VARIANT,
+        track_table("g", "a", n_rows=4),
+        source=sleap_a,
+        appearance_dim=2,
+    )
+    add_tracks_table(
+        ds, HAND_VARIANT, track_table("g", "z", n_rows=4), source=other_file
+    )
+    index = read_tracks_index(ds)
+    variants = {
+        (group, sequence, correction_revision(source)): variant
+        for variant, group, sequence, source in zip(
+            index["run_id"],
+            index["group"],
+            index["sequence"],
+            index["source_abs_path"],
+            strict=True,
+        )
+    }
+    return _Imports(
+        ds=ds,
+        sleap_a=sleap_a,
+        sleap_b=sleap_b,
+        trex_directory=trex_directory,
+        sleap_variant=variants[("g", "b", 0)],
+        correction_variant=variants[("g", "a", 1)],
+        tables=_tables_of(ds),
+        hand_appearance=ds.resolve_path(
+            str(
+                index[(index["run_id"] == HAND_VARIANT) & (index["sequence"] == "a")][
+                    "appearance_abs_path"
+                ].iloc[0]
+            )
+        ),
+    )
+
+
+def _raw_files(ds: Dataset) -> list[str]:
+    return sorted(
+        ds.resolve_path(row["abs_path"]).name
+        for row in read_tracks_raw_index(_raw_index(ds))
+    )
+
+
+def _composed_entries(ds: Dataset) -> set[tuple[str, str]]:
+    frame = read_sequence_index(ds, "tracks_raw")
+    return set(zip(frame["group"], frame["sequence"], strict=True))
+
+
+def _dropped_rows(rows: Iterable[Mapping[str, str]]) -> set[tuple[str, str, str]]:
+    return {(row["run_id"], row["group"], row["sequence"]) for row in rows}
+
+
+TREX_FILES = ["x_fish0.npz", "x_fish1.npz", "x_fish2.npz"]
+ALL_RAW_FILES = ["corrected.rev1.h5", SLEAP_NAME, SLEAP_NAME, *TREX_FILES]
+WITHOUT_THE_FIRST_IMPORT = ["corrected.rev1.h5", SLEAP_NAME, *TREX_FILES]
+
+
+def test_removing_an_import_removes_its_rows_and_every_table_converted_from_its_files(
+    tmp_path: Path,
+) -> None:
+    imports = _imported(tmp_path)
+    ds = imports.ds
+    removed = {key: imports.tables[key] for key in imports.first_import_rows}
+    assert all(path.is_file() for path in removed.values())
+    assert imports.hand_appearance.is_file()
+    assert _raw_files(ds) == ALL_RAW_FILES
+
+    dropped = ds.drop_raw_tracks([imports.sleap_a.parent])
+
+    assert [ds.resolve_path(row["abs_path"]) for row in dropped.raw] == [
+        imports.sleap_a
+    ]
+    assert _dropped_rows(dropped.tracks) == imports.first_import_rows
+    assert not any(path.exists() for path in removed.values())
+    assert not imports.hand_appearance.exists()
+    kept = set(imports.tables) - imports.first_import_rows
+    assert set(_tables_of(ds)) == kept
+    assert all(imports.tables[key].is_file() for key in kept)
+    assert _raw_files(ds) == WITHOUT_THE_FIRST_IMPORT
+
+
+def test_removing_a_trex_import_removes_its_merged_table_and_its_three_raw_rows(
+    tmp_path: Path,
+) -> None:
+    imports = _imported(tmp_path)
+    ds = imports.ds
+    (merged,) = [key for key in imports.tables if key[1:] == ("t", "x")]
+
+    dropped = ds.drop_raw_tracks([imports.trex_directory])
+
+    assert len(dropped.raw) == 3
+    assert _dropped_rows(dropped.tracks) == {merged}
+    assert not imports.tables[merged].exists()
+    assert set(_tables_of(ds)) == set(imports.tables) - {merged}
+    assert _raw_files(ds) == ALL_RAW_FILES[:3]
+
+
+def test_removing_an_import_keeps_the_correction_of_its_entry(tmp_path: Path) -> None:
+    imports = _imported(tmp_path)
+    ds = imports.ds
+    correction = (imports.correction_variant, "g", "a")
+
+    _ = ds.drop_raw_tracks([imports.sleap_a.parent])
+
+    assert imports.tables[correction].is_file()
+    assert correction in _tables_of(ds)
+    assert "corrected.rev1.h5" in _raw_files(ds)
+    assert ("g", "a") in _composed_entries(ds)
+
+
+def test_each_removal_rewrites_the_raw_sequence_projection_without_the_removed_entries(
+    tmp_path: Path,
+) -> None:
+    imports = _imported(tmp_path)
+    ds = imports.ds
+    assert _composed_entries(ds) == {("g", "a"), ("g", "b"), ("t", "x")}
+
+    _ = ds.drop_raw_tracks([imports.trex_directory])
+    assert _composed_entries(ds) == {("g", "a"), ("g", "b")}
+
+    _ = ds.drop_raw_tracks([imports.sleap_b.parent])
+    assert _composed_entries(ds) == {("g", "a")}
+
+
+def _without_lock_records(
+    snapshot: dict[str, PathState],
+) -> dict[str, PathState]:
+    """*snapshot* without the dataset's lock bookkeeping, which any write touches."""
+    return {
+        path: state
+        for path, state in snapshot.items()
+        if not path.startswith(".mosaic/dataset.lock")
+    }
+
+
+def test_a_second_removal_over_the_same_directories_changes_nothing(
+    tmp_path: Path,
+) -> None:
+    imports = _imported(tmp_path)
+    ds = imports.ds
+    directories = [imports.sleap_a.parent, imports.trex_directory]
+    _ = ds.drop_raw_tracks(directories)
+    before = _without_lock_records(tree_snapshot(ds.base_dir))
+
+    dropped = ds.drop_raw_tracks(directories)
+
+    assert (dropped.raw, dropped.tracks) == ((), ())
+    assert _without_lock_records(tree_snapshot(ds.base_dir)) == before
+
+
+def test_the_raw_rows_are_written_before_the_tracks_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    imports = _imported(tmp_path)
+    ds = imports.ds
+    written: list[Path] = []
+
+    def recorded[V](
+        path: Path,
+        build: Callable[[pd.DataFrame], IndexBuild[V]],
+        *,
+        dataset_dir: Path | None = None,
+    ) -> V:
+        written.append(path)
+        return write_index_file(path, build, dataset_dir=dataset_dir)
+
+    monkeypatch.setattr(dataset_module, "write_index_file", recorded)
+
+    _ = ds.drop_raw_tracks([imports.sleap_a.parent])
+
+    assert written == [_raw_index(ds), tracks_index_path(ds)]
+
+
+def test_a_removal_stopped_after_the_raw_rows_is_completed_by_the_next_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    imports = _imported(tmp_path)
+    ds = imports.ds
+    (merged,) = [key for key in imports.tables if key[1:] == ("t", "x")]
+    rows = imports.first_import_rows | {merged}
+    removed = {key: imports.tables[key] for key in rows}
+    directories = [imports.sleap_a.parent, imports.trex_directory]
+    calls: list[Path] = []
+
+    def stopped[V](
+        path: Path,
+        build: Callable[[pd.DataFrame], IndexBuild[V]],
+        *,
+        dataset_dir: Path | None = None,
+    ) -> V:
+        calls.append(path)
+        if len(calls) == 2:
+            _ = build(read_index_frame(path))
+            raise OSError("stopped between the two writes")
+        return write_index_file(path, build, dataset_dir=dataset_dir)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(dataset_module, "write_index_file", stopped)
+        with pytest.raises(OSError, match="stopped between"):
+            _ = ds.drop_raw_tracks(directories)
+
+    assert _raw_files(ds) == ["corrected.rev1.h5", SLEAP_NAME]
+    assert _tables_of(ds) == imports.tables
+    assert all(path.is_file() for path in removed.values())
+    assert imports.hand_appearance.is_file()
+    assert ("t", "x") in _composed_entries(ds)
+
+    dropped = ds.drop_raw_tracks(directories)
+
+    assert dropped.raw == ()
+    assert _dropped_rows(dropped.tracks) == rows
+    assert not any(path.exists() for path in removed.values())
+    assert not imports.hand_appearance.exists()
+    assert set(_tables_of(ds)) == set(imports.tables) - rows
+    assert _composed_entries(ds) == {("g", "a"), ("g", "b")}
+    assert _raw_files(ds) == ["corrected.rev1.h5", SLEAP_NAME]
+
+
+def test_a_removal_stopped_after_the_raw_rows_with_no_tracks_rows_is_repaired_by_the_next_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = sleap_import_dataset(tmp_path / "ds")
+    first = write_sleap_import(ds, "a")
+    _ = write_sleap_import(ds, "b", 2.0)
+    assert ds.convert_all_tracks(
+        source_format=SLEAP_FORMAT, scope=Scope(entries=[("g", "b")])
+    ).ok
+    assert _composed_entries(ds) == {("g", "a"), ("g", "b")}
+    calls: list[Path] = []
+
+    def stopped[V](
+        path: Path,
+        build: Callable[[pd.DataFrame], IndexBuild[V]],
+        *,
+        dataset_dir: Path | None = None,
+    ) -> V:
+        calls.append(path)
+        if len(calls) == 2:
+            raise OSError("stopped between the two writes")
+        return write_index_file(path, build, dataset_dir=dataset_dir)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(dataset_module, "write_index_file", stopped)
+        with pytest.raises(OSError, match="stopped between"):
+            _ = ds.drop_raw_tracks([first.parent])
+    assert _composed_entries(ds) == {("g", "a"), ("g", "b")}
+
+    dropped = ds.drop_raw_tracks([first.parent])
+
+    assert (dropped.raw, dropped.tracks) == ((), ())
+    assert _composed_entries(ds) == {("g", "b")}
+
+
+def test_a_removal_stopped_before_the_projection_is_repaired_by_the_next_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    imports = _imported(tmp_path)
+    ds = imports.ds
+
+    def stopped(*_args: object, **_kwargs: object) -> Path | None:
+        raise OSError("stopped before the projection")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(dataset_module, "write_sequence_compositions", stopped)
+        with pytest.raises(OSError, match="stopped before"):
+            _ = ds.drop_raw_tracks([imports.trex_directory])
+    assert ("t", "x") in _composed_entries(ds)
+
+    dropped = ds.drop_raw_tracks([imports.trex_directory])
+
+    assert (dropped.raw, dropped.tracks) == ((), ())
+    assert _composed_entries(ds) == {("g", "a"), ("g", "b")}
+
+
+def test_a_claimed_row_drop_stopped_before_the_projection_is_repaired_by_the_next_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = sleap_import_dataset(tmp_path / "ds")
+    first = write_sleap_import(ds, "a")
+    _ = write_sleap_import(ds, "b", 2.0)
+    claim = ScanClaim.over_directories([first.parent])
+
+    def stopped(*_args: object, **_kwargs: object) -> Path | None:
+        raise OSError("stopped before the projection")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(dataset_module, "write_sequence_compositions", stopped)
+        with pytest.raises(OSError, match="stopped before"):
+            _ = ds.drop_claimed_rows("tracks", claim)
+    assert _composed_entries(ds) == {("g", "a"), ("g", "b")}
+
+    assert ds.drop_claimed_rows("tracks", claim) == 0
+
+    assert _composed_entries(ds) == {("g", "b")}
+
+
+def test_a_removal_is_given_a_directory_relative_to_the_dataset(
+    tmp_path: Path,
+) -> None:
+    imports = _imported(tmp_path)
+    ds = imports.ds
+    relative = imports.sleap_a.parent.relative_to(ds.base_dir)
+    assert not relative.is_absolute()
+
+    dropped = ds.drop_raw_tracks([relative])
+
+    assert [ds.resolve_path(row["abs_path"]) for row in dropped.raw] == [
+        imports.sleap_a
+    ]
+    assert _dropped_rows(dropped.tracks) == imports.first_import_rows
+    assert _raw_files(ds) == WITHOUT_THE_FIRST_IMPORT
+
+
+def test_a_removal_in_an_attempt_is_refused_and_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    imports = _imported(tmp_path)
+    ds = imports.ds
+    files = [
+        _raw_index(ds),
+        tracks_index_path(ds),
+        ds.get_root("tracks_raw") / "sequences.csv",
+    ]
+    before = {path: path.read_bytes() for path in files}
+    monkeypatch.setenv(ROWS_BATCH_VARIABLE, ATTEMPT)
+
+    with job_context(ds, kind="feature", target="writers"):
+        with pytest.raises(DirectIndexWriteRefused):
+            _ = ds.drop_raw_tracks([imports.sleap_a.parent])
+
+    assert {path: path.read_bytes() for path in files} == before
+    assert all(path.is_file() for path in imports.tables.values())
+
+
+def test_a_new_import_of_a_removed_sequence_converts_a_new_table(
+    tmp_path: Path,
+) -> None:
+    ds = sleap_import_dataset(tmp_path / "ds")
+    first = write_sleap_import(ds, "a")
+    assert ds.convert_all_tracks(source_format=SLEAP_FORMAT).ok
+    (old_table,) = _tables_of(ds).values()
+    old_bytes = old_table.read_bytes()
+    _ = ds.drop_raw_tracks([first.parent])
+    assert not old_table.exists()
+    assert len(read_tracks_index(ds)) == 0
+
+    _ = write_sleap_import(ds, "a", 5.0)
+    outcome = ds.convert_all_tracks(source_format=SLEAP_FORMAT)
+
+    assert outcome.converted == 1
+    (new_table,) = _tables_of(ds).values()
+    assert new_table.read_bytes() != old_bytes
+
+
+def test_scoped_conversions_of_two_imports_name_one_variant_and_leave_the_first_current(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    ds.meta["fps_default"] = 30.0
+    ds.save()
+    _ = write_sleap_import(ds, "a")
+    first = ds.convert_all_tracks(
+        source_format=SLEAP_FORMAT, scope=Scope(entries=[("g", "a")])
+    )
+    assert first.converted == 1
+    (variant,) = set(read_tracks_index(ds)["run_id"])
+    row_a = read_tracks_index(ds).iloc[0].to_dict()
+    _ = run_feature(ds, _Reader(), tracks_run_id=variant)
+
+    _ = write_sleap_import(ds, "b", 2.0)
+    second = ds.convert_all_tracks(
+        source_format=SLEAP_FORMAT, scope=Scope(entries=[("g", "b")])
+    )
+
+    assert (second.converted, second.current) == (1, 0)
+    index = read_tracks_index(ds)
+    assert set(index["run_id"]) == {variant}
+    assert index[index["sequence"] == "a"].iloc[0].to_dict() == row_a
+    assert ds.conversion_facts({variant}).is_current(variant, "g", "a")
+    rerun = run_feature(
+        ds, _Reader(), tracks_run_id=variant, scope=Scope(entries=[("g", "a")])
+    )
+    assert rerun.cache_hit

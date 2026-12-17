@@ -38,6 +38,7 @@ from mosaic.core.pipeline.composition import (
 from mosaic.core.pipeline.error_envelope import error_envelope
 from mosaic.core.pipeline.media_index import media_members_from_rows, read_media_index
 from mosaic.core.pipeline.ops import ModelReference, registered_op
+from mosaic.core.pipeline.scan_claim import ScanClaim
 from mosaic.core.pipeline.sequence_index import (
     SourceRoot,
     read_sequence_index,
@@ -1384,6 +1385,206 @@ def test_a_dataset_whose_media_root_is_not_media_raw_is_refused(
     }
 
     _refuses_without_writing(copy, source, "media_raw")
+
+
+def _add_tracks_raw_file(
+    source: Dataset, entry: tuple[str, str], name: str, src_format: str, pattern: str
+) -> None:
+    """Index the file *name* in *entry*'s directory of *source* as *src_format*."""
+    group, sequence = entry
+    directory = source.get_root("tracks_raw") / group / sequence
+    _ = (directory / name).write_bytes(name.encode())
+    _ = source.write_tracks_raw_index(
+        [
+            TracksRawIndexScope(
+                directory=directory,
+                group=group,
+                sequence=sequence,
+                src_format=src_format,
+            )
+        ],
+        patterns=pattern,
+    )
+
+
+def _tracks_rows(ds: Dataset) -> dict[tuple[str, str, str], dict[str, str]]:
+    """The raw tracks rows of *ds*, keyed by group, sequence and file name."""
+    return {
+        (row["group"], row["sequence"], Path(row["abs_path"]).name): row
+        for row in ds.read_tracks_raw_index()
+    }
+
+
+def _composition_cells(ds: Dataset) -> list[dict[str, str]]:
+    frame = read_sequence_index(ds, "tracks_raw")[COMPOSITION_COLUMNS]
+    return [
+        {str(k): str(v) for k, v in row.items()} for row in frame.to_dict("records")
+    ]
+
+
+@link_forms
+def test_adopting_tracks_rows_again_writes_the_named_entries_beside_held_rows(
+    tmp_path: Path, relative: bool
+) -> None:
+    source = raw_source(tmp_path / "source")
+    full = copy_of(source, tmp_path / "full", relative=relative)
+    copy = copy_of(source, tmp_path / "copy", relative=relative, entries={("g", "s2")})
+    untouched = {
+        root: (copy.get_root(root) / "index.csv").read_bytes()
+        for root in ("media_raw", "labels_raw", "media")
+    }
+    other_roots: tuple[SourceRoot, ...] = ("media_raw", "labels_raw")
+    untouched_compositions: dict[SourceRoot, pd.DataFrame] = {
+        root: read_sequence_index(copy, root)[COMPOSITION_COLUMNS]
+        for root in other_roots
+    }
+    assert set(_tracks_rows(copy)) == {("g", "s2", "s2.npy")}
+
+    written = copy.adopt_tracks_raw_rows(
+        source, entries={("g", "s1")}, src_format="trex_npz"
+    )
+
+    assert written == 1
+    assert _tracks_rows(copy) == _tracks_rows(full), "the stored form is the same"
+    assert _composition_cells(copy) == _composition_cells(source), (
+        "the adopted entry's composition joins the held entry's"
+    )
+    for root, content in untouched.items():
+        assert (copy.get_root(root) / "index.csv").read_bytes() == content, root
+    for composed_root, frame in untouched_compositions.items():
+        pd.testing.assert_frame_equal(
+            read_sequence_index(copy, composed_root)[COMPOSITION_COLUMNS], frame
+        )
+
+
+def test_adopting_tracks_rows_again_names_only_the_dropped_format(
+    tmp_path: Path,
+) -> None:
+    source = raw_source(tmp_path / "source")
+    entry = ("g", "s1")
+    _add_tracks_raw_file(source, entry, "s1.h5", "sleap_h5", "*.h5")
+    _add_tracks_raw_file(
+        source, entry, "corrected.rev1.npy", "trex_npz", "corrected.rev*"
+    )
+    copy = copy_of(source, tmp_path / "copy")
+    held = _tracks_rows(copy)
+    assert set(held) >= {
+        ("g", "s1", "s1.npy"),
+        ("g", "s1", "s1.h5"),
+        ("g", "s1", "corrected.rev1.npy"),
+    }
+    dropped = copy.drop_claimed_rows(
+        "tracks",
+        ScanClaim.over_files(
+            [copy.resolve_path(held[("g", "s1", "s1.npy")]["abs_path"])]
+        ),
+    )
+    assert dropped == 1
+    assert ("g", "s1", "s1.npy") not in _tracks_rows(copy)
+
+    written = copy.adopt_tracks_raw_rows(source, entries={entry}, src_format="trex_npz")
+
+    assert written == 1, "the sleap row and the correction's row are not written again"
+    assert _tracks_rows(copy) == held
+    assert _composition_cells(copy) == _composition_cells(source)
+
+
+def _refuses_adopting_tracks_rows(copy: Dataset, source: Dataset, match: str) -> None:
+    before = tree_snapshot(copy.base_dir)
+    source_before = tree_snapshot(source.base_dir)
+
+    with pytest.raises(ValueError, match=match):
+        _ = copy.adopt_tracks_raw_rows(
+            source, entries={("g", "s1")}, src_format="trex_npz"
+        )
+
+    assert_tree_unchanged(copy.base_dir, before)
+    assert_tree_unchanged(source.base_dir, source_before)
+
+
+def test_adopting_tracks_rows_whose_file_is_indexed_is_refused_without_writing(
+    tmp_path: Path,
+) -> None:
+    source = raw_source(tmp_path / "source")
+    copy = copy_of(source, tmp_path / "copy")
+
+    _refuses_adopting_tracks_rows(copy, source, "already")
+
+
+def test_adopting_tracks_rows_whose_file_lands_after_the_first_read_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The decision is made again over the rows read under the lock."""
+    source = raw_source(tmp_path / "source")
+    copy = copy_of(source, tmp_path / "copy")
+    index = copy.get_root("tracks_raw") / "index.csv"
+    before = tree_snapshot(copy.base_dir)
+    content = index.read_bytes()
+
+    def rows_before_the_file_landed() -> list[dict[str, str]]:
+        return []
+
+    monkeypatch.setattr(copy, "read_tracks_raw_index", rows_before_the_file_landed)
+
+    with pytest.raises(ValueError, match="already in the"):
+        _ = copy.adopt_tracks_raw_rows(
+            source, entries={("g", "s1")}, src_format="trex_npz"
+        )
+
+    assert index.read_bytes() == content
+    changed = tree_snapshot(copy.base_dir).keys() ^ before.keys()
+    assert not changed, "no file is added or removed"
+
+
+def test_adopting_tracks_rows_without_a_link_to_the_source_is_refused(
+    tmp_path: Path,
+) -> None:
+    source = raw_source(tmp_path / "source")
+    other = make_dataset(tmp_path / "other")
+    copy = make_dataset(tmp_path / "copy")
+    _ = copy.add_link(DatasetLink(id="other", path="../other"))
+    assert other.uuid != source.uuid
+
+    _refuses_adopting_tracks_rows(copy, source, "no link")
+
+
+def test_adopting_tracks_rows_from_a_dataset_with_the_same_uuid_is_refused(
+    tmp_path: Path,
+) -> None:
+    source = raw_source(tmp_path / "source")
+    copy = make_dataset(tmp_path / "copy", uuid=source.uuid)
+
+    _refuses_adopting_tracks_rows(copy, source, "uuid")
+
+
+def test_adopting_tracks_rows_with_a_malformed_companions_cell_is_refused(
+    tmp_path: Path,
+) -> None:
+    source = raw_source(tmp_path / "source")
+    set_companions_cell(source.get_root("tracks_raw") / "index.csv", "", "[broken")
+    copy = make_dataset(tmp_path / "copy")
+    _ = copy.add_link(DatasetLink(id="source", path="../source"))
+
+    _refuses_adopting_tracks_rows(copy, source, "companions cell")
+
+
+@pytest.mark.parametrize("without", ["source", "copy"])
+def test_adopting_tracks_rows_needs_no_media_raw_root(
+    tmp_path: Path, without: str
+) -> None:
+    source = raw_source(tmp_path / "source")
+    copy = make_dataset(tmp_path / "copy")
+    _ = copy.add_link(DatasetLink(id="source", path="../source"))
+    legacy = source if without == "source" else copy
+    legacy.roots = {
+        key: value for key, value in legacy.roots.items() if key != "media_raw"
+    }
+
+    written = copy.adopt_tracks_raw_rows(
+        source, entries={("g", "s1")}, src_format="trex_npz"
+    )
+
+    assert written == 1
 
 
 def test_a_copy_writes_no_label_series_index(tmp_path: Path) -> None:

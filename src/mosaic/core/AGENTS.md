@@ -153,25 +153,30 @@ importing `mosaic.tracking` registers neither.
   `Dataset.unreachable_links`. No code writes, renames, locks or deletes a path under a
   link (`tests/meta/test_link_reads.py`).
 - `Dataset.adopt_raw_rows(source)` writes a new dataset's raw rows to name `source`'s
-  files. The link to `source` comes first, and the call raises `ValueError` without it.
-  The stored form follows the link's path. Under a relative link, a cell is relative
-  when its file lies inside the directory that the link's `..` steps lead to
-  (`link_tree`) and neither the link's path nor the file's passes through a symlink
-  (`tree_relative_cell`, `core/stored_paths.py`), and absolute otherwise. Under an
-  absolute link every cell is absolute (`tests/core/test_dataset_links.py`).
+  files. `Dataset.adopt_tracks_raw_rows(source, entries=, src_format=)` appends the
+  `tracks_raw` rows of the named entries and one format to an index that holds rows. It
+  skips a promoted correction's row and writes no media or labels row. The link to
+  `source` comes first for both, and the call raises `ValueError` without it. Both share
+  `_link_to_adopt_from`, `_AdoptedCells` and `_adopt_compositions`. The stored form
+  follows the link's path. Under a relative link, a cell is relative when its file lies
+  inside the directory that the link's `..` steps lead to (`link_tree`) and neither the
+  link's path nor the file's passes through a symlink (`tree_relative_cell`,
+  `core/stored_paths.py`), and absolute otherwise. Under an absolute link every cell is
+  absolute (`tests/core/test_dataset_links.py`).
 - **A stored path follows one rule.** A dataset's own cells are relative to its base
-  directory. The cells `adopt_raw_rows` writes take the link's form, except a file
-  outside the link's tree or behind a symlink. Every other writer stores a path outside
-  the dataset absolute through `Dataset.relative_to_root`, annotation revisions
-  (`anchored_keypoint_set`) included. A path map repairs an absolute cell and leaves a
-  relative one that names another dataset as it is.
+  directory. The cells `adopt_raw_rows` and `adopt_tracks_raw_rows` write take the
+  link's form, except a file outside the link's tree or behind a symlink. Every other
+  writer stores a path outside the dataset absolute through `Dataset.relative_to_root`,
+  annotation revisions (`anchored_keypoint_set`) included. A path map repairs an
+  absolute cell and leaves a relative one that names another dataset as it is.
 - **A cell written under `MOSAIC_PATH_MAP` keeps the recorded prefix.** A path outside
   the dataset that lies under a destination of the environment's pairs is written under
-  that pair's source, by `relative_to_root` and `adopt_raw_rows`, so the shared index
-  keeps the form the writing machine reads. The longest destination wins. A pair added
-  by `remap_roots` is not reversed, and one for a source the environment maps drops
-  that source's reversed pair. `IndexRowBase` checks an absolute `abs_path` through the
-  environment's map (`tests/core/test_dataset_path_map.py`,
+  that pair's source, by `relative_to_root`, `adopt_raw_rows` and
+  `adopt_tracks_raw_rows`, so the shared index keeps the form the writing machine reads.
+  The longest destination wins. A pair added by `remap_roots` is not reversed, and one
+  for a source the environment maps drops that source's reversed pair. `IndexRowBase`
+  checks an absolute `abs_path` through the environment's map
+  (`tests/core/test_dataset_path_map.py`,
   `tests/core/pipeline/test_index_portability.py`).
 - `splits` maps a named group to `train`, `test` or `sealed`. It is a top-level key
   and moved no `MANIFEST_VERSION`, so older code preserves it without enforcing it.
