@@ -163,7 +163,8 @@ the names.
 ## Fit a state model directly
 
 `arhmm` fits an autoregressive hidden Markov model over the features and returns a
-discrete state per frame — no embedding, no clustering step.
+discrete state per frame — no embedding, no clustering step. Set `n_lags` to 0 and the
+model is a sticky Gaussian hidden Markov model with no autoregression.
 
 ```python
 from mosaic.behavior.feature_library import ArHmmFeature
@@ -255,6 +256,27 @@ other_clusters_result = ds.run_feature(GlobalKMeansClustering(
 
 The second call applies the first call's model, placing `other_entries` in the
 fit's cluster space instead of fitting a new one.
+
+To segment the latents with a Gaussian hidden Markov model instead, which models how
+one state follows another, chain `vame` into `arhmm` with `n_lags` at 0:
+
+```python
+from mosaic.behavior.feature_library import ArHmmFeature
+
+states = ds.run_feature(ArHmmFeature(
+    Inputs((fitted,)), params={"n_states": 20, "n_lags": 0},
+))
+other_states = ds.run_feature(ArHmmFeature(
+    Inputs((applied,)),
+    params={"n_lags": 0, "model": ArHmmFeature.ModelArtifact().from_result(states)},
+))
+```
+
+With no lagged frames each state is a Gaussian with its own mean and covariance over
+`vame_z0` to `vame_z{zdims-1}`, and the transitions are `arhmm`'s sticky ones. Each
+sequence is fitted on its own, so its states never run across the end of one session
+into the start of the next, and the second call decodes `other_entries` with the first
+call's fit.
 
 Fitting concatenates the chunks of the training set before it samples training
 windows. A chunk is a session, or under the default `split_mode`, `mode_2`, one

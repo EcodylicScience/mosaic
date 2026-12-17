@@ -1228,7 +1228,7 @@ AR-HMM behavioral syllable discovery as a pipeline feature.
 | `model` | `ArHmmModelArtifact` \| `None` | `null` |  | The arhmm_model.joblib of an arhmm run to apply, such as a fit step scoped to the training groups. Unset, the model is fit from scratch on the entries in scope. Set, nothing is fitted, the entries in scope leave the run id, and a model that cannot be found is refused. |
 | `pca_dim` | `integer` \| `None` | `null` |  | How many components PCA reduces the feature dimensionality to before fitting. Unset, no PCA is applied. Ignored when it is not smaller than the number of input feature columns. |
 | `n_states` | `integer` | `50` | >= `2` | The maximum number of HMM states. Pruned down after fitting when prune_threshold is greater than zero. |
-| `n_lags` | `integer` | `1` | >= `1` | How many preceding steps enter as autoregressive regressors. A step is one row of the sequence being fit, which is a video frame unless downsample_rate has subsampled it. |
+| `n_lags` | `integer` | `1` | >= `0` | How many preceding steps enter as autoregressive regressors. A step is one row of the sequence being fit, which is a video frame unless downsample_rate has subsampled it. At 0 nothing is regressed on and each state is a Gaussian with its own mean and covariance, so the model is a sticky Gaussian HMM, for example over the latents of vame. |
 | `sticky_weight` | `number` | `100.0` | >= `0` | The extra pseudo-count added to the diagonal of the transition matrix, encouraging state persistence across frames. |
 | `n_iter` | `integer` | `200` | >= `1` | The ceiling on EM passes per restart. [iterations] |
 | `tol` | `number` | `0.0001` | > `0` | The convergence tolerance on the relative change in log-likelihood between EM iterations. |

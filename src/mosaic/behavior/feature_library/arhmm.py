@@ -150,7 +150,9 @@ _N_STATES_DESCRIPTION = (
 _N_LAGS_DESCRIPTION = (
     "How many preceding steps enter as autoregressive regressors. A "
     "step is one row of the sequence being fit, which is a video frame "
-    "unless downsample_rate has subsampled it."
+    "unless downsample_rate has subsampled it. At 0 nothing is regressed on "
+    "and each state is a Gaussian with its own mean and covariance, so the "
+    "model is a sticky Gaussian HMM, for example over the latents of vame."
 )
 
 _STICKY_WEIGHT_DESCRIPTION = (
@@ -405,7 +407,7 @@ class ArHmmFeature:
         n_states: Annotated[int, Declared(_N_STATES_DESCRIPTION)] = Field(
             default=50, ge=2
         )
-        n_lags: Annotated[int, Declared(_N_LAGS_DESCRIPTION)] = Field(default=1, ge=1)
+        n_lags: Annotated[int, Declared(_N_LAGS_DESCRIPTION)] = Field(default=1, ge=0)
         sticky_weight: Annotated[float, Declared(_STICKY_WEIGHT_DESCRIPTION)] = Field(
             default=100.0, ge=0
         )

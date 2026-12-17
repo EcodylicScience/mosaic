@@ -377,8 +377,10 @@ class ARHMM:
             mask = lbl_all == k
             n_k = int(mask.sum())
             if n_k < dim_in + 1:
-                # Not enough data for OLS; use identity AR with large noise
-                A[k, :, :D] = 0.9 * np.eye(D)
+                # Not enough data for OLS; use identity AR with large noise.
+                # Without lags the regression is the bias alone, which stays 0.
+                if nlags:
+                    A[k, :, :D] = 0.9 * np.eye(D)
                 Q[k] = np.eye(D)
                 continue
 
@@ -499,8 +501,10 @@ class ARHMM:
         for k in range(K):
             n_k = suff["gamma_sum"][k]
             if n_k < 1e-10:
-                # Dead state: keep identity-ish AR with large noise
-                A[k, :, :D] = 0.9 * np.eye(D)
+                # Dead state: keep identity-ish AR with large noise. Without
+                # lags the regression is the bias alone, which stays 0.
+                if self.n_lags:
+                    A[k, :, :D] = 0.9 * np.eye(D)
                 Q[k] = np.eye(D)
                 continue
 
@@ -930,7 +934,9 @@ def _m_step_nb(
         n_k = gamma_sum[k]
         if n_k < 1e-10:
             for d in range(D):
-                A[k, d, d] = 0.9
+                # dim_in == 1 is n_lags == 0: the bias alone, which stays 0.
+                if dim_in > 1:
+                    A[k, d, d] = 0.9
                 Q[k, d, d] = 1.0
             continue
         S_in = S_in_in[k] + reg * eye_in

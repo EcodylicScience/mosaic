@@ -12,7 +12,10 @@ import pandas as pd
 import pytest
 from pydantic import ValidationError
 
-from mosaic.behavior.feature_library.arhmm import ArHmmFeature
+from mosaic.behavior.feature_library.arhmm import (
+    _N_LAGS_DESCRIPTION,  # pyright: ignore[reportPrivateUsage]
+    ArHmmFeature,
+)
 from mosaic.behavior.feature_library.arhmm_model import ARHMM, IterationCallback
 from mosaic.behavior.feature_library.fit_label_map import (
     LABEL_MAP_FILE,
@@ -565,6 +568,78 @@ class TestShortSeries:
         assert stacked.dtypes["frame"] == decoded.dtypes["frame"]
         assert stacked.dtypes["id1"] == decoded.dtypes["id1"]
         assert pd.api.types.is_integer_dtype(stacked["syllable"])
+
+
+class TestZeroLags:
+    """At ``n_lags=0`` the model is a sticky Gaussian HMM."""
+
+    def test_n_lags_accepts_zero_and_refuses_a_negative_value(self) -> None:
+        assert _make_feature(n_lags=0).params.n_lags == 0
+        with pytest.raises(ValidationError, match="n_lags"):
+            _ = _make_feature(n_lags=-1)
+
+    def test_the_description_names_the_gaussian_hmm(self) -> None:
+        assert "Gaussian HMM" in " ".join(_N_LAGS_DESCRIPTION.split())
+
+    @pytest.mark.parametrize("backend", ["numpy", "numba"])
+    def test_two_regimes_are_separated(self, backend: str) -> None:
+        df = _make_sequence_df("s1", seed=4)
+        feat = _fit(_make_feature(backend, n_lags=0, prune_threshold=0.0), [df])
+
+        result = feat.apply(df)
+
+        half = len(df) // 2
+        first = result["syllable"].to_numpy()[:half]
+        second = result["syllable"].to_numpy()[half:]
+        assert len(result) == len(df)
+        assert set(first).isdisjoint(set(second))
+
+    def test_the_backends_agree(self) -> None:
+        dfs = [_make_sequence_df("s1", seed=1), _make_sequence_df("s2", seed=2)]
+        fits = {
+            backend: _fit(
+                _make_feature(backend, n_lags=0, prune_threshold=0.0),
+                [d.copy() for d in dfs],
+            )
+            for backend in ("numpy", "numba")
+        }
+
+        held = _make_sequence_df("s1", seed=1)
+        agree = (
+            fits["numba"].apply(held)["syllable"].to_numpy()
+            == fits["numpy"].apply(held)["syllable"].to_numpy()
+        ).mean()
+        assert agree >= 0.99
+
+    def test_a_fit_survives_a_round_trip_through_the_saved_state(
+        self, tmp_path: Path
+    ) -> None:
+        df = _make_sequence_df("s1", seed=5)
+        feat = _fit(_make_feature("numba", n_lags=0), [df])
+        feat.save_state(tmp_path)
+        expected = feat.apply(df)
+
+        again = _make_feature("numpy", n_lags=0)
+        assert again.load_state(tmp_path, {}, {}) is True
+        pd.testing.assert_frame_equal(again.apply(df), expected)
+
+    @pytest.mark.parametrize("backend", ["numpy", "numba"])
+    def test_a_fit_with_as_many_states_as_frames_gets_through_the_fallback(
+        self, backend: str
+    ) -> None:
+        df = _make_sequence_df("s1", n=8, seed=6)
+        feat = _fit(_make_feature(backend, n_states=8, n_lags=0, n_iter=5), [df])
+
+        assert len(feat.apply(df)) == len(df)
+
+    def test_a_single_row_is_a_series_to_decode(self) -> None:
+        df = _make_pair_df()
+        feat = _fit(_make_feature("numba", n_lags=0), [df])
+        short = df[df["perspective"] == 0].iloc[:1].assign(id1=5, id2=6)
+
+        result = feat.apply(pd.concat([df, short], ignore_index=True))
+
+        assert len(result) == len(df) + 1
 
 
 class TestEntryIdentity:
