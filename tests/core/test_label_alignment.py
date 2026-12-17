@@ -189,7 +189,10 @@ def test_a_filter_of_the_wrong_shape_is_refused(tmp_path: Path) -> None:
 
 
 def _two_column_dense(path: Path) -> Path:
-    """A dense file with one ``labels`` column per individual, which no converter writes."""
+    """A dense file with one ``labels`` column per individual.
+
+    No converter writes this shape.
+    """
     np.savez(path, labels=np.array([[1, 2], [1, 2], [1, 2]]))
     return path
 

@@ -16,7 +16,6 @@ import warnings
 from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
-from typing import cast
 
 import numpy as np
 import pandas as pd
@@ -344,8 +343,11 @@ def test_rows_are_labeled_by_their_own_ids(
 def test_a_directed_pair_over_rows_without_ids_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The frame-only fallback drops a ``[1, 0]`` event, so the frame would read unlabeled."""
-    ds = MockDataset(tmp_path)
+    """The frame-only fallback drops a ``[1, 0]`` event.
+
+    The frame would then read as unlabeled.
+    """
+    ds = make_dataset(tmp_path / "project")
     add_track_sequences(ds, ("g1", "s1"), n_rows=4)
     labels = _labels_file(tmp_path / "s1.npz")
     with np.load(labels, allow_pickle=True) as npz:
@@ -357,9 +359,7 @@ def test_a_directed_pair_over_rows_without_ids_is_refused(
     pd.read_parquet(tracks).drop(columns=["id"]).to_parquet(tracks)
 
     with pytest.raises(ValueError, match=r"frame 0.*\(1, 0\)") as raised:
-        _ = load_values(
-            cast(Dataset, ds), [TracksColumn(column="X"), GroundTruthLabelsSource()]
-        )
+        _ = load_values(ds, [TracksColumn(column="X"), GroundTruthLabelsSource()])
 
     assert str(labels) in str(raised.value)
 

@@ -59,8 +59,9 @@ __all__ = ["Overlay"]
 _LABELS_DESCRIPTION = (
     "The labels to draw as ground truth: a kind of converted labels, or revisions "
     "of a scoring. One class is drawn per frame as written, so behavior, remap and "
-    "mask are not set. Unset, no "
-    "ground truth is drawn, and an entry without labels is drawn without them."
+    "mask are not set. "
+    "Unset, no ground truth is drawn, and an entry without labels is drawn "
+    "without them."
 )
 
 _COLOR_BY_DESCRIPTION = (
@@ -330,7 +331,7 @@ class Overlay:
         out_path = self._run_root / f"{make_entry_key(group, sequence)}.mp4"
 
         feature_runs = self._feature_runs()
-        ground_truth = self._ground_truth(group, sequence)
+        ground_truth = self.ground_truth(group, sequence)
         overlay, tracks, _ = build_overlay(
             self._ds,
             group,
@@ -384,7 +385,7 @@ class Overlay:
 
     # ----------------------- Internal ----------------------------
 
-    def _ground_truth(self, group: str, sequence: str) -> LabelInput | None:
+    def ground_truth(self, group: str, sequence: str) -> LabelInput | None:
         """The entry's ground-truth file or revision, or ``None`` with a warning.
 
         A dataset or an entry without ground truth is drawn without it.
@@ -393,10 +394,15 @@ class Overlay:
             return None
         found = self._labels_lookup.get((group, sequence))
         if found is None:
+            revisions = self.params.labels.revisions
+            if revisions is None:
+                held = f"of kind {self.params.labels.kind!r}"
+            else:
+                keys = ", ".join(repr(ref.key) for ref in revisions)
+                held = f"from scoring revisions {keys}"
             print(
-                f"[overlay] warning: no ground-truth labels of kind "
-                f"{self.params.labels.kind!r} for group={group!r} "
-                f"sequence={sequence!r}; drawing without them."
+                f"[overlay] warning: no ground-truth labels {held} for "
+                f"group={group!r} sequence={sequence!r}; drawing without them."
             )
         return found
 

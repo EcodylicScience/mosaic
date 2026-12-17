@@ -1420,6 +1420,28 @@ def test_an_entry_the_labels_do_not_hold_renders_with_a_warning(
     assert "no ground-truth labels" in capsys.readouterr().out
 
 
+def test_the_warning_for_a_scoring_revision_names_its_key(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Revisions that hold other entries are the missing labels, not a kind."""
+    overlay = Overlay(
+        params={
+            "labels": {
+                "kind": "behavior",
+                "revisions": [{"key": "7"}, {"key": "9", "revision": 2}],
+            }
+        }
+    )
+
+    assert overlay.ground_truth("g", "s") is None
+
+    warning = capsys.readouterr().out
+    assert "scoring revisions" in warning
+    assert "'7'" in warning
+    assert "'9'" in warning
+    assert "kind" not in warning
+
+
 def test_the_overlay_draws_the_ground_truth_of_a_scoring_revision(
     tmp_path: Path,
     make_media_dataset: Callable[[Path], Dataset],
