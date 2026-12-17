@@ -880,10 +880,10 @@ def clean_tracks_grouped(
 
 
 TRACKED_A: Final = "tracked_A"
-"""The column of :func:`join_pair_tracks` that is 1 where the first animal is tracked."""
+"""The column of :func:`join_pair_tracks` that is 1 where animal A is tracked."""
 
 TRACKED_B: Final = "tracked_B"
-"""The column of :func:`join_pair_tracks` that is 1 where the second animal is tracked."""
+"""The column of :func:`join_pair_tracks` that is 1 where animal B is tracked."""
 
 ID_TRACKED_COLUMNS: Final[tuple[str, str]] = ("id1_tracked", "id2_tracked")
 """Whether the focal animal (``id1``) and the other animal (``id2``) are tracked.
@@ -901,6 +901,8 @@ def join_pair_tracks(
     on: str,
     keep_untracked: bool,
     carried: Sequence[str] = (),
+    angles: Sequence[str] = (),
+    angle_period: float = 2 * np.pi,
 ) -> pd.DataFrame:
     """Join the cleaned tracks of two animals on *on*, the frame of each row.
 
@@ -917,12 +919,21 @@ def join_pair_tracks(
     comes from the animal that is tracked, the first when both are.
     :data:`TRACKED_A` and :data:`TRACKED_B` say which animals are.
 
+    An *angles* column is interpolated along the shorter way round: the tracked
+    samples of each animal are unwrapped before the fill, and the filled values are
+    wrapped back into ``(-period / 2, period / 2]``. A heading that crosses the
+    seam inside a gap would otherwise sweep a full turn.
+
     Args:
         track_a: The first animal's cleaned rows, sorted by *on*, one row a frame.
         track_b: The second animal's, with the columns of *track_a*.
         on: The column the two tracks join on.
         keep_untracked: Whether to keep a frame while one animal is tracked.
         carried: The columns that name the frame rather than measure an animal.
+        angles: The value columns that hold a heading, a subset of the columns
+            the tracks share.
+        angle_period: The turn in the unit of the *angles* columns, ``2 * pi`` for
+            radians and 360 for degrees.
 
     Returns:
         The joined rows, sorted by *on*.
@@ -938,12 +949,21 @@ def join_pair_tracks(
         second, on=on, how="outer", suffixes=("_A", "_B"), sort=True
     ).reset_index(drop=True)
     measured = [f"{column}_{side}" for side in ("A", "B") for column in values]
-    filled = (
-        joined.set_index(on)[measured]
-        .interpolate(method="index", limit_direction="both")
-        .to_numpy()
-    )
-    joined[measured] = filled
+    headings = [f"{column}_{side}" for side in ("A", "B") for column in angles]
+    samples = joined.set_index(on)[measured]
+    straightened = samples.copy()
+    for heading in headings:
+        known = samples[heading].notna()
+        straightened.loc[known, heading] = np.unwrap(
+            samples.loc[known, heading].to_numpy(dtype=np.float64), period=angle_period
+        )
+    filled = straightened.interpolate(method="index", limit_direction="both")
+    half_turn = angle_period / 2
+    for heading in headings:
+        filled[heading] = filled[heading] - angle_period * np.ceil(
+            (filled[heading] - half_turn) / angle_period
+        )
+    joined[measured] = samples.where(samples.notna(), filled).to_numpy()
     for column in carried:
         joined[column] = joined[f"{column}_A"].fillna(joined[f"{column}_B"])
         joined = joined.drop(columns=[f"{column}_A", f"{column}_B"])

@@ -126,8 +126,8 @@ carries it through with `id1` and `id2`.
 
 An autoregressive model reads each frame after the one before it, so `arhmm` takes each
 `(id1, id2, perspective)` as a sequence of its own and writes those columns, with
-`group` and `sequence`, beside its states. `lightning-action` and `sequence-classifier` do the same, and train and predict on
-each series in frame order.
+`group` and `sequence`, beside its states. `lightning-action` and `sequence-classifier`
+do the same, and train and predict on each series in frame order.
 
 A symmetric quantity, such as the distance between the two, is written the same on
 both rows rather than stored once. One shape with no special case is what lets any
@@ -148,7 +148,8 @@ is tracked in it:
 
 - The untracked animal's values are interpolated linearly across the gap between its
   tracked frames, and held at its nearest tracked value before its first frame and
-  after its last. The time of a kept frame is the tracked animal's.
+  after its last. A heading column, such as `ANGLE`, turns the short way round across
+  the gap. The time of a kept frame is the tracked animal's.
 - Each row carries a 0 or 1 column per animal that says whether the animal is tracked
   in the frame: `A_tracked` and `B_tracked` on `pair-egocentric` and `pair-position`,
   where `A_` is the focal as in `A_speed`, and `id1_tracked` and `id2_tracked` on

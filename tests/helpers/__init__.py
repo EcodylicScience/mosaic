@@ -615,6 +615,7 @@ from tests.helpers.guide_recipes import (
     with_params,
 )
 from tests.helpers.hidden_partner import (
+    APPLY_PAIR_FEATURE,
     HIDDEN_COUNT,
     HIDDEN_RANGE,
     NAN_RANGE,
@@ -1749,6 +1750,7 @@ __all__ = [
     "NAN_RANGE",
     "PAIR_FRAME_RATE",
     "TRACK_FRAMES",
+    "APPLY_PAIR_FEATURE",
     "apply_pair_feature",
     "fitted_pca",
     "hidden_partner_tracks",

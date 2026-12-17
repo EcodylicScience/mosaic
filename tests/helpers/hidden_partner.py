@@ -2,19 +2,23 @@
 
 ``pair-egocentric``, ``pair-position``, ``approach-avoidance`` and
 ``pair-posedistance-pca`` each clean the animals one by one and then join the two on
-the frame. Animal 1 of these tables lacks the frames of ``HIDDEN_RANGE`` or holds only NaN
-in those of ``NAN_RANGE``, while animal 0 is tracked throughout.
+the frame. Animal 1 of these tables lacks the frames of ``HIDDEN_RANGE`` or holds
+only NaN in those of ``NAN_RANGE``, while animal 0 is tracked throughout.
 """
 
 from __future__ import annotations
 
 import math
 from collections.abc import Callable
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
 
 from mosaic.core.pipeline.types import InputStream
+
+if TYPE_CHECKING:
+    from mosaic.behavior.feature_library.pairposedistancepca import PairPoseDistancePCA
 
 KEYPOINTS = 7
 TRACK_FRAMES = 60
@@ -70,7 +74,7 @@ def hidden_partner_tracks(*, nan_rows: bool) -> pd.DataFrame:
 
 
 def untracked_animal_tracks(animals: tuple[int, ...]) -> pd.DataFrame:
-    """Animal 1 has a row for every frame and no finite value in any, so cleaning removes it."""
+    """Animal 1 has a row per frame and no finite value, so cleaning removes it."""
     rows = [
         partner_row(frame, animal, hidden=range(0))
         for frame in range(TRACK_FRAMES)
@@ -124,7 +128,7 @@ def _approach(table: pd.DataFrame, keep_untracked_frames: bool) -> pd.DataFrame:
     ).apply(table)
 
 
-def fitted_pca(table: pd.DataFrame, keep_untracked_frames: bool):  # noqa: ANN201
+def fitted_pca(table: pd.DataFrame, keep_untracked_frames: bool) -> PairPoseDistancePCA:
     """A ``pair-posedistance-pca`` fitted on *table*."""
     from mosaic.behavior.feature_library.pairposedistancepca import PairPoseDistancePCA
 
@@ -145,7 +149,7 @@ APPLY_PAIR_FEATURE: dict[str, Callable[[pd.DataFrame, bool], pd.DataFrame]] = {
     "approach-avoidance": _approach,
     "pair-posedistance-pca": _pca,
 }
-"""Each feature's name -> its apply on a table, with ``keep_untracked_frames`` as given."""
+"""Each feature's name -> its apply on a table and ``keep_untracked_frames``."""
 
 
 def apply_pair_feature(

@@ -85,8 +85,8 @@ happens to share it.
 
 Declaring `"pair"` commits you to one row per **ordered** pair per frame: `id1` is the
 focal, `id2` the other. The key is `(frame, id1, id2)`. `perspective` is derived from
-the ids: 0 when `id1` is the lower id, and 1 on the mirror row. Write it anyway, beside
-the ids. A symmetric quantity — a distance, a mutual-interaction flag — is written the
+the ids: 0 when `id1` is the lower id, and 1 on the mirror row. Write it anyway,
+beside the ids. A symmetric quantity — a distance, a mutual-interaction flag — is written the
 same on both rows rather than collapsed into one.
 
 Two habits to avoid, because neither raises:

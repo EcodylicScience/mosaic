@@ -9,10 +9,10 @@ from __future__ import annotations
 
 import logging
 
-import pandas as pd
 import pytest
 
 from tests.helpers import (
+    APPLY_PAIR_FEATURE,
     HIDDEN_COUNT,
     HIDDEN_RANGE,
     TRACK_FRAMES,
@@ -21,23 +21,11 @@ from tests.helpers import (
     untracked_animal_tracks,
 )
 
-FRAMES = TRACK_FRAMES
-HIDDEN = HIDDEN_RANGE
-HIDDEN_FRAMES = HIDDEN_COUNT
-WHO = [
-    "pair-egocentric",
-    "pair-position",
-    "approach-avoidance",
-    "pair-posedistance-pca",
-]
-
-
-def _apply(who: str, table: pd.DataFrame) -> pd.DataFrame:
-    return apply_pair_feature(who, table)
+WHO = list(APPLY_PAIR_FEATURE)
 
 
 def _reports(caplog: pytest.LogCaptureFixture, who: str) -> list[str]:
-    """The reports of *who*, in order: the PCA's fit reports its entry before its apply does."""
+    """The reports of *who*, in order: the PCA reports at its fit before its apply."""
     return [
         record.getMessage()
         for record in caplog.records
@@ -53,13 +41,15 @@ def test_a_pair_feature_reports_the_frames_one_animal_lacks(
     table = hidden_partner_tracks(nan_rows=False)
 
     with caplog.at_level(logging.INFO):
-        out = _apply(who, table)
+        out = apply_pair_feature(who, table)
 
-    written = FRAMES - HIDDEN_FRAMES
+    written = TRACK_FRAMES - HIDDEN_COUNT
     assert out["frame"].nunique() == written
     report = _reports(caplog, who)[-1]
-    assert f"{written} of {FRAMES} frames that both animals' tracks span" in report
-    assert f"({HIDDEN_FRAMES} lost" in report
+    assert (
+        f"{written} of {TRACK_FRAMES} frames that both animals' tracks span" in report
+    )
+    assert f"({HIDDEN_COUNT} lost" in report
     assert "sequence s1" in report
     assert "ids 0 and 1" in report
     assert "g1/s1" in report
@@ -72,13 +62,15 @@ def test_the_frames_cleaning_drops_are_counted_as_lost(
     table = hidden_partner_tracks(nan_rows=True)
 
     with caplog.at_level(logging.INFO):
-        out = _apply(who, table)
+        out = apply_pair_feature(who, table)
 
     written = out["frame"].nunique()
-    assert 0 < written < FRAMES
+    assert 0 < written < TRACK_FRAMES
     report = _reports(caplog, who)[-1]
-    assert f"{written} of {FRAMES} frames that both animals' tracks span" in report
-    assert f"({FRAMES - written} lost" in report
+    assert (
+        f"{written} of {TRACK_FRAMES} frames that both animals' tracks span" in report
+    )
+    assert f"({TRACK_FRAMES - written} lost" in report
 
 
 @pytest.mark.parametrize("who", WHO)
@@ -86,13 +78,15 @@ def test_a_pair_that_loses_nothing_is_reported_without_a_warning(
     who: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     table = hidden_partner_tracks(nan_rows=False)
-    table = table[table["frame"].lt(HIDDEN.start) | table["frame"].ge(HIDDEN.stop)]
+    table = table[
+        table["frame"].lt(HIDDEN_RANGE.start) | table["frame"].ge(HIDDEN_RANGE.stop)
+    ]
     table = table.assign(
         frame=lambda t: t["frame"].rank(method="dense").astype(int) - 1
     )
 
     with caplog.at_level(logging.INFO):
-        _apply(who, table)
+        apply_pair_feature(who, table)
 
     report = _reports(caplog, who)[-1]
     assert "(0 lost" in report
@@ -108,7 +102,7 @@ def test_a_loss_is_reported_as_a_warning(
     who: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     with caplog.at_level(logging.INFO):
-        _apply(who, hidden_partner_tracks(nan_rows=False))
+        apply_pair_feature(who, hidden_partner_tracks(nan_rows=False))
 
     report = _reports(caplog, who)[-1]
     levels = [r.levelno for r in caplog.records if r.getMessage() == report]
@@ -121,13 +115,13 @@ def test_a_table_whose_only_partner_cleaning_removes_reports_every_frame_lost(
     who: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     with caplog.at_level(logging.INFO):
-        out = _apply(who, untracked_animal_tracks((0, 1)))
+        out = apply_pair_feature(who, untracked_animal_tracks((0, 1)))
 
     assert out.empty
     report = _reports(caplog, who)[-1]
-    assert f"0 of {FRAMES} frames that both animals' tracks span" in report
-    assert f"({FRAMES} lost" in report
-    assert f"ids 0 and 1: 0 of {FRAMES}" in report
+    assert f"0 of {TRACK_FRAMES} frames that both animals' tracks span" in report
+    assert f"({TRACK_FRAMES} lost" in report
+    assert f"ids 0 and 1: 0 of {TRACK_FRAMES}" in report
 
 
 @pytest.mark.parametrize("who", WHO)
@@ -135,11 +129,14 @@ def test_the_pairs_of_an_animal_that_cleaning_removes_are_counted_as_lost(
     who: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     with caplog.at_level(logging.INFO):
-        out = _apply(who, untracked_animal_tracks((0, 1, 2)))
+        out = apply_pair_feature(who, untracked_animal_tracks((0, 1, 2)))
 
-    assert out["frame"].nunique() == FRAMES
+    assert out["frame"].nunique() == TRACK_FRAMES
     report = _reports(caplog, who)[-1]
-    assert f"{FRAMES} of {3 * FRAMES} frames that both animals' tracks span" in report
-    assert f"ids 0 and 1: 0 of {FRAMES}" in report
-    assert f"ids 1 and 2: 0 of {FRAMES}" in report
+    assert (
+        f"{TRACK_FRAMES} of {3 * TRACK_FRAMES} frames that both animals' tracks span"
+        in report
+    )
+    assert f"ids 0 and 1: 0 of {TRACK_FRAMES}" in report
+    assert f"ids 1 and 2: 0 of {TRACK_FRAMES}" in report
     assert "ids 0 and 2" not in report

@@ -1098,9 +1098,9 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   keypoints and velocities it places in the focal's frame. `pair-egocentric` averages
   the keypoints it selects into one center per animal.
 - A pair row is keyed `(frame, id1, id2)`: `id1` is the focal and `id2` the other.
-  `perspective` is derived from the ids, 0 when `id1` is the lower id and 1 on the mirror
-  row, and `-1` with an `id2` of `-1` on a `multi-head-classifier` self row. Keep the
-  column beside the ids: mosaic reads it as part of a row's identity.
+  `perspective` is derived from the ids, 0 when `id1` is the lower id and 1 on the
+  mirror row, and `-1` with an `id2` of `-1` on a `multi-head-classifier` self row. Keep
+  the column beside the ids: mosaic reads it as part of a row's identity.
 - `pair-egocentric`, `pair-position`, `approach-avoidance` and `pair-posedistance-pca`
   write no row for a frame where either animal has no row after cleaning, and report
   the loss. `interpolation.keep_untracked_frames: true` keeps a frame while one animal

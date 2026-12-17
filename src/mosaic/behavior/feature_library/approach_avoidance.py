@@ -148,6 +148,23 @@ _SMOOTH_WINDOW_SEC_DESCRIPTION = (
 )
 
 
+def heading_turn(
+    angle_units: Literal["radians", "degrees", "auto"],
+    *headings: pd.Series[float],
+) -> float:
+    """A full turn in the unit the orientation gate reads the *headings* in.
+
+    ``auto`` reads degrees when a heading exceeds ``2 * pi`` in absolute value, as
+    the gate does.
+    """
+    radians = 2 * np.pi
+    if angle_units == "degrees":
+        return 360.0
+    if angle_units == "auto" and any(float(h.abs().max()) > radians for h in headings):
+        return 360.0
+    return radians
+
+
 @final
 @register_feature
 class ApproachAvoidance:
@@ -387,7 +404,19 @@ class ApproachAvoidance:
         B = B.sort_values(order_col).rename(columns={order_col: "frame"})
 
         keep = p.interpolation.keep_untracked_frames
-        j = join_pair_tracks(A, B, on="frame", keep_untracked=keep, carried=carried)
+        headings = [C.orientation_col] if C.orientation_col in cols else []
+        turn = heading_turn(
+            p.angle_units, *(track[column] for track in (A, B) for column in headings)
+        )
+        j = join_pair_tracks(
+            A,
+            B,
+            on="frame",
+            keep_untracked=keep,
+            carried=carried,
+            angles=headings,
+            angle_period=turn,
+        )
         if j.empty or len(j) < 2:
             return None
 

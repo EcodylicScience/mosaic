@@ -235,8 +235,8 @@ mosaic pipeline run -m dataset.yaml --recipe @network.json \
   can beat a wide one (on CalMS21, 37 columns beat 562 to 999 by 0.04 of cross-validated
   macro F1), so compare sets by cross-validation. Unset, every payload column of the inputs
   is read. On a pair table written with `interpolation.keep_untracked_frames`, that
-  includes the tracked flag of each animal (`A_tracked` and `B_tracked`, or `id1_tracked`
-  and `id2_tracked`). A list of `columns` has to name them to read them.
+  includes the tracked flag of each animal (`A_tracked` and `B_tracked`, or
+  `id1_tracked` and `id2_tracked`). A list of `columns` has to name them to read them.
 - **A run of consecutive labeled frames is the unit of training.** A frame no label covers
   ends a run, and so does a gap in the frame numbers. A batch is `batch_size` random crops
   of up to `crop_length` frames of whole runs, drawn in proportion to the run's length,

@@ -12,16 +12,21 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 import numpy.typing as npt
 import pandas as pd
 import pytest
 
-from mosaic.behavior.feature_library.approach_avoidance import ApproachAvoidance
+from mosaic.behavior.feature_library.approach_avoidance import (
+    ApproachAvoidance,
+    heading_turn,
+)
 from mosaic.behavior.feature_library.pair_egocentric import PairEgocentricFeatures
 from mosaic.behavior.feature_library.pair_position import PairPositionFeatures
 from mosaic.behavior.feature_library.pairposedistancepca import PairPoseDistancePCA
+from mosaic.behavior.feature_library.helpers import join_pair_tracks
 from mosaic.behavior.feature_library.sequence_series import collect_runs
 from mosaic.behavior.feature_library.types import InterpolationConfig
 from mosaic.core.pipeline.column_contract import contract_fields, param_values
@@ -30,6 +35,7 @@ from mosaic.core.pipeline.graph.columns import output_columns
 from mosaic.core.pipeline.types import DependencyLookup, InputStream
 from mosaic.core.revision_labels import LabelInput
 from tests.helpers import (
+    APPLY_PAIR_FEATURE,
     HIDDEN_COUNT,
     HIDDEN_RANGE,
     NAN_RANGE,
@@ -41,12 +47,7 @@ from tests.helpers import (
     hidden_partner_tracks,
 )
 
-WHO = [
-    "pair-egocentric",
-    "pair-position",
-    "approach-avoidance",
-    "pair-posedistance-pca",
-]
+WHO = list(APPLY_PAIR_FEATURE)
 FLAGS = {
     "pair-egocentric": ("A_tracked", "B_tracked"),
     "pair-position": ("A_tracked", "B_tracked"),
@@ -114,7 +115,7 @@ def test_the_field_defaults_to_dropping_the_frames() -> None:
 
 
 def _predicted(who: str, *, keep: bool) -> ColumnSet:
-    """The columns the declaration of *who* predicts from its params, as validation reads them."""
+    """The columns the declaration of *who* predicts, as validation reads them."""
     feature = next(feature for feature in FEATURES if feature.name == who)
     params = feature.Params.from_overrides(
         {"interpolation": {"keep_untracked_frames": keep}}
@@ -222,6 +223,84 @@ def test_the_hidden_animal_moves_in_a_line_across_the_gap() -> None:
     assert speed.max() < 1.5 * chord
 
 
+def _across_the_seam() -> pd.DataFrame:
+    """The hidden animal faces 3.1 rad before its gap and -3.1 rad after it."""
+    table = hidden_partner_tracks(nan_rows=False)
+    own = table["id"] == 1
+    table.loc[own & (table["frame"] < FIRST_HIDDEN), "ANGLE"] = 3.1
+    table.loc[own & (table["frame"] >= AFTER_HIDDEN), "ANGLE"] = -3.1
+    return table
+
+
+def test_a_heading_turns_the_short_way_across_the_gap() -> None:
+    """The heading crosses the +-pi seam inside the gap, so the chord is 0.08 rad."""
+    out = _kept("pair-position", _across_the_seam())
+    speed = out[out["perspective"] == 0].set_index("frame")["B_ang_speed"]
+
+    chord = (2 * np.pi - 6.2) / (AFTER_HIDDEN - FIRST_HIDDEN + 1) * PAIR_FRAME_RATE
+    inside = speed.loc[FIRST_HIDDEN + 1 : AFTER_HIDDEN - 2].abs()
+    assert np.allclose(inside, chord, rtol=1e-3)
+
+
+def test_the_filled_headings_stay_within_a_turn() -> None:
+    tracked = pd.DataFrame({"frame": np.arange(10), "ANGLE": np.zeros(10)})
+    partner = pd.DataFrame({"frame": [0, 9], "ANGLE": [3.1, -3.1]})
+
+    joined = join_pair_tracks(
+        tracked, partner, on="frame", keep_untracked=True, angles=["ANGLE"]
+    )
+
+    heading = joined["ANGLE_B"].to_numpy()
+    assert heading[0] == 3.1
+    assert heading[-1] == -3.1
+    assert ((heading > -np.pi) & (heading <= np.pi)).all()
+    steps = np.angle(np.exp(1j * np.diff(heading)))
+    assert np.allclose(steps, (2 * np.pi - 6.2) / 9)
+
+
+def test_a_heading_in_degrees_turns_the_short_way() -> None:
+    tracked = pd.DataFrame({"frame": np.arange(10), "ANGLE": np.zeros(10)})
+    partner = pd.DataFrame({"frame": [0, 9], "ANGLE": [170.0, -170.0]})
+
+    joined = join_pair_tracks(
+        tracked,
+        partner,
+        on="frame",
+        keep_untracked=True,
+        angles=["ANGLE"],
+        angle_period=360.0,
+    )
+
+    heading = joined["ANGLE_B"].to_numpy()
+    assert ((heading > -180) & (heading <= 180)).all()
+    steps = (np.diff(heading) + 180) % 360 - 180
+    assert np.allclose(steps, 20 / 9)
+
+
+def test_a_column_that_is_not_an_angle_is_interpolated_as_a_number() -> None:
+    tracked = pd.DataFrame({"frame": np.arange(5), "X": np.zeros(5)})
+    partner = pd.DataFrame({"frame": [0, 4], "X": [3.1, -3.1]})
+
+    joined = join_pair_tracks(tracked, partner, on="frame", keep_untracked=True)
+
+    assert np.allclose(joined["X_B"], [3.1, 1.55, 0.0, -1.55, -3.1])
+
+
+@pytest.mark.parametrize(
+    ("units", "headings", "turn"),
+    [
+        ("radians", [3.1, -3.1], 2 * np.pi),
+        ("degrees", [3.1, -3.1], 360.0),
+        ("auto", [170.0, -170.0], 360.0),
+        ("auto", [3.1, -3.1], 2 * np.pi),
+    ],
+)
+def test_the_orientation_gate_wraps_at_a_turn_of_its_unit(
+    units: Literal["radians", "degrees", "auto"], headings: list[float], turn: float
+) -> None:
+    assert heading_turn(units, pd.Series(headings), pd.Series([0.0])) == turn
+
+
 @pytest.mark.parametrize("who", WHO)
 def test_a_partner_that_starts_late_is_held_at_its_first_position(who: str) -> None:
     table = hidden_partner_tracks(nan_rows=False)
@@ -288,29 +367,9 @@ def test_the_report_warns_of_the_frames_neither_animal_is_tracked_in(
 # --- the PCA ------------------------------------------------------------------------
 
 
-def test_the_pca_basis_is_fitted_on_the_frames_both_animals_are_tracked_in() -> None:
+def test_the_kept_frames_project_on_the_basis_of_the_both_tracked_frames() -> None:
     table = hidden_partner_tracks(nan_rows=False)
-
-    dropped = fitted_pca(table, keep_untracked_frames=False)
-    kept = fitted_pca(table, keep_untracked_frames=True)
-
-    ipca_dropped = dropped._ipca  # pyright: ignore[reportPrivateUsage]
-    ipca_kept = kept._ipca  # pyright: ignore[reportPrivateUsage]
-    assert ipca_kept.n_samples_seen_ == ipca_dropped.n_samples_seen_
-    assert np.allclose(ipca_kept.components_, ipca_dropped.components_)
-
-
-def test_the_pca_projects_the_kept_frames_with_that_basis() -> None:
-    table = hidden_partner_tracks(nan_rows=False)
-    feature = PairPoseDistancePCA(
-        params={
-            "n_components": 2,
-            "pose": {"pose_n": 3},
-            "interpolation": {"keep_untracked_frames": True},
-        }
-    )
-    feature.fit(InputStream(lambda: iter([("g1/s1", table)]), n_entries=1))
-    out = feature.apply(table)
+    out = fitted_pca(table, keep_untracked_frames=True).apply(table)
     both = out[(out["id1_tracked"] == 1) & (out["id2_tracked"] == 1)]
     plain = fitted_pca(table, keep_untracked_frames=False).apply(table)
 
@@ -326,7 +385,7 @@ LABELED_STOP = 45
 
 
 def _labeled_frames(table: pd.DataFrame, tmp_path: Path, *, min_run: int = 3) -> int:
-    """The labeled frames that the runs of ``collect_runs`` hold, over both perspectives."""
+    """The labeled frames that the runs of ``collect_runs`` hold, both perspectives."""
     labeled = np.zeros(TRACK_FRAMES, dtype=np.bool_)
     labeled[LABELED_FIRST:LABELED_STOP] = True
 

@@ -93,10 +93,9 @@ pairs. Set its `include_hidden` before `temporal-stack` or `frame-aggregate`, wh
 expect every pair in every frame. `pair-position`, `pair-egocentric`,
 `approach-avoidance` and `pair-posedistance-pca` drop a frame where either animal has
 no row after cleaning. Their `interpolation.keep_untracked_frames` keeps the frames
-where one animal is tracked, with a tracked flag per animal. [A pair row where one
-animal is
-untracked](../../concepts/features.md#a-pair-row-where-one-animal-is-untracked) has
-what a kept frame holds.
+where one animal is tracked, with a tracked flag per animal. See
+[kept frames](../../concepts/features.md#a-pair-row-where-one-animal-is-untracked)
+for what a kept frame holds.
 
 **Neighbors and social forces.** `nearest-neighbor` and its `nn-delta-response` /
 `nn-delta-bins` chain, and `attention-target`. These describe an individual's

@@ -142,7 +142,7 @@ class InterpolationConfig(NestedParams):
 
 
 KEEP_UNTRACKED_FIELD: Final = "interpolation.keep_untracked_frames"
-"""The params path of :attr:`InterpolationConfig.keep_untracked_frames` in a pair feature.
+"""The params path of :attr:`InterpolationConfig.keep_untracked_frames`.
 
 A feature's output declaration names it where the tracked columns of a pair table
 appear only while it is set.

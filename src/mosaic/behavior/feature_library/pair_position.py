@@ -230,7 +230,12 @@ class PairPositionFeatures:
 
         keep = self.params.interpolation.keep_untracked_frames
         j = join_pair_tracks(
-            df_a, df_b, on=C.frame_col, keep_untracked=keep, carried=carried
+            df_a,
+            df_b,
+            on=C.frame_col,
+            keep_untracked=keep,
+            carried=carried,
+            angles=[C.orientation_col],
         )
         if j.empty:
             return None
