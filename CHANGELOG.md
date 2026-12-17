@@ -8,6 +8,28 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: Gaussian HMMs over latents, and average precision in evaluate-labels
+
+No feature changes version and no run id moves in 0.29.0 for these changes. Every
+golden line is unchanged.
+
+- `arhmm` accepts `n_lags: 0`, which fits a sticky Gaussian hidden Markov model with
+  one mean and covariance per state, for example over `vame` latents (`vame` ->
+  `arhmm`). Each sequence is fitted on its own, and a fit is reused through `model`.
+  Existing `arhmm` run ids and outputs are unchanged.
+- `evaluate-labels` takes an opt-in `metrics: ["average_precision"]`. It adds each
+  class's step-wise average precision to `per_class` and their mean over
+  `average_over` as `mean_average_precision`, ranked by the `prob_<class>` columns over
+  the rows F1 scores. A labeled row with no prediction ranks last, at probability 0.
+  Under `bootstrap` the step also gives average-precision intervals, recomputed from
+  the rows of each resampled set of entries. `clusters` mode and an input with no
+  `prob_<class>` column are refused. A run that leaves `metrics` unset keeps its run
+  id, and its `metrics.json` gains null average-precision keys.
+- `mosaic.core.evaluation` adds `average_precision_scores`,
+  `bootstrap_average_precision` (the entry bootstrap for average precision, on the
+  draws `bootstrap_sequences` uses for the same seed) and `probability_columns`.
+  `mosaic.core.resample` adds `resampled_weights`.
+
 ## Unreleased: pair frames where one animal is untracked, and the pair key
 
 No feature changes version and no run id moves in 0.29.0 for these changes. Every
