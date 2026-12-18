@@ -978,6 +978,58 @@ def test_a_relocated_run_keeps_the_behavior_revisions_it_read(
     assert moved["_scope"]["behavior_reads"] == [read.model_dump()]
 
 
+def _restamped_output_space(
+    ds: Dataset, run_id: str, record: dict[str, str | None] | None
+) -> dict[str, object]:
+    """The ``params.json`` of a run after a relocation, its output-space key set first.
+
+    *record* ``None`` removes the key, as a run stored before the record has it.
+    """
+    params_path = _run_root(ds, run_id) / "params.json"
+    document = json.loads(params_path.read_text())
+    if record is None:
+        del document["_output_track_space"]
+    else:
+        document.update(record)
+    params_path.write_text(json.dumps(document))
+    _, true_root = _fabricate_shifted_run(ds, run_id, scheme="5")
+    _ = ds.reconcile(apply=True)
+    return json.loads((true_root / "params.json").read_text())
+
+
+def test_a_relocated_run_keeps_the_output_space_it_recorded(
+    scenario_dataset: Dataset, registered_feature: type[Feature]
+) -> None:
+    del registered_feature
+    ds = scenario_dataset
+    moved = _restamped_output_space(ds, _run(ds), {"_output_track_space": "plane_cm"})
+
+    assert moved["_output_track_space"] == "plane_cm"
+
+
+def test_a_relocated_run_keeps_an_output_space_this_release_does_not_know(
+    scenario_dataset: Dataset, registered_feature: type[Feature]
+) -> None:
+    """A space a later release records is carried as written, not rewritten as ``null``."""
+    del registered_feature
+    ds = scenario_dataset
+    moved = _restamped_output_space(
+        ds, _run(ds), {"_output_track_space": "a_space_of_a_later_release"}
+    )
+
+    assert moved["_output_track_space"] == "a_space_of_a_later_release"
+
+
+def test_a_relocated_run_that_predates_the_output_space_record_stays_without_it(
+    scenario_dataset: Dataset, registered_feature: type[Feature]
+) -> None:
+    del registered_feature
+    ds = scenario_dataset
+    moved = _restamped_output_space(ds, _run(ds), None)
+
+    assert "_output_track_space" not in moved
+
+
 def test_a_relocated_run_keeps_the_neighbors_each_entry_read(
     scenario_dataset: Dataset, registered_feature: type[Feature]
 ) -> None:

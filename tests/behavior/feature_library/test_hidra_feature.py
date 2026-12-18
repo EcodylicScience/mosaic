@@ -41,7 +41,7 @@ from mosaic.core.entry import make_entry_key
 from mosaic.core.pipeline._utils import ResolvedScope
 from mosaic.core.pipeline.job import CancelToken
 from mosaic.core.pipeline.run import AllEntriesFailed, run_feature
-from mosaic.core.pipeline.types import Result
+from mosaic.core.pipeline.types import Feature, Result
 from tests.helpers import (
     add_tracks_variant,
     isolate_tool_location,
@@ -461,14 +461,14 @@ def test_the_refusal_of_centimeter_tracks_names_the_scale_to_state(
 
 
 def _stored_producer(
-    dataset: Dataset, feature: object, *, record: bool
+    dataset: Dataset, feature: Feature, *, record: bool
 ) -> tuple[str, str]:
     """The ``(storage, run_id)`` of a stored run of *feature*.
 
     With *record* ``False`` the run's ``params.json`` loses its output-space key,
     as a run stored before the record has it.
     """
-    produced = run_feature(dataset, feature)  # type: ignore[arg-type]
+    produced = run_feature(dataset, feature)
     assert produced.run_id is not None
     if not record:
         path = result_run_root(dataset, produced) / "params.json"

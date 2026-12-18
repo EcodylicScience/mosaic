@@ -82,15 +82,16 @@ class MyPerSequenceFeature:
     follows_ids: bool = True
     consumed_roots: tuple[str, ...] = ()
 
-    # The coordinate spaces the feature computes in: `image_px`, `plane_cm` and
-    # `world_m` (meters, tracks of `mosaic_world_v1`). Undeclared is this same
-    # planar set, and a run over world-frame tracks is refused with
-    # `schema_family_mismatch`, which `define` cannot see because it knows no
-    # tracks. Keep the planar set when `_compute` uses X and Y alone, or a
-    # threshold in pixels or centimeters. Widen it to `frozenset(TRACK_SPACES)`
-    # (`mosaic.core.spaces`) only when the result does not depend on the units or
-    # on the number of axes, and declare `frozenset({"world_m"})` for a feature
-    # that reads `Z`.
+    # The coordinate spaces the feature computes in, named in `TRACK_SPACES`
+    # (`mosaic.core.spaces`). Undeclared is the planar set, `image_px` and
+    # `plane_cm`. A run over world-frame tracks (`world_m`, meters, tracks of
+    # `mosaic_world_v1`) or over body-length positions (`body_lengths`, the
+    # `scale-to-bl` convert output) is refused with `schema_family_mismatch`, which
+    # `define` cannot see because it knows no tracks. Keep the planar set when
+    # `_compute` uses X and Y alone, or a threshold in pixels or centimeters. Widen
+    # it to `frozenset(TRACK_SPACES)` only when the result does not depend on the
+    # units or on the number of axes, and declare `frozenset({"world_m"})` for a
+    # feature that reads `Z`.
     track_spaces: ClassVar[frozenset[TrackSpace]] = frozenset({"image_px", "plane_cm"})
 
     # What the feature reads: raw tracks (`("tracks",)`), the output of another

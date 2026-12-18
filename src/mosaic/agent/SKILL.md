@@ -418,11 +418,11 @@ than that without asking the user.
 - Time in a region of an arena: run `roi-occupancy` with `rois` naming regions
   stored on the arenas or defined inline. Each row gains `in_<roi>`, `dist_<roi>`
   in pixels and `roi`, the first region holding it. Read pixel tracks, not a
-  `scale-to-cm` or `scale-to-bl` result (refused by space): scale the `dist_*` columns
-  afterwards. Without a declared
-  boundary, `boundary="estimate"` fits one to the positions. The time in a region is
-  `sequence-aggregate` with `duration` of `in_<roi>` and `threshold: 0.5`, and the
-  share of the time in each region is `sequence-aggregate` with `share` over `roi`.
+  `scale-to-cm` or `scale-to-bl` result (refused): scale the `dist_*` columns
+  afterwards. Without a declared boundary, `boundary="estimate"` fits one to the
+  positions. The time in a region is `sequence-aggregate` with `duration` of
+  `in_<roi>` and `threshold: 0.5`, and the share of the time in each region is
+  `sequence-aggregate` with `share` over `roi`.
   `center_angle` adds `arena_center_angle` about the boundary's center, or about
   `angle_center` in pixels, and `arena_center_angle_step`, the change since the
   id's previous frame, NaN on its first row and after a gap. `rois` may then be left
@@ -444,9 +444,9 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   records its space (`plane_cm`, `body_lengths`) in the run's `params.json`, so a step
   that computes in pixels, or a planar step reading body lengths, is refused with
   `schema_family_mismatch`, at plan for a stored run too. Do not rescale a tracks table
-  yourself. The overlay and the crop
-  features refuse a table recorded in centimeters (`trex_v1`, `mosaic_cm_v1`) and one in
-  the world frame. `mosaic upgrade-tracks` converts a `trex_v1` table to pixels.
+  yourself. The overlay and the crop features refuse a table recorded in centimeters
+  (`trex_v1`, `mosaic_cm_v1`) and one in the world frame. `mosaic upgrade-tracks`
+  converts a `trex_v1` table to pixels.
 - To cluster each animal's posture over pixel or centimeter tracks, run
   `pose-egocentric` with the `origin` keypoints and a `heading` (front, rear) or
   `lateral` (left, right) pair, then the template chain and `global-kmeans`. It writes

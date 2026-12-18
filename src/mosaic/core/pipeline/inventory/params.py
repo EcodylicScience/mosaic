@@ -267,12 +267,23 @@ class RunParams(BaseModel):
     def output_track_space(self) -> TrackSpace | None:
         """The recorded space of the run's output, ``None`` when it records none.
 
-        ``None`` means the output is in the space of its input, or that the record
-        is not a space this release knows. :attr:`records_output_space` tells a
-        run that states it keeps the space from one that predates the key.
+        ``None`` means the output is in the space of its input, that the file
+        predates the key, or that the record names a space this release does not
+        know (:attr:`records_unknown_output_space`).
         """
         record = self.output_space_record
         return record if is_track_space(record) else None
+
+    @property
+    def records_unknown_output_space(self) -> bool:
+        """Whether the file records a space this release does not know.
+
+        Written by a later release. The output is in a unit this release cannot
+        name, so a reader must neither take it for its input's space nor follow
+        its inputs.
+        """
+        record = self.output_space_record
+        return record is not None and not is_track_space(record)
 
     @property
     def records_output_space(self) -> bool:

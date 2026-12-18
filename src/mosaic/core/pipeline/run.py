@@ -290,7 +290,6 @@ from .writers import default_check_output
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
-    from mosaic.core.spaces import TrackSpace
 
     from .plan_reads import PlanReads
 
@@ -2114,7 +2113,7 @@ def build_run_params_payload(
     asked_all: bool = False,
     tag_read: TagReadRecord | None = None,
     behavior_reads: Sequence[BehaviorReadRecord] = (),
-    output_track_space: TrackSpace | None = None,
+    output_track_space: str | None = None,
     states_output_space: bool = True,
 ) -> dict[str, object]:
     """The ``params.json`` save payload -- provenance, deliberately not the digest.
@@ -2187,8 +2186,9 @@ def build_run_params_payload(
     and the digest is the term ``compute_run_id`` hashes.
 
     ``_output_track_space`` is the track space of the run's output when it differs
-    from the space of the tracks the run read (*output_track_space*), and ``null``
-    when it does not. It is written for every run, so a document without the key
+    from the space of the tracks the run read (*output_track_space*, written as
+    given: ``reconcile`` carries a space a later release names), and ``null`` when
+    it does not. It is written for every run, so a document without the key
     dates to before the record and a reader that must not guess can tell it from a
     run that keeps its input's space. It is provenance and enters no hash.
     *states_output_space* ``False`` leaves the key out: ``reconcile`` restamps a

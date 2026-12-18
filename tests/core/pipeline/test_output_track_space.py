@@ -31,8 +31,7 @@ from mosaic.core.pipeline.graph.step_preflight import track_space_refusals
 from mosaic.core.pipeline.index import feature_run_root
 from mosaic.core.pipeline.inventory.params import RunParams, read_run_params
 from mosaic.core.pipeline.manifest import build_manifest
-from mosaic.core.pipeline.reconcile_features import FeatureReconciler
-from mosaic.core.pipeline.run import build_run_params_payload, run_feature
+from mosaic.core.pipeline.run import run_feature
 from mosaic.core.pipeline.track_space import (
     TrackSpaceRefused,
     output_space_unrecorded,
@@ -257,50 +256,6 @@ def test_a_failed_record_still_lets_a_run_that_keeps_the_space_finish(
     assert run_feature(dataset, TrajectorySmooth()).run_id
 
 
-def test_a_payload_carries_the_record_and_a_reconcile_restamp_keeps_it(
-    tmp_path: Path,
-) -> None:
-    dataset = _dataset(tmp_path / "ds")
-    converted = _convert_cm(dataset)
-    assert converted.run_id is not None
-    reconciler = FeatureReconciler(dataset)
-
-    read = reconciler._read_run(  # pyright: ignore[reportPrivateUsage]
-        converted.feature, converted.run_id
-    )
-
-    assert read.output_track_space == "plane_cm"
-    assert read.feature is not None
-    assert read.scope is None
-    payload = build_run_params_payload(
-        read.feature,
-        read.frame_start,
-        read.frame_end,
-        build_manifest(dataset, read.feature.inputs)[1],
-        [],
-        output_track_space=read.output_track_space,
-    )
-    assert payload["_output_track_space"] == "plane_cm"
-
-
-def test_a_restamp_leaves_the_key_out_of_a_run_that_predates_it(
-    tmp_path: Path,
-) -> None:
-    dataset = _dataset(tmp_path / "ds")
-    converted = _convert_cm(dataset)
-    path = _params_file(dataset, converted)
-    document = json.loads(path.read_text())
-    del document["_output_track_space"]
-    path.write_text(json.dumps(document))
-
-    read = FeatureReconciler(dataset)._read_run(  # pyright: ignore[reportPrivateUsage]
-        converted.feature, converted.run_id or ""
-    )
-
-    assert not read.states_output_space
-    assert read.output_track_space is None
-
-
 # --- what a consumer is shown -------------------------------------------------
 
 
@@ -349,6 +304,39 @@ def test_a_run_with_no_record_reports_the_space_of_its_input(tmp_path: Path) -> 
 
     assert _spaces(dataset, converted) == {"image_px"}
     assert output_space_unrecorded(dataset, converted.feature, converted.run_id or "")
+
+
+def test_a_run_whose_params_file_is_lost_is_unrecorded(tmp_path: Path) -> None:
+    """A track-shaped run with no readable ``params.json`` may have converted its positions."""
+    dataset = _dataset(tmp_path / "ds")
+    converted = _convert_cm(dataset)
+    _params_file(dataset, converted).unlink()
+    smoothed = run_feature(
+        dataset, TrajectorySmooth(inputs=TrajectorySmooth.Inputs((converted,)))
+    )
+
+    assert output_space_unrecorded(dataset, converted.feature, converted.run_id or "")
+    assert output_space_unrecorded(dataset, smoothed.feature, smoothed.run_id or "")
+
+
+def test_a_space_this_release_does_not_know_is_neither_followed_nor_taken_for_pixels(
+    tmp_path: Path,
+) -> None:
+    """A record written by a later release states a unit this one cannot name."""
+    dataset = _dataset(tmp_path / "ds")
+    converted = _convert_cm(dataset)
+    path = _params_file(dataset, converted)
+    document = json.loads(path.read_text())
+    document["_output_track_space"] = "a_space_of_a_later_release"
+    path.write_text(json.dumps(document))
+    smoothed = run_feature(
+        dataset, TrajectorySmooth(inputs=TrajectorySmooth.Inputs((converted,)))
+    )
+
+    assert _spaces(dataset, converted) == frozenset()
+    assert _spaces(dataset, smoothed) == frozenset()
+    assert output_space_unrecorded(dataset, converted.feature, converted.run_id or "")
+    assert output_space_unrecorded(dataset, smoothed.feature, smoothed.run_id or "")
 
 
 def test_a_recorded_chain_is_not_unrecorded(tmp_path: Path) -> None:

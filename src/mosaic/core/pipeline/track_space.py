@@ -357,8 +357,10 @@ def upstream_track_spaces(
     embeddings, and a run without a readable ``params.json`` contribute nothing.
     A run that records the space of its output (``_output_track_space``, written
     for ``scale-to-cm`` and ``scale-to-bl`` in ``convert`` mode) is in that space,
-    and its inputs are not followed. A run with no record, such as one stored by an
-    earlier release, keeps the space of its input.
+    and its inputs are not followed. A run that records a space this release does
+    not know contributes nothing and its inputs are not followed either. A run with
+    no record, such as one stored by an earlier release, keeps the space of its
+    input.
 
     A run that read ``tracks`` is read as the resolver chose its tables: each
     labeled variant on its tracks edge
@@ -380,6 +382,8 @@ def upstream_track_spaces(
     """
     spaces: set[TrackSpace] = set()
     for params in _reached_track_runs(ds, storage, run_id):
+        if params is None or params.records_unknown_output_space:
+            continue
         recorded = params.output_track_space
         if recorded is not None:
             spaces.add(recorded)
@@ -390,13 +394,16 @@ def upstream_track_spaces(
     return frozenset(spaces)
 
 
-def _reached_track_runs(ds: Dataset, storage: str, run_id: str) -> Iterator[RunParams]:
+def _reached_track_runs(
+    ds: Dataset, storage: str, run_id: str
+) -> Iterator[RunParams | None]:
     """The recorded parameters of each track-shaped run behind a stored run.
 
     The run itself and each feature input it reads, followed in turn. A run that
-    records the space of its output ends the walk on that edge: its inputs say
-    nothing about the unit of what it returned. A run that is not track-shaped and
-    a run without a readable ``params.json`` are left out.
+    records the space of its output, a known one or not, ends the walk on that
+    edge: its inputs say nothing about the unit of what it returned. A run that is
+    not track-shaped is left out. A track-shaped run without a readable
+    ``params.json`` is yielded as ``None``, and its inputs are not followed.
     """
     seen: set[tuple[str, str]] = set()
     pending: list[tuple[str, str]] = [(storage, run_id)]
@@ -408,23 +415,23 @@ def _reached_track_runs(ds: Dataset, storage: str, run_id: str) -> Iterator[RunP
         if not run_is_track_shaped(ds, *run):
             continue
         params = read_linked_run_params(ds, *run).params
-        if params is None:
-            continue
         yield params
-        if params.output_track_space is None:
+        if params is not None and params.output_space_record is None:
             pending.extend(
                 source for source in params.input_sources() if isinstance(source, tuple)
             )
 
 
 def output_space_unrecorded(ds: Dataset, storage: str, run_id: str) -> bool:
-    """Whether a track-shaped run behind a stored run predates the output-space record.
+    """Whether a track-shaped run behind a stored run records no output space it can read.
 
     Such a run may have changed the unit of its positions without saying so, which
-    nothing can tell from its tables. A run written since states the space of its
-    output, or states that it keeps its input's (``_output_track_space`` of
-    ``null``). A reader that must not guess, such as ``hidra`` converting by the
-    media scale, refuses on ``True``.
+    nothing can tell from its tables: one stored before the record, one whose
+    ``params.json`` is lost or unreadable, and one that records a space only a later
+    release knows. A run written since states the space of its output, or states
+    that it keeps its input's (``_output_track_space`` of ``null``). A reader that
+    must not guess, such as ``hidra`` converting by the media scale, refuses on
+    ``True``.
 
     Args:
         ds: The dataset holding the run.
@@ -433,10 +440,12 @@ def output_space_unrecorded(ds: Dataset, storage: str, run_id: str) -> bool:
 
     Returns:
         ``True`` when a track-shaped run on the walk of :func:`upstream_track_spaces`
-        records nothing about its output space.
+        records nothing about its output space that this release can read.
     """
     return any(
-        not params.records_output_space
+        params is None
+        or not params.records_output_space
+        or params.records_unknown_output_space
         for params in _reached_track_runs(ds, storage, run_id)
     )
 
