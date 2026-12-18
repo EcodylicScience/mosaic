@@ -438,7 +438,9 @@ def test_the_height_columns_are_required_only_under_three_dimensions() -> None:
 
 
 def test_the_class_computes_in_every_track_space() -> None:
-    assert BodyLength.track_spaces == frozenset({"image_px", "plane_cm", "world_m"})
+    assert BodyLength.track_spaces == frozenset(
+        {"image_px", "plane_cm", "world_m", "body_lengths"}
+    )
 
 
 @pytest.mark.parametrize(
