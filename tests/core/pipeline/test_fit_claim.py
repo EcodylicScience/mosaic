@@ -289,8 +289,16 @@ def test_a_fit_that_raises_releases_its_claim(
 
 
 def _end_peer_run_log(ds: Dataset) -> None:
+    """End the run-log of the process that ``_peer_claim`` names."""
+    claim = _peer_claim()
     log = JsonlRunLog(run_log_path(ds.base_dir, _PEER), _PEER)
-    log.started(kind="feature", target="prov-fitting__from__tracks")
+    log.started(
+        kind="feature",
+        target="prov-fitting__from__tracks",
+        host=claim.host,
+        pid=claim.pid,
+        boot_id=claim.boot_id,
+    )
     log.finished()
     log.close()
 
@@ -302,7 +310,8 @@ def test_an_abandoned_peer_claim_is_cleared_and_the_fit_runs(
     control = FitControl()
     root = _run_root(scenario_dataset, control)
     if held == "expired":
-        write_inflight(root, _peer_claim(expires_at="2000-01-01T00:00:00+00:00"))
+        lapsed = _peer_claim(expires_at="2000-01-01T00:00:00+00:00")
+        write_inflight(root, lapsed.model_copy(update={"host": "another-host"}))
     else:
         write_inflight(root, _peer_claim())
         _end_peer_run_log(scenario_dataset)

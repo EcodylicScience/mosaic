@@ -15,6 +15,12 @@ and is dead after :data:`~mosaic.runlog.LIVENESS_STALE_INTERVALS` of them.
 A run-log written before mosaic recorded liveness declares no interval, and a
 process on another host is then ``unknown``.
 
+:func:`inflight_state` applies the same rule to a claim on a directory, from the
+host, pid, boot and claim time that its marker records. A holder on this host and
+boot is judged by its process, one on another host by the run-log of the execution
+its marker names, and one that no ``started`` of that run-log names by whether its
+marker has changed.
+
 Importing this module imports the standard library, ``mosaic.runlog`` and
 :mod:`~mosaic.core.pipeline.markers` alone
 (``tests/meta/test_status_imports.py``).
@@ -23,11 +29,17 @@ Importing this module imports the standard library, ``mosaic.runlog`` and
 from __future__ import annotations
 
 import datetime
+import hashlib
+import os
 import socket
+import threading
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from time import monotonic
+from typing import Final
 
 from mosaic.runlog import (
+    LIVENESS_INTERVAL_SECONDS,
     LIVENESS_STALE_INTERVALS,
     TERMINAL_STATUSES,
     AttemptLiveness,
@@ -35,10 +47,15 @@ from mosaic.runlog import (
     fold_run_records,
     parse_instant,
     read_run_records,
+    record_count,
+    record_seconds,
+    record_text,
     run_log_dir,
 )
 
 from .markers import (
+    InflightMarker,
+    InflightState,
     boots_differ,
     current_boot_id,
     current_pid_namespace,
@@ -48,6 +65,7 @@ from .markers import (
 __all__ = [
     "attempt_is_over",
     "attempt_liveness",
+    "inflight_state",
     "is_local",
     "last_process_liveness",
     "snapshot_liveness",
@@ -181,3 +199,261 @@ def attempt_is_over(base_dir: Path, execution_id: str) -> bool:
     """
     records = read_run_records(run_log_dir(base_dir), execution_id)
     return last_process_liveness(execution_id, records) in ("ended", "dead")
+
+
+_SIGHTINGS: Final[dict[Path, tuple[str, float]]] = {}
+"""Per directory, the content of its marker as this process first saw it, and when.
+
+The time is on this process's own monotonic clock, so no clock of another host
+enters the rule that reads it.
+"""
+
+_SIGHTINGS_LIMIT: Final = 10_000
+_SIGHTINGS_LOCK: Final = threading.Lock()
+
+
+def inflight_state(
+    marker: InflightMarker | None,
+    *,
+    work_dir: Path,
+    run_log_base: Path,
+    execution_id: str,
+    now: datetime.datetime | None = None,
+    extra_silence_seconds: float = 0.0,
+) -> InflightState:
+    """Classify a claim: may this execution take the directory?
+
+    ``free``, ``mine``, ``dead``, ``expired`` and ``orphaned`` all mean *take it*;
+    ``live`` means someone else holds it. Resolution order, and why:
+
+    1. No marker: ``free``.
+    2. The marker names this execution id and this process: ``mine``. Another
+       process of the id is judged as a holder.
+    3. A holder on this host and boot is ``live`` while
+       :func:`~mosaic.core.pipeline.markers.process_running_since` holds, and
+       ``dead`` once it does not. On this host in an earlier boot it is ``dead``.
+    4. A holder whose host, pid and boot match the last ``started`` of its run-log
+       is judged by :func:`attempt_liveness`: ``ended`` reads ``orphaned``,
+       ``dead`` reads ``dead`` and ``alive`` reads ``live``, whatever the expiry.
+       ``unknown`` leaves the expiry to decide.
+    5. A holder that matches an earlier ``started`` is ``dead``, since a later
+       process of its execution id has started.
+    6. A holder on another host that matches no ``started`` is ``dead`` once its
+       marker has been unchanged for the liveness window by this process's own
+       clock. A holder re-stamps it every few seconds, so a changed marker is a
+       live one. Before the window the expiry decides.
+
+    A marker without ``boot_id`` names no process fully. It is ``orphaned`` when its
+    run-log ended, ``dead`` when its pid is gone on this host, and otherwise
+    judged by the expiry.
+
+    Args:
+        marker: The claim, as :func:`~mosaic.core.pipeline.markers.read_inflight`
+            reads it.
+        work_dir: The directory the marker was read from, which keys the sightings
+            of rule 6.
+        run_log_base: Dataset base directory holding ``.mosaic/runs``.
+        execution_id: The execution asking.
+        now: The current instant, for tests.
+        extra_silence_seconds: How much longer than the liveness window a holder on
+            another host must have been silent before it reads ``dead``, and an
+            unchanged marker must have been unchanged. Sweep passes the visibility
+            limit, because a wrong ``dead`` costs it data and costs a taker only
+            duplicate work. A holder on this host is never delayed by it.
+
+    Returns:
+        The claim's state with respect to *execution_id*.
+    """
+    if marker is None:
+        return "free"
+    if _names_this_process(marker, execution_id):
+        return "mine"
+    moment = now or datetime.datetime.now(datetime.UTC)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=datetime.UTC)
+    records = (
+        read_run_records(run_log_dir(run_log_base), marker.execution_id)
+        if marker.execution_id
+        else []
+    )
+    if not marker.boot_id:
+        return _unbooted_state(marker, records, moment)
+    started = [record for record in records if record.get("ev") == "started"]
+    matching = [
+        number
+        for number, record in enumerate(started)
+        if _names_process(record, marker)
+    ]
+    if not matching:
+        return _unmatched_state(
+            marker,
+            started[-1] if started else None,
+            work_dir,
+            moment,
+            extra_silence_seconds,
+        )
+    number = matching[-1]
+    if number == len(started) - 1:
+        return _last_process_state(
+            marker, records, started[number], moment, extra_silence_seconds
+        )
+    return _earlier_process_state(
+        marker, started[number], started[number + 1], moment, extra_silence_seconds
+    )
+
+
+def _names_this_process(marker: InflightMarker, execution_id: str) -> bool:
+    """Does *marker* name this execution id and this process?"""
+    return (
+        bool(execution_id)
+        and marker.execution_id == execution_id
+        and marker.host == socket.gethostname()
+        and marker.pid == os.getpid()
+        and marker.boot_id in ("", current_boot_id())
+    )
+
+
+def _names_process(record: Mapping[str, object], marker: InflightMarker) -> bool:
+    """Does a ``started`` record name the process that wrote *marker*?"""
+    return (
+        record_text(record, "host") == marker.host
+        and record_count(record, "pid") == marker.pid
+        and record_text(record, "boot_id") == marker.boot_id
+    )
+
+
+def _on_this_host(marker: InflightMarker) -> bool:
+    return marker.host == socket.gethostname()
+
+
+def _by_expiry(marker: InflightMarker, moment: datetime.datetime) -> InflightState:
+    """The state the marker's own expiry gives: ``expired`` or ``live``."""
+    deadline = parse_instant(marker.expires_at)
+    if deadline is None:
+        return "expired"
+    return "expired" if moment >= deadline else "live"
+
+
+def _unbooted_state(
+    marker: InflightMarker,
+    records: Sequence[Mapping[str, object]],
+    moment: datetime.datetime,
+) -> InflightState:
+    """Judge a marker that predates ``boot_id``.
+
+    Its run-log's end decides first, then its pid on this host, then its expiry.
+    """
+    if (
+        marker.execution_id
+        and last_process_liveness(marker.execution_id, records, now=moment) == "ended"
+    ):
+        return "orphaned"
+    if (
+        _on_this_host(marker)
+        and marker.pid > 0
+        and not process_running_since(marker.pid, marker.started_at)
+    ):
+        return "dead"
+    return _by_expiry(marker, moment)
+
+
+def _last_line_at(records: Sequence[Mapping[str, object]]) -> datetime.datetime | None:
+    for record in reversed(records):
+        written = parse_instant(record_text(record, "t"))
+        if written is not None:
+            return written
+    return None
+
+
+def _window_seconds(started: Mapping[str, object]) -> float:
+    """The liveness window of the process that wrote *started*, in seconds."""
+    interval = record_seconds(started, "liveness_interval")
+    return LIVENESS_STALE_INTERVALS * (interval or LIVENESS_INTERVAL_SECONDS)
+
+
+def _last_process_state(
+    marker: InflightMarker,
+    records: Sequence[Mapping[str, object]],
+    started: Mapping[str, object],
+    moment: datetime.datetime,
+    extra_silence_seconds: float,
+) -> InflightState:
+    """A holder that matches the last ``started`` of its run-log."""
+    verdict = last_process_liveness(marker.execution_id, records, now=moment)
+    if verdict == "ended":
+        return "orphaned"
+    if verdict == "alive":
+        return "live"
+    if verdict == "dead":
+        if _on_this_host(marker):
+            return "dead"
+        silent_since = _last_line_at(records)
+        return _dead_after(
+            silent_since, moment, _window_seconds(started) + extra_silence_seconds
+        )
+    return _by_expiry(marker, moment)
+
+
+def _earlier_process_state(
+    marker: InflightMarker,
+    earlier: Mapping[str, object],
+    following: Mapping[str, object],
+    moment: datetime.datetime,
+    extra_silence_seconds: float,
+) -> InflightState:
+    """A holder that matches a ``started`` before the last: a later process began."""
+    if _on_this_host(marker) or extra_silence_seconds <= 0:
+        return "dead"
+    began = parse_instant(record_text(following, "t"))
+    return _dead_after(began, moment, _window_seconds(earlier) + extra_silence_seconds)
+
+
+def _dead_after(
+    since: datetime.datetime | None, moment: datetime.datetime, seconds: float
+) -> InflightState:
+    """``dead`` once *since* is more than *seconds* old, ``live`` before."""
+    if since is None:
+        return "live"
+    return "dead" if (moment - since).total_seconds() > seconds else "live"
+
+
+def _unmatched_state(
+    marker: InflightMarker,
+    last_started: Mapping[str, object] | None,
+    work_dir: Path,
+    moment: datetime.datetime,
+    extra_silence_seconds: float,
+) -> InflightState:
+    """A holder that no ``started`` of its run-log names."""
+    if _on_this_host(marker):
+        gone = boots_differ(
+            marker.boot_id, current_boot_id()
+        ) or not process_running_since(marker.pid, marker.started_at)
+        return "dead" if gone else "live"
+    window = (
+        _window_seconds(last_started)
+        if last_started is not None
+        else LIVENESS_STALE_INTERVALS * LIVENESS_INTERVAL_SECONDS
+    )
+    if _unchanged_for(work_dir, marker) > window + extra_silence_seconds:
+        return "dead"
+    return _by_expiry(marker, moment)
+
+
+def _unchanged_for(work_dir: Path, marker: InflightMarker) -> float:
+    """Return the seconds this process has seen *marker* unchanged in *work_dir*.
+
+    The first sight of a marker's content returns 0.
+    """
+    digest = hashlib.blake2b(
+        marker.model_dump_json().encode("utf-8"), digest_size=8
+    ).hexdigest()
+    seen = monotonic()
+    with _SIGHTINGS_LOCK:
+        sighting = _SIGHTINGS.get(work_dir)
+        if sighting is None or sighting[0] != digest:
+            if len(_SIGHTINGS) >= _SIGHTINGS_LIMIT:
+                del _SIGHTINGS[next(iter(_SIGHTINGS))]
+            _SIGHTINGS[work_dir] = (digest, seen)
+            return 0.0
+        return seen - sighting[1]

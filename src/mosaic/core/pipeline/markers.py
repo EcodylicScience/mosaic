@@ -29,24 +29,23 @@ non-empty.** A legitimate tracking run over a video with no detected
 individuals writes zero output files; an outputs-must-be-non-empty rule would
 re-run it forever.
 
-**Liveness comes from the run-log, plus an expiry the marker carries itself.**
-:mod:`mosaic.runlog` already records ``execution_id`` / ``host`` /
-``heartbeat_at`` for every tracked attempt, and mosaic-queue's reapers already
-treat it as *the* liveness signal. A second liveness record that could disagree
-with it, with no reconciliation rule, would be worse than the problem. So the
-marker stores only the link -- the ``execution_id`` -- and
-:func:`inflight_state` resolves it.
+**Liveness comes from the holder's process and run-log, and the expiry decides only
+what they cannot.** :func:`~mosaic.core.pipeline.process_liveness.inflight_state`
+reads a marker's host, pid, boot and claim time against the run-log of the
+execution it names, with the rule that decides for every reader of an attempt
+(:func:`~mosaic.core.pipeline.process_liveness.attempt_liveness`). It cannot live
+here, because it reads this module. A marker is ``dead`` when its process is gone,
+and the claim is then taken over through a token (:func:`take_over`).
 
-The expiry is still needed, for two reasons the run-log cannot cover. An
-untracked run (``track=False``, the notebook path) has no run-log at all, and a
-tracked one's run-log heartbeat is coarse. So the claim carries its own expiry,
-**refreshed while the phase keeps producing output** (:func:`refresh_inflight`)
-and derived from the caller's *inactivity* bound rather than a total-runtime one
--- the same liveness-from-activity rule mosaic-queue's reaper already applies. A
-live multi-hour phase re-stamps its claim as it prints; a holder that dies stops
+The expiry is still needed for a claim that rule cannot judge: a holder on another
+host whose run-log declares no interval, an untracked run (``track=False``, the
+notebook path), a marker that predates ``boot_id``. The claim therefore carries its
+own expiry, **refreshed while the phase keeps producing output**
+(:func:`refresh_inflight`) and derived from the caller's *inactivity* bound rather
+than a total-runtime one. A live multi-hour phase re-stamps its claim as it prints.
+For a claim that is judged by its expiry alone, a holder that dies stops
 refreshing and the claim self-voids one idle window (plus grace) after its last
-line. The sweeper never has to consult a queue lease interval -- mosaic does not
-import mosaic-queue, and a run started from a notebook holds no lease.
+line.
 
 **Storage constraint.** ``atomic_write`` is an ``os.replace`` and is atomic on
 one filesystem. Two hosts writing one sync-service folder can therefore both
@@ -72,13 +71,7 @@ from typing import Final, Literal, TypeVar, final
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from mosaic.runlog import (
-    TERMINAL_STATUSES,
-    now_iso,
-    parse_instant,
-    read_run,
-    run_log_dir,
-)
+from mosaic.runlog import now_iso, parse_instant
 
 __all__ = [
     "ATOMIC_TEMP_PREFIX",
@@ -104,8 +97,8 @@ __all__ = [
     "current_pid_namespace",
     "inflight_expiry",
     "inflight_marker_path",
-    "inflight_state",
     "is_atomic_temp",
+    "is_claim_file",
     "new_inflight",
     "phase_fields",
     "phase_marker_path",
@@ -200,7 +193,7 @@ def phase_fields(model: type[BaseModel], phase: PhaseName) -> tuple[str, ...]:
     )
 
 
-InflightState = Literal["free", "mine", "live", "expired", "orphaned"]
+InflightState = Literal["free", "mine", "live", "dead", "expired", "orphaned"]
 
 MARKER_SCHEMA_VERSION: Final = 1
 
@@ -209,6 +202,7 @@ MARKER_SCHEMA_VERSION: Final = 1
 # directory generically, so ownership must be unambiguous.
 MARKER_PREFIX: Final = ".mosaic-"
 INFLIGHT_MARKER_NAME: Final = f"{MARKER_PREFIX}inflight.json"
+_TAKEOVER_TOKEN_PREFIX: Final = f"{INFLIGHT_MARKER_NAME.removesuffix('.json')}.taken-"
 
 EXCHANGE_DIRECTORY: Final = f"{MARKER_PREFIX}train"
 """Where one training run's attempts keep their exchange, inside the run root.
@@ -402,6 +396,15 @@ def inflight_marker_path(work_dir: Path) -> Path:
     return work_dir / INFLIGHT_MARKER_NAME
 
 
+def is_claim_file(name: str) -> bool:
+    """Is *name* the claim marker or a takeover token of a claimed directory?
+
+    A copy of a run root leaves them behind, and clearing a claimed directory keeps
+    them: they describe the directory's claim and are no part of what it holds.
+    """
+    return name == INFLIGHT_MARKER_NAME or name.startswith(_TAKEOVER_TOKEN_PREFIX)
+
+
 def read_inflight(work_dir: Path) -> InflightMarker | None:
     """Read the in-flight claim, or None if absent or unparseable.
 
@@ -426,7 +429,8 @@ def try_create_inflight(work_dir: Path, marker: InflightMarker) -> bool:
     target: two executions reading a directory as free would both "claim" it,
     last writer winning. Single-mount only, the bound :mod:`index_lock`
     documents -- across a synced folder the marker's expiry and the run-log
-    check in :func:`inflight_state` remain the cross-machine guard.
+    check in :func:`~mosaic.core.pipeline.process_liveness.inflight_state` remain
+    the cross-machine guard.
     """
     return create_exclusive(
         inflight_marker_path(work_dir), marker.model_dump_json(indent=2)
@@ -480,7 +484,6 @@ def _create_then_fill(path: Path, text: str) -> bool:
     return True
 
 
-_TAKEOVER_TOKEN_PREFIX: Final = f"{INFLIGHT_MARKER_NAME.removesuffix('.json')}.taken-"
 _PROCESS_DIGEST_BYTES: Final = 6
 
 
@@ -674,63 +677,6 @@ def refresh_inflight(
     )
     write_inflight(work_dir, refreshed)
     return refreshed
-
-
-def inflight_state(
-    marker: InflightMarker | None,
-    *,
-    run_log_base: Path,
-    execution_id: str,
-    now: datetime.datetime | None = None,
-) -> InflightState:
-    """Classify a claim: may this execution take the directory?
-
-    ``free``, ``mine``, ``expired`` and ``orphaned`` all mean *take it*;
-    ``live`` means someone else holds it.
-
-    Resolution order, and why:
-
-    1. No marker -- ``free``.
-    2. The marker is ours -- ``mine``. Re-entry within one execution is normal
-       (a retry, or two scope entries resolving to one directory) and must not
-       be mistaken for contention.
-    3. The run-log says the attempt reached a terminal status -- ``orphaned``.
-       The log can *prove* death, and does so immediately, so it outranks the
-       expiry.
-    4. Past ``expires_at``, or the stamp is unparseable -- ``expired``.
-    5. Otherwise ``live``.
-
-    An **absent** run-log is deliberately not evidence of anything: a job may
-    legitimately run untracked (``track=False``), and a run on another machine
-    may not share ``.mosaic/runs``. Such a claim falls through to its expiry,
-    which is the case the expiry exists for.
-
-    Args:
-        marker: The claim, as read by :func:`read_inflight`.
-        run_log_base: Dataset base directory holding ``.mosaic/runs``.
-        execution_id: The execution asking.
-        now: Override for the current instant, for tests.
-
-    Returns:
-        The claim's state with respect to *execution_id*.
-    """
-    if marker is None:
-        return "free"
-    if marker.execution_id and marker.execution_id == execution_id:
-        return "mine"
-
-    if marker.execution_id:
-        snapshot = read_run(run_log_dir(run_log_base), marker.execution_id)
-        if snapshot is not None and snapshot["status"] in TERMINAL_STATUSES:
-            return "orphaned"
-
-    deadline = parse_instant(marker.expires_at)
-    if deadline is None:
-        return "expired"
-    moment = now or datetime.datetime.now(datetime.timezone.utc)
-    if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=datetime.timezone.utc)
-    return "expired" if moment >= deadline else "live"
 
 
 def process_running(pid: int) -> bool:

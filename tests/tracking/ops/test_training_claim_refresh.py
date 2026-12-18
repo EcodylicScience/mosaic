@@ -34,13 +34,13 @@ from mosaic.core.pipeline.entry_claim import (
 from mosaic.core.pipeline.markers import (
     INFLIGHT_MARKER_NAME,
     InflightState,
-    inflight_state,
     new_inflight,
     read_inflight,
     write_inflight,
 )
 from mosaic.core.pipeline.models import model_run_root
 from mosaic.core.pipeline.ops import run_op
+from mosaic.core.pipeline.process_liveness import inflight_state
 from mosaic.core.pipeline.progress import TrainingProgressCallback
 from mosaic.tracking import register_ops
 
@@ -65,9 +65,17 @@ _LONG_AGO = "2020-01-01T00:00:00+00:00"
 
 
 def _peer_reads(ds: Dataset, run_root: Path) -> InflightState:
-    """How another execution would classify the claim on *run_root* right now."""
+    """How another execution would classify the claim on *run_root* right now.
+
+    The holder is this very process, which reads live whatever the expiry. The
+    reading here is the one a holder on another host with no boot recorded gets,
+    which the expiry alone decides.
+    """
+    held = read_inflight(run_root)
+    assert held is not None
+    elsewhere = held.model_copy(update={"host": "otherhost", "boot_id": ""})
     return inflight_state(
-        read_inflight(run_root), run_log_base=ds.base_dir, execution_id=_PEER
+        elsewhere, work_dir=run_root, run_log_base=ds.base_dir, execution_id=_PEER
     )
 
 

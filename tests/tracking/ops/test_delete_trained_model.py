@@ -16,6 +16,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
+import mosaic.tracking.ops.delete_model as delete_model
 from mosaic.core.dataset import Dataset
 from mosaic.core.manifest import DatasetLink
 from mosaic.core.pipeline.index_csv import IndexCSV, index_records
@@ -245,6 +246,29 @@ def test_a_claim_nobody_holds_any_more_does_not_block(ds: Dataset, claim: str) -
 
     assert deleted.directory_removed
     assert _registered_runs(ds) == []
+
+
+def test_a_claim_a_new_holder_takes_after_the_clear_keeps_the_root_and_is_reported(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clear = delete_model.clear_inflight
+
+    def clear_then_let_another_execution_claim(
+        run_root: Path, *, execution_id: str = ""
+    ) -> None:
+        clear(run_root, execution_id=execution_id)
+        _claim(ds, "NEWCOMER", expires_in=3600)
+
+    monkeypatch.setattr(
+        delete_model, "clear_inflight", clear_then_let_another_execution_claim
+    )
+
+    deleted = delete_trained_model(ds, KIND, RUN_ID)
+
+    assert not deleted.directory_removed
+    assert deleted.removal_error
+    held = read_inflight(model_run_root(ds, KIND, RUN_ID))
+    assert held is not None and held.execution_id == "NEWCOMER"
 
 
 @pytest.mark.parametrize(

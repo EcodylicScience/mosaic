@@ -39,7 +39,12 @@ from mosaic.core.pipeline.entry_claim import (
     empty_claimed_run_root,
 )
 from mosaic.core.pipeline.index_csv import index_records
-from mosaic.core.pipeline.markers import InflightMarker, clear_inflight
+from mosaic.core.pipeline.markers import (
+    INFLIGHT_MARKER_NAME,
+    InflightMarker,
+    clear_inflight,
+    is_claim_file,
+)
 from mosaic.core.pipeline.models import (
     holds_trained_models,
     model_index_path,
@@ -142,8 +147,9 @@ def delete_trained_model(ds: Dataset, kind: str, run_id: str) -> DeletedModel:
     """Delete the trained model *run_id* of *kind* from *ds*.
 
     Claims the run root, drops the model's index row, then empties and removes
-    the root. A model in a library dataset is deleted by passing that library as
-    *ds*; datasets linking it stop resolving it with the row.
+    the root, the takeover tokens of an earlier holder's claim with it. A model in
+    a library dataset is deleted by passing that library as *ds*; datasets linking
+    it stop resolving it with the row.
 
     Two deletes of one model racing each other are told apart by the claim: the
     second is refused as in use while the first holds the root, and finds no
@@ -204,6 +210,9 @@ def delete_trained_model(ds: Dataset, kind: str, run_id: str) -> DeletedModel:
         try:
             empty_claimed_run_root(run_root)
             clear_inflight(run_root, execution_id=execution_id)
+            for child in run_root.iterdir():
+                if is_claim_file(child.name) and child.name != INFLIGHT_MARKER_NAME:
+                    child.unlink()
             run_root.rmdir()
         except OSError as exc:
             return DeletedModel(

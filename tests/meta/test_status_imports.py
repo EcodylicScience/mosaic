@@ -51,6 +51,7 @@ STATUS_IMPORTS = (
     "import mosaic.core.pipeline.gpu_lease",
     "import mosaic.core.pipeline.graph.liveness",
     "import mosaic.core.pipeline.process_liveness",
+    "from mosaic.core.pipeline.process_liveness import inflight_state",
     "import mosaic.core.pipeline.graph.retirement",
     "import mosaic.core.pipeline.graph.saved",
     "import mosaic.core.pipeline.graph.patch",
@@ -86,6 +87,23 @@ def test_ordering_a_recipe_with_a_label_conversion_loads_no_heavy_module() -> No
     )
 
     assert modules_loaded_by(statement, HEAVY_MODULES) == []
+
+
+def test_the_claim_rule_is_imported_with_the_process_rule_alone() -> None:
+    """``process_liveness`` reads ``markers``, so ``markers`` cannot read it."""
+    statement = "import mosaic.core.pipeline.markers"
+    assert (
+        modules_loaded_by(statement, ("mosaic.core.pipeline.process_liveness",)) == []
+    )
+
+    statement = "from mosaic.core.pipeline.process_liveness import inflight_state"
+    toolkit = (
+        "mosaic.core.pipeline.entry_claim",
+        "mosaic.core.pipeline.sweep",
+        "mosaic.core.pipeline.job",
+        "mosaic.core.pipeline.index",
+    )
+    assert modules_loaded_by(statement, (*HEAVY_MODULES, *toolkit)) == []
 
 
 def test_the_run_log_module_loads_no_pydantic() -> None:

@@ -27,8 +27,10 @@ A feature fit holds its run root through :func:`held_run_root`, which a timer
 keeps refreshed and which is released on leaving it, because apply runs after the
 fit on the same root and is not exclusive.
 
-The markers, and the rule deciding whether a claim is live, expired or orphaned,
-are in :mod:`mosaic.core.pipeline.markers`. This module is the lifecycle built on
+The markers are in :mod:`mosaic.core.pipeline.markers`, and the rule deciding
+whether a claim is live, dead, expired or orphaned is
+:func:`~mosaic.core.pipeline.process_liveness.inflight_state`. A holder that is not
+live is taken over through :func:`take_claim`. This module is the lifecycle built on
 them.
 """
 
@@ -46,17 +48,18 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 from mosaic.core.pipeline.markers import (
-    INFLIGHT_MARKER_NAME,
     InflightMarker,
     PhaseName,
     clear_inflight,
-    inflight_state,
+    is_claim_file,
     new_inflight,
     read_inflight,
     refresh_inflight,
+    take_over,
     try_create_inflight,
     write_inflight,
 )
+from mosaic.core.pipeline.process_liveness import inflight_state
 from mosaic.core.pipeline.refusal import Refusal
 
 if TYPE_CHECKING:
@@ -84,6 +87,7 @@ __all__ = [
     "phase_activity",
     "release_entry",
     "renew_run_root_claim",
+    "take_claim",
     "take_entry",
     "throttled_refresh",
     "wait_for_entry",
@@ -246,6 +250,49 @@ class ClaimRefreshingProgress:
         _ = self._refresh()
 
 
+def take_claim(
+    ds: Dataset, work_dir: Path, marker: InflightMarker
+) -> tuple[bool, InflightMarker | None]:
+    """Take the claim on *work_dir* for *marker*'s execution, or report its holder.
+
+    The claim is made with an exclusive create. When one is there, the holder is
+    judged by :func:`~mosaic.core.pipeline.process_liveness.inflight_state`: this
+    execution's own claim is kept, and a ``dead``, ``expired`` or ``orphaned`` one
+    is taken over through :func:`~mosaic.core.pipeline.markers.take_over`, whose
+    token only one taker can create. A ``live`` holder, and a claim whose takeover
+    another taker started, are left alone.
+
+    Args:
+        ds: The dataset whose run-logs say whether a holder is still running.
+        work_dir: The directory to claim. It must exist.
+        marker: The claim to hold.
+
+    Returns:
+        Whether *marker*'s execution holds the claim, and the holder that kept it
+        from this execution (``None`` when it holds the claim or when none could be
+        read).
+    """
+    held: InflightMarker | None = None
+    for attempt in (0, 1):
+        if try_create_inflight(work_dir, marker):
+            return True, None
+        held = read_inflight(work_dir)
+        state = inflight_state(
+            held,
+            work_dir=work_dir,
+            run_log_base=ds.base_dir,
+            execution_id=marker.execution_id,
+        )
+        if state == "mine":
+            return True, held
+        if state == "free" and attempt == 0:
+            continue
+        if held is not None and state in {"dead", "expired", "orphaned"}:
+            return take_over(work_dir, held, marker) == "mine", held
+        break
+    return False, held
+
+
 def take_entry(
     ds: Dataset,
     ctx: JobContext,
@@ -263,12 +310,15 @@ def take_entry(
     proceed -- and the reuse-hit path wrote none at all, leaving the entry
     unprotected for its whole run.
 
-    ``overwrite``'s tree removal happens after the claim succeeds: clearing first
-    would delete a peer's work and the claim saying so. An expired or orphaned
-    claim is stealable -- otherwise a killed run locks its directory forever -- so
-    it is unlinked and the create retried once. A live claim of another execution
-    returns ``None`` and says nothing: :func:`open_entry` skips such an entry and
-    :func:`wait_for_entry` waits for it.
+    ``overwrite``'s clearing happens after the claim succeeds, and keeps the claim
+    marker and every takeover token
+    (:func:`~mosaic.core.pipeline.markers.is_claim_file`): clearing first would
+    delete a peer's work and the claim saying so, and a token removed inside a
+    stale reader's window lets a second taker unlink the claim of the first. A
+    dead, expired or orphaned claim is taken over through :func:`take_claim`,
+    because otherwise a killed run locks its directory forever.
+    A live claim of another execution returns ``None`` and says nothing:
+    :func:`open_entry` skips such an entry and :func:`wait_for_entry` waits for it.
     """
     work_dir = run_root / key
     work_dir.mkdir(parents=True, exist_ok=True)
@@ -279,25 +329,11 @@ def take_entry(
         phase=None,
         idle_seconds=idle_seconds,
     )
-    for attempt in (0, 1):
-        if try_create_inflight(work_dir, marker):
-            break
-        state = inflight_state(
-            read_inflight(work_dir),
-            run_log_base=ds.base_dir,
-            execution_id=ctx.execution_id,
-        )
-        if state == "mine":
-            break
-        if state in {"expired", "orphaned"} and attempt == 0:
-            clear_inflight(work_dir)
-            continue
+    taken, _ = take_claim(ds, work_dir, marker)
+    if not taken:
         return None
-
     if overwrite:
-        shutil.rmtree(work_dir)
-        work_dir.mkdir(parents=True, exist_ok=True)
-        _ = try_create_inflight(work_dir, marker)
+        empty_claimed_run_root(work_dir)
     return work_dir, marker
 
 
@@ -494,7 +530,9 @@ def claim_run_root(
     ``results.csv`` into one root, which is corrupt rather than slow.
 
     No ``finally`` release -- ``inflight_state`` reads a holder whose run-log went
-    terminal as ``orphaned``, so a dead execution frees the root by itself.
+    terminal as ``orphaned`` and one whose process is gone as ``dead``, and
+    :func:`take_claim` takes either over, so a finished or dead execution frees the
+    root by itself.
 
     Args:
         ds: The dataset whose run-logs say whether a holder is still running.
@@ -527,20 +565,9 @@ def claim_run_root(
         phase=None,
         idle_seconds=idle_seconds,
     )
-    held: InflightMarker | None = None
-    for attempt in (0, 1):
-        if try_create_inflight(run_root, marker):
-            return marker
-        held = read_inflight(run_root)
-        state = inflight_state(
-            held, run_log_base=ds.base_dir, execution_id=execution_id
-        )
-        if state == "mine":
-            return marker
-        if state in {"expired", "orphaned"} and attempt == 0:
-            clear_inflight(run_root)
-            continue
-        break
+    taken, held = take_claim(ds, run_root, marker)
+    if taken:
+        return marker
     where = f"{held.host}:{held.pid}" if held is not None else "another host"
     raise RunRootHeld(
         f"[{kind}] {run_root.name} is being produced by execution "
@@ -583,13 +610,14 @@ def empty_claimed_run_root(run_root: Path) -> None:
 
     An op calls this before writing into a root it has just claimed. Removing the
     root itself, or everything in it, would remove the claim too and leave the
-    directory free for another execution mid-clear.
+    directory free for another execution mid-clear. The claim is its marker and
+    every takeover token (:func:`~mosaic.core.pipeline.markers.is_claim_file`).
 
     Raises:
         OSError: A child could not be removed.
     """
     for child in run_root.iterdir():
-        if child.name == INFLIGHT_MARKER_NAME:
+        if is_claim_file(child.name):
             continue
         if child.is_dir() and not child.is_symlink():
             shutil.rmtree(child)
@@ -609,8 +637,8 @@ def held_run_root(
 ) -> Generator[InflightMarker]:
     """Hold *run_root* for the block, refreshed by a timer and released on leaving.
 
-    The claim is taken with :func:`claim_run_root`, so an expired or orphaned
-    holder is cleared and a live one refuses. A thread re-stamps the claim every
+    The claim is taken with :func:`claim_run_root`, so a dead, expired or orphaned
+    holder is taken over and a live one refuses. A thread re-stamps the claim every
     :data:`INFLIGHT_REFRESH_SECONDS` while the block runs, because a fit in this
     process prints no line and calls no progress callback that could. The thread
     is stopped and joined, and the claim released, whatever the block raised.

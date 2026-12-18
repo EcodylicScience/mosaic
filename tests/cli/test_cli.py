@@ -235,9 +235,10 @@ def test_cancel_on_a_dead_process_records_the_terminal_event(
 ) -> None:
     """The one state that was neither live nor reclaimable.
 
-    ``inflight_state`` reads a holder as orphaned only once its run-log has
-    gone terminal, so an attempt whose process died without writing one held
-    its run root until the marker expired, with no gesture to release it.
+    ``inflight_state`` reads a holder with no boot recorded as orphaned only once
+    its run-log has gone terminal, so an attempt whose process died without
+    writing one held its run root until the marker expired, with no gesture to
+    release it.
     """
     import os
 
@@ -268,7 +269,8 @@ def test_a_reaped_attempt_no_longer_holds_its_run_root(
     """What the terminal event is *for*: the next attempt can have the root."""
     import os
 
-    from mosaic.core.pipeline.markers import inflight_state, new_inflight
+    from mosaic.core.pipeline.markers import new_inflight
+    from mosaic.core.pipeline.process_liveness import inflight_state
 
     manifest, ds = dataset
     execution_id = _running_attempt(ds, pid=424242)
@@ -278,8 +280,13 @@ def test_a_reaped_attempt_no_longer_holds_its_run_root(
         pid=424242,
         phase=None,
         idle_seconds=1800,
+    ).model_copy(update={"boot_id": ""})
+    before = inflight_state(
+        marker,
+        work_dir=ds.base_dir,
+        run_log_base=ds.base_dir,
+        execution_id="other",
     )
-    before = inflight_state(marker, run_log_base=ds.base_dir, execution_id="other")
     assert before == "live", "a running attempt holds its root"
 
     def gone(pid: int, sig: int) -> None:
@@ -290,7 +297,12 @@ def test_a_reaped_attempt_no_longer_holds_its_run_root(
         ["cancel", "-m", str(manifest), "--execution-id", execution_id, "--json"]
     )
 
-    after = inflight_state(marker, run_log_base=ds.base_dir, execution_id="other")
+    after = inflight_state(
+        marker,
+        work_dir=ds.base_dir,
+        run_log_base=ds.base_dir,
+        execution_id="other",
+    )
     assert after == "orphaned"
 
 
@@ -497,8 +509,9 @@ def test_release_frees_a_root_whose_process_is_gone(
 ) -> None:
     """The residual case: a claim with no terminal record anywhere to find.
 
-    An untracked run leaves no run-log, so ``inflight_state`` can only wait out
-    the marker's own expiry and the next attempt is refused for half an hour.
+    An untracked run leaves no run-log, and a claim that names no process to
+    check leaves the next attempt waiting out the marker's expiry. The command
+    frees it at once.
     """
     import socket
 
@@ -512,6 +525,34 @@ def test_release_frees_a_root_whose_process_is_gone(
     )
     assert res["released"] == [str(root)]
     assert not (root / INFLIGHT_MARKER_NAME).exists()
+
+
+def test_release_frees_the_claim_and_leaves_the_takeover_tokens(
+    dataset: tuple[Path, Dataset],
+) -> None:
+    """Release keeps its rules: it reads the marker, and a token is no claim."""
+    import socket
+
+    from mosaic.core.pipeline.markers import INFLIGHT_MARKER_NAME
+
+    manifest, ds = dataset
+    root = _claimed_root(ds, "01ABANDONED", pid=424242, host=socket.gethostname())
+    token = root / ".mosaic-inflight.taken-01EARLIER.0123456789ab"
+    _ = token.write_text("{}\n")
+    tokens_only = root.parent / "train-sleap.0.1-0123456789"
+    tokens_only.mkdir()
+    _ = (tokens_only / ".mosaic-inflight.taken-01EARLIER.0123456789ab").write_text(
+        "{}\n"
+    )
+
+    res = invoke_json(
+        ["release", "-m", str(manifest), "--execution-id", "01ABANDONED", "--json"]
+    )
+
+    assert res["released"] == [str(root)]
+    assert not (root / INFLIGHT_MARKER_NAME).exists()
+    assert token.exists()
+    assert list(tokens_only.iterdir())
 
 
 def test_release_refuses_a_claim_held_from_another_host(

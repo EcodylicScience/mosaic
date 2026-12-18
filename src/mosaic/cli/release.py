@@ -8,12 +8,13 @@ directory by itself. That covers every ordinary ending, including the one
 fit is the other kind. It releases its claim in a ``finally``, and only a killed
 fit leaves one behind, which this command frees like any other.
 
-What the op's rule does not cover is a claim with **no terminal record to find**:
-an execution that ran untracked, or whose run-log never reached the dataset.
-There ``inflight_state`` can only wait out the marker's own expiry, which is half
-an hour after the claim was last refreshed, and until then the next attempt is
-refused with the ``run_root_held`` refusal. Deleting the marker by hand was the
-only way out.
+What the op's rule does not cover is a claim with **no terminal record to find**
+and a holder that no process check can judge: an execution that ran untracked, or
+whose run-log never reached the dataset, and whose marker names no process the
+next attempt can check. That attempt waits out the marker's own expiry, which is
+half an hour after the claim was last refreshed, and is refused with the
+``run_root_held`` refusal until then. Deleting the marker by hand was the only way
+out.
 
 **This never overrides a live run.** A claim held by another host is refused,
 because deciding it from here means guessing about a machine this process

@@ -50,6 +50,8 @@ from tests.helpers import (
 
 KIND: Final = "train-pose"
 RUN_ID: Final = "train-pose.0.2-abcdef0123"
+TOKEN_NAME: Final = ".mosaic-inflight.taken-x.0123456789ab"
+"""A takeover token of the source's claim, which a copy leaves behind with the claim."""
 PREPARED_KIND: Final = "prepare-training-data"
 PREPARED_ID: Final = "prepare-training-data.0.2-2222222222"
 COPIED_FILES: Final = (
@@ -83,6 +85,7 @@ def _train(ds: Dataset, run_id: str = RUN_ID, *, data_path: Path | None = None) 
     _ = (run_root / "training.json").write_text('{"epochs": 1}\n')
     _ = (run_root / "train" / "metrics.csv").write_text("epoch,loss\n0,1.5\n")
     _ = (run_root / INFLIGHT_MARKER_NAME).write_text('{"execution_id": "x"}\n')
+    _ = (run_root / TOKEN_NAME).write_text('{"execution_id": "y"}\n')
     exchange = run_root / EXCHANGE_DIRECTORY / "01JEXECUTION"
     exchange.mkdir(parents=True)
     _ = (exchange / "request.json").write_text("{}\n")
@@ -105,7 +108,7 @@ def _carried(run_root: Path) -> dict[str, str]:
     return {
         path: digest
         for path, digest in file_digests(run_root).items()
-        if path not in {ORIGIN_MARKER_NAME, INFLIGHT_MARKER_NAME}
+        if path not in {ORIGIN_MARKER_NAME, INFLIGHT_MARKER_NAME, TOKEN_NAME}
         and not path.startswith(f"{EXCHANGE_DIRECTORY}/")
     }
 

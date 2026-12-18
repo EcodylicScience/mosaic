@@ -21,9 +21,12 @@ into another:
 - Index rows are appended after the whole batch on some producers, so mid-run
   most finished directories are *unrowed*. Unrowed is therefore refused, never
   deleted -- the opposite of what "no row names it" suggests.
-- A claim held on another host cannot be verified at all, only aged out. That is
-  what the marker's self-carried expiry is for, and it is the only cross-host
-  authority this consults.
+- A claim held on another host cannot be verified at all, only aged out. It is
+  read dead once its holder's last run-log line (or its marker's last change) is
+  older than the liveness window plus the visibility limit, which is longer than a
+  taker waits, because a wrong verdict here deletes data and costs a taker only
+  duplicate work. The marker's self-carried expiry decides what the run-log
+  cannot.
 
 **Age is the fallback, promotion is the signal.** A corrected track set in
 `tracks_raw` makes the run it was corrected from reclaimable immediately,
@@ -48,11 +51,12 @@ from mosaic.core.pipeline.feature_run_removal import run_bytes
 from mosaic.core.pipeline.markers import (
     MARKER_PREFIX,
     InflightState,
-    inflight_state,
     read_inflight,
     read_phase_marker,
 )
+from mosaic.core.pipeline.process_liveness import inflight_state
 from mosaic.core.pipeline.tracking_roots import TRACKING_ROOTS, RetentionClass
+from mosaic.core.pipeline.visibility import visibility_limit_seconds
 
 __all__ = [
     "REFUSED_NOTES",
@@ -298,7 +302,7 @@ def classify_entry(
        deletable: a half-written slot is ``incomplete`` and one carrying a
        crashed run's leftover claim is ``expired_claim``, and neither says
        anything about the runs reading the conversion now.
-    3. An expired or orphaned claim means abandoned, whatever else is true.
+    3. A dead, expired or orphaned claim means abandoned, whatever else is true.
     4. No mosaic marker anywhere means this is not a tracker directory. Refused,
        so a root pointed at the wrong place reclaims nothing.
     5. Unrowed is refused before completeness is consulted, because on some
@@ -344,9 +348,11 @@ def _decide(
     """The verdict alone, so ``classify_entry`` builds its record once."""
     claim: InflightState = inflight_state(
         read_inflight(path),
+        work_dir=path,
         run_log_base=run_log_base,
         execution_id=execution_id,
         now=moment,
+        extra_silence_seconds=visibility_limit_seconds(),
     )
     if claim == "live":
         return "inflight", "held by a live execution", False
@@ -359,7 +365,7 @@ def _decide(
         # `expired_claim` is deletable, so consulting it first would reclaim a
         # conversion live runs still name.
         return "pinned", "a surviving tracker run still names it as its input", False
-    if claim in ("expired", "orphaned"):
+    if claim in ("dead", "expired", "orphaned"):
         return "expired_claim", f"claim is {claim}", False
     if not _has_marker(path):
         return "foreign", "carries no mosaic marker", False

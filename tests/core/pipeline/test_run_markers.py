@@ -15,6 +15,7 @@ import datetime
 import errno
 import json
 import os
+import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -31,9 +32,9 @@ from mosaic.core.pipeline.markers import (
     clear_inflight,
     clear_phase_marker,
     clear_phase_markers,
+    current_boot_id,
     inflight_expiry,
     inflight_marker_path,
-    inflight_state,
     new_inflight,
     phase_marker_path,
     process_running,
@@ -45,6 +46,7 @@ from mosaic.core.pipeline.markers import (
     write_inflight,
     write_phase_marker,
 )
+from mosaic.core.pipeline.process_liveness import inflight_state
 from mosaic.runlog import JsonlRunLog, run_log_path
 from tests.helpers import CHILD_TIMEOUT_SECONDS, wait_for
 
@@ -410,7 +412,11 @@ def test_a_link_reported_failing_on_a_retransmit_is_a_held_claim(
 def test_no_marker_is_free(tmp_path: Path) -> None:
     assert (
         inflight_state(
-            None, run_log_base=tmp_path, execution_id="EXEC1", now=instant(0)
+            None,
+            work_dir=tmp_path,
+            run_log_base=tmp_path,
+            execution_id="EXEC1",
+            now=instant(0),
         )
         == "free"
     )
@@ -418,11 +424,21 @@ def test_no_marker_is_free(tmp_path: Path) -> None:
 
 def test_own_claim_is_mine(tmp_path: Path) -> None:
     """Re-entry within one execution is normal, not contention."""
-    marker = InflightMarker(execution_id="EXEC1", expires_at=instant(-99).isoformat())
+    marker = InflightMarker(
+        execution_id="EXEC1",
+        host=socket.gethostname(),
+        pid=os.getpid(),
+        boot_id=current_boot_id(),
+        expires_at=instant(-99).isoformat(),
+    )
 
     assert (
         inflight_state(
-            marker, run_log_base=tmp_path, execution_id="EXEC1", now=instant(0)
+            marker,
+            work_dir=tmp_path,
+            run_log_base=tmp_path,
+            execution_id="EXEC1",
+            now=instant(0),
         )
         == "mine"
     )
@@ -438,7 +454,11 @@ def test_terminal_run_log_orphans_a_future_dated_claim(
 
     assert (
         inflight_state(
-            marker, run_log_base=tmp_path, execution_id="EXEC1", now=instant(0)
+            marker,
+            work_dir=tmp_path,
+            run_log_base=tmp_path,
+            execution_id="EXEC1",
+            now=instant(0),
         )
         == "orphaned"
     )
@@ -450,7 +470,11 @@ def test_running_run_log_leaves_the_claim_live(tmp_path: Path) -> None:
 
     assert (
         inflight_state(
-            marker, run_log_base=tmp_path, execution_id="EXEC1", now=instant(0)
+            marker,
+            work_dir=tmp_path,
+            run_log_base=tmp_path,
+            execution_id="EXEC1",
+            now=instant(0),
         )
         == "live"
     )
@@ -462,13 +486,21 @@ def test_absent_run_log_falls_through_to_the_expiry(tmp_path: Path) -> None:
 
     assert (
         inflight_state(
-            marker, run_log_base=tmp_path, execution_id="EXEC1", now=instant(0)
+            marker,
+            work_dir=tmp_path,
+            run_log_base=tmp_path,
+            execution_id="EXEC1",
+            now=instant(0),
         )
         == "live"
     )
     assert (
         inflight_state(
-            marker, run_log_base=tmp_path, execution_id="EXEC1", now=instant(7200)
+            marker,
+            work_dir=tmp_path,
+            run_log_base=tmp_path,
+            execution_id="EXEC1",
+            now=instant(7200),
         )
         == "expired"
     )
@@ -484,13 +516,21 @@ def test_a_run_log_that_is_not_utf_8_falls_through_to_the_expiry(
 
     assert (
         inflight_state(
-            marker, run_log_base=tmp_path, execution_id="EXEC1", now=instant(0)
+            marker,
+            work_dir=tmp_path,
+            run_log_base=tmp_path,
+            execution_id="EXEC1",
+            now=instant(0),
         )
         == "live"
     )
     assert (
         inflight_state(
-            marker, run_log_base=tmp_path, execution_id="EXEC1", now=instant(7200)
+            marker,
+            work_dir=tmp_path,
+            run_log_base=tmp_path,
+            execution_id="EXEC1",
+            now=instant(7200),
         )
         == "expired"
     )
@@ -502,7 +542,11 @@ def test_unparseable_expiry_is_expired(tmp_path: Path) -> None:
 
     assert (
         inflight_state(
-            marker, run_log_base=tmp_path, execution_id="EXEC1", now=instant(0)
+            marker,
+            work_dir=tmp_path,
+            run_log_base=tmp_path,
+            execution_id="EXEC1",
+            now=instant(0),
         )
         == "expired"
     )

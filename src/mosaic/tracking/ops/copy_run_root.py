@@ -40,7 +40,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from mosaic.core.pipeline._utils import atomic_write
 from mosaic.core.pipeline.file_digest import file_digest
-from mosaic.core.pipeline.markers import EXCHANGE_DIRECTORY, INFLIGHT_MARKER_NAME
+from mosaic.core.pipeline.markers import EXCHANGE_DIRECTORY, is_claim_file
 from mosaic.core.pipeline.models import (
     MODEL_INDEX_PATH_COLUMNS,
     holds_trained_models,
@@ -75,13 +75,12 @@ __all__ = [
 ORIGIN_MARKER_NAME: Final = ".mosaic-origin.json"
 """The file in a copied run root that names the dataset it was copied from."""
 
-_LEFT_BEHIND: Final = frozenset(
-    {ORIGIN_MARKER_NAME, INFLIGHT_MARKER_NAME, EXCHANGE_DIRECTORY}
-)
-"""The names in a run root that a copy does not carry.
+_LEFT_BEHIND: Final = frozenset({ORIGIN_MARKER_NAME, EXCHANGE_DIRECTORY})
+"""The names in a run root that a copy does not carry, besides its claim files.
 
-The source's own origin, its in-flight claim and its training exchange describe
-the source's run root and not the model.
+The source's own origin and its training exchange describe the source's run root
+and not the model, as do its in-flight claim and the takeover tokens of that claim
+(:func:`~mosaic.core.pipeline.markers.is_claim_file`).
 """
 
 type CopyRefusalReason = Literal[
@@ -352,7 +351,7 @@ def _copied_files(source_root: Path) -> tuple[str, ...]:
         here = Path(directory)
         if here == source_root:
             subdirectories[:] = [d for d in subdirectories if d not in _LEFT_BEHIND]
-            names = [n for n in names if n not in _LEFT_BEHIND]
+            names = [n for n in names if n not in _LEFT_BEHIND and not is_claim_file(n)]
         found.extend((here / n).relative_to(source_root).as_posix() for n in names)
     return tuple(sorted(found))
 

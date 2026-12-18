@@ -48,16 +48,14 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 from mosaic.core.pipeline.dataset_indexes import register_reconcilable_index
+from mosaic.core.pipeline.entry_claim import take_claim
 from mosaic.core.pipeline.identity_scheme import write_identity_scheme
 from mosaic.core.pipeline.index_csv import IndexCSV
 from mosaic.core.pipeline.markers import (
     InflightMarker,
     PhaseMarker,
     clear_inflight,
-    inflight_state,
     new_inflight,
-    read_inflight,
-    try_create_inflight,
 )
 from mosaic.core.pipeline.op_identity import OP_IDENTITY_SCHEME, op_run_id
 from mosaic.core.pipeline.tracking_roots import tracking_root_default
@@ -376,9 +374,9 @@ def claim_slot(
 ) -> InflightMarker | None:
     """Take *slot* for this execution, or ``None`` while another holds it.
 
-    The same exclusive-create primitive
-    :func:`~mosaic.core.pipeline.entry_claim.open_entry` uses, and stealing an
-    expired or orphaned claim the same way, but without its two other
+    The same claim :func:`~mosaic.core.pipeline.entry_claim.open_entry` takes
+    (:func:`~mosaic.core.pipeline.entry_claim.take_claim`), and taking over a dead,
+    expired or orphaned holder's claim the same way, but without its two other
     behaviors: nothing is ever removed here (a slot is immutable once
     published), and a contended slot is not announced as skipped, because the
     caller waits for it rather than giving up on the entry.
@@ -394,21 +392,8 @@ def claim_slot(
         phase="convert",
         idle_seconds=idle_seconds,
     )
-    for attempt in (0, 1):
-        if try_create_inflight(slot, marker):
-            return marker
-        state = inflight_state(
-            read_inflight(slot),
-            run_log_base=ds.base_dir,
-            execution_id=ctx.execution_id,
-        )
-        if state == "mine":
-            return marker
-        if state in {"expired", "orphaned"} and attempt == 0:
-            clear_inflight(slot)
-            continue
-        return None
-    return None
+    taken, _ = take_claim(ds, slot, marker)
+    return marker if taken else None
 
 
 def release_slot(slot: Path, execution_id: str = "") -> None:
