@@ -8,6 +8,51 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: the media scale an entry read, and a digest of each tracks table's values
+
+### The media scale an entry read
+
+No feature changes version and no run id moves. Every golden line is unchanged. The
+feature index gains the column `consumed_media_scale`.
+
+- Changed: `scale-to-cm` (`cm_per_pixel` unset) and `hidra` (`pix_per_cm` unset) now
+  record the media scale each entry read in the new feature-index column
+  `consumed_media_scale`, spelled `cm_per_pixel=<value>`, or `cm_per_pixel=unrecorded`
+  when the media records none. After `set_media_calibration` changes or clears a
+  sequence's scale, the next run recomputes that entry under the same run id (or
+  refuses it as uncalibrated, with the existing error), `mosaic inventory` reports the
+  run `complete-but-drifted`, and features reading its output recompute that entry
+  too. A run with an explicit scale, and every other feature, records a blank cell and
+  is never compared.
+- One-time recompute: rows written by earlier releases gain the record, and recompute
+  once (one extra inference per media-scaled `hidra` entry), only when the feature is
+  run directly with `mosaic run` or `run_feature`. A recipe, a plan or the inventory
+  serves them as current, so run each media-scaled `scale-to-cm` and `hidra` run once
+  directly after upgrading.
+
+### A digest of each tracks table's values
+
+No run id or tracks variant moves. Every golden line is unchanged. The tracks index
+gains the column `table_digest`, and the `measure-tracks` JSON gains
+`table_digests_measured`.
+
+- Changed: each tracks table's row records `table_digest`, a digest of the table's
+  column names, Arrow types and values that does not depend on the parquet writer or
+  its options, and a feature compares it beside the table's source composition. A
+  table written again in place with other values (a republish, a tracker run with
+  `--overwrite`, an inference run, a conversion with `overwrite`) now recomputes the
+  features that read it, and those features' downstream features. A table written
+  again with the same values is still served from the cache. Consumers of rows with no
+  source composition (`upgrade-tracks`, `resample-tracks`, bridged tables over a
+  transcode or outside media) are no longer undetectable.
+- One-time recompute: each feature entry recomputes once when its tracks row first
+  records a digest. `mosaic measure-tracks --apply` (`Dataset.measure_table_digests`)
+  records the digest on older rows, decoding every table.
+- Release order: every host that commits to a dataset (queue committers, compute
+  images, the API's mosaic pin) must run this release first, because an older host
+  blanks the `table_digest` column when it writes the index. `measure-tracks` restores
+  it.
+
 ## Unreleased: worker counts within a container's CPU quota, and the track space of a converted output
 
 ### Worker counts within a container's CPU quota
