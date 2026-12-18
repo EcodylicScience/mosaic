@@ -1020,7 +1020,7 @@ class SubmitPipelineInput(ToolInput):
         description=(
             "How many entries a parallelizable step computes at once. "
             "Omitted: the server's default, which plan_recipe reports in its "
-            "parallel block and which is the host's physical cores unless the "
+            "parallel block and which is the cores the server may use unless the "
             "operator set another. More than the server's max_workers is refused. "
             "Memory grows with the count, so lower it when a step ends with a dead "
             "worker, a memory floor, or a peak_rss_bytes near the memory limit."

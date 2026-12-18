@@ -975,9 +975,10 @@ regions](guides/analysis/features.md#time-in-regions). Every coordinate is in so
 pixels, and so is every distance. The feature refuses a table that `scale-to-cm` or
 `scale-to-bl` made. Read the pixel tracks, then scale the distances with `scale-to-cm`
 and `columns=["dist_nest"]`. A chain that passes through `scale-to-cm` or `scale-to-bl`
-further upstream, such as `scale-to-cm`, then `trajectory-smooth`, then `roi-occupancy`,
-is not caught: it reads centimeters as pixels. Keep `scale-to-cm` and `scale-to-bl` out
-of the chain before `roi-occupancy`.
+in `convert` mode further upstream, such as `scale-to-cm`, then `trajectory-smooth`,
+then `roi-occupancy`, is refused too, as a space mismatch, when the conversion run
+recorded its output space. A chain stored by an earlier release records none and reads
+as pixels, so run the conversion again before `roi-occupancy`.
 
 **Assign the arenas.** The `assign-arenas` op reads a tracks variant and writes a new
 one, as `resample-tracks` does. Each row gains `arena`, the tank that contains its body

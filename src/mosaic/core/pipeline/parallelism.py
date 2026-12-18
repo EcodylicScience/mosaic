@@ -144,8 +144,8 @@ class ParallelLimits(StrictModel):
 
     Attributes:
         max_workers: The most workers a request may name, and the count a request
-            that names none receives. The default is the host's physical cores,
-            at most :data:`MAX_WORKERS_CEILING`.
+            that names none receives. The default is the physical cores the process may
+            use (a container's CPU quota counts), at most :data:`MAX_WORKERS_CEILING`.
         allow_process_mode: Whether a request may name ``process`` mode. A request
             that names no mode receives ``thread`` whatever this is.
         min_free_memory_fraction: Applied to every request, as in

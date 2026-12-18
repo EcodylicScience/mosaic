@@ -11,6 +11,7 @@ from mosaic.core.pipeline import machine, parallelism
 from mosaic.core.pipeline.cpu_limit import UsableCpus, read_usable_cpus
 
 PERIOD = 100_000
+_ABSENT = Path("/nonexistent/cgroup")
 
 
 def write_v2_cpu_max(directory: Path, quota: int | None, period: int = PERIOD) -> None:
@@ -41,15 +42,22 @@ def show_processors(
 ) -> None:
     """Make the host report *host* processors and the process an affinity of *affinity*.
 
-    ``None`` leaves the affinity at every processor of the host.
+    ``None`` leaves the affinity at every processor of the host. The process's cgroup
+    holds no CPU limit, so a test run inside a container with a quota counts the faked
+    processors, not the container's.
     """
     usable = host if affinity is None else affinity
 
     def allowed(_pid: int) -> set[int]:
         return set(range(usable))
 
+    def unlimited() -> UsableCpus:
+        return read_usable_cpus(cgroup_root=_ABSENT, proc_self_cgroup=_ABSENT)
+
     monkeypatch.setattr("os.cpu_count", lambda: host)
     monkeypatch.setattr("os.sched_getaffinity", allowed, raising=False)
+    monkeypatch.setattr(parallelism, "read_usable_cpus", unlimited)
+    monkeypatch.setattr(machine, "read_usable_cpus", unlimited)
 
 
 def limit_cpus_to_quota(

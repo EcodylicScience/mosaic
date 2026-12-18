@@ -39,7 +39,7 @@ own environments.
   (`keypoint-kinematics`, in the table's own units), that reads no spatial column (the
   aggregates), or that has a `dimensions` param and refuses a table of the other kind
   when it runs (`pair-posedistance-pca`, through `refuse_dimension_mismatch` in
-  `feature_library/helpers.py`) declares all three (`TRACK_SPACES`). A feature whose
+  `feature_library/helpers.py`) declares every space (`TRACK_SPACES`). A feature whose
   `Inputs` take no tracks declares it too: it is never refused for a space, since the
   step that reads the tracks is checked, and the declaration sets only where the catalog
   lists it (every space for a feature that interprets no coordinate, the planar set for

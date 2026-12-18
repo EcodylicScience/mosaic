@@ -137,14 +137,14 @@ class Feature(Protocol):
     (``tests/behavior/feature_library/test_feature_conformance.py`` fails on a
     feature that leaves it undeclared).
 
-    A feature may also declare ``track_spaces: ClassVar[frozenset[TrackSpace]]``,
-    the coordinate spaces it computes in. A feature that takes tracks and declares nothing
+    A feature may also declare ``track_spaces: ClassVar[frozenset[TrackSpace]]``, the
+    coordinate spaces it computes in. A feature that takes tracks and declares nothing
     computes in the two 2D spaces, ``image_px`` and ``plane_cm``, so it is refused a
-    world-frame table with ``schema_family_mismatch``. A feature that reads no
-    spatial column declares all three. A feature whose ``Inputs`` take no tracks
-    computes in every space when it declares nothing, and its declaration sets
-    only the catalog listing, since the step that reads the tracks is the one
-    checked. The declaration enters no run id.
+    world-frame table with ``schema_family_mismatch``. A feature that reads no spatial
+    column declares every space (``TRACK_SPACES``). A feature whose ``Inputs`` take no
+    tracks computes in every space when it declares nothing, and its declaration sets
+    only the catalog listing, since the step that reads the tracks is the one checked.
+    The declaration enters no run id.
 
     A feature may also declare ``keywords: ClassVar[tuple[str, ...]]``, lowercase
     phrases a person may search for that its name and summary lack. The catalog
