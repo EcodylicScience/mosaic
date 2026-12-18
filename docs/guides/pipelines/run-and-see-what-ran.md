@@ -360,9 +360,12 @@ bound). `cost.params_digest`, `cost.params_default` and `cost.emits` identify th
 feature's params and the level it emits.
 
 `cost.machine` names the machine the job ran on: its CPU model, logical CPUs, threads per
-core and memory. Set the environment variable `MOSAIC_MACHINE_CLASS` to a name of your own
-for each kind of machine, such as a node type, and `cost.machine.machine_class` carries
-it. It reads `""` when unset.
+core and memory. `logical_cpus` is the host's count. `usable_cpus` is how many processors
+the process may use, the smaller of its affinity and its container's CPU quota rounded up,
+and `usable_cpus_source` says which set it: `cgroup_v2`, `cgroup_v1`, `affinity` or
+`host`. A log written before these fields reads `0` and `""`. Set the environment
+variable `MOSAIC_MACHINE_CLASS` to a name of your own for each kind of machine, such as a
+node type, and `cost.machine.machine_class` carries it. It reads `""` when unset.
 
 `peak_rss_bytes` is the largest resident memory of the process tree, and it counts a
 page that several workers map once for each. `peak_nonreclaimable_bytes` is the figure

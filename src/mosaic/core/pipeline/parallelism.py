@@ -10,13 +10,13 @@ and the agent server all import it.
 
 from __future__ import annotations
 
-import os
 from typing import TYPE_CHECKING, ClassVar, Final, Literal
 
 import psutil
 from pydantic import ConfigDict, Field, field_validator
 
 from mosaic.byte_sizes import format_size
+from mosaic.core.pipeline.cpu_limit import read_usable_cpus
 from mosaic.core.pipeline.error_kind import ClassifiedError, ErrorKind
 from mosaic.core.strict_model import StrictModel
 
@@ -229,11 +229,13 @@ def parallel_flags(settings: ParallelSettings | None) -> list[str]:
 
 
 def host_cpus() -> int:
-    """Return how many processors this process may use, at least 1."""
-    affinity = getattr(os, "sched_getaffinity", None)
-    if affinity is not None:
-        return max(1, len(affinity(0)))
-    return max(1, os.cpu_count() or 1)
+    """Return how many processors this process may use, at least 1.
+
+    The smaller of its affinity count and the CPU quota of its cgroup, rounded up
+    (:func:`~mosaic.core.pipeline.cpu_limit.read_usable_cpus`), so a container that
+    leaves every processor of the node visible counts only what the kernel lets it use.
+    """
+    return read_usable_cpus().count
 
 
 def process_capable(feature: object) -> bool:
@@ -272,7 +274,9 @@ def physical_cpus() -> int:
     The processors of :func:`host_cpus` divided by the host's :func:`threads_per_core`,
     so a host that runs two hardware threads per core counts each core once. Process
     workers of numeric code gain nothing from a second thread on a core. A host
-    that does not report its physical cores counts every processor.
+    that does not report its physical cores counts every processor. A CPU quota that
+    binds is divided as well, so a worker count of ``w`` asks for ``w`` times
+    ``threads_per_core`` CPUs, as mosaic-queue sizes a job.
     """
     return max(1, host_cpus() // (threads_per_core() or 1))
 

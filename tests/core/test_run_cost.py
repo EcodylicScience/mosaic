@@ -903,6 +903,8 @@ def test_the_machine_of_the_attempt_reads_from_its_started_event(
         threads_per_core=2,
         memory_bytes=128 * GIB,
         machine_class="cpu-large",
+        usable_cpus=18,
+        usable_cpus_source="cgroup_v2",
     )
     with _log(tmp_path, "MACHINE") as log:
         log.started(kind="feature", target="speed", machine=machine)

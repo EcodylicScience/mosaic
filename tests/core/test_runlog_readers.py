@@ -682,6 +682,8 @@ _MACHINE = MachineFacts(
     threads_per_core=2,
     memory_bytes=128 * 2**30,
     machine_class="cpu-large",
+    usable_cpus=18,
+    usable_cpus_source="cgroup_v2",
 )
 
 
@@ -700,6 +702,8 @@ def test_started_carries_the_machine_only_when_given(tmp_path: Path) -> None:
         "threads_per_core": 2,
         "memory_bytes": 128 * 2**30,
         "machine_class": "cpu-large",
+        "usable_cpus": 18,
+        "usable_cpus_source": "cgroup_v2",
     }
     assert read_machine(with_machine) == _MACHINE
     assert "machine" not in without[0]
@@ -730,11 +734,30 @@ def test_a_machine_field_of_the_wrong_type_reads_as_empty() -> None:
                 "threads_per_core": 2.5,
                 "memory_bytes": True,
                 "machine_class": "cpu-large",
+                "usable_cpus": "four",
+                "usable_cpus_source": 3,
             },
         }
     ]
 
     assert read_machine(records) == MachineFacts(machine_class="cpu-large")
+
+
+def test_a_machine_from_a_writer_without_usable_processors_reads_them_as_unknown() -> (
+    None
+):
+    records: list[dict[str, object]] = [
+        {
+            "ev": "started",
+            "machine": {"cpu_model": "x", "logical_cpus": 80, "memory_bytes": 1},
+        }
+    ]
+
+    machine = read_machine(records)
+
+    assert machine is not None
+    assert (machine.logical_cpus, machine.usable_cpus) == (80, 0)
+    assert machine.usable_cpus_source == ""
 
 
 def test_a_machine_that_is_not_an_object_is_not_carried() -> None:

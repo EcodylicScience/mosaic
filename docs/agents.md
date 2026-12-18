@@ -171,7 +171,7 @@ cleanup:               # which superseded runs a cleanup keeps
   keep_newest: 1
   min_age_hours: 24
 max_workers: 8         # the most entries a parallelizable step computes at once
-                       # unset: the host's physical cores, at most 32
+                       # unset: the physical cores the process may use, at most 32
 allow_process_mode: true    # false: refuse process workers
 min_free_memory_fraction: 0.10   # the share of host memory a parallel run keeps free
 gpu_cards: [0, 1]      # the cards GPU steps may lease, by nvidia-smi index or UUID;
@@ -705,9 +705,11 @@ them:
 
 - `max_workers` is the most entries a step computes at once, from 1 to 32. It is also
   the count a submission receives when it names none, and the effective count never
-  exceeds the machine's processors. Unset, it is the host's physical cores, so a host
-  with two hardware threads per core counts each core once, up to 32. Set it to 1 to
-  compute entries in turn.
+  exceeds the machine's processors. Unset, it is the physical cores the process may use,
+  so a host with two hardware threads per core counts each core once, up to 32. A
+  container's CPU quota (cgroup `cpu.max` or `cpu.cfs_quota_us`) caps the processors,
+  rounded up, and so does a narrower scheduler affinity. Set it to 1 to compute entries
+  in turn.
 - `allow_process_mode` lets a submission ask for `parallel_mode: process`, and is true
   unless you set it false. A submission that names no mode receives `thread` whatever
   this is. Set it false on a host whose memory cannot hold an entry's tables for every

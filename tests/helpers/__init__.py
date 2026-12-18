@@ -50,6 +50,8 @@ What lives where:
   ``multi_label_v1`` bouts and scored ranges, and their index rows, and holds the
   label converters that the conversion tests register. It also writes raw predictions
   tables and scans them as a labels source.
+- ``cgroup_cpus`` -- fake cgroup v2 and v1 trees that limit CPU time, a host with a given
+  processor count and affinity, and a pod limited to a quota of CPUs.
 - ``clocks`` -- a clock that reads one second every time, for a module's ``datetime``.
 - ``dataset_locks`` -- the dataset lock held exclusive by another thread, as a running
   reconcile holds it.
@@ -320,6 +322,14 @@ from tests.helpers.catalogs import (
     RESULT_READING_FEATURES,
     catalog_without_contract,
     registered_features,
+)
+from tests.helpers.cgroup_cpus import (
+    PERIOD as CGROUP_PERIOD,
+    limit_cpus_to_quota,
+    show_processors,
+    write_proc_self_cgroup,
+    write_v1_cfs,
+    write_v2_cpu_max,
 )
 from tests.helpers.clocks import NoonClock
 from tests.helpers.dataset_locks import reconcile_holds_the_dataset_lock
@@ -1734,6 +1744,12 @@ __all__ = [
     "entry_clips",
     "entry_error_lines",
     "NoonClock",
+    "CGROUP_PERIOD",
+    "limit_cpus_to_quota",
+    "show_processors",
+    "write_proc_self_cgroup",
+    "write_v1_cfs",
+    "write_v2_cpu_max",
     "reconcile_holds_the_dataset_lock",
     "row_lands_inside_the_lock",
     "report_of",

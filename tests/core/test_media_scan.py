@@ -29,6 +29,7 @@ from mosaic.core.manifest import MediaScanSource
 from mosaic.core.media.facts_columns import ProbeMetadata
 from mosaic.core.pipeline.preprocess_layout import media_variants_root
 from mosaic.core.pipeline.process_pool import CallerGuardedPool
+from tests.helpers import limit_cpus_to_quota
 
 VideoWriter = Callable[..., None]
 
@@ -248,6 +249,33 @@ class TestProbePool:
         _ = dataset.scan_media()
 
         assert spy.pool_sizes == [3]
+
+
+class TestProbePoolInAPod:
+    def test_a_cpu_quota_caps_the_probe_workers(
+        self,
+        tmp_path: Path,
+        write_cfr_mp4: VideoWriter,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        folder = tmp_path / "nas"
+        _ = make_clips(folder, write_cfr_mp4, 8)
+        dataset = scan_clips(tmp_path, "pod", folder)
+        pool_sizes: list[int] = []
+        real_pool = dataset_module.caller_guarded_process_pool
+
+        def pool(
+            max_workers: int, mp_context: BaseContext | None = None
+        ) -> CallerGuardedPool:
+            pool_sizes.append(max_workers)
+            return real_pool(max_workers, mp_context)
+
+        _ = limit_cpus_to_quota(monkeypatch, tmp_path, quota=4, processors=32)
+        monkeypatch.setattr(dataset_module, "caller_guarded_process_pool", pool)
+
+        _ = dataset.scan_media()
+
+        assert pool_sizes == [4]
 
 
 class BrokenPool:

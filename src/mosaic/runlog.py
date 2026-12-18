@@ -536,6 +536,12 @@ class MachineFacts:
         memory_bytes: The host's total memory, 0 when unknown.
         machine_class: The operator's name for the kind of machine, ``""`` when
             the operator set none.
+        usable_cpus: The processors the process may use, 0 when unknown: its cgroup's
+            CPU quota rounded up, or its affinity, or the host's, whichever is
+            smallest. A run in a pod with a quota reads the quota here and the node's
+            processors in ``logical_cpus``. A log written before this field reads 0.
+        usable_cpus_source: What set ``usable_cpus``: ``cgroup_v2``, ``cgroup_v1``,
+            ``affinity`` or ``host``, ``""`` when unknown.
     """
 
     cpu_model: str = ""
@@ -543,6 +549,8 @@ class MachineFacts:
     threads_per_core: int | None = None
     memory_bytes: int = 0
     machine_class: str = ""
+    usable_cpus: int = 0
+    usable_cpus_source: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -2094,6 +2102,8 @@ def read_machine(records: Sequence[Mapping[str, object]]) -> MachineFacts | None
             threads_per_core=record_optional_count(fields, "threads_per_core"),
             memory_bytes=record_count(fields, "memory_bytes"),
             machine_class=record_text(fields, "machine_class"),
+            usable_cpus=record_count(fields, "usable_cpus"),
+            usable_cpus_source=record_text(fields, "usable_cpus_source"),
         )
     return None
 

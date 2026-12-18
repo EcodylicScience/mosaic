@@ -35,6 +35,7 @@ from mosaic.core.pipeline.joined_export import (
     join_to_read,
     missing_joins,
 )
+from mosaic.core.pipeline.parallelism import host_cpus
 from mosaic.core.pipeline.process_pool import caller_guarded_process_pool
 from mosaic.core.pipeline.ops import Op, OpIdentity, register_op, run_op
 from mosaic.core.pipeline.run import AllEntriesFailed
@@ -800,11 +801,10 @@ def _remove_empty_entry_directories(specs: Sequence[_ExtractSpec]) -> None:
                 spec.seq_dir.parent.rmdir()
 
 
-def _resolve_max_workers(parallel_workers: int | str | None) -> int:
+def resolve_max_workers(parallel_workers: int | str | None) -> int:
+    """Return the extraction's worker count: ``auto`` is the usable processors, at most 8."""
     if parallel_workers == "auto":
-        import os as _os
-
-        return min(_os.cpu_count() or 1, 8)
+        return min(host_cpus(), 8)
     try:
         n = int(parallel_workers)  # type: ignore[arg-type]
     except (TypeError, ValueError):
@@ -1280,7 +1280,7 @@ def _run_extract_frames(
             covered.append((spec.group, spec.sequence, spec.camera))
             written += 1
 
-        max_workers = _resolve_max_workers(p.parallel_workers)
+        max_workers = resolve_max_workers(p.parallel_workers)
         p_mode = (p.parallel_mode or "thread").lower()
         if p_mode not in {"thread", "process"}:
             p_mode = "thread"

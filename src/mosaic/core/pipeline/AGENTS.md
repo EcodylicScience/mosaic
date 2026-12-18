@@ -1080,6 +1080,14 @@ are in `graph/AGENTS.md`.
 - The memory limit comes from `read_memory_limit` (`memory_limit.py`): a container's
   cgroup limit, else the host's memory. The floor, the gate and the run-log's limit
   figures read it, never `psutil.virtual_memory()` alone.
+- The usable processors come from `read_usable_cpus` (`cpu_limit.py`): the smaller of the
+  affinity count and the smallest cgroup CPU quota from the process up to the root,
+  rounded up. It shares the cgroup walk of `memory_limit.py` (`cgroup.py`). `host_cpus`,
+  the default worker count, a plan's `cpus` and `default_workers`, the media probe pool
+  and the `machine` object of the `started` event (`usable_cpus`, `usable_cpus_source`;
+  `logical_cpus` stays the host's) read it, never `os.cpu_count()` alone.
+  `physical_cpus` divides a binding quota by `threads_per_core`, as a queue job's CPU
+  request is sized (`tests/core/pipeline/test_cpu_limit.py`, `test_parallelism.py`).
 - A run measures the memory the kernel cannot reclaim, which a limit kills a job for:
   the cgroup's `anon + shmem`, plus `kernel` under cgroup v2, where `read_memory_limit`
   returns a cgroup source, else the `/proc` tree sum of `RssAnon + RssShmem`

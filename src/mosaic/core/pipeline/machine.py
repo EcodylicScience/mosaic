@@ -13,6 +13,7 @@ from typing import Final
 
 import psutil
 
+from mosaic.core.pipeline.cpu_limit import read_usable_cpus
 from mosaic.core.pipeline.parallelism import threads_per_core
 from mosaic.runlog import MachineFacts
 
@@ -32,11 +33,15 @@ def current_machine(*, proc_root: Path = Path("/proc")) -> MachineFacts:
             the platform's processor name instead.
 
     Returns:
-        The machine, a fact it cannot learn left empty.
+        The machine, a fact it cannot learn left empty. ``logical_cpus`` is the host's
+        and ``usable_cpus`` the processors this process may use.
     """
+    usable = read_usable_cpus()
     return MachineFacts(
         cpu_model=_cpu_model(proc_root),
         logical_cpus=os.cpu_count() or 0,
+        usable_cpus=usable.count,
+        usable_cpus_source=usable.source,
         threads_per_core=threads_per_core(),
         memory_bytes=psutil.virtual_memory().total,
         machine_class=os.environ.get(MACHINE_CLASS_ENV, ""),

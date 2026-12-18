@@ -5,15 +5,24 @@ killed at the cgroup's limit, which is lower. :func:`read_memory_limit` finds th
 limit and how much of it is in use, so a floor and an admission check measure against
 what the kernel enforces. A host without a cgroup limit reads as ``host``.
 
-Imports the standard library only. ``psutil`` is imported inside the function, as
-``markers`` does, and a host where it cannot be imported reports nothing.
+Imports the standard library and :mod:`mosaic.core.pipeline.cgroup`. ``psutil`` is
+imported inside the function, as ``markers`` does, and a host where it cannot be
+imported reports nothing.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
-from typing import Final, Literal
+from pathlib import Path
+from typing import Literal
+
+from mosaic.core.pipeline.cgroup import (
+    CGROUP_ROOT,
+    PROC_SELF_CGROUP,
+    cgroup_levels,
+    cgroup_paths,
+    read_int,
+)
 
 __all__ = [
     "LimitSource",
@@ -23,9 +32,6 @@ __all__ = [
 ]
 
 type LimitSource = Literal["cgroup_v2", "cgroup_v1", "host"]
-
-_DEFAULT_CGROUP_ROOT: Final = Path("/sys/fs/cgroup")
-_DEFAULT_PROC_SELF_CGROUP: Final = Path("/proc/self/cgroup")
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,14 +82,6 @@ class _Level:
     nonreclaimable_bytes: int = 0
 
 
-def _read_int(path: Path) -> int | None:
-    """Return the integer in *path*, or ``None`` when it is missing, unreadable or not one."""
-    try:
-        return int(path.read_text().strip())
-    except (OSError, ValueError):
-        return None
-
-
 def _read_stat(path: Path) -> dict[str, int]:
     """Return the integer entries of a ``memory.stat`` file, empty when unreadable."""
     try:
@@ -100,42 +98,6 @@ def _read_stat(path: Path) -> dict[str, int]:
     return stat
 
 
-def _cgroup_paths(proc_self_cgroup: Path) -> tuple[str | None, str | None]:
-    """Return this process's cgroup path for version 2 and for the version 1 memory controller."""
-    try:
-        text = proc_self_cgroup.read_text()
-    except OSError:
-        return None, None
-    v2: str | None = None
-    v1: str | None = None
-    for line in text.splitlines():
-        parts = line.split(":", 2)
-        if len(parts) != 3:
-            continue
-        hierarchy, controllers, path = parts
-        if hierarchy == "0" and controllers == "":
-            v2 = path
-        elif "memory" in controllers.split(","):
-            v1 = path
-    return v2, v1
-
-
-def _levels(mount: Path, cgroup_path: str) -> list[Path]:
-    """Return the directories from the process's cgroup up to *mount*, the process's first.
-
-    A container whose cgroup namespace is not its own sees a host-relative path that
-    does not exist under its mount, and then the mount itself is the only level.
-    """
-    parts = PurePosixPath(cgroup_path.strip()).parts
-    parts = tuple(part for part in parts if part != "/")
-    if ".." in parts:
-        return [mount]
-    deepest = mount.joinpath(*parts)
-    if not deepest.is_dir():
-        return [mount]
-    return [mount.joinpath(*parts[:depth]) for depth in range(len(parts), -1, -1)]
-
-
 def _level_v2(directory: Path) -> _Level | None:
     raw = directory / "memory.max"
     try:
@@ -148,7 +110,7 @@ def _level_v2(directory: Path) -> _Level | None:
         limit = int(text)
     except ValueError:
         return None
-    current = _read_int(directory / "memory.current")
+    current = read_int(directory / "memory.current")
     if current is None:
         return None
     stat = _read_stat(directory / "memory.stat")
@@ -161,19 +123,19 @@ def _level_v2(directory: Path) -> _Level | None:
             for key in ("slab_unreclaimable", "pagetables", "kernel_stack", "sock")
         )
     nonreclaimable = stat.get("anon", 0) + stat.get("shmem", 0) + kernel
-    peak = _read_int(directory / "memory.peak") or 0
+    peak = read_int(directory / "memory.peak") or 0
     return _Level(limit, max(0, current - inactive), peak, nonreclaimable)
 
 
 def _level_v1(directory: Path) -> _Level | None:
-    limit = _read_int(directory / "memory.limit_in_bytes")
-    usage = _read_int(directory / "memory.usage_in_bytes")
+    limit = read_int(directory / "memory.limit_in_bytes")
+    usage = read_int(directory / "memory.usage_in_bytes")
     if limit is None or usage is None:
         return None
     stat = _read_stat(directory / "memory.stat")
     inactive = stat.get("total_inactive_file", 0)
     nonreclaimable = stat.get("total_rss", 0) + stat.get("total_shmem", 0)
-    peak = _read_int(directory / "memory.max_usage_in_bytes") or 0
+    peak = read_int(directory / "memory.max_usage_in_bytes") or 0
     return _Level(limit, max(0, usage - inactive), peak, nonreclaimable)
 
 
@@ -188,8 +150,8 @@ def _tightest(levels: list[_Level]) -> _Level | None:
 
 def read_memory_limit(
     *,
-    cgroup_root: Path = _DEFAULT_CGROUP_ROOT,
-    proc_self_cgroup: Path = _DEFAULT_PROC_SELF_CGROUP,
+    cgroup_root: Path = CGROUP_ROOT,
+    proc_self_cgroup: Path = PROC_SELF_CGROUP,
 ) -> MemoryLimit | None:
     """Return the memory limit that applies to this process now.
 
@@ -213,13 +175,13 @@ def read_memory_limit(
     host_total = int(host.total)
     host_available = int(host.available)
 
-    v2_path, v1_path = _cgroup_paths(proc_self_cgroup)
+    v2_path, v1_path = cgroup_paths(proc_self_cgroup, "memory")
     candidates: list[tuple[_Level, LimitSource]] = []
     if v2_path is not None:
         found = _tightest(
             [
                 level
-                for directory in _levels(cgroup_root, v2_path)
+                for directory in cgroup_levels(cgroup_root, v2_path)
                 if (level := _level_v2(directory)) is not None
             ]
         )
@@ -229,7 +191,7 @@ def read_memory_limit(
         found = _tightest(
             [
                 level
-                for directory in _levels(cgroup_root / "memory", v1_path)
+                for directory in cgroup_levels(cgroup_root / "memory", v1_path)
                 if (level := _level_v1(directory)) is not None
             ]
         )

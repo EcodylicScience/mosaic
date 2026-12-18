@@ -1886,8 +1886,8 @@ project directory, or `mosaic agent install --desktop` for Claude Desktop
   that applies, and each step's `workers`. `submit_pipeline` takes `workers` and
   `parallel_mode`, never above those limits, and a request over one is refused with
   `parallel_limit`. A submission that names neither gets `workers` from the plan's
-  parallel block, one per physical core unless the operator set another, in `thread`
-  mode. Threads share one copy of the feature and speed up numpy and pandas work. Name
+  parallel block, one per physical core the process may use (a container's CPU quota
+  counts) unless the operator set another, in `thread` mode. Threads share one copy of the feature and speed up numpy and pandas work. Name
   `parallel_mode: process` for a step whose per-entry work is a Python loop, which holds
   the interpreter lock in threads, when the plan's parallel block has
   `allow_process_mode` true. Each process worker holds about one entry's tables of its

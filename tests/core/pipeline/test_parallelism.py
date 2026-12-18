@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import os
+from pathlib import Path
+
 import pytest
 from pydantic import ValidationError
 
 from mosaic.core.pipeline import parallelism
+from mosaic.core.pipeline.cpu_limit import read_usable_cpus
 from mosaic.core.pipeline.parallelism import (
     MAX_WORKERS_CEILING,
     EntryOverMemoryLimit,
@@ -13,14 +17,29 @@ from mosaic.core.pipeline.parallelism import (
     ParallelLimits,
     ParallelRefused,
     ParallelSettings,
+    default_max_workers,
     effective_parallel,
+    host_cpus,
     memory_use_text,
     parallel_flags,
     physical_cpus,
     process_capable,
 )
 
+from tests.helpers import limit_cpus_to_quota, show_processors
+
 GB = 10**9
+
+
+@pytest.fixture(autouse=True)
+def _no_cgroup(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Read the processors from a host whose cgroup holds no CPU limit."""
+    absent = tmp_path / "absent"
+    monkeypatch.setattr(
+        parallelism,
+        "read_usable_cpus",
+        lambda: read_usable_cpus(cgroup_root=absent, proc_self_cgroup=absent),
+    )
 
 
 def test_a_setting_beyond_the_ceiling_is_invalid() -> None:
@@ -58,16 +77,10 @@ def _host(
 ) -> None:
     """Fake a host: *usable* processors in the affinity mask, then psutil's counts."""
     if usable is None:
-        monkeypatch.delattr(parallelism.os, "sched_getaffinity", raising=False)
-        monkeypatch.setattr(parallelism.os, "cpu_count", lambda: logical)
+        monkeypatch.delattr(os, "sched_getaffinity", raising=False)
+        monkeypatch.setattr(os, "cpu_count", lambda: logical)
     else:
-
-        def affinity(_pid: int) -> set[int]:
-            return set(range(usable))
-
-        monkeypatch.setattr(
-            parallelism.os, "sched_getaffinity", affinity, raising=False
-        )
+        show_processors(monkeypatch, host=logical or usable, affinity=usable)
 
     def count(*, logical: bool = True) -> int | None:
         return logical_processors if logical else physical
@@ -109,6 +122,44 @@ class TestPhysicalCpus:
         _host(monkeypatch, usable=1, logical=8, physical=4)
 
         assert physical_cpus() == 1
+
+
+class TestCpuQuota:
+    def test_a_quota_below_the_processors_is_the_count(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        _ = limit_cpus_to_quota(monkeypatch, tmp_path, quota=4, processors=32)
+
+        assert host_cpus() == 4
+
+    def test_a_server_with_no_max_workers_offers_no_more_than_the_quota(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        _ = limit_cpus_to_quota(monkeypatch, tmp_path, quota=4, processors=32)
+
+        assert default_max_workers() <= 4
+        assert ParallelLimits().max_workers <= 4
+
+    def test_a_binding_quota_is_divided_by_the_threads_per_core(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        _ = limit_cpus_to_quota(monkeypatch, tmp_path, quota=8, processors=32)
+        monkeypatch.setattr(
+            parallelism.psutil,
+            "cpu_count",
+            lambda *, logical=True: 32 if logical else 16,
+        )
+
+        assert (host_cpus(), physical_cpus(), default_max_workers()) == (8, 4, 4)
+
+    def test_a_request_is_capped_at_the_quota(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        _ = limit_cpus_to_quota(monkeypatch, tmp_path, quota=3, processors=32)
+
+        found = effective_parallel(ParallelSettings(workers=8), parallelizable=True)
+
+        assert found.workers == 3
 
 
 class TestEffectiveParallel:

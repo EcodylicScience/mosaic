@@ -11,6 +11,7 @@ import pytest
 from mosaic.core.pipeline import machine
 from mosaic.core.pipeline.machine import MACHINE_CLASS_ENV, current_machine
 from mosaic.core.pipeline.parallelism import threads_per_core
+from tests.helpers import limit_cpus_to_quota
 
 
 def _fake_proc(root: Path, cpuinfo: str) -> Path:
@@ -93,3 +94,14 @@ def test_threads_per_core_is_none_when_physical_cores_are_unreported(
 
     assert threads_per_core() is None
     assert current_machine().threads_per_core is None
+
+
+def test_the_usable_processors_are_the_cgroup_quota_beside_the_host_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _ = limit_cpus_to_quota(monkeypatch, tmp_path, quota=4, processors=32)
+
+    facts = current_machine(proc_root=tmp_path)
+
+    assert facts.logical_cpus == 32
+    assert (facts.usable_cpus, facts.usable_cpus_source) == (4, "cgroup_v2")

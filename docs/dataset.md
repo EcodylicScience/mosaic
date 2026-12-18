@@ -564,10 +564,11 @@ once. One call per kind, and each raises if that kind declares no source; the CL
 dispatches over whatever the manifest holds. Rescanning is safe to repeat, because a
 scan replaces only what its own sources claim.
 
-A media scan probes new files in worker processes, one per physical core, at most 32,
-and no more than the files to probe. It reuses the measurement of an indexed file whose
-resolved path, size and modification time are unchanged. A scan with `--reassign` and
-`mosaic reprobe-media` measure every file again.
+A media scan probes new files in worker processes, one per physical core the process
+may use, at most 32, and no more than the files to probe. A container's CPU quota counts
+as its processors. It reuses the measurement of an indexed file whose resolved path, size
+and modification time are unchanged. A scan with `--reassign` and `mosaic reprobe-media`
+measure every file again.
 
 The workers start as fresh processes that import the calling script again. A Python
 script that calls `scan_media()`, `index_media()` or `write_media_index()` puts the call
