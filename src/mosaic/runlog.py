@@ -57,9 +57,10 @@ held.
 namespace (``pid_ns``) and the ``liveness_interval`` it promises. While the attempt runs,
 a thread (:meth:`JsonlRunLog.start_liveness`) appends an ``alive`` event after each
 interval in which nothing else was written, so a reader on any host can tell a silent
-attempt from a dead one. ``alive`` is an event and not a status. A consumer judging an
-attempt by its silence uses a time-to-live of at least twice
-:data:`LIVENESS_INTERVAL_SECONDS`; mosaic's own rule
+attempt from a dead one. ``alive`` is an event and not a status. The interval is
+:data:`LIVENESS_INTERVAL_SECONDS` unless a site sets
+``MOSAIC_LIVENESS_INTERVAL_SECONDS``. A consumer judging an attempt by its silence uses a
+time-to-live of at least twice the declared interval; mosaic's own rule
 (``mosaic.core.pipeline.process_liveness``) waits :data:`LIVENESS_STALE_INTERVALS`
 intervals.
 
@@ -876,10 +877,13 @@ class RunLogPage(TypedDict):
 
 
 LIVENESS_INTERVAL_SECONDS: Final = 60.0
-"""The most seconds a running job leaves its run-log without a line.
+"""The liveness interval of a process whose site sets none, in seconds.
 
-A job's liveness thread appends an ``alive`` event after this long without any
-other write, so a job that writes events often writes no ``alive`` at all.
+A job's liveness thread appends an ``alive`` event after the interval without any
+other write, so a job that writes events often writes no ``alive`` at all. A site
+whose shared mounts show a file late sets a longer interval with
+``MOSAIC_LIVENESS_INTERVAL_SECONDS``; the process records its interval on its
+``started`` event.
 """
 
 LIVENESS_STALE_INTERVALS: Final = 10

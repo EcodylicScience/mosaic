@@ -26,6 +26,7 @@ Glossary (names collide easily, so pin them down):
 from __future__ import annotations
 
 import json
+import math
 import os
 import signal
 import socket
@@ -856,9 +857,10 @@ def job_context(
         DirectIndexWriteRefused: *records_before* holds a record that changes rows.
         ValueError: *records_before* is not empty and the attempt records no rows.
 
-    The ``started`` event records the host's boot, the pid namespace and
-    :data:`~mosaic.runlog.LIVENESS_INTERVAL_SECONDS`, and a thread appends
-    ``alive`` after each interval of silence until the attempt ends. A
+    The ``started`` event records the host's boot, the pid namespace and the
+    liveness interval (60 seconds unless ``MOSAIC_LIVENESS_INTERVAL_SECONDS``
+    sets another), and a thread appends ``alive`` after each interval of
+    silence until the attempt ends. A
     ``KeyboardInterrupt`` is recorded ``cancelled``: the interrupted process is
     often a notebook kernel that lives on, so no liveness rule could ever read
     the attempt as over.
@@ -883,6 +885,38 @@ def job_context(
             yield ctx
 
 
+_LIVENESS_INTERVAL_VARIABLE = "MOSAIC_LIVENESS_INTERVAL_SECONDS"
+
+
+def _liveness_interval_seconds() -> float:
+    """Return the liveness interval this process declares, in seconds.
+
+    The value is ``MOSAIC_LIVENESS_INTERVAL_SECONDS`` when it is set and
+    :data:`~mosaic.runlog.LIVENESS_INTERVAL_SECONDS` otherwise. A process records
+    it on its ``started`` event, and every reader multiplies the recorded interval
+    by :data:`~mosaic.runlog.LIVENESS_STALE_INTERVALS`, so readers need no setting
+    of their own.
+
+    Raises:
+        ValueError: The variable is set to something other than a positive,
+            finite number of seconds.
+    """
+    text = os.environ.get(_LIVENESS_INTERVAL_VARIABLE)
+    if text is None:
+        return runlog.LIVENESS_INTERVAL_SECONDS
+    try:
+        seconds = float(text)
+    except ValueError:
+        seconds = math.nan
+    if not (math.isfinite(seconds) and seconds > 0.0):
+        message = (
+            f"{_LIVENESS_INTERVAL_VARIABLE} must be a positive number of seconds, "
+            f"got {text!r}."
+        )
+        raise ValueError(message)
+    return seconds
+
+
 @contextmanager
 def _tracked_attempt(
     ds: "Dataset",
@@ -903,6 +937,8 @@ def _tracked_attempt(
 ) -> Generator[JobContext]:
     """Run a block as a tracked job attempt, without the dataset lock."""
     execution_id = execution_id or new_execution_id()
+
+    interval = _liveness_interval_seconds() if track else 0.0
 
     rows_batch = rows_batch_from_environment() if records_rows else None
     if records_before:
@@ -974,8 +1010,6 @@ def _tracked_attempt(
     )
 
     if run_log is not None:
-        # Read through the module, so a test can shorten the interval.
-        interval = runlog.LIVENESS_INTERVAL_SECONDS
         run_log.started(
             kind=kind,
             target=target,

@@ -9,8 +9,9 @@ interval) and when the attempt last wrote a line, and it answers ``alive``,
 
 A pid is checked only where it means something: on the host that recorded it, in
 the same pid namespace. Another host is judged by the attempt's ``alive`` events,
-which a job writes after each :data:`~mosaic.runlog.LIVENESS_INTERVAL_SECONDS` of
-silence, and is dead after :data:`~mosaic.runlog.LIVENESS_STALE_INTERVALS` of them.
+which a job writes after each interval of silence that its ``started`` event
+declared (60 seconds unless ``MOSAIC_LIVENESS_INTERVAL_SECONDS`` sets another),
+and is dead after :data:`~mosaic.runlog.LIVENESS_STALE_INTERVALS` of them.
 A run-log written before mosaic recorded liveness declares no interval, and a
 process on another host is then ``unknown``.
 
