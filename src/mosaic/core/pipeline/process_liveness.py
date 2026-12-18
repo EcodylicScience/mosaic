@@ -18,8 +18,8 @@ process on another host is then ``unknown``.
 :func:`inflight_state` applies the same rule to a claim on a directory, from the
 host, pid, boot and claim time that its marker records. A holder on this host and
 boot is judged by its process, one on another host by the run-log of the execution
-its marker names, and one that no ``started`` of that run-log names by whether its
-marker has changed.
+its marker names, one that no ``started`` of that run-log names by whether its
+marker has changed, and one whose execution has no run-log by its expiry.
 
 Importing this module imports the standard library, ``mosaic.runlog`` and
 :mod:`~mosaic.core.pipeline.markers` alone
@@ -239,10 +239,12 @@ def inflight_state(
        ``unknown`` leaves the expiry to decide.
     5. A holder that matches an earlier ``started`` is ``dead``, since a later
        process of its execution id has started.
-    6. A holder on another host that matches no ``started`` is ``dead`` once its
-       marker has been unchanged for the liveness window by this process's own
-       clock. A holder re-stamps it every few seconds, so a changed marker is a
-       live one. Before the window the expiry decides.
+    6. A holder on another host whose execution has a run-log that matches no
+       ``started`` is ``dead`` once its marker has been unchanged for the
+       liveness window by this process's own clock. A holder re-stamps it every
+       few seconds, so a changed marker is a live one. Before the window the
+       expiry decides. A holder whose execution has no run-log at all is
+       unknown, and the expiry decides.
 
     A marker without ``boot_id`` names no process fully. It is ``orphaned`` when its
     run-log ended, ``dead`` when its pid is gone on this host, and otherwise
@@ -286,6 +288,8 @@ def inflight_state(
         if _names_process(record, marker)
     ]
     if not matching:
+        if not records and not _on_this_host(marker):
+            return _by_expiry(marker, moment)
         return _unmatched_state(
             marker,
             started[-1] if started else None,

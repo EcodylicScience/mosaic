@@ -1,13 +1,14 @@
 """A claim's holder is judged by its process and its run-log, not by its expiry alone.
 
-``process_liveness.inflight_state`` reads a marker's host, pid, boot and claim time
-against the run-log of the execution the marker names. A holder on this host and
-boot is live while its process runs. A holder on another host that matches the last
-``started`` of its run-log is judged by that run-log's silence, one that matches an
-earlier ``started`` is dead, and one that matches none is judged by whether its
-marker has changed. Every caller takes a ``dead`` holder's claim over through a
-token, and sweep deletes another host's dead claim only once the holder's last line
-is older than the liveness window plus the visibility limit.
+``process_liveness.inflight_state`` reads a marker's host, pid, boot and claim
+time against the run-log of the execution the marker names. A holder on this
+host and boot is live while its process runs. A holder on another host that
+matches the last ``started`` of its run-log is judged by that run-log's
+silence, one that matches an earlier ``started`` is dead, and one that matches
+none is judged by whether its marker has changed. One whose execution has no
+run-log is judged by its expiry. Every caller takes a ``dead`` holder's claim
+over through a token, and sweep deletes another host's dead claim only once the
+holder's last line is older than the liveness window plus the visibility limit.
 
 The run-logs are written as lines, with the times a test chooses, so the window
 boundaries are exact.
@@ -384,9 +385,53 @@ def test_a_marker_that_matches_no_started_is_taken_once_unchanged_for_the_window
     assert _state(tmp_path, claim) == "dead"
 
 
+def test_a_marker_whose_run_log_holds_no_started_is_taken_once_unchanged_for_the_window(
+    tmp_path: Path, clock: _Clock
+) -> None:
+    _log(tmp_path, "HOLDER", [_alive(_at(30))])
+    claim = _marker()
+
+    assert _state(tmp_path, claim) == "live"
+    clock.seconds += WINDOW + 1
+    assert _state(tmp_path, claim) == "dead"
+
+
+def test_a_holder_with_no_run_log_is_live_until_its_expiry_however_long_unchanged(
+    tmp_path: Path, clock: _Clock
+) -> None:
+    claim = _marker(expires_in=600)
+
+    assert _state(tmp_path, claim) == "live"
+    clock.seconds += 10 * WINDOW
+    assert _state(tmp_path, claim) == "live"
+    assert _state(tmp_path, claim, extra_silence_seconds=LIMIT) == "live"
+
+
+def test_a_holder_with_no_run_log_is_expired_after_its_expiry(
+    tmp_path: Path, clock: _Clock
+) -> None:
+    claim = _marker(expires_in=600)
+
+    assert _state(tmp_path, claim) == "live"
+    clock.seconds += 10 * WINDOW
+    later = NOW + datetime.timedelta(seconds=601)
+    assert _state(tmp_path, claim, now=later) == "expired"
+
+
+def test_a_holder_that_names_no_execution_has_no_run_log_and_falls_to_its_expiry(
+    tmp_path: Path, clock: _Clock
+) -> None:
+    claim = _marker(execution_id="", expires_in=600)
+
+    assert _state(tmp_path, claim) == "live"
+    clock.seconds += 10 * WINDOW
+    assert _state(tmp_path, claim) == "live"
+
+
 def test_a_re_stamped_marker_that_matches_no_started_stays_live(
     tmp_path: Path, clock: _Clock
 ) -> None:
+    _log(tmp_path, "HOLDER", [_started(_at(3000), pid=1111)])
     claim = _marker()
     assert _state(tmp_path, claim) == "live"
 
@@ -399,6 +444,7 @@ def test_a_re_stamped_marker_that_matches_no_started_stays_live(
 def test_the_unchanged_window_is_counted_per_directory(
     tmp_path: Path, clock: _Clock
 ) -> None:
+    _log(tmp_path, "HOLDER", [_started(_at(3000), pid=1111)])
     claim = _marker()
     assert (
         inflight_state(
@@ -427,6 +473,7 @@ def test_the_unchanged_window_is_counted_per_directory(
 def test_a_marker_that_matches_no_started_counts_the_extra_silence_too(
     tmp_path: Path, clock: _Clock
 ) -> None:
+    _log(tmp_path, "HOLDER", [_started(_at(3000), pid=1111)])
     claim = _marker()
     assert _state(tmp_path, claim, extra_silence_seconds=LIMIT) == "live"
 
@@ -439,6 +486,7 @@ def test_a_marker_that_matches_no_started_counts_the_extra_silence_too(
 def test_a_marker_that_matches_no_started_still_lapses_by_its_expiry(
     tmp_path: Path, clock: _Clock
 ) -> None:
+    _log(tmp_path, "HOLDER", [_started(_at(3000), pid=1111)])
     assert _state(tmp_path, _marker(expires_in=-60)) == "expired"
 
 
@@ -447,6 +495,14 @@ def test_a_marker_that_matches_no_started_on_this_host_is_judged_by_its_pid(
 ) -> None:
     _log(tmp_path, "HOLDER", [_started(_at(3000), host=HERE, pid=1111, boot_id=BOOT)])
     gone = _marker(host=HERE, pid=_exited_pid(), boot_id=BOOT)
+
+    assert _state(tmp_path, gone) == "dead"
+
+
+def test_a_holder_on_this_host_with_no_run_log_is_judged_by_its_pid(
+    tmp_path: Path,
+) -> None:
+    gone = _marker(host=HERE, pid=_exited_pid(), boot_id=BOOT, expires_in=3600)
 
     assert _state(tmp_path, gone) == "dead"
 
@@ -652,6 +708,7 @@ def test_two_takers_of_one_dead_claim_cannot_both_win(
             taken = take_entry(ds, context, run_root, "seq", overwrite=False)
             with lock:
                 outcomes.append(taken is not None)
+            _ = barrier.wait(timeout=30)
 
     threads = [threading.Thread(target=attempt) for _ in range(2)]
     for thread in threads:
