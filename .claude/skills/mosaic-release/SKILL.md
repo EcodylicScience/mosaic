@@ -51,5 +51,9 @@ Pushing to `main`, creating the tag and pushing it publish the release. Once
 `publish` has run, PyPI refuses that version number for good. Do not do any of
 these. Hand the user the commands with the commit to tag, and stop.
 
+Tell the user to push nothing else to `main` until the tag's `verify` has passed.
+`ci.yml` cancels a run in progress when a newer push reaches the same branch, so the
+release commit is left with no successful CI run and `verify` refuses its tag.
+
 Each `remote` run ships the current tree to the task machine. After the release is on `main`, refresh its baseline
 (`/mosaic-testing`).
