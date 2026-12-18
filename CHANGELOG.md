@@ -19,6 +19,15 @@ No feature changes version and no run id moves. Every golden line is unchanged.
   `failed_entries`, where before every entry failed and the run raised
   `AllEntriesFailed`. A run with no refused labels draws the same colors as before.
 
+## Unreleased: mosaic-media 0.3.7, for PyAV 19.1
+
+No run id moves and no golden line changes.
+
+- Changed: mosaic requires mosaic-media 0.3.7. It sets a video stream's size, pixel
+  format, encoder options and thread type on the codec context, which PyAV 19.1
+  expects. With mosaic-media 0.3.6 under PyAV 19.1, every video read or write emits a
+  `DeprecationWarning`.
+
 ## 0.29.0: behavior label series and scoring revisions, tracks import, per-attempt index rows, multi-head classifiers, individual series and keyed joins
 
 ### Overlay ground truth from a labels source, and refused label reads
