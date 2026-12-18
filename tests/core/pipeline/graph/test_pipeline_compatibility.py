@@ -481,6 +481,7 @@ def test_the_catalog_lists_the_track_spaces_each_feature_computes_in() -> None:
     catalog = declaration_catalog()
 
     assert catalog.entries["keypoint-kinematics"].track_spaces == (
+        "body_lengths",
         "image_px",
         "plane_cm",
         "world_m",
@@ -499,7 +500,12 @@ def test_the_editor_catalog_serializes_the_track_spaces() -> None:
 
     served = json.loads(entry.model_dump_json())
 
-    assert served["declaration"]["track_spaces"] == ["image_px", "plane_cm", "world_m"]
+    assert served["declaration"]["track_spaces"] == [
+        "body_lengths",
+        "image_px",
+        "plane_cm",
+        "world_m",
+    ]
 
 
 def test_convert_labels_declares_writes_labels() -> None:

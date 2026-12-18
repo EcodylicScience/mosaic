@@ -571,7 +571,7 @@ def test_step_types_are_filtered_by_the_track_space_they_compute_in(
     assert "pose-egocentric" in image
     assert {"heading", "convert-tracks"} <= set(image)
     assert {detail.name: detail.track_spaces for detail in details} == {
-        "pose-egocentric": ("image_px", "plane_cm", "world_m"),
+        "pose-egocentric": ("body_lengths", "image_px", "plane_cm", "world_m"),
         "pair-world": ("world_m",),
         "heading": ("image_px", "plane_cm"),
     }

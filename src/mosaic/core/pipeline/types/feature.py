@@ -10,6 +10,7 @@ from mosaic.core.entry import Entry
 from mosaic.core.pipeline.types.inputs import InputsLike
 from mosaic.core.params import Params
 from mosaic.core.pipeline.feature_levels import EmitsLevel
+from mosaic.core.spaces import TrackSpace
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -109,6 +110,7 @@ class Feature(Protocol):
       feature that resolves tracks itself.
     - ``set_tracklets(by_entry)``: see :class:`SetsTracklets`.
     - ``tag_read()``: see :class:`ReadsTags`.
+    - ``output_track_space()``: see :class:`DeclaresOutputTrackSpace`.
     - ``progress_callback`` and ``cancel_token``: attributes that a trainer sets
       at construction. ``run_feature`` replaces each with the progress sink and
       cancel token of the attempt. A fit's epoch-level progress then enters the
@@ -326,6 +328,24 @@ class ReadsTags(Protocol):
     """
 
     def tag_read(self) -> TagRead: ...
+
+
+@runtime_checkable
+class DeclaresOutputTrackSpace(Protocol):
+    """Declares the ``output_track_space`` hook of a feature that changes the unit of
+    the positions it returns.
+
+    A feature whose output is a track table keeps the space of its input unless it
+    defines this hook. The hook answers the space of the output, or ``None`` for
+    one in the space of the input, and may depend on the feature's params
+    (``scale-to-cm`` converts in ``mode="convert"`` only). ``run_feature`` writes
+    the answer to ``params.json`` as ``_output_track_space`` when it differs from
+    the spaces of the tracks the run read, and a feature that reads the output is
+    shown that space (:func:`~mosaic.core.pipeline.track_space.upstream_track_spaces`)
+    without importing the producer. The answer enters no run id.
+    """
+
+    def output_track_space(self) -> TrackSpace | None: ...
 
 
 @runtime_checkable

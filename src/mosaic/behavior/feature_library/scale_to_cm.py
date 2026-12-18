@@ -25,6 +25,11 @@ reports cm/s. ``mode="convert"`` makes the derived table *track-shaped* as well.
 A track feature can then consume it, and a pipeline can run downstream of the
 conversion. The table is addressed by its run identifier like any other output,
 and the pixel original stays on disk, unmodified, one input away.
+
+**A converted table says it is in centimeters.** ``mode="convert"`` defines
+``output_track_space``, so ``run_feature`` records ``plane_cm`` as the space of the
+output, and a feature that reads the table is refused when it computes in pixels
+only. A run stored before the record keeps the space of its input.
 """
 
 from __future__ import annotations
@@ -66,6 +71,7 @@ from .registry import register_feature
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
+    from mosaic.core.spaces import TrackSpace
 
 _CM_PER_PIXEL_DESCRIPTION = (
     "Override the dataset's recorded scale. A value that is not "
@@ -229,6 +235,10 @@ class ScaleToCm:
     def bind_dataset(self, ds: Dataset) -> None:
         """Called by ``run_feature`` before any apply, and in each worker."""
         self._ds = ds
+
+    def output_track_space(self) -> TrackSpace | None:
+        """``plane_cm`` in ``convert`` mode, whose output holds centimeters in place."""
+        return "plane_cm" if self.params.mode == "convert" else None
 
     def load_state(
         self,

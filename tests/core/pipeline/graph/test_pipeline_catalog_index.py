@@ -195,17 +195,29 @@ def test_each_row_lists_the_track_spaces_its_step_type_computes_in() -> None:
     rows = {row.name: row for row in catalog_index().entries}
 
     assert rows["heading"].track_spaces == ("image_px", "plane_cm")
-    assert rows["pose-egocentric"].track_spaces == ("image_px", "plane_cm", "world_m")
-    assert rows["pair-world"].track_spaces == ("world_m",)
-    assert rows["keypoint-kinematics"].track_spaces == (
+    assert rows["pose-egocentric"].track_spaces == (
+        "body_lengths",
         "image_px",
         "plane_cm",
         "world_m",
     )
-    assert rows["global-kmeans"].track_spaces == ("image_px", "plane_cm", "world_m")
+    assert rows["pair-world"].track_spaces == ("world_m",)
+    assert rows["keypoint-kinematics"].track_spaces == (
+        "body_lengths",
+        "image_px",
+        "plane_cm",
+        "world_m",
+    )
+    assert rows["global-kmeans"].track_spaces == (
+        "body_lengths",
+        "image_px",
+        "plane_cm",
+        "world_m",
+    )
     assert rows[TRACKS_INPUT].track_spaces == ()
     assert rows["convert-tracks"].track_spaces == ()
     assert step_type_detail("pose-egocentric").track_spaces == (
+        "body_lengths",
         "image_px",
         "plane_cm",
         "world_m",

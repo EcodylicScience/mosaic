@@ -876,7 +876,9 @@ use its license forbids, and its track_spaces.
 
 With --track-space the list holds only the features that compute in that
 space. The spaces column lists the spaces each feature computes in, which
-are image_px and plane_cm for a feature that declares none.
+are image_px and plane_cm for a feature that declares none. body_lengths is
+the space of the scale-to-bl convert output, which only a feature declaring it
+or every space accepts.
 
 With --manifest the dataset's feature definitions are listed beside the
 built-in features as def:<name>, each with its version, the first 12
@@ -893,7 +895,7 @@ $ mosaic features list [OPTIONS]
 **Options**:
 
 * `--query <str>`: List only the features whose name, summary, keywords or category contain every word, best match first. When no feature has every word, list those that have some.
-* `--track-space <str>`: List only the features that compute in this track space (image_px, plane_cm or world_m).
+* `--track-space <str>`: List only the features that compute in this track space (image_px, plane_cm, world_m or body_lengths).
 * `-m, --manifest <path>`: Path to the dataset manifest (dataset.yaml). Names the dataset whose feature definitions (def:<name>) are listed and resolved, which it opens read-only without importing any. Without it only the built-in features are known.
 * `--json`: Emit the list as a JSON array.
 * `--help`: Show this message and exit.

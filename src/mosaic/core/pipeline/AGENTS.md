@@ -941,6 +941,17 @@ are in `graph/AGENTS.md`.
   variants only. The walk reads footers (`run_is_track_shaped`) and `params.json`, never
   `FEATURES`, so a derived `Result` adds nothing
   (`tests/core/pipeline/test_track_space.py`).
+- **A run records the space of its output when it changes the unit.** A feature that
+  defines `output_track_space` (`DeclaresOutputTrackSpace`: `scale-to-cm` and
+  `scale-to-bl` in `convert` mode) has `run_feature` write `_output_track_space` to
+  `params.json` when the answer differs from `ResolvedScope.track_spaces`, and `null`
+  for every other run, so a document without the key dates to before the record
+  (`RunParams.records_output_space`). The walk ends at a run that records a space. The
+  write is not best-effort for a recorded space: a failure fails the run. The key is
+  provenance and enters no run id or composition, and `reconcile` carries it, or its
+  absence, through a restamp. `output_space_unrecorded` lets a reader that must not
+  guess, such as `hidra`, refuse an unrecorded run
+  (`tests/core/pipeline/test_output_track_space.py`).
 - `alignment_verdict` (`loading.py`) decides whether inputs merge, and the merge
   raises `MultiInputAlignmentError` from it. Individual-level against pair-level
   output with no shared identity column is refused. `CROSS_JOIN_FEATURES` is the

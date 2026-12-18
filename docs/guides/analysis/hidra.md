@@ -73,9 +73,11 @@ result = ds.run_feature(hidra)
   several rigs, and an entry whose media records none fails while the others run.
   Record one with `ds.set_media_calibration(...)`. The media scale is not part of the
   run id, so after you change it, run again with `overwrite` or state `pix_per_cm`.
-  Unset is refused for tracks already in centimeters, such as a `trex_v1` table, and
-  for tracks read from another feature's output, which records no unit and may be
-  `scale-to-cm`'s. State `pix_per_cm` for those, `1` for centimeters.
+  Unset is refused for tracks already in centimeters, such as a `trex_v1` table or the
+  `convert` output of `scale-to-cm`, and for tracks read from another feature's run
+  stored before runs recorded the unit of their output, which may be `scale-to-cm`'s.
+  State `pix_per_cm` for those, `1` for centimeters. The output of a feature that keeps
+  the pixels, such as `trajectory-smooth`, is read with the media scale.
 - **`heads`** sets the cost. Each lab costs one pass of the five-model ensemble,
   however many of its heads you choose.
 

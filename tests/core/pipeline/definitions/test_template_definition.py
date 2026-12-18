@@ -121,4 +121,9 @@ def test_the_global_template_declares_every_track_space(
         declared = declaration_catalog().get(f"def:{GLOBAL_COPY_NAME}")
 
     assert declared is not None
-    assert declared.track_spaces == ("image_px", "plane_cm", "world_m")
+    assert declared.track_spaces == (
+        "body_lengths",
+        "image_px",
+        "plane_cm",
+        "world_m",
+    )

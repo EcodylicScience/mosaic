@@ -140,7 +140,7 @@ def test_a_definition_reading_only_results_is_listed_under_every_space(
 ) -> None:
     spaces = _listed_spaces(tmp_path, RESULTS_SOURCE, RESULTS_NAME)
 
-    assert spaces == ("image_px", "plane_cm", "world_m")
+    assert spaces == ("body_lengths", "image_px", "plane_cm", "world_m")
 
 
 def test_a_definition_reading_only_results_keeps_the_spaces_it_declares(

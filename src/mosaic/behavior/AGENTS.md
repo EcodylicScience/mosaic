@@ -46,6 +46,12 @@ own environments.
   one that fits on crops cut in pixels). `refuse_unsupported_track_space` in
   `core/pipeline/track_space.py` checks it, and `test_feature_conformance.py` pins the
   declarations and fails a feature that reads no tracks and declares none.
+  A feature whose output is a track table in another unit than its input defines
+  `output_track_space()` (`DeclaresOutputTrackSpace`), answering `plane_cm` or
+  `body_lengths` (`mode="convert"` of `scale-to-cm` and `scale-to-bl`) or `None` for the
+  input's space. `run_feature` records it in `params.json`, and the declarations above
+  decide who accepts it: every space includes `body_lengths`, the planar default does
+  not. No feature version moves and no run id changes.
 - **A feature may declare `keywords`**, a tuple of lowercase phrases a person may search
   for that its name and summary lack, a class attribute outside the protocol. The
   catalog search reads them as summary words, and `CatalogEntry.keywords` carries

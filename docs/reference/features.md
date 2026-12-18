@@ -51,7 +51,7 @@ Approach-avoidance events between every pair of individuals in a sequence.
 
 ### `attention-target`
 
-Version `0.3` &middot; `mosaic.behavior.feature_library.attention_target.AttentionTarget` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
+Version `0.3` &middot; `mosaic.behavior.feature_library.attention_target.AttentionTarget` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 Per-frame attention target with group-membership labeling.
 
@@ -61,7 +61,7 @@ Per-frame attention target with group-membership labeling.
 
 ### `body-length`
 
-Version `0.2` &middot; `mosaic.behavior.feature_library.body_length.BodyLength` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
+Version `0.2` &middot; `mosaic.behavior.feature_library.body_length.BodyLength` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 Body length of each individual, per frame and as a pooled statistic.
 
@@ -87,7 +87,7 @@ No parameters.
 
 ### `derive-columns`
 
-Version `0.1` &middot; `mosaic.behavior.feature_library.derive_columns.DeriveColumns` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
+Version `0.1` &middot; `mosaic.behavior.feature_library.derive_columns.DeriveColumns` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 Add columns computed from row arithmetic over the table's columns.
 
@@ -168,7 +168,7 @@ HiDRA's pretrained mouse social-behavior heads, per frame and ordered pair.
 
 ### `individual-wavelet`
 
-Version `0.2` &middot; `mosaic.behavior.feature_library.individual_wavelet.IndividualWavelet` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
+Version `0.2` &middot; `mosaic.behavior.feature_library.individual_wavelet.IndividualWavelet` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 CWT spectrograms of numeric columns of each individual. The columns are those ``cols`` names, else the ``pc_prefix`` columns, else every numeric feature column. A pair model reads them through a join to its pair rows.
 
@@ -188,7 +188,7 @@ CWT spectrograms of numeric columns of each individual. The columns are those ``
 
 ### `keypoint-kinematics`
 
-Version `0.3` &middot; `mosaic.behavior.feature_library.keypoint_kinematics.KeypointKinematics` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
+Version `0.3` &middot; `mosaic.behavior.feature_library.keypoint_kinematics.KeypointKinematics` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 Per-keypoint smoothed speed and acceleration, and inter-keypoint distances.
 
@@ -205,7 +205,7 @@ Per-keypoint smoothed speed and acceleration, and inter-keypoint distances.
 
 ### `label-predictions`
 
-Version `0.1` &middot; `mosaic.behavior.feature_library.label_predictions.LabelPredictions` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
+Version `0.1` &middot; `mosaic.behavior.feature_library.label_predictions.LabelPredictions` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 Read a label kind of predictions onto the rows of one input.
 
@@ -471,7 +471,7 @@ Each partner keypoint's position and velocity in the focal's body frame.
 
 ### `pair-posedistance-pca`
 
-Version `0.4` &middot; `mosaic.behavior.feature_library.pairposedistancepca.PairPoseDistancePCA` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
+Version `0.4` &middot; `mosaic.behavior.feature_library.pairposedistancepca.PairPoseDistancePCA` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 Principal components of the pose distances between every pair, per frame.
 
@@ -556,7 +556,7 @@ Egocentric and kinematic features of every pair, from position and heading.
 
 ### `pair-wavelet`
 
-Version `0.3` &middot; `mosaic.behavior.feature_library.pair_wavelet.PairWavelet` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
+Version `0.3` &middot; `mosaic.behavior.feature_library.pair_wavelet.PairWavelet` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 CWT spectrograms of numeric columns of pair rows. The columns are those ``cols`` names, else the ``pc_prefix`` columns, else every numeric feature column. It is the spectral stage of a behavioral map that follows the approach of Berman et al. (2014), MotionMapper.
 
@@ -588,7 +588,7 @@ Per-frame geometry of every pair of individuals, in the world frame.
 
 ### `pose-egocentric`
 
-Version `0.2` &middot; `mosaic.behavior.feature_library.pose_egocentric.PoseEgocentric` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
+Version `0.2` &middot; `mosaic.behavior.feature_library.pose_egocentric.PoseEgocentric` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 Per-frame keypoints in each individual's own body frame.
 
@@ -707,7 +707,7 @@ Convert every length-bearing column into centimeters.
 
 ### `smooth-probabilities`
 
-Version `0.1` &middot; `mosaic.behavior.feature_library.smooth_probabilities.SmoothProbabilitiesFeature` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
+Version `0.1` &middot; `mosaic.behavior.feature_library.smooth_probabilities.SmoothProbabilitiesFeature` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 Smooth a classifier's class probabilities along consecutive frames.
 
@@ -759,7 +759,7 @@ Per-sequence feature computing translational speed and angular velocity.
 
 ### `temporal-stack`
 
-Version `0.6` &middot; `mosaic.behavior.feature_library.temporal_stacking.TemporalStackingFeature` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
+Version `0.6` &middot; `mosaic.behavior.feature_library.temporal_stacking.TemporalStackingFeature` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 Build temporal context windows over per-sequence feature data.
 
@@ -882,7 +882,7 @@ Per-frame group-level collective-motion metrics (Tunstrom et al. 2013).
 
 ### `evaluate-labels`
 
-Version `0.3` &middot; `mosaic.behavior.feature_library.evaluate_labels.EvaluateLabels` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
+Version `0.3` &middot; `mosaic.behavior.feature_library.evaluate_labels.EvaluateLabels` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 Score a run's predictions or clusters against ground-truth labels.
 
@@ -948,7 +948,7 @@ Score a run's predictions or clusters against ground-truth labels.
 
 ### `event-response`
 
-Version `0.2` &middot; `mosaic.behavior.feature_library.event_response.EventResponse` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
+Version `0.2` &middot; `mosaic.behavior.feature_library.event_response.EventResponse` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 Per-sequence feature measuring a value around each event, per individual.
 
@@ -1001,7 +1001,7 @@ Per-sequence summary of focal-individual group metrics.
 
 ### `frame-aggregate`
 
-Version `0.4` &middot; `mosaic.behavior.feature_library.frame_aggregate.FrameAggregate` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
+Version `0.4` &middot; `mosaic.behavior.feature_library.frame_aggregate.FrameAggregate` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 Per-sequence feature reducing multi-id data to one row per frame.
 
@@ -1035,7 +1035,7 @@ Per-sequence feature reducing multi-id data to one row per frame.
 
 ### `individual-aggregate`
 
-Version `0.4` &middot; `mosaic.behavior.feature_library.individual_aggregate.IndividualAggregate` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
+Version `0.4` &middot; `mosaic.behavior.feature_library.individual_aggregate.IndividualAggregate` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 Per-sequence feature reducing the rows of each individual to one row.
 
@@ -1068,7 +1068,7 @@ Per-sequence feature reducing the rows of each individual to one row.
 
 ### `label-statistics`
 
-Version `0.2` &middot; `mosaic.behavior.feature_library.label_statistics.LabelStatistics` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
+Version `0.2` &middot; `mosaic.behavior.feature_library.label_statistics.LabelStatistics` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 Per-series behavioural statistics of a label sequence: a fingerprint.
 
@@ -1138,7 +1138,7 @@ Bin nearest-neighbor response fields (dangle, dspeed) over neighbor position.
 
 ### `pair-series-correlation`
 
-Version `0.1` &middot; `mosaic.behavior.feature_library.pair_series_correlation.PairSeriesCorrelation` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
+Version `0.1` &middot; `mosaic.behavior.feature_library.pair_series_correlation.PairSeriesCorrelation` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 Per-sequence feature correlating a column between the individuals of a pair.
 
@@ -1151,7 +1151,7 @@ Per-sequence feature correlating a column between the individuals of a pair.
 
 ### `sequence-aggregate`
 
-Version `0.5` &middot; `mosaic.behavior.feature_library.sequence_aggregate.SequenceAggregate` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
+Version `0.5` &middot; `mosaic.behavior.feature_library.sequence_aggregate.SequenceAggregate` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 Per-sequence feature reducing the rows of an entry to one row per group.
 
@@ -1200,7 +1200,7 @@ Per-fish summary of social-interaction and locomotor-style metrics.
 
 ### `track-coverage`
 
-Version `0.1` &middot; `mosaic.behavior.feature_library.track_coverage.TrackCoverage` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
+Version `0.1` &middot; `mosaic.behavior.feature_library.track_coverage.TrackCoverage` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 Summarize, per entry, the frames where animals are present and the gaps.
 
@@ -1223,7 +1223,7 @@ Summarize, per entry, the frames where animals are present and the gaps.
 
 ### `arhmm`
 
-Version `0.4` &middot; `mosaic.behavior.feature_library.arhmm.ArHmmFeature` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
+Version `0.4` &middot; `mosaic.behavior.feature_library.arhmm.ArHmmFeature` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 AR-HMM behavioral syllable discovery as a pipeline feature.
 
@@ -1267,7 +1267,7 @@ AR-HMM behavioral syllable discovery as a pipeline feature.
 
 ### `calibrate-probabilities`
 
-Version `0.1` &middot; `mosaic.behavior.feature_library.calibrate_probabilities.CalibrateProbabilitiesFeature` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
+Version `0.1` &middot; `mosaic.behavior.feature_library.calibrate_probabilities.CalibrateProbabilitiesFeature` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 Calibrate a cross-validated classifier's class probabilities.
 
@@ -1299,7 +1299,7 @@ Calibrate a cross-validated classifier's class probabilities.
 
 ### `extract-labeled-templates`
 
-Version `0.8` &middot; `mosaic.behavior.feature_library.extract_labeled_templates.ExtractLabeledTemplates` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
+Version `0.8` &middot; `mosaic.behavior.feature_library.extract_labeled_templates.ExtractLabeledTemplates` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 Extract labeled, split-annotated templates, writing only the sampled rows.
 
@@ -1343,7 +1343,7 @@ Extract labeled, split-annotated templates, writing only the sampled rows.
 
 ### `extract-templates`
 
-Version `0.4` &middot; `mosaic.behavior.feature_library.extract_templates.ExtractTemplates` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
+Version `0.4` &middot; `mosaic.behavior.feature_library.extract_templates.ExtractTemplates` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 Subsample per-sequence data into a template matrix, writing only the sampled rows.
 
@@ -1492,7 +1492,7 @@ FERAL vision-transformer behavior classifier as a pipeline feature.
 
 ### `fit-label-map`
 
-Version `0.2` &middot; `mosaic.behavior.feature_library.fit_label_map.FitLabelMap` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
+Version `0.2` &middot; `mosaic.behavior.feature_library.fit_label_map.FitLabelMap` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 Map each cluster to the behavior class its labeled rows favor.
 
@@ -1652,7 +1652,7 @@ Train a visual identity model from individual animal sequences.
 
 ### `global-kmeans`
 
-Version `0.5` &middot; `mosaic.behavior.feature_library.global_kmeans.GlobalKMeansClustering` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
+Version `0.5` &middot; `mosaic.behavior.feature_library.global_kmeans.GlobalKMeansClustering` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 Global K-Means clustering on templates loaded via load_state. Per-sequence cluster assignment is done in apply(). It is a clustering stage of a behavioral map that follows the approach of Berman et al. (2014), MotionMapper, with k-means in place of a watershed segmentation of a density estimate.
 
@@ -1725,7 +1725,7 @@ Global K-Means clustering on templates loaded via load_state. Per-sequence clust
 
 ### `global-scaler`
 
-Version `0.4` &middot; `mosaic.behavior.feature_library.global_scaler.GlobalScaler` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
+Version `0.4` &middot; `mosaic.behavior.feature_library.global_scaler.GlobalScaler` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 Fit a StandardScaler on templates and scale per-sequence data.
 
@@ -1780,7 +1780,7 @@ Fit a StandardScaler on templates and scale per-sequence data.
 
 ### `global-tsne`
 
-Version `0.6` &middot; `mosaic.behavior.feature_library.global_tsne.GlobalTSNE` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
+Version `0.6` &middot; `mosaic.behavior.feature_library.global_tsne.GlobalTSNE` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 Fit an openTSNE embedding on templates and map per-sequence data.
 
@@ -1863,7 +1863,7 @@ Fit an openTSNE embedding on templates and map per-sequence data.
 
 ### `global-ward`
 
-Version `0.4` &middot; `mosaic.behavior.feature_library.global_ward.GlobalWardClustering` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
+Version `0.4` &middot; `mosaic.behavior.feature_library.global_ward.GlobalWardClustering` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 Ward hierarchical clustering on templates with per-sequence 1-NN assignment. It is a clustering stage of a behavioral map that follows the approach of Berman et al. (2014), MotionMapper, with Ward clustering in place of a watershed segmentation of a density estimate.
 
@@ -1995,7 +1995,7 @@ Fits keypoint-MoSeq to keypoint tracks and applies it, in a runner process.
 
 ### `lightning-action`
 
-Version `0.7` &middot; `mosaic.behavior.feature_library.lightning_action_feature.LightningActionFeature` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
+Version `0.7` &middot; `mosaic.behavior.feature_library.lightning_action_feature.LightningActionFeature` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 Supervised temporal action segmentation via lightning-action.
 
@@ -2097,7 +2097,7 @@ Supervised temporal action segmentation via lightning-action.
 
 ### `multi-head-classifier`
 
-Version `0.1` &middot; `mosaic.behavior.feature_library.multi_head_classifier.MultiHeadClassifier` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
+Version `0.1` &middot; `mosaic.behavior.feature_library.multi_head_classifier.MultiHeadClassifier` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 Neural multi-label classifier: one sigmoid output per behavior, and category.
 
@@ -2206,7 +2206,7 @@ Neural multi-label classifier: one sigmoid output per behavior, and category.
 
 ### `probability-ensemble`
 
-Version `0.2` &middot; `mosaic.behavior.feature_library.probability_ensemble.ProbabilityEnsembleFeature` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
+Version `0.2` &middot; `mosaic.behavior.feature_library.probability_ensemble.ProbabilityEnsembleFeature` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 Average or blend the class probabilities of several classifier runs.
 
@@ -2267,7 +2267,7 @@ Average or blend the class probabilities of several classifier runs.
 
 ### `sequence-classifier`
 
-Version `0.2` &middot; `mosaic.behavior.feature_library.sequence_classifier.SequenceClassifier` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
+Version `0.2` &middot; `mosaic.behavior.feature_library.sequence_classifier.SequenceClassifier` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 Neural sequence classifier: a registered head on runs of consecutive frames.
 
@@ -2379,7 +2379,7 @@ Neural sequence classifier: a registered head on runs of consecutive frames.
 
 ### `tune-threshold`
 
-Version `0.2` &middot; `mosaic.behavior.feature_library.tune_threshold.TuneThresholdFeature` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
+Version `0.2` &middot; `mosaic.behavior.feature_library.tune_threshold.TuneThresholdFeature` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 Choose the probability thresholds of a cross-validated classifier.
 
@@ -2505,7 +2505,7 @@ Fits VAME to keypoint tracks, and embeds each frame in its latent space.
 
 ### `xgboost`
 
-Version `0.5` &middot; `mosaic.behavior.feature_library.xgboost_feature.XgboostFeature` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
+Version `0.5` &middot; `mosaic.behavior.feature_library.xgboost_feature.XgboostFeature` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 XGBoost behavior classifier as a pipeline feature.
 
@@ -2712,7 +2712,7 @@ Render one annotated video per sequence, from tracks and drawn labels.
 
 ### `id-tag-columns`
 
-Version `0.1` &middot; `mosaic.behavior.feature_library.id_tag_columns.IdTagColumns` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
+Version `0.1` &middot; `mosaic.behavior.feature_library.id_tag_columns.IdTagColumns` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 Attach per-id label fields from labels/<label_kind> to each frame.
 
@@ -2731,7 +2731,7 @@ Attach per-id label fields from labels/<label_kind> to each frame.
 
 ### `sequence-tag-columns`
 
-Version `0.2` &middot; `mosaic.behavior.feature_library.sequence_tag_columns.SequenceTagColumns` &middot; Track spaces `image_px`, `plane_cm`, `world_m`
+Version `0.2` &middot; `mosaic.behavior.feature_library.sequence_tag_columns.SequenceTagColumns` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 Attach the sequence tags that ``fields`` names to each row of the input.
 

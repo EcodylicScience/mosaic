@@ -20,6 +20,11 @@ run's identity through the reference.
 The length must be in the units of the positions it divides. A ``body-length``
 run over pixel tracks scales pixel tracks, and one over centimetre tracks
 scales centimetre tracks.
+
+**A converted table says it is in body lengths.** ``mode="convert"`` defines
+``output_track_space``, so ``run_feature`` records ``body_lengths`` as the space of
+the output. A feature that reads the table is refused unless it declares that space
+or every space. A run stored before the record keeps the space of its input.
 """
 
 from __future__ import annotations
@@ -55,6 +60,7 @@ from mosaic.core.pipeline.types import (
 from mosaic.core.length_columns import scalable_columns
 from mosaic.core.pipeline.feature_levels import EmitsLevel
 from mosaic.core.params import Declared, Params
+from mosaic.core.spaces import TrackSpace
 
 from .registry import register_feature
 from .scale_to_cm import LENGTH_COLUMNS
@@ -184,6 +190,10 @@ class ScaleToBodyLength:
         self.inputs = inputs
         self.params = self.Params.from_overrides(params)
         self._length_lookup: dict[tuple[str, str], Path] | None = None
+
+    def output_track_space(self) -> TrackSpace | None:
+        """``body_lengths`` in ``convert`` mode, whose output holds them in place."""
+        return "body_lengths" if self.params.mode == "convert" else None
 
     def load_state(
         self,

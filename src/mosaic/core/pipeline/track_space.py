@@ -17,18 +17,24 @@ it under every space when it declares nothing.
 
 A track-shaped ``Result`` records no schema, so a feature reading one is shown
 the spaces of the tracks behind it (:func:`upstream_track_spaces`), at plan and at
-run. The walk reads output footers and ``params.json``, never the producer's
-class, so it needs no feature registry.
+run, unless a run on the way changed the unit of the positions. A producer that
+does (``scale-to-cm`` and ``scale-to-bl`` in ``convert`` mode) defines
+``output_track_space`` (:class:`~mosaic.core.pipeline.types.feature.DeclaresOutputTrackSpace`),
+and ``run_feature`` records the answer in ``params.json`` as
+``_output_track_space`` (:func:`recorded_output_space`). The walk reads output
+footers and ``params.json``, never the producer's class, so it needs no feature
+registry. The record names no run id and no composition.
 """
 
 from __future__ import annotations
 
 import warnings
+from collections.abc import Iterator
 from collections.abc import Set as AbstractSet
 from typing import TYPE_CHECKING, Final, TypeIs
 
 from mosaic.core.pipeline.definitions.store import is_definition_slug
-from mosaic.core.pipeline.inventory.params import read_linked_run_params
+from mosaic.core.pipeline.inventory.params import RunParams, read_linked_run_params
 from mosaic.core.pipeline.manifest import tracks_table_schemas
 from mosaic.core.pipeline.refusal import Refusal
 from mosaic.core.pipeline.track_universe import run_is_track_shaped
@@ -38,8 +44,9 @@ from mosaic.core.pipeline.tracks_index import (
     tracks_rows,
 )
 from mosaic.core.pipeline.types import COLUMNS
+from mosaic.core.pipeline.types.feature import DeclaresOutputTrackSpace
 from mosaic.core.schema import schema_space, schema_spaces
-from mosaic.core.spaces import TRACK_SPACES, TrackSpace
+from mosaic.core.spaces import TRACK_SPACES, TrackSpace, is_track_space
 from mosaic.core.scope import Scope
 
 if TYPE_CHECKING:
@@ -54,6 +61,8 @@ __all__ = [
     "TablesRead",
     "TrackSpaceRefused",
     "feature_track_spaces",
+    "output_space_unrecorded",
+    "recorded_output_space",
     "refuse_unsupported_track_space",
     "require_pixel_positions",
     "upstream_track_spaces",
@@ -134,6 +143,18 @@ class TrackSpaceRefused(Refusal, ValueError):
             explanation = (
                 "A planar feature reading a world-frame table would compute on two "
                 "of its three axes and return plausible numbers"
+            )
+        elif "body_lengths" in unsupported:
+            explanation = (
+                "These positions are in body lengths (scale-to-bl in convert mode), "
+                "and a feature that reads them as another unit returns plausible "
+                "numbers"
+            )
+        elif "plane_cm" in unsupported and "plane_cm" not in accepts:
+            explanation = (
+                "These positions are in centimeters, as a converted table or a "
+                "centimeter schema holds them, and a feature that reads pixels would "
+                "return plausible numbers"
             )
         else:
             explanation = (
@@ -334,6 +355,10 @@ def upstream_track_spaces(
     space of the tracks it was made from, and each of its feature inputs is
     followed by the same rule. A run that is not track-shaped, such as a run of
     embeddings, and a run without a readable ``params.json`` contribute nothing.
+    A run that records the space of its output (``_output_track_space``, written
+    for ``scale-to-cm`` and ``scale-to-bl`` in ``convert`` mode) is in that space,
+    and its inputs are not followed. A run with no record, such as one stored by an
+    earlier release, keeps the space of its input.
 
     A run that read ``tracks`` is read as the resolver chose its tables: each
     labeled variant on its tracks edge
@@ -354,6 +379,25 @@ def upstream_track_spaces(
         The spaces found, empty when nothing is known.
     """
     spaces: set[TrackSpace] = set()
+    for params in _reached_track_runs(ds, storage, run_id):
+        recorded = params.output_track_space
+        if recorded is not None:
+            spaces.add(recorded)
+        elif "tracks" in params.input_sources():
+            spaces |= _tracks_read_spaces(
+                ds, params.consumed_tracks_variants(), entries, read
+            )
+    return frozenset(spaces)
+
+
+def _reached_track_runs(ds: Dataset, storage: str, run_id: str) -> Iterator[RunParams]:
+    """The recorded parameters of each track-shaped run behind a stored run.
+
+    The run itself and each feature input it reads, followed in turn. A run that
+    records the space of its output ends the walk on that edge: its inputs say
+    nothing about the unit of what it returned. A run that is not track-shaped and
+    a run without a readable ``params.json`` are left out.
+    """
     seen: set[tuple[str, str]] = set()
     pending: list[tuple[str, str]] = [(storage, run_id)]
     while pending:
@@ -366,13 +410,77 @@ def upstream_track_spaces(
         params = read_linked_run_params(ds, *run).params
         if params is None:
             continue
-        sources = params.input_sources()
-        if "tracks" in sources:
-            spaces |= _tracks_read_spaces(
-                ds, params.consumed_tracks_variants(), entries, read
+        yield params
+        if params.output_track_space is None:
+            pending.extend(
+                source for source in params.input_sources() if isinstance(source, tuple)
             )
-        pending.extend(source for source in sources if isinstance(source, tuple))
-    return frozenset(spaces)
+
+
+def output_space_unrecorded(ds: Dataset, storage: str, run_id: str) -> bool:
+    """Whether a track-shaped run behind a stored run predates the output-space record.
+
+    Such a run may have changed the unit of its positions without saying so, which
+    nothing can tell from its tables. A run written since states the space of its
+    output, or states that it keeps its input's (``_output_track_space`` of
+    ``null``). A reader that must not guess, such as ``hidra`` converting by the
+    media scale, refuses on ``True``.
+
+    Args:
+        ds: The dataset holding the run.
+        storage: The run's feature storage directory.
+        run_id: The run.
+
+    Returns:
+        ``True`` when a track-shaped run on the walk of :func:`upstream_track_spaces`
+        records nothing about its output space.
+    """
+    return any(
+        not params.records_output_space
+        for params in _reached_track_runs(ds, storage, run_id)
+    )
+
+
+def declared_output_space(feature: object) -> TrackSpace | None:
+    """The space *feature* says its output is in, ``None`` when it keeps its input's.
+
+    Args:
+        feature: The feature instance.
+
+    Raises:
+        TypeError: If the hook answers something that is not a track space.
+    """
+    if not isinstance(feature, DeclaresOutputTrackSpace):
+        return None
+    declared: object = feature.output_track_space()
+    if declared is None:
+        return None
+    if not is_track_space(declared):
+        raise TypeError(
+            f"{type(feature).__name__}.output_track_space() answered {declared!r}, "
+            f"which is not a track space; the track spaces are {list(TRACK_SPACES)}"
+        )
+    return declared
+
+
+def recorded_output_space(
+    feature: object, input_spaces: AbstractSet[TrackSpace]
+) -> TrackSpace | None:
+    """The space ``run_feature`` records for *feature*'s output, if it differs.
+
+    Args:
+        feature: The feature instance.
+        input_spaces: The spaces of the tracks the run read
+            (``ResolvedScope.track_spaces``).
+
+    Returns:
+        The declared space of the output when it is not the one space of the
+        input, and ``None`` otherwise, which a reader takes as the input's space.
+    """
+    declared = declared_output_space(feature)
+    if declared is None or set(input_spaces) == {declared}:
+        return None
+    return declared
 
 
 def _tracks_read_spaces(

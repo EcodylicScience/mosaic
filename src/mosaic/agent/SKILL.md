@@ -418,7 +418,8 @@ than that without asking the user.
 - Time in a region of an arena: run `roi-occupancy` with `rois` naming regions
   stored on the arenas or defined inline. Each row gains `in_<roi>`, `dist_<roi>`
   in pixels and `roi`, the first region holding it. Read pixel tracks, not a
-  `scale-to-cm` result: scale the `dist_*` columns afterwards. Without a declared
+  `scale-to-cm` or `scale-to-bl` result (refused by space): scale the `dist_*` columns
+  afterwards. Without a declared
   boundary, `boundary="estimate"` fits one to the positions. The time in a region is
   `sequence-aggregate` with `duration` of `in_<roi>` and `threshold: 0.5`, and the
   share of the time in each region is `sequence-aggregate` with `share` over `roi`.
@@ -439,7 +440,11 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   writes **video pixels**. For centimeters, record the scale with
   `ds.set_media_calibration(...)` (`recording=` and `camera=` narrow it) and run the
   `scale-to-cm` feature. For body lengths, run `body-length` and then `scale-to-bl`
-  referencing it. Do not rescale a tracks table yourself. The overlay and the crop
+  referencing it. With `mode="convert"` each returns a track table in that unit and
+  records its space (`plane_cm`, `body_lengths`) in the run's `params.json`, so a step
+  that computes in pixels, or a planar step reading body lengths, is refused with
+  `schema_family_mismatch`, at plan for a stored run too. Do not rescale a tracks table
+  yourself. The overlay and the crop
   features refuse a table recorded in centimeters (`trex_v1`, `mosaic_cm_v1`) and one in
   the world frame. `mosaic upgrade-tracks` converts a `trex_v1` table to pixels.
 - To cluster each animal's posture over pixel or centimeter tracks, run

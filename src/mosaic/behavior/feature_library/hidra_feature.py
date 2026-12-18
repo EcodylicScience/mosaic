@@ -58,6 +58,7 @@ from mosaic.core.pipeline._utils import atomic_write
 from mosaic.core.pipeline.job import CancelToken, cancel_check
 from mosaic.core.timebase import uniform_grid_rate
 from mosaic.core.pipeline.subprocess_util import command_summary, run_supervised
+from mosaic.core.pipeline.track_space import output_space_unrecorded
 from mosaic.core.pipeline.writers import write_parquet_atomic
 from mosaic.core.pipeline.toolenv import (
     ToolEnv,
@@ -677,10 +678,13 @@ class HidraFeature:
 
         Raises:
             HidraInputError: If the param is unset and the tracks are in
-                centimeters or come from another feature, whose unit is not
-                recorded, either of which a media scale could convert twice, or
-                the entry's media records no ``cm_per_pixel``, or the feature is
-                not bound to a dataset.
+                centimeters, or come from another feature's run that records no
+                unit for its output, either of which a media scale could convert
+                twice, or the entry's media records no ``cm_per_pixel``, or the
+                feature is not bound to a dataset. A feature input whose run
+                records that it keeps the pixels of its tracks is read with the
+                media scale, and one that records another space is refused by the
+                space check of the run.
         """
         if self.params.pix_per_cm is not None:
             return self.params.pix_per_cm
@@ -692,12 +696,17 @@ class HidraFeature:
                     "for tracks already in centimeters."
                 )
                 raise HidraInputError(message)
-            if self._scope.feature_inputs:
+            if self._ds is not None and any(
+                output_space_unrecorded(self._ds, storage, run_id)
+                for storage, run_id in self._scope.feature_inputs
+            ):
                 message = (
-                    "[hidra] the tracks come from another feature, whose output "
-                    "records no unit: scale-to-cm converts it to centimeters. An "
-                    "unset pix_per_cm is the media scale of pixels, so state "
-                    "pix_per_cm (1 for tracks in centimeters)."
+                    "[hidra] the tracks come from another feature's run that does "
+                    "not record the unit of its output, and scale-to-cm may have "
+                    "converted them to centimeters. An unset pix_per_cm is the "
+                    "media scale of pixels, so state pix_per_cm (1 for tracks in "
+                    "centimeters), or run the producer again so that it records "
+                    "its space."
                 )
                 raise HidraInputError(message)
         try:

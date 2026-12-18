@@ -90,6 +90,7 @@ from mosaic.core.scope import Scope
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
     from mosaic.core.pipeline.types import Feature
+    from mosaic.core.spaces import TrackSpace
 
 
 _HASH_LEN = 10
@@ -206,6 +207,11 @@ class _RunRead:
     tag_read: TagReadRecord | None
     # What the run read of each behavior revision, as recorded.
     behavior_reads: tuple[BehaviorReadRecord, ...] = ()
+    # The track space the run recorded for its output, carried like the version.
+    output_track_space: TrackSpace | None = None
+    # Whether the document carried the key at all, so a restamp of a run that
+    # predates the record leaves it out.
+    states_output_space: bool = True
     # The scope rebuilt with upstreams substituted, filled by ``_classify`` and
     # read by ``_relocate`` to rewrite the run's recorded provenance so the next
     # pass reproduces its new identifier.
@@ -283,6 +289,10 @@ class FeatureReconciler:
             behavior_reads=tuple(params.scope.behavior_reads)
             if params is not None
             else (),
+            output_track_space=params.output_track_space
+            if params is not None
+            else None,
+            states_output_space=params is None or params.records_output_space,
         )
 
     def _build(
@@ -827,6 +837,8 @@ class FeatureReconciler:
             asked_all=read.asked_all,
             tag_read=read.tag_read,
             behavior_reads=read.behavior_reads,
+            output_track_space=read.output_track_space,
+            states_output_space=read.states_output_space,
         )
 
 

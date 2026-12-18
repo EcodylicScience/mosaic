@@ -59,6 +59,7 @@ from mosaic.core.pipeline.run_params_document import (
     ScopeCells,
     read_document_tolerantly,
 )
+from mosaic.core.spaces import TrackSpace, is_track_space
 from mosaic.core.pipeline.index import (
     DatasetRoots,
     FitReference,
@@ -256,6 +257,33 @@ class RunParams(BaseModel):
         None, alias="_fit_references"
     )
     """The fits the run read, ``None`` for a file written before the record."""
+    output_space_record: str | None = Field(None, alias="_output_track_space")
+    """The track space the run's output is in when that differs from its input's,
+    ``None`` when the output keeps the space of its input and for a file written
+    before the key existed. Typed as text, so a space a later release adds costs
+    this one answer rather than the whole document."""
+
+    @property
+    def output_track_space(self) -> TrackSpace | None:
+        """The recorded space of the run's output, ``None`` when it records none.
+
+        ``None`` means the output is in the space of its input, or that the record
+        is not a space this release knows. :attr:`records_output_space` tells a
+        run that states it keeps the space from one that predates the key.
+        """
+        record = self.output_space_record
+        return record if is_track_space(record) else None
+
+    @property
+    def records_output_space(self) -> bool:
+        """Whether the file carried ``_output_track_space`` at all.
+
+        ``run_feature`` writes the key for every run, ``null`` for one whose output
+        keeps its input's space. An absent key dates the file to before the record
+        existed: the run may have changed the unit of its positions and said
+        nothing, which a run that states ``null`` did not.
+        """
+        return "output_space_record" in self.model_fields_set
 
     @property
     def records_resolutions(self) -> bool:

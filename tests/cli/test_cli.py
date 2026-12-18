@@ -753,6 +753,7 @@ def test_features_list_filters_by_track_space_and_shows_the_spaces() -> None:
     names = {row["name"] for row in world}
     assert by_name["heading"]["track_spaces"] == ["image_px", "plane_cm"]
     assert by_name["pose-egocentric"]["track_spaces"] == [
+        "body_lengths",
         "image_px",
         "plane_cm",
         "world_m",

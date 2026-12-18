@@ -51,7 +51,7 @@ from mosaic.core.pipeline.types import (
 )
 from mosaic.core.pipeline.feature_levels import EmitsLevel
 from mosaic.core.params import Declared, Params, has_fields
-from mosaic.core.spaces import TrackSpace
+from mosaic.core.spaces import TRACK_SPACES, TrackSpace
 from mosaic.core.keypoint_refs import check_keypoint_refs
 from mosaic.core.pose_columns import (
     check_keypoint_names_length,
@@ -161,9 +161,7 @@ class BodyLength:
     consumed_roots: tuple[str, ...] = ()
     emits: EmitsLevel = "individual"
     follows_ids: bool = True
-    track_spaces: ClassVar[frozenset[TrackSpace]] = frozenset(
-        {"image_px", "plane_cm", "world_m"}
-    )
+    track_spaces: ClassVar[frozenset[TrackSpace]] = frozenset(TRACK_SPACES)
     requires: ClassVar[tuple[Requirement, ...]] = (
         Column(C.frame_col),
         Column(C.id_col),

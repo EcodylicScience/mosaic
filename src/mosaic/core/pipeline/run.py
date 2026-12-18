@@ -203,7 +203,11 @@ from .resolve import resolution_payload, resolve_references
 from .rows_file import FeatureParams
 from .run_tables import RunTablesMissing, check_run_tables, remove_run_tables
 from .sequence_index import SourceRoot, encode_entry_composition
-from .track_space import feature_track_spaces, refuse_unsupported_track_space
+from .track_space import (
+    feature_track_spaces,
+    recorded_output_space,
+    refuse_unsupported_track_space,
+)
 from .behavior_reads import BEHAVIOR_ROOT
 from .tag_reads import (
     TAGS_ROOT,
@@ -286,6 +290,7 @@ from .writers import default_check_output
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
+    from mosaic.core.spaces import TrackSpace
 
     from .plan_reads import PlanReads
 
@@ -2109,6 +2114,8 @@ def build_run_params_payload(
     asked_all: bool = False,
     tag_read: TagReadRecord | None = None,
     behavior_reads: Sequence[BehaviorReadRecord] = (),
+    output_track_space: TrackSpace | None = None,
+    states_output_space: bool = True,
 ) -> dict[str, object]:
     """The ``params.json`` save payload -- provenance, deliberately not the digest.
 
@@ -2178,6 +2185,14 @@ def build_run_params_payload(
     ``_definition`` is written for a feature definition only, as its ``name`` and
     full source ``digest``. A reader finds the version that wrote the run from it,
     and the digest is the term ``compute_run_id`` hashes.
+
+    ``_output_track_space`` is the track space of the run's output when it differs
+    from the space of the tracks the run read (*output_track_space*), and ``null``
+    when it does not. It is written for every run, so a document without the key
+    dates to before the record and a reader that must not guess can tell it from a
+    run that keeps its input's space. It is provenance and enters no hash.
+    *states_output_space* ``False`` leaves the key out: ``reconcile`` restamps a
+    document it did not write and must not claim the record for one that predates it.
 
     ``_execution_id`` and ``_mosaic_version`` are what make an artifact on disk
     joinable back to the attempt that produced it. Without them this document is
@@ -2268,6 +2283,8 @@ def build_run_params_payload(
             for reference in fit_references(feature.params)
         ],
     }
+    if states_output_space:
+        payload["_output_track_space"] = output_track_space
     definition = definition_ref_of(type(feature))
     if definition is not None:
         payload["_definition"] = {
@@ -3754,6 +3771,9 @@ def _run_feature_impl(
     refuse_unsupported_track_space(
         feature_track_spaces(feature), feature.name, resolved.track_spaces
     )
+    # What a feature reading this run's output is shown, computed here because the
+    # document that records it is built before anything runs.
+    output_space = recorded_output_space(feature, resolved.track_spaces)
 
     # Overlap is refused up front, over the whole manifest, rather than as the
     # iteration reaches each entry: a run that cannot do what was asked should
@@ -3893,6 +3913,7 @@ def _run_feature_impl(
             asked_all=asked_all,
             tag_read=tag_record,
             behavior_reads=behavior_record,
+            output_track_space=output_space,
         )
         run_params_now = RunParams.model_validate(save_payload)
         # One write of the feature's index that changes no row. Under the index's
@@ -3916,6 +3937,13 @@ def _run_feature_impl(
             dataset_dir=ds.base_dir,
         )
     except Exception as exc:
+        # A run whose output is in another space than its input's must say so: a
+        # reader of the run would otherwise take its positions for its input's.
+        if output_space is not None:
+            raise RuntimeError(
+                f"[feature:{feature.name}] failed to record that its output is in "
+                f"track space {output_space!r} in params.json: {exc}"
+            ) from exc
         print(
             f"[feature:{feature.name}] failed to save params.json: {exc}",
             file=sys.stderr,

@@ -29,6 +29,13 @@ Two other spaces announce themselves in the schema's name:
   parameters record the transform. A table in the world frame is not a pixel table, and
   the media calibration (`scale-to-cm`) does not apply to it.
 
+A feature run can also leave a table in another unit than its schema declares.
+`scale-to-cm` with `mode="convert"` returns centimeters under the names `X` and `Y`,
+and `scale-to-bl` with `mode="convert"` returns body lengths. The run records the space
+of its output (`plane_cm`, `body_lengths`), and a feature that reads the table is shown
+that space, not the pixels behind it. Run the conversion again to record it for a run
+stored by an earlier release.
+
 Each schema family declares its coordinate space, and the overlay and the crop features
 refuse a table in centimeters or in the world frame, because a marker placed at those
 coordinates lands somewhere else in the frame. A table whose schema declares no space is

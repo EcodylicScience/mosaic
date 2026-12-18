@@ -9,6 +9,7 @@ row. The real package runs in ``test_hidra_real.py``.
 from __future__ import annotations
 
 import itertools
+import json
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final
@@ -33,11 +34,14 @@ from mosaic.behavior.feature_library.hidra_feature import (
     read_hidra_provenance,
     run_hidra_predict,
 )
+from mosaic.behavior.feature_library.trajectory_smooth import TrajectorySmooth
+from mosaic.behavior.feature_library.scale_to_cm import ScaleToCm
 from mosaic.core.dataset import Dataset
 from mosaic.core.entry import make_entry_key
 from mosaic.core.pipeline._utils import ResolvedScope
 from mosaic.core.pipeline.job import CancelToken
 from mosaic.core.pipeline.run import AllEntriesFailed, run_feature
+from mosaic.core.pipeline.types import Result
 from tests.helpers import (
     add_tracks_variant,
     isolate_tool_location,
@@ -456,20 +460,87 @@ def test_the_refusal_of_centimeter_tracks_names_the_scale_to_state(
         _ = feature.apply(entry)
 
 
-def test_an_unset_scale_refuses_tracks_read_from_another_feature(
-    tmp_path: Path, fake: _FakePredict, placement: dict[str, object]
-) -> None:
-    """Another feature's output records no unit, and ``scale-to-cm`` converts it."""
-    dataset = _calibrated_dataset(tmp_path, {"s1": 0.05})
-    feature = HidraFeature(params=_params(placement, pix_per_cm=None))
-    feature.bind_dataset(dataset)
-    feature.set_scope(ResolvedScope(feature_inputs=(("scale-to-cm", "0.1-abc"),)))
+def _stored_producer(
+    dataset: Dataset, feature: object, *, record: bool
+) -> tuple[str, str]:
+    """The ``(storage, run_id)`` of a stored run of *feature*.
+
+    With *record* ``False`` the run's ``params.json`` loses its output-space key,
+    as a run stored before the record has it.
+    """
+    produced = run_feature(dataset, feature)  # type: ignore[arg-type]
+    assert produced.run_id is not None
+    if not record:
+        path = result_run_root(dataset, produced) / "params.json"
+        document = json.loads(path.read_text())
+        del document["_output_track_space"]
+        path.write_text(json.dumps(document))
+    return produced.feature, produced.run_id
+
+
+def _scope_over(*inputs: tuple[str, str]) -> ResolvedScope:
+    return ResolvedScope(feature_inputs=inputs)
+
+
+def _apply_one(feature: HidraFeature) -> None:
     entry = _entry(2)
     entry["sequence"] = "s1"
     entry["group"] = ""
+    _ = feature.apply(entry)
+
+
+def test_an_unset_scale_refuses_tracks_from_a_run_that_records_no_unit(
+    tmp_path: Path, fake: _FakePredict, placement: dict[str, object]
+) -> None:
+    """A run stored before the record may be ``scale-to-cm`` output, in centimeters."""
+    dataset = _calibrated_dataset(tmp_path, {"s1": 0.05})
+    stored = _stored_producer(
+        dataset,
+        ScaleToCm(params={"mode": "convert", "cm_per_pixel": 0.05}),
+        record=False,
+    )
+    feature = HidraFeature(params=_params(placement, pix_per_cm=None))
+    feature.bind_dataset(dataset)
+    feature.set_scope(_scope_over(stored))
 
     with pytest.raises(HidraInputError, match="another feature.*pix_per_cm"):
-        _ = feature.apply(entry)
+        _apply_one(feature)
+
+
+def test_an_unset_scale_reads_tracks_from_a_run_that_keeps_the_pixels(
+    tmp_path: Path, fake: _FakePredict, placement: dict[str, object]
+) -> None:
+    dataset = _calibrated_dataset(tmp_path, {"s1": 0.05})
+    stored = _stored_producer(dataset, TrajectorySmooth(), record=True)
+    feature = HidraFeature(params=_params(placement, pix_per_cm=None))
+    feature.bind_dataset(dataset)
+    feature.set_scope(_scope_over(stored))
+
+    _apply_one(feature)
+
+    assert fake.metadata[0]["pix_per_cm"].tolist() == [pytest.approx(20.0)]
+
+
+def test_an_unset_scale_refuses_the_recorded_centimeters_of_a_converted_run(
+    tmp_path: Path, fake: _FakePredict, placement: dict[str, object]
+) -> None:
+    dataset = _calibrated_dataset(tmp_path, {"s1": 0.05})
+    converted = run_feature(
+        dataset, ScaleToCm(params={"mode": "convert", "cm_per_pixel": 0.05})
+    )
+
+    with pytest.raises(AllEntriesFailed):
+        _ = run_feature(
+            dataset,
+            HidraFeature(
+                inputs=HidraFeature.Inputs(
+                    (Result(feature=converted.feature, run_id=converted.run_id),)
+                ),
+                params=_params(placement, pix_per_cm=None),
+            ),
+        )
+
+    assert fake.metadata == []
 
 
 def test_a_stated_scale_of_one_runs_on_tracks_in_centimeters(

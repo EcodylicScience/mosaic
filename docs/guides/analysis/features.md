@@ -463,6 +463,17 @@ only the results of earlier steps (`global-kmeans`, `global-tsne`, `arhmm` and
 `xgboost`, for example) and the two wavelets accept every space as well. `feral`,
 `hidra`, `vame`, `kpms` and the identity models stay planar.
 
+**A feature that changes the unit says so.** `scale-to-cm` with `mode="convert"` returns
+a table in centimeters, and `scale-to-bl` with `mode="convert"` one in body lengths
+(`body_lengths`, a space of its own, not the `body-length` feature). Each run records the
+space of its output in `params.json` as `_output_track_space`, and a feature that reads
+the table is checked against that space, from a run and, for a stored parent, from a
+recipe's plan. A feature that declares only `image_px` refuses the centimeter table, and
+a planar feature, which computes in `image_px` and `plane_cm`, accepts it. A planar
+feature refuses the body-length table by name. Only a feature that declares `body_lengths`
+or every space accepts it. A run stored before the record keeps the space of its input,
+and running the conversion again records it. The record moves no run id.
+
 ## Chaining
 
 A feature reads tracks by default, or another feature's output when you pass the
@@ -795,9 +806,10 @@ so a `sequence-aggregate` `mean` with `threshold: 0` divides by the steps that e
 **Pixels only.** Positions, regions and distances are source pixels. The feature refuses
 the output of `scale-to-cm` and `scale-to-bl`. Read the pixel tracks, then scale the
 distances: `scale-to-cm` with `columns=["dist_feeder"]` writes `dist_feeder_cm`. A chain
-that passes through `scale-to-cm` or `scale-to-bl` further upstream is not caught and
-reads scaled units as pixels, so keep `scale-to-cm` and `scale-to-bl` out of the chain
-before `roi-occupancy`.
+that passes through `scale-to-cm` or `scale-to-bl` in `convert` mode further upstream is
+refused too, as a space mismatch, when the run recorded its output space (see [Features
+and track spaces](#features-and-track-spaces)). A chain stored by an earlier release
+records none and reads as pixels, so run the conversion again before `roi-occupancy`.
 
 ## The rule that catches most mistakes
 
