@@ -16,8 +16,12 @@ What this closes, precisely:
 * **params changed** -> a new variant id, a different ``tracks/<variant>/``
   directory, and the downstream ``_tracks`` hash term already moves. Never was the
   defect.
-* **a re-run over unchanged sources** -> composition unchanged -> still a cache hit,
-  including for a nondeterministic tracker. Deliberately unaffected.
+* **a re-run over unchanged sources** -> composition unchanged -> still a cache hit
+  while the table's values are unchanged. A table written again with other values,
+  by a republish, an overwritten tracker run or an inference run, moves the row's
+  ``table_digest``, which the cell folds in, so a nondeterministic tracker whose
+  re-run writes other values recomputes what reads it
+  (``test_tracks_table_digest.py``).
 
 A row written before the column reads empty and is served with a warning rather than
 recomputed, so no existing dataset is forced to redo work.
@@ -138,6 +142,24 @@ warning quietly stops testing anything.
 """
 
 
+def _add_blind_variant(
+    ds: Dataset,
+    run_id: str,
+    *sequences: str,
+    consumed_source_roots: tuple[str, ...] = ("tracks_raw",),
+) -> None:
+    """Add the tables of *run_id* as a release before the table digest recorded them.
+
+    A row of that release holds no digest, so its cell is the bare source
+    composition, and the cell is blank where no source composition was recorded.
+    """
+    add_tracks_variant(
+        ds, run_id, *sequences, consumed_source_roots=consumed_source_roots
+    )
+    for sequence in sequences:
+        set_tracks_cell(ds, "table_digest", "", entry=("", sequence))
+
+
 def _cache_serving_stderr(
     ds: Dataset, feature: Feature, capsys: pytest.CaptureFixture[str]
 ) -> str:
@@ -163,13 +185,19 @@ def test_the_tracks_rows_composition_is_readable_per_entry(
     # a raw read and ``str(NaN)`` is the word "nan", which is the trap
     # ``text_cell`` exists to close.
     index = read_tracks_index(ds)
-    recorded = text_cell(index.iloc[0].get("consumed_composition", ""))
+    (row,) = [r for _, r in index.iterrows() if r["run_id"] == "conv.0.1-aaaaaaaaaa"]
+    recorded = text_cell(row.get("consumed_composition", ""))
+    digest = text_cell(row.get("table_digest", ""))
 
     per_entry = tracks_compositions(ds, ("conv.0.1-aaaaaaaaaa",))
 
-    # Whatever the row recorded is what a consumer sees -- including "" on a dataset
-    # with no source projection, which is the honest unknown rather than a claim.
-    assert per_entry.get(("", "seq_a"), "") == recorded
+    # What the row recorded is what a consumer sees, and the digest of the table
+    # beside it. A dataset with no source projection records no composition, and
+    # the cell is then the digest alone.
+    assert digest
+    assert per_entry[("", "seq_a")] == (
+        f"{recorded};table={digest}" if recorded else f"table={digest}"
+    )
 
 
 def test_a_moved_tracks_composition_is_a_recompute() -> None:
@@ -287,7 +315,7 @@ class TestWhichChannelIsBlind:
         Silence here would be the over-correction.
         """
         ds = scenario_dataset
-        add_tracks_variant(ds, VARIANT, "seq_a")
+        _add_blind_variant(ds, VARIANT, "seq_a")
         assert tracks_compositions(ds, (VARIANT,)) == {}
 
         err = _cache_serving_stderr(ds, PlainFeature(), capsys)
@@ -315,7 +343,7 @@ class TestWhichChannelIsBlind:
         """
         ds = scenario_dataset
         bridged = "trex.0.2-bbbbbbbbbb"
-        add_tracks_variant(ds, bridged, "seq_a", consumed_source_roots=("media_raw",))
+        _add_blind_variant(ds, bridged, "seq_a", consumed_source_roots=("media_raw",))
         assert tracks_compositions(ds, (bridged,)) == {}
 
         _ = run_feature(ds, PlainFeature(), tracks_run_id=bridged)
@@ -339,7 +367,7 @@ class TestWhichChannelIsBlind:
         tell a reader that the channel they were not told about is fine.
         """
         ds = scenario_dataset
-        add_tracks_variant(ds, VARIANT, "seq_a")
+        _add_blind_variant(ds, VARIANT, "seq_a")
 
         err = _cache_serving_stderr(ds, CropLike(), capsys)
 
@@ -458,9 +486,10 @@ class TestTheFirstFrameATableWasNumberedFrom:
         composition = self._composition(scenario_dataset, first_frame)
 
         rows = read_tracks_index(scenario_dataset)
-        (recorded,) = rows[rows["run_id"] == VARIANT]["consumed_composition"]
+        (row,) = [r for _, r in rows.iterrows() if r["run_id"] == VARIANT]
+        recorded = row["consumed_composition"]
         assert recorded
-        assert composition == recorded
+        assert composition == f"{recorded};table={row['table_digest']}"
 
     def test_another_first_frame_is_another_composition(
         self, scenario_dataset: Dataset
@@ -756,7 +785,7 @@ class TestDeclaredRootsThroughFeatureInputs:
         self, scenario_dataset: Dataset, capsys: pytest.CaptureFixture[str]
     ) -> None:
         ds = scenario_dataset
-        add_tracks_variant(ds, VARIANT, "seq_a")
+        _add_blind_variant(ds, VARIANT, "seq_a")
         assert tracks_compositions(ds, (VARIANT,)) == {}
         upstream = run_feature(ds, _Upstream(), tracks_run_id=VARIANT)
         assert upstream.run_id is not None
@@ -776,7 +805,7 @@ class TestDeclaredRootsThroughFeatureInputs:
         self, scenario_dataset: Dataset, capsys: pytest.CaptureFixture[str]
     ) -> None:
         ds = scenario_dataset
-        add_tracks_variant(ds, VARIANT, "seq_a")
+        _add_blind_variant(ds, VARIANT, "seq_a")
         upstream = run_feature(ds, _Upstream(), tracks_run_id=VARIANT)
         middle = run_feature(ds, _reader_of(_input_of(upstream)))
         assert middle.run_id is not None
@@ -812,7 +841,7 @@ def _upstream_over_a_blind_variant(ds: Dataset) -> Result:
     row's cell is known afterwards, so a run reading both has one blind part and
     one known part.
     """
-    add_tracks_variant(ds, VARIANT, "seq_a")
+    _add_blind_variant(ds, VARIANT, "seq_a")
     assert tracks_compositions(ds, (VARIANT,)) == {}
     upstream = run_feature(ds, _Upstream(), tracks_run_id=VARIANT)
     _convert(ds, "seq_a")
@@ -864,6 +893,7 @@ class TestAHalfBlankTracksCell:
         tracks_path = tracks_index_path(ds)
         rows = pd.read_csv(tracks_path, dtype=str, keep_default_na=False)
         rows["consumed_composition"] = ""
+        rows["table_digest"] = ""
         rows.to_csv(tracks_path, index=False)
         assert tracks_compositions(ds, (VARIANT,)) == {}
         reader = _reader_of("tracks", _input_of(upstream))
@@ -971,7 +1001,7 @@ class TestAHalfBlankStackedCell:
         self, scenario_dataset: Dataset, capsys: pytest.CaptureFixture[str]
     ) -> None:
         ds = scenario_dataset
-        add_tracks_variant(ds, VARIANT, "seq_a")
+        _add_blind_variant(ds, VARIANT, "seq_a")
         _convert(ds, "seq_b")
         blind = run_feature(
             ds, _Upstream(), scope=Scope(entries=[("", "seq_a")]), tracks_run_id=VARIANT
@@ -1052,7 +1082,7 @@ class TestDriftedEntries:
 
     def test_two_blank_sides_are_not_drift(self, scenario_dataset: Dataset) -> None:
         ds = scenario_dataset
-        add_tracks_variant(ds, VARIANT, "seq_a")
+        _add_blind_variant(ds, VARIANT, "seq_a")
         assert tracks_compositions(ds, (VARIANT,)) == {}
 
         upstream = run_feature(ds, _Upstream(), tracks_run_id=VARIANT)
@@ -2432,6 +2462,16 @@ TRACKER = "tracktor-bbbbbbbbbb"
 """A tracks variant of a tracker, whose row is no conversion row."""
 
 
+def _table_term(ds: Dataset, run_id: str = VARIANT) -> str:
+    """The ``table=`` term that the row of ``seq_a`` in *run_id* adds to its cell."""
+    index = read_tracks_index(ds)
+    (digest,) = index.loc[
+        (index["run_id"] == run_id) & (index["sequence"] == "seq_a"), "table_digest"
+    ].tolist()
+    assert digest
+    return f"table={digest}"
+
+
 def _write_row(
     ds: Dataset,
     run_id: str,
@@ -2466,8 +2506,8 @@ class TestTheMediaAConversionNamesInTheCell:
 
     A reconversion over unchanged raw files re-times a table in place and leaves
     its source composition as it was, so the cell adds the media of a conversion
-    row. A tracker row and a conversion row without a media cell keep the bare
-    spelling.
+    row. A tracker row and a conversion row without a media cell add no media
+    term. Each cell ends in the digest of its table.
     """
 
     def test_a_conversion_row_names_its_media_after_the_composition(
@@ -2477,7 +2517,7 @@ class TestTheMediaAConversionNamesInTheCell:
 
         cell = tracks_compositions(scenario_dataset, (VARIANT,))[("", "seq_a")]
 
-        assert cell == f"{COMPOSITION};media=media-1"
+        assert cell == f"{COMPOSITION};media=media-1;{_table_term(scenario_dataset)}"
 
     def test_a_division_row_names_its_first_frame_before_its_media(
         self, scenario_dataset: Dataset
@@ -2492,10 +2532,13 @@ class TestTheMediaAConversionNamesInTheCell:
 
         cell = tracks_compositions(scenario_dataset, (VARIANT,))[("", "seq_a")]
 
-        assert cell == f"{COMPOSITION};first_frame=30;media=media-1"
+        assert cell == (
+            f"{COMPOSITION};first_frame=30;media=media-1;"
+            f"{_table_term(scenario_dataset)}"
+        )
 
     @pytest.mark.parametrize("first_frame", [None, 30], ids=["frame 0", "past 0"])
-    def test_a_conversion_row_without_a_media_cell_keeps_the_bare_spelling(
+    def test_a_conversion_row_without_a_media_cell_adds_no_media_term(
         self, scenario_dataset: Dataset, first_frame: int | None
     ) -> None:
         _write_row(
@@ -2509,13 +2552,14 @@ class TestTheMediaAConversionNamesInTheCell:
         cell = tracks_compositions(scenario_dataset, (VARIANT,))[("", "seq_a")]
 
         assert cell == (
-            COMPOSITION
+            f"{COMPOSITION};{_table_term(scenario_dataset)}"
             if first_frame is None
-            else f"{COMPOSITION};first_frame={first_frame}"
+            else f"{COMPOSITION};first_frame={first_frame};"
+            f"{_table_term(scenario_dataset)}"
         )
 
     @pytest.mark.parametrize("first_frame", [None, 30], ids=["frame 0", "past 0"])
-    def test_a_tracker_row_keeps_the_bare_spelling_beside_its_media(
+    def test_a_tracker_row_adds_no_media_term_beside_its_media(
         self, scenario_dataset: Dataset, first_frame: int | None
     ) -> None:
         _write_row(
@@ -2529,9 +2573,10 @@ class TestTheMediaAConversionNamesInTheCell:
         cell = tracks_compositions(scenario_dataset, (TRACKER,))[("", "seq_a")]
 
         assert cell == (
-            COMPOSITION
+            f"{COMPOSITION};{_table_term(scenario_dataset, TRACKER)}"
             if first_frame is None
-            else f"{COMPOSITION};first_frame={first_frame}"
+            else f"{COMPOSITION};first_frame={first_frame};"
+            f"{_table_term(scenario_dataset, TRACKER)}"
         )
 
     def test_another_media_is_another_cell_for_a_conversion_and_not_for_a_tracker(
@@ -2598,8 +2643,9 @@ class TestAFeatureOverATimedConversion:
         _ = run_feature(ds, _Upstream(), tracks_run_id=variant)
 
         assert _recomputed(capsys.readouterr().err, self.SEQUENCES) == {"s1"}
-        assert tracks_compositions(ds, (variant,))[("", "s1")].endswith(
-            f";media={tracks_row(ds, 's1')['consumed_media_composition']}"
+        assert (
+            f";media={tracks_row(ds, 's1')['consumed_media_composition']};table="
+            in tracks_compositions(ds, (variant,))[("", "s1")]
         )
         _ = run_feature(ds, _Upstream(), tracks_run_id=variant)
         assert _recomputed(capsys.readouterr().err, self.SEQUENCES) == set()

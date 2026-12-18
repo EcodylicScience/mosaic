@@ -87,6 +87,7 @@ from tests.helpers import (
     HoldsUntilReleased,
     SignalledGroup,
     add_tracks_variant,
+    set_tracks_cell,
     around,
     kill_running,
     logged_events,
@@ -327,6 +328,11 @@ def exits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Exits]:
     """
     ds = make_dataset(tmp_path / "ds")
     add_tracks_variant(ds, VARIANT, *_SEQUENCES, std_format="mosaic_v1")
+    # The rows record no source composition and no table digest, so the tracks
+    # cell is blank on both sides. A rerun then serves an output that has no row,
+    # which a run that lost its rows leaves, and these tests count what a rerun
+    # computes by the outputs it finds. A known cell recomputes such an output.
+    set_tracks_cell(ds, "table_digest", "")
     marks = tmp_path / "marks"
     marks.mkdir()
     monkeypatch.setenv(HOLD_DIRECTORY_VARIABLE, str(marks))

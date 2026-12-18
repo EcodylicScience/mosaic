@@ -339,8 +339,14 @@ What each tracker reads:
 | `litpose` | `<entry>.predictions.csv` | no |
 | `ultralytics` | `<entry>.predictions.parquet` | no |
 
-A republish moves no run id, so a feature already computed from a table is served
-from its cache until it is run again with `--overwrite`.
+A republish moves no run id. Each table's row records a digest of its column names,
+types and values, and a feature that read the table compares it. A feature therefore
+recomputes the entries whose republished table holds other values, and serves the ones
+whose table holds the same values, whichever parquet writer wrote them. `--overwrite`
+on a tracker run and an inference run that publishes tracks do the same. A row
+written by an earlier mosaic records no digest, and `mosaic measure-tracks --apply`
+records it, decoding every table. A feature computed before a row holds a digest
+recomputes once when the row first records one.
 
 ## Notes on TRex parameters and output
 

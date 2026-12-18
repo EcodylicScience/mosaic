@@ -592,7 +592,7 @@ $ mosaic sweep-tracking [OPTIONS]
 
 Measure the frame axis of this dataset's tracks tables, and their media's.
 
-Five passes over ``tracks/index.csv``, none touching a table:
+Six passes over ``tracks/index.csv``, none changing a table:
 
 * the **frame extent** (``frame_min`` / ``frame_max``), read from each
   parquet into the cells that are blank. ``overlap_frames`` refuses a
@@ -604,6 +604,13 @@ Five passes over ``tracks/index.csv``, none touching a table:
   ``pair_frames`` cell is blank: the ordered pairs summed over the frames,
   and the mean ids present per frame. A table with no ``id`` column records
   ``none`` and is not opened again.
+* the **table digest** (``table_digest``): a digest of each table's column
+  names, Arrow types and values, into the rows whose cell is blank. A feature
+  compares it beside the table's source composition, so a table written again
+  with other values recomputes what reads it, and a row without one cannot
+  show that. **This decodes every column of every such table**, which takes
+  longer than the other passes together. A row that holds a digest is not read
+  again.
 * the **media length** (``media_frames``): how many frames the tool should
   have read, from the media index, by the rule that a producer records it
   by. A table whose run read less on purpose is given a blank cell: a frame

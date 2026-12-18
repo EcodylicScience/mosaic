@@ -27,6 +27,7 @@ from mosaic.core.manifest import DatasetLink
 from mosaic.core.pipeline.index_csv import IndexCSV
 from mosaic.core.scope import Scope
 from mosaic.entry_points import InstalledOrigin
+from mosaic.core.pipeline.parquet_reader import values_digest
 from mosaic.core.pipeline.tracking_roots import TRACKING_ROOTS
 from mosaic.core.pipeline.tracks_index import (
     AmbiguousTracksVariant,
@@ -190,7 +191,7 @@ def test_the_registered_path_column_is_the_one_holding_a_path(tmp_path: Path) ->
 
 def test_the_appearance_cell_precedes_the_tracklets_cell() -> None:
     """The cell joined the end of the header, and an older index lacks only a tail."""
-    assert TRACKS_INDEX_COLUMNS[-5:-3] == ["appearance_abs_path", "carries_tracklets"]
+    assert TRACKS_INDEX_COLUMNS[-6:-4] == ["appearance_abs_path", "carries_tracklets"]
     fields = {f.name: f for f in dataclasses.fields(TracksIndexRow)}
     assert fields["appearance_abs_path"].default == ""
 
@@ -1988,17 +1989,19 @@ def _origin(distribution: str, version: str) -> InstalledOrigin:
 
 def test_the_tracklets_cell_precedes_the_pair_cells() -> None:
     """The pair cells join the end of the header, and an older index lacks only a tail."""
-    assert TRACKS_INDEX_COLUMNS[-4:] == [
+    assert TRACKS_INDEX_COLUMNS[-5:] == [
         "carries_tracklets",
         "pair_frames",
         "ids_per_frame",
         "converter_distribution",
+        "table_digest",
     ]
     fields = {f.name: f for f in dataclasses.fields(TracksIndexRow)}
     assert fields["carries_tracklets"].default == ""
     assert fields["pair_frames"].default == ""
     assert fields["ids_per_frame"].default == ""
     assert fields["converter_distribution"].default == ""
+    assert fields["table_digest"].default == ""
     assert "carries_tracklets" not in TRACKS_INDEX_PATH_COLUMNS
 
 
@@ -2043,6 +2046,26 @@ def test_an_index_without_the_distribution_column_reads_and_writes_blank(
     assert str(frame.loc["new", "converter_distribution"]) == "acme-tracks 1.2.0"
 
 
+def test_an_index_without_the_digest_column_reads_blank_and_a_write_records_it(
+    tmp_path: Path,
+) -> None:
+    """A host that wrote the index before the column leaves the cell unknown."""
+    ds = _dataset(tmp_path)
+    _distribution_row(ds, "old")
+    path = tracks_index_path(ds)
+    older = pd.read_csv(path, dtype=str, keep_default_na=False)
+    older.drop(columns=["table_digest"]).to_csv(path, index=False)
+    assert "table_digest" not in path.read_text().splitlines()[0]
+
+    assert str(read_tracks_index(ds).iloc[0]["table_digest"]) == ""
+
+    _distribution_row(ds, "new")
+    assert path.read_text().splitlines()[0].split(",") == TRACKS_INDEX_COLUMNS
+    frame = read_tracks_index(ds).set_index("sequence")
+    assert str(frame.loc["old", "table_digest"]) == ""
+    assert len(str(frame.loc["new", "table_digest"])) == 16
+
+
 @pytest.mark.parametrize(
     ("origin", "cell"),
     [
@@ -2072,6 +2095,7 @@ def test_a_draft_carries_the_converter_origin_to_its_row(tmp_path: Path) -> None
         std_format="trex_v1",
         n_rows=40,
         carries_tracklets=None,
+        table_digest="digest",
         converter_origin=_origin("acme-tracks", "1.2.0"),
     ).write(ds)
     row = read_tracks_index(ds).iloc[0]
@@ -2230,20 +2254,28 @@ def test_rows_without_tracklets_pairs_each_entry_with_its_variant(
 
 
 def test_a_row_draft_holds_the_arguments_of_write_tracks_row() -> None:
-    """A field added to one without the other would be dropped or refused at write."""
+    """A field added to one without the other would be dropped or refused at write.
+
+    The draft also holds ``table_digest``, which the writer of the table measures
+    and ``write_tracks_row`` measures from the table it is handed.
+    """
     written = [
         name for name in inspect.signature(write_tracks_row).parameters if name != "ds"
     ]
+    drafted = [field.name for field in dataclasses.fields(TracksRowDraft)]
 
-    assert [field.name for field in dataclasses.fields(TracksRowDraft)] == written
+    assert [name for name in drafted if name != "table_digest"] == written
+    assert "table_digest" in drafted
 
 
 def test_a_row_draft_writes_the_row_write_tracks_row_writes(tmp_path: Path) -> None:
     drafted = _dataset(tmp_path / "drafted")
     direct = _dataset(tmp_path / "direct")
 
+    drafted_table = _track_parquet(drafted, "s")
     TracksRowDraft(
-        out_path=_track_parquet(drafted, "s"),
+        out_path=drafted_table,
+        table_digest=values_digest(drafted_table),
         run_id="convert-x.0.1-aaaaaaaaaa",
         group="g",
         sequence="s",
@@ -2296,11 +2328,13 @@ _BATCH_RUN = "convert-x.0.1-aaaaaaaaaa"
 def _draft(
     ds: Dataset, sequence: str, *, group: str = "", source_md5: str = ""
 ) -> TracksRowDraft:
+    out_path = _track_parquet(ds, sequence)
     return TracksRowDraft(
         run_id=_BATCH_RUN,
         group=group,
         sequence=sequence,
-        out_path=_track_parquet(ds, sequence),
+        out_path=out_path,
+        table_digest=values_digest(out_path),
         producer="convert-x",
         std_format="trex_v1",
         n_rows=40,

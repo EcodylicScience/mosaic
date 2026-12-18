@@ -232,6 +232,7 @@ from .pipeline.staged_tables import (
     StagedTrackTable,
     TableCommitter,
     stage_table,
+    staged_table_digest,
     sweep_staged,
 )
 from .pipeline.models import MODEL_INDEX_PATH_COLUMNS
@@ -338,6 +339,7 @@ from .pipeline.tracks_index import (
     adopt_legacy_columns,
     backfill_frame_extents,
     backfill_pair_frames,
+    backfill_table_digests,
     backfill_frames_read,
     backfill_known_tail_loss,
     backfill_media_frames,
@@ -3772,6 +3774,15 @@ class Dataset:
         :func:`backfill_pair_frames`.
         """
         return backfill_pair_frames(self, dry_run=dry_run)
+
+    def measure_table_digests(self, *, dry_run: bool = False) -> "pd.DataFrame":
+        """Record the digest of the values of every tracks table whose row lacks one.
+
+        **Decodes every column of each such table**, so it takes longer than the
+        other measurements. A row that holds a digest is left as it is. Returns
+        the rows filled, with their digests. See :func:`backfill_table_digests`.
+        """
+        return backfill_table_digests(self, dry_run=dry_run)
 
     def measure_media_frames(self, *, dry_run: bool = False) -> "CellBackfill":
         """Rewrite every row's count of frames the tool should have read.
@@ -12968,6 +12979,7 @@ class Dataset:
                                 source_md5=source_md5,
                                 consumed_source_roots=("tracks_raw",),
                                 carries_tracklets=converter.tracklets(conv_params),
+                                table_digest=staged_table_digest(staged),
                                 converter_origin=track_converter_origin(src_format),
                                 frames_read=file_frames_read,
                                 records_media=bool(media),
@@ -13075,6 +13087,7 @@ class Dataset:
                     source_md5=str(raw_row.get("md5", "")),
                     consumed_source_roots=("tracks_raw",),
                     carries_tracklets=converter.tracklets(conv_params),
+                    table_digest=staged_table_digest(staged),
                     converter_origin=track_converter_origin(src_format),
                     frames_read=frames_read,
                     records_media=bool(media),
@@ -14031,6 +14044,7 @@ class Dataset:
                     source_md5=text_cell(first_row.get("md5", "")),
                     consumed_source_roots=("tracks_raw",),
                     carries_tracklets=converter.tracklets(conv_params),
+                    table_digest=staged_table_digest(staged),
                     converter_origin=track_converter_origin(src_format),
                     frames_read=frames_read,
                     records_media=bool(media),

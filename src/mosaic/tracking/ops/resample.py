@@ -46,6 +46,7 @@ from mosaic.core.pipeline.staged_tables import (
     StagedTrackTable,
     TableCommitter,
     stage_table,
+    staged_table_digest,
     sweep_staged,
 )
 from mosaic.core.pipeline.op_identity import op_run_id
@@ -437,6 +438,7 @@ def resample_one_entry(
                 consumed_source_roots=("tracks",),
                 records_media=False,
                 carries_tracklets=read_carries_tracklets(row),
+                table_digest=staged_table_digest(staged),
                 consumed_composition=built_from.consumed_composition,
             ),
         )

@@ -714,6 +714,16 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   under the same variant. An entry whose working directory was swept is refused.
   The same command without `--republish` tracks it again and reuses the entries that
   finished. Do not use `--overwrite` for that: it clears and tracks every entry.
+- A tracks row records a digest of its table's column names, types and values
+  (`table_digest`). A feature that read a table recomputes after the table is written
+  again under its row with other values, by a republish, a tracker run with
+  `--overwrite`, an inference run or a conversion with `overwrite`, and serves from
+  its cache when the values are the same. A row an older mosaic wrote has no digest,
+  so a feature over it cannot tell, and `mosaic measure-tracks --apply` records it. It
+  decodes every table, so it takes longer than the rest of that command. A feature
+  recomputes once when its row first records a digest. Every host that commits to a
+  dataset (queue workers, compute images, the API's mosaic) has to run a mosaic that
+  knows the column, because an older one blanks it when it writes the index.
 
 ## Running features
 

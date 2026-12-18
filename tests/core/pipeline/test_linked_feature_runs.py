@@ -1216,11 +1216,12 @@ def test_a_plan_of_a_literal_model_with_the_source_unreachable(
 
 # --- a fit the source holds, applied on a copy through ``model`` ---
 
-UNRECORDED_TRACKS: Final = "nothing records what it was built from"
-"""The reason a run gives for an entry whose row records no tracks composition.
+SOURCE_MOVED: Final = "its source moved"
+"""The reason a run gives for an entry whose tracks cell differs from the recorded one.
 
-The tracks are added without a composition and moved with one. An apply row
-written before the move records none, and its input records one after.
+The tracks are added without a composition, so an apply row written before the
+move records the digest of its table alone. They are moved with a composition and
+other values, and the cell differs after.
 """
 
 _WITHOUT_FEATURES: Final[tuple[LinkedKind, ...]] = tuple(
@@ -1398,7 +1399,7 @@ def test_a_copy_applies_a_kmeans_fit_the_source_holds_and_follows_its_refit(
     # The copy's apply first recomputes for its moved input, compared before
     # the model, and records the digest of the fit before its refit.
     moved = _applied(copy, kmeans_apply_feature(runs), capsys, monkeypatch)
-    assert moved.refusals == {"s1": UNRECORDED_TRACKS, "s2": UNRECORDED_TRACKS}
+    assert moved.refusals == {"s1": SOURCE_MOVED, "s2": SOURCE_MOVED}
     refitted = refit_kmeans(source, runs)
     assert refitted not in {"", fitted}
     before = tree_snapshot(source.base_dir)

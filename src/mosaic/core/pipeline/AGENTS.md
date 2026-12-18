@@ -664,6 +664,16 @@ are in `graph/AGENTS.md`.
   `none` and a blank as `None`. `backfill_pair_frames` fills a row whose `pair_frames`
   cell is blank and so leaves a `none` row alone (`mosaic measure-tracks`,
   `Dataset.measure_pair_frames`, `tests/core/pipeline/test_tracks_index.py`).
+- `table_digest` is the digest of a table's column names, Arrow types and values
+  (`parquet_reader.values_digest`), written to the row by the writer of the table and
+  folded into the row's composition (see Compositions). `TracksRowDraft.table_digest`
+  has no default, so a publisher measures it where it writes the table, in its worker,
+  and the committer of `write_tracks_rows` never decodes a table; `write_tracks_row`
+  measures it for a caller that writes and commits in one place. A blank cell means
+  unknown. `backfill_table_digests` fills a blank row from its table, before the
+  write and outside the lock, and skips a table that is missing or unreadable
+  (`mosaic measure-tracks`, `Dataset.measure_table_digests`,
+  `tests/core/pipeline/test_tracks_table_digest.py`).
 - `carries_tracklets` is the row's `"true"`, `"false"` or blank for whether `id` follows
   an animal. `read_carries_tracklets` is the only reader. It answers a blank from
   `producer` where the producer settles it and otherwise returns `None`, which no plan
@@ -698,7 +708,22 @@ are in `graph/AGENTS.md`.
   conversion row's `consumed_media_composition` as `;media=<composition>` when the cell
   is not blank (`_numbered_composition`), so a table re-timed in place by a conversion
   over unchanged raw files recomputes its features too. A tracker's row and a conversion
-  row with a blank media cell keep the spelling without the term.
+  row with a blank media cell keep the spelling without the term. It adds the row's
+  `table_digest` last, as `;table=<digest>`, or alone when the composition is blank: a
+  digest of the table's column names, Arrow types and values
+  (`parquet_reader.values_digest`), so a table written again under its row with other
+  values recomputes its features whatever its sources say, and one written again with the
+  same values under another parquet writer does not. A row without a digest keeps the
+  spelling without the term. Two rules name a table's digest, and they differ: a chained
+  op (`chained_tracks.py`) folds a digest of the *bytes* of the table it reads into its
+  own `consumed_composition` as `table=`, which decides whether it writes its table again,
+  and every row, chained ones included, records the digest of the *values* of its own
+  table in `table_digest`. The publisher that writes a table computes the digest in its
+  own worker and carries it on the `TracksRowDraft`; the committing process never decodes
+  a table (`write_tracks_rows`), and `TracksRowDraft.table_digest` has no default so that
+  a publisher cannot leave it out. A host older than the column blanks it when it commits,
+  because the adopt projection (`adopt`, `project_to_schema`) drops a column it does not
+  know; `mosaic measure-tracks --apply` records it again.
 - A run with a feature input compares instead
   `ResolvedScope.input_tracks_compositions` (`build_manifest`): per entry, its inputs'
   cells joined with `+` in input order, a feature input's cell being its upstream

@@ -33,6 +33,7 @@ from mosaic.core.helpers import make_entry_key, text_cell
 
 from .entry_pool import EntryFailure
 from .pacing import Pacer
+from .parquet_reader import ParquetUnreadable, values_digest
 from .process_liveness import attempt_is_over
 from .tracks_index import (
     RawRowRemoved,
@@ -51,6 +52,7 @@ __all__ = [
     "StagedTrackTable",
     "TableCommitter",
     "stage_table",
+    "staged_table_digest",
     "sweep_staged",
 ]
 
@@ -105,6 +107,25 @@ def stage_table(df: pd.DataFrame, final: Path, execution_id: str | None = None) 
     staged = final.with_name(name)
     _ = write_parquet_atomic(df, staged)
     return staged
+
+
+def staged_table_digest(staged: Path) -> str:
+    """Return the digest of the values of the table staged at *staged*.
+
+    The worker that stages a table measures it, for the row that the committing
+    process writes (:attr:`~mosaic.core.pipeline.tracks_index.TracksRowDraft.table_digest`).
+    A file that a concurrent run removed after it was staged gives a blank, which
+    the committer reports as the loss of the entry's table and does not write.
+
+    Raises:
+        ParquetUnreadable: If the staged file exists and cannot be read.
+    """
+    try:
+        return values_digest(staged)
+    except ParquetUnreadable as unreadable:
+        if isinstance(unreadable.__cause__, FileNotFoundError):
+            return ""
+        raise
 
 
 def sweep_staged(

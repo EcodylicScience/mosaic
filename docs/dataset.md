@@ -809,6 +809,14 @@ to leave it out.
     column records `none` and is not read again. `ds.measure_pair_frames()` does the same
     in Python. Without `--apply`, the command reports what it would measure.
 
+    It also records each table's `table_digest`, a digest of the table's column names,
+    Arrow types and values, for each row that lacks one. A feature compares it beside the
+    table's source composition, so a table written again with other values recomputes the
+    features that read it. This decodes every column of every such table, and takes
+    longer than the other measurements together. A row written by an earlier mosaic
+    records none and shows no change until it does. `ds.measure_table_digests()` does the
+    same in Python.
+
 Index each sequence's media under the group, one entry per sequence. A sequence reads
 its own media, and starts at the summed frame counts of the sequences before it in a
 natural sort on their names. Name the sequences so that they sort in recording order. A

@@ -51,7 +51,12 @@ from mosaic.core.pipeline.entry_keys import (
 )
 from mosaic.core.pose_columns import pose_column_pairs
 from mosaic.core.pipeline.types.data_config import COLUMNS
-from mosaic.core.pipeline.parquet_reader import read_footer, read_parquet_column_names
+from mosaic.core.pipeline.parquet_reader import (
+    read_footer,
+    ParquetUnreadable,
+    read_parquet_column_names,
+    values_digest,
+)
 from mosaic.core.pipeline.writers import read_parquet_table_columns
 from mosaic.core.pipeline.composition import compositions_disagree
 from mosaic.core.pipeline.dataset_indexes import register_reconcilable_index
@@ -134,6 +139,7 @@ __all__ = [
     "backfill_known_tail_loss",
     "backfill_media_frames",
     "backfill_pair_frames",
+    "backfill_table_digests",
     "consumed_composition_for",
     "consumed_compositions_for",
     "consumed_roots_for",
@@ -362,6 +368,16 @@ class TracksIndexRow(RunIndexRowBase):
     caller registered in Python, and for a distribution that is unknown. It is
     provenance: recorded and never hashed, so a release of the package that
     leaves the output unchanged keeps the variant.
+
+    ``table_digest`` is a digest of the table's column names, Arrow types and values
+    (:func:`~mosaic.core.pipeline.parquet_reader.values_digest`), measured where the
+    table is written and carried on the row's draft. It is what a feature compares
+    beside ``consumed_composition``: a table written again from unchanged sources
+    with other values reads as changed, and one written again with the same values
+    under another parquet writer does not (:func:`_numbered_composition`). Blank for
+    a row written before the column existed, which reads as unknown and not as a
+    change, and which ``mosaic measure-tracks`` fills. It rides the row's
+    composition and never an identifier, as ``consumed_composition`` does.
     """
 
     group: str
@@ -387,6 +403,7 @@ class TracksIndexRow(RunIndexRowBase):
     pair_frames: str = ""
     ids_per_frame: str = ""
     converter_distribution: str = ""
+    table_digest: str = ""
 
 
 TRACKS_INDEX_COLUMNS: Final[list[str]] = [
@@ -412,6 +429,12 @@ _FIRST_FRAME: Final = "first_frame"
 
 _MEDIA_TERM: Final = "media"
 """The term a conversion row's media composition adds to a feature's tracks cell."""
+
+_TABLE_TERM: Final = "table"
+"""The term a row's table digest adds to a feature's tracks cell."""
+
+_TABLE_DIGEST: Final = "table_digest"
+"""The cell of the digest of a table's values, named once likewise."""
 
 _CARRIES_TRACKLETS: Final = "carries_tracklets"
 """The cell recording whether ids follow an animal, named once likewise."""
@@ -2064,6 +2087,57 @@ def backfill_pair_frames(ds: Dataset, *, dry_run: bool = False) -> pd.DataFrame:
     return write_index_file(path, build, dry_run=dry_run)
 
 
+def backfill_table_digests(ds: Dataset, *, dry_run: bool = False) -> pd.DataFrame:
+    """Record the table digest of every row that lacks one.
+
+    The migration path for a dataset indexed before the column existed. Its rows
+    read blank, and a feature over them cannot tell a table written again in place
+    from the one it read. A row is filled when its ``table_digest`` cell is blank
+    and its table can be read, so a table that is missing or unreadable stays
+    blank. A row that holds a digest is not opened again, so a table written
+    again under a row is recorded by the write that replaced the row and not by
+    this. **Decodes every column of each such table**, which takes longer than any
+    other pass over this index.
+
+    The digests are computed before the write, as :func:`_backfill_cell` asks its
+    rule, because reading the tables of a large index takes longer than a producer
+    publishing meanwhile waits for the lock. They are applied as the decision of
+    the write, over the rows it is handed, and a row that changed or was added
+    since it was read keeps its cell. A dry run writes nothing and takes no lock.
+
+    Returns the rows it filled (or would fill), with the measured digests.
+    """
+    path = tracks_index_path(ds)
+    if not path.exists():
+        return empty_tracks_frame()
+    judged = read_tracks_index(ds)
+    digests: dict[tuple[str, ...], str] = {}
+    for position in range(len(judged)):
+        row = judged.iloc[position]
+        if text_cell(row.get(_TABLE_DIGEST)):
+            continue
+        try:
+            digests[_row_cells(judged, position)] = values_digest(
+                ds.resolve_path(text_cell(row["abs_path"]))
+            )
+        except (OSError, ParquetUnreadable):
+            continue
+
+    def build(base: pd.DataFrame) -> IndexBuild[pd.DataFrame]:
+        df = _tracks_frame_of_text(base)
+        filled: list[int] = []
+        for position in range(len(df)):
+            digest = digests.get(_row_cells(df, position))
+            if digest is None:
+                continue
+            df.at[position, _TABLE_DIGEST] = digest
+            filled.append(position)
+        measured = df.loc[filled].reset_index(drop=True)
+        return IndexBuild(df if filled else None, measured)
+
+    return write_index_file(path, build, dry_run=dry_run)
+
+
 def _pair_frames_cell(measures: FrameMeasures) -> str:
     """The ``pair_frames`` cell of *measures*."""
     return NO_IDS if measures.pair_frames is None else str(measures.pair_frames)
@@ -2364,6 +2438,12 @@ class TracksRowDraft:
     A worker that writes a table returns its draft, and the process that owns the
     index writes it, in an order of its choosing. The fields are those of
     :func:`write_tracks_row` after ``ds``, which documents each of them.
+
+    ``table_digest`` is the digest of the table's values
+    (:func:`~mosaic.core.pipeline.parquet_reader.values_digest`), which the
+    process that writes the table computes and the one that commits the row
+    does not: a decode of every column would serialize a run's publication. It is
+    required, so no publisher leaves it out.
     """
 
     run_id: str
@@ -2374,6 +2454,7 @@ class TracksRowDraft:
     std_format: str
     n_rows: int
     carries_tracklets: bool | None
+    table_digest: str
     producer_run_id: str = ""
     source: Path | str = ""
     source_md5: str = ""
@@ -2479,6 +2560,13 @@ def write_tracks_row(
     ``None``. It is recorded as the ``converter_distribution`` cell,
     ``<name> <version>``, and ``None`` records a blank.
 
+    ``table_digest`` is **measured from the table at ``out_path``**, as
+    ``n_keypoints`` is, by the caller's own thread and before the index is
+    locked, and a table that cannot be read records a blank, as it does for the
+    other measured cells. A publisher that stages its tables and commits them in
+    batches builds :class:`TracksRowDraft` itself and passes the digest it measured
+    in its worker (:func:`~mosaic.core.pipeline.staged_tables.staged_table_digest`).
+
     ``records_media`` says whether this producer read the entry's media, which
     the row then records as it stands at the write. A **bridge** read video -- a
     tracker or an inference run opens the entry's media -- so its row records
@@ -2512,6 +2600,7 @@ def write_tracks_row(
         std_format=std_format,
         n_rows=n_rows,
         carries_tracklets=carries_tracklets,
+        table_digest=_digest_or_blank(out_path),
         producer_run_id=producer_run_id,
         source=source,
         source_md5=source_md5,
@@ -2526,6 +2615,20 @@ def write_tracks_row(
         appearance_path=appearance_path,
         converter_origin=converter_origin,
     ).write(ds)
+
+
+def _digest_or_blank(path: Path) -> str:
+    """The digest of the table at *path*, or blank when the file cannot be read.
+
+    Blank is the unknown that :func:`count_keypoints` and :func:`frame_extent` leave
+    for the same reason: the row is about a table written one line earlier, and a
+    file that cannot be opened now is for ``readable_tracks_table`` to report.
+    ``mosaic measure-tracks`` fills the cell once the table can be read.
+    """
+    try:
+        return values_digest(path)
+    except ParquetUnreadable:
+        return ""
 
 
 def write_tracks_rows(
@@ -2773,6 +2876,7 @@ def index_tracks_variant(
                 std_format=std_format,
                 n_rows=read_footer(table).n_rows,
                 carries_tracklets=carries_tracklets,
+                table_digest=values_digest(table),
             )
         )
     _ = write_tracks_rows(ds, drafts)
@@ -2873,6 +2977,7 @@ def _tracks_row(
         pair_frames="" if measures is None else _pair_frames_cell(measures),
         ids_per_frame="" if measures is None else _ids_per_frame_cell(measures),
         converter_distribution=_converter_distribution_cell(draft.converter_origin),
+        table_digest=draft.table_digest,
     )
 
 
@@ -3027,11 +3132,18 @@ def tracks_compositions(
 ) -> dict[tuple[str, str], str]:
     """Per entry, what the tracks tables of *variants* were built from.
 
-    The tracks row already records the source composition its table was converted
-    from, so a downstream feature can compare against that cell instead of digesting
-    the table itself. Content-digesting the parquet would also catch a table edited
-    with its inputs unchanged, at the cost of making a nondeterministic tracker's
-    re-run invalidate everything downstream -- see the deferred issue.
+    The tracks row records the source composition its table was converted from and
+    a digest of the table's own values (:attr:`TracksIndexRow.table_digest`), and
+    this folds both in. The source composition catches a source that moved. The
+    digest catches a table written again from unchanged sources with other values,
+    which no composition shows: a republish, an overwrite, an inference run, a
+    conversion with ``overwrite``. It reads the table's values and not its bytes,
+    so a table written again under another parquet writer or version is not a
+    change, and a nondeterministic tracker whose re-run writes other values is.
+    The two rules for a table that a chained op wrote beside this one: its row
+    records the digest of its own values here, and its ``consumed_composition``
+    folds in a digest of the bytes of the table it was built from, which decides
+    whether the op writes the table again.
 
     A table numbered from a first frame past 0 (:attr:`TracksIndexRow.first_frame`)
     adds it to its cell: a tracker publishes a later sequence of a continuous
@@ -3070,6 +3182,18 @@ def _numbered_composition(row: CellRow) -> str:
     composition as it was, where a tracker's re-run writes new tool output that
     its consumed root covers. A tracker row and a conversion row with a blank
     media cell keep the spelling without the term.
+
+    A row that records a table digest adds ``;table=<digest>`` last, the values of
+    the table itself: a table written again under the same row from unchanged
+    sources, by a republish, an overwrite, an inference run or a conversion, moves
+    the cell whenever its values moved, and a table written again with the same
+    values does not. A row with a digest and no composition is the digest alone,
+    which is a cell a feature can compare, where the bare composition was blank and
+    its consumers undetectable. A row that records no digest, from before the
+    column, keeps the spelling without the term. A chained table's composition
+    already ends in a ``table=`` term of the bytes of its source table
+    (:func:`~mosaic.tracking.ops.chained_tracks.table_composition`), recorded in
+    ``consumed_composition``; this term is of the table the row describes.
     """
     composition = text_cell(row.get("consumed_composition"))
     first_frame = count_cell(row.get(_FIRST_FRAME))
@@ -3078,4 +3202,8 @@ def _numbered_composition(row: CellRow) -> str:
     media = text_cell(row.get("consumed_media_composition"))
     if media and converted_format(text_cell(row.get("producer"))) is not None:
         composition = f"{composition};{_MEDIA_TERM}={media}"
+    digest = text_cell(row.get(_TABLE_DIGEST))
+    if digest:
+        term = f"{_TABLE_TERM}={digest}"
+        composition = f"{composition};{term}" if composition else term
     return composition

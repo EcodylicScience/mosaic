@@ -281,3 +281,58 @@ def test_measure_tracks_apply_writes_the_pair_frames(
     for _, row in read_tracks_index(ds).iterrows():
         assert read_pair_frames(row) == 0
         assert read_ids_per_frame(row) == 1.0
+
+
+def test_measure_tracks_reports_the_table_digests_it_would_record(
+    dataset: tuple[Path, Dataset],
+) -> None:
+    from mosaic.core.pipeline.tracks_index import read_tracks_index
+
+    manifest, ds = dataset
+    payload = invoke_json(["measure-tracks", "-m", str(manifest), "--json"])
+
+    assert payload["table_digests_measured"] == 2
+    assert set(read_tracks_index(ds)["table_digest"]) == {""}, (
+        "a dry run must not write"
+    )
+
+
+def test_measure_tracks_apply_records_each_tables_digest_once(
+    dataset: tuple[Path, Dataset],
+) -> None:
+    from mosaic.core.pipeline.parquet_reader import values_digest
+    from mosaic.core.pipeline.tracks_index import read_tracks_index
+
+    manifest, ds = dataset
+    payload = invoke_json(["measure-tracks", "-m", str(manifest), "--apply", "--json"])
+
+    assert payload["table_digests_measured"] == 2
+    for _, row in read_tracks_index(ds).iterrows():
+        assert row["table_digest"] == values_digest(ds.resolve_path(row["abs_path"]))
+    again = invoke_json(["measure-tracks", "-m", str(manifest), "--apply", "--json"])
+    assert again["table_digests_measured"] == 0
+
+
+def test_measure_tracks_leaves_a_recorded_digest_and_a_missing_table(
+    dataset: tuple[Path, Dataset],
+) -> None:
+    from mosaic.core.pipeline.tracks_index import read_tracks_index
+
+    manifest, ds = dataset
+    rows = read_tracks_index(ds)
+    kept = rows.iloc[0]
+    set_tracks_cell(
+        ds,
+        "table_digest",
+        "recorded",
+        entry=(kept["group"], kept["sequence"]),
+    )
+    ds.resolve_path(rows.iloc[1]["abs_path"]).unlink()
+
+    payload = invoke_json(["measure-tracks", "-m", str(manifest), "--apply", "--json"])
+
+    assert payload["table_digests_measured"] == 0
+    after = read_tracks_index(ds)
+    assert after.loc[
+        after["sequence"] == kept["sequence"], "table_digest"
+    ].tolist() == ["recorded"]

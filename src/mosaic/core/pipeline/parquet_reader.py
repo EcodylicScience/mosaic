@@ -20,6 +20,7 @@ A file that pyarrow cannot read raises :class:`ParquetUnreadable`.
 
 from __future__ import annotations
 
+import hashlib
 import os
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -62,10 +63,23 @@ __all__ = [
     "read_parquet_column_names",
     "release_arrow_memory",
     "summarize_numeric_columns",
+    "values_digest",
+    "VALUES_DIGEST_BATCH_ROWS",
+    "VALUES_DIGEST_HEX",
 ]
 
 DISTINCT_BATCH_ROWS: Final = 65_536
 """The rows :func:`read_distinct` reads at a time."""
+
+VALUES_DIGEST_BATCH_ROWS: Final = 65_536
+"""The rows :func:`values_digest` reads at a time."""
+
+VALUES_DIGEST_HEX: Final = 16
+"""Hex characters of a values digest: 64 bits, as ``MODEL_DIGEST_HEX`` keeps.
+
+A digest here is compared with the digest of the same entry's table at an
+earlier write, never searched for among others, so 64 bits is ample.
+"""
 
 type ArrowKind = Literal["integer", "floating", "boolean", "string", "other"]
 """The family of a column's Arrow type. A dictionary column takes its values' family."""
@@ -577,6 +591,160 @@ def iter_column_batches(
                 name: batch.column(name).to_numpy(zero_copy_only=False)
                 for name in names
             }
+
+
+def values_digest(path: Path) -> str:
+    """Return a digest of the column names, Arrow types and values of the table at *path*.
+
+    The digest reads the table, not the file: it is the same for two files that
+    hold one table under another parquet writer or version, compression, row
+    group size, dictionary encoding or ``created_by``, and under other pandas
+    metadata. It moves with a column's name, Arrow type or value, with the
+    columns' order and with the rows' order. A null is not a value: it differs
+    from an empty string and from zero. A dictionary column digests as its
+    values, and a large string or binary column as its small one. Every NaN is
+    one value. The batches the table is read in do not enter it.
+
+    The table is read once, a column at a time and *VALUES_DIGEST_BATCH_ROWS* rows
+    of it at a time, so the memory of the read is that of one column of a row
+    group and not of the table.
+
+    Args:
+        path: The parquet file.
+
+    Returns:
+        :data:`VALUES_DIGEST_HEX` hex characters.
+
+    Raises:
+        ParquetUnreadable: If pyarrow cannot read the file.
+    """
+    with _reading(path), pq.ParquetFile(path) as parquet:
+        columns = [
+            _ColumnDigest(field.name, field.type) for field in parquet.schema_arrow
+        ]
+        for column in columns:
+            for batch in parquet.iter_batches(
+                batch_size=VALUES_DIGEST_BATCH_ROWS, columns=[column.name]
+            ):
+                column.feed(batch.column(0))
+        rows = parquet.metadata.num_rows
+    whole = hashlib.blake2b(digest_size=VALUES_DIGEST_HEX // 2)
+    whole.update(rows.to_bytes(8, "little"))
+    for column in columns:
+        column.close_into(whole)
+    return whole.hexdigest()
+
+
+class _ColumnDigest:
+    """The digest of one column, fed its batches in order.
+
+    Three streams per column, so that no batch boundary falls inside one: which
+    rows are null, the values of the others, and the bytes of a variable-length
+    value. A fixed-width value is its little-endian bytes, a variable-length
+    one its length and its bytes, and a null contributes the zero of its type.
+    """
+
+    def __init__(self, name: str, arrow_type: pa.DataType) -> None:
+        self.name = name
+        self._type = _canonical_type(arrow_type)
+        self._validity = hashlib.blake2b(digest_size=16)
+        self._values = hashlib.blake2b(digest_size=16)
+        self._bytes = hashlib.blake2b(digest_size=16)
+
+    def feed(self, array: pa.Array) -> None:
+        """Take the next rows of the column."""
+        import numpy as np
+
+        if pa.types.is_dictionary(array.type):
+            array = array.dictionary_decode()
+        if array.null_count:
+            valid = np.asarray(array.is_valid().to_numpy(zero_copy_only=False))
+            self._validity.update(valid.astype(np.uint8).tobytes())
+        else:
+            self._validity.update(b"\x01" * len(array))
+        kind = array.type
+        if pa.types.is_boolean(kind):
+            filled = array.fill_null(False) if array.null_count else array
+            values = np.asarray(filled.to_numpy(zero_copy_only=False))
+            self._values.update(values.astype(np.uint8).tobytes())
+        elif pa.types.is_floating(kind):
+            filled = array.fill_null(0) if array.null_count else array
+            values = np.asarray(filled.to_numpy(zero_copy_only=False))
+            values = np.where(np.isnan(values), np.nan, values)
+            self._values.update(_little_endian(values).tobytes())
+        elif pa.types.is_integer(kind) or pa.types.is_temporal(kind):
+            unsigned = array.view(_unsigned_of_width(kind))
+            filled = unsigned.fill_null(0) if unsigned.null_count else unsigned
+            values = np.asarray(filled.to_numpy(zero_copy_only=False))
+            self._values.update(_little_endian(values).tobytes())
+        elif (
+            pa.types.is_string(kind)
+            or pa.types.is_large_string(kind)
+            or pa.types.is_binary(kind)
+            or pa.types.is_large_binary(kind)
+        ):
+            self._feed_bytes(array.cast(pa.large_binary()))
+        else:
+            for value in array.to_pylist():
+                self._bytes.update(repr(value).encode() + b"\x00")
+
+    def _feed_bytes(self, array: pa.Array) -> None:
+        """Take the rows of a large binary array: each length, then the bytes."""
+        import numpy as np
+
+        filled = (
+            array.fill_null(pa.scalar(b"", pa.large_binary()))
+            if array.null_count
+            else array
+        )
+        lengths = np.asarray(
+            pc.call_function("binary_length", [filled]).to_numpy(zero_copy_only=False),
+            dtype="<i8",
+        )
+        self._values.update(lengths.tobytes())
+        _, offsets_buffer, data_buffer = filled.buffers()
+        if data_buffer is None or not len(filled):
+            return
+        offsets = np.frombuffer(offsets_buffer, dtype="<i8")[
+            filled.offset : filled.offset + len(filled) + 1
+        ]
+        self._bytes.update(memoryview(data_buffer)[int(offsets[0]) : int(offsets[-1])])
+
+    def close_into(self, whole: Any) -> None:
+        """Add the column's name, type and the three streams to *whole*."""
+        for part in (self.name, self._type):
+            encoded = part.encode()
+            whole.update(len(encoded).to_bytes(8, "little"))
+            whole.update(encoded)
+        for stream in (self._validity, self._values, self._bytes):
+            whole.update(stream.digest())
+
+
+def _canonical_type(arrow_type: pa.DataType) -> str:
+    """The name of *arrow_type* that two writers of one table agree on.
+
+    A dictionary column is named for its values, and a large string or binary
+    column for the small one.
+    """
+    if pa.types.is_dictionary(arrow_type):
+        return _canonical_type(arrow_type.value_type)
+    if pa.types.is_large_string(arrow_type):
+        return str(pa.string())
+    if pa.types.is_large_binary(arrow_type):
+        return str(pa.binary())
+    return str(arrow_type)
+
+
+def _unsigned_of_width(arrow_type: pa.DataType) -> pa.DataType:
+    """The unsigned integer type of the width of the fixed-width *arrow_type*."""
+    return {8: pa.uint8(), 16: pa.uint16(), 32: pa.uint32(), 64: pa.uint64()}[
+        arrow_type.bit_width
+    ]
+
+
+def _little_endian(values: npt.NDArray[Any]) -> npt.NDArray[Any]:
+    """*values* with little-endian bytes, whatever the host's order."""
+    return values.astype(values.dtype.newbyteorder("<"), copy=False)
 
 
 def release_arrow_memory() -> None:

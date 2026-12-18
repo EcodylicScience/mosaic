@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Final
 import pandas as pd
 
 from mosaic.core.helpers import make_entry_key
+from mosaic.core.pipeline.parquet_reader import values_digest
 from mosaic.core.pipeline.staged_tables import StagedTrackTable, stage_table
 from mosaic.core.pipeline.tracks_index import TracksRowDraft
 
@@ -59,6 +60,7 @@ def staged_track_table(
             std_format="trex_v2",
             n_rows=3,
             carries_tracklets=None,
+            table_digest=values_digest(staged),
             source_md5=str(value),
         ),
     )
