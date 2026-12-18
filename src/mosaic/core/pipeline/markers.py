@@ -63,8 +63,10 @@ from __future__ import annotations
 
 import datetime
 import functools
+import hashlib
 import os
 import secrets
+from collections.abc import Callable
 from pathlib import Path
 from typing import Final, Literal, TypeVar, final
 
@@ -112,6 +114,7 @@ __all__ = [
     "read_inflight",
     "read_phase_marker",
     "refresh_inflight",
+    "take_over",
     "write_inflight",
     "write_phase_marker",
 ]
@@ -301,6 +304,9 @@ class InflightMarker(BaseModel):
         host: Machine that wrote it, so a stale-claim message can name it.
         pid: Process that wrote it.
         phase: Phase in progress, when known.
+        boot_id: The boot of the host that wrote it
+            (:func:`current_boot_id`), ``""`` when unread or when the claim
+            predates the field.
         started_at: ISO-8601 UTC timestamp of the claim.
         expires_at: ISO-8601 UTC instant after which the claim is void. Written
             by whoever created it (see the module docstring).
@@ -313,6 +319,7 @@ class InflightMarker(BaseModel):
     host: str = ""
     pid: int = 0
     phase: PhaseName | None = None
+    boot_id: str = ""
     started_at: str = ""
     expires_at: str = ""
 
@@ -473,6 +480,126 @@ def _create_then_fill(path: Path, text: str) -> bool:
     return True
 
 
+_TAKEOVER_TOKEN_PREFIX: Final = f"{INFLIGHT_MARKER_NAME.removesuffix('.json')}.taken-"
+_PROCESS_DIGEST_BYTES: Final = 6
+
+
+def _process_digest(marker: InflightMarker) -> str:
+    """Name the process that wrote *marker*: its host, pid, boot and claim time."""
+    fields = (marker.host, str(marker.pid), marker.boot_id, marker.started_at)
+    return hashlib.blake2b(
+        "\0".join(fields).encode("utf-8"), digest_size=_PROCESS_DIGEST_BYTES
+    ).hexdigest()
+
+
+def _takeover_token_path(work_dir: Path, dead: InflightMarker) -> Path:
+    """Return the token that the takeover of *dead*'s claim must create.
+
+    The name carries the execution id and the process digest. Processes of one
+    execution id follow each other, so a name keyed by the id alone would leave
+    a second death of that id untakeable.
+    """
+    name = f"{_TAKEOVER_TOKEN_PREFIX}{dead.execution_id}.{_process_digest(dead)}"
+    return work_dir / name
+
+
+def _create_takeover_token(
+    work_dir: Path, dead: InflightMarker, creator: InflightMarker
+) -> bool:
+    return create_exclusive(
+        _takeover_token_path(work_dir, dead), creator.model_dump_json(indent=2)
+    )
+
+
+def _take_token(
+    work_dir: Path,
+    dead: InflightMarker,
+    me: InflightMarker,
+    creator_never_claimed: Callable[[InflightMarker], bool] | None,
+) -> bool:
+    """Create the token of *dead*'s takeover for *me*, or report that it is held.
+
+    A token whose creator ended or died without taking the claim is taken over
+    through a token that names that creator's process. The token of *dead* then
+    names *me*, in one atomic replace, so that a later death of *me* can be taken
+    over through it in turn.
+    """
+    if _create_takeover_token(work_dir, dead, me):
+        return True
+    token = _takeover_token_path(work_dir, dead)
+    creator = _load(token, InflightMarker)
+    if creator is None or creator_never_claimed is None:
+        return False
+    if not creator_never_claimed(creator):
+        return False
+    held = read_inflight(work_dir)
+    if held is not None and _process_digest(held) != _process_digest(dead):
+        return False
+    if not _create_takeover_token(work_dir, creator, me):
+        return False
+    _store(token, me)
+    return True
+
+
+def take_over(
+    work_dir: Path,
+    dead: InflightMarker,
+    me: InflightMarker,
+    *,
+    creator_never_claimed: Callable[[InflightMarker], bool] | None = None,
+) -> InflightState:
+    """Replace *dead*'s claim on *work_dir* with *me*, if no other taker does.
+
+    A takeover first creates ``.mosaic-inflight.taken-<execution id>.<process>``
+    exclusively, where ``<process>`` is a digest of *dead*'s host, pid, boot and
+    claim time. Only the token's creator removes the dead marker and creates its
+    own claim, because a read of the marker can be stale and two takers that both
+    unlink it would both win. A taker that finds the token reads the claim as
+    ``live``.
+
+    A creator whose own create of the claim loses reads the claim as ``live``. It
+    removes its token only when the winning marker names *dead*'s process, which
+    is the holder, read dead, resumed. Any other winner leaves the token, so that
+    a taker with a stale view finds a token instead of creating one and unlinking
+    the winner's claim.
+
+    A token stays through a release, and sweep removes it with the directory,
+    because a taker whose view is stale must find it. This function removes a
+    token in the one case above, and rewrites one in place when it replaces the
+    creator of a token that never took the claim, which keeps a later death of
+    the new creator takeable through the same token.
+
+    Args:
+        work_dir: The claimed directory.
+        dead: The claim read as held by a dead process.
+        me: The claim to hold instead. Its host, pid, boot and execution id fill
+            the token.
+        creator_never_claimed: Whether the creator of a token that is already
+            there ended or died without taking the claim, which is not whether
+            it ended. A creator that took the claim and finished, or died, is
+            no one a takeover replaces, and a taker that treated it so would
+            unlink the claim of whoever holds the directory since. The caller
+            answers from durable evidence, such as the creator's run-log and
+            its generation records, and never from a read of the marker, which
+            can be stale. When it answers true and the directory's claim still
+            names *dead*'s process or none, the token is taken over through a
+            token that names the creator's process. ``None`` leaves every token
+            with its creator.
+
+    Returns:
+        ``mine`` when *me* holds the claim, ``live`` otherwise.
+    """
+    if not _take_token(work_dir, dead, me, creator_never_claimed):
+        return "live"
+    inflight_marker_path(work_dir).unlink(missing_ok=True)
+    if try_create_inflight(work_dir, me):
+        return "mine"
+    winner = read_inflight(work_dir)
+    if winner is not None and _process_digest(winner) == _process_digest(dead):
+        _takeover_token_path(work_dir, dead).unlink(missing_ok=True)
+    return "live"
+
+
 def clear_inflight(work_dir: Path, *, execution_id: str = "") -> None:
     """Release the claim on *work_dir*. Belongs in a ``finally``.
 
@@ -515,6 +642,7 @@ def new_inflight(
         host=host,
         pid=pid,
         phase=phase,
+        boot_id=current_boot_id(),
         started_at=now_iso(),
         expires_at=inflight_expiry(idle_seconds),
     )
