@@ -230,10 +230,9 @@ concurrent writers. A machine can read an index that another machine replaced as
 older version, and write it back without that machine's rows. Nothing reports it.
 Concurrent writers on several NFS clients are not safe: write to such a dataset from one
 machine at a time, or run the writers in [attempt mode](#writers-on-several-machines),
-where each records its index rows in a file of its own and a commit applies them. A
-Slurm array, or any set of jobs on several machines, uses attempt mode. mosaic-queue
-runs its Kubernetes and Slurm jobs that way, and it is the recommended way to run on a
-cluster.
+where each records its index rows in a file of its own and a commit applies them.
+Attempt mode is experimental in this release and has known losses that nothing reports
+(see [Writers on several machines](#writers-on-several-machines)).
 
 Upgrade every process that writes a dataset before running them at once. On a local disk
 and on GPFS, the `flock` of an earlier release and the record lock do not exclude each
@@ -274,6 +273,24 @@ job is in attempt mode when `MOSAIC_ROWS_BATCH` names a batch, or `mosaic run` i
 `--rows-batch NAME`. The name holds 1 to 100 characters of `A-Z`, `a-z`, `0-9`, `.`, `_`
 and `-`, and every job of one array uses the same one. Run ids and outputs are the same
 with and without it.
+
+!!! warning "Attempt mode is experimental"
+    Attempt mode (`--rows-batch`, `--after-batch`, `mosaic runs commit` and
+    `MOSAIC_ROWS_BATCH`) is outside the compatibility promise: its options, run-log
+    events and files under `.mosaic/rows/` may change in the next release. It has known
+    losses that nothing reports:
+
+    - A commit does not report the entries a killed or cancelled job was computing or
+      never started. A job run again under the batch skips, for 30 minutes after the
+      kill, an entry the killed job held, and the commit does not report that either.
+    - A job whose execution id is the batch's name commits the batch alone when it ends,
+      and the other jobs' rows are never applied. Give a batch of several jobs a name
+      that is none of its jobs' execution ids, as `$SLURM_ARRAY_JOB_ID` is.
+    - A job after `--after-batch` checks the commit's result, then plans from plain
+      reads, which on a network mount can return an older index.
+
+    Before the next step, compare the committed index with the entries the batch was
+    given.
 
 The rows wait in `.mosaic/rows/<batch>/` until the commit, so an index appears with its
 first committed rows, and a run that reads the index before then does not see them. Pin

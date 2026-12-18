@@ -613,10 +613,21 @@ default golden goes from `0.2-f65505be41` to `0.2-26c63038e2`.
 
 No run id and no output moves. `MOSAIC_ROWS_BATCH`, `MOSAIC_AFTER_BATCHES`,
 `MOSAIC_ROWS_TASK` and `MOSAIC_VISIBILITY_LIMIT_SECONDS` enter no `Params` field,
-payload function or output, and every golden is unchanged. Jobs on several machines can
-now write one dataset without dropping rows. A job without `MOSAIC_ROWS_BATCH` writes as
-before, except to an index that has a generation record, and except for the failure
-records, the staged tables and the caching CIFS mount below.
+payload function or output, and every golden is unchanged. A job without
+`MOSAIC_ROWS_BATCH` writes as before, except to an index that has a generation record,
+and except for the failure records, the staged tables and the caching CIFS mount below.
+
+Attempt mode (`--rows-batch`, `--after-batch`, `mosaic runs commit` and
+`MOSAIC_ROWS_BATCH`) lets jobs on several machines write one dataset. It is experimental
+in this release and outside the compatibility promise: its options, run-log events and
+files under `.mosaic/rows/` may change in the next release. Its known losses, each
+unreported: a commit does not report the entries a killed or cancelled attempt was
+computing or never started, nor an entry a rerun skipped as held by the killed attempt
+(its claim reads live for 30 minutes); a job whose execution id is the name of a batch
+of several jobs commits the batch alone when it ends, and the other jobs' rows are never
+applied; and a job after `--after-batch` checks the commit's result and then plans from
+plain reads, which on a network mount can return an older index. Before the next step,
+compare the committed index with the entries the batch was given.
 
 - Added: `mosaic runs commit --batch NAME` applies the rows of a batch of attempts to the
   indexes they name. `--attempt EXECUTION_ID` (repeatable) names the attempts, in the
@@ -696,8 +707,9 @@ records, the staged tables and the caching CIFS mount below.
   and the API.
 - Added: every producer that writes a row for each entry marks the entry as `rowed`
   once it owes the row, `convert-tracks`, `resample-tracks`, `assign-arenas`,
-  `assign-identities` and `convert-labels` included, so a commit reports the entries
-  whose rows a killed attempt lost. Marking an entry `rowed` before the attempt names
+  `assign-identities` and `convert-labels` included, so a commit reports a marked entry
+  whose row a killed attempt lost. An entry the attempt never marked is not reported
+  (see the known losses above). Marking an entry `rowed` before the attempt names
   its run raises `RuntimeError` in attempt mode.
 - Added: the recorder of an attempt belongs to the context of its job, so two jobs in
   two threads of one process, such as a notebook or the MCP server, record into their

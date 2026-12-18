@@ -1979,6 +1979,13 @@ project directory, or `mosaic agent install --desktop` for Claude Desktop
   dropped entries before the next step (a plain `mosaic run` after `--after-batch`
   prints those in its scope on standard error and goes on)
   (https://ecodylicscience.github.io/mosaic/dataset/#writers-on-several-machines).
+  Attempt mode is experimental and its losses go unreported: a commit misses the
+  entries a killed or cancelled job was computing or never started, and an entry a
+  rerun skipped as held within 30 minutes of the kill; a job whose execution id is the
+  name of a batch of several jobs commits the batch alone; a job after `--after-batch`
+  can plan from an older index on a network mount. Give a batch of several jobs a name
+  that is none of their execution ids, and before the next step compare the committed
+  index with the entries the batch was given.
 - **Mosaic is 0.x.** Interfaces, feature names and on-disk layouts may change. Record
   the `mosaic-behavior` version with every result, read the changelog
   (https://github.com/EcodylicScience/mosaic/blob/main/CHANGELOG.md) after an update,
