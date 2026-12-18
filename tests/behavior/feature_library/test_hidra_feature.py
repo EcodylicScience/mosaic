@@ -657,19 +657,26 @@ def test_a_row_written_before_the_cell_existed_is_predicted_again_once(
 
 
 def test_a_run_reads_a_media_scale_only_when_it_asks_for_one(
-    placement: dict[str, object],
+    tmp_path: Path, fake: _FakePredict, placement: dict[str, object]
 ) -> None:
+    dataset = _calibrated_dataset(tmp_path, {"s1": 0.05})
+    unrecorded = _stored_producer(
+        dataset,
+        ScaleToCm(params={"mode": "convert", "cm_per_pixel": 0.05}),
+        record=False,
+    )
+    pixels = _stored_producer(dataset, TrajectorySmooth(), record=True)
     unset = HidraFeature(params=_params(placement, pix_per_cm=None))
     stated = HidraFeature(params=_params(placement, pix_per_cm=20.0))
+    unset.bind_dataset(dataset)
 
     assert unset.reads_media_scale(ResolvedScope())
     assert not stated.reads_media_scale(ResolvedScope())
     assert not unset.reads_media_scale(
         ResolvedScope(track_spaces=frozenset({"plane_cm"}))
     )
-    assert not unset.reads_media_scale(
-        ResolvedScope(feature_inputs=(("scale-to-cm", "0.1-abc"),))
-    )
+    assert not unset.reads_media_scale(_scope_over(unrecorded))
+    assert unset.reads_media_scale(_scope_over(pixels))
 
 
 # --- the values --------------------------------------------------------------
