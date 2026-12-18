@@ -1085,8 +1085,8 @@ are in `graph/AGENTS.md`.
   `extract-frames`, whose shards run at once under one run id, claims each camera
   through `held_entries` and leaves a camera another live execution holds to it,
   because a claim on the run root would refuse every shard but one.
-- A claim belongs to a process, not to an execution id: `refresh_inflight` compares
-  the execution id, host, pid, boot and claim time (`same_process`), restores an absent
+- A claim belongs to a process, not to an execution id: `refresh_inflight` compares the
+  execution id, host, pid, boot and claim time (`same_process`), restores an absent
   claim only by an exclusive create, and never while a takeover token names the
   refreshing process. A tracker run holds each entry through `holding_entry`: a timer
   re-stamps the claim every `INFLIGHT_REFRESH_SECONDS` for the whole entry, a claim
@@ -1095,17 +1095,20 @@ are in `graph/AGENTS.md`.
   checks it before it records a row and ends a lost entry `held_by`
   (`tests/core/pipeline/test_lost_claim.py`). A tracker names a phase on its claim
   through `claim`, which takes the entry's held claim. `release_entry` clears a claim
-  only when it names the releasing process. Every other holder does the same through
-  `holding_entry`, `holding_entries` (several claims, one timer, no token when the tool
-  serves them all) or `held_export` and `held_entries`, which yield holds: `infer-pose`,
-  `predict-frames`, `rebuild-lmt-events`, `select-frames`, `extract-frames`
-  (`require_claim` in its worker), `preprocess`, the two exports and the TREx
-  conversion slot. A holder calls `hold.require()` before it removes anything of
-  its entry, before it starts a tool that writes beside it, before each rename that
-  publishes and before each row, and leaves what a taken claim's directory holds,
-  such as a partial, a staging tree or a shared work directory, to its taker. A
-  tool that serves several entries stops only once every one of them is taken
-  (`tests/core/pipeline/test_lost_claim.py`).
+  only when it names the releasing process. The commit's batch claim names the commit
+  run-log's execution id, so a restart judges the killed commit's claim by its process
+  and run-log, and a commit releases the claim only while it names its own process
+  (`tests/core/pipeline/test_commit_claim.py`).
+  Every other holder does the same through `holding_entry`, `holding_entries` (several
+  claims, one timer, no token when the tool serves them all) or `held_export` and
+  `held_entries`, which yield holds: `infer-pose`, `predict-frames`,
+  `rebuild-lmt-events`, `select-frames`, `extract-frames` (`require_claim` in its
+  worker), `preprocess`, the two exports and the TREx conversion slot. A holder calls
+  `hold.require()` before it removes anything of its entry, before it starts a tool that
+  writes beside it, before each rename that publishes and before each row, and leaves
+  what a taken claim's directory holds, such as a partial, a staging tree or a shared
+  work directory, to its taker. A tool that serves several entries stops only once every
+  one of them is taken (`tests/core/pipeline/test_lost_claim.py`).
 - Outside `Pipeline.clean`, a whole feature run is removed only through
   `remove_feature_run` (`feature_run_removal.py`): an intent record with the run's
   `params.json` in the cleanup's run-log, then the index rows, then the directory,

@@ -158,7 +158,7 @@ from mosaic.runlog import (
     run_log_path,
 )
 
-from .entry_claim import RunRootHeld, claim_run_root, kept_claimed
+from .entry_claim import RunRootHeld, claim_run_root, kept_claimed, release_entry
 from .error_kind import ClassifiedError, ErrorKind
 from .generations import (
     AppliedRange,
@@ -175,7 +175,6 @@ from .generations import (
 )
 from .index_commit import forget_applied_pending
 from .job import JobContext, job_context
-from .markers import clear_inflight
 from .process_liveness import last_process_liveness
 from .refusal import Refusal
 from .row_families import (
@@ -823,12 +822,19 @@ def _rows_file_of(base_dir: Path, batch: str, text: str) -> str:
 def _commit_claim(ds: Dataset, batch: str) -> Generator[bool]:
     """Hold the claim on the commit of *batch* for the block.
 
+    The claim names ``commit_execution_id(batch)``, so the liveness rules read
+    a holder from the commit run-log. A killed commit's claim is taken at once
+    on its own host and, on another, once its run-log has been silent for the
+    liveness window. A restart shares the id and not the process, so it judges
+    the killed commit's claim as a holder's. The claim is released only when
+    it still names this process.
+
     Yields:
         ``True`` while this call holds the claim, ``False`` at once when another
         live commit of the batch holds it.
     """
     directory = commit_claim_directory(ds.base_dir, batch)
-    claimant = new_execution_id()
+    claimant = commit_execution_id(batch)
     directory.mkdir(parents=True, exist_ok=True)
     try:
         marker = claim_run_root(
@@ -841,7 +847,7 @@ def _commit_claim(ds: Dataset, batch: str) -> Generator[bool]:
         with kept_claimed(directory, marker, CLAIM_IDLE_SECONDS):
             yield True
     finally:
-        clear_inflight(directory, execution_id=claimant)
+        release_entry(directory, claimant)
 
 
 def _finished_outcome(
