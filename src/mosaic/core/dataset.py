@@ -9661,7 +9661,12 @@ class Dataset:
         return write_index_file(out_csv, calibrate, dataset_dir=self.base_dir)
 
     def media_calibration(
-        self, group: str, sequence: str, camera: str | None = None
+        self,
+        group: str,
+        sequence: str,
+        camera: str | None = None,
+        *,
+        rows: Sequence[Mapping[str, str]] | None = None,
     ) -> float | None:
         """The ``cm_per_pixel`` recorded for *(group, sequence)*, or ``None``.
 
@@ -9673,6 +9678,9 @@ class Dataset:
             sequence: The sequence.
             camera: The camera whose rows to read. ``None`` reads every camera,
                 which must then record one scale.
+            rows: The media index records, as :meth:`read_media_index` returns
+                them. ``None`` reads the index. A caller that asks for many
+                sequences passes them once.
 
         Raises:
             ValueError: If one camera's rows record two scales, or *camera* is
@@ -9680,7 +9688,7 @@ class Dataset:
                 camera of one sequence has one scale.
         """
         by_camera: dict[str, set[str]] = {}
-        for row in self.read_media_index():
+        for row in self.read_media_index() if rows is None else rows:
             row_camera = read_link_cell(row, "camera")
             if (
                 read_link_cell(row, "group") != group

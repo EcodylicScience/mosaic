@@ -75,7 +75,9 @@ result = ds.run_feature(hidra)
   run id. Each row records the scale its entry read, so after you change or clear it,
   the next run predicts that entry again under the same run id and the inventory
   reports the run `complete-but-drifted`. A run from before the toolkit recorded it
-  predicts each media-scaled entry again once.
+  gains the record, and predicts each media-scaled entry again once, only when you run
+  `hidra` directly with `mosaic run` or `run_feature`. A recipe that serves it does
+  not notice a later recalibration.
   Unset is refused for tracks already in centimeters, such as a `trex_v1` table or the
   `convert` output of `scale-to-cm`, and for tracks read from another feature's run
   stored before runs recorded the unit of their output, which may be `scale-to-cm`'s.

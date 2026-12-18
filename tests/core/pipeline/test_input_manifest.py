@@ -978,97 +978,137 @@ def test_an_entry_that_loses_its_rows_goes_to_on_rows_missing_and_iteration_goes
 
 
 def test_an_input_part_of_two_blank_halves_and_no_state_is_blank() -> None:
-    assert input_part("", "", "", "") == ""
+    assert input_part("", "", "", "", "") == ""
 
 
 def test_an_input_part_without_a_state_is_its_two_halves() -> None:
-    assert input_part("own", "inherited", "", "") == "own/inherited"
-    assert input_part("own", "", "", "") == "own/"
-    assert input_part("", "inherited", "", "") == "/inherited"
+    assert input_part("own", "inherited", "", "", "") == "own/inherited"
+    assert input_part("own", "", "", "", "") == "own/"
+    assert input_part("", "inherited", "", "", "") == "/inherited"
 
 
 def test_an_input_part_with_a_state_leads_with_it() -> None:
-    assert input_part("own", "inherited", "model=d1", "") == "model=d1|own/inherited"
-    assert input_part("", "", "d1", "") == "d1|/"
+    assert (
+        input_part("own", "inherited", "model=d1", "", "") == "model=d1|own/inherited"
+    )
+    assert input_part("", "", "d1", "", "") == "d1|/"
 
 
 def test_an_input_part_with_a_join_leads_with_the_keys() -> None:
-    assert input_part("own", "inherited", "", "arena") == "join=arena;own/inherited"
-    assert input_part("", "", "", "bin_end,bin_start") == "join=bin_end,bin_start;/"
+    assert input_part("own", "inherited", "", "arena", "") == "join=arena;own/inherited"
+    assert input_part("", "", "", "bin_end,bin_start", "") == "join=bin_end,bin_start;/"
 
 
 def test_an_input_part_of_a_join_alone_is_not_blank() -> None:
-    assert input_part("", "", "", "arena") == "join=arena;/"
+    assert input_part("", "", "", "arena", "") == "join=arena;/"
 
 
 def test_an_input_part_with_a_join_and_a_state_leads_with_the_join() -> None:
-    part = input_part("own", "inherited", "model=d1", "arena")
+    part = input_part("own", "inherited", "model=d1", "arena", "")
 
     assert part == "join=arena;model=d1|own/inherited"
 
 
 def test_an_input_part_with_a_blank_join_is_the_part_without_one() -> None:
-    assert input_part("own", "inherited", "model=d1", "") == "model=d1|own/inherited"
-    assert input_part("", "", "", "") == ""
+    assert (
+        input_part("own", "inherited", "model=d1", "", "") == "model=d1|own/inherited"
+    )
+    assert input_part("", "", "", "", "") == ""
 
 
 def test_a_part_with_a_join_in_a_nested_part_keeps_the_prefix_of_each_level() -> None:
-    inner = input_part("a", "", "", "arena")
-    outer = input_part("b", inner, "", "bin_end,bin_start")
+    inner = input_part("a", "", "", "arena", "")
+    outer = input_part("b", inner, "", "bin_end,bin_start", "")
 
     assert inner == "join=arena;a/"
     assert outer == "join=bin_end,bin_start;b/join=arena;a/"
-    assert outer != input_part("b", inner, "", "")
-    assert input_part("b", inner, "", "") != input_part("b", "a/", "", "arena")
+    assert outer != input_part("b", inner, "", "", "")
+    assert input_part("b", inner, "", "", "") != input_part("b", "a/", "", "arena", "")
 
 
 def test_parts_that_differ_in_where_the_state_begins_differ() -> None:
-    inherited_state = input_part("a", "b|c/d", "", "")
-    own_state = input_part("b", "c/d", "a", "")
+    inherited_state = input_part("a", "b|c/d", "", "", "")
+    own_state = input_part("b", "c/d", "a", "", "")
 
     assert inherited_state == "a/b|c/d"
     assert own_state == "a|b/c/d"
     assert inherited_state != own_state
-    assert input_part("a", "b/s", "", "") != input_part("a", "b", "s", "")
+    assert input_part("a", "b/s", "", "", "") != input_part("a", "b", "s", "", "")
 
 
 def test_parts_that_differ_in_where_the_join_begins_differ() -> None:
-    inherited_join = input_part("a", "join=k;b/", "", "")
-    own_join = input_part("a", "b/", "", "k")
+    inherited_join = input_part("a", "join=k;b/", "", "", "")
+    own_join = input_part("a", "b/", "", "k", "")
 
     assert inherited_join == "a/join=k;b/"
     assert own_join == "join=k;a/b/"
     assert inherited_join != own_join
 
 
+def test_an_input_part_with_a_media_scale_leads_with_the_cell() -> None:
+    cell = "cm_per_pixel=0.25"
+
+    assert input_part("own", "inherited", "", "", cell) == (
+        "media_scale=cm_per_pixel=0.25;own/inherited"
+    )
+    assert input_part("", "", "", "", cell) == "media_scale=cm_per_pixel=0.25;/"
+    assert input_part("own", "inherited", "model=d1", "arena", cell) == (
+        "media_scale=cm_per_pixel=0.25;join=arena;model=d1|own/inherited"
+    )
+
+
+def test_an_input_part_with_a_blank_media_scale_is_the_part_without_one() -> None:
+    assert input_part("own", "inherited", "model=d1", "arena", "") == (
+        "join=arena;model=d1|own/inherited"
+    )
+    assert input_part("", "", "", "", "") == ""
+
+
+def test_two_media_scales_give_two_parts() -> None:
+    first = input_part("own", "", "", "", "cm_per_pixel=0.25")
+    second = input_part("own", "", "", "", "cm_per_pixel=0.5")
+
+    assert first != second
+    assert first != input_part("own", "", "", "", "")
+
+
+def test_parts_that_differ_in_where_the_media_scale_begins_differ() -> None:
+    cell = "cm_per_pixel=0.25"
+    inherited = input_part("a", f"media_scale={cell};b/", "", "", "")
+    own = input_part("a", "b/", "", "", cell)
+
+    assert inherited == f"a/media_scale={cell};b/"
+    assert own == f"media_scale={cell};a/b/"
+    assert inherited != own
+
+
 def test_every_input_part_over_a_small_alphabet_is_its_own_spelling() -> None:
-    """No two ``(own, inherited, state, join)`` tuples give one part, at two depths."""
+    """No two ``(own, inherited, state, join, scale)`` tuples give one part."""
     halves = ("", "a", "b")
     states = ("", "s", "t")
     joins = ("", "k", "k,l")
+    scales = ("", "cm_per_pixel=0.5", "cm_per_pixel=unrecorded")
     inherited = {""}
     for _ in range(2):
         inherited |= {
-            input_part(own, deeper, state, join)
+            input_part(own, deeper, state, join, scale)
             for own in halves
             for deeper in inherited
             for state in states
             for join in joins
+            for scale in scales
         }
-    spelled: dict[str, tuple[str, str, str, str]] = {}
+    spelled: dict[str, tuple[str, str, str, str, str]] = {}
     for own in halves:
         for deeper in sorted(inherited):
             for state in states:
                 for join in joins:
-                    part = input_part(own, deeper, state, join)
-                    if not (own or deeper or state or join):
-                        continue
-                    assert spelled.setdefault(part, (own, deeper, state, join)) == (
-                        own,
-                        deeper,
-                        state,
-                        join,
-                    )
+                    for scale in scales:
+                        part = input_part(own, deeper, state, join, scale)
+                        if not (own or deeper or state or join or scale):
+                            continue
+                        key = (own, deeper, state, join, scale)
+                        assert spelled.setdefault(part, key) == key
 
 
 def test_build_manifest_and_the_current_cells_give_equal_input_parts(
@@ -1087,7 +1127,7 @@ def test_build_manifest_and_the_current_cells_give_equal_input_parts(
         consumed_model_state="model=d1",
     )
     _, scope = build_manifest(ds, Inputs((Result(feature="up", run_id=upstream),)))
-    expected = input_part("own", "inherited", "model=d1", "")
+    expected = input_part("own", "inherited", "model=d1", "", "")
     assert scope.input_root_compositions == {entry: expected for entry in pairs}
     run_params = RunParams.model_validate(
         {"_inputs": [{"feature": "up", "run_id": upstream}]}
@@ -1098,7 +1138,7 @@ def test_build_manifest_and_the_current_cells_give_equal_input_parts(
         ds,
         "stateless",
         pairs,
-        consumed_input_composition=input_part("own", "inherited", "", ""),
+        consumed_input_composition=input_part("own", "inherited", "", "", ""),
     )
 
     assert drifted_entries(ds, "served", served, run_params) == ()
@@ -1120,7 +1160,7 @@ def test_an_upstream_row_that_joined_a_summary_key_leads_its_part_with_it(
         consumed_summary_join="arena",
     )
     _, scope = build_manifest(ds, Inputs((Result(feature="up", run_id=upstream),)))
-    expected = input_part("own", "inherited", "", "arena")
+    expected = input_part("own", "inherited", "", "arena", "")
     assert scope.input_root_compositions == {entry: expected for entry in pairs}
     assert expected == "join=arena;own/inherited"
     run_params = RunParams.model_validate(
@@ -1132,7 +1172,40 @@ def test_an_upstream_row_that_joined_a_summary_key_leads_its_part_with_it(
         ds,
         "before",
         pairs,
-        consumed_input_composition=input_part("own", "inherited", "", ""),
+        consumed_input_composition=input_part("own", "inherited", "", "", ""),
+    )
+
+    assert drifted_entries(ds, "served", served, run_params) == ()
+    assert drifted_entries(ds, "before", before, run_params) == tuple(pairs)
+
+
+def test_an_upstream_row_that_read_a_media_scale_leads_its_part_with_it(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    pairs = [("g1", "s1"), ("g1", "s2")]
+    upstream = _setup_feature(
+        ds,
+        "up",
+        pairs,
+        consumed_roots="media_raw",
+        consumed_composition="own",
+        consumed_input_composition="inherited",
+        consumed_media_scale="cm_per_pixel=0.25",
+    )
+    _, scope = build_manifest(ds, Inputs((Result(feature="up", run_id=upstream),)))
+    expected = input_part("own", "inherited", "", "", "cm_per_pixel=0.25")
+    assert scope.input_root_compositions == {entry: expected for entry in pairs}
+    run_params = RunParams.model_validate(
+        {"_inputs": [{"feature": "up", "run_id": upstream}]}
+    )
+
+    served = _setup_feature(ds, "served", pairs, consumed_input_composition=expected)
+    before = _setup_feature(
+        ds,
+        "before",
+        pairs,
+        consumed_input_composition=input_part("own", "inherited", "", "", ""),
     )
 
     assert drifted_entries(ds, "served", served, run_params) == ()
@@ -1286,8 +1359,8 @@ def test_a_declared_step_builds_the_inputs_cells_over_the_entries_of_input_0(
 ) -> None:
     ds = MockDataset(tmp_path)
     inputs = _cell_inputs(ds)
-    first_part = input_part("own-a", "", "", "")
-    second_part = input_part("own-b", "", "", "")
+    first_part = input_part("own-a", "", "", "", "")
+    second_part = input_part("own-b", "", "", "", "")
 
     _, declared = build_manifest(_dataset(ds), inputs, join=InputJoin())
     _, undeclared = build_manifest(_dataset(ds), inputs)

@@ -499,3 +499,106 @@ def test_a_pipeline_rerun_recomputes_the_recalibrated_entry(tmp_path: Path) -> N
 
     assert after["seq_a"] != before["seq_a"]
     assert after["seq_b"] == before["seq_b"]
+
+
+# --- a feature that reads the converted output ---------------------------------
+
+SPEED_RECIPE: dict[str, object] = {
+    "schema_version": 1,
+    "name": "speeds in centimeters",
+    "steps": [
+        CONVERT_RECIPE["steps"][0],  # pyright: ignore[reportIndexIssue]
+        {
+            "id": "speed",
+            "type": "feature",
+            "feature": "speed-angvel",
+            "inputs": [{"step": "convert"}],
+        },
+    ],
+}
+
+
+def _stems(ds: Dataset, run_id: str | None) -> dict[str, int]:
+    """The modification time of each output of the run *run_id*, by file stem."""
+    root = Path(ds.get_root("features"))
+    return {
+        path.stem: path.stat().st_mtime_ns
+        for path in root.glob(f"*/{run_id}/*.parquet")
+    }
+
+
+def test_a_feature_reading_the_output_recomputes_after_a_recalibration(
+    tmp_path: Path,
+) -> None:
+    """The scale a run read reaches the runs below it, which keep their own run ids."""
+    ds = _calibrated(tmp_path, {"seq_a": 0.25, "seq_b": 0.25})
+    recipe = Recipe.model_validate(SPEED_RECIPE)
+    _ = run_pipeline(ds, recipe)
+    plan = plan_pipeline(ds, recipe)
+    assert plan.is_complete
+    speed_id = plan.step("speed").run_id
+    before = _stems(ds, speed_id)
+    assert set(before) == {"seq_a", "seq_b"}
+
+    _ = ds.set_media_calibration(0.5, sequence="seq_a")
+    done = run_pipeline(ds, recipe)
+
+    assert [outcome.state for outcome in done.outcomes] == ["ran", "ran"]
+    assert done.outcomes[1].run_id == speed_id
+    after = _stems(ds, speed_id)
+    assert after["seq_a"] != before["seq_a"]
+    assert after["seq_b"] == before["seq_b"]
+    assert plan_pipeline(ds, recipe).is_complete
+
+
+def test_a_feature_reading_the_output_reads_drifted_once_the_run_recomputes(
+    tmp_path: Path,
+) -> None:
+    ds = _calibrated(tmp_path, {"seq_a": 0.25, "seq_b": 0.25})
+    recipe = Recipe.model_validate(SPEED_RECIPE)
+    _ = run_pipeline(ds, recipe)
+    _ = ds.set_media_calibration(0.5, sequence="seq_a")
+
+    _ = _convert(ds)
+    plan = plan_pipeline(ds, recipe)
+
+    assert plan.step("convert").status == "complete"
+    assert plan.step("speed").status == "complete-but-drifted"
+    assert plan.step("speed").drift_work == (("", "seq_a"),)
+
+
+def test_a_feature_reading_the_output_is_served_while_the_scale_is_unchanged(
+    tmp_path: Path,
+) -> None:
+    ds = _calibrated(tmp_path, {"seq_a": 0.25, "seq_b": 0.25})
+    recipe = Recipe.model_validate(SPEED_RECIPE)
+    _ = run_pipeline(ds, recipe)
+    speed_id = plan_pipeline(ds, recipe).step("speed").run_id
+    before = _stems(ds, speed_id)
+
+    done = run_pipeline(ds, recipe)
+
+    assert [outcome.state for outcome in done.outcomes] != ["ran", "ran"]
+    assert _stems(ds, speed_id) == before
+
+
+def test_a_feature_reading_a_row_without_the_cell_is_not_recomputed(
+    tmp_path: Path,
+) -> None:
+    """A row written before the cell existed adds nothing to the part below it."""
+    ds = _calibrated(tmp_path, {"seq_a": 0.25, "seq_b": 0.25})
+    recipe = Recipe.model_validate(SPEED_RECIPE)
+    _ = run_pipeline(ds, recipe)
+    plan = plan_pipeline(ds, recipe)
+    convert_id = plan.step("convert").run_id
+    speed_id = plan.step("speed").run_id
+    assert convert_id is not None
+    before = _stems(ds, speed_id)
+    _ = feature_index(feature_index_path(ds, "scale-to-cm")).update_cells(
+        convert_id, {"consumed_media_scale": ""}
+    )
+
+    assert plan_pipeline(ds, recipe).step("speed").status == "complete"
+    _ = run_pipeline(ds, recipe)
+
+    assert _stems(ds, speed_id) == before

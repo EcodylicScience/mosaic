@@ -15,9 +15,13 @@ as it compares a composition. After
 scale of a sequence, the next run of that feature, a recipe rerun and the inventory
 find that entry drifted under its unchanged run id. The run recomputes that entry
 alone, and an entry whose calibration is cleared is refused as an uncalibrated one
-is. A row written before the cell existed recomputes once. A feature that reads
-this output keeps serving what it computed from the old scale until its own inputs
-move.
+is. A feature that reads this output carries the cell in the part of its inputs
+composition, so it recomputes that entry once this run has, under its own run
+identifier, and the inventory reports it drifted from then on. A row written before
+the cell existed gains it, and recomputes once, only when ``run_feature`` or
+``mosaic run`` is called on this feature directly: a recipe rerun and the inventory
+read such a row as current, because they do not import the feature, so a later
+recalibration stays invisible to a run served only through a recipe.
 
 **Uncalibrated refuses.** A dataset that has not been told its scale cannot be
 given one by default. ``1.0`` is a scale, and assuming it would reproduce the

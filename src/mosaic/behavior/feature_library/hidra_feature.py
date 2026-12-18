@@ -24,10 +24,13 @@ read in ``consumed_media_scale``, and a run compares it with the scale the media
 records now. After :meth:`~mosaic.core.dataset.Dataset.set_media_calibration` changes
 or clears the scale of a sequence, the next run, a recipe rerun and the inventory find
 that entry drifted under its unchanged run id, and the run predicts it again or
-refuses it as an uncalibrated one. A row written before the cell existed is predicted
-again once. A run that refuses the entry for its tracks, which are in centimeters or
-come from another feature's run that records no unit, reads no media scale and records
-none.
+refuses it as an uncalibrated one. A row written before the cell existed gains it,
+and is predicted again once, only when ``run_feature`` or ``mosaic run`` is called on
+the feature directly: a recipe rerun and the inventory read such a row as current,
+because they do not import the feature, so a later recalibration stays invisible to
+a run served only through a recipe. A run that refuses the entry for its tracks,
+which are in centimeters or come from another feature's run that records no unit,
+reads no media scale and records none.
 """
 
 from __future__ import annotations

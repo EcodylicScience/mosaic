@@ -25,7 +25,8 @@ is the whole reason they are features and not columns a converter writes silentl
 `scale-to-cm` run that leaves `cm_per_pixel` unset reads each video's scale from the
 media index instead. That scale is not in the run identifier. Each row records the scale
 its entry read, and a changed or cleared calibration recomputes that entry alone under
-the same run identifier, and the inventory reports the run `complete-but-drifted`.
+the same run identifier, and the inventory reports the run `complete-but-drifted`. A
+feature that reads the output recomputes that entry too, under its own run identifier.
 
 ## Inputs must align at one entity level
 

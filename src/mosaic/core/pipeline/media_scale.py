@@ -63,9 +63,9 @@ def entry_media_scales(
 ) -> dict[Entry, float | ValueError | None]:
     """The scale each entry's media records, read from the camera a tracker reads.
 
-    One resolution of the cameras serves every entry. An entry whose media does not
-    resolve has no camera, and ``None`` reads every camera's scale, which must then
-    agree.
+    One resolution of the cameras and one read of the media index serve every entry.
+    An entry whose media does not resolve has no camera, and ``None`` reads every
+    camera's scale, which must then agree.
 
     Args:
         ds: The dataset.
@@ -81,12 +81,13 @@ def entry_media_scales(
             "media-scale", resolve_entry_media(ds, list(entries)), report_skipped=False
         )
     )
+    rows = ds.read_media_index()
     scales: dict[Entry, float | ValueError | None] = {}
     for entry in entries:
         media = consumed.get(entry)
         camera = None if media is None or isinstance(media, Exception) else media.camera
         try:
-            scales[entry] = ds.media_calibration(*entry, camera=camera)
+            scales[entry] = ds.media_calibration(*entry, camera=camera, rows=rows)
         except ValueError as error:
             scales[entry] = error
     return scales

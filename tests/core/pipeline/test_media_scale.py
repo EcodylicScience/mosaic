@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline.media_scale import (
     MEDIA_SCALE_UNRECORDED,
@@ -12,7 +14,7 @@ from mosaic.core.pipeline.media_scale import (
     media_scale_cell,
 )
 
-from tests.helpers import MediaClip, make_dataset, write_media_index
+from tests.helpers import MediaClip, make_dataset, observed, write_media_index
 
 SEQ_A = ("", "seq_a")
 SEQ_B = ("", "seq_b")
@@ -66,3 +68,27 @@ def test_an_entry_the_media_does_not_list_reads_every_cameras_scale(
     scales = entry_media_scales(ds, [("", "seq_gone")])
 
     assert scales == {("", "seq_gone"): None}
+
+
+def test_the_media_index_is_read_once_however_many_entries_are_asked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = make_dataset(tmp_path / "dataset", name="scale")
+    sequences = [f"seq_{number}" for number in range(6)]
+    write_media_index(ds, sequences)
+    entries = [("", sequence) for sequence in sequences]
+    reads: list[int] = []
+
+    def count(self: Dataset, index_filename: str = "index.csv") -> None:
+        reads.append(1)
+
+    monkeypatch.setattr(
+        Dataset, "read_media_index", observed(Dataset.read_media_index, count)
+    )
+
+    _ = entry_media_scales(ds, entries[:1])
+    one_entry = len(reads)
+    reads.clear()
+    _ = entry_media_scales(ds, entries)
+
+    assert len(reads) == one_entry

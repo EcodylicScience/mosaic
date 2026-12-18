@@ -291,9 +291,12 @@ The scale is not part of the run id. Each row records the scale its entry read, 
 `set_media_calibration` changes or clears a sequence's scale, running the feature again
 recomputes that sequence alone under the same run id (a cleared scale is refused as an
 uncalibrated one is), and `mosaic inventory` reports the run `complete-but-drifted`.
-A feature that reads the converted output is not recomputed by it: run that feature
-again with `overwrite` or the new run's reference. A run from before the toolkit
-recorded the scale recomputes each such sequence once.
+A feature that reads the converted output recomputes that sequence once the conversion
+has, under its own run id, and `mosaic inventory` reports it drifted until then. A run
+from before the toolkit recorded the scale gains the record, and recomputes each such
+sequence once, only when you run the feature directly with `mosaic run` or
+`run_feature`. A recipe that serves it does not notice a later recalibration. Run each
+media-scaled `scale-to-cm` run once directly after upgrading.
 
 ## Reference
 

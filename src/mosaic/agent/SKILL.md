@@ -439,8 +439,10 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   center**, for every tracker. A tracker, and a 2D converter whose source records pixels,
   writes **video pixels**. For centimeters, record the scale with
   `ds.set_media_calibration(...)` (`recording=` and `camera=` narrow it) and run the
-  `scale-to-cm` feature. A changed or cleared calibration recomputes that sequence of the
-  run on its next run. For body lengths, run `body-length` and then `scale-to-bl`
+  `scale-to-cm` feature. A changed or cleared calibration makes the next run recompute
+  that sequence, and a feature reading the output recomputes it too. A `scale-to-cm` run
+  from before the toolkit recorded its scale notices a recalibration only after you run
+  it once directly. For body lengths, run `body-length` and then `scale-to-bl`
   referencing it. With `mode="convert"` each returns a track table in that unit and
   records its space (`plane_cm`, `body_lengths`) in the run's `params.json`, so a step
   that computes in pixels, or a planar step reading body lengths, is refused with

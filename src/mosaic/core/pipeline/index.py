@@ -208,10 +208,11 @@ class FeatureIndexRow(RunIndexRowBase):
     consumed_tracks_composition: str = ""
     # What a run's feature inputs recorded: per input in input order, joined with
     # ``+``, the upstream row's ``consumed_composition`` and
-    # ``consumed_input_composition`` as ``own/inherited``, led by ``join=<keys>;``
-    # (its ``consumed_summary_join``) and then ``state|`` (its
-    # ``consumed_model_state``) when each is not blank:
-    # ``join=<keys>;state|own/inherited`` (``input_part`` in ``composition.py``).
+    # ``consumed_input_composition`` as ``own/inherited``, led by
+    # ``media_scale=<cell>;`` (its ``consumed_media_scale``), ``join=<keys>;`` (its
+    # ``consumed_summary_join``) and then ``state|`` (its ``consumed_model_state``)
+    # when each is not blank: ``media_scale=<cell>;join=<keys>;state|own/inherited``
+    # (``input_part`` in ``composition.py``).
     # A ``tracks`` input's part is blank, and so is the cell of a run whose every
     # part is blank. Kept apart from ``consumed_composition``, which holds this
     # run's own declared roots.
@@ -244,6 +245,8 @@ class FeatureIndexRow(RunIndexRowBase):
     # reader that does not know the feature compares it with the scale the media
     # records now, and a blank cell is never compared by such a reader. Recorded and
     # compared, never hashed, so a recalibration recomputes the entry under its run id.
+    # A run that reads this row as a feature input takes the cell into its part of
+    # ``consumed_input_composition`` (``input_part``), so it recomputes with this row.
     consumed_media_scale: str = ""
 
 
@@ -1472,6 +1475,7 @@ def _current_input_cells(
                     read.inputs,
                     read.model_state,
                     read.summary_join,
+                    read.media_scale,
                 )
                 for entry, read in upstream_reads.items()
             }

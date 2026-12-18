@@ -91,8 +91,9 @@ own environments.
   id.** `heading` derives `ANGLE` under a chosen `method`. `scale-to-cm` and
   `hidra` hash an explicit scale (`cm_per_pixel`, `pix_per_cm`). The scale they read
   from the media index is recorded on each row (`consumed_media_scale`) and compared
-  on reuse, so a recalibrated entry recomputes under its run id. A feature that reads
-  it declares `reads_media_scale(scope)` (`ReadsMediaScale`,
+  on reuse, so a recalibrated entry recomputes under its run id, and so does an entry
+  of a feature reading its output (`input_part`). A feature that reads the media scale
+  declares `reads_media_scale(scope)` (`ReadsMediaScale`,
   `core/pipeline/types/feature.py`) and reads it through
   `core/pipeline/media_scale.py` (`tests/behavior/feature_library/test_scale_to_cm.py`).
 
