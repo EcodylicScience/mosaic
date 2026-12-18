@@ -1108,7 +1108,9 @@ def test_a_head_category_whose_column_the_input_lacks_is_refused() -> None:
 def test_a_head_of_a_multi_head_classifier_with_its_category_validates() -> None:
     recipe = _tuned_head(_MULTI_HEAD, head="attack", head_category="alpha")
 
-    assert _problems(recipe) == ()
+    # The classifier step itself reports a missing torch on a host without it,
+    # as in CI's default job, so only the tune step's problems are checked.
+    assert [problem for problem in _problems(recipe) if problem.step == "tune"] == []
 
 
 def test_a_step_with_no_head_asks_for_no_category() -> None:
