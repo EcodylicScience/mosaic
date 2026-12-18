@@ -24,6 +24,7 @@ from mosaic.core.pipeline.graph import (
     driver_alive,
     driver_lease_path,
     lease_is_live,
+    lease_step_may_run,
     live_step_process,
     read_driver_lease,
     release_driver_lease,
@@ -321,6 +322,43 @@ def test_a_stale_other_host_lease_naming_an_unstarted_step_is_dead_after_the_win
         "unknown",
     )
     assert live_step_process(rollup, lease, now=after) is None
+
+
+def test_a_stale_other_host_lease_follows_the_window_the_run_logs_declare(
+    tmp_path: Path,
+) -> None:
+    """A site that raises the liveness interval does not read a step dead early."""
+    lease = write_driver_lease(
+        tmp_path,
+        "R1",
+        stale=True,
+        host="another-host.invalid",
+        step_id="speed",
+        step_pid=7,
+    )
+    refreshed = parse_instant(lease.refreshed_at)
+    assert refreshed is not None
+    earlier = StepAttempt(
+        step_id="load",
+        execution_id="E0",
+        status="finished",
+        liveness_interval=300.0,
+    )
+    unstarted = StepAttempt(step_id="speed", execution_id="E1")
+    rollup = RequestRollup(
+        request_id="R1", status="running", steps=(earlier, unstarted)
+    )
+    declared = 10 * 300.0
+    within = refreshed + datetime.timedelta(seconds=declared - 1)
+    after = refreshed + datetime.timedelta(seconds=declared + 1)
+
+    assert live_step_process(rollup, lease, now=within) is not None
+    assert live_step_process(rollup, lease, now=after) is None
+    assert lease_step_may_run(lease, (earlier, unstarted), now=within)
+    assert not lease_step_may_run(lease, (earlier, unstarted), now=after)
+    assert not lease_step_may_run(
+        lease, (unstarted,), now=refreshed + datetime.timedelta(seconds=601)
+    )
 
 
 def test_an_in_process_lease_says_so(tmp_path: Path) -> None:

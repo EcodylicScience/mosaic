@@ -102,10 +102,12 @@ def _start(
     host: str = "",
     end: bool = False,
     created_at: str | None = None,
+    liveness_interval: float = 0.0,
 ) -> None:
     """Write the run-log of an attempt that started as *pid*, finished when *end*.
 
     *created_at* is the instant the ``started`` record gives, now when ``None``.
+    *liveness_interval* is the interval that the ``started`` record declares.
     """
     path = run_log_dir(ds.base_dir) / f"{execution_id}.jsonl"
     with JsonlRunLog(path, execution_id) as log:
@@ -115,6 +117,7 @@ def _start(
             host=host or socket.gethostname(),
             pid=pid,
             created_at=created_at,
+            liveness_interval=liveness_interval,
         )
         if end:
             log.finished()
@@ -425,6 +428,41 @@ def test_a_request_with_a_step_on_another_host_is_left_as_it_is(
     result = cancel_request(tracked, submitted.request_id)
 
     assert result.outcome == "other_host"
+    assert _status(tracked, submitted.execution_of("templates")) == ""
+
+
+def test_a_stale_lease_of_another_host_follows_the_window_a_sibling_declares(
+    tracked: Dataset, submitted: Request
+) -> None:
+    """A step that has no run-log yet is waited for as long as a sibling's window."""
+    _start(
+        tracked,
+        submitted.execution_of("speed"),
+        pid=1,
+        host=OTHER_HOST,
+        end=True,
+        liveness_interval=300.0,
+    )
+    lease = write_driver_lease(
+        tracked.base_dir,
+        submitted.request_id,
+        stale=True,
+        host=OTHER_HOST,
+        step_id="templates",
+        step_pid=7,
+    )
+    refreshed = datetime.datetime.now(datetime.UTC) - datetime.timedelta(seconds=700)
+    _ = driver_lease_path(tracked.base_dir, submitted.request_id).write_text(
+        lease.model_copy(
+            update={"refreshed_at": refreshed.isoformat()}
+        ).model_dump_json(indent=2),
+        encoding="utf-8",
+    )
+
+    result = cancel_request(tracked, submitted.request_id)
+
+    assert result.outcome == "other_host"
+    assert "templates" in result.message
     assert _status(tracked, submitted.execution_of("templates")) == ""
 
 

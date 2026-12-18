@@ -717,6 +717,11 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   `liveness.py` applies that rule to a rollup step (`step_liveness`), and
   `may_still_run` keeps the pre-liveness answers for a run-log without an interval:
   `unknown` on another host may run, here it may not (`test_pipeline_liveness.py`).
+  A stale lease of another host that names an unstarted step counts it running for
+  the liveness window the request's run-logs declare (`lease_step_may_run`, the
+  longest `liveness_interval` among them, `STALE_STEP_SECONDS` when none declares
+  one), so a site that raises `MOSAIC_LIVENESS_INTERVAL_SECONDS` does not read a step
+  dead early (`test_pipeline_driver_lease.py`).
 - `run_request` (`run.py`) runs each unfinished step's `step_argv` as a process of its
   own session, with output to the driver log and never to inherited streams, and
   submits nothing. It skips a finished step, which makes running a request again a

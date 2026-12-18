@@ -50,14 +50,16 @@ from ..markers import (
     process_running,
     process_running_since,
 )
+from ..process_liveness import liveness_window_seconds
 from .liveness import may_still_run, step_liveness
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
     from contextlib import AbstractContextManager
 
     from mosaic.core.json_value import JsonValue
 
-    from .rollup import RequestRollup
+    from .rollup import RequestRollup, StepAttempt
 
 __all__ = [
     "DRIVER_LEASE_GRACE_SECONDS",
@@ -104,8 +106,10 @@ STALE_STEP_SECONDS: Final = LIVENESS_STALE_INTERVALS * LIVENESS_INTERVAL_SECONDS
 """How long after its last refresh a stale lease of another host names a live step.
 
 A step on another host that a stale lease names has not written its run-log, so
-nothing else tells whether it runs. It is given as long as a run-log's silence is
-(:mod:`~.liveness`).
+nothing else tells whether it runs. It is given the liveness window of the
+request's other run-logs, :data:`~mosaic.runlog.LIVENESS_STALE_INTERVALS` of the
+interval they declare (:func:`lease_step_may_run`), and this many seconds when none
+declares one.
 """
 
 
@@ -348,7 +352,8 @@ def live_step_process(
     A step without a run-log is checked by the step process that *lease* names,
     because a process spawned moments before its driver was killed has not
     written its run-log yet. On this host its pid decides. On another host it
-    counts as running until the lease is :data:`STALE_STEP_SECONDS` old.
+    counts as running until the lease is old by the liveness window of the
+    request's run-logs (:func:`lease_step_may_run`).
 
     Args:
         rollup: The request's rollup.
@@ -371,7 +376,7 @@ def live_step_process(
                     liveness=step_liveness(attempt, now=now),
                 )
         elif lease is not None and lease.step_id == attempt.step_id:
-            if lease_step_may_run(lease, now=now):
+            if lease_step_may_run(lease, rollup.steps, now=now):
                 local = lease.host in ("", socket.gethostname())
                 return StepProcess(
                     step_id=attempt.step_id,
@@ -384,13 +389,26 @@ def live_step_process(
 
 
 def lease_step_may_run(
-    lease: DriverLease, *, now: datetime.datetime | None = None
+    lease: DriverLease,
+    attempts: Sequence[StepAttempt],
+    *,
+    now: datetime.datetime | None = None,
 ) -> bool:
     """Return whether the step process that *lease* names may still be running.
 
     On this host the pid decides, counted only when its process began by the
-    lease's last refresh. On another host the process counts as running until
-    the lease is :data:`STALE_STEP_SECONDS` old.
+    lease's last refresh. On another host the process counts as running until the
+    lease is older than the liveness window that the run-logs of *attempts*
+    declare, the same window that reads one of them dead
+    (:func:`~mosaic.core.pipeline.process_liveness.liveness_window_seconds`). The
+    longest interval any of them declares counts, so a site that raises
+    ``MOSAIC_LIVENESS_INTERVAL_SECONDS`` does not read a step dead early.
+    Without a declared interval the window is :data:`STALE_STEP_SECONDS`.
+
+    Args:
+        lease: The driver lease that names the step process.
+        attempts: The attempts of the request that the lease belongs to.
+        now: The current instant. ``None`` reads the clock.
     """
     if lease.host in ("", socket.gethostname()):
         return process_running_since(lease.step_pid, lease.refreshed_at)
@@ -398,7 +416,9 @@ def lease_step_may_run(
     if refreshed is None:
         return False
     moment = now or datetime.datetime.now(datetime.UTC)
-    return (moment - refreshed).total_seconds() <= STALE_STEP_SECONDS
+    longest = max((attempt.liveness_interval for attempt in attempts), default=0.0)
+    window = liveness_window_seconds({"liveness_interval": longest})
+    return (moment - refreshed).total_seconds() <= window
 
 
 def refuse_live_driver(base_dir: Path | str, request_id: str) -> None:

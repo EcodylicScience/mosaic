@@ -477,8 +477,9 @@ def _other_host(
 
     A live lease of another host names a running driver there, and its steps run
     there too. A stale one names a step process there that may still run, until
-    the lease is :data:`~mosaic.core.pipeline.graph.driver_lease.STALE_STEP_SECONDS`
-    old or *assume_exited* is given. A started step there may still run unless its
+    the lease is older than the liveness window of the request's run-logs
+    (:func:`~mosaic.core.pipeline.graph.driver_lease.lease_step_may_run`) or
+    *assume_exited* is given. A started step there may still run unless its
     run-log proves it ``dead``, or it is ``unknown`` and *assume_exited* is given
     (:mod:`~mosaic.core.pipeline.process_liveness`).
 
@@ -496,7 +497,7 @@ def _other_host(
         if (
             lease.step_pid > 0
             and not assume_exited
-            and lease_step_may_run(lease)
+            and lease_step_may_run(lease, steps)
             and any(
                 attempt.step_id == lease.step_id and not attempt.started
                 for attempt in steps

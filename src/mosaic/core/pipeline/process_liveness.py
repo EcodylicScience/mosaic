@@ -21,6 +21,11 @@ boot is judged by its process, one on another host by the run-log of the executi
 its marker names, one that no ``started`` of that run-log names by whether its
 marker has changed, and one whose execution has no run-log by its expiry.
 
+:func:`last_process_liveness` and :func:`snapshot_liveness` are the entry points
+that mosaic-queue's reapers and gate call, so a run-log reads as dead or alive
+there by the rule that decides here. The generation fence's judgment of a writer
+(``generations``) follows it as well.
+
 Importing this module imports the standard library, ``mosaic.runlog`` and
 :mod:`~mosaic.core.pipeline.markers` alone
 (``tests/meta/test_status_imports.py``).
@@ -149,7 +154,11 @@ def attempt_liveness(
 def snapshot_liveness(
     snapshot: RunLogSnapshot, *, now: datetime.datetime | None = None
 ) -> AttemptLiveness:
-    """Return :func:`attempt_liveness` of the attempt that *snapshot* folds."""
+    """Return :func:`attempt_liveness` of the attempt that *snapshot* folds.
+
+    An entry point for mosaic-queue's reapers and gate, which hold a folded
+    run-log (``mosaic.runlog.fold_run_records``) and not its records.
+    """
     return attempt_liveness(
         status=snapshot["status"],
         host=snapshot["host"],
@@ -174,7 +183,8 @@ def last_process_liveness(
     An execution id that runs again appends a new ``started`` to its run-log, so the
     records before the last one belong to a process that has ended or died and say
     nothing of the one that runs now. Only the records from the last ``started`` on
-    are folded.
+    are folded. An entry point for mosaic-queue's reapers and gate, and the rule
+    for the generation fence's writer.
 
     Args:
         execution_id: The attempt.

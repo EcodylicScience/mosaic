@@ -89,13 +89,13 @@ from mosaic.runlog import (
     LIVENESS_INTERVAL_SECONDS,
     is_record,
     parse_instant,
-    read_run,
+    read_run_records,
     run_log_dir,
 )
 
 from .index_lock import index_lock, mount_description
 from .markers import ATOMIC_TEMP_PREFIX, ATOMIC_TEMP_SUFFIX
-from .process_liveness import attempt_liveness, snapshot_liveness
+from .process_liveness import attempt_liveness, last_process_liveness
 from .row_families import (
     LeftOut,
     PendingFinish,
@@ -1421,36 +1421,40 @@ class _Fence[V](_Observer):
     def _writer_is_live(self, record: GenerationRecord) -> bool:
         """Whether the writer of *record* may still be publishing it.
 
-        A writer is not live when its run-log is terminal or dead, or when it has
-        written no line for twice :data:`~mosaic.runlog.LIVENESS_INTERVAL_SECONDS`.
-        A writer without a run-log is judged by the age of its record. The same
-        attempt in another process is not live: an attempt resumed under its own
-        execution id writes its run-log again, so the run-log cannot tell the
-        resumed process from the one that died.
+        The writer is not live when
+        :func:`~mosaic.core.pipeline.process_liveness.last_process_liveness` reads
+        its run-log ``ended`` or ``dead``, and live when it reads ``alive``, the
+        rule that every reader of a process follows. A writer whose run-log reads
+        ``unknown``, holds no ``started`` or does not exist is judged by the age of
+        its record: live while it is no older than two
+        :data:`~mosaic.runlog.LIVENESS_INTERVAL_SECONDS`. The same attempt in
+        another process is not live: an attempt resumed under its own execution id
+        writes its run-log again, so the run-log cannot tell the resumed process
+        from the one that died.
         """
         mine = self.writer
+        execution_id = record.writer.execution_id
         if (
             mine.execution_id
-            and record.writer.execution_id == mine.execution_id
+            and execution_id == mine.execution_id
             and record.writer.process != mine.process
         ):
             return False
         now = self.wall_clock()
-        limit = timedelta(seconds=2 * LIVENESS_INTERVAL_SECONDS)
-        snapshot = (
-            read_run(run_log_dir(self.base_dir), record.writer.execution_id)
-            if record.writer.execution_id
+        verdict = (
+            last_process_liveness(
+                execution_id,
+                read_run_records(run_log_dir(self.base_dir), execution_id),
+                now=now,
+            )
+            if execution_id
             else None
         )
-        if snapshot is None:
-            written = parse_instant(record.at)
-            return written is not None and now - written <= limit
-        if snapshot_liveness(snapshot, now=now) in ("ended", "dead"):
-            return False
-        last = parse_instant(snapshot["heartbeat_at"]) or parse_instant(
-            snapshot["started_at"]
-        )
-        return last is not None and now - last <= limit
+        if verdict is not None and verdict != "unknown":
+            return verdict == "alive"
+        written = parse_instant(record.at)
+        limit = timedelta(seconds=2 * LIVENESS_INTERVAL_SECONDS)
+        return written is not None and now - written <= limit
 
     def _repair(self, seen: _Damaged) -> bool:
         """Replay the records the damage needs, check them and write the result.

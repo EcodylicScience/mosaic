@@ -178,8 +178,16 @@ def _killed_with_a_sidecar(root: Path, index: Path) -> None:
     )
 
 
-def _run_log(root: Path, execution_id: str, *events: tuple[str, float]) -> None:
-    """Write a run-log of events, each as its name and the seconds it happened ago."""
+def _run_log(
+    root: Path,
+    execution_id: str,
+    *events: tuple[str, float],
+    interval: float = 60.0,
+) -> None:
+    """Write a run-log of events, each as its name and the seconds it happened ago.
+
+    The ``started`` event declares a liveness interval of *interval* seconds.
+    """
     now = datetime.now(UTC)
     lines: list[str] = []
     for name, ago in events:
@@ -188,7 +196,7 @@ def _run_log(root: Path, execution_id: str, *events: tuple[str, float]) -> None:
             "t": (now - timedelta(seconds=ago)).isoformat(),
         }
         if name == "started":
-            record |= {"kind": "run", "host": OTHER_HOST, "liveness_interval": 60.0}
+            record |= {"kind": "run", "host": OTHER_HOST, "liveness_interval": interval}
         lines.append(json.dumps(record))
     path = root / ".mosaic" / "runs" / f"{execution_id}.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -265,10 +273,19 @@ def test_a_writer_whose_run_log_is_terminal_is_repaired_at_once_after_the_limit(
     writer = GenerationWriter(execution_id="E-DEAD", process="p")
     _ = _incomplete_index(tmp_path, index, writer=writer)
     _run_log(tmp_path, "E-DEAD", ("started", 5.0), ("finished", 1.0))
+    clock = SteppedClock()
+    view = RecordingView(OsView())
+    renamed_at: list[float] = []
+    view.hook = lambda operation, path: (
+        renamed_at.append(clock.now)
+        if operation == "rename" and path == index
+        else None
+    )
 
-    _ = commit_over(OsView(), tmp_path, index, Appending("c"), SteppedClock())
+    _ = commit_over(view, tmp_path, index, Appending("c"), clock)
 
     assert _keys(index) == ["s", "a", "b", "c"]
+    assert renamed_at[0] >= LIMIT
 
 
 def test_a_writer_whose_run_log_is_current_is_not_repaired(
@@ -284,16 +301,42 @@ def test_a_writer_whose_run_log_is_current_is_not_repaired(
     assert _keys(index) == ["s"]
 
 
-def test_a_writer_silent_for_more_than_twice_the_liveness_interval_is_repaired(
+def test_a_writer_silent_for_more_than_two_intervals_and_less_than_the_window_is_live(
     tmp_path: Path, index: Path
 ) -> None:
     writer = GenerationWriter(execution_id="E-SILENT", process="p")
     _ = _incomplete_index(tmp_path, index, writer=writer)
-    _run_log(tmp_path, "E-SILENT", ("started", 300.0), ("alive", 200.0))
+    _run_log(tmp_path, "E-SILENT", ("started", 900.0), ("alive", 200.0))
+
+    with pytest.raises(IndexGenerationStale):
+        _ = commit_over(OsView(), tmp_path, index, Appending("c"), SteppedClock())
+
+    assert _keys(index) == ["s"]
+
+
+def test_a_writer_whose_run_log_reads_dead_by_the_window_is_repaired(
+    tmp_path: Path, index: Path
+) -> None:
+    writer = GenerationWriter(execution_id="E-DEAD", process="p")
+    _ = _incomplete_index(tmp_path, index, writer=writer)
+    _run_log(tmp_path, "E-DEAD", ("started", 1500.0), ("alive", 700.0))
 
     _ = commit_over(OsView(), tmp_path, index, Appending("c"), SteppedClock())
 
     assert _keys(index) == ["s", "a", "b", "c"]
+
+
+def test_a_writer_is_live_for_the_window_its_own_run_log_declares(
+    tmp_path: Path, index: Path
+) -> None:
+    writer = GenerationWriter(execution_id="E-SLOW", process="p")
+    _ = _incomplete_index(tmp_path, index, writer=writer)
+    _run_log(tmp_path, "E-SLOW", ("started", 2500.0), ("alive", 1000.0), interval=300.0)
+
+    with pytest.raises(IndexGenerationStale):
+        _ = commit_over(OsView(), tmp_path, index, Appending("c"), SteppedClock())
+
+    assert _keys(index) == ["s"]
 
 
 def test_a_writer_with_no_run_log_is_judged_by_the_age_of_its_record(
@@ -305,6 +348,31 @@ def test_a_writer_with_no_run_log_is_judged_by_the_age_of_its_record(
     _ = _repair_with(OsView(), tmp_path, index, clock, "c")
 
     assert _keys(index) == ["s", "a", "b", "c"]
+
+
+def test_a_writer_whose_run_log_declares_no_interval_is_judged_by_the_age_of_its_record(
+    tmp_path: Path, index: Path
+) -> None:
+    writer = GenerationWriter(execution_id="E-OLD", process="p")
+    _ = _incomplete_index(tmp_path, index, writer=writer)
+    _run_log(tmp_path, "E-OLD", ("started", 30.0), ("alive", 20.0), interval=0.0)
+
+    _ = _repair_with(OsView(), tmp_path, index, SteppedClock(), "c")
+
+    assert _keys(index) == ["s", "a", "b", "c"]
+
+
+def test_a_writer_whose_run_log_declares_no_interval_is_live_while_its_record_is_young(
+    tmp_path: Path, index: Path
+) -> None:
+    writer = GenerationWriter(execution_id="E-NEW", process="p")
+    _ = _incomplete_index(tmp_path, index, writer=writer)
+    _run_log(tmp_path, "E-NEW", ("started", 30.0), ("alive", 20.0), interval=0.0)
+
+    with pytest.raises(IndexGenerationStale):
+        _ = commit_over(OsView(), tmp_path, index, Appending("c"), SteppedClock())
+
+    assert _keys(index) == ["s"]
 
 
 def test_a_replay_that_does_not_reproduce_the_digest_raises_and_writes_nothing(

@@ -318,24 +318,32 @@ are in `graph/AGENTS.md`.
   dataset that has seen one attempt-mode commit has tracked indexes and every writer of
   them, shared mode included, commits generations
   (`tests/core/pipeline/test_generation_fence.py`).
-- **A generation is incomplete, regressed or foreign, and only a writer repairs it.** A
-  generation is incomplete when its record exists and the file holds its `base`, which a
-  writer killed between the link and the rename leaves, or holds its `digest` while a
-  sidecar the record names does not match. It is regressed when the file holds an older
-  generation's digest, which a late rename leaves. A writer repairs either after it has
-  observed the state for the visibility limit by its own boot clock and the record's
-  writer is no longer live (`snapshot_liveness`): it replays the record's ranges over
-  the base, checks the digest, writes nothing on a mismatch, and creates no run folder
-  that is absent. A reader waits (`verified_index_read(path, at_least=G)`, also the base
-  of every commit), raises `IndexGenerationStale` after the limit and writes nothing. A
-  file whose digest matches no record past the limit, or that is absent or empty while
-  records exist, is a foreign write: commits to it raise `IndexGenerationStale`, and
-  `mosaic runs commit -m dataset.yaml --accept-current INDEX` (`accept_current`)
-  re-applies the `append`, `finish`, `media_rows` and `media_link` records of the
-  retained generations over the file, skips a row that a later retained record removed
-  (a `drop_entries` that names it, or a `replace` that does not hold it), and records
-  the result as a generation with `foreign: true`. A commit never recreates an absent
-  index empty (`tests/core/pipeline/test_generation_repair.py`).
+- **A generation is incomplete, regressed or foreign, and only a writer repairs
+  it.** A generation is incomplete when its record exists and the file holds
+  its `base`, which a writer killed between the link and the rename leaves, or
+  holds its `digest` while a sidecar the record names does not match. It is
+  regressed when the file holds an older generation's digest, which a late
+  rename leaves. A writer repairs either after it has observed the state for
+  the visibility limit by its own boot clock and the record's writer is no
+  longer live (`_writer_is_live`: `last_process_liveness` reads its run-log
+  `ended` or `dead`, the one liveness rule, so a writer on another host stays
+  live until its declared liveness window of silence has passed; a writer whose
+  run-log reads `unknown` or does not exist is judged by its record's age, live
+  while under two liveness intervals old): it replays the record's ranges over
+  the base, checks the digest, writes nothing on a mismatch, and creates no run
+  folder that is absent. A reader waits
+  (`verified_index_read(path, at_least=G)`, also the base of every commit),
+  raises `IndexGenerationStale` after the limit and writes nothing. A file
+  whose digest matches no record past the limit, or that is absent or empty
+  while records exist, is a foreign write: commits to it raise
+  `IndexGenerationStale`, and
+  `mosaic runs commit -m dataset.yaml --accept-current INDEX`
+  (`accept_current`) re-applies the `append`, `finish`, `media_rows` and
+  `media_link` records of the retained generations over the file, skips a row
+  that a later retained record removed (a `drop_entries` that names it, or a
+  `replace` that does not hold it), and records the result as a generation with
+  `foreign: true`. A commit never recreates an absent index empty
+  (`tests/core/pipeline/test_generation_repair.py`).
 - **Every index write of an attempt records one kind of change.** The appends of tracks,
   labels and media variants record `append`, and transcode's back link and forward link
   record `media_rows` and `media_link`. `mark_finished(run_id, entries=...)` records
