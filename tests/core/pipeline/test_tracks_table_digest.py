@@ -9,15 +9,12 @@ compares, so a table with other values recomputes its readers and a table with t
 same values under another parquet writer does not.
 """
 
-# pyright: reportUnknownMemberType=false, reportUnknownVariableType=false
-# pyright: reportUnknownArgumentType=false
-
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
-import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
@@ -103,6 +100,35 @@ def _recomputed(err: str, sequences: tuple[str, ...] = ("seq_a", "seq_b")) -> se
     }
 
 
+def _rewrite_as_another_writer(ds: Dataset, sequence: str, **options: Any) -> None:
+    """Write the table of *sequence* again with other parquet options and no pandas metadata.
+
+    The values stay as they were. The row is not touched, so a caller measures it
+    afterwards with :func:`_measure_in_place`. pyarrow ships no type stubs, which
+    leaves its calls unknown to the type checker.
+    """
+    path = _table_path(ds, sequence)
+    table = pq.read_table(path).replace_schema_metadata(None)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+    pq.write_table(table, path, **options)  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]
+
+
+def _measure_in_place(ds: Dataset, sequence: str, run_id: str = TRACKER) -> None:
+    """Record the row of *sequence* over the file it already has, with no rewrite of it."""
+    write_tracks_row(
+        ds,
+        run_id=run_id,
+        group="",
+        sequence=sequence,
+        out_path=_table_path(ds, sequence, run_id),
+        producer=run_id.split(".")[0],
+        std_format="trex_v1",
+        n_rows=len(pd.read_parquet(_table_path(ds, sequence, run_id))),
+        carries_tracklets=None,
+        consumed_source_roots=("media_raw",),
+        consumed_composition="media-1",
+    )
+
+
 @pytest.fixture
 def tracked(scenario_dataset: Dataset) -> Dataset:
     """``scenario_dataset`` with two tables of a tracker variant that a source cannot show."""
@@ -179,12 +205,14 @@ class TestATableWrittenAgain:
         self, tracked: Dataset
     ) -> None:
         before = tracks_compositions(tracked, (TRACKER,))
-        path = _table_path(tracked, "seq_a")
+        digest = _recorded_digest(tracked, "seq_a")
 
-        table = pq.read_table(path).replace_schema_metadata(None)
-        pq.write_table(table, path, compression="zstd", row_group_size=5)
-        _write_again(tracked, TRACKER, pd.read_parquet(path))
+        _rewrite_as_another_writer(
+            tracked, "seq_a", compression="zstd", row_group_size=5
+        )
+        _measure_in_place(tracked, "seq_a")
 
+        assert _recorded_digest(tracked, "seq_a") == digest
         assert tracks_compositions(tracked, (TRACKER,)) == before
 
     def test_with_other_values_recomputes_the_feature_over_it(
@@ -205,10 +233,10 @@ class TestATableWrittenAgain:
         _ = run_feature(tracked, _Upstream(), tracks_run_id=TRACKER)
         _ = capsys.readouterr()
 
-        path = _table_path(tracked, "seq_a")
-        table = pa.Table.from_pandas(pd.read_parquet(path), preserve_index=False)
-        pq.write_table(table, path, compression="none", use_dictionary=False)
-        _write_again(tracked, TRACKER, pd.read_parquet(path))
+        _rewrite_as_another_writer(
+            tracked, "seq_a", compression="none", use_dictionary=False
+        )
+        _measure_in_place(tracked, "seq_a")
         _ = run_feature(tracked, _Upstream(), tracks_run_id=TRACKER)
 
         assert _recomputed(capsys.readouterr().err) == set()
