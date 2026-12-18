@@ -69,13 +69,16 @@ def entry_media_scales(
 
     Args:
         ds: The dataset.
-        entries: The ``(group, sequence)`` entries to read.
+        entries: The ``(group, sequence)`` entries to read. No entries read nothing
+            from the media index.
 
     Returns:
         Per entry its ``cm_per_pixel``, ``None`` when it records none, or the
         ``ValueError`` that its record raised: a camera with two scales, or cameras
         that disagree.
     """
+    if not entries:
+        return {}
     consumed = first_cameras(
         consumed_cameras(
             "media-scale", resolve_entry_media(ds, list(entries)), report_skipped=False

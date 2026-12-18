@@ -92,3 +92,18 @@ def test_the_media_index_is_read_once_however_many_entries_are_asked(
     _ = entry_media_scales(ds, entries)
 
     assert len(reads) == one_entry
+
+
+def test_no_entries_read_nothing_from_the_media_index(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _two_entries(tmp_path)
+
+    def refuse(*args: object, **kwargs: object) -> object:
+        raise AssertionError("the media index was read for no entry")
+
+    monkeypatch.setattr(ds, "read_media_index", refuse)
+    monkeypatch.setattr(ds, "resolve_media_scope", refuse)
+
+    assert entry_media_scales(ds, []) == {}
+    assert entry_media_scale_cells(ds, []) == {}

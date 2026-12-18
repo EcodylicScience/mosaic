@@ -436,18 +436,18 @@ def test_a_row_written_before_the_cell_existed_recomputes_once(
     assert output_mtimes(ds, third) == middle
 
 
+CONVERT_STEP: dict[str, object] = {
+    "id": "convert",
+    "type": "feature",
+    "feature": "scale-to-cm",
+    "inputs": ["tracks"],
+    "params": {"mode": "convert"},
+}
+
 CONVERT_RECIPE: dict[str, object] = {
     "schema_version": 1,
     "name": "convert by the media scale",
-    "steps": [
-        {
-            "id": "convert",
-            "type": "feature",
-            "feature": "scale-to-cm",
-            "inputs": ["tracks"],
-            "params": {"mode": "convert"},
-        },
-    ],
+    "steps": [CONVERT_STEP],
 }
 
 
@@ -507,7 +507,7 @@ SPEED_RECIPE: dict[str, object] = {
     "schema_version": 1,
     "name": "speeds in centimeters",
     "steps": [
-        CONVERT_RECIPE["steps"][0],  # pyright: ignore[reportIndexIssue]
+        CONVERT_STEP,
         {
             "id": "speed",
             "type": "feature",
@@ -578,7 +578,7 @@ def test_a_feature_reading_the_output_is_served_while_the_scale_is_unchanged(
 
     done = run_pipeline(ds, recipe)
 
-    assert [outcome.state for outcome in done.outcomes] != ["ran", "ran"]
+    assert [outcome.state for outcome in done.outcomes] == ["cached", "cached"]
     assert _stems(ds, speed_id) == before
 
 
