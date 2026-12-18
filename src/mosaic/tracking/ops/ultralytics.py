@@ -64,13 +64,22 @@ class UltralyticsOp(Op[UltralyticsParams]):
 
         The tracker table is resolved in full rather than passed as the
         overrides, matching ``run_ultralytics``: a caller who restates a default
-        and one who passes nothing must mint the same identifier.
+        and one who passes nothing must mint the same identifier. The kind of
+        the model is checked first, then its identity is resolved, then its
+        image size, as ``run_ultralytics`` resolves them.
 
         Raises:
             ModelReferenceRefusedError: ``model_path`` is a run id of a
                 training kind this tracker does not run.
+            IdentityDeferred: The model is not on disk yet, and its identity is
+                read from it, or, under ``"auto"``, its training is not
+                registered.
         """
-        from mosaic.tracking.common.mint import planned_model_id, tracker_identity
+        from mosaic.tracking.common.mint import (
+            planned_image_size,
+            planned_model_id,
+            tracker_identity,
+        )
         from mosaic.tracking.model_refs import model_kind_for
         from mosaic.tracking.ultralytics_track.dataset_runs import ultralytics_settings
         from mosaic.tracking.ultralytics_track.tracker_defaults import (
@@ -78,9 +87,14 @@ class UltralyticsOp(Op[UltralyticsParams]):
         )
 
         model_kind = model_kind_for(self.kind, ULTRALYTICS_MODEL, [params.model_path])
+        model_id = planned_model_id(ds, self.kind, [params.model_path], model_kind)
+        imgsz = planned_image_size(
+            ds, self.kind, params.model_path, model_kind, params.imgsz
+        )
         settings = ultralytics_settings(
             params,
-            model_id=planned_model_id(ds, self.kind, [params.model_path], model_kind),
+            model_id=model_id,
+            imgsz=imgsz,
             tracker_config=resolve_tracker_config(
                 params.tracker, params.tracker_overrides
             ),

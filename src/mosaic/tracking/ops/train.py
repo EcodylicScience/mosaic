@@ -32,6 +32,7 @@ from pydantic import Field, model_validator
 from mosaic.core.json_value import JsonValue
 from mosaic.core.pipeline.job import Cancelled, JobContext
 from mosaic.core.pipeline.models import (
+    TRAINING_PROVENANCE_FILENAME,
     model_index_path,
     model_run_root,
 )
@@ -269,15 +270,6 @@ def planned_train_identity(
 
 
 # --- Shared helpers ------------------------------------------------------
-
-
-TRAINING_PROVENANCE_FILENAME: Final = "training.json"
-"""The readable record a training run leaves in its own run root.
-
-Its own name, not the one a feature run's parameter document carries: that
-name belongs to one schema with one reader, and a third document sharing it
-would be a third thing to tell apart by where it was found.
-"""
 
 
 def write_training_provenance(

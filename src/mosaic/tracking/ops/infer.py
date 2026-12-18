@@ -63,7 +63,13 @@ from mosaic.core.params import (
 from mosaic.core.pipeline.media_input import MediaInputParams
 from mosaic.core.pipeline.consumed_camera import one_camera_per_entry
 from mosaic.core.pipeline.entry_claim import open_entry, phase_activity, release_entry
-from mosaic.core.pipeline.ops import ModelReference, Op, OpIdentity, register_op
+from mosaic.core.pipeline.ops import (
+    FROM_TRAINING,
+    ModelReference,
+    Op,
+    OpIdentity,
+    register_op,
+)
 from mosaic.core.pipeline.preprocess_index import (
     MediaVariantDriftedError,
     MediaVariantMissingError,
@@ -81,8 +87,10 @@ from mosaic.tracking.common.bridge import (
     publish_tracks_table,
 )
 from mosaic.tracking.common.detection_params import (
+    IMAGE_SIZE_AUTO_NOTE,
     AgnosticNms,
     DistanceOverRadiusThreshold,
+    ImageSize,
     InferencePrecision,
     IouThreshold,
     MaxDetections,
@@ -105,6 +113,7 @@ from mosaic.tracking.common.ultralytics_env import (
     reported_frames_read,
     request_sources,
 )
+from mosaic.tracking.image_size import DEFAULT_IMAGE_SIZE, resolve_image_size
 from mosaic.tracking.model_refs import (
     model_kind_for,
     observed_model_source,
@@ -241,8 +250,8 @@ _CONF_THRESHOLD_DESCRIPTION = (
 )
 
 _IMGSZ_DESCRIPTION = (
-    "Longest side a frame is resized to before the model reads it. It must "
-    "match what the model was trained at."
+    "Longest side a frame is resized to before the model reads it. "
+    f"{IMAGE_SIZE_AUTO_NOTE}"
 )
 
 _FRAME_STEP_DESCRIPTION = (
@@ -303,7 +312,6 @@ class _InferParamsBase(MediaInputParams):
 
     model: Annotated[str, Declared(_MODEL_DESCRIPTION)]
     conf_threshold: Annotated[float, Declared(_CONF_THRESHOLD_DESCRIPTION)] = 0.25
-    imgsz: Annotated[int, Declared(_IMGSZ_DESCRIPTION, unit="px")] = 640
     frame_step: Annotated[int, Declared(_FRAME_STEP_DESCRIPTION)] = 1
     start_frame: Annotated[int, Declared(_START_FRAME_DESCRIPTION)] = 0
     end_frame: Annotated[int | None, Declared(_END_FRAME_DESCRIPTION)] = None
@@ -324,10 +332,13 @@ class _UltralyticsInferParams(_InferParamsBase):
     Every detection argument the predictor reads is a field and is passed
     explicitly, so an upstream retune of a default cannot re-mean an identifier
     already minted. The defaults are the ones the pinned Ultralytics and POLO
-    releases apply. ``infer-localizer`` runs mosaic's own network, which reads
-    none of them, so they are declared here rather than on the base.
+    releases apply, except ``imgsz``. ``imgsz`` defaults to ``"auto"``, the size
+    recorded with the model's mosaic training, and 640 without that record.
+    ``infer-localizer`` runs mosaic's own network, which reads none of them, so
+    they are declared here rather than on the base.
     """
 
+    imgsz: Annotated[ImageSize, Declared(_IMGSZ_DESCRIPTION, unit="px")] = FROM_TRAINING
     max_det: MaxDetections = 300
     agnostic_nms: AgnosticNms = False
     precision: InferencePrecision = "fp32"
@@ -361,6 +372,14 @@ _THRESHOLDS_DESCRIPTION = (
     "Minimum confidence a detected peak must reach, applied to every class."
 )
 
+_LOCALIZER_IMGSZ_DESCRIPTION = (
+    "An image size that the run identifier records, kept because the identifiers "
+    "of existing runs contain it. The localizer reads each frame at its decoded "
+    "size."
+)
+
+_LOCALIZER_IMGSZ_UNWIRED = "The localizer hands its network no image size"
+
 
 class LocalizerInferParams(_InferParamsBase):
     op_kind = "infer-localizer"
@@ -368,33 +387,56 @@ class LocalizerInferParams(_InferParamsBase):
     num_classes: Annotated[int, Declared(_NUM_CLASSES_DESCRIPTION)] = 4
     initial_channels: Annotated[int, Declared(_INITIAL_CHANNELS_DESCRIPTION)] = 32
     thresholds: Annotated[float, Declared(_THRESHOLDS_DESCRIPTION)] = 0.5
+    imgsz: Annotated[
+        int,
+        Declared(
+            _LOCALIZER_IMGSZ_DESCRIPTION,
+            unit="px",
+            unwired=_LOCALIZER_IMGSZ_UNWIRED,
+        ),
+    ] = DEFAULT_IMAGE_SIZE
 
 
 # --- Shared machinery ----------------------------------------------------
 
 
+def infer_payload(
+    params: MediaInputParams, model_id: str, imgsz: int
+) -> dict[str, object]:
+    """Return what names an inference run, its tracks variant and the variant's sidecar.
+
+    Args:
+        params: Op params. ``identity_dump()`` and ``media`` enter the payload.
+        model_id: The training run that produced the weights, or a digest of
+            the weights when they were given as a bare path. The model is what
+            determined the predictions, so leaving it out would let two
+            detectors share one identifier.
+        imgsz: The image size the run predicts at, in pixels. It replaces the
+            ``imgsz`` of ``identity_dump()``, which is ``"auto"`` when the size
+            is read from the model's training record.
+    """
+    return infer_variant_payload(
+        {**params.identity_dump(), "imgsz": imgsz}, model_id, media=params.media
+    )
+
+
 def infer_run_id(
-    kind: str, version: str, params: MediaInputParams, model_id: str
+    kind: str, version: str, params: MediaInputParams, model_id: str, imgsz: int
 ) -> str:
     """Mint an inference run identifier.
 
-    It is minted from the payload that the run's tracks variant is minted from, and
-    the two identifiers coincide.
+    It is the run id of :func:`infer_identity`, which mints it from the payload
+    that the run's tracks variant is minted from, and the two identifiers
+    coincide.
 
     Args:
         kind: The op kind, e.g. ``"infer-points"``.
         version: The op's declared version -- a visible segment, not hashed.
-        params: Op params. ``identity_dump()`` and ``media`` enter the digest.
-        model_id: The training run that produced the weights, or a digest of
-            the weights path when they were given as a bare path. The model is
-            what determined the predictions, so leaving it out would let two
-            detectors share one identifier.
+        params: Op params, as :func:`infer_payload` reads them.
+        model_id: The model's identity, as :func:`infer_payload` reads it.
+        imgsz: The image size the run predicts at, in pixels.
     """
-    return op_run_id(
-        kind,
-        version,
-        infer_variant_payload(params.identity_dump(), model_id, media=params.media),
-    )
+    return infer_identity(kind, version, params, model_id, imgsz).run_id
 
 
 def _name_the_body_centre(df: pd.DataFrame) -> None:
@@ -589,40 +631,73 @@ def _bridge_df_to_tracks(
 
 
 def infer_identity(
+    kind: str, version: str, params: MediaInputParams, model_id: str, imgsz: int
+) -> OpIdentity:
+    """What an inference run with these params will be called. Reads nothing.
+
+    The identity half of :func:`_run_inference_op`, of
+    :func:`planned_infer_identity` and of :func:`infer_run_id`, which call this
+    rather than computing the same two identifiers a second way. Both are
+    minted from one :func:`infer_payload`.
+
+    Args:
+        kind: The op kind.
+        version: The op's declared version.
+        params: Op params, as :func:`infer_payload` reads them.
+        model_id: The model's identity, as :func:`infer_payload` reads it.
+        imgsz: The image size the run predicts at, in pixels.
+    """
+    payload = infer_payload(params, model_id, imgsz)
+    return OpIdentity(
+        run_id=op_run_id(kind, version, payload),
+        tracks_variant=tracks_run_id(kind, version, payload),
+    )
+
+
+def planned_infer_identity(
     ds: Dataset,
     kind: str,
     version: str,
     params: _InferParamsBase,
     declared: ModelReference,
+    stated: ImageSize,
 ) -> OpIdentity:
     """What an inference run with these params will be called. Writes nothing.
 
-    The identity half of :func:`_run_inference_op`, which calls this rather than
-    computing the same two identifiers a second way. A planner needs them before
-    the run happens, because a feature step reading the produced tables hashes
-    the *variant*, so the whole chain resolves in one walk or not at all.
+    A planner needs the identity before the run happens, because a feature step
+    reading the produced tables hashes the *variant*, so the whole chain
+    resolves in one walk or not at all.
 
-    The model reference resolves through ``planned_model_id``, so an inference
-    step whose weights are a training step's output in the same graph is
-    resolvable before that training has run: a reference that is a run identifier
-    is its own identity, which is exactly what ``resolve_model`` returns for it.
+    The kind of the model is checked first, then its identity is resolved, then
+    its image size, as :func:`_run_inference_op` resolves them. The model
+    reference resolves through ``planned_model_id``, so an inference step whose
+    weights are a training step's output in the same graph is resolvable before
+    that training has run: a reference that is a run identifier is its own
+    identity, which is exactly what ``resolve_model`` returns for it. Its image
+    size is read from the model's training record, and such a step stays unnamed
+    until its training is registered, unless *stated* gives the size.
+
+    Args:
+        ds: The dataset the run belongs to.
+        kind: The op kind.
+        version: The op's declared version.
+        params: Op params.
+        declared: The model reference that the op declares.
+        stated: The ``imgsz`` of *params*, a number or ``"auto"``.
 
     Raises:
         ModelReferenceRefusedError: ``params.model`` is a run id of a training
             kind *declared* does not accept.
+        IdentityDeferred: The model is not on disk yet, and its identity is
+            read from it, or, under ``"auto"``, its training is not
+            registered.
     """
-    from mosaic.tracking.common.mint import planned_model_id
+    from mosaic.tracking.common.mint import planned_image_size, planned_model_id
 
     train_kind = model_kind_for(kind, declared, [params.model])
     model_id = planned_model_id(ds, kind, [params.model], train_kind)
-    return OpIdentity(
-        run_id=infer_run_id(kind, version, params, model_id),
-        tracks_variant=tracks_run_id(
-            kind,
-            version,
-            infer_variant_payload(params.identity_dump(), model_id, media=params.media),
-        ),
-    )
+    imgsz = planned_image_size(ds, kind, params.model, train_kind, stated)
+    return infer_identity(kind, version, params, model_id, imgsz)
 
 
 @dataclass(frozen=True, slots=True)
@@ -831,9 +906,19 @@ def _run_inference_op(
     kind: str,
     version: str,
     declared: ModelReference,
-    prepare_model: Callable[[str], PreparedModel],
+    prepare_model: Callable[[str, int], PreparedModel],
+    stated: ImageSize,
 ) -> str:
     """Shared scaffold: resolve model, preflight, loop scoped videos, predict, bridge.
+
+    The run resolves its model first, then the image size, then names itself
+    with :func:`infer_identity`, and only then writes. A missing model therefore
+    raises its own error before an error about the size. *stated* is the
+    ``imgsz`` of the op's params, a number or ``"auto"``.
+    :func:`~mosaic.tracking.image_size.resolve_image_size` resolves ``"auto"`` to
+    the size in the model's training record, and to
+    :data:`~mosaic.tracking.image_size.DEFAULT_IMAGE_SIZE` without one.
+    *prepare_model* receives the weights path and the resolved size.
 
     How the op's model reads an entry's media is declared on its tracking root
     (``TrackingRoot.reads``): through mosaic's runner, which is handed the
@@ -851,16 +936,16 @@ def _run_inference_op(
     if not ds.has_root(kind):
         ds.set_root(kind, tracking_root_default(kind))
 
-    # Resolved for its *artifact* -- the weights this run loads. The identity it
-    # carries comes from ``infer_identity`` below, which is the one place these
-    # two identifiers are minted; computing them here as well would be a second
-    # answer to what this run is called.
-    model = resolve_model(
-        ds, params.model, model_kind_for(kind, declared, [params.model])
-    )
+    # The weights this run loads, and the identity that names them. The run's
+    # two identifiers are minted by ``infer_identity`` below, the one place
+    # that mints them.
+    model_kind = model_kind_for(kind, declared, [params.model])
+    model = resolve_model(ds, params.model, model_kind)
     model_id = model.model_id
+    # After the model, so a model that is missing raises its own error.
+    imgsz = resolve_image_size(ds, params.model, model_kind, stated)
 
-    identity = infer_identity(ds, kind, version, params, declared)
+    identity = infer_identity(kind, version, params, model_id, imgsz)
     run_id = identity.run_id
     ctx.set_run_id(run_id)
 
@@ -943,7 +1028,7 @@ def _run_inference_op(
     # Nothing it reports reaches an identifier. Which environment ran, and what
     # version it holds, are properties of the machine, recorded beside the
     # variant as provenance.
-    prepared = prepare_model(str(model.path))
+    prepared = prepare_model(str(model.path), imgsz)
     per_video = prepared.per_video
 
     # The tracks variant these predictions will be bridged into, recorded beside
@@ -957,7 +1042,7 @@ def _run_inference_op(
         tracks_variant,
         kind,
         version,
-        infer_variant_payload(params.identity_dump(), model_id, media=params.media),
+        infer_payload(params, model_id, imgsz),
         observed={**observed_model_source(model), **prepared.observed},
     )
 
@@ -1129,8 +1214,12 @@ def _run_inference_op(
 # --- Ops -----------------------------------------------------------------
 
 # The model each op runs. Its identity and its run read the same declaration.
-_POSE_MODEL: Final = ModelReference(field="model", kinds=("train-pose",))
-_POINTS_MODEL: Final = ModelReference(field="model", kinds=("train-points",))
+_POSE_MODEL: Final = ModelReference(
+    field="model", kinds=("train-pose",), trained_fields=("imgsz",)
+)
+_POINTS_MODEL: Final = ModelReference(
+    field="model", kinds=("train-points",), trained_fields=("imgsz",)
+)
 _LOCALIZER_MODEL: Final = ModelReference(field="model", kinds=("train-localizer",))
 
 
@@ -1180,7 +1269,9 @@ class InferPoseOp(Op[PoseInferParams]):
         require_data: bool = True,
     ) -> OpIdentity:
         """What this run and the tracks variant it bridges into are called."""
-        return infer_identity(ds, self.kind, self.version, params, _POSE_MODEL)
+        return planned_infer_identity(
+            ds, self.kind, self.version, params, _POSE_MODEL, params.imgsz
+        )
 
     def run(
         self,
@@ -1204,7 +1295,7 @@ class InferPoseOp(Op[PoseInferParams]):
             run_pose_inference_tool,
         )
 
-        def prepare_model(model_path: str) -> PreparedModel:
+        def prepare_model(model_path: str, imgsz: int) -> PreparedModel:
             probe = probe_environment(
                 model_path,
                 env=ULTRALYTICS_ENV,
@@ -1225,7 +1316,7 @@ class InferPoseOp(Op[PoseInferParams]):
                     task="pose",
                     conf=params.conf_threshold,
                     iou=params.iou,
-                    imgsz=params.imgsz,
+                    imgsz=imgsz,
                     max_det=params.max_det,
                     agnostic_nms=params.agnostic_nms,
                     device=params.device,
@@ -1265,6 +1356,7 @@ class InferPoseOp(Op[PoseInferParams]):
             version=self.version,
             declared=_POSE_MODEL,
             prepare_model=prepare_model,
+            stated=params.imgsz,
         )
 
 
@@ -1310,7 +1402,9 @@ class InferPointsOp(Op[PointInferParams]):
         require_data: bool = True,
     ) -> OpIdentity:
         """What this run and the tracks variant it bridges into are called."""
-        return infer_identity(ds, self.kind, self.version, params, _POINTS_MODEL)
+        return planned_infer_identity(
+            ds, self.kind, self.version, params, _POINTS_MODEL, params.imgsz
+        )
 
     def run(
         self,
@@ -1331,7 +1425,7 @@ class InferPointsOp(Op[PointInferParams]):
             run_point_inference_tool,
         )
 
-        def prepare_model(model_path: str) -> PreparedModel:
+        def prepare_model(model_path: str, imgsz: int) -> PreparedModel:
             probe = probe_environment(
                 model_path,
                 env=POLO_ENV,
@@ -1350,7 +1444,7 @@ class InferPointsOp(Op[PointInferParams]):
                     columns=list(POINT_COLUMNS),
                     task="locate",
                     conf=params.conf_threshold,
-                    imgsz=params.imgsz,
+                    imgsz=imgsz,
                     max_det=params.max_det,
                     agnostic_nms=params.agnostic_nms,
                     device=params.device,
@@ -1392,6 +1486,7 @@ class InferPointsOp(Op[PointInferParams]):
             version=self.version,
             declared=_POINTS_MODEL,
             prepare_model=prepare_model,
+            stated=params.imgsz,
         )
 
 
@@ -1424,7 +1519,9 @@ class InferLocalizerOp(Op[LocalizerInferParams]):
         require_data: bool = True,
     ) -> OpIdentity:
         """What this run and the tracks variant it bridges into are called."""
-        return infer_identity(ds, self.kind, self.version, params, _LOCALIZER_MODEL)
+        return planned_infer_identity(
+            ds, self.kind, self.version, params, _LOCALIZER_MODEL, params.imgsz
+        )
 
     def run(
         self,
@@ -1439,7 +1536,9 @@ class InferLocalizerOp(Op[LocalizerInferParams]):
             run_localizer_inference,
         )
 
-        def prepare_model(model_path: str) -> PreparedModel:
+        # The network reads each frame at its decoded size, and the image size
+        # is not handed to it.
+        def prepare_model(model_path: str, _imgsz: int) -> PreparedModel:
             def per_video(item: VideoInput) -> VideoPredictions:
                 detections = run_localizer_inference(
                     model_path,
@@ -1476,6 +1575,7 @@ class InferLocalizerOp(Op[LocalizerInferParams]):
             declared=_LOCALIZER_MODEL,
             # Reads a store natively, through mosaic's own reader.
             prepare_model=prepare_model,
+            stated=params.imgsz,
         )
 
 

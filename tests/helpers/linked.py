@@ -43,6 +43,7 @@ __all__ = [
     "portable_columns",
     "raw_source",
     "record_consumption",
+    "replace_with_impostor",
     "take_link_offline",
     "tracks_edge",
     "write_run_params",
@@ -323,6 +324,14 @@ def copy_of(
     _ = copy.adopt_raw_rows(source, entries=entries)
     copy.save()
     return copy
+
+
+def replace_with_impostor(ds: Dataset) -> None:
+    """Put a different dataset, with its own ``uuid``, where *ds* was."""
+    for child in ds.base_dir.iterdir():
+        if child.is_file():
+            child.unlink()
+    _ = make_dataset(ds.base_dir, name="impostor")
 
 
 def take_link_offline(copy: Dataset) -> Dataset:

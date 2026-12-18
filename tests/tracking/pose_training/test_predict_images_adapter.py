@@ -13,6 +13,7 @@ import json
 import math
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 import pandas as pd
@@ -70,11 +71,14 @@ _POSE_RUN_ID = "train-pose.0.2-abcdef0123"
 _POINTS_RUN_ID = "train-points.0.2-abcdef0123"
 
 
-def _adapter(task: InferTask) -> FrameAdapter:
-    """Return the frame adapter of a *task* model."""
+def _adapter(task: InferTask, imgsz: int) -> FrameAdapter:
+    """Return the frame adapter of a *task* model, bound to the size *imgsz*.
+
+    The op binds the size that it resolved in the same way.
+    """
     if task == "pose":
-        return ultralytics_infer.predict_pose_frames
-    return ultralytics_infer.predict_point_frames
+        return partial(ultralytics_infer.predict_pose_frames, imgsz=imgsz)
+    return partial(ultralytics_infer.predict_point_frames, imgsz=imgsz)
 
 
 def _model(tmp_path: Path, run_id: str) -> ResolvedModel:
@@ -115,12 +119,16 @@ def _predict(
     *,
     lines: list[str] | None = None,
     cancel_check: Callable[[], bool] = lambda: False,
+    imgsz: int = 640,
     **overrides: object,
 ) -> AdapterResult:
-    """Run the *task* adapter over images at *positions*, with the fake probe's report."""
+    """Run the *task* adapter at *imgsz* over images at *positions*.
+
+    The adapter gets the fake probe's report.
+    """
     run_id = _POSE_RUN_ID if task == "pose" else _POINTS_RUN_ID
     received: list[str] = [] if lines is None else lines
-    return _adapter(task)(
+    return _adapter(task, imgsz)(
         _images(tmp_path, positions),
         _model(tmp_path, run_id),
         _params(task, **overrides),
@@ -411,7 +419,7 @@ def test_a_probe_without_a_keypoint_count_is_refused_before_the_tool_runs(
     run_id = _POSE_RUN_ID if task == "pose" else _POINTS_RUN_ID
 
     with pytest.raises(ValueError, match="keypoint count"):
-        _ = _adapter(task)(
+        _ = _adapter(task, 640)(
             _images(tmp_path, [0]),
             _model(tmp_path, run_id),
             _params(task),

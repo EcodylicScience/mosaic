@@ -35,6 +35,7 @@ from typing import (
     Final,
     Generic,
     Literal,
+    TypeAlias,
     TypeVar,
     get_args,
 )
@@ -154,11 +155,26 @@ class ModelReference:
             any other kind is refused. A reference that is not a run identifier
             is a weights path, which this declaration does not govern.
         many: Whether the field holds a list of references rather than one.
+        trained_fields: The ``Params`` fields whose value ``"auto"`` is the one
+            of the same-named field of the training. A plan whose step names a
+            training step of the recipe as its model writes that step's value
+            into the step.
     """
 
     field: str
     kinds: tuple[str, ...]
     many: bool = False
+    trained_fields: tuple[str, ...] = ()
+
+
+FromTraining: TypeAlias = Literal["auto"]
+"""The value of a field that takes its value from the model's training."""
+
+FROM_TRAINING: Final[FromTraining] = "auto"
+"""Stands for the value of the same-named field of the training.
+
+:attr:`ModelReference.trained_fields` declares the fields that take it.
+"""
 
 
 class ScopeRefused(ClassifiedError, ValueError):

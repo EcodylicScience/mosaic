@@ -59,7 +59,7 @@ def test_every_optional_field_has_its_default() -> None:
     assert params.model == [POSE_RUN_ID]
     assert params.frames_run_id == FRAMES_RUN_ID
     assert params.conf_threshold == 0.05
-    assert params.imgsz == 640
+    assert params.imgsz == "auto"
     assert params.iou == 0.7
     assert params.max_det == 300
     assert params.agnostic_nms is False
@@ -129,7 +129,6 @@ def test_no_model_or_more_than_two_is_refused(model: list[str]) -> None:
         ("frames_run_id", ""),
         ("conf_threshold", -0.01),
         ("conf_threshold", 1.01),
-        ("imgsz", 0),
         ("iou", -0.01),
         ("iou", 1.01),
         ("max_det", 0),
@@ -158,6 +157,7 @@ def test_a_value_outside_its_bounds_is_refused(field: str, value: object) -> Non
         ("conf_threshold", 0.0),
         ("conf_threshold", 1.0),
         ("imgsz", 1),
+        ("imgsz", "auto"),
         ("iou", 0.0),
         ("iou", 1.0),
         ("max_det", 1),

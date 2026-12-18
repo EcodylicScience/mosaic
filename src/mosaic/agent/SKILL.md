@@ -1273,6 +1273,13 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
   them, and `--json` prints the same as one object. A run that lacks a join or an
   export stops and names the command. After an upgrade changes the join recipe,
   re-join and then run `mosaic prune-joined --apply`.
+- A YOLO or POLO model runs at the number in `imgsz` in the `ultralytics` tracker,
+  `infer-pose`, `infer-points` and `predict-frames`. Under `"auto"`, the default, it
+  runs at the size recorded with the mosaic training of a model named by its training
+  run id, and at 640 for any other model, a weights path included. A number in `imgsz`
+  must be above 0. A run made at the old default of 640 on a model trained at another
+  size is repeated with `imgsz` 640, which gives its old `run_id`. A model trained at
+  640 keeps its `run_id`.
 - A media variant (a cropped, trimmed or re-encoded copy, from the `preprocess` op) is
   tracked by passing its run id as `media` (`--set media=<run_id>`). Its tracks are
   published in the source video's pixels and frames. Do not add crop offsets. A frame

@@ -749,6 +749,8 @@ from tests.helpers.model_state import (
     templates_recipe,
 )
 from tests.helpers.models import (
+    PREDICTED_FRAMES_RUN_ID,
+    model_op_params,
     register_sleap_model,
     register_trained_model,
     register_training_run,
@@ -1014,6 +1016,7 @@ from tests.helpers.linked import (
     portable_columns,
     raw_source,
     record_consumption,
+    replace_with_impostor,
     take_link_offline,
     tracks_edge,
     write_run_params,
@@ -1833,6 +1836,8 @@ __all__ = [
     "make_sequence_df",
     "make_templates",
     "minimal_op_params",
+    "model_op_params",
+    "PREDICTED_FRAMES_RUN_ID",
     "mirrored_rows",
     "drifted_sequences",
     "fit_drift_of",
@@ -2032,6 +2037,7 @@ __all__ = [
     "portable_columns",
     "raw_source",
     "record_consumption",
+    "replace_with_impostor",
     "take_link_offline",
     "tracks_edge",
     "write_run_params",

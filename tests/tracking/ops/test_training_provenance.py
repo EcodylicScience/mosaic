@@ -31,7 +31,11 @@ from mosaic.core.json_value import JsonValue
 from mosaic.core.manifest import DatasetLink
 from mosaic.core.pipeline.dataset_indexes import iter_dataset_indexes
 from mosaic.core.pipeline.inventory import inventory
-from mosaic.core.pipeline.models import model_index_path, model_run_root
+from mosaic.core.pipeline.models import (
+    TRAINING_PROVENANCE_FILENAME,
+    model_index_path,
+    model_run_root,
+)
 from mosaic.core.pipeline.ops import run_op
 from mosaic.tracking import register_ops
 from mosaic.tracking.keypoint_sets import keypoint_schema_cell
@@ -40,7 +44,6 @@ from mosaic.tracking.ops.convert import (
     converted_dataset_index,
 )
 from mosaic.tracking.ops.train import (
-    TRAINING_PROVENANCE_FILENAME,
     LocalizerTrainParams,
     finalize_training,
 )

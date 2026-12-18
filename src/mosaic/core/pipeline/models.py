@@ -86,6 +86,15 @@ preparation are read from it.
 """
 
 
+TRAINING_PROVENANCE_FILENAME: Final = "training.json"
+"""The readable record a training run leaves in its own run root.
+
+Its own name, not the one a feature run's parameter document carries: that
+name belongs to one schema with one reader, and a third document sharing it
+would be a third thing to tell apart by where it was found.
+"""
+
+
 TRAINED_ARTIFACT_COLUMNS: Final = ("artifact_path", "best_model_path")
 """Where a trained-model row names its weights, newest first.
 

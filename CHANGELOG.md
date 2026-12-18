@@ -8,6 +8,46 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: the image size that a prediction uses
+
+The default of `imgsz` is now `"auto"`, the size recorded with the model's mosaic
+training, and 640 without that record. It was 640. The golden corpus is unchanged.
+
+- Moved: the run ids, and the tracks variants, of the `ultralytics` tracker,
+  `infer-pose`, `infer-points` and `predict-frames` over a YOLO or POLO model with
+  `imgsz` `"auto"`, when its training record holds a size other than 640. The old run
+  keeps its id, its output and its recorded 640. Stating `imgsz` as 640 names it again,
+  for a repeat, an extension or a republish.
+- Unchanged: a run with a number in `imgsz`, and a run with `"auto"` over a model
+  trained at 640. `infer-localizer` reads no size and keeps its run ids at 640 and at a
+  stated size. `predict-frames` over a SLEAP or Lightning Pose model keeps its run ids,
+  at `"auto"` and at a stated 640. A request submitted before the change and run after
+  it plans each step again, and a size that it leaves out is `"auto"`.
+- Unchanged: `imgsz` `"auto"` over a model without a training record, a weights path
+  included, is 640 and keeps its run id.
+- Changed: `imgsz` of `infer-pose` and `infer-points` must be above 0, as that of the
+  tracker and of `predict-frames` already was. A value of 0 or less is refused when the
+  params are built.
+- Changed: a plan that names a prediction before its training is registered cannot name
+  the run when `imgsz` is `"auto"`, because the size is read from the training record.
+  The step stays unresolved until the training is registered, and a number in `imgsz`
+  names it at once. A step of the `ultralytics` tracker, `infer-pose` or `infer-points`
+  that names a training step of its recipe takes the size from that step's params.
+- Added: `resolve_image_size(ds, ref, kind, stated)` in `mosaic.tracking.image_size`
+  returns a stated number, else 640 for a kind that reads no size, else the size of the
+  training record, else 640 without one. It raises `ModelNotFoundError` for a reference
+  that is neither an existing path nor registered.
+- Added: `infer_payload(params, model_id, imgsz)` builds the payload of an inference
+  run, and `planned_infer_identity(ds, kind, version, params, declared, stated)` names a
+  run before it happens.
+- Changed: `infer_identity(kind, version, params, model_id, imgsz)` takes the model's
+  identity and the size instead of the dataset and the model reference, and reads no
+  file. `infer_run_id`, `ultralytics_settings`, `predict_frames_payload` and
+  `predict_frames_run_id` take `imgsz`. `predict_frames_model` is replaced by
+  `checked_model_kind(params)`, which checks the models and returns their training
+  kind without reading a file, and `predict_frames_identity(ds, params, model_kind)`,
+  which returns the model identity, the image size and the run id.
+
 ## Unreleased: the media scale an entry read, and a digest of each tracks table's values
 
 ### The media scale an entry read

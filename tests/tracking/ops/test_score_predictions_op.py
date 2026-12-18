@@ -589,7 +589,9 @@ def _settle(
     params = PredictFramesParams.model_validate(
         {"model": [MODEL], "frames_run_id": frames_run, **values}
     )
-    payload = predict_frames_payload(params, model_id=MODEL, model_kind="train-pose")
+    payload = predict_frames_payload(
+        params, model_id=MODEL, model_kind="train-pose", imgsz=640
+    )
     write_run_params(prediction_kind_root(ds, "predict-frames") / run_id, payload)
 
 

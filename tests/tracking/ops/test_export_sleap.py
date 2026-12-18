@@ -16,13 +16,16 @@ from pydantic import ValidationError
 
 from mosaic.core.dataset import Dataset
 from mosaic.core.manifest import DatasetLink
-from mosaic.core.pipeline.models import model_index_path, model_run_root
+from mosaic.core.pipeline.models import (
+    TRAINING_PROVENANCE_FILENAME,
+    model_index_path,
+    model_run_root,
+)
 from mosaic.core.pipeline.ops import OPS, run_op
 from mosaic.tracking import register_ops
 from mosaic.tracking.model_refs import resolve_model, resolve_model_set
 from mosaic.tracking.common.sleap_export_files import MOSAIC_EXPORT_FILENAME
 from mosaic.tracking.ops.export_sleap import ExportSleapParams
-from mosaic.tracking.ops.train import TRAINING_PROVENANCE_FILENAME
 from mosaic.tracking.sleap.run import SleapNotFoundError
 from mosaic.tracking.sleap.exports import (
     EXPORT_DIRECTORY,

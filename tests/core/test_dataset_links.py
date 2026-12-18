@@ -72,6 +72,7 @@ from tests.helpers import (
     raw_source,
     register_sleap_model,
     register_trained_model,
+    replace_with_impostor,
     revision_file,
     set_companions_cell,
     tree_snapshot,
@@ -397,14 +398,6 @@ def _bring_back(ds: Dataset, away: Path) -> None:
     _ = away.rename(ds.manifest_path)
 
 
-def _replace_with_impostor(ds: Dataset) -> None:
-    """Put a different dataset, with its own ``uuid``, where *ds* was."""
-    for child in ds.base_dir.iterdir():
-        if child.is_file():
-            child.unlink()
-    _ = make_dataset(ds.base_dir, name="impostor")
-
-
 def test_the_lookup_order_is_this_dataset_then_each_link_in_order(
     tmp_path: Path,
 ) -> None:
@@ -550,7 +543,7 @@ def test_a_different_dataset_at_the_linked_path_is_refused(
     """A library that moved is one repair; another dataset in its place is a fault."""
     library, project = _library_and_project(tmp_path)
     _ = project.add_link(DatasetLink(id="group", path="../libraries/7"))
-    _replace_with_impostor(library)
+    replace_with_impostor(library)
     fresh = _reopened(project)
 
     with pytest.raises(LinkMismatchError, match="was linked to dataset"):
@@ -564,7 +557,7 @@ def test_a_models_link_to_another_dataset_leaves_other_kinds_working(
     _ = project.add_link(
         DatasetLink(id="group", path="../libraries/7", provides=("models",))
     )
-    _replace_with_impostor(library)
+    replace_with_impostor(library)
     fresh = _reopened(project)
 
     others: list[LinkedKind] = [kind for kind in LINKED_KINDS if kind != "models"]

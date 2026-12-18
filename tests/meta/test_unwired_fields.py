@@ -46,6 +46,10 @@ _RECORDED_BY: dict[tuple[str, str], str] = {
         "behavior/label_library/boris_pandas_pickle.py",
         "category_col",
     ): "test_boris_category_column.py::test_the_behavioral_category_reaches_the_file",
+    (
+        "tracking/ops/infer.py",
+        "imgsz",
+    ): "test_infer_op.py::test_the_localizer_reads_its_image_size",
 }
 
 

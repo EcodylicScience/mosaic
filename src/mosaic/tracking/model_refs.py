@@ -37,7 +37,7 @@ from mosaic.core.pipeline._utils import hash_params
 from mosaic.core.pipeline.error_kind import ClassifiedError, ErrorKind
 from mosaic.user_paths import user_path
 from mosaic.core.pipeline.file_digest import file_digest
-from mosaic.core.pipeline.models import model_index_path
+from mosaic.core.pipeline.models import model_index_path, model_run_root
 from mosaic.core.pipeline.op_identity import parse_op_run_id
 from mosaic.core.pipeline.ops import registered_op
 from mosaic.tracking.common.sleap_export_files import (
@@ -56,6 +56,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "Arity",
+    "LOOKUP_ERRORS",
     "MODEL_IDENTITY_SCHEME",
     "MODEL_KINDS",
     "ModelArtifact",
@@ -76,6 +77,7 @@ __all__ = [
     "model_kind_for",
     "observed_model_source",
     "refuse_unless_run_ids",
+    "registered_run_root",
     "resolve_model",
     "resolve_model_set",
     "resolve_op_model",
@@ -769,9 +771,17 @@ def _model_type_of(artifact: ModelArtifact, spec: ModelKindSpec) -> str:
 
 @dataclass(frozen=True, slots=True)
 class _RegisteredArtifact:
-    """Where a registered run's artifact is, and which dataset's index said so."""
+    """Where a registered run's artifact is, and which dataset's index said so.
+
+    Attributes:
+        path: The artifact that the index row names.
+        run_root: The run's directory in the dataset that registers it.
+        link_id: The link that served the run, or ``""`` for this dataset.
+        link_uuid: The served dataset's ``uuid``, or ``""`` for this dataset.
+    """
 
     path: Path
+    run_root: Path
     link_id: str = ""
     link_uuid: str = ""
 
@@ -832,10 +842,12 @@ def _registered_artifact(ds: Dataset, ref: str, kind: str) -> _RegisteredArtifac
         found = _artifact_path_in(linked.dataset, ref, kind)
         if found is None:
             continue
+        run_root = model_run_root(linked.dataset, kind, ref)
         if linked.link is None:
-            return _RegisteredArtifact(path=found)
+            return _RegisteredArtifact(path=found, run_root=run_root)
         return _RegisteredArtifact(
             path=found,
+            run_root=run_root,
             link_id=linked.link_id,
             link_uuid=linked.dataset.uuid or "",
         )
@@ -921,6 +933,38 @@ def resolve_model(ds: Dataset, ref: str, kind: str) -> ResolvedModel:
         members=(digest,),
         model_types=(_model_type_of(artifact, spec),),
     )
+
+
+def registered_run_root(ds: Dataset, ref: str, kind: str) -> Path | None:
+    """Return the run root of the training run that *ref* names.
+
+    *ref* is read as a path or a run id as :func:`resolve_model` reads it. A run
+    id is found in this dataset's index of *kind* or in a linked dataset's. The
+    weights are not opened, and the weights of a registered run are not checked
+    to exist.
+
+    Args:
+        ds: The dataset whose ``models/`` root contains the run index.
+        ref: A path to the weights, or a registered training ``run_id``.
+        kind: The training kind whose indexes are searched.
+
+    Returns:
+        The run root in the dataset that registers the run, or ``None`` for a
+        path reference, also for a path inside a run root.
+
+    Raises:
+        ModelNotFoundError: *ref* is neither an existing path nor registered
+            in a reachable index of *kind*.
+        LinkMismatchError: A link that provides models names another dataset.
+    """
+    reference = _probe_path(ds, ref)
+    if not _looked_up(ref, reference, spec_for(kind)):
+        return None
+    try:
+        registered = _registered_artifact(ds, ref, kind)
+    except LOOKUP_ERRORS as error:
+        raise _model_not_found(error, reference=ref, model_kind=kind) from error
+    return registered.run_root
 
 
 def holds_model_weights(ds: Dataset | None, ref: str, kind: str) -> bool:
@@ -1219,18 +1263,21 @@ class ModelReferenceRefusedError(ClassifiedError, ValueError):
 
 
 class ModelNotFoundError(ClassifiedError, LookupError):
-    """A run identifier of an accepted kind that names no model.
+    """A run identifier of an accepted kind, or a weights path, without a model.
 
     Raised by :func:`resolve_op_model` in place of the ``FileNotFoundError``,
     ``KeyError`` or ``NotADirectoryError`` resolution raises: no index registers
     the run, or the artifact its row names is gone or is not the shape its kind
     declares. A separate type so a caller can tell a model found nowhere from
-    one of the wrong kind. Also raised by
+    one of the wrong kind. Raised by :func:`registered_run_root` for a missing
+    weights path and an unregistered run, and so by
+    :func:`~mosaic.tracking.image_size.resolve_image_size`.
+    Also raised by
     :func:`~mosaic.tracking.ops.delete_model.delete_trained_model` when no index
     row registers the run it was asked to delete.
 
     Attributes:
-        reference: The run identifier that was looked up.
+        reference: The run identifier or weights path that was looked up.
         model_kind: The training op kind whose indexes were searched.
     """
 
@@ -1244,6 +1291,25 @@ class ModelNotFoundError(ClassifiedError, LookupError):
     def error_detail(self) -> dict[str, JsonValue]:
         """Return the reference and the training op kind that was searched."""
         return {"reference": self.reference, "model_kind": self.model_kind}
+
+
+LOOKUP_ERRORS: Final = (FileNotFoundError, KeyError, NotADirectoryError)
+"""The errors of a model lookup for a reference without a model of its kind."""
+
+
+def _model_not_found(
+    error: FileNotFoundError | KeyError | NotADirectoryError,
+    *,
+    reference: str,
+    model_kind: str,
+) -> ModelNotFoundError:
+    """Return the :class:`ModelNotFoundError` for a lookup that raised *error*.
+
+    Its message is the text of *error*, without the quotes that ``str`` puts
+    around the text of a ``KeyError``.
+    """
+    detail = str(error.args[0]) if error.args else str(error)
+    return ModelNotFoundError(detail, reference=reference, model_kind=model_kind)
 
 
 def model_kind_for(
@@ -1381,6 +1447,5 @@ def resolve_op_model(ds: Dataset, kind: str, ref: str) -> ResolvedModel:
     model_kind = model_kind_for(kind, declared, [ref])
     try:
         return _resolve_registered(ds, ref, model_kind)
-    except (FileNotFoundError, KeyError, NotADirectoryError) as exc:
-        detail = str(exc.args[0]) if exc.args else str(exc)
-        raise ModelNotFoundError(detail, reference=ref, model_kind=model_kind) from exc
+    except LOOKUP_ERRORS as error:
+        raise _model_not_found(error, reference=ref, model_kind=model_kind) from error

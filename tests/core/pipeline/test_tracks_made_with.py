@@ -141,7 +141,7 @@ def test_a_model_served_by_a_linked_library_is_found(tmp_path: Path) -> None:
     # What an inference run writes for this model, resolved as the run resolves it.
     resolved = resolve_model(project, model, "train-pose")
     assert resolved.link_id == "group", "served by the library, not the project"
-    params = PoseInferParams(model=model)
+    params = PoseInferParams(model=model, imgsz=640)
     identity = InferPoseOp().plan_identity(project, params, project.resolve_scope(None))
     _ = write_tracks_variant(
         project.get_root("tracks"),
@@ -418,7 +418,7 @@ def test_a_weights_file_handed_in_by_path_is_found_by_its_digest(
     copy.parent.mkdir()
     _ = copy.write_bytes(b"weights")
     # What an inference run handed the copy by path writes, resolved as it resolves.
-    params = PoseInferParams(model=str(copy))
+    params = PoseInferParams(model=str(copy), imgsz=640)
     identity = InferPoseOp().plan_identity(ds, params, ds.resolve_scope(None))
     _ = write_tracks_variant(
         ds.get_root("tracks"),

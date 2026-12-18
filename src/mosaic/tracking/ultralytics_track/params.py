@@ -28,9 +28,11 @@ from mosaic.core.params import (
     Declared,
     has_fields,
 )
-from mosaic.core.pipeline.ops import ModelReference
+from mosaic.core.pipeline.ops import FROM_TRAINING, ModelReference
 from mosaic.tracking.common.detection_params import (
+    IMAGE_SIZE_AUTO_NOTE,
     AgnosticNms,
+    ImageSize,
     InferencePrecision,
     IouThreshold,
     MaxDetections,
@@ -92,7 +94,7 @@ _CONF_DESCRIPTION = (
 _IMGSZ_DESCRIPTION = (
     "The side each frame is letterboxed to for inference. Predictions are "
     "mapped back to source pixels, so this changes what the detector sees "
-    "rather than what the coordinates mean."
+    f"rather than what the coordinates mean. {IMAGE_SIZE_AUTO_NOTE}"
 )
 
 _CLASSES_DESCRIPTION = (
@@ -150,9 +152,11 @@ class UltralyticsParams(TrackerOpParams, MediaInputParams):
     validation, so a caller never writes one, and a tag disagreeing with
     ``tracker`` is refused rather than silently reassigned.
 
-    Every tool-facing field states a concrete default, which is the value the
-    installed Ultralytics release applies. ``conf`` is the one that differs from
-    the documented default, for the reason its description gives.
+    Every tool-facing field but ``imgsz`` states a concrete default, which is
+    the value the installed Ultralytics release applies. ``conf`` is the one
+    that differs from the documented default, for the reason its description
+    gives. ``imgsz`` defaults to ``"auto"``, the size recorded with the model's
+    mosaic training, and 640 without that record.
     """
 
     window_fields = ("start_frame", "end_frame", "frame_step")
@@ -176,7 +180,7 @@ class UltralyticsParams(TrackerOpParams, MediaInputParams):
     ] = None
     conf: Annotated[float, Field(gt=0.0, le=1.0), Declared(_CONF_DESCRIPTION)] = 0.1
     iou: IouThreshold = 0.7
-    imgsz: Annotated[int, Field(gt=0), Declared(_IMGSZ_DESCRIPTION, unit="px")] = 640
+    imgsz: Annotated[ImageSize, Declared(_IMGSZ_DESCRIPTION, unit="px")] = FROM_TRAINING
     max_det: MaxDetections = 300
     classes: Annotated[list[int] | None, Declared(_CLASSES_DESCRIPTION)] = None
     agnostic_nms: AgnosticNms = False
@@ -281,7 +285,9 @@ def _untagged(
     return {key: value for key, value in overrides.items() if key != TRACKER_TYPE_KEY}
 
 
-ULTRALYTICS_MODEL: Final = ModelReference(field="model_path", kinds=("train-pose",))
+ULTRALYTICS_MODEL: Final = ModelReference(
+    field="model_path", kinds=("train-pose",), trained_fields=("imgsz",)
+)
 """The model this tracker runs, as ``UltralyticsOp`` declares it.
 
 ``train-points`` is not accepted: it trains POLO point models, whose ``locate``

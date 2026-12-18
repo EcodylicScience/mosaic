@@ -43,7 +43,11 @@ RECIPE: Final = Recipe.model_validate(
                 "id": STEP,
                 "type": "op",
                 "kind": "predict-frames",
-                "params": {"model": [MODEL], "frames_run_id": FRAMES_RUN},
+                "params": {
+                    "model": [MODEL],
+                    "frames_run_id": FRAMES_RUN,
+                    "imgsz": 640,
+                },
             }
         ]
     }

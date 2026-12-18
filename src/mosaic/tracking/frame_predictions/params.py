@@ -11,9 +11,12 @@ from typing import Annotated
 from pydantic import Field, field_validator
 
 from mosaic.core.params import HASH_EXCLUDE, Declared, Params, Probability
+from mosaic.core.pipeline.ops import FROM_TRAINING
 from mosaic.tracking.common.detection_params import (
+    IMAGE_SIZE_AUTO_NOTE,
     AgnosticNms,
     DistanceOverRadiusThreshold,
+    ImageSize,
     InferencePrecision,
     IouThreshold,
     MaxDetections,
@@ -39,7 +42,7 @@ _CONF_THRESHOLD_DESCRIPTION = (
 
 _IMGSZ_DESCRIPTION = (
     "yolo-pose and POLO: the longest side an image is resized to before the "
-    "model reads it."
+    f"model reads it. {IMAGE_SIZE_AUTO_NOTE}"
 )
 
 _PEAK_THRESHOLD_DESCRIPTION = (
@@ -88,7 +91,7 @@ class PredictFramesParams(Params):
         str, Field(min_length=1), Declared(_FRAMES_RUN_ID_DESCRIPTION)
     ]
     conf_threshold: Annotated[Probability, Declared(_CONF_THRESHOLD_DESCRIPTION)] = 0.05
-    imgsz: Annotated[int, Field(gt=0), Declared(_IMGSZ_DESCRIPTION, unit="px")] = 640
+    imgsz: Annotated[ImageSize, Declared(_IMGSZ_DESCRIPTION, unit="px")] = FROM_TRAINING
     iou: IouThreshold = 0.7
     max_det: MaxDetections = 300
     agnostic_nms: AgnosticNms = False

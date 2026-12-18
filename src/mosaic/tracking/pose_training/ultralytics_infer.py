@@ -414,11 +414,14 @@ def _predict_frames(
     *,
     on_output: Callable[[str], None],
     cancel_check: Callable[[], bool],
+    imgsz: int,
 ) -> AdapterResult:
     """Predict a *task* model on *images* through :func:`run_predict_images_tool`.
 
     The op probes the environment, checks the model and checks its provenance
-    before it takes any claim.
+    before it takes any claim. *imgsz* is the image size in pixels, which the op
+    took from the params, or under "auto" from the size in the model's
+    training record.
     """
     n_keypoints = probe.n_keypoints
     if n_keypoints is None:
@@ -437,7 +440,7 @@ def _predict_frames(
         columns=request_columns(task, n_keypoints),
         conf=params.conf_threshold,
         iou=params.iou if task == "pose" else None,
-        imgsz=params.imgsz,
+        imgsz=imgsz,
         max_det=params.max_det,
         agnostic_nms=params.agnostic_nms,
         device=_ultralytics_device(params.device),
@@ -476,6 +479,7 @@ def predict_pose_frames(
     *,
     on_output: Callable[[str], None],
     cancel_check: Callable[[], bool],
+    imgsz: int,
 ) -> AdapterResult:
     """Predict a yolo-pose model on extracted images in the Ultralytics environment.
 
@@ -492,6 +496,7 @@ def predict_pose_frames(
         work_dir: The directory for the exchange and the rows file.
         on_output: Called with each line that the runner prints.
         cancel_check: Returns ``True`` once the run is cancelled.
+        imgsz: The image size that the model predicts at, in pixels.
 
     Returns:
         One tuple of objects per image, in request order, and the tool's pose.
@@ -511,6 +516,7 @@ def predict_pose_frames(
         work_dir,
         on_output=on_output,
         cancel_check=cancel_check,
+        imgsz=imgsz,
     )
 
 
@@ -523,6 +529,7 @@ def predict_point_frames(
     *,
     on_output: Callable[[str], None],
     cancel_check: Callable[[], bool],
+    imgsz: int,
 ) -> AdapterResult:
     """Predict a POLO point model on extracted images in the POLO environment.
 
@@ -538,6 +545,7 @@ def predict_point_frames(
         work_dir: The directory for the exchange and the rows file.
         on_output: Called with each line that the runner prints.
         cancel_check: Returns ``True`` once the run is cancelled.
+        imgsz: The image size that the model predicts at, in pixels.
 
     Returns:
         One tuple of objects per image, in request order, and the tool's pose.
@@ -557,6 +565,7 @@ def predict_point_frames(
         work_dir,
         on_output=on_output,
         cancel_check=cancel_check,
+        imgsz=imgsz,
     )
 
 

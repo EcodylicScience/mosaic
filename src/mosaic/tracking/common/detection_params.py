@@ -11,14 +11,23 @@ from __future__ import annotations
 
 from typing import Annotated, TypeAlias
 
-from pydantic import Field
+from pydantic import (
+    Field,
+    ValidationError,
+    ValidatorFunctionWrapHandler,
+    WrapValidator,
+)
+from pydantic_core import PydanticCustomError
 
 from mosaic.core.params import HASH_EXCLUDE, Declared, Probability
+from mosaic.core.pipeline.ops import FromTraining
 from mosaic.tracking.external.runner.ultralytics_protocol import Precision
 
 __all__ = [
     "AgnosticNms",
     "DistanceOverRadiusThreshold",
+    "IMAGE_SIZE_AUTO_NOTE",
+    "ImageSize",
     "InferencePrecision",
     "IouThreshold",
     "MaxDetections",
@@ -44,11 +53,41 @@ _PRECISION_DESCRIPTION = (
     "needs and can move a detection across a threshold."
 )
 
+_IMAGE_SIZE_REFUSAL = "Input should be 'auto' or an integer above 0"
+
+
+def _one_image_size_error(
+    value: object, handler: ValidatorFunctionWrapHandler
+) -> object:
+    """Validate *value* as an image size, and refuse it with one error.
+
+    Without it a refused value has one error for each member of the union,
+    located below the field.
+    """
+    try:
+        return handler(value)
+    except ValidationError as error:
+        raise PydanticCustomError("image_size", _IMAGE_SIZE_REFUSAL) from error
+
+
 IouThreshold: TypeAlias = Annotated[Probability, Declared(_IOU_DESCRIPTION)]
 """Ultralytics' ``iou``. Its shipped default is 0.7."""
 
 MaxDetections: TypeAlias = Annotated[int, Field(gt=0), Declared(_MAX_DET_DESCRIPTION)]
 """Ultralytics' ``max_det``. Its shipped default is 300."""
+
+IMAGE_SIZE_AUTO_NOTE = (
+    "The default, auto, is the size recorded with the model's mosaic training, "
+    "and 640 without that record."
+)
+"""The sentence that ends the description of every :data:`ImageSize` field."""
+
+ImageSize: TypeAlias = Annotated[
+    FromTraining | Annotated[int, Field(gt=0)], WrapValidator(_one_image_size_error)
+]
+"""Ultralytics' ``imgsz``: ``"auto"`` or a number of pixels above 0. ``"auto"`` is
+the size recorded with the model's mosaic training, and 640 without that record. A
+field declares its own description."""
 
 AgnosticNms: TypeAlias = Annotated[bool, Declared(_AGNOSTIC_NMS_DESCRIPTION)]
 """Ultralytics' ``agnostic_nms``. Its shipped default is False."""

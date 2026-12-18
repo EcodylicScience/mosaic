@@ -57,6 +57,7 @@ from typing import TYPE_CHECKING, ClassVar, Final, Literal, cast
 from mosaic.core.annotations.behavior_events import BEHAVIOR_SERIES
 from mosaic.core.dataset import LinkUnreachableError, unnamed_file_selected
 from mosaic.core.filter_bounds import TimeWindow
+from mosaic.core.json_object import JSON_OBJECT
 from mosaic.core.label_converter import TracksPlacementRefused
 from mosaic.core.media.facts_columns import AnalysisDerivativeMissingError
 from mosaic.core.scope import Scope
@@ -110,7 +111,14 @@ from ..inventory.scan import (
     run_covered_entries,
 )
 from ..models import PREPARED_DATA_KINDS
-from ..ops import IdentityDeferred, OpIdentity, check_scope_takes, resolve_op_scope
+from ..ops import (
+    FROM_TRAINING,
+    IdentityDeferred,
+    ModelReference,
+    OpIdentity,
+    check_scope_takes,
+    resolve_op_scope,
+)
 from ..plan_reads import PlanReads
 from ..preprocess_layout import PREPROCESS_KIND
 from ..label_series import TAG_TABLE_KEY, TAGS_SERIES, LabelRevisionRef
@@ -3190,6 +3198,10 @@ def _resolve_op_step(
         resolved,
         entries=_op_scope(step.kind, target, scoped=scoped),
     )
+    # The step runs under the params it is planned under, so a value it takes
+    # from the training it names is in its spec.
+    trained = _trained_values(recipe, step, op_cls.model_reference, resolved)
+    spec = replace(spec, params={**spec.params, **trained})
     params = build_step_op_params(spec)
     try:
         planned_tracks = _planned_tracks_variant(recipe, step, params, resolved)
@@ -3333,6 +3345,46 @@ def _places_labels_on_tracks(params: ConvertLabelsParams) -> bool:
 
     return isinstance(
         get_label_converter(params.source_format, params.kind), ClockedLabelConverter
+    )
+
+
+def _trained_values(
+    recipe: Recipe,
+    step: OpStepSpec,
+    declared: ModelReference | None,
+    resolved: Mapping[str, ResolvedStep],
+) -> dict[str, JsonValue]:
+    """The values *step* takes from the training step that its model names.
+
+    A step whose model is a reference to a training step of the recipe takes each
+    field of ``declared.trained_fields`` that it omits or states as ``"auto"`` from
+    that step's validated params, built from its resolved spec, so an unstated value
+    of the training is its op's default. A stated ``null`` is kept, and the step's
+    params refuse it. The model is not on disk when the plan is made, and the
+    training step states the value. Empty when *step* names no training step of a
+    kind that *declared* accepts.
+
+    Raises:
+        StepBuildError: The training step's params do not validate.
+    """
+    if declared is None:
+        return {}
+    reference = params_step_refs(step.params).get(declared.field)
+    if reference is None:
+        return {}
+    training = recipe.step(reference.step)
+    if not isinstance(training, OpStepSpec) or training.kind not in declared.kinds:
+        return {}
+    from_training = {
+        name
+        for name in declared.trained_fields
+        if name not in step.params or step.params[name] == FROM_TRAINING
+    }
+    if not from_training:
+        return {}
+    trained = build_step_op_params(resolve_step_spec(recipe, training.id, resolved))
+    return JSON_OBJECT.validate_python(
+        trained.model_dump(mode="json", include=from_training)
     )
 
 

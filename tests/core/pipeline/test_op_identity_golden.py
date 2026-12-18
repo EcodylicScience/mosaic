@@ -408,11 +408,11 @@ OP_CASES: tuple[OpCase, ...] = (
     # --- infer ----------------------------------------------------------------
     OpCase(
         case_id="infer-pose/model",
-        params=_op_params("infer-pose", model="models/pose/best.pt"),
+        params=_op_params("infer-pose", model="models/pose/best.pt", imgsz=640),
     ),
     OpCase(
         case_id="infer-points/model",
-        params=_op_params("infer-points", model="models/points/best.pt"),
+        params=_op_params("infer-points", model="models/points/best.pt", imgsz=640),
     ),
     OpCase(
         case_id="infer-localizer/model",
@@ -424,7 +424,7 @@ OP_CASES: tuple[OpCase, ...] = (
     # added or retyped field moves.
     OpCase(
         case_id="ultralytics/model",
-        params=_op_params("ultralytics", model_path="models/pose/best.pt"),
+        params=_op_params("ultralytics", model_path="models/pose/best.pt", imgsz=640),
     ),
     # An unset ``tracker_overrides`` hashes as null whatever its declared type,
     # so the case above cannot see its shape. This one hashes the resolved
@@ -436,6 +436,7 @@ OP_CASES: tuple[OpCase, ...] = (
         params=_op_params(
             "ultralytics",
             model_path="models/pose/best.pt",
+            imgsz=640,
             tracker="botsort",
             tracker_overrides={"track_buffer": 90},
         ),
@@ -1094,6 +1095,7 @@ def _infer_run_id() -> str:
         "0.1",
         _media_op_params("infer-points", model="m.pt"),
         "train-points.0.1-aaaaaaaaaa",
+        640,
     )
 
 
@@ -1110,6 +1112,7 @@ def _infer_run_id_on_media(kind: str, version: str, model_id: str) -> Callable[[
             version,
             _media_op_params(kind, model="m.pt", media=MEDIA_VARIANT),
             model_id,
+            640,
         )
 
     return mint
@@ -1285,7 +1288,6 @@ def _ultralytics_settings_case(media: str = "") -> dict[str, object]:
         tracker_overrides=BotsortConfig(track_buffer=90),
         conf=0.1,
         iou=0.7,
-        imgsz=640,
         max_det=300,
         classes=None,
         agnostic_nms=False,
@@ -1297,6 +1299,7 @@ def _ultralytics_settings_case(media: str = "") -> dict[str, object]:
     return ultralytics_settings(
         params,
         model_id="0123456789abcdef",
+        imgsz=640,
         # Built rather than spelled as a literal, so this pins the merge and the
         # declared defaults as well as the key set.
         tracker_config=resolve_tracker_config("botsort", {"track_buffer": 90}),
@@ -1387,6 +1390,7 @@ def _predict_frames_run_id(
         params,
         model_id=model_id,
         model_kind=model_kind,
+        imgsz=640,
     )
 
 

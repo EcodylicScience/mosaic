@@ -126,6 +126,9 @@ extraction, and mosaic's side of the external Ultralytics and POLO environments.
 - A reference is a path or a registered training run id. `_registered_artifact` asks
   each dataset of `Dataset.lookup_order("models")`, this dataset first, then each linked
   dataset in declaration order, and resolves the cell against the dataset that wrote it.
+- `resolve_image_size` (`image_size.py`) alone resolves an image size: a number in
+  `imgsz`, else `params.imgsz` of the `training.json` that `registered_run_root`
+  finds, and 640 without a record. Its test is `tests/tracking/test_image_size.py`.
 - Links are one level deep. An unreachable linked dataset is skipped with a warning. A
   reachable one with a different manifest `uuid` raises `LinkMismatchError`.
 - A training op reuses a run that this dataset or a linked dataset finished
@@ -161,7 +164,7 @@ extraction, and mosaic's side of the external Ultralytics and POLO environments.
   absolute `path`. The training fingerprint leaves `path` out. Do not write a relative
   `path`. Ultralytics resolves one against the working directory or its datasets folder.
 - A training run root holds `training.json` (`TRAINING_PROVENANCE_FILENAME` in
-  `ops/train.py`), never a second `params.json` schema.
+  `core/pipeline/models.py`), never a second `params.json` schema.
   `test_nothing_else_opens_params_json` in
   `tests/core/pipeline/inventory/test_run_params_reader.py` fails on a second reader of
   `params.json`.

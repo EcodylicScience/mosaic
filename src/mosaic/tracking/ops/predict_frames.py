@@ -4,7 +4,8 @@ Every refusal of a misused model at plan time reads the run ids and the params
 alone. A misuse is therefore refused before a model is read, and also for a SLEAP
 pair whose trainings are not on disk yet. Once the run resolves the models, it
 reads the heads of SLEAP models and the type of a Lightning Pose model from
-their configs and checks them.
+their configs and checks them. A yolo-pose or POLO model predicts at the image
+size that the params state, or else at the size in its training record.
 
 A run claims each entry that it predicts and hands the images of every held entry
 to its framework's frame adapter in one call. The model then loads once per run.
@@ -18,6 +19,7 @@ import json
 import shutil
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
@@ -55,11 +57,12 @@ from mosaic.core.pipeline.run import AllEntriesFailed
 from mosaic.core.pipeline.subprocess_util import ProcessCancelled
 from mosaic.core.wording import counted
 from mosaic.tracking.common import ultralytics_env
-from mosaic.tracking.common.mint import planned_model_id
+from mosaic.tracking.common.mint import planned_image_size, planned_model_id
 from mosaic.tracking.common.ultralytics_env import (
     PREDICT_IDLE_SECONDS,
     progress_activity,
 )
+from mosaic.tracking.image_size import DEFAULT_IMAGE_SIZE, SIZED_TRAINING_KINDS
 from mosaic.tracking.frame_extraction.frame_runs import (
     FrameFile,
     frame_rows,
@@ -118,9 +121,11 @@ if TYPE_CHECKING:
     from mosaic.core.pipeline.job import JobContext
 
 __all__ = [
+    "PredictFramesIdentity",
     "PredictFramesOp",
+    "checked_model_kind",
     "pose_after_return",
-    "predict_frames_model",
+    "predict_frames_identity",
     "predict_frames_payload",
     "predict_frames_run_id",
     "refuse_device_for_kind",
@@ -157,7 +162,7 @@ _FRAMEWORK_OF: Final[Mapping[str, str]] = {
 
 _READ_BY: Final[Mapping[str, tuple[str, ...]]] = {
     "conf_threshold": ("train-pose", "train-points"),
-    "imgsz": ("train-pose", "train-points"),
+    "imgsz": SIZED_TRAINING_KINDS,
     "iou": ("train-pose",),
     "max_det": ("train-pose", "train-points"),
     "agnostic_nms": ("train-pose", "train-points"),
@@ -237,10 +242,27 @@ def refuse_pair_unless_sleap(refs: Sequence[str]) -> None:
     raise PredictFramesInvalid(message)
 
 
+def _is_unread_value(name: str, value: object) -> bool:
+    """Return whether a model that does not read the field *name* accepts *value*.
+
+    It accepts the field's default, and for ``imgsz`` also
+    :data:`~mosaic.tracking.image_size.DEFAULT_IMAGE_SIZE`, the size in the ids
+    of its runs.
+    """
+    if name == "imgsz" and value == DEFAULT_IMAGE_SIZE:
+        return True
+    default: object = PredictFramesParams.model_fields[name].default
+    return value == default
+
+
 def refuse_foreign_framework_fields(
     params: PredictFramesParams, model_kind: str
 ) -> None:
     """Refuse a framework field off its default for a model that does not read it.
+
+    An ``imgsz`` of :data:`~mosaic.tracking.image_size.DEFAULT_IMAGE_SIZE` is
+    accepted as well, because the ids of the runs of a model that reads no size
+    contain it.
 
     Args:
         params: The run's parameters.
@@ -248,15 +270,15 @@ def refuse_foreign_framework_fields(
 
     Raises:
         PredictFramesInvalid: A field that *model_kind*'s framework does not read
-            differs from its default. The message names every such field, the
-            frameworks that read it and the model's framework.
+            differs from its default, or ``imgsz`` is neither ``"auto"`` nor
+            :data:`~mosaic.tracking.image_size.DEFAULT_IMAGE_SIZE`. The message
+            names every such field, the frameworks that read it and the model's
+            framework.
     """
     values: dict[str, object] = params.model_dump()
-    declared = PredictFramesParams.model_fields
     foreign: list[str] = []
     for name, readers in _READ_BY.items():
-        default: object = declared[name].default
-        if model_kind not in readers and values[name] != default:
+        if model_kind not in readers and not _is_unread_value(name, values[name]):
             foreign.append(name)
     if not foreign:
         return
@@ -301,20 +323,16 @@ def refuse_device_for_kind(device: str, model_kind: str) -> None:
         raise PredictFramesInvalid(msg) from exc
 
 
-def predict_frames_model(ds: Dataset, params: PredictFramesParams) -> tuple[str, str]:
-    """Refuse a misuse of the run's models, then return their kind and identity.
+def checked_model_kind(params: PredictFramesParams) -> str:
+    """Refuse a misuse of the run's models, then return their training kind.
 
-    The refusals read the run ids and *params* alone and come first. One run id
-    is its own identity and is read from no file. A SLEAP pair is named by the
-    content digest of both trainings.
+    Reads the run ids and *params* alone, no dataset and no model.
 
     Args:
-        ds: The dataset whose model indexes register the trainings of a pair.
         params: The run's parameters.
 
     Returns:
-        The training kind of the models, and the model identity that
-        :func:`predict_frames_run_id` hashes.
+        The training kind of the models.
 
     Raises:
         ModelReferenceRefusedError: A reference is not a run id, or is a run of
@@ -322,7 +340,6 @@ def predict_frames_model(ds: Dataset, params: PredictFramesParams) -> tuple[str,
         PredictFramesInvalid: The references are of mixed training kinds, two
             references are not a SLEAP pair, a field is set for another
             framework, or the device is unusable for the model's framework.
-        IdentityDeferred: A training of a SLEAP pair is not on disk yet.
     """
     refuse_unless_run_ids(_KIND, _PREDICT_MODEL, params.model)
     refuse_mixed_kinds(params.model)
@@ -330,11 +347,65 @@ def predict_frames_model(ds: Dataset, params: PredictFramesParams) -> tuple[str,
     model_kind = model_kind_for(_KIND, _PREDICT_MODEL, params.model)
     refuse_foreign_framework_fields(params, model_kind)
     refuse_device_for_kind(params.device, model_kind)
-    return model_kind, planned_model_id(ds, _KIND, params.model, model_kind)
+    return model_kind
+
+
+@dataclass(frozen=True, slots=True)
+class PredictFramesIdentity:
+    """What names a predict-frames run.
+
+    Attributes:
+        model_id: The identity of the models.
+        imgsz: The image size that the models predict at, in pixels.
+        run_id: The run identifier, ``predict-frames.<version>-<digest>``.
+    """
+
+    model_id: str
+    imgsz: int
+    run_id: str
+
+
+def predict_frames_identity(
+    ds: Dataset, params: PredictFramesParams, model_kind: str
+) -> PredictFramesIdentity:
+    """Name a predict-frames run over models of *model_kind*. Writes nothing.
+
+    Both the plan and the run name the run through this function, after
+    :func:`checked_model_kind`. One run id is its own identity and is read from
+    no file. A SLEAP pair is named by the content digest of both trainings. A
+    yolo-pose or POLO model predicts at the number in ``imgsz``, or under
+    ``"auto"`` at the size in its training record, and at
+    :data:`~mosaic.tracking.image_size.DEFAULT_IMAGE_SIZE` without one. The rule
+    gives a SLEAP or Lightning Pose model that size without a lookup, so its
+    payload holds it.
+
+    Args:
+        ds: The dataset whose model indexes register the trainings.
+        params: The run's parameters.
+        model_kind: The training kind of the models.
+
+    Returns:
+        The model identity, the image size and the run id.
+
+    Raises:
+        IdentityDeferred: A training of a SLEAP pair is not on disk yet, or
+            ``imgsz`` is ``"auto"`` and the model's training is not registered
+            yet.
+    """
+    model_id = planned_model_id(ds, _KIND, params.model, model_kind)
+    imgsz = planned_image_size(ds, _KIND, params.model[0], model_kind, params.imgsz)
+    run_id = predict_frames_run_id(
+        PredictFramesOp.version,
+        params,
+        model_id=model_id,
+        model_kind=model_kind,
+        imgsz=imgsz,
+    )
+    return PredictFramesIdentity(model_id=model_id, imgsz=imgsz, run_id=run_id)
 
 
 def predict_frames_payload(
-    params: PredictFramesParams, *, model_id: str, model_kind: str
+    params: PredictFramesParams, *, model_id: str, model_kind: str, imgsz: int
 ) -> dict[str, object]:
     """Return the identity payload of a predict-frames run.
 
@@ -345,18 +416,27 @@ def predict_frames_payload(
 
     Args:
         params: The run's parameters.
-        model_id: The identity of the models, from :func:`predict_frames_model`.
+        model_id: The identity of the models, from
+            :func:`predict_frames_identity`.
         model_kind: The training kind of the models.
+        imgsz: The image size that the models predict at, in pixels. It
+            replaces the ``imgsz`` of ``identity_dump()``, which is ``"auto"``
+            when the size is read from the model's training record.
     """
     return {
-        "params": params.identity_dump(),
+        "params": {**params.identity_dump(), "imgsz": imgsz},
         "model_id": model_id,
         "model_kind": model_kind,
     }
 
 
 def predict_frames_run_id(
-    version: str, params: PredictFramesParams, *, model_id: str, model_kind: str
+    version: str,
+    params: PredictFramesParams,
+    *,
+    model_id: str,
+    model_kind: str,
+    imgsz: int,
 ) -> str:
     """Mint a predict-frames run identifier over :func:`predict_frames_payload`.
 
@@ -365,8 +445,10 @@ def predict_frames_run_id(
     Args:
         version: The op's declared version.
         params: The run's parameters.
-        model_id: The identity of the models, from :func:`predict_frames_model`.
+        model_id: The identity of the models, from
+            :func:`predict_frames_identity`.
         model_kind: The training kind of the models.
+        imgsz: The image size that the models predict at, in pixels.
 
     Returns:
         ``predict-frames.<version>-<digest>``.
@@ -374,7 +456,9 @@ def predict_frames_run_id(
     return op_run_id(
         _KIND,
         version,
-        predict_frames_payload(params, model_id=model_id, model_kind=model_kind),
+        predict_frames_payload(
+            params, model_id=model_id, model_kind=model_kind, imgsz=imgsz
+        ),
     )
 
 
@@ -721,11 +805,13 @@ def _frame_tool(
     ctx: JobContext,
     *,
     images_root: Path,
+    imgsz: int,
 ) -> _FrameTool:
     """Probe *model_kind*'s tool, check the weights, and pick a frame adapter.
 
     A SLEAP model's adapter writes its input on the *recorded* pose, with each
-    image named by its key under *images_root*, the dataset root.
+    image named by its key under *images_root*, the dataset root. The adapter of
+    a yolo-pose or POLO model predicts at *imgsz* pixels.
 
     Raises:
         UltralyticsError: The Ultralytics environment's probe failed.
@@ -756,7 +842,7 @@ def _frame_tool(
                 cancel_check=cancel_check,
             )
             ultralytics_infer.require_pose_model(response, model_path)
-            adapter = ultralytics_infer.predict_pose_frames
+            adapter = partial(ultralytics_infer.predict_pose_frames, imgsz=imgsz)
         case "train-points":
             response = ultralytics_env.probe_environment(
                 model_path,
@@ -765,7 +851,7 @@ def _frame_tool(
                 cancel_check=cancel_check,
             )
             ultralytics_infer.require_points_model(response, model_path)
-            adapter = ultralytics_infer.predict_point_frames
+            adapter = partial(ultralytics_infer.predict_point_frames, imgsz=imgsz)
         case "train-sleap":
             found = sleap_probe.probe_sleap(cancel_check=cancel_check)
             sleap_probe.require_sleap_nn(found)
@@ -1067,15 +1153,12 @@ class PredictFramesOp(Op[PredictFramesParams]):
     ) -> OpIdentity:
         """Name the run from its params and its models' kind and identity.
 
-        The scope stays out of the identity. A SLEAP pair whose trainings are
-        not on disk defers it, whatever *require_data* says.
+        The scope stays out of the identity. Two cases defer it, whatever
+        *require_data* says: a SLEAP pair whose trainings are not on disk, and
+        an ``imgsz`` of ``"auto"`` whose model's training is not registered.
         """
-        model_kind, model_id = predict_frames_model(ds, params)
-        return OpIdentity(
-            run_id=predict_frames_run_id(
-                self.version, params, model_id=model_id, model_kind=model_kind
-            )
-        )
+        model_kind = checked_model_kind(params)
+        return OpIdentity(run_id=predict_frames_identity(ds, params, model_kind).run_id)
 
     def run(
         self,
@@ -1091,10 +1174,13 @@ class PredictFramesOp(Op[PredictFramesParams]):
         its file is reused. Under *overwrite*, every entry is predicted again.
         An entry that another execution holds is skipped.
         """
-        run_id = self.plan_identity(ds, params, scope).run_id
-        ctx.set_run_id(run_id)
-        model_kind = model_kind_for(_KIND, _PREDICT_MODEL, params.model)
+        model_kind = checked_model_kind(params)
         model = _resolved_model(ds, params.model, model_kind)
+        # After the model, so a model that is missing raises its own error and
+        # the run-log names no run.
+        identity = predict_frames_identity(ds, params, model_kind)
+        run_id = identity.run_id
+        ctx.set_run_id(run_id)
         if model_kind == _SLEAP_KIND:
             _refuse_sleap_heads(params.model, model.model_types)
         elif model_kind == _LITPOSE_KIND:
@@ -1110,12 +1196,22 @@ class PredictFramesOp(Op[PredictFramesParams]):
                 "this attempt's run-log."
             )
             raise AllEntriesFailed(message)
-        tool = _frame_tool(model_kind, model, recorded, ctx, images_root=ds.base_dir)
+        tool = _frame_tool(
+            model_kind,
+            model,
+            recorded,
+            ctx,
+            images_root=ds.base_dir,
+            imgsz=identity.imgsz,
+        )
         _refuse_another_count(recorded, tool.probe, params.model)
 
         run_root = prediction_kind_root(ds, _KIND) / run_id
         payload = predict_frames_payload(
-            params, model_id=model.model_id, model_kind=model_kind
+            params,
+            model_id=identity.model_id,
+            model_kind=model_kind,
+            imgsz=identity.imgsz,
         )
         write_run_params(run_root, payload)
         write_identity_scheme(run_root, OP_IDENTITY_SCHEME)
@@ -1124,7 +1220,7 @@ class PredictFramesOp(Op[PredictFramesParams]):
             frames_run_id=params.frames_run_id,
             model=json.dumps(list(params.model)),
             model_kind=model_kind,
-            model_id=model.model_id,
+            model_id=identity.model_id,
             tool_version=tool.probe.tool_version,
             params_hash=hash_params(payload),
         )

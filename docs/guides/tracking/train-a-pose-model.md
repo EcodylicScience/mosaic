@@ -154,6 +154,12 @@ stores. The refusal names the `preprocess` command that makes the entry one file
 `infer-localizer` runs in mosaic's process, without an environment to build. It reads
 clips and stores itself, and needs a join only for clips that differ in frame rate.
 
+A YOLO or POLO model predicts at the number in `imgsz`. Under the default `"auto"` it
+predicts at the size recorded with its mosaic training when you name it by its training
+run id, and at 640 for any other model, a weights path included. A number in `imgsz`
+must be above 0. The image size is part of the `run_id`. Stating the size that `"auto"`
+gives names the same run as `"auto"`.
+
 Or hand the model to a tracker as its detector:
 
 ```bash
@@ -347,6 +353,10 @@ tool or to score the model. Name a model by its run id, and a SLEAP top-down pai
 ids, the centroid run and then the centered-instance run. The predictions land in
 `frame_predictions/predict-frames/`. The default `conf_threshold` (0.05) is lower than
 the inference ops' (0.25), to keep weak detections for an annotator to correct.
+A YOLO or POLO model predicts at the number in `imgsz`. Under the default `"auto"` it
+predicts at the size recorded with its mosaic training when you name it by its training
+run id, and at 640 for any other model, a weights path included. A SLEAP or Lightning
+Pose model reads no image size.
 
 ### Score a model
 

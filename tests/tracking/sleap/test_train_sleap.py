@@ -25,7 +25,11 @@ from mosaic.core.json_value import JsonValue
 from mosaic.core.narrowing import is_str_mapping
 from mosaic.core.pipeline._utils import hash_params
 from mosaic.core.pipeline.job import Cancelled
-from mosaic.core.pipeline.models import model_index_path, model_run_root
+from mosaic.core.pipeline.models import (
+    TRAINING_PROVENANCE_FILENAME,
+    model_index_path,
+    model_run_root,
+)
 from mosaic.core.pipeline.ops import OPS, IdentityDeferred, run_op
 from mosaic.core.pipeline.pretrained import PretrainedWeightsMissing
 from mosaic.core.pipeline.run_log import read_runs, run_log_dir
@@ -36,7 +40,7 @@ from mosaic.core.pipeline.subprocess_util import (
 )
 from mosaic.tracking import register_ops
 from mosaic.tracking.ops._common import fingerprint_dataset
-from mosaic.tracking.ops.train import TRAINING_PROVENANCE_FILENAME, train_run_id
+from mosaic.tracking.ops.train import train_run_id
 from mosaic.tracking.ops.trained_models import trained_model_index
 from mosaic.tracking.ops.train_sleap import (
     MODEL_DIRECTORY,

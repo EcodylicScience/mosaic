@@ -44,6 +44,7 @@ _MINIMAL: dict[str, dict[str, object]] = {
     "predict-frames": {
         "model": ["train-pose.0.2-abcdef0123"],
         "frames_run_id": "kmeans-0123456789",
+        "imgsz": 640,
     },
     "prepare-embedding-data": {
         "sleap_run_id": "sleap.1.6-abcdef0123",

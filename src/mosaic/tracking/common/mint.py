@@ -38,10 +38,12 @@ from mosaic.core.pipeline.tracks_identity import (
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
+    from mosaic.tracking.common.detection_params import ImageSize
 
 __all__ = [
     "MintedRun",
     "mint_tracker_run",
+    "planned_image_size",
     "planned_model_id",
     "tracker_identity",
     "tracker_run_root",
@@ -208,14 +210,52 @@ def planned_model_id(
     the honest answer is that this step's name is not knowable yet, which is what
     :class:`~mosaic.core.pipeline.ops.IdentityDeferred` says.
     """
-    from mosaic.tracking.model_refs import model_id_for_ref_set
+    from mosaic.tracking.model_refs import LOOKUP_ERRORS, model_id_for_ref_set
 
     try:
         return model_id_for_ref_set(ds, list(refs), model_kind)
-    except (FileNotFoundError, KeyError, NotADirectoryError) as exc:
+    except LOOKUP_ERRORS as exc:
         named = ", ".join(refs) or "(none)"
         raise IdentityDeferred(
             kind,
             f"the model it reads ({named}) is not on disk yet, and its identity "
             f"is the digest of those bytes: {exc}",
+        ) from exc
+
+
+def planned_image_size(
+    ds: Dataset, kind: str, ref: str, model_kind: str, stated: ImageSize
+) -> int:
+    """The image size a planned run of op *kind* would carry in its identity.
+
+    The size is resolved as a run resolves it
+    (:func:`~mosaic.tracking.image_size.resolve_image_size`). A run id that no
+    reachable index registers, such as that of a training that has not run, has
+    no training record to read, and the step's name waits until the training is
+    registered unless the size is stated.
+
+    Args:
+        ds: The dataset the run belongs to.
+        kind: The op kind, named by the deferral.
+        ref: The model reference.
+        model_kind: The training kind of the model.
+        stated: The ``imgsz`` of the settings, a number or ``"auto"``.
+
+    Returns:
+        The image size in pixels.
+
+    Raises:
+        IdentityDeferred: The model is not registered and *stated* is ``"auto"``.
+    """
+    from mosaic.tracking.image_size import resolve_image_size
+    from mosaic.tracking.model_refs import ModelNotFoundError
+
+    try:
+        return resolve_image_size(ds, ref, model_kind, stated)
+    except ModelNotFoundError as exc:
+        raise IdentityDeferred(
+            kind,
+            f"the model it reads ({ref}) is not registered yet, and the image "
+            f"size is read from its training record. State imgsz to name the "
+            f"run before the training is registered: {exc}",
         ) from exc

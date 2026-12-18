@@ -31,6 +31,7 @@ if TYPE_CHECKING:
         get_frame_paths as get_frame_paths,
         list_frame_runs as list_frame_runs,
     )
+    from mosaic.tracking.image_size import resolve_image_size as resolve_image_size
     from mosaic.tracking.inventory import (
         dataset_inventory as dataset_inventory,
         register_inventory_contributors as register_inventory_contributors,
@@ -78,6 +79,7 @@ _MODULE_OF: Final[dict[str, str]] = {
     "get_frame_manifests": "mosaic.tracking.frame_extraction",
     "get_frame_paths": "mosaic.tracking.frame_extraction",
     "list_frame_runs": "mosaic.tracking.frame_extraction",
+    "resolve_image_size": "mosaic.tracking.image_size",
     "dataset_inventory": "mosaic.tracking.inventory",
     "register_inventory_contributors": "mosaic.tracking.inventory",
     "list_litpose_runs": "mosaic.tracking.litpose",
@@ -126,6 +128,7 @@ __all__ = [
     "plan_prerequisites",
     "resolve_model",
     "resolve_model_set",
+    "resolve_image_size",
     "extract_frames",
     "get_frame_manifests",
     "get_frame_paths",

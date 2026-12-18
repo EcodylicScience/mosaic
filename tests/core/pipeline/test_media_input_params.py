@@ -427,12 +427,21 @@ def test_media_is_left_out_of_the_hashed_params(kind: str) -> None:
 def test_setting_media_moves_the_run_and_its_tracks_variant(
     kind: str, tmp_path: Path
 ) -> None:
-    """The identity is planned through the op, as both the graph and a run plan it."""
+    """The identity is planned through the op, as both the graph and a run plan it.
+
+    ``imgsz`` is stated where the op has it, because a model named by a training
+    run id that no index registers has no size to read.
+    """
     dataset = make_dataset(tmp_path / "planned")
     op = OPS[kind]
+    stated: dict[str, JsonValue] = (
+        {"imgsz": 640} if "imgsz" in op.Params.model_fields else {}
+    )
 
     def identity(**values: JsonValue) -> OpIdentity:
-        return op().plan_identity(dataset, _params(kind, **values), ResolvedScope())
+        return op().plan_identity(
+            dataset, _params(kind, **stated, **values), ResolvedScope()
+        )
 
     original = identity()
     derived = identity(media=VARIANT)

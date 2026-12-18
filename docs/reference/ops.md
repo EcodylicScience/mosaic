@@ -336,7 +336,7 @@ Track scoped videos with a YOLO model, bridging results into ``tracks/``.
 | `tracker_overrides` | `BotsortConfig` \| `BytetrackConfig` \| `DeepocsortConfig` \| `FasttrackConfig` \| `OcsortConfig` \| `TracktrackConfig` \| `None` | `null` |  | The chosen backend's settings. Every setting that backend has appears here with its declared default, so a caller states the ones it cares about and leaves the rest. Identity records the fully resolved table: restating a default mints the same identifier as passing nothing, and changing one setting mints a different one. |
 | `conf` | `number` | `0.1` | > `0.0`, <= `1.0` | The minimum detection confidence. Ultralytics' track mode replaces a falsy confidence with 0.1, so its documented predict default of 0.25 never applies here and 0.0 would be recorded as 0.0 and run as 0.1. The lower bound refuses that one value. |
 | `iou` | `number` | `0.7` | >= `0.0`, <= `1.0` | The NMS IoU threshold for suppressing overlapping detections. |
-| `imgsz` | `integer` | `640` | > `0` | The side each frame is letterboxed to for inference. Predictions are mapped back to source pixels, so this changes what the detector sees rather than what the coordinates mean. [px] |
+| `imgsz` | `"auto"` \| `integer` | `"auto"` |  | The side each frame is letterboxed to for inference. Predictions are mapped back to source pixels, so this changes what the detector sees rather than what the coordinates mean. The default, auto, is the size recorded with the model's mosaic training, and 640 without that record. [px] |
 | `max_det` | `integer` | `300` | > `0` | The most detections kept from one frame. |
 | `classes` | list of `integer` \| `None` | `null` |  | Which detector class indexes to keep. Unset keeps every class. Identity records the set sorted and de-duplicated, so the order a filter was typed in does not move the identifier. |
 | `agnostic_nms` | `boolean` | `false` |  | Suppress overlapping detections across classes instead of within each one. |
@@ -569,7 +569,6 @@ Run a trained heatmap localizer over scoped videos, bridging into ``tracks/``.
 | `media` | `string` | `""` |  | The run id of a preprocess media variant to read in place of the entry's original media. The tool reads that derived video, and its tracks are published in the entry's own pixels and frames. Empty reads the original recording from media_raw. A frame window cannot be combined with it. The variant's trim and decimate steps set the range. |
 | `model` | `string` | _required_ |  | The weights to predict with, as a path or as the run identifier of the training run that produced them. |
 | `conf_threshold` | `number` | `0.25` |  | Minimum detection confidence a prediction must reach to be written. |
-| `imgsz` | `integer` | `640` |  | Longest side a frame is resized to before the model reads it. It must match what the model was trained at. [px] |
 | `frame_step` | `integer` | `1` |  | Stride between the frames predicted on. A wider stride covers a long recording without predicting on every frame of it. |
 | `start_frame` | `integer` | `0` |  | First frame to predict on, inclusive. |
 | `end_frame` | `integer` \| `None` | `null` |  | The frame that prediction stops before. Unset runs to the end of the video. |
@@ -581,6 +580,7 @@ Run a trained heatmap localizer over scoped videos, bridging into ``tracks/``.
 | `num_classes` | `integer` | `4` |  | How many output heatmap channels the localizer network has. Must match the architecture the referenced model was trained with. |
 | `initial_channels` | `integer` | `32` |  | Base channel width of the localizer network. Must match the architecture the referenced model was trained with. |
 | `thresholds` | `number` | `0.5` |  | Minimum confidence a detected peak must reach, applied to every class. |
+| `imgsz` | `integer` | `640` |  | An image size that the run identifier records, kept because the identifiers of existing runs contain it. The localizer reads each frame at its decoded size. [px] **Unwired:** The localizer hands its network no image size. |
 
 #### `infer-points`
 
@@ -593,7 +593,6 @@ Run a trained POLO point model over scoped videos, bridging into ``tracks/``.
 | `media` | `string` | `""` |  | The run id of a preprocess media variant to read in place of the entry's original media. The tool reads that derived video, and its tracks are published in the entry's own pixels and frames. Empty reads the original recording from media_raw. A frame window cannot be combined with it. The variant's trim and decimate steps set the range. |
 | `model` | `string` | _required_ |  | The weights to predict with, as a path or as the run identifier of the training run that produced them. |
 | `conf_threshold` | `number` | `0.25` |  | Minimum detection confidence a prediction must reach to be written. |
-| `imgsz` | `integer` | `640` |  | Longest side a frame is resized to before the model reads it. It must match what the model was trained at. [px] |
 | `frame_step` | `integer` | `1` |  | Stride between the frames predicted on. A wider stride covers a long recording without predicting on every frame of it. |
 | `start_frame` | `integer` | `0` |  | First frame to predict on, inclusive. |
 | `end_frame` | `integer` \| `None` | `null` |  | The frame that prediction stops before. Unset runs to the end of the video. |
@@ -602,6 +601,7 @@ Run a trained POLO point model over scoped videos, bridging into ``tracks/``.
 | `device` | `string` | `"0"` |  | Which accelerator the model runs on, in the tool's own spelling: a GPU index, or 'cpu'. A GPU index counts within the GPUs the run may use: under a queue worker pinned to one GPU, or a cluster allocation, 0 is the first GPU it was given. A GPU step of a local request is given one card, which 0 names, and another index is refused. |
 | `batch_size` | `integer` | `8` |  | How many frames the model reads in one forward pass. |
 | `save_images` | `boolean` | `false` |  | Write an annotated image per predicted frame beside the predictions, which is for inspecting a model rather than for any consumer downstream. |
+| `imgsz` | `"auto"` \| `integer` | `"auto"` |  | Longest side a frame is resized to before the model reads it. The default, auto, is the size recorded with the model's mosaic training, and 640 without that record. [px] |
 | `max_det` | `integer` | `300` | > `0` | The most detections kept from one frame. |
 | `agnostic_nms` | `boolean` | `false` |  | Suppress overlapping detections across classes instead of within each one. |
 | `precision` | `"fp32"` \| `"fp16"` | `"fp32"` |  | The numeric precision inference runs at. fp16 halves the memory a batch needs and can move a detection across a threshold. |
@@ -618,7 +618,6 @@ Run a trained YOLO pose model over scoped videos, bridging into ``tracks/``.
 | `media` | `string` | `""` |  | The run id of a preprocess media variant to read in place of the entry's original media. The tool reads that derived video, and its tracks are published in the entry's own pixels and frames. Empty reads the original recording from media_raw. A frame window cannot be combined with it. The variant's trim and decimate steps set the range. |
 | `model` | `string` | _required_ |  | The weights to predict with, as a path or as the run identifier of the training run that produced them. |
 | `conf_threshold` | `number` | `0.25` |  | Minimum detection confidence a prediction must reach to be written. |
-| `imgsz` | `integer` | `640` |  | Longest side a frame is resized to before the model reads it. It must match what the model was trained at. [px] |
 | `frame_step` | `integer` | `1` |  | Stride between the frames predicted on. A wider stride covers a long recording without predicting on every frame of it. |
 | `start_frame` | `integer` | `0` |  | First frame to predict on, inclusive. |
 | `end_frame` | `integer` \| `None` | `null` |  | The frame that prediction stops before. Unset runs to the end of the video. |
@@ -627,6 +626,7 @@ Run a trained YOLO pose model over scoped videos, bridging into ``tracks/``.
 | `device` | `string` | `"0"` |  | Which accelerator the model runs on, in the tool's own spelling: a GPU index, or 'cpu'. A GPU index counts within the GPUs the run may use: under a queue worker pinned to one GPU, or a cluster allocation, 0 is the first GPU it was given. A GPU step of a local request is given one card, which 0 names, and another index is refused. |
 | `batch_size` | `integer` | `8` |  | How many frames the model reads in one forward pass. |
 | `save_images` | `boolean` | `false` |  | Write an annotated image per predicted frame beside the predictions, which is for inspecting a model rather than for any consumer downstream. |
+| `imgsz` | `"auto"` \| `integer` | `"auto"` |  | Longest side a frame is resized to before the model reads it. The default, auto, is the size recorded with the model's mosaic training, and 640 without that record. [px] |
 | `max_det` | `integer` | `300` | > `0` | The most detections kept from one frame. |
 | `agnostic_nms` | `boolean` | `false` |  | Suppress overlapping detections across classes instead of within each one. |
 | `precision` | `"fp32"` \| `"fp16"` | `"fp32"` |  | The numeric precision inference runs at. fp16 halves the memory a batch needs and can move a detection across a threshold. |
@@ -643,7 +643,7 @@ Predict a trained model on the frames of one extraction run, per entry camera.
 | `model` | list of `string` | _required_ | min items `1`, max items `2` | The run ids of the trained models to predict with: one run, or a SLEAP top-down pair given as its centroid run, then its centered-instance run. |
 | `frames_run_id` | `string` | _required_ | min length `1` | The run id of the extraction run whose frames are predicted. |
 | `conf_threshold` | `number` | `0.05` | >= `0.0`, <= `1.0` | yolo-pose and POLO: the instance confidence below which a detection is dropped. Lower than the 0.25 of the inference ops, to keep weak detections for an annotator to correct. |
-| `imgsz` | `integer` | `640` | > `0` | yolo-pose and POLO: the longest side an image is resized to before the model reads it. [px] |
+| `imgsz` | `"auto"` \| `integer` | `"auto"` |  | yolo-pose and POLO: the longest side an image is resized to before the model reads it. The default, auto, is the size recorded with the model's mosaic training, and 640 without that record. [px] |
 | `iou` | `number` | `0.7` | >= `0.0`, <= `1.0` | The NMS IoU threshold for suppressing overlapping detections. |
 | `max_det` | `integer` | `300` | > `0` | The most detections kept from one frame. |
 | `agnostic_nms` | `boolean` | `false` |  | Suppress overlapping detections across classes instead of within each one. |

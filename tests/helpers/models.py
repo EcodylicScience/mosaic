@@ -12,15 +12,21 @@ from typing import TYPE_CHECKING, Final
 
 import pandas as pd
 
-from mosaic.core.pipeline.models import model_index_path, model_run_root
-from mosaic.tracking.ops.train import TRAINING_PROVENANCE_FILENAME
+from mosaic.core.pipeline.models import (
+    TRAINING_PROVENANCE_FILENAME,
+    model_index_path,
+    model_run_root,
+)
 from mosaic.tracking.ops.trained_models import TrainedModelIndexRow, trained_model_index
 from tests.helpers.sleap import ModelSizes, write_sleap_model
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
+    from mosaic.tracking.common.detection_params import ImageSize
 
 __all__ = [
+    "PREDICTED_FRAMES_RUN_ID",
+    "model_op_params",
     "register_sleap_model",
     "register_trained_model",
     "register_training_run",
@@ -35,6 +41,9 @@ _NEWEST_PREPARED_COLUMNS: Final = (
     "track_by",
 )
 """The columns that the newest rows of a prepared-data index added."""
+
+PREDICTED_FRAMES_RUN_ID: Final = "uniform-0123456789"
+"""The extraction run that a ``predict-frames`` run of :func:`model_op_params` reads."""
 
 
 def register_trained_model(
@@ -167,6 +176,31 @@ def register_training_run(
     _ = best.write_bytes(b"weights")
     register_trained_model(ds, kind, run_id, best)
     return run_root
+
+
+def model_op_params(
+    op_kind: str, model: str, *, imgsz: ImageSize | None
+) -> dict[str, object]:
+    """The params of *op_kind* over the model *model*, with nothing else stated.
+
+    Args:
+        op_kind: ``ultralytics``, ``predict-frames`` or an inference op.
+        model: A training run id or a weights path.
+        imgsz: The stated ``imgsz``, or ``None`` to leave the field out.
+
+    Returns:
+        The params as a mapping, for ``model_validate`` or a recipe step.
+    """
+    params: dict[str, object]
+    if op_kind == "ultralytics":
+        params = {"model_path": model}
+    elif op_kind == "predict-frames":
+        params = {"model": [model], "frames_run_id": PREDICTED_FRAMES_RUN_ID}
+    else:
+        params = {"model": model}
+    if imgsz is not None:
+        params["imgsz"] = imgsz
+    return params
 
 
 def rewrite_as_older_prepared_index(ds: Dataset) -> None:

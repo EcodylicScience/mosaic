@@ -367,7 +367,7 @@ def test_an_infer_variant_is_the_inference_run_it_came_from() -> None:
     """Same payload as ``infer_run_id``, so the two coincide term for term."""
     from mosaic.tracking.ops.infer import PointInferParams, infer_run_id
 
-    params = PointInferParams(model="models/points/best.pt")
+    params = PointInferParams(model="models/points/best.pt", imgsz=640)
     model_id = "train-points.0.1-aaaaaaaaaa"
     variant = tracks_run_id(
         "infer-points",
@@ -375,7 +375,7 @@ def test_an_infer_variant_is_the_inference_run_it_came_from() -> None:
         infer_variant_payload(params.identity_dump(), model_id),
     )
 
-    assert variant == infer_run_id("infer-points", "0.1", params, model_id)
+    assert variant == infer_run_id("infer-points", "0.1", params, model_id, 640)
 
 
 def test_the_convert_payload_wraps_params_under_one_named_key() -> None:

@@ -89,7 +89,7 @@ type PredictionsFor = Callable[[Path], pd.DataFrame]
 
 @dataclass
 class FakeInference:
-    """Stand in for the runner, and record every video that it is handed.
+    """Stand in for the runner, and record every request and video that it is handed.
 
     The runner writes ``predictions(video)`` for each video of a request, with
     each video's frames after those of the videos before it, as the runner reads
@@ -101,11 +101,13 @@ class FakeInference:
             request.
         probed: Every model whose environment was probed, in order. A run probes
             before any model runs, after every entry's input is resolved.
+        requests: Every request that the runner was handed, in order.
     """
 
     predictions: PredictionsFor
     videos: list[Path] = field(default_factory=list)
     probed: list[str] = field(default_factory=list)
+    requests: list[InferPoseRequest | InferPointsRequest] = field(default_factory=list)
     frames_read: int | None = None
     """How many frames the runner reports reading.
 
@@ -121,6 +123,7 @@ class FakeInference:
         work_dir: Path,
         **_kwargs: object,
     ) -> InferenceOutcome:
+        self.requests.append(request)
         tables: list[pd.DataFrame] = []
         first_frame = 0
         for source in request.sources:

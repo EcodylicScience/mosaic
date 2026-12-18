@@ -13,9 +13,10 @@ identifier, marker, reuse decision and index write is the shared machinery,
 unchanged.
 
 **What precedes minting, and what does not.** Resolving the model reads its bytes
-for a digest, and the probe loads its weights where they will run; both come
-before the mint, because a variant naming weights that cannot be loaded -- or a
-backend this environment does not know -- describes a run that never happened.
+for a digest, resolving the image size ``"auto"`` reads the model's training
+record, and the probe loads its weights where they will run; all three come before
+the mint, because a variant naming weights that cannot be loaded -- or a backend
+this environment does not know -- describes a run that never happened.
 The cost is one probe for a run whose scope matches nothing. Tracking itself is
 per entry and after the scope, so such a run spawns nothing else.
 """
@@ -84,6 +85,7 @@ from mosaic.tracking.external.runner.ultralytics_protocol import (
     TrackRequest,
     TrackResponse,
 )
+from mosaic.tracking.image_size import resolve_image_size
 from mosaic.tracking.model_refs import (
     model_kind_for,
     observed_model_source,
@@ -187,6 +189,7 @@ def ultralytics_settings(
     params: UltralyticsParams,
     *,
     model_id: str,
+    imgsz: int,
     tracker_config: Mapping[str, TrackerSetting],
 ) -> dict[str, object]:
     """Everything that determines what this run produces, and nothing else.
@@ -206,6 +209,13 @@ def ultralytics_settings(
             digest, never a path. The caller resolves it, because a bare
             weights path is a mutable key: swapping ``best.pt`` in place would
             let two different runs share one identifier.
+        imgsz: The image size the run tracks at, in pixels: the number in
+            ``params.imgsz``, or under ``"auto"`` the size in the model's
+            training record, and
+            :data:`~mosaic.tracking.image_size.DEFAULT_IMAGE_SIZE` without one
+            (:func:`~mosaic.tracking.image_size.resolve_image_size`). The
+            caller resolves it, because the size ``"auto"`` is read from the
+            training record.
         tracker_config: The fully resolved backend table.
             ``resolve_tracker_config`` expands the chosen backend's
             configuration into it, so a caller who restates a default and one
@@ -223,7 +233,7 @@ def ultralytics_settings(
         "tracker_config": dict(tracker_config),
         "conf": params.conf,
         "iou": params.iou,
-        "imgsz": params.imgsz,
+        "imgsz": imgsz,
         "max_det": params.max_det,
         # Sorted and de-duplicated here rather than on the field: the identity
         # payload must not depend on the order a user typed a filter in, while
@@ -425,6 +435,12 @@ def run_ultralytics(
     tracks variant is unchanged, so the table is replaced in place, and no row is
     written.
 
+    An ``imgsz`` of ``"auto"`` is the size in the model's training record, or
+    :data:`~mosaic.tracking.image_size.DEFAULT_IMAGE_SIZE` without one
+    (:func:`~mosaic.tracking.image_size.resolve_image_size`), resolved after the
+    model and before the probe. A republish resolves it the same way, so it
+    names the run that tracked at that size.
+
     ``idle_timeout`` bounds silence and sizes the in-flight claim on each entry's
     working directory: the runner prints a progress line per decoded batch, so a
     process that has printed nothing for that long is hung and is killed. **It
@@ -463,6 +479,8 @@ def run_ultralytics(
         ULTRALYTICS_KIND, ULTRALYTICS_MODEL, [params.model_path]
     )
     resolved_model = resolve_model(ds, params.model_path, model_kind)
+    # After the model, so a model that is missing raises its own error.
+    imgsz = resolve_image_size(ds, params.model_path, model_kind, params.imgsz)
 
     # Once per run, before anything is minted: what the environment holds, what
     # the backend ships, what the weights declare and how many keypoints they
@@ -480,7 +498,10 @@ def run_ultralytics(
         )
 
     settings = ultralytics_settings(
-        params, model_id=resolved_model.model_id, tracker_config=tracker_config
+        params,
+        model_id=resolved_model.model_id,
+        imgsz=imgsz,
+        tracker_config=tracker_config,
     )
     scope_entries = scope.op_entries if scope is not None else None
     # Before the mint, so a run refused for its media records no variant.
@@ -629,7 +650,7 @@ def run_ultralytics(
                     task=task,
                     conf=params.conf,
                     iou=params.iou,
-                    imgsz=params.imgsz,
+                    imgsz=imgsz,
                     max_det=params.max_det,
                     classes=params.classes,
                     agnostic_nms=params.agnostic_nms,

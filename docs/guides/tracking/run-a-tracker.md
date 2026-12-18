@@ -47,6 +47,13 @@ defaults, and the ops reference has all four —
 [ultralytics](../../reference/ops.md#ultralytics). A `--set` value is read as JSON when
 it parses as JSON, so a list or a dictionary passes on one flag.
 
+An `ultralytics` run tracks at the number in `imgsz`. Under the default `"auto"` it
+tracks at the size recorded with the mosaic training of a model named by its training
+run id, and at 640 for any other model, a weights path included. A number in `imgsz`
+must be above 0. Runs made before this rule used the old default of 640. Where the model
+was trained at another size, a run with `"auto"` now has a new `run_id`, and
+`--set imgsz=640` names the earlier run again.
+
 Parameters are part of the `run_id`. Changing one produces a new run and keeps
 the old one. The exceptions are `batch_size`, `device` and `idle_timeout`, and
 `precision` for `litpose` and `ultralytics`. They describe how a run happened

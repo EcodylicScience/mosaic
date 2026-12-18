@@ -45,7 +45,13 @@ from mosaic.core.pipeline.markers import (
 )
 from mosaic.core.pipeline.models import model_index_path, model_run_root
 from mosaic.core.pipeline.op_identity import OP_IDENTITY_SCHEME
-from mosaic.core.pipeline.ops import OPS, ModelReference, op_resource_class, run_op
+from mosaic.core.pipeline.ops import (
+    OPS,
+    IdentityDeferred,
+    ModelReference,
+    op_resource_class,
+    run_op,
+)
 from mosaic.core.pipeline.progress import NullProgressCallback
 from mosaic.core.pipeline.rows_file import Finish
 from mosaic.core.pipeline.run import AllEntriesFailed
@@ -73,7 +79,11 @@ from mosaic.tracking.frame_predictions.read import (
     read_entry_predictions,
 )
 from mosaic.tracking.keypoint_sets import keypoint_schema_cell
-from mosaic.tracking.model_refs import ModelReferenceRefusedError, ResolvedModel
+from mosaic.tracking.model_refs import (
+    ModelNotFoundError,
+    ModelReferenceRefusedError,
+    ResolvedModel,
+)
 from mosaic.tracking.ops.predict_frames import pose_after_return
 from mosaic.tracking.sleap.frames import SleapInstanceReadback
 from mosaic.tracking.sleap.run import SleapNotFoundError
@@ -188,8 +198,9 @@ class FakeAdapter:
         *,
         on_output: Callable[[str], None],
         cancel_check: Callable[[], bool],
+        imgsz: int,
     ) -> AdapterResult:
-        _ = cancel_check
+        _ = cancel_check, imgsz
         call = AdapterCall(tuple(images), model, params, probe, work_dir, on_output)
         self.calls.append(call)
         work_dir.mkdir(parents=True, exist_ok=True)
@@ -503,6 +514,29 @@ def test_references_of_mixed_kinds_are_refused_by_the_run_itself(
     assert f"{POSE_RUN!r} is a train-pose run" in message
     assert f"{POINTS_RUN!r} is a train-points run" in message
     assert fake_pose.calls == []
+
+
+def test_a_run_whose_model_is_missing_names_no_run(
+    ds: Dataset, fake_pose: FakeAdapter
+) -> None:
+    with pytest.raises(ModelNotFoundError):
+        _ = _run(ds, model=["train-pose.0.2-0000000000"], execution_id="exec-no-model")
+
+    assert _snapshot(ds, "exec-no-model")["run_id"] == ""
+    assert fake_pose.calls == []
+
+
+def test_a_sleap_pair_that_is_not_on_disk_fails_at_run_time(
+    ds: Dataset, fake_sleap: FakeSleapFrames
+) -> None:
+    pair = (CENTROID_RUN, INSTANCE_RUN)
+
+    with pytest.raises((FileNotFoundError, KeyError)):
+        _ = _run(ds, model=pair)
+    with pytest.raises(IdentityDeferred):
+        _ = _planned_run_id(ds, pair)
+
+    assert fake_sleap.probed == []
 
 
 def test_a_pose_model_whose_recorded_pose_has_another_count_is_a_conflict(
@@ -1164,7 +1198,7 @@ def test_run_params_holds_the_identity_payload(
     written = json.loads((run_root / "run_params.json").read_text())
     params = PredictFramesParams.model_validate(_params([POSE_RUN]))
     assert written == {
-        "params": params.identity_dump(),
+        "params": {**params.identity_dump(), "imgsz": 640},
         "model_id": POSE_RUN,
         "model_kind": "train-pose",
     }

@@ -3,7 +3,8 @@
 One run id is its own identity and is read from no file. A SLEAP pair is named by
 the content digest of both trainings. Every refusal reads the run ids and the
 params alone. It is raised before a model is read, also for a pair whose
-trainings are not on disk yet.
+trainings are not on disk yet. A yolo-pose or POLO run id that no index registers
+has no size to read, so its cases state 640.
 """
 
 from __future__ import annotations
@@ -24,7 +25,8 @@ from mosaic.tracking.frame_predictions.errors import PredictFramesInvalid
 from mosaic.tracking.frame_predictions.params import PredictFramesParams
 from mosaic.tracking.model_refs import ModelReferenceRefusedError
 from mosaic.tracking.ops.predict_frames import (
-    predict_frames_model,
+    checked_model_kind,
+    predict_frames_identity,
     predict_frames_run_id,
     refuse_device_for_kind,
     refuse_foreign_framework_fields,
@@ -101,14 +103,24 @@ def _params(**overrides: object) -> PredictFramesParams:
     )
 
 
+def _params_of(run_id: str, kind: str, **overrides: object) -> PredictFramesParams:
+    """The params of a run of the model *run_id* of *kind*, with *overrides* set.
+
+    640 is stated for a yolo-pose or POLO model unless *overrides* set ``imgsz``.
+    """
+    sized: dict[str, object] = {"imgsz": 640} if kind in READ_BY["imgsz"] else {}
+    return _params(model=[run_id], **{**sized, **overrides})
+
+
 def _unreachable(*_args: object, **_kwargs: object) -> str:
     raise AssertionError("a model was read")
 
 
 @pytest.fixture
 def no_model_identity(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fail a test that reaches the model identity, which may read the models."""
+    """Fail a test that reaches the model identity or size, which read the models."""
     monkeypatch.setattr(predict_frames, "planned_model_id", _unreachable)
+    monkeypatch.setattr(predict_frames, "planned_image_size", _unreachable)
 
 
 @pytest.fixture
@@ -129,10 +141,9 @@ def test_a_weights_path_is_refused_before_any_model_is_read(
     """Without the refusal, the identity would be the digest of the file."""
     weights = tmp_path / "best.pt"
     _ = weights.write_bytes(b"weights")
-    ds = make_dataset(tmp_path / "ds")
 
     with pytest.raises(ModelReferenceRefusedError) as caught:
-        _ = predict_frames_model(ds, _params(model=[*before, str(weights)]))
+        _ = checked_model_kind(_params(model=[*before, str(weights)]))
 
     assert caught.value.reason == "not_a_run_id"
     assert caught.value.error_kind == "invalid"
@@ -143,25 +154,20 @@ def test_a_weights_path_is_refused_before_any_model_is_read(
 
 
 @pytest.mark.usefixtures("no_model_identity")
-def test_a_run_of_a_kind_predict_frames_does_not_run_is_refused(
-    tmp_path: Path,
-) -> None:
-    ds = make_dataset(tmp_path)
+def test_a_run_of_a_kind_predict_frames_does_not_run_is_refused() -> None:
     localizer = _run_of("train-localizer")
 
     with pytest.raises(ModelReferenceRefusedError) as caught:
-        _ = predict_frames_model(ds, _params(model=[localizer]))
+        _ = checked_model_kind(_params(model=[localizer]))
 
     assert caught.value.reason == "kind_not_accepted"
     assert caught.value.reference == localizer
 
 
 @pytest.mark.usefixtures("no_model_identity")
-def test_models_of_mixed_kinds_are_refused_naming_each(tmp_path: Path) -> None:
-    ds = make_dataset(tmp_path)
-
+def test_models_of_mixed_kinds_are_refused_naming_each() -> None:
     with pytest.raises(PredictFramesInvalid) as caught:
-        _ = predict_frames_model(ds, _params(model=[POSE_RUN_ID, CENTROID_RUN_ID]))
+        _ = checked_model_kind(_params(model=[POSE_RUN_ID, CENTROID_RUN_ID]))
 
     assert caught.value.error_kind == "invalid"
     assert str(caught.value) == (
@@ -189,16 +195,13 @@ def test_the_mixed_kinds_check_names_every_reference() -> None:
 
 @pytest.mark.usefixtures("no_model_identity")
 @pytest.mark.parametrize("kind", ["train-pose", "train-points", "train-litpose"])
-def test_two_models_other_than_a_sleap_pair_are_refused(
-    tmp_path: Path, kind: str
-) -> None:
+def test_two_models_other_than_a_sleap_pair_are_refused(kind: str) -> None:
     """Only a SLEAP top-down model is two trainings, and the identity of any
     other pair would digest its first model alone."""
-    ds = make_dataset(tmp_path)
     first, second = _run_of(kind, "0123456789"), _run_of(kind, "abcdef0123")
 
     with pytest.raises(PredictFramesInvalid) as caught:
-        _ = predict_frames_model(ds, _params(model=[first, second]))
+        _ = checked_model_kind(_params(model=[first, second]))
 
     assert caught.value.error_kind == "invalid"
     assert str(caught.value) == (
@@ -227,14 +230,11 @@ def test_every_field_is_common_or_listed_with_the_kinds_that_read_it() -> None:
 @pytest.mark.parametrize(
     ("field", "kind"), FOREIGN, ids=[f"{f}-{k}" for f, k in FOREIGN]
 )
-def test_a_field_set_for_another_framework_is_refused(
-    tmp_path: Path, field: str, kind: str
-) -> None:
-    ds = make_dataset(tmp_path)
+def test_a_field_set_for_another_framework_is_refused(field: str, kind: str) -> None:
     params = _params(model=[_run_of(kind)], **{field: NON_DEFAULT[field]})
 
     with pytest.raises(PredictFramesInvalid) as caught:
-        _ = predict_frames_model(ds, params)
+        _ = checked_model_kind(params)
 
     message = str(caught.value)
     assert caught.value.error_kind == "invalid"
@@ -252,9 +252,10 @@ def test_a_field_set_for_its_own_framework_is_accepted(
 ) -> None:
     ds = make_dataset(tmp_path)
     run_id = _run_of(kind)
-    params = _params(model=[run_id], **{field: NON_DEFAULT[field]})
+    params = _params_of(run_id, kind, **{field: NON_DEFAULT[field]})
 
-    assert predict_frames_model(ds, params) == (kind, run_id)
+    assert checked_model_kind(params) == kind
+    assert predict_frames_identity(ds, params, kind).model_id == run_id
 
 
 def test_every_foreign_field_is_named_in_one_refusal() -> None:
@@ -270,6 +271,14 @@ def test_every_foreign_field_is_named_in_one_refusal() -> None:
     )
 
 
+def test_a_foreign_field_at_the_unread_image_size_is_refused() -> None:
+    """Only ``imgsz`` accepts 640 from a model that does not read it."""
+    params = _params(model=[CENTROID_RUN_ID], max_det=640)
+
+    with pytest.raises(PredictFramesInvalid, match="SLEAP models do not read max_det"):
+        refuse_foreign_framework_fields(params, "train-sleap")
+
+
 def test_a_foreign_field_is_refused_for_a_sleap_pair_not_on_disk(
     tmp_path: Path,
 ) -> None:
@@ -278,21 +287,20 @@ def test_a_foreign_field_is_refused_for_a_sleap_pair_not_on_disk(
     pair = [CENTROID_RUN_ID, INSTANCE_RUN_ID]
 
     with pytest.raises(PredictFramesInvalid, match="SLEAP models do not read iou"):
-        _ = predict_frames_model(ds, _params(model=pair, iou=0.5))
+        _ = checked_model_kind(_params(model=pair, iou=0.5))
     with pytest.raises(IdentityDeferred):
-        _ = predict_frames_model(ds, _params(model=pair))
+        _ = predict_frames_identity(ds, _params(model=pair), "train-sleap")
 
 
 # --- Device -------------------------------------------------------------------
 
 
 @pytest.mark.usefixtures("no_model_identity")
-def test_cpu_is_refused_for_a_lightning_pose_model(tmp_path: Path) -> None:
-    ds = make_dataset(tmp_path)
+def test_cpu_is_refused_for_a_lightning_pose_model() -> None:
     params = _params(model=[_run_of("train-litpose")], device="cpu")
 
     with pytest.raises(PredictFramesInvalid) as caught:
-        _ = predict_frames_model(ds, params)
+        _ = checked_model_kind(params)
 
     assert caught.value.error_kind == "invalid"
     assert str(caught.value) == (
@@ -324,8 +332,10 @@ def test_one_run_id_is_its_own_model_id_and_reads_no_model(
     """The dataset registers no training, so a resolution would fail."""
     ds = make_dataset(tmp_path)
     run_id = _run_of(kind)
+    params = _params_of(run_id, kind)
 
-    assert predict_frames_model(ds, _params(model=[run_id])) == (kind, run_id)
+    assert checked_model_kind(params) == kind
+    assert predict_frames_identity(ds, params, kind).model_id == run_id
 
 
 def test_a_sleap_pair_is_named_by_the_digest_of_both_trainings(
@@ -340,18 +350,23 @@ def test_a_sleap_pair_is_named_by_the_digest_of_both_trainings(
     ]
     digest = hash_params({"sleap_weights": checkpoints})
 
-    assert planned_model_id(ds, KIND, pair, "train-sleap") == digest
-    assert predict_frames_model(ds, _params(model=pair)) == ("train-sleap", digest)
+    params = _params(model=pair)
     reversed_pair = _params(model=pair[::-1])
-    assert predict_frames_model(ds, reversed_pair)[1] != digest
+
+    assert planned_model_id(ds, KIND, pair, "train-sleap") == digest
+    assert checked_model_kind(params) == "train-sleap"
+    assert predict_frames_identity(ds, params, "train-sleap").model_id == digest
+    assert predict_frames_identity(ds, reversed_pair, "train-sleap").model_id != digest
 
 
 # --- Run id -------------------------------------------------------------------
 
 
-def _run_id(params: PredictFramesParams, model_id: str = POSE_RUN_ID) -> str:
+def _run_id(
+    params: PredictFramesParams, model_id: str = POSE_RUN_ID, imgsz: int = 640
+) -> str:
     return predict_frames_run_id(
-        VERSION, params, model_id=model_id, model_kind="train-pose"
+        VERSION, params, model_id=model_id, model_kind="train-pose", imgsz=imgsz
     )
 
 
@@ -394,8 +409,13 @@ def test_the_run_id_moves_with_each_term() -> None:
     moved = {
         "model_id": _run_id(_params(), model_id="0123456789abcdef"),
         "model_kind": predict_frames_run_id(
-            VERSION, _params(), model_id=POSE_RUN_ID, model_kind="train-points"
+            VERSION,
+            _params(),
+            model_id=POSE_RUN_ID,
+            model_kind="train-points",
+            imgsz=640,
         ),
+        "imgsz": _run_id(_params(), imgsz=320),
         "frames_run_id": _run_id(_params(frames_run_id="kmeans-0123456789")),
         "conf_threshold": _run_id(_params(conf_threshold=0.1)),
         "model": _run_id(_params(model=[_run_of("train-pose", "0123456789")])),

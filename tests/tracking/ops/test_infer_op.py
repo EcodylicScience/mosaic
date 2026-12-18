@@ -156,7 +156,7 @@ PoseOrPointParams: TypeAlias = PoseInferParams | PointInferParams
 
 
 def _run_id(params: PoseOrPointParams) -> str:
-    return infer_run_id(params.op_kind, "0.5", params, "train.0.1-aaaaaaaaaa")
+    return infer_run_id(params.op_kind, "0.5", params, "train.0.1-aaaaaaaaaa", 640)
 
 
 @pytest.mark.parametrize(
@@ -198,6 +198,60 @@ def test_an_op_declares_only_the_detection_arguments_its_model_reads() -> None:
     assert detection <= set(PoseInferParams.model_fields)
     assert detection - set(PointInferParams.model_fields) == {"iou"}
     assert not detection & set(LocalizerInferParams.model_fields)
+
+
+# --- what the localizer reads of its params --------------------------------
+
+LocalizerCall: TypeAlias = tuple[tuple[object, ...], dict[str, object]]
+"""The positional and keyword arguments of one call of the localizer."""
+
+
+def _localizer_calls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, settings: list[dict[str, object]]
+) -> list[LocalizerCall]:
+    """Run ``infer-localizer`` once per mapping of *settings* over one video.
+
+    Returns the arguments of each call of ``run_localizer_inference``, which
+    detects nothing.
+    """
+    import mosaic.tracking.pose_training.localizer_inference as localizer
+
+    calls: list[LocalizerCall] = []
+
+    def run(*args: object, **kwargs: object) -> list[object]:
+        calls.append((args, kwargs))
+        return []
+
+    monkeypatch.setattr(localizer, "run_localizer_inference", run)
+    ds = stub_media_dataset(tmp_path, ["vid1"])
+    model = tmp_path / "localizer.pt"
+    _ = model.write_bytes(b"w")
+    for stated in settings:
+        _ = run_op(ds, "infer-localizer", {"model": str(model), **stated})
+    return calls
+
+
+def test_the_localizer_reads_its_thresholds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second = _localizer_calls(
+        tmp_path, monkeypatch, [{"thresholds": 0.5}, {"thresholds": 0.7}]
+    )
+
+    assert first != second
+
+
+@pytest.mark.xfail(
+    strict=True, reason="infer-localizer hands its network no image size"
+)
+def test_the_localizer_reads_its_image_size(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second = _localizer_calls(
+        tmp_path, monkeypatch, [{"imgsz": 640}, {"imgsz": 320}]
+    )
+
+    assert first != second
 
 
 def _positionless_predictions_for(
