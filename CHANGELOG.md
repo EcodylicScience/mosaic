@@ -8,13 +8,15 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
-## Unreleased: overlay ground truth from a labels source, and refused label reads
+## 0.29.0: behavior label series and scoring revisions, tracks import, per-attempt index rows, multi-head classifiers, individual series and keyed joins
 
-Overlay run ids move within the unreleased `0.2`: the default golden goes from
+### Overlay ground truth from a labels source, and refused label reads
+
+Overlay run ids move within overlay `0.2`, new in this release: the default golden goes from
 `0.2-f65505be41` to `0.2-26c63038e2`. No feature changes version, and every other run
 id and golden keeps its value.
 
-- Changed: overlay 0.2 (unreleased) replaces `label_kind` with `labels`, a
+- Changed: overlay 0.2 replaces `label_kind` with `labels`, a
   `GroundTruthLabelsSource` (`{"kind": "behavior"}` by default, `null` draws none). It
   reads the converted labels of a kind or the revisions of a scoring, and refuses
   `behavior`, `remap` and `mask`. A recipe that sets `label_kind` is refused. The drawn
@@ -34,7 +36,7 @@ id and golden keeps its value.
   `load_labels_auto`, the label event readers, `load_ground_truth_labels` and
   `label-statistics`.
 
-## Unreleased: Gaussian HMMs over latents, and average precision in evaluate-labels
+### Gaussian HMMs over latents, and average precision in evaluate-labels
 
 No feature changes version and no run id moves in 0.29.0 for these changes. Every
 golden line is unchanged.
@@ -56,7 +58,7 @@ golden line is unchanged.
   draws `bootstrap_sequences` uses for the same seed) and `probability_columns`.
   `mosaic.core.resample` adds `resampled_weights`.
 
-## Unreleased: pair frames where one animal is untracked, and the pair key
+### Pair frames where one animal is untracked, and the pair key
 
 No feature changes version and no run id moves in 0.29.0 for these changes. Every
 golden line is unchanged: `interpolation.keep_untracked_frames` enters a run id only
@@ -75,7 +77,7 @@ when set.
   ids: 0 when id1 is the lower id, 1 on the mirror row, and -1 (with id2 -1) on
   multi-head-classifier self rows. The column stays.
 
-## Unreleased: tracks import
+### Tracks import
 
 No run id moves. Every golden line is unchanged, no feature or converter `version`
 bumps, and a conversion's variant keeps the id it had. A tracks table converted at a
@@ -179,7 +181,7 @@ refuse something or change an outcome come first.
 - Added: `PlannedStep.selected_entries` holds the entries a scoped conversion step
   selects.
 
-## Unreleased: mosaic-media 0.3.6
+### mosaic-media 0.3.6
 
 No run id moves and no golden line changes. The pixels of a video that mosaic writes
 through mosaic-media's writer do.
@@ -196,7 +198,7 @@ through mosaic-media's writer do.
 - Changed: the writer refuses a frame rate that is not positive and finite with
   `MediaProbeError`, before it creates a file.
 
-## Unreleased: behavior label series
+### Behavior label series
 
 No run id and no output moves. Every golden line is unchanged, no feature or converter
 `version` bumps, and a run that reads no revision keeps its id and its output bytes. The
@@ -310,7 +312,7 @@ version 3, and the breaking changes come last.
   `mosaic.core.pipeline.run` are replaced by `resolve_labels_source`, and
   `sidecar_format_version` takes `(flags, attributes)`.
 
-## Unreleased: COCO identity keys, idtracker.ai 6 files, YOLO keypoint names and point labels
+### COCO identity keys, idtracker.ai 6 files, YOLO keypoint names and point labels
 
 Run ids move for `prepare-training-data` (0.3 -> 0.4), and for every step that reads a
 preparation (`train-pose` and what it trains), in 0.29.0. `mosaic reconcile` reports an
@@ -349,7 +351,7 @@ changes version, and no tracker run id or tracks variant moves.
   point the model was trained on, and that a one-keypoint pose's `X`/`Y` is that
   keypoint. Either is the body center only when the annotated point was.
 
-## Unreleased: one X display per parallel TRex worker, and lone top-down halves refused
+### One X display per parallel TRex worker, and lone top-down halves refused
 
 No feature changes version and no run id moves in 0.29.0 for these changes.
 
@@ -365,7 +367,7 @@ No feature changes version and no run id moves in 0.29.0 for these changes.
   `centroid` training, and that `single_instance`, `bottomup` and
   `multi_class_bottomup` run alone.
 
-## Unreleased: invalid saved recipes, unread steps, plan open requests and fingerprints
+### Invalid saved recipes, unread steps, plan open requests and fingerprints
 
 No feature changes version and no run id moves in 0.29.0 for these changes.
 
@@ -392,7 +394,7 @@ No feature changes version and no run id moves in 0.29.0 for these changes.
   finishes a step of a keeper's plan, and a `plan_recipe` paging cursor stays valid
   when another request finishes a step the plan shares.
 
-## Unreleased: reconcile without --force, tags CSV from recipe roots, and recipe diagrams
+### Reconcile without --force, tags CSV from recipe roots, and recipe diagrams
 
 No feature changes version and no run id moves in 0.29.0 for these changes.
 
@@ -413,7 +415,7 @@ No feature changes version and no run id moves in 0.29.0 for these changes.
   indented tree, each feature step named by its slug and each op by its kind, without
   opening a dataset. `--json` then names the file in a `diagram` key.
 
-## Unreleased: global-scaler dtypes, classifier row and perspective params, movement keypoint_names, and FERAL crops and chunk geometry
+### Global-scaler dtypes, classifier row and perspective params, movement keypoint_names, and FERAL crops and chunk geometry
 
 Run ids move for `global-scaler` (0.3 -> 0.4) and `interaction-crop-pipeline`
 (0.3 -> 0.4), and once for `movement-smooth` and `movement-filter-interpolate` (no version
@@ -450,7 +452,7 @@ identifier, and the next run computes it again under its new id. `xgboost`,
   records no chunk geometry keeps the step's values. A step that relied on the defaults
   while its model trained with other values must now set them.
 
-## Unreleased: trajectory-smooth on time, track-subsample orientation and clips, and media index backups
+### Trajectory-smooth on time, track-subsample orientation and clips, and media index backups
 
 Run ids move for `trajectory-smooth` (0.3 -> 0.4) and `track-subsample` (0.4 -> 0.5), and
 for every step that reads their output, in 0.29.0. `mosaic reconcile` reports an earlier
@@ -484,7 +486,7 @@ golden keeps its value; `speed-angvel` stays at 0.3.
   shared. Each is refused with a `conflict` error while `reconcile --apply` runs, and a
   running one makes `reconcile --apply` wait its turn. Dry runs take no lock.
 
-## Unreleased: a second TREx environment for POLO point models
+### A second TREx environment for POLO point models
 
 No run id and no output moves. `MOSAIC_TREX_POLO_CONDA_ENV` and `MOSAIC_TREX_POLO_BIN`
 place TRex and enter no `Params` field, payload function or output, so a run's `run_id`
@@ -505,7 +507,7 @@ environment `MOSAIC_TREX_CONDA_ENV` names, as before.
 - Changed: Claude Desktop's server entry copies a tool variable whose tool name holds an
   underscore, so `MOSAIC_TREX_POLO_CONDA_ENV` reaches it.
 
-## Unreleased: label-statistics over tables without an id
+### Label-statistics over tables without an id
 
 No run id, golden or output byte moves, and no feature version changes.
 
@@ -515,7 +517,7 @@ No run id, golden or output byte moves, and no feature version changes.
   without an id, and labels that name an individual on such a table. Runs over a table
   with an id keep their run ids.
 
-## Unreleased: lighter imports of the pipeline types and params
+### Lighter imports of the pipeline types and params
 
 No run id, golden or output byte moves, and no feature version changes.
 
@@ -525,7 +527,7 @@ No run id, golden or output byte moves, and no feature version changes.
   types package binds its names on first access and keeps the same public names. The
   TRex, SLEAP and LitPose params take `JsonValue` from `mosaic.core.json_value`.
 
-## Unreleased: temporary-file sweep, pair-frame reports, selection tags and a faster lightning-action spool
+### Temporary-file sweep, pair-frame reports, selection tags and a faster lightning-action spool
 
 No run id, golden or output byte moves, and no feature version changes.
 
@@ -556,7 +558,7 @@ No run id, golden or output byte moves, and no feature version changes.
 - Changed: lightning-action writes its training and prediction CSVs about 4x faster,
   with the same bytes and the same run ids.
 
-## Unreleased: partial runs, chained source reads, resample rates and pooled cameras
+### Partial runs, chained source reads, resample rates and pooled cameras
 
 No run id and no golden moves, and no feature version changes. Valid resample rates keep
 their run ids.
@@ -586,16 +588,16 @@ their run ids.
 - Changed: the documentation of TRex's `track_max_speed` states the default of 40 and that,
   without `cm_per_pixel`, the unit is pixels per second.
 
-## Unreleased: overlay label colors and columns, and run-reference fields of features
+### Overlay label colors and columns, and run-reference fields of features
 
-Overlay run ids move in 0.29.0 within the unreleased `0.2`, and every other run id and
+Overlay run ids move in 0.29.0, which takes overlay to `0.2`, and every other run id and
 golden keeps its value. The overlay's params break: `labels`, a
 `GroundTruthLabelsSource` (`{"kind": "behavior"}` by default, `null` for none), replaces
 `label_kind`, and a recipe that sets `label_kind` is refused. A `labels` source of
 `behavior`, `remap` or `mask` is refused. The drawn labels enter the run identity, so the
 default golden goes from `0.2-f65505be41` to `0.2-26c63038e2`.
 
-- Changed: overlay 0.2 (unreleased) falls back past time, `entity_level` and `prob_`
+- Changed: overlay 0.2 falls back past time, `entity_level` and `prob_`
   columns for the drawn label column, and prefers `syllable`. Labels take their colors
   from a 24-color palette, ranked over every entry of the `color_by` input's run, so a
   label has one color in every video whichever entries are drawn. An individual without
@@ -609,7 +611,7 @@ default golden goes from `0.2-f65505be41` to `0.2-26c63038e2`.
   `result` and `labels` fields for features and definitions. Ops keep the `identifier`
   site.
 
-## Unreleased: per-attempt index rows
+### Per-attempt index rows
 
 No run id and no output moves. `MOSAIC_ROWS_BATCH`, `MOSAIC_AFTER_BATCHES`,
 `MOSAIC_ROWS_TASK` and `MOSAIC_VISIBILITY_LIMIT_SECONDS` enter no `Params` field,
@@ -757,7 +759,7 @@ compare the committed index with the entries the batch was given.
   `mosaic runs commit -m dataset.yaml --accept-current INDEX`. Do not mix releases among
   the writers of one dataset on several machines.
 
-## Unreleased: individual series across a recording
+### Individual series across a recording
 
 No identifier moves for the series field. A run at its default, `series: "entry"`, keeps
 its run id, its outputs and every golden. The run ids that move for
@@ -807,7 +809,7 @@ change.
   `mosaic pipeline verify` refits a `"recording"` fit and decodes every stored entry
   again through the walk the run used.
 
-## Unreleased: a motionmapper wavelet that reads eight scales and no further
+### A motionmapper wavelet that reads eight scales and no further
 
 Run ids move for `method: motionmapper` only. The ids of `individual-wavelet`
 and `pair-wavelet` under `method: pywt`, and every other feature's, keep their
@@ -834,7 +836,7 @@ values.
   the next run computes it again under its new id.
   `method: pywt` runs, and the `edge` and `log_floor` semantics, do not change.
 
-## Unreleased: keyed join of feature results
+### Keyed join of feature results
 
 No identifier moves. A step that does not declare `join` hashes, merges and writes as it
 did, and every existing run id, recipe digest, output and golden keeps its value.
@@ -871,7 +873,7 @@ did, and every existing run id, recipe digest, output and golden keeps its value
   caution says which input the step reads. A later input's column is numbered
   `<column>__<position>`.
 
-## Unreleased: apply-only GPU runs on the inference lane, and the kpms license in the features reference
+### Apply-only GPU runs on the inference lane, and the kpms license in the features reference
 
 No identifier moves: no feature, op or converter version changes, and no run id moves.
 
@@ -890,7 +892,7 @@ No identifier moves: no feature, op or converter version changes, and no run id 
 - `docs/reference/features.md` states a feature's license restriction under its
   heading, so kpms now carries its non-commercial notice there.
 
-## Unreleased: republish for every tracker, and one keypoint index rule
+### Republish for every tracker, and one keypoint index rule
 
 Run ids move for the keypoint features: heading moves to 0.2, kpms to 0.3,
 keypoint-kinematics to 0.3, pose-egocentric to 0.2, pair-world to 0.4, pair-keypoints to
@@ -927,7 +929,7 @@ keypoint-kinematics to 0.3, pose-egocentric to 0.2, pair-world to 0.4, pair-keyp
 - kpms reads only keypoints with both an x and a y column, so a lone `poseX` column is
   skipped instead of failing with a `KeyError`.
 
-## Unreleased: reused Ultralytics identities, guarded tracker settings, SLEAP retrains, empty pose conversions, and a typed package
+### Reused Ultralytics identities, guarded tracker settings, SLEAP retrains, empty pose conversions, and a typed package
 
 No existing identifier moves: no feature, op or converter version changes, and every
 existing run id and tracks variant keeps its value.
@@ -972,7 +974,7 @@ existing run id and tracks variant keeps its value.
   (`mosaic.core.dataset`), `LINKED_KINDS` (`mosaic.core.manifest`) and
   `attempt_liveness` (`mosaic.core.pipeline.graph.liveness`) stay public there.
 
-## Unreleased: catalog searches by some words, stale tag selections, step progress, offline identity checkpoints, and retirement keepers per tracks variant
+### Catalog searches by some words, stale tag selections, step progress, offline identity checkpoints, and retirement keepers per tracks variant
 
 No existing identifier moves: no feature, op or converter version changes, and every
 existing run id and tracks variant keeps its value. A retirement keeper without a tracks
@@ -1042,7 +1044,7 @@ move.
   records that run as one lost entry (`entry_error`, `failed`) and goes on with the
   other approved runs, instead of failing the whole attempt.
 
-## Unreleased: NWB track files, multi-input entries with an empty input, media scans in worker processes, and recipe preflight
+### NWB track files, multi-input entries with an empty input, media scans in worker processes, and recipe preflight
 
 No existing identifier moves: no feature, op or converter version changes, and every
 existing run id and tracks variant keeps its value.
@@ -1093,7 +1095,7 @@ existing run id and tracks variant keeps its value.
   `resample-tracks` and `assign-arenas` variants written by an earlier release are
   compared only after their next overwrite.
 
-## Unreleased: SLEAP packages, DeepLabCut and Lightning Pose label files, and an empty first DeepLabCut frame
+### SLEAP packages, DeepLabCut and Lightning Pose label files, and an empty first DeepLabCut frame
 
 The `deeplabcut` track converter moves to `0.4`, so its tracks variant identities move.
 No other identifier or name on disk moves.
@@ -1114,7 +1116,7 @@ No other identifier or name on disk moves.
   hand-edited header) is refused with the file named, instead of a bare pandas tokenizer
   error.
 
-## Unreleased: wavelet clamp warning
+### Wavelet clamp warning
 
 Log only. No output, param, feature version or run id moves.
 
@@ -1125,7 +1127,7 @@ Log only. No output, param, feature version or run id moves.
   values are small and that a column that does not vary carries nothing at any floor. A
   column with no finite coefficient is not named.
 
-## Unreleased: speed-angvel series boundaries
+### Speed-angvel series boundaries
 
 No identifier moves. A step with `segment_col` and `max_step_s` unset hashes as it did,
 `speed-angvel` stays at `0.3`, and every existing run id, output and golden keeps its
@@ -1143,7 +1145,7 @@ value.
   id that alternates between the cameras has no step. `segment_col` joins `requires`, so
   a step whose input declares its columns without the named one is refused at plan time.
 
-## Unreleased: a conversion step whose sources changed is planned again
+### A conversion step whose sources changed is planned again
 
 No identifier moves. A conversion's run id stays params-only.
 
@@ -1156,7 +1158,7 @@ No identifier moves. A conversion's run id stays params-only.
   skips on, and the run converts it again. A row that records no composition stays
   converted.
 
-## Unreleased: POSIX record locks for the index and dataset locks
+### POSIX record locks for the index and dataset locks
 
 Every run id, feature version, variant id and golden keeps its value, and no output's
 bytes change.
@@ -1183,7 +1185,7 @@ bytes change.
   `IndexLockUnsupported`, naming the mount, the errno and how long the attempts took,
   where it polled for the whole timeout before.
 
-## Unreleased: calibrated classifier probabilities and an edge param on the motionmapper wavelet
+### Calibrated classifier probabilities and an edge param on the motionmapper wavelet
 
 Every existing run id and golden keeps its value.
 
@@ -1199,7 +1201,7 @@ Every existing run id and golden keeps its value.
   while it is `zero`. `reflect` mirrors the series about its end samples and changes only
   rows within eight scales of an end. `edge: reflect` is refused under `method: pywt`.
 
-## Unreleased: one reuse rule for trained models and prepared data, and decimal byte sizes
+### One reuse rule for trained models and prepared data, and decimal byte sizes
 
 Every run id and golden keeps its value.
 
@@ -1212,7 +1214,7 @@ Every run id and golden keeps its value.
   spells behavior in American English, and the shiners notebook gives its download as
   about 1.1 GB.
 
-## Unreleased: declared converter schemas, one CalMS21 parse, worker options on convert-tracks and blank aggregate rows
+### Declared converter schemas, one CalMS21 parse, worker options on convert-tracks and blank aggregate rows
 
 `individual-aggregate` and `frame-aggregate` move to `0.4`, so their run ids move. Every
 other run id and golden keeps its value.
@@ -1236,7 +1238,7 @@ other run id and golden keeps its value.
 - Add a conformance check that refuses a column family declared in a feature's
   `requires` or in a `when_present`, where the plan reads it as absent.
 
-## Unreleased: sequence-fit memory from labeled rows, recurrent heads past cuDNN's limit, empty frame exclusions and the `extract_frames` parameter model
+### Sequence-fit memory from labeled rows, recurrent heads past cuDNN's limit, empty frame exclusions and the `extract_frames` parameter model
 
 `extract-labeled-templates` moves to `0.8`, so its run id moves, and so does the run id
 of every classifier built on a templates run. Every other run id and golden keeps its
@@ -1277,7 +1279,7 @@ arguments.
   `extract_frames(ds, n_frames=20, method="kmeans")` with
   `extract_frames(ds, ExtractFramesParams(n_frames=20, method="kmeans"))`.
 
-## Unreleased: track spaces for result-only definitions and pixel readers, pair boxes in the overlay
+### Track spaces for result-only definitions and pixel readers, pair boxes in the overlay
 
 Two identifiers move. `resample-tracks` variants are named `resample-tracks.0.4-<digest>`
 and overlay run ids move to `0.2`. Every other run id and golden keeps its value.
@@ -1298,7 +1300,7 @@ and overlay run ids move to `0.2`. Every other run id and golden keeps its value
   `n_frames` count the tracks it draws, and an overlay with no tracks input draws the
   tracks variant its results read. Overlay run ids move to 0.2.
 
-## Unreleased: refits keep no stale run table, complex columns, blind tracks inputs and `reached_by` through feature inputs
+### Refits keep no stale run table, complex columns, blind tracks inputs and `reached_by` through feature inputs
 
 No identifier moves.
 
@@ -1317,7 +1319,7 @@ No identifier moves.
   the verdict of its most changed upstream. The delete set now removes such a run when
   its upstream moved, and the promotion check counts it and says so.
 
-## Unreleased: multi-head-classifier and head selectors
+### Multi-head-classifier and head selectors
 
 No identifier moves. A step with `head`, `head_category` and `blend` unset hashes as it
 did, and every existing run id, feature version and golden keeps its value.
@@ -1388,7 +1390,7 @@ did, and every existing run id, feature version and golden keeps its value.
   against a step's values. The `sequence_classifier` parameter descriptions and
   `MIN_STD` are public names the new feature shares.
 
-## Unreleased: multi_label_v1 labels and behavior on a labels source
+### Multi_label_v1 labels and behavior on a labels source
 
 No identifier moves. A labels source or a step reference with `behavior` unset, and a
 `sleap_slp_events` conversion with `layout` at its default, hash as they did. Every run
@@ -1447,7 +1449,7 @@ id, label variant id and golden keeps its value.
   and `multi_label_v1`, and the bound message of a `segments_v1` label now reads
   `label must fit in int32`.
 
-## Unreleased: evaluate-labels and tune-threshold score labeled rows with no prediction
+### Evaluate-labels and tune-threshold score labeled rows with no prediction
 
 `evaluate-labels` moves from `0.2` to `0.3` and `tune-threshold` from `0.1` to
 `0.2`. Both gain `unpredicted` (`"miss"` or `"skip"`, default `"miss"`), which enters
@@ -1479,7 +1481,7 @@ stay where they are.
   row is predicted as. `mosaic.core.helpers.label_events` reads a label file's events,
   and `matching_events` is public.
 
-## Unreleased: Faster SLEAP inference
+### Faster SLEAP inference
 
 Every `sleap` run id moves once, and a `sleap` run recomputes under its new
 name. The run ids and versions of `train-sleap` and `predict-frames` stay.
@@ -1556,7 +1558,7 @@ name. The run ids and versions of `train-sleap` and `predict-frames` stay.
 - `train-sleap` and `export-sleap` refuse sleap-nn 0.4.0 and later, its
   pre-releases included. `sleap` accepts sleap-nn 0.4.
 
-## Unreleased: a label file without its index row is converted again
+### A label file without its index row is converted again
 
 No identifier and no default table moves.
 
@@ -1567,7 +1569,7 @@ No identifier and no default table moves.
   holds a row of its variant and entry that names it. A file without its row is
   converted again and its row written, and the outcome counts it as written.
 
-## Unreleased: SLEAP labels files
+### SLEAP labels files
 
 No existing converter version, default table or identifier moves. One track format is
 added, and one extra.
@@ -1610,7 +1612,7 @@ added, and one extra.
 - `mosaic.core.track_library.sleap_slp.frame_count` is public, as the one count of a
   labels file's frames.
 
-## Unreleased: the `hidra` scale from the media
+### The `hidra` scale from the media
 
 `hidra` is at version `0.4`, so the version segment of each of its run ids moves,
 and the digest does not. Its `pix_per_cm` field keeps its type and its default.
@@ -1630,7 +1632,7 @@ and the digest does not. Its `pix_per_cm` field keeps its type and its default.
   `entry_cm_per_pixel` (`behavior/feature_library/media_scale.py`). `scale-to-cm` is
   unchanged.
 
-## Unreleased: idtracker.ai CSV trajectories
+### Idtracker.ai CSV trajectories
 
 A new format, `idtrackerai_csv`, reads the `trajectories.csv` of an idtracker.ai 5
 session into `mosaic_v1` pixels. No existing identifier and no default table moves, and
@@ -1665,7 +1667,7 @@ no converter version changes.
   column names of a CSV's first line. `zebrafish_3d_workflow_csv` reads its header
   through it, with the same refusals.
 
-## Unreleased: a stopped frame extraction is extracted again
+### A stopped frame extraction is extracted again
 
 No identifier and no default table moves.
 
@@ -1680,7 +1682,7 @@ No identifier and no default table moves.
   another live execution holds. A killed run's cameras stay held until its attempt is
   recorded as ended or its claim expires.
 
-## Unreleased: one CLAHE per interaction crop thread
+### One CLAHE per interaction crop thread
 
 No identifier and no default table moves.
 
@@ -1694,7 +1696,7 @@ No identifier and no default table moves.
   `mosaic run --feature interaction-crop-pipeline --overwrite` in one process
   recomputes them.
 
-## Unreleased: arhmm time and progress, global-tsne threads, unresolved models
+### Arhmm time and progress, global-tsne threads, unresolved models
 
 `arhmm` is at version `0.4` and `global-tsne` at version `0.6`, so each of their run
 ids moves. Every run id downstream of a `global-tsne` run moves with it.
@@ -1718,7 +1720,7 @@ ids moves. Every run id downstream of a `global-tsne` run moves with it.
   place of failing on missing templates (and, for `xgboost` and `lightning-action`, a
   fit-time `RuntimeError`).
 
-## Unreleased: label conversions follow their sources, and conversions name their failures
+### Label conversions follow their sources, and conversions name their failures
 
 No identifier and no default table moves. A labels variant may hold an
 `empty_sources.json` beside its files.
@@ -1747,7 +1749,7 @@ No identifier and no default table moves. A labels variant may hold an
   `ConversionOutcome` and `LabelConversionOutcome` record each failure as a
   `ConversionFailure`.
 
-## Unreleased: run-log decoding, entry losses, binned blank rows and unindexed files
+### Run-log decoding, entry losses, binned blank rows and unindexed files
 
 `sequence-aggregate` is at version `0.5`, so the run id of every `sequence-aggregate`
 step moves.
@@ -1772,7 +1774,7 @@ step moves.
   resubmit gives the run a row for every file. The liveness rule moves to
   `mosaic.core.pipeline.process_liveness`.
 
-## Unreleased: preprocess and exports wait for a held entry, and the joined export's encoder
+### Preprocess and exports wait for a held entry, and the joined export's encoder
 
 No identifier and no default table moves.
 
@@ -1793,7 +1795,7 @@ No identifier and no default table moves.
   listing or reading the frame rate of a join no longer leaves `.normalised<i>` clips or
   a `.concat.txt` listing beside the destination.
 
-## Unreleased: BORIS pair behaviors, and label names with commas
+### BORIS pair behaviors, and label names with commas
 
 `boris_aggregated_csv` and `boris_pandas_pickle` are at version `0.6`, so every BORIS
 labels variant gets a new identifier. The `label_ids` and `label_names` cells of a
@@ -1818,7 +1820,7 @@ labels index are written in a new form, which an older mosaic misreads.
   like every other route's. An older mosaic misreads an index written in the new form,
   so convert or read such a dataset with this version.
 
-## Unreleased: pose-egocentric over pixel and centimeter tracks
+### Pose-egocentric over pixel and centimeter tracks
 
 No run id moves, and `pose-egocentric` stays at version `0.1`. Its output over world
 tables is unchanged.
@@ -1832,7 +1834,7 @@ tables is unchanged.
   the remedy. These refusals come when the step runs, not when it is planned. The
   feature runs in threads when worker processes are asked for.
 
-## Unreleased: a failed tool's whole output, TRex pixel formats and unrouted entries
+### A failed tool's whole output, TRex pixel formats and unrouted entries
 
 No identifier and no default table moves. The media index gains two columns.
 
@@ -1861,7 +1863,7 @@ No identifier and no default table moves. The media index gains two columns.
   rows, and the media inventory counts the rows needing a transcode by reason under
   `needs_transcode:<reason>`.
 
-## Unreleased: classifier folds keep a divided recording whole, and the lightning-action rnn head
+### Classifier folds keep a divided recording whole, and the lightning-action rnn head
 
 `lightning-action` is at version `0.7`, so each of its run ids moves. A classifier
 trained on a dataset with a divided recording gets a new run id.
@@ -1878,7 +1880,7 @@ trained on a dataset with a divided recording gets a new run id.
   takes `num_workers`, which stays out of the run id and defaults to 1, so a fit
   completes where `/dev/shm` is 64 MB.
 
-## Unreleased: global-kmeans fits on cuda with cuML only, and kpms checkpoint params
+### Global-kmeans fits on cuda with cuML only, and kpms checkpoint params
 
 `kpms` is at version `0.2`, so every `kpms` run id moves. No `global-kmeans` run id
 moves.
@@ -1892,7 +1894,7 @@ moves.
   into a temporary directory deleted when the fit ends and never found a checkpoint to
   resume from. `save_every_n_iters` no longer enters the run id.
 
-## Unreleased: the content of authored labels enters a feature's run id
+### The content of authored labels enters a feature's run id
 
 Every existing `id-tag-columns` run over `id_tags_v1` labels, and every consumer pinned
 to it, gets a new run id once, and so does `extract-labeled-templates` over an
@@ -1919,7 +1921,7 @@ authored `behavior` kind. A feature that reads no authored labels keeps its run 
   and `id-tag-columns` read the file through one reader,
   `mosaic.core.pipeline.id_tags.read_id_tags`.
 
-## Unreleased: per-clip merges, groups from several folders, Tracktor frames, pose confidences and scoped conversions
+### Per-clip merges, groups from several folders, Tracktor frames, pose confidences and scoped conversions
 
 The Tracktor converters are at version `0.2` and `movement-filter-interpolate` at
 version `0.2`, so their variant and run ids move. A per-file conversion that set
@@ -1960,7 +1962,7 @@ declaration of `convert-tracks` changes from `scope_takes: "none"` to `"any"`.
   file beside a TRex file converts at the rate named for it. A format that
   `params_by_format` does not name takes the top-level converter settings.
 
-## Unreleased: a locked reconcile, label variants in a request, CalMS21 Task 3 kinds and the media output check
+### A locked reconcile, label variants in a request, CalMS21 Task 3 kinds and the media output check
 
 `calms21_npy` is at version `0.4`, so a rerun of an existing CalMS21 conversion gets a
 new variant. `egocentric-crop` tables gain two columns under the same run ids. No other
@@ -2015,7 +2017,7 @@ identifier moves.
   linked dataset unchanged. Status reads (the inventory, `pipeline status`,
   `Pipeline.status` and the API rows) still count parquets only.
 
-## Unreleased: SLEAP idle limits by device, and training overrides that a field sets
+### SLEAP idle limits by device, and training overrides that a field sets
 
 No identifier moves. `train-sleap` and `train-litpose` now refuse some requests that
 ran before.
