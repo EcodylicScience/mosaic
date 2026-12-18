@@ -131,7 +131,8 @@ What lives where:
   attempt does, lists the entries an attempt ended ``held_by``, names the attempt that
   held them, finds an export's claim, holds a directory as this process, shows a timer
   renewing a silent holder's claim, makes reads of a claim file fail with ``EINVAL``,
-  takes the pause out of a claim read's retries, lets a live process of another
+  takes the pause out of a claim read's retries, names this process's pid namespace for
+  every reader of a claim, lets a live process of another
   execution take a claim, and polls until a condition holds.
 - ``rows_files`` puts a test in attempt mode, runs a conversion there, and reads back
   the records and the ``rowed`` marks that the attempt wrote.
@@ -837,6 +838,7 @@ from tests.helpers.claims import (
     failing_claim_reads,
     held_by_this_process,
     holder_on_disk,
+    in_pid_namespace,
     live_taker_of,
     renewed_while_silent,
     taken_by_a_live_process,
@@ -1929,6 +1931,7 @@ __all__ = [
     "UNREAD_CLAIM",
     "failing_claim_reads",
     "holder_on_disk",
+    "in_pid_namespace",
     "live_taker_of",
     "renewed_while_silent",
     "taken_by_a_live_process",

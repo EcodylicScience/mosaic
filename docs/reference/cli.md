@@ -206,6 +206,7 @@ Release the claims of an attempt that is no longer running.
 
 Frees the run roots it claimed, the export claims it holds under media/claims
 and its process claim, each only when its holder is not running on another host.
+A claim from another container on this host is released only with --force.
 
 **Usage**:
 
@@ -217,7 +218,7 @@ $ mosaic release [OPTIONS]
 
 * `-m, --manifest <path>`: Path to the dataset manifest (dataset.yaml).  [required]
 * `--execution-id <str>`: Attempt ULID whose claims to release.  [required]
-* `--force`: Release even though the claiming process is still running here, and remove claim files that cannot be read.
+* `--force`: Release even though the claiming process is still running here or ran in another container on this host, and remove claim files that cannot be read.
 * `--json`: Emit the result as JSON on stdout.
 * `--help`: Show this message and exit.
 

@@ -65,6 +65,7 @@ from .markers import (
     current_boot_id,
     current_pid_namespace,
     names_this_process,
+    pid_namespaces_agree,
     process_claim_name,
     process_running_since,
     read_inflight,
@@ -90,8 +91,7 @@ def is_local(host: str, pid_ns: str) -> bool:
     """
     if host not in ("", socket.gethostname()):
         return False
-    here = current_pid_namespace()
-    return not pid_ns or not here or pid_ns == here
+    return pid_namespaces_agree(pid_ns, current_pid_namespace())
 
 
 def attempt_liveness(
@@ -342,16 +342,26 @@ def _holds_process_claim(base_dir: Path, execution_id: str) -> bool:
 
 
 def _names_process(record: Mapping[str, object], marker: InflightMarker) -> bool:
-    """Does a ``started`` record name the process that wrote *marker*?"""
+    """Does a ``started`` record name the process that wrote *marker*?
+
+    The host, pid and boot are equal and the pid namespaces agree, so the run-log
+    of an id that two containers share is not read for the other one's claim.
+    """
     return (
         record_text(record, "host") == marker.host
         and record_count(record, "pid") == marker.pid
         and record_text(record, "boot_id") == marker.boot_id
+        and pid_namespaces_agree(record_text(record, "pid_ns"), marker.pid_ns)
     )
 
 
 def _on_this_host(marker: InflightMarker) -> bool:
     return marker.host == socket.gethostname()
+
+
+def _pid_is_here(marker: InflightMarker) -> bool:
+    """Does the pid of *marker* name a process of this host and this pid namespace?"""
+    return _on_this_host(marker) and is_local(marker.host, marker.pid_ns)
 
 
 def _by_expiry(marker: InflightMarker, moment: datetime.datetime) -> InflightState:
@@ -377,7 +387,7 @@ def _unbooted_state(
     ):
         return "orphaned"
     if (
-        _on_this_host(marker)
+        _pid_is_here(marker)
         and marker.pid > 0
         and not process_running_since(marker.pid, marker.started_at)
     ):
@@ -457,7 +467,7 @@ def _unmatched_state(
     extra_silence_seconds: float,
 ) -> InflightState:
     """A holder that no ``started`` of its run-log names."""
-    if _on_this_host(marker):
+    if _pid_is_here(marker):
         gone = boots_differ(
             marker.boot_id, current_boot_id()
         ) or not process_running_since(marker.pid, marker.started_at)

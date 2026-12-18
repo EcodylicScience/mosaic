@@ -280,7 +280,7 @@ def cancel_attempt(
             status,
             pid=pid,
             host=host,
-            message=_other_host_message("Run", host)
+            message=_other_host_message("Run", host, snapshot["pid_ns"])
             + (
                 ""
                 if liveness == "alive"
@@ -374,10 +374,9 @@ def cancel_request(
             steps=(),
             message=f"request {request_id} already {rollup.status}; nothing to cancel.",
         )
-    here = socket.gethostname()
     lease = read_driver_lease(ds.base_dir, request_id)
     elsewhere = _other_host(
-        request_id, lease, rollup.steps, here, assume_exited=assume_exited
+        request_id, lease, rollup.steps, assume_exited=assume_exited
     )
     if elsewhere:
         return RequestCancel(
@@ -390,7 +389,7 @@ def cancel_request(
         )
     if (
         lease is not None
-        and lease.host == here
+        and is_local(lease.host, lease.pid_ns)
         and not lease.in_process
         and process_running_since(lease.pid, lease.started_at)
         and _send_sigterm(lease.pid, execution_id="")
@@ -469,15 +468,17 @@ def _other_host(
     request_id: str,
     lease: DriverLease | None,
     steps: tuple[StepAttempt, ...],
-    here: str,
     *,
     assume_exited: bool,
 ) -> str:
     """Return why a process of the request is on another host, ``""`` when none is.
 
-    A live lease of another host names a running driver there, and its steps run
-    there too. A stale one names a step process there that may still run, until
-    the lease is older than the liveness window of the request's run-logs
+    A process counts as on another host unless its pid names a process here
+    (:func:`~mosaic.core.pipeline.process_liveness.is_local`), as one of another
+    container on this host does not. A live lease of another host names a running
+    driver there, and its steps run there too. A stale one names a step process
+    there that may still run, until the lease is older than the liveness window
+    of the request's run-logs
     (:func:`~mosaic.core.pipeline.graph.driver_lease.lease_step_may_run`) or
     *assume_exited* is given. A started step there may still run unless its
     run-log proves it ``dead``, or it is ``unknown`` and *assume_exited* is given
@@ -488,11 +489,12 @@ def _other_host(
             is current.
     """
     hint = _assume_exited_hint(f"--request {request_id}")
-    if lease is not None and lease.host != here:
+    if lease is not None and not is_local(lease.host, lease.pid_ns):
         if lease_is_live(lease):
             return _other_host_message(
                 f"Request {lease.request_id} is driven by pid {lease.pid}, which",
                 lease.host,
+                lease.pid_ns,
             )
         if (
             lease.step_pid > 0
@@ -506,6 +508,7 @@ def _other_host(
             return _other_host_message(
                 f"Step {lease.step_id!r} runs as pid {lease.step_pid}, which",
                 lease.host,
+                lease.pid_ns,
             )
     for attempt in steps:
         if not attempt.started or attempt.terminal:
@@ -526,6 +529,7 @@ def _other_host(
         return _other_host_message(
             f"Step {attempt.step_id!r} runs as pid {attempt.pid}, which",
             attempt.host,
+            attempt.pid_ns,
         ) + ("" if liveness == "alive" else hint)
     return ""
 
@@ -558,11 +562,15 @@ def _check_signallable(attempt: StepAttempt) -> None:
         ) from denied
 
 
-def _other_host_message(subject: str, host: str) -> str:
-    """Return the sentence that refuses to signal a process on *host*."""
-    return (
-        f"{subject} is on host {host!r}; a cancel signals processes on this host only."
-    )
+def _other_host_message(subject: str, host: str, pid_ns: str = "") -> str:
+    """Return the sentence that refuses to signal a process on *host*.
+
+    A process of this host in another pid namespace *pid_ns* is named as that.
+    """
+    place = f"host {host!r}"
+    if pid_ns and is_local(host, ""):
+        place = f"pid namespace {pid_ns!r} of {place}"
+    return f"{subject} is on {place}; a cancel signals processes on this host only."
 
 
 def _assume_exited_hint(target: str) -> str:
@@ -596,12 +604,13 @@ def _cancel_unstarted(
 
     A step process that the stale lease names may not have written its run-log
     yet, and receives SIGTERM. Any other step is recorded ``cancelled``. Only a
-    lease of this host names a process here: a pid of another host's lease is
-    never looked up or signalled on this one.
+    lease of this host and pid namespace names a process here: a pid of another
+    host's lease, or of another container's on this host, is never looked up or
+    signalled on this one.
     """
     if (
         lease is not None
-        and lease.host == socket.gethostname()
+        and is_local(lease.host, lease.pid_ns)
         and lease.step_id == attempt.step_id
         and process_running_since(lease.step_pid, lease.refreshed_at)
         and _send_sigterm(lease.step_pid, execution_id=attempt.execution_id)

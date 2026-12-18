@@ -14,6 +14,7 @@ from mosaic.core.pipeline import _utils as pipeline_utils
 from mosaic.core.pipeline.error_envelope import error_envelope
 from mosaic.core.pipeline.graph import (
     DRIVER_LEASE_GRACE_SECONDS,
+    DriverLease,
     STALE_STEP_SECONDS,
     DriverRunning,
     LeaseKeeper,
@@ -32,7 +33,12 @@ from mosaic.core.pipeline.graph import (
 )
 from mosaic.core.pipeline.graph import driver_lease as driver_lease_module
 from mosaic.runlog import parse_instant
-from tests.helpers import exited_pid, wait_for, write_driver_lease
+from tests.helpers import (
+    exited_pid,
+    in_pid_namespace,
+    wait_for,
+    write_driver_lease,
+)
 
 
 def test_a_request_without_a_lease_has_no_driver(tmp_path: Path) -> None:
@@ -368,3 +374,91 @@ def test_an_in_process_lease_says_so(tmp_path: Path) -> None:
     assert read_driver_lease(tmp_path, "R1") == lease
     release_driver_lease(tmp_path, lease)
     assert not take_driver_lease(tmp_path, "R2").in_process
+
+
+HERE_NAMESPACE = "pid:[4026531836]"
+OTHER_NAMESPACE = "pid:[4026532999]"
+
+
+def test_a_taken_lease_records_the_pid_namespace_of_its_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    in_pid_namespace(monkeypatch, HERE_NAMESPACE)
+
+    lease = take_driver_lease(tmp_path, "R1")
+
+    assert lease.pid_ns == HERE_NAMESPACE
+    held = read_driver_lease(tmp_path, "R1")
+    assert held is not None
+    assert held.pid_ns == HERE_NAMESPACE
+
+
+def test_a_lease_of_another_pid_namespace_is_not_judged_by_its_pid(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its pid names a process of another container, so only its refresh counts."""
+    in_pid_namespace(monkeypatch, HERE_NAMESPACE)
+    fresh = write_driver_lease(
+        tmp_path, "R1", stale=False, pid=exited_pid(), pid_ns=OTHER_NAMESPACE
+    )
+    old = write_driver_lease(
+        tmp_path, "R2", stale=True, pid=os.getpid(), pid_ns=OTHER_NAMESPACE
+    )
+
+    assert lease_is_live(fresh)
+    assert not lease_is_live(old)
+
+
+def test_a_lease_of_this_pid_namespace_is_judged_by_its_pid(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    in_pid_namespace(monkeypatch, HERE_NAMESPACE)
+    gone = write_driver_lease(
+        tmp_path, "R1", stale=False, pid=exited_pid(), pid_ns=HERE_NAMESPACE
+    )
+    running = write_driver_lease(tmp_path, "R2", stale=False, pid_ns=HERE_NAMESPACE)
+
+    assert not lease_is_live(gone)
+    assert lease_is_live(running)
+
+
+def test_a_lease_without_a_pid_namespace_is_judged_by_its_pid(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A lease of an older release records none and matches any namespace."""
+    in_pid_namespace(monkeypatch, HERE_NAMESPACE)
+    gone = write_driver_lease(tmp_path, "R1", stale=False, pid=exited_pid())
+
+    assert gone.pid_ns == ""
+    assert not lease_is_live(gone)
+    assert (
+        DriverLease.model_validate_json(gone.model_dump_json(exclude={"pid_ns"})).pid_ns
+        == ""
+    )
+
+
+def test_a_step_of_another_pid_namespace_is_judged_as_one_of_another_host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pid of its lease is not looked up here, and the liveness window decides."""
+    in_pid_namespace(monkeypatch, HERE_NAMESPACE)
+    unstarted = (StepAttempt(step_id="speed", execution_id="E1"),)
+    elsewhere = write_driver_lease(
+        tmp_path,
+        "R1",
+        stale=False,
+        step_id="speed",
+        step_pid=exited_pid(),
+        pid_ns=OTHER_NAMESPACE,
+    )
+    here = elsewhere.model_copy(update={"pid_ns": HERE_NAMESPACE})
+    unrecorded = elsewhere.model_copy(update={"pid_ns": ""})
+    rollup = RequestRollup(request_id="R1", status="running", steps=unstarted)
+
+    assert lease_step_may_run(elsewhere, unstarted)
+    assert not lease_step_may_run(here, unstarted)
+    assert not lease_step_may_run(unrecorded, unstarted)
+    running = live_step_process(rollup, elsewhere)
+    assert running is not None
+    assert running.liveness == "unknown"
+    assert live_step_process(rollup, here) is None

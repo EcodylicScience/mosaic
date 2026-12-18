@@ -20,6 +20,7 @@ def write_driver_lease(
     step_pid: int = 0,
     host: str = "",
     gpu_wait_step: str = "",
+    pid_ns: str = "",
 ) -> DriverLease:
     """Write a lease for *request_id*, and return it.
 
@@ -28,7 +29,8 @@ def write_driver_lease(
     exited process is stale too, as a killed driver leaves it. *step_id* and
     *step_pid* name the step process that the lease's driver left running. The
     lease names *host*, or this host for ``""``, and *gpu_wait_step* as the step
-    its driver waits to start for a card.
+    its driver waits to start for a card. It records *pid_ns* as its pid namespace,
+    and none for ``""``, as a lease of an older release does.
     """
     refreshed = datetime.datetime.now(datetime.UTC)
     if stale:
@@ -42,6 +44,7 @@ def write_driver_lease(
         step_id=step_id,
         step_pid=step_pid,
         gpu_wait_step=gpu_wait_step,
+        pid_ns=pid_ns,
     )
     path = driver_lease_path(base_dir, request_id)
     path.parent.mkdir(parents=True, exist_ok=True)

@@ -9,9 +9,10 @@ beside the lease.
 
 A lease is stale when its process is gone from this host, or when it was not
 refreshed within :data:`DRIVER_LEASE_GRACE_SECONDS`. The second covers a driver on
-another host and a host that rebooted. A request whose rollup is ``running``, whose
-lease is stale and none of whose step processes may still run reads ``orphaned``
-(:func:`~.status.request_verdict_of`). Running the request again resumes it.
+another host, in another pid namespace of this host and a host that rebooted. A
+request whose rollup is ``running``, whose lease is stale and none of whose step
+processes may still run reads ``orphaned`` (:func:`~.status.request_verdict_of`).
+Running the request again resumes it.
 
 A driver that runs its steps in its own process (:func:`~.run.run_pipeline`) takes
 an ``in_process`` lease, which names its own pid as the running step's process.
@@ -47,10 +48,11 @@ from ..error_kind import ClassifiedError, ErrorKind
 from ..index_lock import index_lock
 from ..markers import (
     create_exclusive,
+    current_pid_namespace,
     process_running,
     process_running_since,
 )
-from ..process_liveness import liveness_window_seconds
+from ..process_liveness import is_local, liveness_window_seconds
 from .liveness import may_still_run, step_liveness
 
 if TYPE_CHECKING:
@@ -136,6 +138,12 @@ class DriverLease(BaseModel):
             ``""`` when it waits for none. It is cleared once the driver names
             the step it runs (:meth:`LeaseKeeper.record_step`). A reader that
             predates the field drops it.
+        pid_ns: The pid namespace of the process, as the run-log's ``started``
+            record gives it, ``""`` for a lease written before mosaic recorded it
+            or on a platform that cannot read it. Two containers can share a
+            host name, and a pid of one names nothing in the other, so a reader
+            judges or signals ``pid`` and ``step_pid`` only where
+            :func:`~mosaic.core.pipeline.process_liveness.is_local` holds.
     """
 
     model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True, extra="ignore")
@@ -149,6 +157,7 @@ class DriverLease(BaseModel):
     step_pid: int = 0
     in_process: bool = False
     gpu_wait_step: str = ""
+    pid_ns: str = ""
 
     def same_holder(self, other: DriverLease) -> bool:
         """Return whether *other* was taken by the same driver as this lease.
@@ -311,9 +320,10 @@ def lease_is_live(lease: DriverLease, *, now: datetime.datetime | None = None) -
     Returns:
         ``False`` when the process is gone from this host, when ``refreshed_at``
         does not parse, and when it is older than
-        :data:`DRIVER_LEASE_GRACE_SECONDS`.
+        :data:`DRIVER_LEASE_GRACE_SECONDS`. A lease of another pid namespace is
+        judged by its refresh alone, as one of another host is.
     """
-    if lease.host == socket.gethostname() and not process_running(lease.pid):
+    if is_local(lease.host, lease.pid_ns) and not process_running(lease.pid):
         return False
     refreshed = parse_instant(lease.refreshed_at)
     if refreshed is None:
@@ -377,7 +387,7 @@ def live_step_process(
                 )
         elif lease is not None and lease.step_id == attempt.step_id:
             if lease_step_may_run(lease, rollup.steps, now=now):
-                local = lease.host in ("", socket.gethostname())
+                local = is_local(lease.host, lease.pid_ns)
                 return StepProcess(
                     step_id=attempt.step_id,
                     execution_id=attempt.execution_id,
@@ -397,9 +407,10 @@ def lease_step_may_run(
     """Return whether the step process that *lease* names may still be running.
 
     On this host the pid decides, counted only when its process began by the
-    lease's last refresh. On another host the process counts as running until the
-    lease is older than the liveness window that the run-logs of *attempts*
-    declare, the same window that reads one of them dead
+    lease's last refresh. A lease of another pid namespace on this host is one of
+    another host, as its pid names no process here. On another host the process
+    counts as running until the lease is older than the liveness window that the
+    run-logs of *attempts* declare, the same window that reads one of them dead
     (:func:`~mosaic.core.pipeline.process_liveness.liveness_window_seconds`). The
     longest interval any of them declares counts, so a site that raises
     ``MOSAIC_LIVENESS_INTERVAL_SECONDS`` does not read a step dead early.
@@ -410,7 +421,7 @@ def lease_step_may_run(
         attempts: The attempts of the request that the lease belongs to.
         now: The current instant. ``None`` reads the clock.
     """
-    if lease.host in ("", socket.gethostname()):
+    if is_local(lease.host, lease.pid_ns):
         return process_running_since(lease.step_pid, lease.refreshed_at)
     refreshed = parse_instant(lease.refreshed_at)
     if refreshed is None:
@@ -463,6 +474,7 @@ def take_driver_lease(
         started_at=stamp,
         refreshed_at=stamp,
         in_process=in_process,
+        pid_ns=current_pid_namespace(),
     )
     path = driver_lease_path(base_dir, request_id)
     text = lease.model_dump_json(indent=2)

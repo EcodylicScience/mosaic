@@ -51,7 +51,6 @@ from __future__ import annotations
 import contextlib
 import json
 import os
-import socket
 import subprocess
 import sys
 import threading
@@ -75,6 +74,7 @@ from mosaic.runlog import (
 from ..error_kind import ClassifiedError, ErrorKind
 from ..job import Cancelled, CancelToken
 from ..parallelism import ParallelSettings, parallel_flags
+from ..process_liveness import is_local
 from ..subprocess_util import terminate_group
 from .. import gpu_lease
 from .driver_lease import (
@@ -962,7 +962,7 @@ def _release_own_leftover_lease(ds: Dataset, request_id: str) -> None:
     if (
         held is not None
         and held.in_process
-        and held.host == socket.gethostname()
+        and is_local(held.host, held.pid_ns)
         and held.pid == os.getpid()
         and _lease_key(held) not in _IN_PROCESS_LEASES
     ):

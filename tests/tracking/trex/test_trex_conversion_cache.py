@@ -25,6 +25,7 @@ import pytest
 import mosaic.tracking.trex.dataset_runs as dr
 from mosaic.core.dataset import Dataset, new_dataset_manifest
 from mosaic.core.pipeline._utils import hash_params
+from mosaic.core.pipeline.job import JobContext
 from mosaic.core.pipeline.markers import (
     InflightMarker,
     PhaseMarker,
@@ -982,8 +983,10 @@ def _taken_right_after_it_is_claimed(
     staged: list[Path] = []
     real = dr.claim_slot
 
-    def claimed(*args: object, **kwargs: object) -> object:
-        marker = real(*args, **kwargs)  # pyright: ignore[reportArgumentType]
+    def claimed(
+        dataset: Dataset, context: JobContext, at: Path, *, idle_seconds: float
+    ) -> InflightMarker | None:
+        marker = real(dataset, context, at, idle_seconds=idle_seconds)
         if marker is not None and not staged:
             slot = slot_of(ds)
             _ = taken_by_a_live_process(slot, holder_on_disk(slot))

@@ -49,6 +49,7 @@ from tests.helpers import (
     chain_recipe,
     chain_with_sibling_recipe,
     exited_pid,
+    in_pid_namespace,
     make_dataset,
     wait_for,
     write_driver_lease,
@@ -57,6 +58,9 @@ from tests.helpers import (
 VARIANT = "convert-trex.0.2-1111111111"
 
 OTHER_HOST = "another-host.invalid"
+
+HERE_NAMESPACE = "pid:[4026531836]"
+OTHER_NAMESPACE = "pid:[4026532999]"
 
 STEP_SECONDS = 180.0
 """The longest a test waits for a driver, which imports mosaic, to act."""
@@ -418,6 +422,154 @@ def test_a_request_driven_on_another_host_is_left_as_it_is(
     assert OTHER_HOST in result.message
     assert read_driver_lease(tracked.base_dir, submitted.request_id) == lease
     assert _status(tracked, submitted.execution_of("speed")) == ""
+
+
+def test_a_driver_of_another_pid_namespace_is_not_signalled(
+    tracked: Dataset,
+    submitted: Request,
+    sleeper: subprocess.Popen[bytes],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its pid names an unrelated process here, as the sleeper does."""
+    in_pid_namespace(monkeypatch, HERE_NAMESPACE)
+    lease = write_driver_lease(
+        tracked.base_dir,
+        submitted.request_id,
+        stale=False,
+        pid=sleeper.pid,
+        pid_ns=OTHER_NAMESPACE,
+    )
+
+    result = cancel_request(tracked, submitted.request_id)
+
+    assert (result.outcome, result.status, result.steps) == (
+        "other_host",
+        "running",
+        (),
+    )
+    assert str(sleeper.pid) in result.message
+    assert OTHER_NAMESPACE in result.message
+    assert sleeper.poll() is None, "a process of another namespace was signalled"
+    assert read_driver_lease(tracked.base_dir, submitted.request_id) == lease
+
+
+def test_a_driver_of_another_pid_namespace_is_not_judged_gone_by_its_pid(
+    tracked: Dataset, submitted: Request, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    in_pid_namespace(monkeypatch, HERE_NAMESPACE)
+    _ = write_driver_lease(
+        tracked.base_dir,
+        submitted.request_id,
+        stale=False,
+        pid=exited_pid(),
+        pid_ns=OTHER_NAMESPACE,
+    )
+
+    result = cancel_request(tracked, submitted.request_id)
+
+    assert result.outcome == "other_host"
+    assert _status(tracked, submitted.execution_of("speed")) == ""
+
+
+def test_a_driver_of_this_pid_namespace_is_signalled(
+    tracked: Dataset,
+    submitted: Request,
+    sleeper: subprocess.Popen[bytes],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    in_pid_namespace(monkeypatch, HERE_NAMESPACE)
+    _ = write_driver_lease(
+        tracked.base_dir,
+        submitted.request_id,
+        stale=False,
+        pid=sleeper.pid,
+        pid_ns=HERE_NAMESPACE,
+    )
+
+    result = cancel_request(tracked, submitted.request_id)
+
+    assert (result.outcome, result.driver_pid) == ("signalled", sleeper.pid)
+    assert sleeper.wait(timeout=10) == -signal.SIGTERM
+
+
+def _began_in_time(pid: int, since: str) -> bool:
+    """Read every pid as a process that began by *since*, as an unrelated one may."""
+    _ = (pid, since)
+    return True
+
+
+def test_a_stale_driver_of_another_pid_namespace_is_not_signalled(
+    tracked: Dataset,
+    submitted: Request,
+    sleeper: subprocess.Popen[bytes],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An unrelated process of this pid that began before the lease took it."""
+    in_pid_namespace(monkeypatch, HERE_NAMESPACE)
+    monkeypatch.setattr(cancel_module, "process_running_since", _began_in_time)
+    _ = write_driver_lease(
+        tracked.base_dir,
+        submitted.request_id,
+        stale=True,
+        pid=sleeper.pid,
+        pid_ns=OTHER_NAMESPACE,
+    )
+
+    result = cancel_request(tracked, submitted.request_id)
+
+    assert (result.outcome, result.driver_pid) == ("recorded", 0)
+    assert sleeper.poll() is None, "a process of another namespace was signalled"
+
+
+def test_a_step_of_another_pid_namespace_named_by_a_lease_is_not_signalled(
+    tracked: Dataset,
+    submitted: Request,
+    sleeper: subprocess.Popen[bytes],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A step that has no run-log yet is named by pid in a lease of another container."""
+    in_pid_namespace(monkeypatch, HERE_NAMESPACE)
+    monkeypatch.setattr(cancel_module, "process_running_since", _began_in_time)
+    _ = write_driver_lease(
+        tracked.base_dir,
+        submitted.request_id,
+        stale=True,
+        pid=exited_pid(),
+        step_id="speed",
+        step_pid=sleeper.pid,
+        pid_ns=OTHER_NAMESPACE,
+    )
+
+    result = cancel_request(tracked, submitted.request_id)
+
+    assert [step.outcome for step in result.steps] == ["recorded", "recorded"]
+    assert sleeper.poll() is None, "a process of another namespace was signalled"
+
+
+def test_a_step_of_this_pid_namespace_named_by_a_lease_is_signalled(
+    tracked: Dataset,
+    submitted: Request,
+    sleeper: subprocess.Popen[bytes],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    in_pid_namespace(monkeypatch, HERE_NAMESPACE)
+    _ = write_driver_lease(
+        tracked.base_dir,
+        submitted.request_id,
+        stale=False,
+        pid=exited_pid(),
+        step_id="speed",
+        step_pid=sleeper.pid,
+        pid_ns=HERE_NAMESPACE,
+    )
+
+    result = cancel_request(tracked, submitted.request_id)
+
+    assert [(step.outcome, step.pid) for step in result.steps] == [
+        ("signalled", sleeper.pid),
+        ("recorded", 0),
+    ]
+    assert sleeper.wait(timeout=10) == -signal.SIGTERM
 
 
 def test_a_request_with_a_step_on_another_host_is_left_as_it_is(

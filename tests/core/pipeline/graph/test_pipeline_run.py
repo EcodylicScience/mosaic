@@ -47,6 +47,7 @@ from mosaic.core.pipeline.graph import (
     request_verdict_of,
     run_pipeline,
     submit_request,
+    take_driver_lease,
 )
 from mosaic.core.pipeline.index import feature_index, feature_index_path
 from mosaic.core.pipeline.job import Cancelled, CancelToken
@@ -66,6 +67,7 @@ from tests.helpers import (
     chain_recipe,
     chain_with_sibling_recipe,
     convert_tracks_from_raw,
+    in_pid_namespace,
     make_dataset,
     write_driver_lease,
 )
@@ -1027,6 +1029,38 @@ def test_an_in_process_run_refuses_a_request_another_driver_holds(
 
     assert read_driver_lease(tracked.base_dir, submitted.request_id) == held
     assert request_rollup(tracked.base_dir, submitted).steps[0].status == ""
+
+
+def test_an_in_process_run_refuses_the_lease_of_another_pid_namespace_with_its_pid(
+    tracked: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A container that shares this host's name and pid names no process of ours."""
+    in_pid_namespace(monkeypatch, "pid:[4026531836]")
+    submitted = submit_request(tracked, chain_recipe()).request
+    other = take_driver_lease(
+        tracked.base_dir, submitted.request_id, in_process=True
+    ).model_copy(update={"pid_ns": "pid:[4026532999]"})
+    _ = driver_lease_path(tracked.base_dir, submitted.request_id).write_text(
+        other.model_dump_json(indent=2), encoding="utf-8"
+    )
+
+    with pytest.raises(DriverRunning):
+        _ = run_pipeline(tracked, chain_recipe(), request=submitted)
+
+    assert read_driver_lease(tracked.base_dir, submitted.request_id) == other
+
+
+def test_an_in_process_run_releases_the_lease_that_an_earlier_run_here_kept(
+    tracked: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    in_pid_namespace(monkeypatch, "pid:[4026531836]")
+    submitted = submit_request(tracked, chain_recipe()).request
+    _ = take_driver_lease(tracked.base_dir, submitted.request_id, in_process=True)
+
+    run = run_pipeline(tracked, chain_recipe(), request=submitted)
+
+    assert [outcome.state for outcome in run.outcomes] == ["ran", "ran"]
+    assert read_driver_lease(tracked.base_dir, submitted.request_id) is None
 
 
 def test_a_cancelled_in_process_run_records_its_unended_steps_cancelled(

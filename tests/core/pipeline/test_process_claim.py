@@ -24,7 +24,8 @@ import sys
 import threading
 import time
 from collections.abc import Generator
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, nullcontext
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
@@ -46,16 +47,27 @@ from mosaic.core.pipeline.markers import (
     new_inflight,
     process_claim_name,
     read_inflight,
+    take_over,
     write_inflight,
 )
-from mosaic.core.pipeline.process_liveness import inflight_state
+from mosaic.core.pipeline.process_liveness import (
+    inflight_state,
+    last_process_liveness,
+)
 from mosaic.core.pipeline.refusal import REFUSED_EXIT_CODE, Refusal
-from mosaic.runlog import run_log_dir, run_log_path
+from mosaic.runlog import (
+    DroppedEntry,
+    now_iso,
+    read_run_records,
+    run_log_dir,
+    run_log_path,
+)
 from tests.helpers import (
     CHILD_TIMEOUT_SECONDS,
     FitControl,
     FittingFeature,
     add_track_sequences,
+    enter_attempt_mode,
     exited_pid,
     execution_id,
     make_dataset,
@@ -625,10 +637,176 @@ def test_a_claim_that_this_process_loses_is_reported_on_standard_error(
         return "lost the process claim" in "".join(seen)
 
     with _job(ds):
-        write_inflight(_runs(ds), taker, claim_name=CLAIM)
+        holder = _claim_of(ds)
+        assert holder is not None
+        assert take_over(_runs(ds), holder, taker, claim_name=CLAIM) == "mine"
         wait_for(reported, 5.0, "the lost claim was never reported")
 
     assert _claim_of(ds) == taker
+
+
+def _taker_begins(ds: Dataset) -> InflightMarker:
+    """Let another process of the id take the process claim and write its ``started``.
+
+    The taker takes it through a token, as a process that read the holder dead does.
+
+    Returns:
+        The taker's claim, which now stands.
+    """
+    holder = _claim_of(ds)
+    assert holder is not None
+    taker = _peer(4242, host=ELSEWHERE, boot_id=ELSEWHERE_BOOT).model_copy(
+        update={"started_at": now_iso()}
+    )
+    assert take_over(_runs(ds), holder, taker, claim_name=CLAIM) == "mine"
+    started = {
+        "t": now_iso(),
+        "ev": "started",
+        "kind": "feature",
+        "target": "t",
+        "owner": "",
+        "host": ELSEWHERE,
+        "pid": taker.pid,
+        "created_at": taker.started_at,
+        "boot_id": ELSEWHERE_BOOT,
+        "liveness_interval": 60.0,
+    }
+    with run_log_path(ds.base_dir, ID).open("a", encoding="utf-8") as handle:
+        _ = handle.write(json.dumps(started) + "\n")
+    return taker
+
+
+def _run_log_text(ds: Dataset) -> str:
+    return run_log_path(ds.base_dir, ID).read_text()
+
+
+def _the_loss_is_seen(ctx: JobContext) -> None:
+    wait_for(ctx.cancel_token.is_cancelled, 5.0, "the lost claim never stopped it")
+
+
+@pytest.fixture
+def a_quick_timer(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(entry_claim, "INFLIGHT_REFRESH_SECONDS", 0.05)
+
+
+@pytest.mark.usefixtures("a_quick_timer")
+@pytest.mark.parametrize("ending", ["finished", "cancelled", "failed"])
+def test_a_process_that_lost_its_claim_writes_no_line_after_it_and_no_terminal(
+    ds: Dataset, ending: str
+) -> None:
+    """Its ``alive`` lines mask the taker's death and its terminal reads the taker ended."""
+    seen: list[str] = []
+
+    def run() -> None:
+        with _job(ds) as ctx:
+            _ = _taker_begins(ds)
+            _the_loss_is_seen(ctx)
+            seen.append(_run_log_text(ds))
+            time.sleep(5 * INTERVAL)
+            if ending == "cancelled":
+                ctx.cancel_token.raise_if_cancelled()
+            if ending == "failed":
+                raise RuntimeError("the tool failed")
+
+    if ending == "finished":
+        run()
+    else:
+        with pytest.raises(Cancelled if ending == "cancelled" else RuntimeError):
+            run()
+
+    assert _run_log_text(ds) == seen[0]
+    verdict = last_process_liveness(
+        ID,
+        read_run_records(_runs(ds), ID),
+        now=datetime.datetime.now(datetime.UTC),
+    )
+    assert verdict == "alive"
+
+
+@pytest.mark.usefixtures("a_quick_timer")
+def test_a_process_that_lost_its_claim_stops_before_its_next_entry(
+    ds: Dataset,
+) -> None:
+    reached: list[int] = []
+    with pytest.raises(Cancelled):
+        with _job(ds) as ctx:
+            for entry in range(1000):
+                ctx.cancel_token.raise_if_cancelled()
+                reached.append(entry)
+                if entry == 2:
+                    _ = _taker_begins(ds)
+                    _the_loss_is_seen(ctx)
+
+    assert reached == [0, 1, 2]
+    taker = _claim_of(ds)
+    assert taker is not None and taker.pid == 4242
+
+
+@dataclass(frozen=True)
+class _Committed:
+    """What a commit that finished reports to the attempt that ran it."""
+
+    status: str = "finished"
+    reason: str | None = None
+    refusal: Refusal | None = None
+    entries_dropped: tuple[DroppedEntry, ...] = ()
+
+
+@pytest.mark.usefixtures("a_quick_timer")
+@pytest.mark.parametrize("lost", [False, True], ids=["kept", "lost"])
+def test_a_process_that_lost_its_claim_does_not_commit_its_own_rows(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch, lost: bool
+) -> None:
+    """The taker owns the batch of the id from its claim on."""
+    _ = enter_attempt_mode(monkeypatch, ID)
+    committed: list[str] = []
+
+    def commit_own(
+        _ds: Dataset, _execution_id: str, _rows_final: dict[str, int], /
+    ) -> _Committed:
+        committed.append(ID)
+        return _Committed()
+
+    with pytest.raises(Cancelled) if lost else nullcontext():
+        with job_context(
+            ds,
+            kind="feature",
+            target="t",
+            execution_id=ID,
+            commit_own=commit_own,
+        ) as ctx:
+            if lost:
+                _ = _taker_begins(ds)
+                _the_loss_is_seen(ctx)
+                ctx.cancel_token.raise_if_cancelled()
+
+    assert committed == ([] if lost else [ID])
+
+
+@pytest.mark.usefixtures("a_quick_timer")
+def test_a_context_entered_after_the_loss_is_stopped_and_writes_nothing(
+    ds: Dataset,
+) -> None:
+    with _job(ds) as outer:
+        _ = _taker_begins(ds)
+        _the_loss_is_seen(outer)
+        before = _run_log_text(ds)
+        with _job(ds) as inner:
+            assert inner.cancel_token.is_cancelled()
+
+    assert _run_log_text(ds) == before
+
+
+@pytest.mark.usefixtures("a_quick_timer")
+def test_a_process_that_keeps_its_claim_keeps_running_and_ends_its_attempt(
+    ds: Dataset,
+) -> None:
+    with _job(ds) as ctx:
+        time.sleep(10 * 0.05)
+        assert not ctx.cancel_token.is_cancelled()
+
+    events = [json.loads(line)["ev"] for line in _run_log_text(ds).splitlines()]
+    assert events[0] == "started" and events[-1] == "finished"
 
 
 def test_the_claim_lasts_the_liveness_window_and_a_timer_keeps_it(

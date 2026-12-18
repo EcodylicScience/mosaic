@@ -334,17 +334,23 @@ liveness window, ten times `MOSAIC_LIVENESS_INTERVAL_SECONDS`), writes nothing t
 run-log, and exits 65 with the reason `execution_running`. A job of an id whose earlier
 process is gone takes the claim over and takes its own entries back. A requeued task
 that starts while its predecessor still runs therefore waits up to the liveness window
-for it, then refuses. A claim file that exists but cannot be read, after a few tries
-within a second, counts as held by a live process: the job refuses, and so does a
-tracker or a sweep that meets such a claim on a run root. `mosaic release --force`
-removes the unreadable claim files of the run roots and of `media/claims`, and with
-`--execution-id ID` the unreadable process claim of that id; without `--force` it lists
-them. A process that was killed in the instant between taking a dead holder's claim
-over and writing its own leaves the dead holder's claim standing, and every later job
-of the id reads it as held and refuses with `execution_running`. `mosaic release
---execution-id ID`, run on the host that held it, frees that process claim, the
-export claims of `media/claims` and the run roots that the id holds, and refuses a claim
-of another host or of a process that still runs unless `--force` says otherwise.
+for it, then refuses. A process that was suspended past the window and resumes after
+another process took its claim stops at its next entry and writes nothing more to the
+run-log. Two containers that share a host name and a boot are told apart by the pid
+namespace that each claim records, so one never reads the other's claim as its own. A
+claim file that exists but cannot be read, after a few tries within a second, counts
+as held by a live process: the job refuses, and so does a tracker or a sweep that
+meets such a claim on a run root. `mosaic release --force` removes the unreadable
+claim files of the run roots and of `media/claims`, and with `--execution-id ID` the
+unreadable process claim of that id; without `--force` it lists them. A process that
+was killed in the instant between taking a dead holder's claim over and writing its
+own leaves the dead holder's claim standing, and every later job of the id reads it as
+held and refuses with `execution_running`. `mosaic release --execution-id ID`, run on
+the host that held it, frees that process claim, the export claims of `media/claims`
+and the run roots that the id holds. It refuses a claim of another host. It refuses a
+claim of another container on this host, and a claim of a process that still runs,
+unless `--force` says otherwise: a restarted container has a new pid namespace, so
+`--force` releases what its predecessor left.
 
 A machine waits for a file another machine wrote, up to the visibility limit, 1800
 seconds unless `MOSAIC_VISIBILITY_LIMIT_SECONDS` sets another. Set it from the lag your

@@ -22,6 +22,7 @@ from pathlib import Path
 
 import pytest
 
+import mosaic.core.pipeline.markers as markers
 from mosaic.core.pipeline.markers import (
     INFLIGHT_GRACE_SECONDS,
     INFLIGHT_MARKER_NAME,
@@ -36,13 +37,17 @@ from mosaic.core.pipeline.markers import (
     current_boot_id,
     inflight_expiry,
     inflight_marker_path,
+    names_this_process,
     new_inflight,
     phase_marker_path,
+    pid_namespaces_agree,
     process_running,
     process_running_since,
     read_inflight,
     read_phase_marker,
     refresh_inflight,
+    same_process,
+    take_over,
     try_create_inflight,
     write_inflight,
     write_phase_marker,
@@ -53,6 +58,8 @@ from tests.helpers import (
     UNREAD_CLAIM,
     CHILD_TIMEOUT_SECONDS,
     failing_claim_reads,
+    in_pid_namespace,
+    taker_of,
     unwaited_claim_reads,
     wait_for,
 )
@@ -676,3 +683,156 @@ def test_an_exited_child_that_is_not_reaped_is_not_running() -> None:
         assert not process_running_since(child.pid, "not-a-timestamp")
     finally:
         _ = child.wait(timeout=CHILD_TIMEOUT_SECONDS)
+
+
+# --- The pid namespace of a claim ------------------------------------------
+
+HERE_NAMESPACE = "pid:[4026531836]"
+OTHER_NAMESPACE = "pid:[4026532999]"
+
+
+def _claim_of_this_process(*, pid_ns: str) -> InflightMarker:
+    return InflightMarker(
+        execution_id="EXEC1",
+        host=socket.gethostname(),
+        pid=os.getpid(),
+        boot_id=current_boot_id(),
+        pid_ns=pid_ns,
+        started_at="2026-12-18T09:00:00+00:00",
+    )
+
+
+def test_a_claim_records_the_pid_namespace_of_its_writer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    in_pid_namespace(monkeypatch, HERE_NAMESPACE)
+
+    marker = new_inflight(
+        execution_id="EXEC1",
+        host=socket.gethostname(),
+        pid=os.getpid(),
+        phase=None,
+        idle_seconds=0.0,
+    )
+
+    assert marker.pid_ns == HERE_NAMESPACE
+    assert InflightMarker.model_validate_json(marker.model_dump_json()) == marker
+
+
+def test_a_claim_written_without_a_pid_namespace_reads_it_empty() -> None:
+    assert InflightMarker.model_validate_json('{"execution_id": "E"}').pid_ns == ""
+
+
+def test_a_claim_of_this_process_with_its_namespace_recorded_is_this_process(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    in_pid_namespace(monkeypatch, HERE_NAMESPACE)
+    marker = _claim_of_this_process(pid_ns=HERE_NAMESPACE)
+
+    assert names_this_process(marker, "EXEC1")
+    assert same_process(marker, marker)
+
+
+def test_a_claim_of_another_pid_namespace_is_not_this_process(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two containers share a host name and boot, and each may run mosaic as pid 1."""
+    in_pid_namespace(monkeypatch, HERE_NAMESPACE)
+    other = _claim_of_this_process(pid_ns=OTHER_NAMESPACE)
+
+    assert not names_this_process(other, "EXEC1")
+    assert not same_process(other, _claim_of_this_process(pid_ns=HERE_NAMESPACE))
+
+
+@pytest.mark.parametrize("here", [HERE_NAMESPACE, ""], ids=["read", "unreadable"])
+def test_a_claim_without_a_pid_namespace_matches_as_it_did(
+    monkeypatch: pytest.MonkeyPatch, here: str
+) -> None:
+    in_pid_namespace(monkeypatch, here)
+    unrecorded = _claim_of_this_process(pid_ns="")
+
+    assert names_this_process(unrecorded, "EXEC1")
+    assert same_process(unrecorded, _claim_of_this_process(pid_ns=OTHER_NAMESPACE))
+
+
+def test_a_reader_with_no_namespace_matches_a_recorded_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    in_pid_namespace(monkeypatch, "")
+    recorded = _claim_of_this_process(pid_ns=OTHER_NAMESPACE)
+
+    assert names_this_process(recorded, "EXEC1")
+
+
+def test_a_takeover_token_does_not_name_the_pid_namespace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The token names the claim by host, pid, boot and claim time, as before."""
+    in_pid_namespace(monkeypatch, HERE_NAMESPACE)
+    held = _claim_of_this_process(pid_ns=HERE_NAMESPACE)
+    write_inflight(tmp_path, held)
+    taker = held.model_copy(update={"pid": held.pid + 1})
+
+    assert take_over(tmp_path, held, taker) == "mine"
+    assert take_over(tmp_path, held.model_copy(update={"pid_ns": ""}), taker) == "live"
+
+
+@pytest.mark.parametrize(
+    ("recorded", "other", "agree"),
+    [
+        (HERE_NAMESPACE, HERE_NAMESPACE, True),
+        (HERE_NAMESPACE, OTHER_NAMESPACE, False),
+        ("", OTHER_NAMESPACE, True),
+        (HERE_NAMESPACE, "", True),
+        ("", "", True),
+    ],
+)
+def test_two_pid_namespaces_agree_unless_both_are_recorded_and_differ(
+    recorded: str, other: str, agree: bool
+) -> None:
+    assert pid_namespaces_agree(recorded, other) is agree
+
+
+# --- A takeover between a refresh's read and its write ---------------------
+
+
+def test_a_takeover_between_a_refreshs_read_and_write_is_not_undone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The holder resumed after its read of the claim, and a taker replaced it."""
+    holder = _marker(_MINE)
+    taker = taker_of(holder)
+    write_inflight(tmp_path, holder)
+    real_write = markers.write_inflight
+
+    def taken_before_the_write(
+        work_dir: Path,
+        marker: InflightMarker,
+        *,
+        claim_name: str = INFLIGHT_MARKER_NAME,
+    ) -> None:
+        assert take_over(work_dir, holder, taker, claim_name=claim_name) == "mine"
+        real_write(work_dir, marker, claim_name=claim_name)
+
+    monkeypatch.setattr(markers, "write_inflight", taken_before_the_write)
+
+    assert refresh_inflight(tmp_path, holder, 60.0) is None
+    monkeypatch.setattr(markers, "write_inflight", real_write)
+
+    refreshed = refresh_inflight(tmp_path, taker, 60.0)
+    assert refreshed is not None and refreshed.pid == taker.pid
+    on_disk = read_inflight(tmp_path)
+    assert on_disk is not None and on_disk.pid == taker.pid
+
+
+def test_a_refresh_leaves_a_claim_alone_when_a_token_names_its_process(
+    tmp_path: Path,
+) -> None:
+    """A taker holds or held the directory, so the holder re-stamps nothing."""
+    holder = _marker(_MINE)
+    write_inflight(tmp_path, holder)
+    assert take_over(tmp_path, holder, taker_of(holder)) == "mine"
+    write_inflight(tmp_path, holder)
+
+    assert refresh_inflight(tmp_path, holder, 900.0, now=instant(1000)) is None
+    assert read_inflight(tmp_path) == holder

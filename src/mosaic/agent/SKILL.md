@@ -1435,11 +1435,17 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
   The job waited the liveness window for it, wrote nothing to the run-log, and took no
   lock. Wait for that process to end (`mosaic status --execution-id ID`), then rerun the
   same command, which takes over a claim whose process is gone. Give a second job an
-  id of its own. When the process is gone and every rerun is still refused (a process
-  killed while it took the claim over leaves the dead one standing), run
-  `mosaic release --execution-id ID` on the host that ran it: it frees the id's process
-  claim, the export claims it holds under `media/claims` and its run roots, and refuses
-  a claim of another host or of a process that still runs.
+  id of its own. A process that was suspended past the window and resumed after
+  another took its claim stops by itself and writes no further line, so the run-log
+  after the taker's `started` is the taker's. When the process is gone and every
+  rerun is still refused (a process killed while it took the claim over leaves the
+  dead one standing), run `mosaic release --execution-id ID` on the host that ran it:
+  it frees the id's process claim, the export claims it holds under `media/claims`
+  and its run roots, and refuses a claim of another host. It also refuses a claim of
+  another container on this host and a claim of a process that still runs, and
+  `--force` releases either once you know that process is gone. A restarted
+  container has a new pid namespace, so `--force` is how its predecessor's claim is
+  released.
 - Reason `link_unreachable`: a training could not learn whether a linked dataset
   already holds its run, because a link that provides `models` is offline. No training
   output was written. Bring the linked dataset's disk or mount back, then rerun, which

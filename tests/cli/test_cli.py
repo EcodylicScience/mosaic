@@ -25,7 +25,9 @@ from tests.helpers import (
     CHILD_TIMEOUT_SECONDS,
     RESULT_READING_FEATURES,
     SLEEPER_COMMAND,
+    exited_pid,
     hide_package,
+    in_pid_namespace,
     invoke_json,
     speed_recipe,
     unwaited_claim_reads,
@@ -494,7 +496,9 @@ def test_pipeline_run_recipe_exits_130_on_sigterm(
 # --- release ---------------------------------------------------------------
 
 
-def _claimed_root(ds: Dataset, execution_id: str, pid: int, host: str) -> Path:
+def _claimed_root(
+    ds: Dataset, execution_id: str, pid: int, host: str, pid_ns: str | None = None
+) -> Path:
     """A run root carrying an in-flight claim, as an op would have left one."""
     from mosaic.core.pipeline.markers import new_inflight, try_create_inflight
 
@@ -503,6 +507,8 @@ def _claimed_root(ds: Dataset, execution_id: str, pid: int, host: str) -> Path:
     marker = new_inflight(
         execution_id=execution_id, host=host, pid=pid, phase=None, idle_seconds=1800
     )
+    if pid_ns is not None:
+        marker = marker.model_copy(update={"pid_ns": pid_ns})
     assert try_create_inflight(root, marker)
     return root
 
@@ -573,6 +579,73 @@ def test_release_refuses_a_claim_held_from_another_host(
     )
     assert result.exit_code != 0
     assert (root / INFLIGHT_MARKER_NAME).exists(), "the claim must survive a refusal"
+
+    forced = runner.invoke(
+        app,
+        [
+            "release",
+            "-m",
+            str(manifest),
+            "--execution-id",
+            "01ELSEWHERE",
+            "--force",
+            "--json",
+        ],
+    )
+    assert forced.exit_code != 0
+    assert (root / INFLIGHT_MARKER_NAME).exists()
+
+
+def test_release_refuses_a_claim_of_another_container_unless_forced(
+    dataset: tuple[Path, Dataset], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two containers share a host name, and a pid of one names nothing in the other.
+
+    A restarted container has a new namespace that never comes back, so ``--force``
+    is the way to release what its predecessor left.
+    """
+    from mosaic.core.pipeline.markers import INFLIGHT_MARKER_NAME
+
+    in_pid_namespace(monkeypatch, "pid:[4026531836]")
+    manifest, ds = dataset
+    root = _claimed_root(
+        ds,
+        "01CONTAINER",
+        pid=exited_pid(),
+        host=socket.gethostname(),
+        pid_ns="pid:[4026532999]",
+    )
+    command = ["release", "-m", str(manifest), "--execution-id", "01CONTAINER"]
+
+    refused = runner.invoke(app, [*command, "--json"])
+    assert refused.exit_code != 0
+    assert "another container" in refused.output
+    assert "--force" in refused.output
+    assert (root / INFLIGHT_MARKER_NAME).exists()
+
+    forced = invoke_json([*command, "--force", "--json"])
+    assert forced["released"] == [str(root)]
+    assert not (root / INFLIGHT_MARKER_NAME).exists()
+
+
+def test_release_frees_a_claim_of_this_namespace_whose_process_is_gone(
+    dataset: tuple[Path, Dataset], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    in_pid_namespace(monkeypatch, "pid:[4026531836]")
+    manifest, ds = dataset
+    root = _claimed_root(
+        ds,
+        "01HERE",
+        pid=exited_pid(),
+        host=socket.gethostname(),
+        pid_ns="pid:[4026531836]",
+    )
+
+    freed = invoke_json(
+        ["release", "-m", str(manifest), "--execution-id", "01HERE", "--json"]
+    )
+
+    assert freed["released"] == [str(root)]
 
 
 def test_release_refuses_a_claim_whose_process_is_still_running(

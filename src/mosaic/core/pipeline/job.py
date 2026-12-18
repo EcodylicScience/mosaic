@@ -39,6 +39,7 @@ from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, TypeAlias
 
@@ -764,6 +765,17 @@ def _commit_inline(
     return "finished"
 
 
+def _commit_unless_lost(
+    lost: threading.Event, commit_own: CommitOwnAttempt | None
+) -> CommitOwnAttempt | None:
+    """Return *commit_own*, or ``None`` once the attempt's process claim was lost.
+
+    The taker owns the attempt's batch from its claim on, so a process that lost the
+    claim commits none of the rows it recorded.
+    """
+    return None if lost.is_set() else commit_own
+
+
 def _commit_before_terminal(
     ds: "Dataset",
     execution_id: str,
@@ -872,6 +884,12 @@ def job_context(
     untracked attempt (``track=False``) takes none, and a block entered again in
     the process that holds the claim of its id uses the held claim.
 
+    A process that is suspended past the window can resume after another process of
+    its id took the claim. It then stops: the attempt's cancel token is set, so it
+    ends at its next check, and its run-log gets no further line, no ``alive`` and
+    no terminal event, because the taker shares the file and a line of the old
+    process would hide the taker's death or read as the taker's end.
+
     Args:
         ds: Dataset whose ``.mosaic/runs/`` directory records the attempt's run-log.
         kind, target: Job classification (``"feature"`` / ``"trex"`` / a tracking-op
@@ -923,7 +941,7 @@ def job_context(
     execution_id = execution_id or new_execution_id()
     with _process_claim(
         ds, execution_id, track=track, cancel_token=cancel_token
-    ) as tracked:
+    ) as held:
         with shared_dataset_lock(ds.base_dir, purpose=f"{kind} {target}"):
             with _tracked_attempt(
                 ds,
@@ -931,7 +949,8 @@ def job_context(
                 target=target,
                 execution_id=execution_id,
                 owner=owner,
-                track=tracked,
+                track=held is not None,
+                process_claim=held,
                 progress_callback=progress_callback,
                 cancel_token=cancel_token,
                 total=total,
@@ -951,7 +970,7 @@ def _process_claim(
     *,
     track: bool,
     cancel_token: CancelToken | None,
-) -> Generator[bool]:
+) -> Generator[_HeldProcessClaim | None]:
     """Hold the process claim of *execution_id* for the block, or refuse.
 
     The claim is an :class:`~mosaic.core.pipeline.markers.InflightMarker` created
@@ -965,13 +984,15 @@ def _process_claim(
     A context entered for an id this process holds, in the same thread or another,
     uses the held claim. The claim is released when the last context of the id
     exits. The held ids are counted in this process's memory, not read from the
-    claim file, which can name this host, pid and boot for a predecessor that died
-    in a container restarted in its pod, and that claim is taken over.
+    claim file: a claim written without ``pid_ns`` can name this host, pid and
+    boot for a predecessor that died in a container restarted in its pod, and that
+    claim is taken over. A predecessor's claim that records its own namespace
+    names another process and is judged through its run-log, up to the window.
 
     Yields:
-        Whether the attempt is tracked. It is not when *track* is ``False``, and
-        not when the run-log directory cannot be written at all (permission or a
-        read-only file system) before any holder was seen, as an attempt whose
+        The held claim, or ``None`` when the attempt is untracked: *track* is
+        ``False``, or the run-log directory cannot be written at all (permission or
+        a read-only file system) before any holder was seen, as an attempt whose
         run-log cannot be opened runs untracked.
 
     Raises:
@@ -981,21 +1002,21 @@ def _process_claim(
             after a holder was seen. The attempt does not run.
     """
     if not track:
-        yield False
+        yield None
         return
     directory = run_log_dir(ds.base_dir)
     held_key = (os.getpid(), directory, execution_id)
     with _held_slot(held_key) as slot:
         held = slot.contexts > 0 or _take_process_claim(
-            ds, directory, execution_id, cancel_token, slot.release
+            ds, directory, execution_id, cancel_token, slot
         )
         if held:
             slot.contexts += 1
     if not held:
-        yield False
+        yield None
         return
     try:
-        yield True
+        yield slot
     finally:
         with _held_slot(held_key) as slot:
             slot.contexts -= 1
@@ -1021,14 +1042,50 @@ class _HeldProcessClaim:
         self.users = 0
         self.contexts = 0
         self.release = ExitStack()
+        self._loss_lock = threading.Lock()
+        self._lost = False
+        self._stops: list[Callable[[], None]] = []
+
+    def lose(self) -> None:
+        """Record that another process took the claim, and stop every attempt under it.
+
+        Called from the claim's timer thread. Each attempt that registered
+        (:meth:`stop_on_loss`) is stopped once, and one that registers later is
+        stopped as it registers.
+        """
+        with self._loss_lock:
+            self._lost = True
+            stops = list(self._stops)
+        for stop in stops:
+            stop()
+
+    def stop_on_loss(self, stop: Callable[[], None]) -> Callable[[], None]:
+        """Call *stop* when the claim is lost, at once when it already is.
+
+        Returns:
+            A function that withdraws *stop*, for the attempt to call when it ends.
+        """
+        with self._loss_lock:
+            lost = self._lost
+            if not lost:
+                self._stops.append(stop)
+        if lost:
+            stop()
+
+        def withdraw() -> None:
+            with self._loss_lock:
+                if stop in self._stops:
+                    self._stops.remove(stop)
+
+        return withdraw
 
 
 _HELD_PROCESS_CLAIMS: dict[tuple[int, Path, str], _HeldProcessClaim] = {}
 """The process claims this process holds, by its pid, run-log directory and id.
 
-Nesting is read here and not from the claim file, because a claim file that names
-this host, pid and boot can be a dead predecessor's: a container restarted in its
-pod has the same ones.
+Nesting is read here and not from the claim file, because a claim file written
+without ``pid_ns`` that names this host, pid and boot can be a dead predecessor's:
+a container restarted in its pod has the same ones.
 """
 
 _HELD_PROCESS_CLAIMS_LOCK = threading.Lock()
@@ -1055,7 +1112,7 @@ def _take_process_claim(
     directory: Path,
     execution_id: str,
     cancel_token: CancelToken | None,
-    release: ExitStack,
+    slot: _HeldProcessClaim,
 ) -> bool:
     """Take the process claim of *execution_id*, waiting for a live holder.
 
@@ -1064,8 +1121,9 @@ def _take_process_claim(
         directory: The run-log directory that holds the claim.
         execution_id: The execution id.
         cancel_token: Ends the wait when set.
-        release: Receives the callbacks that stop the claim's timer and remove the
-            claim when it closes. It is closed here when the claim cannot be kept.
+        slot: The claim's slot. Its ``release`` receives the callbacks that stop the
+            claim's timer and remove the claim when it closes, and is closed here
+            when the claim cannot be kept. The timer reports a loss to it.
 
     Returns:
         ``True`` when the claim is held, ``False`` when the run-log directory
@@ -1077,6 +1135,7 @@ def _take_process_claim(
         OSError: The claim could not be taken for another reason, or any error
             after a holder was seen.
     """
+    release = slot.release
     name = process_claim_name(execution_id)
     window = runlog.LIVENESS_STALE_INTERVALS * _liveness_interval_seconds()
     marker = _process_marker(execution_id, window)
@@ -1103,17 +1162,46 @@ def _take_process_claim(
                 0.0,
                 claim_name=name,
                 ttl_seconds=window,
-                on_lost=lambda _directory: print(
-                    f"[job] lost the process claim of execution {execution_id}: "
-                    "another process took it.",
-                    file=sys.stderr,
-                ),
+                on_lost=lambda _directory: _lose_process_claim(slot, execution_id),
             )
         )
     except BaseException:
         release.close()
         raise
     return True
+
+
+def _lose_process_claim(slot: _HeldProcessClaim, execution_id: str) -> None:
+    """Report that another process took the process claim, and stop its attempts."""
+    print(
+        f"[job] lost the process claim of execution {execution_id}: "
+        "another process took it. This process stops.",
+        file=sys.stderr,
+    )
+    slot.lose()
+
+
+def _stop_after_loss(
+    token: CancelToken, run_log: JsonlRunLog | None, lost: threading.Event
+) -> None:
+    """Stop an attempt whose process claim was taken, leaving its run-log untouched.
+
+    *lost* is set first, so the attempt commits no rows of its own: the taker owns
+    its batch from its claim on. The run-log is closed next, which ends its
+    liveness thread and drops every later line, the terminal event included, so a
+    reader that sees the attempt cancelled finds the log already closed. The
+    attempt then ends at its next cancel check.
+    """
+    lost.set()
+    try:
+        if run_log is not None:
+            run_log.close()
+    except OSError as exc:
+        print(
+            f"[job] could not close the run-log of a lost process: {exc}",
+            file=sys.stderr,
+        )
+    token.cancel()
 
 
 def _release_process_claim(directory: Path, name: str, execution_id: str) -> None:
@@ -1253,8 +1341,13 @@ def _tracked_attempt(
     records_rows: bool = True,
     records_before: Sequence[IndexMutation] = (),
     commit_own: CommitOwnAttempt | None = None,
+    process_claim: _HeldProcessClaim | None = None,
 ) -> Generator[JobContext]:
-    """Run a block as a tracked job attempt, without the dataset lock."""
+    """Run a block as a tracked job attempt, without the dataset lock.
+
+    When *process_claim* is lost, the attempt is stopped
+    (:func:`_stop_after_loss`).
+    """
     execution_id = execution_id or new_execution_id()
 
     interval = _liveness_interval_seconds() if track else 0.0
@@ -1328,6 +1421,12 @@ def _tracked_attempt(
         _total=total,
     )
 
+    lost = threading.Event()
+    withdraw_stop = (
+        process_claim.stop_on_loss(partial(_stop_after_loss, token, run_log, lost))
+        if process_claim is not None
+        else None
+    )
     if run_log is not None:
         run_log.started(
             kind=kind,
@@ -1367,7 +1466,11 @@ def _tracked_attempt(
             _flush_progress(ctx)
             final = _rows_final(recorder)
             commit, interrupt = _commit_before_terminal(
-                ds, execution_id, rows_batch, final, commit_own
+                ds,
+                execution_id,
+                rows_batch,
+                final,
+                _commit_unless_lost(lost, commit_own),
             )
             run_log.cancelled(rows_final=final, commit=commit)
             if interrupt is not None:
@@ -1378,7 +1481,11 @@ def _tracked_attempt(
             _flush_progress(ctx)
             final = _rows_final(recorder)
             commit, interrupt = _commit_before_terminal(
-                ds, execution_id, rows_batch, final, commit_own
+                ds,
+                execution_id,
+                rows_batch,
+                final,
+                _commit_unless_lost(lost, commit_own),
             )
             run_log.failed(
                 _capture_error(exc, step_id),
@@ -1394,7 +1501,11 @@ def _tracked_attempt(
             _flush_progress(ctx)
             final = _rows_final(recorder)
             commit, interrupt = _commit_before_terminal(
-                ds, execution_id, rows_batch, final, commit_own
+                ds,
+                execution_id,
+                rows_batch,
+                final,
+                _commit_unless_lost(lost, commit_own),
             )
             run_log.finished(
                 rows_final=final,
@@ -1404,6 +1515,8 @@ def _tracked_attempt(
             if interrupt is not None:
                 raise interrupt
     finally:
+        if withdraw_stop is not None:
+            withdraw_stop()
         if recorder is not None:
             unregister_recorder(recorder)
             recorder.release()

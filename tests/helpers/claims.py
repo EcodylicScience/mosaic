@@ -17,6 +17,8 @@ from pathlib import Path
 import pytest
 
 import mosaic.core.pipeline.markers as markers
+import mosaic.core.pipeline.process_liveness as process_liveness
+from mosaic.core.pipeline.graph import driver_lease
 from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline.entry_claim import EXPORT_CLAIMS_DIRECTORY, EntryHold
 from mosaic.core.pipeline.run_log import read_runs, run_log_dir
@@ -45,6 +47,7 @@ __all__ = [
     "failing_claim_reads",
     "held_by_this_process",
     "holder_on_disk",
+    "in_pid_namespace",
     "live_taker_of",
     "renewed_while_silent",
     "taken_by_a_live_process",
@@ -52,6 +55,18 @@ __all__ = [
     "taker_of",
     "unwaited_claim_reads",
 ]
+
+
+def in_pid_namespace(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    """Make this process read its pid namespace as *name*, for every reader of a claim.
+
+    A claim or a driver lease written afterwards records *name*, and one that
+    records another namespace is one of a container that shares this host's name
+    and boot.
+    """
+    monkeypatch.setattr(markers, "current_pid_namespace", lambda: name)
+    monkeypatch.setattr(driver_lease, "current_pid_namespace", lambda: name)
+    monkeypatch.setattr(process_liveness, "current_pid_namespace", lambda: name)
 
 
 def unwaited_claim_reads(monkeypatch: pytest.MonkeyPatch) -> None:

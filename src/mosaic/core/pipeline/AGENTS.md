@@ -1097,11 +1097,16 @@ are in `graph/AGENTS.md`.
   through `held_entries` and leaves a camera another live execution holds to it,
   because a claim on the run root would refuse every shard but one.
 - A claim belongs to a process, not to an execution id: `refresh_inflight` compares the
-  execution id, host, pid, boot and claim time (`same_process`), restores an absent
+  execution id, host, pid, boot and claim time (`same_process`), and the pid namespace
+  when both claims record one (`InflightMarker.pid_ns`; a claim without it matches any
+  namespace, and the takeover token's digest leaves it out), restores an absent
   claim only by an exclusive create, and never while a takeover token names the
-  refreshing process. A tracker run holds each entry through `holding_entry`: a timer
-  re-stamps the claim every `INFLIGHT_REFRESH_SECONDS` for the whole entry, a claim
-  another process took stops the tool as a cancel does (`CancelToken.stop_entry`),
+  refreshing process. A present claim is not re-stamped while such a token exists,
+  and one a takeover replaced during the re-stamp is removed again, so a holder
+  that resumed between its read and its write never undoes a takeover. A tracker run
+  holds each entry through `holding_entry`: a timer re-stamps the claim every
+  `INFLIGHT_REFRESH_SECONDS` for the whole entry, a claim another process took stops
+  the tool as a cancel does (`CancelToken.stop_entry`),
   `publish_or_record` checks the claim before it publishes (`hold=`), and the driver
   checks it before it records a row and ends a lost entry `held_by`
   (`tests/core/pipeline/test_lost_claim.py`). A tracker names a phase on its claim
@@ -1139,9 +1144,10 @@ are in `graph/AGENTS.md`.
   the dead marker leaves a claim that every later taker reads `live`, with no durable
   record to tell it from a held claim. `mosaic release --execution-id ID` removes the
   id's process claim, the export claims under `media/claims` it holds and its run
-  roots, under the host and pid guards of a run root, and leaves the tokens, which a
-  taker with a stale view must find. The next claim is an exclusive create, which no
-  token prevents (`tests/cli/test_cli.py`).
+  roots, under the host, pid-namespace and pid guards of a run root (`--force` lifts
+  the namespace and pid guards, never the host guard), and leaves the tokens, which a
+  taker with a stale view must find. The next claim is an exclusive
+  create, which no token prevents (`tests/cli/test_cli.py`).
 - **One process runs an execution id at a time.** `job_context` takes the process
   claim `.mosaic/runs/<execution id>.process` (`markers.process_claim_name`), an
   `InflightMarker` created exclusively, before it takes the shared dataset lock and
@@ -1155,14 +1161,31 @@ are in `graph/AGENTS.md`.
   lock and writing no run-log line, then refused with
   `Refusal(reason="execution_running")` (exit 65), which `execute_step` does not
   count as a step failure. The claim is released at the block's end and when the
-  start raises, as on `DatasetLockHeld`, and only while it names this process. The
-  timer reports a claim another process took on standard error. `track=False` takes
-  none.
+  start raises, as on `DatasetLockHeld`, and only while it names this process.
+  `track=False` takes none.
+  A process whose claim another process took, after a suspension past the window,
+  stops: the timer reports it on standard error and `_HeldProcessClaim.lose` stops
+  every attempt under the claim (`_stop_after_loss`). That closes the attempt's
+  run-log first, so no `alive` line and no terminal event follows the taker's
+  `started`, and then sets the attempt's cancel token. It commits no rows of its own,
+  because the taker owns the batch from its claim on. An attempt that begins under a
+  lost claim is stopped as it registers. The taker and the old process share one
+  run-log, and a line of the old one would hide the taker's death or read as the
+  taker's end (`last_process_liveness`).
   A context entered again for an id this process holds, in the same thread or another,
   uses the claim, and the last context of the id to exit releases it. The held ids are
-  counted in the process's memory (`_HELD_PROCESS_CLAIMS`) and not read from the file,
-  which can name this host, pid and boot for a predecessor that died in a container
-  restarted in its pod. An error while taking the claim propagates. The attempt runs
+  counted in the process's memory (`_HELD_PROCESS_CLAIMS`) and not read from the file:
+  a claim without `pid_ns` can name this host, pid and boot for a predecessor that died
+  in a container restarted in its pod. A restarted container gets a new namespace, so
+  a predecessor's claim that records one is judged through its run-log, up to the
+  window. Two containers that share a host name and a boot, each with
+  mosaic as pid 1, differ by `pid_ns`. `markers.pid_namespaces_agree` is the one
+  rule (a namespace left unrecorded allows any), and `names_this_process`,
+  `same_process`, the match of a claim to a run-log `started` record and
+  `process_liveness.is_local` all use it, and so do the pid checks of a driver lease
+  (`DriverLease.pid_ns`) and of cancel's signals. `inflight_state` checks a pid of
+  the claim only where `is_local` holds, so a pid of another namespace is judged as
+  one of another host. An error while taking the claim propagates. The attempt runs
   untracked only when the run-log directory cannot be written at all (permission or a
   read-only file system) and no holder was seen, so no error lets an attempt run
   beside a holder. While this process holds the claim, `inflight_state` reads a claim

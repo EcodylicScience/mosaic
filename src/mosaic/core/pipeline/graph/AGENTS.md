@@ -721,7 +721,9 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   the liveness window the request's run-logs declare (`lease_step_may_run`, the
   longest `liveness_interval` among them, `STALE_STEP_SECONDS` when none declares
   one), so a site that raises `MOSAIC_LIVENESS_INTERVAL_SECONDS` does not read a step
-  dead early (`test_pipeline_driver_lease.py`).
+  dead early (`test_pipeline_driver_lease.py`). `lease_is_live` and
+  `lease_step_may_run` judge a lease's pid only where `is_local(host, pid_ns)` holds,
+  so a lease of another pid namespace is judged as one of another host.
 - `run_request` (`run.py`) runs each unfinished step's `step_argv` as a process of its
   own session, with output to the driver log and never to inherited streams, and
   submits nothing. It skips a finished step, which makes running a request again a
@@ -789,9 +791,13 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   step. A process on another host is not signalled, and its request is left as it
   is unless liveness proves it gone or the caller passes `assume_exited`
   (`mosaic cancel --assume-exited`, CLI only), which is refused for a current
-  heartbeat (`tests/core/pipeline/test_cancel.py`). Only a lease of this host names a
-  pid to check here. A pid held by a process that began after the attempt's
-  `started` record is reused and is not signalled. A queue that dispatches a
+  heartbeat (`tests/core/pipeline/test_cancel.py`). Only a lease of this host and pid
+  namespace names a pid to check here: a lease records `pid_ns` beside its host
+  and pid, `process_liveness.is_local` decides, and a lease of another container
+  that shares the host name is neither signalled nor judged by its pid, so cancel
+  reports it as running elsewhere. A lease without `pid_ns`, written by an older
+  mosaic, matches any namespace. A pid held by a process that began after the
+  attempt's `started` record is reused and is not signalled. A queue that dispatches a
   request's steps holds no lease, so a step it starts after the cancel records its
   own ending after `cancelled`.
 - `entry_errors_wire` (`entry_errors.py`) joins an attempt's `entry_error` events with

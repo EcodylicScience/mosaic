@@ -52,6 +52,7 @@ from tests.helpers import (
     UNREAD_CLAIM,
     exited_pid,
     failing_claim_reads,
+    in_pid_namespace,
     live_taker_of,
     make_dataset,
     taker_of,
@@ -237,6 +238,145 @@ def test_a_finished_run_log_frees_a_claim_whose_process_still_runs(
     )
 
     assert _state(tmp_path, claim) == "orphaned"
+
+
+# --- A holder in another pid namespace of this host -------------------------
+
+HERE_NAMESPACE = "pid:[4026531836]"
+OTHER_NAMESPACE = "pid:[4026532999]"
+
+
+def _in_namespace(monkeypatch: pytest.MonkeyPatch) -> None:
+    in_pid_namespace(monkeypatch, HERE_NAMESPACE)
+
+
+def test_a_marker_of_this_process_with_its_namespace_recorded_is_mine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _in_namespace(monkeypatch)
+    marker = _marker("TAKER", host=HERE, pid=os.getpid(), boot_id=BOOT).model_copy(
+        update={"pid_ns": HERE_NAMESPACE}
+    )
+
+    assert _state(tmp_path, marker) == "mine"
+
+
+def test_a_marker_of_another_namespace_with_this_pid_and_boot_is_not_mine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two containers on one host and boot, each running mosaic as the same pid."""
+    _in_namespace(monkeypatch)
+    other = _marker("TAKER", host=HERE, pid=os.getpid(), boot_id=BOOT).model_copy(
+        update={"pid_ns": OTHER_NAMESPACE}
+    )
+
+    assert _state(tmp_path, other) != "mine"
+
+
+def test_a_pid_check_of_a_booted_marker_stays_within_its_namespace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pid that is gone here says nothing of the process in another namespace."""
+    _in_namespace(monkeypatch)
+    gone = _marker(host=HERE, pid=exited_pid(), boot_id=BOOT, expires_in=7200)
+
+    assert (
+        _state(tmp_path, gone.model_copy(update={"pid_ns": HERE_NAMESPACE})) == "dead"
+    )
+    assert (
+        _state(tmp_path, gone.model_copy(update={"pid_ns": OTHER_NAMESPACE})) == "live"
+    )
+    assert _state(tmp_path, gone) == "dead"
+
+
+def test_a_pid_check_of_a_marker_without_a_boot_stays_within_its_namespace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _in_namespace(monkeypatch)
+    gone = _marker(host=HERE, pid=exited_pid(), boot_id="", expires_in=7200)
+
+    assert (
+        _state(tmp_path, gone.model_copy(update={"pid_ns": HERE_NAMESPACE})) == "dead"
+    )
+    assert (
+        _state(tmp_path, gone.model_copy(update={"pid_ns": OTHER_NAMESPACE})) == "live"
+    )
+    assert _state(tmp_path, gone) == "dead"
+
+
+def test_a_reader_that_cannot_name_its_namespace_checks_a_recorded_pid(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    in_pid_namespace(monkeypatch, "")
+    gone = _marker(host=HERE, pid=exited_pid(), boot_id=BOOT, expires_in=7200)
+
+    assert (
+        _state(tmp_path, gone.model_copy(update={"pid_ns": OTHER_NAMESPACE})) == "dead"
+    )
+
+
+def test_a_started_record_of_another_namespace_does_not_name_the_holder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The run-log of an id that two containers share names the last one's process."""
+    _in_namespace(monkeypatch)
+    started = {
+        **_started(_at(900), host=HERE, pid=4242, boot_id=BOOT),
+        "pid_ns": OTHER_NAMESPACE,
+    }
+    _log(tmp_path, "HOLDER", [started, _finished(_at(800))])
+    holder = _marker(host=HERE, pid=4242, boot_id=BOOT).model_copy(
+        update={"pid_ns": HERE_NAMESPACE}
+    )
+
+    assert _state(tmp_path, holder) != "orphaned"
+    assert _state(tmp_path, holder.model_copy(update={"pid_ns": ""})) == "orphaned"
+
+
+def test_a_started_record_without_a_namespace_names_a_holder_of_any(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _in_namespace(monkeypatch)
+    started = _started(_at(900), host=HERE, pid=4242, boot_id=BOOT)
+    _log(tmp_path, "HOLDER", [started, _finished(_at(800))])
+    holder = _marker(host=HERE, pid=4242, boot_id=BOOT).model_copy(
+        update={"pid_ns": OTHER_NAMESPACE}
+    )
+
+    assert _state(tmp_path, holder) == "orphaned"
+
+
+def test_a_started_record_of_the_holders_namespace_names_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _in_namespace(monkeypatch)
+    started = {
+        **_started(_at(900), host=HERE, pid=4242, boot_id=BOOT),
+        "pid_ns": HERE_NAMESPACE,
+    }
+    _log(tmp_path, "HOLDER", [started, _finished(_at(800))])
+    holder = _marker(host=HERE, pid=4242, boot_id=BOOT).model_copy(
+        update={"pid_ns": HERE_NAMESPACE}
+    )
+
+    assert _state(tmp_path, holder) == "orphaned"
+
+
+@pytest.mark.parametrize(
+    ("recorded", "reader", "local"),
+    [
+        (HERE_NAMESPACE, HERE_NAMESPACE, True),
+        (OTHER_NAMESPACE, HERE_NAMESPACE, False),
+        ("", HERE_NAMESPACE, True),
+        (OTHER_NAMESPACE, "", True),
+    ],
+)
+def test_a_pid_is_local_where_the_namespaces_agree(
+    monkeypatch: pytest.MonkeyPatch, recorded: str, reader: str, local: bool
+) -> None:
+    in_pid_namespace(monkeypatch, reader)
+
+    assert process_liveness.is_local(HERE, recorded) is local
 
 
 # --- A holder on another host that matches its run-log ----------------------

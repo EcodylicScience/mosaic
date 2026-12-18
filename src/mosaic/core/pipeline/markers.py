@@ -112,6 +112,7 @@ __all__ = [
     "new_inflight",
     "phase_fields",
     "phase_marker_path",
+    "pid_namespaces_agree",
     "process_claim_name",
     "process_running",
     "process_running_since",
@@ -325,6 +326,11 @@ class InflightMarker(BaseModel):
         boot_id: The boot of the host that wrote it
             (:func:`current_boot_id`), ``""`` when unread or when the claim
             predates the field.
+        pid_ns: The pid namespace of the process that wrote it
+            (:func:`current_pid_namespace`), ``""`` when unread or when the claim
+            predates the field. Two containers can share a host name and a boot,
+            and a pid of one names nothing in the other. A claim without it matches
+            any namespace.
         started_at: ISO-8601 UTC timestamp of the claim.
         expires_at: ISO-8601 UTC instant after which the claim is void. Written
             by whoever created it (see the module docstring).
@@ -338,6 +344,7 @@ class InflightMarker(BaseModel):
     pid: int = 0
     phase: PhaseName | None = None
     boot_id: str = ""
+    pid_ns: str = ""
     started_at: str = ""
     expires_at: str = ""
 
@@ -709,9 +716,20 @@ def new_inflight(
         pid=pid,
         phase=phase,
         boot_id=current_boot_id(),
+        pid_ns=current_pid_namespace(),
         started_at=now_iso(),
         expires_at=inflight_expiry(idle_seconds),
     )
+
+
+def pid_namespaces_agree(recorded: str, other: str) -> bool:
+    """Do two pid namespaces allow one process?
+
+    They do unless both are recorded and differ: a namespace left unrecorded, or
+    unreadable by a reader, allows any. Every comparison of the namespaces of two
+    processes goes through here.
+    """
+    return not recorded or not other or recorded == other
 
 
 def same_process(held: InflightMarker, marker: InflightMarker) -> bool:
@@ -719,18 +737,22 @@ def same_process(held: InflightMarker, marker: InflightMarker) -> bool:
 
     Processes of one execution id follow each other, as a resume, a commit's
     restart or a takeover of a process claim does, so the execution id alone does
-    not say whose claim it is.
+    not say whose claim it is. Two claims that record different pid namespaces
+    name two processes, however alike the rest of them is.
     """
-    return held.execution_id == marker.execution_id and _process_digest(
-        held
-    ) == _process_digest(marker)
+    return (
+        held.execution_id == marker.execution_id
+        and _process_digest(held) == _process_digest(marker)
+        and pid_namespaces_agree(held.pid_ns, marker.pid_ns)
+    )
 
 
 def names_this_process(marker: InflightMarker, execution_id: str) -> bool:
     """Does *marker* name this execution id and this process?
 
-    The process is this host's, this pid and this boot. A marker written before
-    boots were recorded names no boot, and the rest of it then decides.
+    The process is this host's, this pid, this boot and this pid namespace. A
+    marker written before boots or namespaces were recorded names none, and the
+    rest of it then decides, as does a reader that cannot read its namespace.
     """
     return (
         bool(execution_id)
@@ -738,6 +760,7 @@ def names_this_process(marker: InflightMarker, execution_id: str) -> bool:
         and marker.host == socket.gethostname()
         and marker.pid == os.getpid()
         and marker.boot_id in ("", current_boot_id())
+        and pid_namespaces_agree(marker.pid_ns, current_pid_namespace())
     )
 
 
@@ -765,8 +788,11 @@ def refresh_inflight(
     An absent claim is restored by an exclusive create, never by the replace of
     :func:`write_inflight`, which could land between a taker's unlink and its
     create. It is not restored while a takeover token names *marker*'s process,
-    since a taker then holds or held the directory. A claim that exists and cannot
-    be read is left as it is, and *marker* stands.
+    since a taker then holds or held the directory. A claim that names *marker*'s
+    process is not re-stamped while such a token exists either, and one that a
+    takeover replaced during the re-stamp is removed again, so a holder that
+    resumed mid-refresh never undoes a takeover. A claim that exists and cannot be
+    read is left as it is, and *marker* stands.
 
     Args:
         work_dir: The directory that holds the claim.
@@ -795,9 +821,26 @@ def refresh_inflight(
         return marker
     if not same_process(held, marker):
         return None
+    token = _takeover_token_path(work_dir, marker, claim_name)
+    if token.exists():
+        return None
     refreshed = held.model_copy(update={"expires_at": expires_at})
     write_inflight(work_dir, refreshed, claim_name=claim_name)
+    if token.exists():
+        _withdraw_claim_of(work_dir, marker, claim_name)
+        return None
     return refreshed
+
+
+def _withdraw_claim_of(work_dir: Path, marker: InflightMarker, claim_name: str) -> None:
+    """Remove the claim of *work_dir* while it still names *marker*'s process.
+
+    A taker replaced the claim between a refresh's read and its write, so the write
+    put the holder's claim back. The taker's next refresh restores its own.
+    """
+    held = read_inflight(work_dir, claim_name=claim_name)
+    if held is not None and not claim_unread(held) and same_process(held, marker):
+        inflight_marker_path(work_dir, claim_name=claim_name).unlink(missing_ok=True)
 
 
 def process_running(pid: int) -> bool:

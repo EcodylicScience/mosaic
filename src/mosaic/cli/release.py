@@ -78,8 +78,9 @@ def release_command(
         typer.Option(
             "--force",
             help=(
-                "Release even though the claiming process is still running here, "
-                "and remove claim files that cannot be read."
+                "Release even though the claiming process is still running here "
+                "or ran in another container on this host, and remove claim "
+                "files that cannot be read."
             ),
         ),
     ] = False,
@@ -91,6 +92,7 @@ def release_command(
 
     Frees the run roots it claimed, the export claims it holds under media/claims
     and its process claim, each only when its holder is not running on another host.
+    A claim from another container on this host is released only with --force.
     """
     from mosaic.core.pipeline.entry_claim import EXPORT_CLAIMS_DIRECTORY
     from mosaic.core.pipeline.markers import (
@@ -100,6 +102,7 @@ def release_command(
         process_running,
         read_inflight,
     )
+    from mosaic.core.pipeline.process_liveness import is_local
     from mosaic.runlog import run_log_dir
 
     ds = load_dataset(manifest)
@@ -135,6 +138,14 @@ def release_command(
                 f"{claim.label} is claimed from host {marker.host!r}; releasing it "
                 "from here would take a directory a run on that machine may "
                 "still be writing."
+            )
+        if not force and not is_local(marker.host, marker.pid_ns):
+            fail(
+                f"{claim.label} is claimed from another container on this host "
+                f"(pid namespace {marker.pid_ns!r}); its pid {marker.pid} names "
+                "nothing here, so this cannot tell whether that process runs. "
+                "A restarted container gets a new namespace, so pass --force "
+                "to release the claim once you know that process is gone."
             )
         if not force and process_running(marker.pid):
             fail(
