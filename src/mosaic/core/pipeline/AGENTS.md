@@ -1067,10 +1067,14 @@ are in `graph/AGENTS.md`.
 - Trackers, `infer-*` and `preprocess` claim each entry with an exclusive create
   (`take_entry` in `entry_claim.py`), and release and refresh check ownership
   (`tests/core/pipeline/test_run_markers.py`). `open_entry` skips an entry a live claim
-  holds. `preprocess` takes its held entries up after the others through
-  `wait_for_entry`, because a skipped variant reads as a finished run to the tracker
-  chained after it, and keeps its claim refreshed through the encoder's close and the
-  file's count and probe (`tests/core/media/preprocess/test_preprocess_op.py`).
+  holds and records the holder in `JobContext.entry_holders`, so the entry ends
+  `held_by`. A live holder whose `started` names the taker's own `rows_batch` is an
+  earlier attempt of the same work: `open_entry` waits for it, counted from its own
+  start, at most the holder's liveness window plus the visibility limit, then skips
+  (`tests/core/pipeline/test_same_batch_wait.py`). `preprocess` takes its held
+  entries up after the others through `wait_for_entry`, because a skipped variant
+  reads as a finished run to the tracker chained after it, and keeps its claim
+  refreshed through the encoder's close and the file's count and probe (`tests/core/media/preprocess/test_preprocess_op.py`).
   `export-joined` and `export-store` write one file from a fixed partial name, so each
   holds its clip set or store through `held_export`, claimed under
   `media/claims/<kind>/<key>` and waited for, and makes its reuse check and its

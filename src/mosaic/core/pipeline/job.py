@@ -254,6 +254,9 @@ class JobContext:
     closing message by cause. A key recorded twice keeps its latest cause."""
     entries_dropped: list[runlog.DroppedEntry] = field(default_factory=list)
     """The entries a batch's commit could not row, which the terminal event lists."""
+    entry_holders: dict[str, str] = field(default_factory=dict)
+    """The execution that held each entry the attempt skipped, by key, until the entry
+    ends: :meth:`entry_ended` names it as ``held_by``."""
     _total: int = 0
     _done: int = 0
     _hb_count: int = 0
@@ -585,7 +588,8 @@ class JobContext:
                 own, and a producer that writes one row per run, leave it unset.
             held_by: The execution that held the entry, when the attempt skipped it
                 or lost its claim to that execution. The entry is not accounted
-                for.
+                for. An entry the attempt skipped as held (:attr:`entry_holders`)
+                names its holder when *held_by* is empty.
 
         Raises:
             RuntimeError: *rowed* is set in attempt mode before the attempt names
@@ -599,6 +603,7 @@ class JobContext:
                 "call set_run_id first"
             )
             raise RuntimeError(msg)
+        held_by = held_by or self.entry_holders.pop(key, "")
         if self.run_log is not None:
             self.run_log.on_entry_end(
                 done, total, key, measure=measure, rowed=rowed, held_by=held_by

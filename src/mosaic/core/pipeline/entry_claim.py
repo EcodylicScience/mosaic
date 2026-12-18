@@ -42,9 +42,10 @@ import socket
 import sys
 import threading
 import time
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
+from time import monotonic
 from typing import TYPE_CHECKING, Final
 
 from mosaic.core.pipeline.markers import (
@@ -60,8 +61,13 @@ from mosaic.core.pipeline.markers import (
     try_create_inflight,
     write_inflight,
 )
-from mosaic.core.pipeline.process_liveness import inflight_state
+from mosaic.core.pipeline.process_liveness import (
+    inflight_state,
+    liveness_window_seconds,
+)
 from mosaic.core.pipeline.refusal import Refusal
+from mosaic.core.pipeline.visibility import visibility_limit_seconds
+from mosaic.runlog import read_run_records, record_text, run_log_dir
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
@@ -386,6 +392,22 @@ def take_entry(
     A live claim of another execution returns ``None`` and says nothing:
     :func:`open_entry` skips such an entry and :func:`wait_for_entry` waits for it.
     """
+    taken, _ = _try_entry(
+        ds, ctx, run_root, key, overwrite=overwrite, idle_seconds=idle_seconds
+    )
+    return taken
+
+
+def _try_entry(
+    ds: Dataset,
+    ctx: JobContext,
+    run_root: Path,
+    key: str,
+    *,
+    overwrite: bool,
+    idle_seconds: float,
+) -> tuple[tuple[Path, InflightMarker] | None, InflightMarker | None]:
+    """Take the entry as :func:`take_entry` does, and name the holder that kept it."""
     work_dir = run_root / key
     work_dir.mkdir(parents=True, exist_ok=True)
     marker = new_inflight(
@@ -395,12 +417,12 @@ def take_entry(
         phase=None,
         idle_seconds=idle_seconds,
     )
-    taken, _ = take_claim(ds, work_dir, marker)
+    taken, holder = take_claim(ds, work_dir, marker)
     if not taken:
-        return None
+        return None, holder
     if overwrite:
         empty_claimed_run_root(work_dir)
-    return work_dir, marker
+    return (work_dir, marker), None
 
 
 def open_entry(
@@ -416,18 +438,115 @@ def open_entry(
     """Take this entry as :func:`take_entry` does, and skip it when it is held.
 
     A contended entry is skipped, not raised, so one sequence cannot end a batch.
-    The skip is reported on standard error. A stage whose output the next stage
-    needs does not skip: it waits through :func:`wait_for_entry`.
+    The skip is reported on standard error, and the entry's end names the holder
+    (:attr:`~mosaic.core.pipeline.job.JobContext.entry_holders`). A stage whose
+    output the next stage needs does not skip: it waits through
+    :func:`wait_for_entry`.
+
+    A live holder whose ``started`` names this attempt's own batch is an earlier
+    attempt of the same work, as a retry of an index or a requeued task follows its
+    predecessor. It is dead or about to read so, so the entry waits for it as
+    :func:`wait_for_entry` does and takes it over once it is free, orphaned or dead.
+    The wait is counted from this call, and lasts at most the holder's liveness
+    window plus the visibility limit. Past it the entry is skipped. A holder of
+    another batch is skipped at once.
+
+    Raises:
+        Cancelled: A cancel was requested while waiting for a holder of this batch.
     """
-    taken = take_entry(
+    taken, holder = _try_entry(
         ds, ctx, run_root, key, overwrite=overwrite, idle_seconds=idle_seconds
     )
-    if taken is None:
-        print(
-            f"[{kind}] {key} is held by another execution; skipping it.",
-            file=sys.stderr,
+    if taken is None and holder is not None:
+        taken, holder = _wait_for_own_batch(
+            ds,
+            ctx,
+            run_root,
+            key,
+            kind=kind,
+            holder=holder,
+            overwrite=overwrite,
+            idle_seconds=idle_seconds,
         )
-    return taken
+    if taken is not None:
+        _ = ctx.entry_holders.pop(key, None)
+        return taken
+    if holder is not None:
+        ctx.entry_holders[key] = holder.execution_id
+    print(
+        f"[{kind}] {key} is held by another execution; skipping it.",
+        file=sys.stderr,
+    )
+    return None
+
+
+def _last_started(base_dir: Path, execution_id: str) -> Mapping[str, object] | None:
+    """The last ``started`` event of *execution_id*'s run-log, ``None`` without one."""
+    if not execution_id:
+        return None
+    records = read_run_records(run_log_dir(base_dir), execution_id)
+    started = [record for record in records if record.get("ev") == "started"]
+    return started[-1] if started else None
+
+
+def _own_batch_wait_seconds(
+    ds: Dataset, ctx: JobContext, holder: InflightMarker
+) -> float | None:
+    """How long this attempt waits for *holder*, ``None`` when it is not of its batch.
+
+    The holder's liveness window plus the visibility limit, for a holder whose
+    ``started`` names the batch that this attempt's ``started`` names.
+    """
+    own = _last_started(ds.base_dir, ctx.execution_id)
+    theirs = _last_started(ds.base_dir, holder.execution_id)
+    if own is None or theirs is None:
+        return None
+    batch = record_text(own, "rows_batch")
+    if not batch or record_text(theirs, "rows_batch") != batch:
+        return None
+    return liveness_window_seconds(theirs) + visibility_limit_seconds()
+
+
+def _wait_for_own_batch(
+    ds: Dataset,
+    ctx: JobContext,
+    run_root: Path,
+    key: str,
+    *,
+    kind: str,
+    holder: InflightMarker,
+    overwrite: bool,
+    idle_seconds: float,
+) -> tuple[tuple[Path, InflightMarker] | None, InflightMarker | None]:
+    """Try the entry again until it is taken, its holder is not of this batch, or time.
+
+    Returns:
+        The entry when it was taken, or ``None`` and the holder that still has it.
+
+    Raises:
+        Cancelled: A cancel was requested while waiting.
+    """
+    limit = _own_batch_wait_seconds(ds, ctx, holder)
+    if limit is None:
+        return None, holder
+    deadline = monotonic() + limit
+    print(
+        f"[{kind}] {key} is held by an earlier attempt of this batch; waiting for it.",
+        file=sys.stderr,
+    )
+    while monotonic() < deadline:
+        ctx.heartbeat()
+        _ = ctx.cancel_token.wait(min(ENTRY_WAIT_POLL_SECONDS, deadline - monotonic()))
+        ctx.check_cancel()
+        taken, held = _try_entry(
+            ds, ctx, run_root, key, overwrite=overwrite, idle_seconds=idle_seconds
+        )
+        if taken is not None or held is None:
+            return taken, held
+        holder = held
+        if _own_batch_wait_seconds(ds, ctx, holder) is None:
+            break
+    return None, holder
 
 
 def wait_for_entry(

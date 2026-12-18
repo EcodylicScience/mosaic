@@ -68,6 +68,7 @@ __all__ = [
     "inflight_state",
     "is_local",
     "last_process_liveness",
+    "liveness_window_seconds",
     "snapshot_liveness",
 ]
 
@@ -354,7 +355,7 @@ def _last_line_at(records: Sequence[Mapping[str, object]]) -> datetime.datetime 
     return None
 
 
-def _window_seconds(started: Mapping[str, object]) -> float:
+def liveness_window_seconds(started: Mapping[str, object]) -> float:
     """The liveness window of the process that wrote *started*, in seconds."""
     interval = record_seconds(started, "liveness_interval")
     return LIVENESS_STALE_INTERVALS * (interval or LIVENESS_INTERVAL_SECONDS)
@@ -378,7 +379,9 @@ def _last_process_state(
             return "dead"
         silent_since = _last_line_at(records)
         return _dead_after(
-            silent_since, moment, _window_seconds(started) + extra_silence_seconds
+            silent_since,
+            moment,
+            liveness_window_seconds(started) + extra_silence_seconds,
         )
     return _by_expiry(marker, moment)
 
@@ -394,7 +397,9 @@ def _earlier_process_state(
     if _on_this_host(marker) or extra_silence_seconds <= 0:
         return "dead"
     began = parse_instant(record_text(following, "t"))
-    return _dead_after(began, moment, _window_seconds(earlier) + extra_silence_seconds)
+    return _dead_after(
+        began, moment, liveness_window_seconds(earlier) + extra_silence_seconds
+    )
 
 
 def _dead_after(
@@ -420,7 +425,7 @@ def _unmatched_state(
         ) or not process_running_since(marker.pid, marker.started_at)
         return "dead" if gone else "live"
     window = (
-        _window_seconds(last_started)
+        liveness_window_seconds(last_started)
         if last_started is not None
         else LIVENESS_STALE_INTERVALS * LIVENESS_INTERVAL_SECONDS
     )
