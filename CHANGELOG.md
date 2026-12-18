@@ -8,6 +8,52 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: worker counts within a container's CPU quota, and the track space of a converted output
+
+### Worker counts within a container's CPU quota
+
+No run id moves and no golden line changes. `runlog.TERMINAL_STATUSES` is unchanged.
+
+- Changed: the default worker count, a plan's `cpus` and `default_workers`, frame
+  extraction's `parallel_workers: auto` and the media probe pool count the processors
+  a container's CPU quota allows (cgroup v2 `cpu.max` or v1 `cpu.cfs_quota_us`, rounded
+  up, the smallest from the process's cgroup up to the root) when it is below the
+  affinity count. Media scans and `write_media_index` callers in API pods therefore
+  start fewer probe workers. `physical_cpus` still divides a binding quota by the
+  threads per core.
+- Added: the run log's `started` event gains `machine.usable_cpus` and
+  `machine.usable_cpus_source` (`cgroup_v2`, `cgroup_v1`, `affinity` or `host`).
+  `logical_cpus` stays the host's count, and a log written before this release reads
+  `0` and `""`.
+
+### The track space of a converted output
+
+No feature changes version and no run id moves: the recorded space enters no run id
+or composition. Every golden line is unchanged. `params.json` gains a key, and
+`TrackSpace` gains the value `body_lengths`. A convert run stored by an earlier
+release keeps reporting its input's space until it is run again.
+
+- Changed: a feature run records the track space of its output in `params.json` as
+  `_output_track_space`, null when the run keeps its input's space. `scale-to-cm` with
+  `mode: convert` records `plane_cm` and `scale-to-bl` with `mode: convert` records
+  `body_lengths`. A run whose space differs fails when the record cannot be written. A
+  feature reading the converted table is checked against that space at run time and,
+  when the parent run is already stored, when a recipe is planned: a pixel-only
+  feature, or a planar feature reading body lengths, is refused with
+  `schema_family_mismatch` instead of computing on the wrong unit.
+- Added: the track space `body_lengths` (`TrackSpace`, `mosaic features list
+  --track-space`, the MCP `describe_step_types` `track_space` filter and the catalog).
+  Features that declare every space accept it. Planar features and features declared
+  without spaces refuse it by name. A `def:` feature pinned before this release keeps
+  three spaces in its sidecar and refuses `body_lengths` until it is re-pinned. A
+  sidecar written by this release that lists `body_lengths` does not validate under
+  mosaic 0.30.0 or earlier, so a host that reads such a definition must run this
+  release first.
+- Changed: `hidra` with `pix_per_cm` unset accepts another feature's output whose run
+  records that it kept its input's pixels (for example `trajectory-smooth`). It still
+  refuses centimeter input, a `scale-to-cm` convert output, and a feature input whose
+  run was stored before runs recorded their output space.
+
 ## 0.30.0: crops steadied by smoothed headings and head points, overlay entries with refused ground truth fail alone, and mosaic-media 0.3.7
 
 ### Crops steadied by smoothed headings and head points
