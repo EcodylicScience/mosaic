@@ -19,6 +19,7 @@ from typer.testing import CliRunner
 from mosaic.behavior.feature_library.speed_angvel import SpeedAngvel
 from mosaic.cli import app
 from mosaic.core.dataset import Dataset
+from mosaic.core.pipeline.markers import InflightMarker
 from mosaic.core.pipeline.refusal import REFUSED_EXIT_CODE
 from tests.helpers import (
     CHILD_TIMEOUT_SECONDS,
@@ -674,6 +675,176 @@ def test_release_force_removes_a_process_claim_that_cannot_be_read(
     forced = invoke_json([*command, "--force"])
     assert forced["released"] == [str(claim)]
     assert not claim.exists()
+
+
+def _stuck_claim(
+    directory: Path, execution_id: str, *, claim_name: str, host: str, pid: int
+) -> tuple[InflightMarker, list[Path]]:
+    """A claim whose taker died between creating its token and unlinking the claim.
+
+    Returns:
+        The claim that stands, and the takeover tokens beside it.
+    """
+    from mosaic.core.pipeline.markers import new_inflight, take_over, write_inflight
+
+    directory.mkdir(parents=True, exist_ok=True)
+    dead = new_inflight(
+        execution_id=execution_id, host=host, pid=pid, phase=None, idle_seconds=60.0
+    )
+    write_inflight(directory, dead, claim_name=claim_name)
+    creator = dead.model_copy(update={"execution_id": "01CREATOR", "pid": pid + 1})
+    assert take_over(directory, dead, creator, claim_name=claim_name) == "mine"
+    write_inflight(directory, dead, claim_name=claim_name)
+    return dead, sorted(directory.glob("*.taken-*"))
+
+
+def test_release_frees_a_process_claim_whose_taker_died_before_it_claimed(
+    dataset: tuple[Path, Dataset],
+) -> None:
+    from mosaic.core.pipeline.markers import (
+        new_inflight,
+        process_claim_name,
+        try_create_inflight,
+    )
+    from mosaic.runlog import run_log_dir
+
+    manifest, ds = dataset
+    runs = run_log_dir(ds.base_dir)
+    name = process_claim_name("01STUCK")
+    _, tokens = _stuck_claim(
+        runs, "01STUCK", claim_name=name, host=socket.gethostname(), pid=424242
+    )
+    assert tokens
+    newcomer = new_inflight(
+        execution_id="01STUCK",
+        host=socket.gethostname(),
+        pid=424300,
+        phase=None,
+        idle_seconds=60.0,
+    )
+    assert not try_create_inflight(runs, newcomer, claim_name=name)
+
+    res = invoke_json(
+        ["release", "-m", str(manifest), "--execution-id", "01STUCK", "--json"]
+    )
+
+    assert res["released"] == [str(runs / name)]
+    assert not (runs / name).exists()
+    assert try_create_inflight(runs, newcomer, claim_name=name)
+
+
+def test_release_frees_an_export_claim_whose_taker_died_before_it_claimed(
+    dataset: tuple[Path, Dataset],
+) -> None:
+    from mosaic.core.pipeline.entry_claim import EXPORT_CLAIMS_DIRECTORY
+    from mosaic.core.pipeline.markers import (
+        INFLIGHT_MARKER_NAME,
+        new_inflight,
+        try_create_inflight,
+    )
+
+    manifest, ds = dataset
+    claim = ds.get_root("media") / EXPORT_CLAIMS_DIRECTORY / "export-joined" / "set-1"
+    _, tokens = _stuck_claim(
+        claim,
+        "01EXPORT",
+        claim_name=INFLIGHT_MARKER_NAME,
+        host=socket.gethostname(),
+        pid=424242,
+    )
+    assert tokens
+    newcomer = new_inflight(
+        execution_id="01NEXT",
+        host=socket.gethostname(),
+        pid=424300,
+        phase=None,
+        idle_seconds=60.0,
+    )
+    assert not try_create_inflight(claim, newcomer)
+
+    res = invoke_json(
+        ["release", "-m", str(manifest), "--execution-id", "01EXPORT", "--json"]
+    )
+
+    assert res["released"] == [str(claim)]
+    assert not (claim / INFLIGHT_MARKER_NAME).exists()
+    assert try_create_inflight(claim, newcomer)
+
+
+def test_release_frees_a_run_root_whose_taker_died_before_it_claimed(
+    dataset: tuple[Path, Dataset],
+) -> None:
+    from mosaic.core.pipeline.markers import (
+        INFLIGHT_MARKER_NAME,
+        new_inflight,
+        try_create_inflight,
+    )
+
+    manifest, ds = dataset
+    root = ds.base_dir / "models" / "train-sleap" / "train-sleap.0.1-abcdef0123"
+    _, tokens = _stuck_claim(
+        root,
+        "01ABANDONED",
+        claim_name=INFLIGHT_MARKER_NAME,
+        host=socket.gethostname(),
+        pid=424242,
+    )
+    newcomer = new_inflight(
+        execution_id="01NEXT",
+        host=socket.gethostname(),
+        pid=424300,
+        phase=None,
+        idle_seconds=60.0,
+    )
+
+    res = invoke_json(
+        ["release", "-m", str(manifest), "--execution-id", "01ABANDONED", "--json"]
+    )
+
+    assert res["released"] == [str(root)]
+    assert sorted(root.glob("*.taken-*")) == tokens
+    assert try_create_inflight(root, newcomer)
+
+
+@pytest.mark.parametrize("kind", ["process", "export"])
+def test_release_keeps_the_claims_of_another_host_and_of_a_running_process(
+    dataset: tuple[Path, Dataset], kind: str
+) -> None:
+    import os
+
+    from mosaic.core.pipeline.entry_claim import EXPORT_CLAIMS_DIRECTORY
+    from mosaic.core.pipeline.markers import INFLIGHT_MARKER_NAME, process_claim_name
+    from mosaic.runlog import run_log_dir
+
+    manifest, ds = dataset
+    if kind == "process":
+        directory = run_log_dir(ds.base_dir)
+        name = process_claim_name("01HELD")
+    else:
+        directory = (
+            ds.get_root("media") / EXPORT_CLAIMS_DIRECTORY / "export-store" / "k"
+        )
+        name = INFLIGHT_MARKER_NAME
+    command = ["release", "-m", str(manifest), "--execution-id", "01HELD", "--json"]
+
+    _ = _stuck_claim(
+        directory, "01HELD", claim_name=name, host="some-other-box", pid=424242
+    )
+    assert runner.invoke(app, command).exit_code != 0
+    assert (directory / name).exists()
+
+    (directory / name).unlink()
+    _ = _stuck_claim(
+        directory, "01HELD", claim_name=name, host=socket.gethostname(), pid=os.getpid()
+    )
+    assert runner.invoke(app, command).exit_code != 0
+    assert (directory / name).exists()
+
+    forced = invoke_json([*command, "--force"])
+    assert forced["released"] == [
+        str(directory if kind == "export" else directory / name)
+    ]
+    assert not (directory / name).exists()
 
 
 def test_release_says_so_when_nothing_is_claimed(

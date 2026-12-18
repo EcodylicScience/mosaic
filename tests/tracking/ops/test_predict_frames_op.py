@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -112,7 +113,7 @@ from tests.helpers import (
     sleap_instance,
     taken_by_another_process,
     ultralytics_probe_response,
-    wait_until,
+    wait_for,
     write_frames_run,
     write_litpose_model,
     write_sleap_model,
@@ -1909,7 +1910,8 @@ def test_a_tool_serving_other_entries_goes_on_and_leaves_the_work_directory(
         _ = taken_by_another_process(directory, _claim_of(directory))
         _ = (call.work_dir / "taker.json").write_text("{}")
         works.append(call.work_dir)
-        stopped.append(wait_until(call.cancel_check, seconds=0.5))
+        time.sleep(0.5)
+        stopped.append(call.cancel_check())
 
     fake_pose.during = take_first_and_leave_a_file
 
@@ -1932,7 +1934,8 @@ def test_a_run_whose_every_entry_was_taken_stops_the_tool_and_leaves_the_work_di
             _ = taken_by_another_process(marker.parent, _claim_of(marker.parent))
         _ = (call.work_dir / "taker.json").write_text("{}")
         works.append(call.work_dir)
-        stopped.append(wait_until(call.cancel_check))
+        wait_for(call.cancel_check, 5.0)
+        stopped.append(True)
         raise ProcessCancelled(["fake-tool"])
 
     fake_pose.during = take_every_entry_and_wait
@@ -1981,14 +1984,13 @@ def test_every_held_claim_is_refreshed_while_the_tool_prints_nothing(
             write_inflight(
                 marker.parent, held.model_copy(update={"expires_at": LONG_AGO})
             )
-        renewed.append(
-            wait_until(
-                lambda: all(
-                    _claim_of(marker.parent).expires_at != LONG_AGO
-                    for marker in markers
-                )
-            )
+        wait_for(
+            lambda: all(
+                _claim_of(marker.parent).expires_at != LONG_AGO for marker in markers
+            ),
+            5.0,
         )
+        renewed.append(True)
 
     fake_pose.during = stay_silent
 

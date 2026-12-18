@@ -131,13 +131,26 @@ Apart from the ``joined`` and ``transcode`` kind directories, whose pruners
 read any entry of theirs that is not an export as a stray.
 """
 
+_TAKEN_ENTRIES: Final[dict[str, set[Path]]] = {}
+_TAKEN_ENTRIES_LOCK: Final = threading.Lock()
+"""The entry directories this process holds, by the execution that took them.
+
+:func:`open_entry` reads it to wait for a holder of its own batch only while its
+execution holds nothing. A claim that is never released leaves its execution
+skipping where it would have waited, which costs a skipped entry and never a
+claim.
+"""
+
 EXPORT_CLAIM_IDLE_SECONDS: Final = 60.0
 """How long an export's claim lasts without a refresh.
 
-A timer refreshes it while the export writes. A killed execution leaves its claim
-standing until it expires, which is never sooner than ``INFLIGHT_MIN_TTL_SECONDS``
-(30 minutes), or until its run-log reaches a terminal status, which frees the
-claim at once. ``mosaic release`` does not walk ``media/claims``.
+A timer refreshes it while the export writes. The claim of a killed execution is
+read dead at once when its process is gone from this host and boot, when its
+run-log reaches a terminal status, and after the liveness window of silence when it
+ran on another host, and the next export takes it over. Only a holder those rules
+cannot judge, such as one on another host with no run-log, stands until it expires,
+which is never sooner than ``INFLIGHT_MIN_TTL_SECONDS`` (30 minutes).
+``mosaic release`` of the execution removes what it holds under ``media/claims``.
 """
 
 
@@ -151,6 +164,34 @@ class ClaimLost(RuntimeError):
     def __init__(self, message: str, *, held: InflightMarker | None) -> None:
         super().__init__(message)
         self.held: InflightMarker | None = held
+
+
+def _forget_taken_entries() -> None:
+    """Drop the claims a forked child inherited, which belong to its parent."""
+    _TAKEN_ENTRIES.clear()
+
+
+os.register_at_fork(after_in_child=_forget_taken_entries)
+
+
+def _note_taken(execution_id: str, work_dir: Path) -> None:
+    with _TAKEN_ENTRIES_LOCK:
+        _TAKEN_ENTRIES.setdefault(execution_id, set()).add(work_dir)
+
+
+def _note_released(execution_id: str, work_dir: Path) -> None:
+    with _TAKEN_ENTRIES_LOCK:
+        taken = _TAKEN_ENTRIES.get(execution_id)
+        if taken is None:
+            return
+        taken.discard(work_dir)
+        if not taken:
+            del _TAKEN_ENTRIES[execution_id]
+
+
+def _holds_entries(execution_id: str) -> bool:
+    with _TAKEN_ENTRIES_LOCK:
+        return bool(_TAKEN_ENTRIES.get(execution_id))
 
 
 def claim(
@@ -435,6 +476,7 @@ def _try_entry(
     taken, holder = take_claim(ds, work_dir, marker)
     if not taken:
         return None, holder
+    _note_taken(ctx.execution_id, work_dir)
     if overwrite:
         empty_claimed_run_root(work_dir)
     return (work_dir, marker), None
@@ -464,7 +506,9 @@ def open_entry(
     :func:`wait_for_entry` does and takes it over once it is free, orphaned or dead.
     The wait is counted from this call, and lasts at most the holder's liveness
     window plus the visibility limit. Past it the entry is skipped. A holder of
-    another batch is skipped at once.
+    another batch is skipped at once, and so is any holder while this execution
+    holds an entry in this process, because two shards of one batch that each
+    waited for the other's claim would wait out the bound.
 
     Raises:
         Cancelled: A cancel was requested while waiting for a holder of this batch.
@@ -472,7 +516,7 @@ def open_entry(
     taken, holder = _try_entry(
         ds, ctx, run_root, key, overwrite=overwrite, idle_seconds=idle_seconds
     )
-    if taken is None and holder is not None:
+    if taken is None and holder is not None and not _holds_entries(ctx.execution_id):
         taken, holder = _wait_for_own_batch(
             ds,
             ctx,
@@ -577,8 +621,8 @@ def wait_for_entry(
     """Take this entry, waiting for another execution that holds it to let it go.
 
     The claim is tried again every :data:`ENTRY_WAIT_POLL_SECONDS` until the
-    holder releases it, reaches a terminal status or lets it expire. The caller
-    then decides the entry as it decides any other, so it reuses what the
+    holder releases it, is dead, reaches a terminal status or lets it expire. The
+    caller then decides the entry as it decides any other, so it reuses what the
     holder published and does its own work when the holder published nothing.
 
     The wait checks for a cancel on every poll, and ends as soon as one arrives.
@@ -667,6 +711,7 @@ def release_entry(work_dir: Path, execution_id: str) -> None:
     the directory, and another process of the same execution id may hold it since
     a takeover, so a claim that does not name this process is left as it is.
     """
+    _note_released(execution_id, work_dir)
     held = read_inflight(work_dir)
     if held is not None and not names_this_process(held, execution_id):
         return
@@ -1145,9 +1190,10 @@ def holding_entries(
     their directories: a lost entry then publishes nothing of its own and the
     others go on. The thread is stopped and joined whatever the block raised, a
     stop that a lost claim set is ended on leaving, and the claims are left in
-    place: releasing them is :func:`release_entry`. A block that lost no claim
-    leaves the token as it found it, so a hold nested in another does not end
-    the stop of the one around it.
+    place: releasing them is :func:`release_entry`. A block leaves the token as it
+    found it when it lost no claim, and when the token was already stopped on
+    entering, so a hold nested in another does not end the stop of the one around
+    it.
 
     Args:
         claims: Each claimed directory, with this execution's claim on it.
@@ -1161,6 +1207,7 @@ def holding_entries(
         work_dir: EntryHold(work_dir, marker, idle_seconds, cancel_token)
         for work_dir, marker in claims
     }
+    stopped_before = cancel_token is not None and cancel_token.is_cancelled()
 
     def taken(work_dir: Path) -> None:
         holds[work_dir].note_lost()
@@ -1169,7 +1216,11 @@ def holding_entries(
         with _kept(list(claims), idle_seconds, taken):
             yield list(holds.values())
     finally:
-        if cancel_token is not None and any(hold.lost for hold in holds.values()):
+        if (
+            cancel_token is not None
+            and not stopped_before
+            and any(hold.lost for hold in holds.values())
+        ):
             cancel_token.clear_entry_stop()
 
 

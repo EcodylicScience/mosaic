@@ -59,7 +59,7 @@ from tests.helpers import (
     renewed_while_silent,
     taken_by_another_process,
     taker_of,
-    wait_until,
+    wait_for,
     enter_attempt_mode,
     make_dataset,
     recorded_mutations,
@@ -70,6 +70,7 @@ _BATCH = "array-4"
 _FIRST = make_entry_key("g", "s1")
 _SECOND = make_entry_key("g", "s2")
 _BOOT = "linux:test-boot"
+_WAIT_SECONDS = 5.0
 
 
 def _holder(execution_id: str = "EXEC") -> InflightMarker:
@@ -442,7 +443,8 @@ def test_a_foreign_claim_stops_the_tool_as_a_cancel_does(
     def tool(job: EntryJob) -> TRexIndexRow | None:
         if job.item.key == _FIRST:
             _ = taken_by_another_process(job.work_dir, holder_on_disk(job.work_dir))
-            stopped.append(wait_until(job.ctx.cancel_token.is_cancelled))
+            wait_for(job.ctx.cancel_token.is_cancelled, _WAIT_SECONDS)
+            stopped.append(True)
             raise Cancelled()
         seen_cancelled.append(job.ctx.cancel_token.is_cancelled())
         return None
@@ -726,7 +728,7 @@ def test_the_timer_stops_the_tool_when_a_second_refresh_would_fail(
     monkeypatch.setattr(entry_claim, "refresh_inflight", refresh)
 
     with holding_entry(work_dir, holder, 60.0, token) as hold:
-        assert wait_until(token.is_cancelled)
+        wait_for(token.is_cancelled, _WAIT_SECONDS)
         assert hold.lost
 
 
@@ -808,8 +810,8 @@ def test_one_timer_keeps_every_claim_and_one_taken_claim_stops_no_other(
     with holding_entries(
         [(first, first_holder), (second, second_holder)], 60.0, None
     ) as (taken, kept):
-        assert wait_until(lambda: taken.lost)
-        assert wait_until(lambda: holder_on_disk(second).expires_at > _LONG_AGO)
+        wait_for(lambda: taken.lost, _WAIT_SECONDS)
+        wait_for(lambda: holder_on_disk(second).expires_at > _LONG_AGO, _WAIT_SECONDS)
         assert not kept.lost
         kept.require()
         with pytest.raises(ClaimLost):
@@ -824,7 +826,7 @@ def test_a_hold_with_a_token_stops_the_tool_of_a_taken_claim(
     _ = taken_by_another_process(work_dir, holder)
 
     with holding_entries([(work_dir, holder)], 60.0, token):
-        assert wait_until(token.is_cancelled)
+        wait_for(token.is_cancelled, _WAIT_SECONDS)
 
     assert not token.is_cancelled()
 
@@ -846,6 +848,25 @@ def test_a_hold_that_was_not_taken_leaves_the_stop_of_the_hold_around_it(
     assert not inner_hold.lost
     assert stopped_after_inner, "the entry's tool is still to stop"
     assert outer_hold.lost
+    assert not token.is_cancelled()
+
+
+def test_a_hold_that_was_taken_leaves_the_stop_of_the_hold_around_it(
+    tmp_path: Path,
+) -> None:
+    """A slot taken inside an entry that was taken ends without ending the entry's stop."""
+    outer_dir, outer = _taken_entry(tmp_path / "entry")
+    inner_dir, inner = _taken_entry(tmp_path / "slot")
+    token = CancelToken()
+
+    with holding_entry(outer_dir, outer, 60.0, token) as outer_hold:
+        outer_hold.note_lost()
+        with holding_entry(inner_dir, inner, 60.0, token) as inner_hold:
+            inner_hold.note_lost()
+        stopped_after_inner = token.is_cancelled()
+
+    assert inner_hold.lost
+    assert stopped_after_inner, "the entry's tool is still to stop"
     assert not token.is_cancelled()
 
 

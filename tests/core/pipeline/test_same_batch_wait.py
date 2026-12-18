@@ -18,7 +18,7 @@ import pytest
 
 from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline import entry_claim
-from mosaic.core.pipeline.entry_claim import open_entry
+from mosaic.core.pipeline.entry_claim import held_entries, open_entry, release_entry
 from mosaic.core.pipeline.job import Cancelled, JobContext, job_context
 from mosaic.core.pipeline.markers import (
     InflightMarker,
@@ -363,3 +363,72 @@ def test_a_holder_closed_failed_is_taken_at_once(
     assert waits.count == 0
     held = read_inflight(work_dir)
     assert held is not None and held.execution_id == ctx.execution_id
+
+
+def test_an_attempt_that_holds_a_claim_skips_a_holder_of_its_batch_at_once(
+    ds: Dataset,
+    ctx: JobContext,
+    waits: _Waits,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Waiting while holding a claim would let two shards wait for each other."""
+    _ = _ticking(monkeypatch, 100.0)
+    _ = _held_by_an_earlier_attempt(ds)
+    first = open_entry(
+        ds, ctx, ds.base_dir / "root", "g__s0", kind="trex", overwrite=False
+    )
+    assert first is not None
+
+    with visibility_limit(LIMIT):
+        taken = _open(ds, ctx)
+    ctx.entry_ended(1, 1, KEY, None)
+
+    assert taken is None
+    assert waits.count == 0
+    assert _entry_end_held_by(ctx) == ["HOLDER"]
+
+
+def test_an_attempt_that_released_its_claims_waits_again(
+    ds: Dataset, ctx: JobContext, waits: _Waits
+) -> None:
+    work_dir = _held_by_an_earlier_attempt(ds)
+    first = open_entry(
+        ds, ctx, ds.base_dir / "root", "g__s0", kind="trex", overwrite=False
+    )
+    assert first is not None
+    release_entry(first[0], ctx.execution_id)
+    waits.before = lambda count: clear_inflight(work_dir) if count == 2 else None
+
+    with visibility_limit(LIMIT):
+        taken = _open(ds, ctx)
+
+    assert taken is not None
+    assert waits.count == 2
+
+
+def test_a_held_set_of_entries_skips_a_holder_of_its_batch_at_once(
+    ds: Dataset,
+    ctx: JobContext,
+    waits: _Waits,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The second shard of one run id takes the cameras the first one left."""
+    _ = _ticking(monkeypatch, 100.0)
+    work_dir = _held_by_an_earlier_attempt(ds)
+
+    with (
+        visibility_limit(LIMIT),
+        held_entries(
+            ds,
+            ctx,
+            ds.base_dir / "root",
+            ["g__s0", KEY],
+            kind="trex",
+            idle_seconds=60.0,
+        ) as holds,
+    ):
+        assert list(holds) == ["g__s0"]
+
+    assert waits.count == 0
+    held = read_inflight(work_dir)
+    assert held is not None and held.execution_id == "HOLDER"

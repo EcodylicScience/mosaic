@@ -32,6 +32,7 @@ from mosaic.core.pipeline.markers import (
     INFLIGHT_MARKER_NAME,
     InflightMarker,
     PhaseMarker,
+    PhaseName,
     read_phase_marker,
     write_inflight,
 )
@@ -78,7 +79,7 @@ from tests.helpers import (
     lmt_source_state,
     rowed_entries,
     taken_by_another_process,
-    wait_until,
+    wait_for,
 )
 
 register_ops()
@@ -1197,6 +1198,41 @@ def test_an_entry_taken_during_its_rebuild_publishes_nothing_and_ends_held_by(
     assert lmt_source_state(ds) == before
 
 
+def test_an_entry_taken_before_its_rebuild_starts_loses_nothing_of_the_taker(
+    tmp_path: Path, install_lmt: LmtAnalysisInstaller, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checkout = install_lmt()
+    ds = _two_entries(tmp_path)
+    run_id = run_op(ds, REBUILD_KIND, _params(checkout.commit))
+    first = _run_root(ds, run_id) / "first"
+    with (first / "first.sqlite").open("ab") as appending:
+        _ = appending.write(b"\0")
+    taker_file = first / "rebuild.log"
+    taker_stamp = "written by the process that took the entry"
+    taken: list[InflightMarker] = []
+
+    def take(work_dir: Path, phase: PhaseName) -> None:
+        if work_dir == first and phase == "rebuild" and not taken:
+            taken.append(taken_by_another_process(work_dir, holder_on_disk(work_dir)))
+            _ = taker_file.write_text(taker_stamp)
+
+    monkeypatch.setattr(
+        rebuild_module,
+        "read_phase_marker",
+        observed(rebuild_module.read_phase_marker, take),
+    )
+    started = _counting_runner(monkeypatch)
+
+    _ = run_op(ds, REBUILD_KIND, _params(checkout.commit))
+
+    assert started == []
+    assert taker_file.read_text() == taker_stamp
+    assert read_phase_marker(first, "rebuild") is not None
+    assert _index_sequences(ds) == ["first", "second"]
+    assert holder_on_disk(first) == taken[0]
+    assert list(ended_held(ds)) == ["first"]
+
+
 def test_an_entry_taken_after_its_copy_was_published_records_no_row(
     tmp_path: Path, install_lmt: LmtAnalysisInstaller, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1233,7 +1269,8 @@ def test_the_timer_stops_a_rebuild_whose_entry_was_taken(
 
     def take_and_wait(entry_dir: Path, check: Callable[[], bool]) -> None:
         _ = taken_by_another_process(entry_dir, holder_on_disk(entry_dir))
-        stopped.append(wait_until(check))
+        wait_for(check, 5.0)
+        stopped.append(True)
         raise ProcessCancelled(["runner"])
 
     _runner_running(monkeypatch, take_and_wait)

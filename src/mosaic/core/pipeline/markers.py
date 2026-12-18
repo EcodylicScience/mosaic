@@ -40,12 +40,12 @@ and the claim is then taken over through a token (:func:`take_over`).
 The expiry is still needed for a claim that rule cannot judge: a holder on another
 host whose run-log declares no interval, an untracked run (``track=False``, the
 notebook path), a marker that predates ``boot_id``. The claim therefore carries its
-own expiry, **refreshed while the phase keeps producing output**
-(:func:`refresh_inflight`) and derived from the caller's *inactivity* bound rather
-than a total-runtime one. A live multi-hour phase re-stamps its claim as it prints.
-For a claim that is judged by its expiry alone, a holder that dies stops
-refreshing and the claim self-voids one idle window (plus grace) after its last
-line.
+own expiry, **refreshed by a timer while the entry is held, or as the phase
+prints** (:func:`refresh_inflight`), and derived from the caller's *inactivity*
+bound rather than a total-runtime one. A live multi-hour phase keeps its claim
+fresh by either. For a claim that is judged by its expiry alone, a holder that dies
+stops refreshing and the claim self-voids one idle window (plus grace) after its
+last refresh.
 
 A job also claims its execution id so that one process runs it at a time
 (:func:`~mosaic.core.pipeline.job.job_context`). That claim is the same marker in
@@ -74,7 +74,6 @@ import os
 import secrets
 import socket
 import time
-from collections.abc import Callable
 from pathlib import Path
 from typing import Final, Literal, TypeVar, final
 
@@ -602,43 +601,11 @@ def _create_takeover_token(
     )
 
 
-def _take_token(
-    work_dir: Path,
-    dead: InflightMarker,
-    me: InflightMarker,
-    creator_never_claimed: Callable[[InflightMarker], bool] | None,
-    claim_name: str,
-) -> bool:
-    """Create the token of *dead*'s takeover for *me*, or report that it is held.
-
-    A token whose creator ended or died without taking the claim is taken over
-    through a token that names that creator's process. The token of *dead* then
-    names *me*, in one atomic replace, so that a later death of *me* can be taken
-    over through it in turn.
-    """
-    if _create_takeover_token(work_dir, dead, me, claim_name):
-        return True
-    token = _takeover_token_path(work_dir, dead, claim_name)
-    creator = _load(token, InflightMarker)
-    if creator is None or creator_never_claimed is None:
-        return False
-    if not creator_never_claimed(creator):
-        return False
-    held = read_inflight(work_dir, claim_name=claim_name)
-    if held is not None and _process_digest(held) != _process_digest(dead):
-        return False
-    if not _create_takeover_token(work_dir, creator, me, claim_name):
-        return False
-    _store(token, me)
-    return True
-
-
 def take_over(
     work_dir: Path,
     dead: InflightMarker,
     me: InflightMarker,
     *,
-    creator_never_claimed: Callable[[InflightMarker], bool] | None = None,
     claim_name: str = INFLIGHT_MARKER_NAME,
 ) -> InflightState:
     """Replace *dead*'s claim on *work_dir* with *me*, if no other taker does.
@@ -658,33 +625,22 @@ def take_over(
 
     A token stays through a release, and sweep removes it with the directory,
     because a taker whose view is stale must find it. This function removes a
-    token in the one case above, and rewrites one in place when it replaces the
-    creator of a token that never took the claim, which keeps a later death of
-    the new creator takeable through the same token.
+    token in the one case above. A token whose creator died before it took the
+    claim keeps every later taker reading the claim as ``live``, whose recovery
+    is ``mosaic release``.
 
     Args:
         work_dir: The claimed directory.
         dead: The claim read as held by a dead process.
         me: The claim to hold instead. Its host, pid, boot and execution id fill
             the token.
-        creator_never_claimed: Whether the creator of a token that is already
-            there ended or died without taking the claim, which is not whether
-            it ended. A creator that took the claim and finished, or died, is
-            no one a takeover replaces, and a taker that treated it so would
-            unlink the claim of whoever holds the directory since. The caller
-            answers from durable evidence, such as the creator's run-log and
-            its generation records, and never from a read of the marker, which
-            can be stale. When it answers true and the directory's claim still
-            names *dead*'s process or none, the token is taken over through a
-            token that names the creator's process. ``None`` leaves every token
-            with its creator.
         claim_name: The claim file of *work_dir*, for a claim that is not the
             directory's own marker (:func:`process_claim_name`).
 
     Returns:
         ``mine`` when *me* holds the claim, ``live`` otherwise.
     """
-    if not _take_token(work_dir, dead, me, creator_never_claimed, claim_name):
+    if not _create_takeover_token(work_dir, dead, me, claim_name):
         return "live"
     inflight_marker_path(work_dir, claim_name=claim_name).unlink(missing_ok=True)
     if try_create_inflight(work_dir, me, claim_name=claim_name):

@@ -37,7 +37,7 @@ from tests.helpers import (
     observed,
     stub_media_dataset,
     taken_by_another_process,
-    wait_until,
+    wait_for,
 )
 
 type Hook = Callable[[Path, Callable[[], bool]], None]
@@ -185,7 +185,8 @@ def test_the_timer_stops_an_inference_tool_whose_entry_was_taken(
 
     def take_and_wait(work_dir: Path, check: Callable[[], bool]) -> None:
         _ = taken_by_another_process(work_dir, holder_on_disk(work_dir))
-        stopped.append(wait_until(check))
+        wait_for(check, 5.0)
+        stopped.append(True)
         raise ProcessCancelled(["the-tool"])
 
     _install_hook(monkeypatch, take_and_wait)

@@ -1468,6 +1468,35 @@ def test_an_entry_taken_after_its_file_was_written_records_no_row_and_keeps_the_
     assert _snapshot(ds, "exec-late")["entries_written"] == 1
 
 
+def test_an_entry_taken_before_its_selection_fails_forgets_nothing_of_the_taker(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_id = _run(ds)
+    taker_file = _selection_file(ds, run_id, S1).read_bytes()
+    taken: list[InflightMarker] = []
+    selecting = selection.select_entry_frames
+
+    def lose_then_fail(
+        table: pd.DataFrame, row: CellRow, params: SelectFramesParams
+    ) -> EntrySelection:
+        if text_cell(row.get("sequence")) != "s1":
+            return selecting(table, row, params)
+        directory = _claim_of_s1(ds)
+        taken.append(taken_by_another_process(directory, holder_on_disk(directory)))
+        _ = _selection_file(ds, run_id, S1).write_bytes(taker_file)
+        raise ValueError("the selection fails")
+
+    monkeypatch.setattr(selection, "select_entry_frames", lose_then_fail)
+
+    _ = _run(ds, overwrite=True, execution_id="exec-taken-failing")
+
+    assert _selection_file(ds, run_id, S1).read_bytes() == taker_file
+    assert [row["sequence"] for row in _rows(ds, run_id)] == ["s1", "s2"]
+    assert entry_error_lines(ds, "exec-taken-failing") == []
+    assert holder_on_disk(_claim_of_s1(ds)) == taken[0]
+    assert ended_held(ds) == {make_entry_key(*S1): "exec-taken-failing"}
+
+
 def test_a_claim_is_refreshed_while_an_entry_is_selected(
     ds: Dataset, monkeypatch: pytest.MonkeyPatch, fast_claim_timer: None
 ) -> None:

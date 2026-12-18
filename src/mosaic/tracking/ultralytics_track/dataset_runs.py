@@ -614,9 +614,9 @@ def run_ultralytics(
             item=item,
         )
         if reusable is None:
+            phase_claim = claim(work_dir, job.hold.marker, "track", idle_timeout)
             clear_phase_marker(work_dir, "track")
             clear_outputs(work_dir, ULTRALYTICS_KIND, "track")
-            phase_claim = claim(work_dir, job.hold.marker, "track", idle_timeout)
             seq_ctx.progress.on_phase("track", item.key)
             # The runner reads the entry's files itself: its clips, or a store's
             # chunks. Resolved here rather than before the reuse gate, because

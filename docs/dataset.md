@@ -281,8 +281,12 @@ with and without it.
     losses that nothing reports:
 
     - A commit does not report the entries a killed or cancelled job was computing or
-      never started. A job run again under the batch skips, for 30 minutes after the
-      kill, an entry the killed job held, and the commit does not report that either.
+      never started. A job run again under the batch waits for an entry that a job of
+      the same batch held and takes it over: at once when the holder's process is gone
+      from the same host and boot, after the holder's liveness window on another host,
+      and at once when the holder's run-log is closed. Past the window plus the
+      visibility limit it skips the entry as `held_by`, and an entry held by a job of
+      another batch is skipped at once. The commit does not report either skip.
     - A job whose execution id is the batch's name commits the batch alone when it ends,
       and the other jobs' rows are never applied. Give a batch of several jobs a name
       that is none of its jobs' execution ids, as `$SLURM_ARRAY_JOB_ID` is.
@@ -333,8 +337,14 @@ that starts while its predecessor still runs therefore waits up to the liveness 
 for it, then refuses. A claim file that exists but cannot be read, after a few tries
 within a second, counts as held by a live process: the job refuses, and so does a
 tracker or a sweep that meets such a claim on a run root. `mosaic release --force`
-removes the unreadable claim files of the run roots, and with `--execution-id ID` the
-unreadable process claim of that id; without `--force` it lists them.
+removes the unreadable claim files of the run roots and of `media/claims`, and with
+`--execution-id ID` the unreadable process claim of that id; without `--force` it lists
+them. A process that was killed in the instant between taking a dead holder's claim
+over and writing its own leaves the dead holder's claim standing, and every later job
+of the id reads it as held and refuses with `execution_running`. `mosaic release
+--execution-id ID`, run on the host that held it, frees that process claim, the
+export claims of `media/claims` and the run roots that the id holds, and refuses a claim
+of another host or of a process that still runs unless `--force` says otherwise.
 
 A machine waits for a file another machine wrote, up to the visibility limit, 1800
 seconds unless `MOSAIC_VISIBILITY_LIMIT_SECONDS` sets another. Set it from the lag your

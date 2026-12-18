@@ -54,7 +54,7 @@ from tests.helpers import (
     observed,
     renewed_while_silent,
     taken_by_a_live_process,
-    wait_until,
+    wait_for,
     write_media_index,
 )
 
@@ -906,7 +906,8 @@ def test_the_timer_stops_the_conversion_of_a_slot_that_was_taken(
         _ = taken_by_a_live_process(slot, holder_on_disk(slot))
         check = trex.convert_kwargs[-1]["cancel_check"]
         assert callable(check)
-        stopped.append(wait_until(lambda: bool(check())))
+        wait_for(lambda: bool(check()), 5.0)
+        stopped.append(True)
 
     trex.on_convert = take_and_wait
 
@@ -968,4 +969,62 @@ def test_a_slot_taken_while_a_conversion_is_adopted_is_left_to_its_taker(
     assert (read_phase_marker(slot, "convert") is not None) == (point == "marked")
     assert holder_on_disk(slot) == takers[0]
     assert local_pv.stat().st_nlink == 2, "the link is the taker's"
+    assert _slot_rows(ds) == 0
+
+
+def _taken_right_after_it_is_claimed(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> list[Path]:
+    """Let another process take the slot as soon as the run has claimed it.
+
+    The taker has a staging tree under the slot, and the returned list holds it.
+    """
+    staged: list[Path] = []
+    real = dr.claim_slot
+
+    def claimed(*args: object, **kwargs: object) -> object:
+        marker = real(*args, **kwargs)  # pyright: ignore[reportArgumentType]
+        if marker is not None and not staged:
+            slot = slot_of(ds)
+            _ = taken_by_a_live_process(slot, holder_on_disk(slot))
+            tree = slot / ".incoming-taker"
+            tree.mkdir()
+            _ = (tree / f"{CONVERSION_STEM}.pv").write_bytes(b"the taker's partial")
+            staged.append(tree)
+        return marker
+
+    monkeypatch.setattr(dr, "claim_slot", claimed)
+    return staged
+
+
+def test_a_slot_taken_as_it_is_claimed_keeps_the_staging_tree_of_its_taker(
+    ds: Dataset, trex: FakeTrex, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bank = _bank_the_slot(ds, trex, tmp_path)
+    staged = _taken_right_after_it_is_claimed(ds, monkeypatch)
+    kept: list[bool] = []
+
+    def taker_finishes(_seconds: float) -> None:
+        kept.append(staged[0].is_dir())
+        _publish_as_the_taker(slot_of(ds), bank)
+
+    _in_place_of_the_wait(monkeypatch, taker_finishes)
+
+    _ = dr.run_trex(ds, TrexParams())
+
+    assert kept == [True]
+    assert trex.converted == [], "the taker's slot is waited for, not rebuilt"
+    assert len(trex.tracked) == 1
+
+
+def test_a_slot_taken_as_it_is_claimed_for_adoption_keeps_its_takers_staging_tree(
+    ds: Dataset, trex: FakeTrex, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    local_pv = _legacy_conversion(ds, trex)
+    staged = _taken_right_after_it_is_claimed(ds, monkeypatch)
+
+    _ = dr.run_trex(ds, TrexParams())
+
+    assert staged[0].is_dir()
+    assert local_pv.stat().st_nlink == 1, "nothing is linked into the taker's slot"
     assert _slot_rows(ds) == 0

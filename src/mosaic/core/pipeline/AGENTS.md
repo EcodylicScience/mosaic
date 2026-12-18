@@ -1078,7 +1078,10 @@ are in `graph/AGENTS.md`.
   holds and records the holder in `JobContext.entry_holders`, so the entry ends
   `held_by`. A live holder whose `started` names the taker's own `rows_batch` is an
   earlier attempt of the same work: `open_entry` waits for it, counted from its own
-  start, at most the holder's liveness window plus the visibility limit, then skips
+  start, at most the holder's liveness window plus the visibility limit, then skips.
+  It waits only while its execution holds no entry in the process, so the shards of
+  one batch that take several entries each, through `held_entries` or one after the
+  other, skip a held one at once instead of waiting for each other
   (`tests/core/pipeline/test_same_batch_wait.py`). `preprocess` takes its held
   entries up after the others through `wait_for_entry`, because a skipped variant
   reads as a finished run to the tracker chained after it, and keeps its claim
@@ -1107,6 +1110,16 @@ are in `graph/AGENTS.md`.
   run-log's execution id, so a restart judges the killed commit's claim by its process
   and run-log, and a commit releases the claim only while it names its own process
   (`tests/core/pipeline/test_commit_claim.py`).
+  Every other holder does the same through `holding_entry`, `holding_entries` (several
+  claims, one timer, no token when the tool serves them all) or `held_export` and
+  `held_entries`, which yield holds: `infer-pose`, `predict-frames`,
+  `rebuild-lmt-events`, `select-frames`, `extract-frames` (`require_claim` in its
+  worker), `preprocess`, the two exports and the TREx conversion slot. A holder calls
+  `hold.require()` before it removes anything of its entry, before it starts a tool that
+  writes beside it, before each rename that publishes and before each row, and leaves
+  what a taken claim's directory holds, such as a partial, a staging tree or a shared
+  work directory, to its taker. A tool that serves several entries stops only once every
+  one of them is taken (`tests/core/pipeline/test_lost_claim.py`).
 - **A claim file that cannot be read is held, not free.** `read_inflight` returns
   `None` only for an absent file. A read that fails or text that does not parse is
   tried again up to five times, 0.2 s apart, because a read of a file being replaced
@@ -1118,9 +1131,17 @@ are in `graph/AGENTS.md`.
   takeover touches the file. `refresh_inflight` keeps its holder's claim when its own
   file reads so. `claim_unread(marker)` tells the stand-in apart, which callers use to
   name it in a message (`_where`, `_holder_detail`). `mosaic release --force` removes
-  such a claim file under a run root and the given id's process claim; without
-  `--force` it lists them (`tests/core/pipeline/test_claim_liveness.py`,
+  such a claim file under a run root or `media/claims` and the given id's process
+  claim; without `--force` it lists them (`tests/core/pipeline/test_claim_liveness.py`,
   `tests/core/pipeline/test_run_markers.py`, `tests/cli/test_cli.py`).
+- **A token whose creator died before it claimed reads the claim live, and `mosaic
+  release` frees it.** A taker killed between creating `taken-<process>` and unlinking
+  the dead marker leaves a claim that every later taker reads `live`, with no durable
+  record to tell it from a held claim. `mosaic release --execution-id ID` removes the
+  id's process claim, the export claims under `media/claims` it holds and its run
+  roots, under the host and pid guards of a run root, and leaves the tokens, which a
+  taker with a stale view must find. The next claim is an exclusive create, which no
+  token prevents (`tests/cli/test_cli.py`).
 - **One process runs an execution id at a time.** `job_context` takes the process
   claim `.mosaic/runs/<execution id>.process` (`markers.process_claim_name`), an
   `InflightMarker` created exclusively, before it takes the shared dataset lock and
@@ -1149,16 +1170,6 @@ are in `graph/AGENTS.md`.
   every other process of the id is over, so a resumed attempt takes its own entries
   back through the entry's token. A read-only verb opens no `job_context`
   (`tests/core/pipeline/test_process_claim.py`, `tests/cli/test_cli_read_only.py`).
-  Every other holder does the same through `holding_entry`, `holding_entries` (several
-  claims, one timer, no token when the tool serves them all) or `held_export` and
-  `held_entries`, which yield holds: `infer-pose`, `predict-frames`,
-  `rebuild-lmt-events`, `select-frames`, `extract-frames` (`require_claim` in its
-  worker), `preprocess`, the two exports and the TREx conversion slot. A holder calls
-  `hold.require()` before it removes anything of its entry, before it starts a tool that
-  writes beside it, before each rename that publishes and before each row, and leaves
-  what a taken claim's directory holds, such as a partial, a staging tree or a shared
-  work directory, to its taker. A tool that serves several entries stops only once every
-  one of them is taken (`tests/core/pipeline/test_lost_claim.py`).
 - Outside `Pipeline.clean`, a whole feature run is removed only through
   `remove_feature_run` (`feature_run_removal.py`): an intent record with the run's
   `params.json` in the cleanup's run-log, then the index rows, then the directory,

@@ -19,8 +19,6 @@ from __future__ import annotations
 import datetime
 import os
 import socket
-import subprocess
-import sys
 import threading
 from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
@@ -52,6 +50,7 @@ from mosaic.core.pipeline.visibility import visibility_limit
 from mosaic.runlog import LIVENESS_STALE_INTERVALS
 from tests.helpers import (
     UNREAD_CLAIM,
+    exited_pid,
     failing_claim_reads,
     live_taker_of,
     make_dataset,
@@ -158,13 +157,6 @@ def _state(
     )
 
 
-def _exited_pid() -> int:
-    """The pid of a process of this host that has ended."""
-    child = subprocess.Popen([sys.executable, "-c", "pass"])
-    _ = child.wait()
-    return child.pid
-
-
 class _Clock:
     """The monotonic clock of the unchanged-marker rule, set by the test."""
 
@@ -194,7 +186,7 @@ def test_a_marker_naming_this_process_is_mine(tmp_path: Path) -> None:
 def test_a_marker_of_this_execution_left_by_another_process_is_judged_as_a_holder(
     tmp_path: Path,
 ) -> None:
-    gone = _marker("TAKER", host=HERE, pid=_exited_pid(), boot_id=BOOT)
+    gone = _marker("TAKER", host=HERE, pid=exited_pid(), boot_id=BOOT)
 
     assert _state(tmp_path, gone) == "dead"
 
@@ -202,7 +194,7 @@ def test_a_marker_of_this_execution_left_by_another_process_is_judged_as_a_holde
 def test_a_holder_on_this_host_whose_process_is_gone_reads_dead_at_once(
     tmp_path: Path,
 ) -> None:
-    gone = _marker(host=HERE, pid=_exited_pid(), boot_id=BOOT, expires_in=7200)
+    gone = _marker(host=HERE, pid=exited_pid(), boot_id=BOOT, expires_in=7200)
 
     assert _state(tmp_path, gone) == "dead"
 
@@ -346,7 +338,7 @@ def test_a_dead_holder_on_another_host_waits_for_the_extra_silence(
 def test_the_extra_silence_never_delays_a_dead_holder_on_this_host(
     tmp_path: Path,
 ) -> None:
-    gone = _marker(host=HERE, pid=_exited_pid(), boot_id=BOOT)
+    gone = _marker(host=HERE, pid=exited_pid(), boot_id=BOOT)
 
     assert _state(tmp_path, gone, extra_silence_seconds=LIMIT) == "dead"
 
@@ -502,7 +494,7 @@ def test_a_marker_that_matches_no_started_on_this_host_is_judged_by_its_pid(
     tmp_path: Path,
 ) -> None:
     _log(tmp_path, "HOLDER", [_started(_at(3000), host=HERE, pid=1111, boot_id=BOOT)])
-    gone = _marker(host=HERE, pid=_exited_pid(), boot_id=BOOT)
+    gone = _marker(host=HERE, pid=exited_pid(), boot_id=BOOT)
 
     assert _state(tmp_path, gone) == "dead"
 
@@ -510,7 +502,7 @@ def test_a_marker_that_matches_no_started_on_this_host_is_judged_by_its_pid(
 def test_a_holder_on_this_host_with_no_run_log_is_judged_by_its_pid(
     tmp_path: Path,
 ) -> None:
-    gone = _marker(host=HERE, pid=_exited_pid(), boot_id=BOOT, expires_in=3600)
+    gone = _marker(host=HERE, pid=exited_pid(), boot_id=BOOT, expires_in=3600)
 
     assert _state(tmp_path, gone) == "dead"
 
@@ -521,7 +513,7 @@ def test_a_holder_on_this_host_with_no_run_log_is_judged_by_its_pid(
 def test_a_marker_without_a_boot_on_this_host_is_judged_by_its_pid(
     tmp_path: Path,
 ) -> None:
-    gone = _marker(host=HERE, pid=_exited_pid(), boot_id="")
+    gone = _marker(host=HERE, pid=exited_pid(), boot_id="")
 
     assert _state(tmp_path, gone) == "dead"
 
@@ -573,7 +565,7 @@ def _planted(
 
 
 def _held_by_a_dead_process() -> InflightMarker:
-    return _marker("DEAD", host=HERE, pid=_exited_pid(), boot_id=BOOT)
+    return _marker("DEAD", host=HERE, pid=exited_pid(), boot_id=BOOT)
 
 
 def _wall_marker(*, silent_for: float, ds: Dataset) -> InflightMarker:

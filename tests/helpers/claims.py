@@ -12,8 +12,6 @@ from __future__ import annotations
 
 import errno
 import os
-import time
-from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -30,6 +28,7 @@ from mosaic.core.pipeline.markers import (
     take_over,
     write_inflight,
 )
+from tests.helpers.processes import wait_for
 from tests.helpers.runlog import latest_events
 
 _LONG_AGO = "2020-01-01T00:00:00+00:00"
@@ -52,7 +51,6 @@ __all__ = [
     "taken_by_another_process",
     "taker_of",
     "unwaited_claim_reads",
-    "wait_until",
 ]
 
 
@@ -174,7 +172,11 @@ def renewed_while_silent(work_dir: Path) -> bool:
     """
     held = holder_on_disk(work_dir)
     write_inflight(work_dir, held.model_copy(update={"expires_at": _LONG_AGO}))
-    return wait_until(lambda: holder_on_disk(work_dir).expires_at > _LONG_AGO)
+    try:
+        wait_for(lambda: holder_on_disk(work_dir).expires_at > _LONG_AGO, 5.0)
+    except AssertionError:
+        return False
+    return True
 
 
 def attempt_execution_id(ds: Dataset, kind: str | None = None) -> str:
@@ -195,13 +197,3 @@ def ended_held(ds: Dataset) -> dict[str, object]:
         for key, event in ended_entries(ds).items()
         if "held_by" in event
     }
-
-
-def wait_until(done: Callable[[], bool], *, seconds: float = 5.0) -> bool:
-    """Poll *done* until it holds or *seconds* pass, and return whether it held."""
-    deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
-        if done():
-            return True
-        time.sleep(0.01)
-    return done()

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -239,158 +238,19 @@ def test_the_release_of_a_claim_leaves_the_tokens(tmp_path: Path) -> None:
     assert len(_tokens(tmp_path)) == 1
 
 
-def _never_claimed(*gone: str) -> Callable[[InflightMarker], bool]:
-    return lambda creator: creator.execution_id in gone
-
-
-def test_a_token_of_a_creator_that_died_before_its_claim_is_taken_over(
-    tmp_path: Path,
-) -> None:
+def test_a_token_whose_creator_is_gone_reads_the_claim_as_live(tmp_path: Path) -> None:
     dead = _claim("DEAD", pid=1)
     write_inflight(tmp_path, dead)
-    creator = _claim("CREATOR", pid=2)
-    assert take_over(tmp_path, dead, creator) == "mine"
+    assert take_over(tmp_path, dead, _claim("CREATOR", pid=2)) == "mine"
     clear_inflight(tmp_path)
     write_inflight(tmp_path, dead)
-    taker = _claim("TAKER", pid=3)
+    tokens = _tokens(tmp_path)
 
-    state = take_over(
-        tmp_path, dead, taker, creator_never_claimed=_never_claimed("CREATOR")
-    )
-
-    assert state == "mine"
-    assert _holder(tmp_path) == taker
-    names = [token.name for token in _tokens(tmp_path)]
-    assert len(names) == 2
-    assert (
-        sum(name.startswith(".mosaic-inflight.taken-CREATOR.") for name in names) == 1
-    )
-    assert sum(name.startswith(".mosaic-inflight.taken-DEAD.") for name in names) == 1
-
-
-def test_a_token_of_a_creator_that_still_runs_is_left_alone(tmp_path: Path) -> None:
-    dead = _claim("DEAD", pid=1)
-    write_inflight(tmp_path, dead)
-    _ = take_over(tmp_path, dead, _claim("CREATOR", pid=2))
-    clear_inflight(tmp_path)
-    write_inflight(tmp_path, dead)
-
-    state = take_over(
-        tmp_path, dead, _claim("TAKER", pid=3), creator_never_claimed=_never_claimed()
-    )
+    state = take_over(tmp_path, dead, _claim("TAKER", pid=3))
 
     assert state == "live"
     assert _holder(tmp_path) == dead
-
-
-def test_takers_racing_for_a_token_of_a_gone_creator_leave_one_claim(
-    tmp_path: Path,
-) -> None:
-    dead = _claim("DEAD", pid=1)
-    write_inflight(tmp_path, dead)
-    _ = take_over(tmp_path, dead, _claim("CREATOR", pid=2))
-    clear_inflight(tmp_path)
-    write_inflight(tmp_path, dead)
-    takers = [_claim(f"TAKER-{index}", pid=10 + index) for index in range(8)]
-    barrier = threading.Barrier(len(takers))
-    states: list[InflightState] = []
-    lock = threading.Lock()
-
-    def run(me: InflightMarker) -> None:
-        _ = barrier.wait()
-        state = take_over(
-            tmp_path, dead, me, creator_never_claimed=_never_claimed("CREATOR")
-        )
-        with lock:
-            states.append(state)
-
-    threads = [threading.Thread(target=run, args=(me,)) for me in takers]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
-
-    assert states.count("mine") == 1
-    assert _holder(tmp_path) in takers
-
-
-def test_a_token_of_a_gone_creator_does_not_open_a_claim_another_now_holds(
-    tmp_path: Path,
-) -> None:
-    dead = _claim("DEAD", pid=1)
-    write_inflight(tmp_path, dead)
-    creator = _claim("CREATOR", pid=2)
-    _ = take_over(tmp_path, dead, creator)
-
-    state = take_over(
-        tmp_path,
-        dead,
-        _claim("TAKER", pid=3),
-        creator_never_claimed=_never_claimed("CREATOR"),
-    )
-
-    assert state == "live"
-    assert _holder(tmp_path) == creator
-
-
-def test_a_stale_taker_cannot_open_the_claim_of_a_creator_that_did_claim(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    dead = _claim("DEAD", pid=1)
-    write_inflight(tmp_path, dead)
-    first = _claim("FIRST", pid=2)
-    assert take_over(tmp_path, dead, first) == "mine"
-    clear_inflight(tmp_path, execution_id="FIRST")
-    third = _claim("THIRD", pid=4)
-    assert markers.try_create_inflight(tmp_path, third)
-
-    def stale_read(
-        work_dir: Path, *, claim_name: str = INFLIGHT_MARKER_NAME
-    ) -> InflightMarker:
-        return dead
-
-    monkeypatch.setattr(markers, "read_inflight", stale_read)
-
-    state = take_over(
-        tmp_path,
-        dead,
-        _claim("STALE", pid=3),
-        creator_never_claimed=lambda creator: False,
-    )
-
-    assert state == "live"
-    monkeypatch.undo()
-    assert _holder(tmp_path) == third
-
-
-def test_the_token_of_a_taken_over_creator_names_the_new_creator(
-    tmp_path: Path,
-) -> None:
-    dead = _claim("DEAD", pid=1)
-    write_inflight(tmp_path, dead)
-    _ = take_over(tmp_path, dead, _claim("CREATOR", pid=2))
-    clear_inflight(tmp_path)
-    write_inflight(tmp_path, dead)
-    taker = _claim("TAKER", pid=3)
-    _ = take_over(
-        tmp_path, dead, taker, creator_never_claimed=_never_claimed("CREATOR")
-    )
-    clear_inflight(tmp_path)
-    write_inflight(tmp_path, dead)
-    (token,) = (
-        path
-        for path in _tokens(tmp_path)
-        if path.name.startswith(".mosaic-inflight.taken-DEAD.")
-    )
-
-    assert InflightMarker.model_validate_json(token.read_text()) == taker
-    successor = _claim("SUCCESSOR", pid=5)
-    state = take_over(
-        tmp_path, dead, successor, creator_never_claimed=_never_claimed("TAKER")
-    )
-
-    assert state == "mine"
-    assert _holder(tmp_path) == successor
+    assert _tokens(tmp_path) == tokens
 
 
 def test_a_process_on_another_boot_is_another_process(tmp_path: Path) -> None:

@@ -1006,6 +1006,7 @@ class SelectFramesOp(Op[SelectFramesParams]):
                                     # The entry is the taker's, whose files this
                                     # one does not remove.
                                     raise
+                                hold.require()
                                 ctx.entry_failed_unless_cancelled(key, exc)
                                 lost.add(key)
                                 _forget_entry(ds, index, facts, entry, seq_dir)

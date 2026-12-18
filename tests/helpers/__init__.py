@@ -843,7 +843,6 @@ from tests.helpers.claims import (
     taken_by_another_process,
     taker_of,
     unwaited_claim_reads,
-    wait_until,
 )
 from tests.helpers.rows_files import (
     attempt_ids,
@@ -1936,7 +1935,6 @@ __all__ = [
     "taken_by_another_process",
     "taker_of",
     "unwaited_claim_reads",
-    "wait_until",
     "attempt_ids",
     "before_the_move",
     "before_the_tracks_write",

@@ -405,9 +405,9 @@ def run_litpose(
             )
             return None
         if reusable is None:
+            track_claim = claim(work_dir, job.hold.marker, "track", params.idle_timeout)
             clear_phase_marker(work_dir, "track")
             clear_outputs(work_dir, LITPOSE_KIND, "track")
-            track_claim = claim(work_dir, job.hold.marker, "track", params.idle_timeout)
             seq_ctx.progress.on_phase("track", item.key)
             # Lightning Pose opens the path itself, so an imgstore recording
             # resolves to the plain video export-store wrote for it. Resolved

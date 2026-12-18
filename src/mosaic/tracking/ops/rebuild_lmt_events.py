@@ -631,8 +631,8 @@ class RebuildLmtEventsOp(Op[RebuildLmtEventsParams]):
         """Copy *source* into *entry_dir* and rebuild the copy's events.
 
         The hold's timer keeps the claim through the copy and the rebuild, and the
-        hold is checked before the copy is published and before its row is
-        recorded.
+        hold is checked before the entry's row, marker and outputs are removed,
+        before the copy is published and before its row is recorded.
 
         Raises:
             _EntryRefused: The entry cannot be rebuilt.
@@ -641,6 +641,7 @@ class RebuildLmtEventsOp(Op[RebuildLmtEventsParams]):
             ClaimLost: Another process holds the entry.
         """
         key = source.key
+        hold.require()
         _drop_index_row(ds, run_id, source)
         clear_phase_marker(entry_dir, "rebuild")
         clear_outputs(entry_dir, REBUILD_KIND, "rebuild")

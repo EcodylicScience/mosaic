@@ -1435,7 +1435,11 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
   The job waited the liveness window for it, wrote nothing to the run-log, and took no
   lock. Wait for that process to end (`mosaic status --execution-id ID`), then rerun the
   same command, which takes over a claim whose process is gone. Give a second job an
-  id of its own.
+  id of its own. When the process is gone and every rerun is still refused (a process
+  killed while it took the claim over leaves the dead one standing), run
+  `mosaic release --execution-id ID` on the host that ran it: it frees the id's process
+  claim, the export claims it holds under `media/claims` and its run roots, and refuses
+  a claim of another host or of a process that still runs.
 - Reason `link_unreachable`: a training could not learn whether a linked dataset
   already holds its run, because a link that provides `models` is offline. No training
   output was written. Bring the linked dataset's disk or mount back, then rerun, which
@@ -2012,11 +2016,15 @@ project directory, or `mosaic agent install --desktop` for Claude Desktop
   (https://ecodylicscience.github.io/mosaic/dataset/#writers-on-several-machines).
   Attempt mode is experimental and its losses go unreported: a commit misses the
   entries a killed or cancelled job was computing or never started, and an entry a
-  rerun skipped as held within 30 minutes of the kill; a job whose execution id is the
-  name of a batch of several jobs commits the batch alone; a job after `--after-batch`
-  can plan from an older index on a network mount. Give a batch of several jobs a name
-  that is none of their execution ids, and before the next step compare the committed
-  index with the entries the batch was given.
+  rerun skipped as held. A rerun of the batch waits for an entry that a job of the
+  batch held and takes it over: at once when the holder's process is gone from the same
+  host and boot or its run-log is closed, else after the holder's liveness window. It
+  skips the entry as `held_by` only past that window plus the visibility limit, and
+  skips at once an entry that a job of another batch holds. A job whose execution id is
+  the name of a batch of several jobs commits the batch alone; a job after
+  `--after-batch` can plan from an older index on a network mount. Give a batch of
+  several jobs a name that is none of their execution ids, and before the next step
+  compare the committed index with the entries the batch was given.
 - **Mosaic is 0.x.** Interfaces, feature names and on-disk layouts may change. Record
   the `mosaic-behavior` version with every result, read the changelog
   (https://github.com/EcodylicScience/mosaic/blob/main/CHANGELOG.md) after an update,

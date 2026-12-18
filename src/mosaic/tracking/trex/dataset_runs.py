@@ -593,6 +593,7 @@ def _conversion_from_cache(
                     # forever, and a slot holding a staging tree and no marker is
                     # refused by the sweeper rather than reclaimed. Safe to do
                     # under the claim, which is what says no peer is writing.
+                    slot_hold.require()
                     _clear_staging(slot)
                     staging.mkdir(parents=True, exist_ok=True)
                     _ = convert_into(staging, CONVERSION_STEM, slot, claim_marker)
@@ -651,7 +652,7 @@ def _keep_entry_claim_alive(
 
 
 def _clear_staging(slot: Path) -> None:
-    """Remove every staging tree under *slot*. Call only while holding its claim."""
+    """Remove every staging tree under *slot*. Call only after the claim is checked."""
     for stale in slot.glob(".incoming-*"):
         shutil.rmtree(stale, ignore_errors=True)
 
@@ -734,6 +735,7 @@ def _adopt_into_cache(
             slot, claim_marker, idle_timeout, seq_ctx.cancel_token
         ) as slot_hold:
             try:
+                slot_hold.require()
                 _clear_staging(slot)
                 if not adopt_by_link(local_pv, staging):
                     return None
@@ -1107,17 +1109,19 @@ def run_trex(
                     ),
                 )
         else:
+            # Taken before either route, and held across the whole conversion --
+            # including any wait on a peer's. This entry's directory is claimed
+            # for the duration whether the conversion happens here or elsewhere.
+            # It comes before the clearing below, which removes nothing of an
+            # entry that another process took over.
+            convert_claim = claim(
+                work_dir, job.hold.marker, "convert", params.idle_timeout
+            )
             # The tracking phase consumes this phase's output, so a
             # re-conversion invalidates it too.
             clear_phase_markers(work_dir)
             clear_outputs(work_dir, TREX_KIND, "convert")
             clear_outputs(work_dir, TREX_KIND, "track")
-            # Taken before either route, and held across the whole conversion --
-            # including any wait on a peer's. This entry's directory is claimed
-            # for the duration whether the conversion happens here or elsewhere.
-            convert_claim = claim(
-                work_dir, job.hold.marker, "convert", params.idle_timeout
-            )
             if slot is None:
                 # No content identity for this media, so there is no durable key
                 # -- only a path, and a path is a mutable key. Convert in place,
@@ -1150,8 +1154,8 @@ def run_trex(
             item=item,
         )
         if track_marker is None:
-            clear_outputs(work_dir, TREX_KIND, "track")
             track_claim = claim(work_dir, job.hold.marker, "track", params.idle_timeout)
+            clear_outputs(work_dir, TREX_KIND, "track")
             seq_ctx.progress.on_phase("track", _phase_label(item))
             # Named explicitly rather than left to TRex's implicit lookup, which
             # composes `<output_dir>/<pv stem>.settings` and so finds nothing

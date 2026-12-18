@@ -67,6 +67,7 @@ from tests.helpers import (
     enter_attempt_mode,
     extract_entry_camera,
     holder_on_disk,
+    logged_events,
     renewed_while_silent,
     make_dataset,
     recorded_mutations,
@@ -1036,6 +1037,27 @@ def test_a_second_execution_over_a_camera_a_running_one_holds_removes_nothing(
     assert _indexed_cameras(dataset, run_id) == [("rig", "left"), ("rig", "right")]
     assert not list(run_root.rglob("*.claim"))
     assert not list(run_root.rglob("*.partial"))
+
+
+def test_a_camera_left_to_the_execution_that_holds_it_ends_held_by_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each camera the second execution skips at its claim ends, naming the first."""
+    dataset = _rig_dataset(tmp_path)
+    ended: dict[str, object] = {}
+
+    def check(_staged: list[Path]) -> None:
+        for event in logged_events(dataset.base_dir, "SECOND", "entry_end"):
+            ended[str(event["key"])] = event.get("held_by")
+
+    _run_uniform_while_another_holds_the_right_camera(
+        dataset,
+        monkeypatch,
+        second_scope=Scope(entries=[("", "rig")]),
+        check_while_held=check,
+    )
+
+    assert ended == {"rig/left": "FIRST", "rig/right": "FIRST"}
 
 
 def test_two_executions_over_separate_entries_of_one_run_both_index_their_cameras(

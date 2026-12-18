@@ -1250,7 +1250,9 @@ def _run_extract_frames(
                 idle_seconds=_EXTRACT_IDLE_SECONDS,
             )
         )
-        contended = len(specs) - len(held)
+        left_to_others = [spec for spec in specs if _claim_key(spec) not in held]
+        contended = len(left_to_others)
+        total = len(specs)
         specs = [
             dataclasses.replace(
                 spec,
@@ -1277,7 +1279,18 @@ def _run_extract_frames(
                 file=sys.stderr,
             )
 
-        ctx.set_total(len(specs))
+        ctx.set_total(total)
+        # A camera another execution holds ends at once, naming its holder. The
+        # holder was recorded under the camera's claim key, which is not the
+        # camera's own label.
+        for ended, spec in enumerate(left_to_others, start=1):
+            ctx.entry_ended(
+                ended,
+                total,
+                _spec_label(spec),
+                None,
+                held_by=ctx.entry_holders.pop(_claim_key(spec), ""),
+            )
         idx = frames_index(frames_index_path(ds, p.method))
         idx.ensure()
         # The cameras the index names: those it held when the run started, and
@@ -1367,7 +1380,7 @@ def _run_extract_frames(
                     else ThreadPoolExecutor(max_workers=max_workers)
                 ) as pool:
                     futures = {pool.submit(_extract_one, spec): spec for spec in specs}
-                    done = 0
+                    done = contended
                     for future in as_completed(futures):
                         if ctx.cancel_token.is_cancelled():
                             for f in futures:
@@ -1378,7 +1391,7 @@ def _run_extract_frames(
                         spec = futures[future]
                         ctx.entry_ended(
                             done,
-                            len(specs),
+                            total,
                             _spec_label(spec),
                             None,
                             rowed=isinstance(outcome, _Extracted),
@@ -1390,12 +1403,12 @@ def _run_extract_frames(
                 for i, spec in enumerate(specs):
                     ctx.check_cancel()
                     key = _spec_label(spec)
-                    ctx.progress.on_entry_start(i, len(specs), key)
+                    ctx.progress.on_entry_start(contended + i, total, key)
                     outcome = _extract_one(spec)
                     _collect(spec, outcome)
                     ctx.entry_ended(
-                        i + 1,
-                        len(specs),
+                        contended + i + 1,
+                        total,
                         key,
                         None,
                         rowed=isinstance(outcome, _Extracted),
