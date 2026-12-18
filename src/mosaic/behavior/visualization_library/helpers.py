@@ -17,6 +17,7 @@ from numbers import Integral, Real
 from pathlib import Path
 from typing import Tuple, Any, Final, Literal, Optional, Dict, overload
 import numpy as np
+import numpy.typing as npt
 import pandas as pd
 import cv2
 
@@ -558,9 +559,10 @@ def keypoint_heading_angles(
         who: The feature, for the message.
 
     Returns:
-        The angle of each row in radians, 0 facing +x, and 0 where a
-        coordinate is not finite. A table with no keypoint columns at all has
-        no body axis, so every angle is 0 and the crop is unrotated.
+        The angle of each row in radians, 0 facing +x, and NaN where a
+        coordinate is not finite (:func:`fill_missing_headings` fills those). A
+        table with no keypoint columns at all has no body axis, so every angle
+        is 0 and the crop is unrotated.
 
     Raises:
         ValueError: When the table carries keypoint columns and no complete
@@ -581,8 +583,43 @@ def keypoint_heading_angles(
     tx = df[tail_x].to_numpy(dtype=np.float64)
     ty = df[tail_y].to_numpy(dtype=np.float64)
     valid = np.isfinite(nx) & np.isfinite(ny) & np.isfinite(tx) & np.isfinite(ty)
+    angles[~valid] = np.nan
     angles[valid] = np.arctan2(ny[valid] - ty[valid], nx[valid] - tx[valid])
     return angles
+
+
+def fill_missing_headings(
+    angles: npt.NDArray[np.float64],
+) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.bool_]]:
+    """Give each row without a heading the heading of the nearest row with one.
+
+    A crop is turned by its row's heading and moved along it by the center
+    offset. A row whose heading is missing takes its nearest neighbor's, the
+    earlier one on a tie, so the crop keeps facing the way the animal faced and
+    is not cut unrotated beside it.
+
+    Args:
+        angles: The heading of each row in radians, NaN where it is missing, in
+            frame order.
+
+    Returns:
+        The filled headings, and whether each row has one. Only when no row has
+        a heading is a row left without one: its heading is then 0, so the crop
+        is unrotated, and the center offset is not applied.
+    """
+    n = len(angles)
+    finite = np.isfinite(angles)
+    if finite.all():
+        return angles, finite
+    if not finite.any():
+        return np.zeros(n, dtype=np.float64), finite
+    known = np.flatnonzero(finite)
+    rows = np.arange(n)
+    after = np.searchsorted(known, rows)
+    left = known[np.clip(after - 1, 0, len(known) - 1)]
+    right = known[np.clip(after, 0, len(known) - 1)]
+    nearest = np.where(np.abs(rows - left) <= np.abs(right - rows), left, right)
+    return angles[nearest].astype(np.float64), np.ones(n, dtype=bool)
 
 
 def keypoint_center(

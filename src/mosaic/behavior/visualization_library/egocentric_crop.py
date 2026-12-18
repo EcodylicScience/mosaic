@@ -73,6 +73,7 @@ from .helpers import (
     create_video_writer,
     infer_angle_degrees,
     keypoint_center,
+    fill_missing_headings,
     keypoint_heading_angles,
     named_files_exist,
     safe_crop_with_padding,
@@ -142,7 +143,7 @@ class EgocentricCrop:
     category = "media"
     costly_fit = True  # a superseded-run cleanup keeps its runs
     name = "egocentric-crop"
-    version = "0.3"
+    version = "0.4"
     parallelizable = False  # Video I/O is sequential
     scope_dependent = False
     relates: RelatesLevel = "none"
@@ -426,8 +427,9 @@ class EgocentricCrop:
         Returns:
             Three arrays indexed by the row order of *df_target*:
 
-            - ``angles``: heading in radians (0 = facing +x). 0.0 where invalid
-              or not applicable (no pose points, no angle column).
+            - ``angles``: heading in radians (0 = facing +x). A row without one
+              takes its nearest row's; 0.0 when no row has one, or not
+              applicable (no pose points, no angle column).
             - ``cx``, ``cy``: center in pixel coords, with ``center_offset_px``
               shift applied along the heading direction. NaN where the center
               cannot be determined.
@@ -444,11 +446,7 @@ class EgocentricCrop:
         angles = np.zeros(n, dtype=np.float64)
         if p.angle_col and p.angle_col in df_target.columns:
             raw = df_target[p.angle_col].to_numpy(dtype=np.float64)
-            valid = np.isfinite(raw)
-            if angle_is_degrees:
-                angles[valid] = np.radians(raw[valid])
-            else:
-                angles[valid] = raw[valid]
+            angles = np.radians(raw) if angle_is_degrees else raw.copy()
         elif p.rotate_to_heading or p.center_offset_px != 0.0:
             # A centroid-only tracker reports no body axis. Leave the angles at
             # zero, which is "unrotated" -- the crop is still centered
@@ -458,6 +456,9 @@ class EgocentricCrop:
             angles = keypoint_heading_angles(
                 df_target, p.pose, p.heading_points, who=self.name
             )
+        # A row without a heading takes its nearest row's, so its crop is neither
+        # cut unrotated nor moved along +x by the center offset.
+        angles, has_heading = fill_missing_headings(angles)
 
         # --- Centers ---
         mode = p.center_mode
@@ -517,9 +518,8 @@ class EgocentricCrop:
 
         # Apply offset along heading direction (positive = forward / toward head)
         if p.center_offset_px != 0.0:
-            finite_a = np.isfinite(angles)
-            cx[finite_a] += np.cos(angles[finite_a]) * p.center_offset_px
-            cy[finite_a] += np.sin(angles[finite_a]) * p.center_offset_px
+            cx[has_heading] += np.cos(angles[has_heading]) * p.center_offset_px
+            cy[has_heading] += np.sin(angles[has_heading]) * p.center_offset_px
 
         return angles, cx, cy
 

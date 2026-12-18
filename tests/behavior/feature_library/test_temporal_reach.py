@@ -269,6 +269,8 @@ def test_a_speed_declares_the_distance_it_reads(params: dict[str, object]) -> No
     "params",
     [
         {"interpolate_centroid": False, "savgol_window": 11},
+        {"interpolate_centroid": False, "savgol_window": 11, "median_window": 5},
+        {"interpolate_centroid": False, "median_window": 7},
         {
             "interpolate_centroid": False,
             "savgol_window": 3,

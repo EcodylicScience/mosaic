@@ -15,17 +15,22 @@ from __future__ import annotations
 
 import threading
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any, ClassVar, final
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Self, final
 
 import cv2
 import numpy as np
 import pandas as pd
 from mosaic.core.pipeline.feature_levels import RelatesLevel
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from mosaic.core.media.preprocess.appearance import apply_clahe, make_clahe, to_gray
 from mosaic.core.pipeline._utils import FeatureMeta, ResolvedScope
-from mosaic.core.pipeline.column_contract import Column, Provides, Requirement
+from mosaic.core.pipeline.column_contract import (
+    Column,
+    ParamColumn,
+    Provides,
+    Requirement,
+)
 from mosaic.core.pose_columns import (
     configured_pose_pairs,
     frame_keypoint_centroid,
@@ -71,6 +76,7 @@ from mosaic.behavior.visualization_library.helpers import (
     create_video_writer,
     infer_angle_degrees,
     keypoint_center,
+    fill_missing_headings,
     keypoint_heading_angles,
     named_files_exist,
     safe_crop_with_padding,
@@ -82,6 +88,24 @@ if TYPE_CHECKING:
 _CROP_BOTH_INDIVIDUALS_DESCRIPTION = (
     "Crop both individuals of each pair. False keeps only the first "
     "perspective, halving the output."
+)
+
+_CENTER_COLUMNS_DESCRIPTION = (
+    "An x and a y column, in pixels, that give the crop center on each row, "
+    "such as TRex's X#head and Y#head, in place of center_mode. Smooth them "
+    "with trajectory-smooth's position_columns for a steady crop. Unset, "
+    "center_mode chooses the center."
+)
+
+_CLAHE_TILE_PX_DESCRIPTION = (
+    "CLAHE tile side in pixels, in place of clahe_tile_grid_size. With "
+    "rotate_to_heading the region read before rotation (margin_factor times the "
+    "crop) is converted to gray when grayscale is set, then equalized with as "
+    "many tiles per side as this size fits, before it is rotated and cut, so "
+    "the equalization sees the animal's surroundings as on a whole frame. "
+    "Without rotate_to_heading the finished crop is equalized in tiles of this "
+    "size. Unset, the finished crop is equalized over clahe_tile_grid_size "
+    "tiles per side."
 )
 
 _OUTPUT_ROOT_DESCRIPTION = (
@@ -142,7 +166,7 @@ class InteractionCropPipeline:
     category = "media"
     costly_fit = True  # a superseded-run cleanup keeps its runs
     name = "interaction-crop-pipeline"
-    version = "0.4"
+    version = "0.5"
     parallelizable = True
     scope_dependent = False
     relates: RelatesLevel = "arena-aware"
@@ -163,6 +187,7 @@ class InteractionCropPipeline:
         Column(C.id_col),
         Column(C.frame_col),
         *CROP_CENTER_REQUIRES,
+        ParamColumn("center_columns"),
     )
     provides: ClassVar[Provides] = Provides(
         adds=(
@@ -235,6 +260,28 @@ class InteractionCropPipeline:
             float | None, Declared(OUTPUT_FPS_DESCRIPTION, unit="fps")
         ] = None
         output_root: Annotated[str | None, Declared(_OUTPUT_ROOT_DESCRIPTION)] = None
+        center_columns: Annotated[
+            tuple[str, str] | None, Declared(_CENTER_COLUMNS_DESCRIPTION)
+        ] = None
+        clahe_tile_px: Annotated[
+            int | None, Declared(_CLAHE_TILE_PX_DESCRIPTION, unit="px")
+        ] = None
+
+        @model_validator(mode="after")
+        def _check_center_and_tiles(self) -> Self:
+            """Refuse a center that two fields name, and a tile below 1 px."""
+            if self.center_columns is not None and self.center_mode != "default":
+                raise ValueError(
+                    "interaction-crop-pipeline: center_columns names the crop "
+                    f"center, which center_mode={self.center_mode!r} would also "
+                    "choose. Set one of them."
+                )
+            if self.clahe_tile_px is not None and self.clahe_tile_px < 1:
+                raise ValueError(
+                    f"interaction-crop-pipeline: clahe_tile_px is "
+                    f"{self.clahe_tile_px}; set at least 1 px, or leave it unset."
+                )
+            return self
 
     def __init__(
         self,
@@ -260,11 +307,23 @@ class InteractionCropPipeline:
         """
         clahe: cv2.CLAHE | None = getattr(self._clahes, "clahe", None)
         if clahe is None:
-            clahe = make_clahe(
-                self.params.clahe_clip_limit, self.params.clahe_tile_grid_size
-            )
+            p = self.params
+            grid = p.clahe_tile_grid_size
+            if p.clahe_tile_px is not None:
+                grid = max(1, round(self._clahe_side() / p.clahe_tile_px))
+            clahe = make_clahe(p.clahe_clip_limit, grid)
             self._clahes.clahe = clahe
         return clahe
+
+    def _clahe_side(self) -> int:
+        """The side of the image ``clahe_tile_px`` tiles: the pre-crop, or the crop."""
+        p = self.params
+        side = max(p.crop_size)
+        return int(side * p.margin_factor) if p.rotate_to_heading else side
+
+    def _equalizes_before_rotation(self) -> bool:
+        p = self.params
+        return p.use_clahe and p.clahe_tile_px is not None and p.rotate_to_heading
 
     # --- Dataset hooks ---
 
@@ -542,11 +601,7 @@ class InteractionCropPipeline:
         angles = np.zeros(n, dtype=np.float64)
         if p.angle_col and p.angle_col in df_target.columns:
             raw = df_target[p.angle_col].to_numpy(dtype=np.float64)
-            valid = np.isfinite(raw)
-            if angle_is_degrees:
-                angles[valid] = np.radians(raw[valid])
-            else:
-                angles[valid] = raw[valid]
+            angles = np.radians(raw) if angle_is_degrees else raw.copy()
         elif p.rotate_to_heading or p.center_offset_px != 0.0:
             # A centroid-only tracker reports no body axis. Leave the angles at
             # zero, which is "unrotated" -- the crop is still centered
@@ -556,10 +611,17 @@ class InteractionCropPipeline:
             angles = keypoint_heading_angles(
                 df_target, p.pose, p.heading_points, who=self.name
             )
+        # A row without a heading takes its nearest row's, so its crop is neither
+        # cut unrotated nor moved along +x by the center offset.
+        angles, has_heading = fill_missing_headings(angles)
 
         # --- Centers ---
         mode = p.center_mode
-        if mode == "default":
+        if p.center_columns is not None:
+            x_name, y_name = p.center_columns
+            cx = df_target[x_name].to_numpy(dtype=np.float64, copy=True)
+            cy = df_target[y_name].to_numpy(dtype=np.float64, copy=True)
+        elif mode == "default":
             # Paired, not two independently filtered lists: a `poseX3` whose
             # `poseY3` is missing used to shorten one stack and not the other,
             # silently averaging keypoint 3's x against keypoint 4's y.
@@ -601,9 +663,8 @@ class InteractionCropPipeline:
 
         # Apply offset
         if p.center_offset_px != 0.0:
-            finite_a = np.isfinite(angles)
-            cx[finite_a] += np.cos(angles[finite_a]) * p.center_offset_px
-            cy[finite_a] += np.sin(angles[finite_a]) * p.center_offset_px
+            cx[has_heading] += np.cos(angles[has_heading]) * p.center_offset_px
+            cy[has_heading] += np.sin(angles[has_heading]) * p.center_offset_px
 
         return angles, cx, cy
 
@@ -648,6 +709,11 @@ class InteractionCropPipeline:
                 (pre_crop_size, pre_crop_size),
                 pad_value=p.background_color,
             )
+            if self._equalizes_before_rotation():
+                if p.grayscale:
+                    pre_crop = to_gray(pre_crop)
+                    n_channels = 1
+                pre_crop = apply_clahe(pre_crop, self._clahe())
             pre_center = (pre_crop_size / 2.0, pre_crop_size / 2.0)
             M = cv2.getRotationMatrix2D(pre_center, angle_deg, 1.0)
             bv = (p.background_color,) * (n_channels if n_channels > 1 else 1)
@@ -698,7 +764,7 @@ class InteractionCropPipeline:
             crop = to_gray(crop)
 
         # CLAHE (one object per thread, reused across frames)
-        if p.use_clahe:
+        if p.use_clahe and not self._equalizes_before_rotation():
             crop = apply_clahe(crop, self._clahe())
 
         return crop

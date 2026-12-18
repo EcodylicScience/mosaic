@@ -240,3 +240,112 @@ def test_the_temporal_reach_states_that_it_counts_rows() -> None:
     doc = TrajectorySmooth.temporal_reach.__doc__ or ""
     assert "rows" in doc.lower()
     assert "consecutive frames" not in doc
+
+
+def _heading_track(angle: list[float]) -> pd.DataFrame:
+    df = _track([0.0] * len(angle))
+    df["ANGLE"] = np.asarray(angle, dtype=float)
+    return df
+
+
+def test_a_heading_that_crosses_pi_is_smoothed_as_the_small_turn_it_is() -> None:
+    # Alternating just either side of the seam: averaged as numbers it reads 0,
+    # the opposite heading.
+    seam = [np.pi - 0.05, -np.pi + 0.05] * 10
+    out = TrajectorySmooth(
+        params={
+            "speed_threshold": None,
+            "savgol_window": 5,
+            "savgol_polyorder": 2,
+            "median_window": 3,
+            "angle_columns": ["ANGLE"],
+        }
+    ).apply(_heading_track(seam))
+
+    assert (np.abs(out["ANGLE"].to_numpy()) > np.pi - 0.06).all()
+
+
+def test_a_missing_heading_is_filled_along_the_shorter_turn() -> None:
+    out = TrajectorySmooth(
+        params={
+            "speed_threshold": None,
+            "interpolate_pose": True,
+            "angle_columns": ["ANGLE"],
+        }
+    ).apply(_heading_track([3.0, NAN, -3.0]))
+
+    filled = float(out["ANGLE"].iloc[1])
+    assert abs(filled) == pytest.approx(np.pi)
+    assert out["ANGLE"].iloc[[0, 2]].tolist() == pytest.approx([3.0, -3.0])
+
+
+def test_without_interpolate_pose_a_missing_heading_stays_missing() -> None:
+    out = TrajectorySmooth(
+        params={"speed_threshold": None, "angle_columns": ["ANGLE"]}
+    ).apply(_heading_track([3.0, NAN, -3.0]))
+
+    assert np.isnan(out["ANGLE"].iloc[1])
+
+
+def test_an_angle_column_not_named_passes_through() -> None:
+    angle = [0.1, 2.0, 0.1, 2.0, 0.1, 2.0, 0.1]
+    out = TrajectorySmooth(
+        params={"speed_threshold": None, "savgol_window": 5, "median_window": 3}
+    ).apply(_heading_track(angle))
+
+    assert out["ANGLE"].tolist() == angle
+
+
+def test_the_running_median_removes_a_one_row_spike() -> None:
+    x = [0.0] * 5 + [100.0] + [0.0] * 5
+    out = TrajectorySmooth(params={"speed_threshold": None, "median_window": 3}).apply(
+        _track(x)
+    )
+
+    assert out["X"].tolist() == [0.0] * 11
+
+
+def test_position_columns_are_filled_and_smoothed_as_a_keypoint() -> None:
+    df = _track([0.0] * 7)
+    df["X#head"] = [0.0, 1.0, NAN, 3.0, 90.0, 5.0, 6.0]
+    df["Y#head"] = [0.0] * 7
+    out = TrajectorySmooth(
+        params={
+            "speed_threshold": None,
+            "interpolate_pose": True,
+            "median_window": 3,
+            "position_columns": ["X#head", "Y#head"],
+        }
+    ).apply(df)
+
+    assert out["X#head"].tolist() == pytest.approx([0.5, 1.0, 2.0, 3.0, 5.0, 6.0, 5.5])
+
+
+def test_the_smoothing_extras_enter_the_run_identity_only_when_set() -> None:
+    unset = TrajectorySmooth.Params().identity_dump()
+    set_ = TrajectorySmooth.Params(
+        angle_columns=("ANGLE",),
+        position_columns=("X#head", "Y#head"),
+        median_window=11,
+    ).identity_dump()
+
+    extras = {"angle_columns", "position_columns", "median_window"}
+    assert extras.isdisjoint(unset)
+    assert extras <= set(set_)
+
+
+@pytest.mark.parametrize(
+    ("params", "message"),
+    [
+        ({"median_window": 0}, "median_window is 0"),
+        (
+            {"angle_columns": ["A"], "position_columns": ["A", "B"]},
+            "A named twice",
+        ),
+    ],
+)
+def test_the_smoothing_extras_refuse_a_window_below_one_and_a_repeated_column(
+    params: dict[str, object], message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        _ = TrajectorySmooth(params=params)

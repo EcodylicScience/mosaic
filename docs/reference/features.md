@@ -831,6 +831,9 @@ Per-sequence feature that smooths and interpolates trajectory positions.
 | `savgol_window` | `integer` \| `None` | `null` |  | Unset, no Savitzky-Golay smoothing is applied. Set, smooths centroid and pose positions regardless of the interpolation settings, for an id with at least this many rows. Must exceed savgol_polyorder. An odd value keeps the filter window centered. Rows, not seconds, and the filter assumes evenly spaced rows: on a table with uneven time steps the window spans uneven time and the run warns. Run resample-tracks first for even spacing. [frames] |
 | `savgol_polyorder` | `integer` | `2` |  | The polynomial order of the Savitzky-Golay filter. |
 | `long_run_frames` | `integer` | `30` |  | A filled centroid run of more rows than this is marked long_interp. Rows, not seconds: on a table with uneven time steps a run of this length spans uneven time. [frames] |
+| `angle_columns` | list of `string` | `[]` |  | Angle columns, in radians, smoothed on their unit vector so a heading that crosses +-pi is smoothed as the small turn it is: the running median and the Savitzky-Golay filter act on the cosine and the sine, and the angle is read back wrapped to (-pi, pi]. With interpolate_pose a missing or bad row is filled first, along the shorter turn between the nearest good rows. Empty, every angle column passes through unchanged. [rad] |
+| `position_columns` | tuple of (`string`, `string`) \| `None` | `null` |  | One more x and y column pair, in the unit of the pose keypoints, filled and smoothed as the keypoints are: filled with interpolate_pose, then the running median and the Savitzky-Golay filter. For a tracker's extra point, such as TRex's X#head and Y#head. Unset, those columns pass through unchanged. |
+| `median_window` | `integer` \| `None` | `null` |  | Unset, no running median is applied. Set, a centered running median over this many rows removes short spikes from the centroid, the pose keypoints, position_columns and angle_columns before the Savitzky-Golay filter. The median reads only the finite rows of its window. An odd value keeps the window centered. Rows, not seconds. [frames] |
 
 ### `visual-network`
 
@@ -2581,7 +2584,7 @@ XGBoost behavior classifier as a pipeline feature.
 
 ### `egocentric-crop`
 
-Version `0.3` &middot; `mosaic.behavior.visualization_library.egocentric_crop.EgocentricCrop` &middot; Track spaces `image_px`, `plane_cm`
+Version `0.4` &middot; `mosaic.behavior.visualization_library.egocentric_crop.EgocentricCrop` &middot; Track spaces `image_px`, `plane_cm`
 
 Generate egocentric (animal-centered) video crops.
 
@@ -2624,7 +2627,7 @@ Generate egocentric (animal-centered) video crops.
 
 ### `interaction-crop-pipeline`
 
-Version `0.4` &middot; `mosaic.behavior.visualization_library.interaction_crop.InteractionCropPipeline` &middot; Track spaces `image_px`, `plane_cm`
+Version `0.5` &middot; `mosaic.behavior.visualization_library.interaction_crop.InteractionCropPipeline` &middot; Track spaces `image_px`, `plane_cm`
 
 Generate egocentric crop videos for detected interaction segments.
 
@@ -2650,6 +2653,8 @@ Generate egocentric crop videos for detected interaction segments.
 | `crop_both_individuals` | `boolean` | `true` |  | Crop both individuals of each pair. False keeps only the first perspective, halving the output. |
 | `output_fps` | `number` \| `None` | `null` |  | Output video frame rate. Unset, uses the source video frame rate. [fps] |
 | `output_root` | `string` \| `None` | `null` |  | Directory the crops are written to. Unset, the crops go to the run root, or to media/interaction_crops/ when the feature runs outside run_feature. |
+| `center_columns` | tuple of (`string`, `string`) \| `None` | `null` |  | An x and a y column, in pixels, that give the crop center on each row, such as TRex's X#head and Y#head, in place of center_mode. Smooth them with trajectory-smooth's position_columns for a steady crop. Unset, center_mode chooses the center. |
+| `clahe_tile_px` | `integer` \| `None` | `null` |  | CLAHE tile side in pixels, in place of clahe_tile_grid_size. With rotate_to_heading the region read before rotation (margin_factor times the crop) is converted to gray when grayscale is set, then equalized with as many tiles per side as this size fits, before it is rotated and cut, so the equalization sees the animal's surroundings as on a whole frame. Without rotate_to_heading the finished crop is equalized in tiles of this size. Unset, the finished crop is equalized over clahe_tile_grid_size tiles per side. [px] |
 
 ??? note "`PoseConfig`"
 

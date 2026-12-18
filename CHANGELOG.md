@@ -8,6 +8,30 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: crops steadied by smoothed headings and head points
+
+`interaction-crop-pipeline` goes from `0.4` to `0.5` (default golden `0.4-33c0805241` to
+`0.5-1699be5896`) and `egocentric-crop` from `0.3` to `0.4` (both goldens keep their
+hash), so every crop run id moves, and with `egocentric-crop` the identity models
+trained on its crops. `trajectory-smooth` keeps `0.4` and every run id: its new params
+enter the identity only when set. Every other golden line is unchanged.
+
+- Fixed: a crop row whose heading is missing takes the heading of the nearest row
+  with one, in both crop features. Before, it was cut unrotated and its center offset
+  was still applied, along +x. A run with no heading anywhere stays unrotated, and
+  its center offset, applied along +x before, is no longer applied.
+- Added: `trajectory-smooth` takes `angle_columns`, angle columns in radians filled
+  (with `interpolate_pose`) along the shorter turn and smoothed on their unit vector,
+  so a heading crossing +-pi is no jump; `position_columns`, one more x and y pair
+  filled and smoothed as a keypoint, such as TRex's `X#head`/`Y#head`; and
+  `median_window`, a running median before the Savitzky-Golay filter. Its
+  `temporal_reach` adds half the median window.
+- Added: `interaction-crop-pipeline` takes `center_columns`, two columns that give the
+  crop center (with `center_mode: default`), and `clahe_tile_px`, which equalizes in
+  tiles of that many pixels, in place of `clahe_tile_grid_size` tiles: with
+  `rotate_to_heading`, the region read before rotation, and otherwise the finished
+  crop.
+
 ## Unreleased: an overlay entry with refused ground truth fails alone
 
 No feature changes version and no run id moves. Every golden line is unchanged.

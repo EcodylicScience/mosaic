@@ -2,11 +2,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, ClassVar, final
+from typing import Annotated, ClassVar, Self, final, override
 
 import numpy as np
 import numpy.typing as npt
 import pandas as pd
+from pydantic import model_validator
 from scipy.signal import savgol_filter
 
 from mosaic.core.pipeline.feature_levels import RelatesLevel
@@ -14,6 +15,7 @@ from mosaic.core.individuals import iter_individuals
 from mosaic.core.pipeline.column_contract import (
     ORDER_COLUMN,
     Column,
+    ParamColumn,
     ParamIs,
     Provides,
     Requirement,
@@ -118,6 +120,74 @@ def _fill_on_axis(
     return np.interp(axis, axis[finite], values[finite])
 
 
+def _fill_angle_on_axis(
+    values: npt.NDArray[np.float64], axis: npt.NDArray[np.float64]
+) -> npt.NDArray[np.float64]:
+    """Replace the non-finite angles of *values* (radians) by interpolation on *axis*.
+
+    The finite angles are unwrapped first, so a gap is bridged along the shorter
+    turn and never across the +-pi seam. The result is wrapped to ``(-pi, pi]``
+    where it was filled and left unchanged elsewhere. An angle before the first or
+    after the last finite one takes that finite value. Without a finite angle
+    nothing is filled.
+    """
+    finite = np.isfinite(values)
+    if not finite.any() or finite.all():
+        return values
+    unwrapped = np.unwrap(values[finite])
+    filled = np.interp(axis, axis[finite], unwrapped)
+    out = values.copy()
+    out[~finite] = np.angle(np.exp(1j * filled[~finite]))
+    return out
+
+
+def _median_with_nan(
+    arr: npt.NDArray[np.float64], window: int
+) -> npt.NDArray[np.float64]:
+    """A centered running median over *window* rows that leaves non-finite rows alone.
+
+    The median of a window reads only its finite values, so a missing row neither
+    spreads nor counts. A window whose values are all missing gives the row's
+    own value.
+    """
+    finite = np.isfinite(arr)
+    if not finite.any():
+        return arr
+    smoothed = (
+        pd.Series(arr)
+        .rolling(window, center=True, min_periods=1)
+        .median()
+        .to_numpy(dtype=np.float64, copy=True)
+    )
+    smoothed[~finite] = np.nan
+    return smoothed
+
+
+def _smooth_angle(
+    angle: npt.NDArray[np.float64],
+    median_window: int | None,
+    savgol_window: int | None,
+    polyorder: int,
+) -> npt.NDArray[np.float64]:
+    """Smooth an angle series (radians) on its unit vector, and wrap to ``(-pi, pi]``.
+
+    The cosine and sine are each filtered (running median, then Savitzky-Golay)
+    and the angle is read back with ``atan2``, so a heading that crosses the +-pi
+    seam is smoothed as the small turn it is. A non-finite angle stays missing.
+    """
+    finite = np.isfinite(angle)
+    cos, sin = np.cos(angle), np.sin(angle)
+    if median_window is not None:
+        cos = _median_with_nan(cos, median_window)
+        sin = _median_with_nan(sin, median_window)
+    if savgol_window is not None:
+        cos = _savgol_with_nan(cos, savgol_window, polyorder)
+        sin = _savgol_with_nan(sin, savgol_window, polyorder)
+    out = np.arctan2(sin, cos)
+    out[~finite] = np.nan
+    return out
+
+
 def _savgol_with_nan(arr: np.ndarray, window: int, polyorder: int) -> np.ndarray:
     """Apply Savitzky-Golay filter, handling NaN/inf values."""
     bad = ~np.isfinite(arr)
@@ -170,6 +240,31 @@ _SAVGOL_WINDOW_DESCRIPTION = (
 
 _SAVGOL_POLYORDER_DESCRIPTION = "The polynomial order of the Savitzky-Golay filter."
 
+_ANGLE_COLUMNS_DESCRIPTION = (
+    "Angle columns, in radians, smoothed on their unit vector so a heading "
+    "that crosses +-pi is smoothed as the small turn it is: the running median "
+    "and the Savitzky-Golay filter act on the cosine and the sine, and the angle "
+    "is read back wrapped to (-pi, pi]. With interpolate_pose a missing or bad "
+    "row is filled first, along the shorter turn between the nearest good rows. "
+    "Empty, every angle column passes through unchanged."
+)
+
+_POSITION_COLUMNS_DESCRIPTION = (
+    "One more x and y column pair, in the unit of the pose keypoints, filled "
+    "and smoothed as the keypoints are: filled with interpolate_pose, then the "
+    "running median and the Savitzky-Golay filter. For a tracker's extra point, "
+    "such as TRex's X#head and Y#head. Unset, those columns pass through "
+    "unchanged."
+)
+
+_MEDIAN_WINDOW_DESCRIPTION = (
+    "Unset, no running median is applied. Set, a centered running median over "
+    "this many rows removes short spikes from the centroid, the pose keypoints, "
+    "position_columns and angle_columns before the Savitzky-Golay filter. The "
+    "median reads only the finite rows of its window. An odd value keeps the "
+    "window centered. Rows, not seconds."
+)
+
 _LONG_RUN_FRAMES_DESCRIPTION = (
     "A filled centroid run of more rows than this is marked long_interp. "
     "Rows, not seconds: on a table with uneven time steps a run of this length "
@@ -206,8 +301,11 @@ class TrajectorySmooth:
          Unbridgeable runs are filled too, so features that need
          continuous positions still run; a reduction to per-individual
          metrics excludes them through its ``exclude_cols``.
-      4. Savgol smoothing: apply savgol_filter to centroid X/Y and all
-         pose columns (always, regardless of interpolation flags).
+      4. Smoothing: with ``median_window``, a centered running median over
+         the centroid, the pose keypoints, ``position_columns`` and
+         ``angle_columns``; then savgol_filter on the same columns (always,
+         regardless of interpolation flags). An angle column is filled and
+         smoothed on its unit vector, so the +-pi seam is no jump.
 
     Output is the full track DataFrame with smoothed positions replacing
     originals, plus these columns:
@@ -252,6 +350,8 @@ class TrajectorySmooth:
         Column(COLUMNS.id_col),
         ORDER_COLUMN,
         When(Column(COLUMNS.time_col), (ParamIs("speed_threshold"),)),
+        ParamColumn("angle_columns"),
+        ParamColumn("position_columns"),
     )
     provides: ClassVar[Provides] = Provides(
         passthrough=True,
@@ -281,6 +381,44 @@ class TrajectorySmooth:
         long_run_frames: Annotated[
             int, Declared(_LONG_RUN_FRAMES_DESCRIPTION, unit="frames")
         ] = 30
+        angle_columns: Annotated[
+            tuple[str, ...], Declared(_ANGLE_COLUMNS_DESCRIPTION, unit="rad")
+        ] = ()
+        position_columns: Annotated[
+            tuple[str, str] | None, Declared(_POSITION_COLUMNS_DESCRIPTION)
+        ] = None
+        median_window: Annotated[
+            int | None, Declared(_MEDIAN_WINDOW_DESCRIPTION, unit="frames")
+        ] = None
+
+        @model_validator(mode="after")
+        def _check_named_columns(self) -> Self:
+            """Refuse a window below 1 and a column named twice."""
+            if self.median_window is not None and self.median_window < 1:
+                raise ValueError(
+                    f"trajectory-smooth: median_window is {self.median_window}; "
+                    "set at least 1 row, or leave it unset."
+                )
+            named = [*self.angle_columns, *(self.position_columns or ())]
+            repeated = sorted({c for c in named if named.count(c) > 1})
+            if repeated:
+                raise ValueError(
+                    f"trajectory-smooth: {', '.join(repeated)} named twice across "
+                    "angle_columns and position_columns. Name each column once."
+                )
+            return self
+
+        @override
+        def identity_dump(self) -> dict[str, object]:
+            """The hashed params, less the smoothing extras while they are unset.
+
+            A run that sets none of ``angle_columns``, ``position_columns`` and
+            ``median_window`` has the identity it had before they existed.
+            """
+            return self.drop_at_default(
+                super().identity_dump(),
+                ("angle_columns", "position_columns", "median_window"),
+            )
 
     def __init__(
         self,
@@ -299,7 +437,8 @@ class TrajectorySmooth:
         A bad or missing frame is filled from the nearest good frames, however far
         away they are, so no param bounds an interpolating run. Without
         interpolation a row reads the Savitzky-Golay window (``savgol_window // 2``
-        rows, centered) and, for ``bad_frame``, a displacement flag expanded by
+        rows, centered), after it the running median (``median_window // 2``
+        rows more), and, for ``bad_frame``, a displacement flag expanded by
         ``expand_frames`` (the speed of a frame reads one further back). Near a
         sequence's ends the filter fits its first or last window, which reaches
         further and is not counted. The reach counts rows, which are consecutive
@@ -311,9 +450,8 @@ class TrajectorySmooth:
         reach = 0
         if params.speed_threshold is not None:
             reach = params.expand_frames + 1
-        if params.savgol_window is not None:
-            reach = max(reach, params.savgol_window // 2)
-        return reach
+        smoothing = (params.savgol_window or 1) // 2 + (params.median_window or 1) // 2
+        return max(reach, smoothing)
 
     def load_state(
         self,
@@ -341,7 +479,12 @@ class TrajectorySmooth:
         order_col = resolve_order_col(df)
         # Sorting first orders the individuals by their first row in time.
         df = df.sort_values(order_col).reset_index(drop=True)
+        named = [*p.angle_columns, *(p.position_columns or ())]
+        if named:
+            ensure_columns(df, named)
         pose_pairs = pose_column_pairs(df.columns)
+        if p.position_columns is not None:
+            pose_pairs = [*pose_pairs, p.position_columns]
         warn_if_table_irregular(df, self.name)
 
         out_parts = [
@@ -440,6 +583,32 @@ class TrajectorySmooth:
                 sub.loc[bad, py_col] = np.nan
                 for col in (px_col, py_col):
                     sub[col] = _fill_on_axis(sub[col].to_numpy(dtype=float), axis)
+
+        # --- Step 4b: Interpolation (angles), along the shorter turn ---
+        for angle_col in p.angle_columns:
+            values = sub[angle_col].to_numpy(dtype=float, copy=True)
+            if p.interpolate_pose:
+                values[bad] = np.nan
+                values = _fill_angle_on_axis(values, axis)
+            savgol = (
+                p.savgol_window
+                if p.savgol_window is not None and n >= p.savgol_window
+                else None
+            )
+            sub[angle_col] = _smooth_angle(
+                values, p.median_window, savgol, p.savgol_polyorder
+            )
+
+        # --- Step 5a: Running median ---
+        if p.median_window is not None:
+            median_cols = [*pose_pairs]
+            if x_col in sub.columns and y_col in sub.columns:
+                median_cols.append((x_col, y_col))
+            for pair in median_cols:
+                for col in pair:
+                    sub[col] = _median_with_nan(
+                        sub[col].to_numpy(dtype=float), p.median_window
+                    )
 
         # --- Step 5: Savgol smoothing ---
         if p.savgol_window is not None and n >= p.savgol_window:
