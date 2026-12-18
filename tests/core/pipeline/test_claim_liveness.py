@@ -53,7 +53,9 @@ from mosaic.runlog import LIVENESS_STALE_INTERVALS
 from tests.helpers import (
     UNREAD_CLAIM,
     failing_claim_reads,
+    live_taker_of,
     make_dataset,
+    taker_of,
     unwaited_claim_reads,
     write_run_log,
 )
@@ -831,6 +833,23 @@ def test_the_trex_slot_stays_with_a_live_holder(
 
     assert claim_slot(ds, ctx, slot, idle_seconds=1800.0) is None
     assert _tokens(slot) == []
+
+
+def test_a_live_process_of_another_execution_reads_live_beside_a_process_claim(
+    ds: Dataset, ctx: JobContext, tmp_path: Path
+) -> None:
+    holder = _marker(ctx.execution_id, host=HERE, pid=os.getpid(), boot_id=BOOT)
+
+    def state(marker: InflightMarker) -> InflightState:
+        return inflight_state(
+            marker,
+            work_dir=tmp_path / "claimed",
+            run_log_base=ds.base_dir,
+            execution_id=ctx.execution_id,
+        )
+
+    assert state(live_taker_of(holder)) == "live"
+    assert state(taker_of(holder)) == "dead", "another process of this id is over"
 
 
 # --- Sweep ------------------------------------------------------------------

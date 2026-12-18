@@ -53,7 +53,7 @@ from tests.helpers import (
     make_dataset,
     observed,
     renewed_while_silent,
-    taken_by_another_process,
+    taken_by_a_live_process,
     wait_until,
     write_media_index,
 )
@@ -842,7 +842,7 @@ def test_a_slot_taken_during_its_conversion_is_left_to_its_taker(
     def take(*_args: object, **_kwargs: object) -> None:
         if not takers:
             slot = slot_of(ds)
-            takers.append(taken_by_another_process(slot, holder_on_disk(slot)))
+            takers.append(taken_by_a_live_process(slot, holder_on_disk(slot)))
 
     def take_for_the_slot(work_dir: Path, marker: PhaseMarker) -> None:
         if work_dir.name == "uid-vid1":
@@ -903,7 +903,7 @@ def test_the_timer_stops_the_conversion_of_a_slot_that_was_taken(
 
     def take_and_wait(out: Path) -> None:
         slot = out.parent
-        _ = taken_by_another_process(slot, holder_on_disk(slot))
+        _ = taken_by_a_live_process(slot, holder_on_disk(slot))
         check = trex.convert_kwargs[-1]["cancel_check"]
         assert callable(check)
         stopped.append(wait_until(lambda: bool(check())))
@@ -942,7 +942,7 @@ def test_a_slot_taken_while_a_conversion_is_adopted_is_left_to_its_taker(
 
     def take(*_args: object, **_kwargs: object) -> None:
         slot = next(ds.get_root(CONVERT_KIND).rglob("uid-vid1"))
-        takers.append(taken_by_another_process(slot, holder_on_disk(slot)))
+        takers.append(taken_by_a_live_process(slot, holder_on_disk(slot)))
 
     def take_for_the_slot(work_dir: Path, marker: PhaseMarker) -> None:
         if work_dir.name == "uid-vid1":

@@ -22,6 +22,7 @@ import mosaic.core.pipeline.markers as markers
 from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline.entry_claim import EXPORT_CLAIMS_DIRECTORY, EntryHold
 from mosaic.core.pipeline.run_log import read_runs, run_log_dir
+from mosaic.runlog import now_iso
 from mosaic.core.pipeline.markers import (
     InflightMarker,
     new_inflight,
@@ -45,7 +46,9 @@ __all__ = [
     "failing_claim_reads",
     "held_by_this_process",
     "holder_on_disk",
+    "live_taker_of",
     "renewed_while_silent",
+    "taken_by_a_live_process",
     "taken_by_another_process",
     "taker_of",
     "unwaited_claim_reads",
@@ -86,9 +89,27 @@ def failing_claim_reads(
 
 
 def taker_of(holder: InflightMarker) -> InflightMarker:
-    """The claim of another process of the holder's execution id."""
+    """The claim of another process of the holder's execution id, begun now.
+
+    Its pid is the holder's plus one, which names no process that runs.
+    """
+    return holder.model_copy(update={"pid": holder.pid + 1, "started_at": now_iso()})
+
+
+def live_taker_of(holder: InflightMarker) -> InflightMarker:
+    """The claim of another execution on a process that really runs, begun now.
+
+    The process is this one's parent, which began before the claim and ends after
+    the test. The execution id is ``TAKER``, so no rule that reads another process
+    of this execution id (which reads ``dead`` while this process holds that id's
+    process claim) applies to it.
+    """
     return holder.model_copy(
-        update={"pid": holder.pid + 1, "started_at": "2026-12-18T11:00:00+00:00"}
+        update={
+            "execution_id": "TAKER",
+            "pid": os.getppid(),
+            "started_at": now_iso(),
+        }
     )
 
 
@@ -99,6 +120,17 @@ def taken_by_another_process(work_dir: Path, holder: InflightMarker) -> Inflight
         The taker's claim, which now stands on *work_dir*.
     """
     taker = taker_of(holder)
+    assert take_over(work_dir, holder, taker) == "mine"
+    return taker
+
+
+def taken_by_a_live_process(work_dir: Path, holder: InflightMarker) -> InflightMarker:
+    """Let a live process of another execution take the holder's claim, through a token.
+
+    Returns:
+        The taker's claim (:func:`live_taker_of`), which now stands on *work_dir*.
+    """
+    taker = live_taker_of(holder)
     assert take_over(work_dir, holder, taker) == "mine"
     return taker
 
