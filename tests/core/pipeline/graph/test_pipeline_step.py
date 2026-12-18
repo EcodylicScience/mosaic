@@ -64,7 +64,7 @@ from mosaic.core.pipeline.entry_claim import RunRootHeld
 from mosaic.core.pipeline.job import Cancelled
 from mosaic.core.pipeline.parallelism import ParallelSettings
 from mosaic.core.pipeline.ops import registered_op
-from mosaic.core.pipeline.refusal import REFUSED_EXIT_CODE, ToolUnavailable
+from mosaic.core.pipeline.refusal import REFUSED_EXIT_CODE, Refusal, ToolUnavailable
 from mosaic.core.pipeline.tracking_roots import ToolCodecError
 from mosaic.core.scope import Scope
 from mosaic.core.pipeline.gpu_lease import GPU_CARD_VAR
@@ -174,9 +174,15 @@ def test_a_step_pins_its_parent_from_that_parent_s_run_log(
     [
         (Cancelled(), 0),
         (RunRootHeld("another execution is fitting it", held=None), 0),
+        (
+            Refusal(
+                "another process runs this execution id", reason="execution_running"
+            ),
+            0,
+        ),
         (RuntimeError("the feature failed"), 1),
     ],
-    ids=["cancelled", "held", "failed"],
+    ids=["cancelled", "held", "running", "failed"],
 )
 def test_a_cancelled_or_contended_feature_step_is_not_counted_as_a_step_failure(
     tracked: Dataset,

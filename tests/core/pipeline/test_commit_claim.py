@@ -32,6 +32,7 @@ from mosaic.core.pipeline.index_commit import forget_pending, read_index_frame
 from mosaic.core.pipeline.markers import (
     InflightMarker,
     current_boot_id,
+    process_claim_name,
     read_inflight,
     write_inflight,
 )
@@ -187,6 +188,14 @@ def _killed_commit(
     return seen[0]
 
 
+def _with_process_claim(ds: Dataset, left: InflightMarker) -> None:
+    """Leave the process claim of the commit's id beside the batch claim, as the
+    killed commit's job held it."""
+    write_inflight(
+        ds.base_dir / ".mosaic" / "runs", left, claim_name=process_claim_name(COMMIT)
+    )
+
+
 def _keys(ds: Dataset) -> list[str]:
     frame = read_index_frame(ds.base_dir / INDEX_NAME)
     return [str(key) for key in frame["key"]]
@@ -311,6 +320,60 @@ def test_a_commit_on_another_host_that_is_alive_is_held_past_its_claim_expiry(
     )
 
     _restart_is_held(ds, written)
+
+
+# --- the process claim of the killed commit's job --------------------------
+
+
+def test_a_restart_takes_the_process_claim_a_killed_commit_left_on_the_same_host(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    written = _written(ds)
+    gone = _Process(HERE, exited_pid(), current_boot_id())
+    left = _killed_commit(
+        ds,
+        monkeypatch,
+        written,
+        gone,
+        lines=[_started(gone, _ago(5)), _line("alive", _ago(1))],
+    )
+    _with_process_claim(
+        ds,
+        left.model_copy(
+            update={"host": gone.host, "pid": gone.pid, "boot_id": gone.boot_id}
+        ),
+    )
+
+    _restart_finishes(ds, written)
+
+
+def test_a_restart_takes_the_process_claim_a_killed_commit_left_on_another_host_after_the_window(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    written = _written(ds)
+    process = _on_another_host()
+    left = _killed_commit(
+        ds,
+        monkeypatch,
+        written,
+        process,
+        lines=[
+            _started(process, _ago(WINDOW + 3600)),
+            _line("alive", _ago(WINDOW + 30)),
+        ],
+    )
+    _with_process_claim(
+        ds,
+        left.model_copy(
+            update={
+                "host": process.host,
+                "pid": process.pid,
+                "boot_id": process.boot_id,
+            }
+        ),
+    )
+
+    _restart_finishes(ds, written)
 
 
 # --- a commit killed between its claim and its started ---------------------

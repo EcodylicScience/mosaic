@@ -1430,6 +1430,11 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
   for the holder that `detail` names to end (`mosaic runs` lists it), then rerun, which
   reuses its result. Run `mosaic release` only for a holder that is dead, and never
   delete the claim marker by hand.
+- Reason `execution_running`: another process is running the same `--execution-id`.
+  The job waited the liveness window for it, wrote nothing to the run-log, and took no
+  lock. Wait for that process to end (`mosaic status --execution-id ID`), then rerun the
+  same command, which takes over a claim whose process is gone. Give a second job an
+  id of its own.
 - Reason `link_unreachable`: a training could not learn whether a linked dataset
   already holds its run, because a link that provides `models` is offline. No training
   output was written. Bring the linked dataset's disk or mount back, then rerun, which

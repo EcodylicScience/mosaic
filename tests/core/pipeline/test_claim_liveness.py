@@ -606,9 +606,11 @@ def test_take_entry_creates_the_claim_again_when_its_holder_let_go_meanwhile(
     reads: list[Path] = []
     real_read = entry_claim.read_inflight
 
-    def read_after_the_holder_released(directory: Path) -> InflightMarker | None:
+    def read_after_the_holder_released(
+        directory: Path, *, claim_name: str = INFLIGHT_MARKER_NAME
+    ) -> InflightMarker | None:
         if reads:
-            return real_read(directory)
+            return real_read(directory, claim_name=claim_name)
         reads.append(directory)
         (directory / INFLIGHT_MARKER_NAME).unlink()
         return None

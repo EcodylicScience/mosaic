@@ -1,0 +1,738 @@
+"""One process runs an execution id at a time.
+
+``job_context`` takes the process claim of its execution id,
+``.mosaic/runs/<execution id>.process``, before it takes the dataset lock and
+writes ``started``. A second process of a live id waits the liveness window,
+holding no lock and writing no run-log line, and is then refused with
+``execution_running``. A holder that is over is taken over through
+``<execution id>.process.taken-<process>``, and the attempt that took the claim
+takes its own entries back from the process before it.
+
+The holders here are real processes, or markers written as a process left them.
+The liveness interval is set to 0.05 s, so the window the wait lasts is 0.5 s.
+"""
+
+from __future__ import annotations
+
+import datetime
+import errno
+import json
+import os
+import socket
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Generator
+from contextlib import AbstractContextManager
+from pathlib import Path
+from typing import Final
+
+import pytest
+from typer.testing import CliRunner
+
+import mosaic
+import mosaic.cli.run as cli_run
+import mosaic.core.pipeline.job as job_module
+from mosaic.cli import app
+from mosaic.core.dataset import Dataset
+from mosaic.core.pipeline import entry_claim
+from mosaic.core.pipeline.dataset_lock import DatasetLockHeld
+from mosaic.core.pipeline.entry_claim import take_claim
+from mosaic.core.pipeline.job import Cancelled, CancelToken, JobContext, job_context
+from mosaic.core.pipeline.markers import (
+    InflightMarker,
+    current_boot_id,
+    new_inflight,
+    process_claim_name,
+    read_inflight,
+    write_inflight,
+)
+from mosaic.core.pipeline.process_liveness import inflight_state
+from mosaic.core.pipeline.refusal import REFUSED_EXIT_CODE, Refusal
+from mosaic.runlog import run_log_dir, run_log_path
+from tests.helpers import (
+    CHILD_TIMEOUT_SECONDS,
+    FitControl,
+    FittingFeature,
+    add_track_sequences,
+    exited_pid,
+    execution_id,
+    make_dataset,
+    reconcile_holds_the_dataset_lock,
+    wait_for,
+)
+
+pytestmark = pytest.mark.usefixtures("on_a_local_disk")
+
+HERE: Final = socket.gethostname()
+ELSEWHERE: Final = "node-elsewhere"
+ELSEWHERE_BOOT: Final = "linux:elsewhere-boot"
+ID: Final = execution_id(7)
+CLAIM: Final = process_claim_name(ID)
+INTERVAL: Final = 0.05
+WINDOW: Final = 10 * INTERVAL
+"""The liveness window of the tests: ten liveness intervals."""
+
+runner = CliRunner()
+
+
+@pytest.fixture(autouse=True)
+def a_short_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Declare a liveness interval of 0.05 s and poll a held claim every 0.05 s."""
+    monkeypatch.setenv("MOSAIC_LIVENESS_INTERVAL_SECONDS", str(INTERVAL))
+    monkeypatch.setattr(job_module, "ENTRY_WAIT_POLL_SECONDS", 0.05)
+
+
+@pytest.fixture
+def ds(tmp_path: Path) -> Dataset:
+    return make_dataset(tmp_path / "ds")
+
+
+def _runs(ds: Dataset) -> Path:
+    return run_log_dir(ds.base_dir)
+
+
+def _claim_of(ds: Dataset) -> InflightMarker | None:
+    return read_inflight(_runs(ds), claim_name=CLAIM)
+
+
+def _tokens(ds: Dataset) -> list[Path]:
+    return sorted(_runs(ds).glob(f"{CLAIM}.taken-*"))
+
+
+def _run_log_lines(ds: Dataset) -> list[str]:
+    """The lines of the run-log of the id, leaving out the holder's ``alive`` events."""
+    path = run_log_path(ds.base_dir, ID)
+    lines = path.read_text().splitlines() if path.exists() else []
+    return [line for line in lines if json.loads(line)["ev"] != "alive"]
+
+
+def _job(ds: Dataset, *, track: bool = True) -> AbstractContextManager[JobContext]:
+    return job_context(ds, kind="feature", target="t", execution_id=ID, track=track)
+
+
+def _child_environment() -> dict[str, str]:
+    source = str(Path(mosaic.__file__).parent.parent)
+    inherited = os.environ.get("PYTHONPATH")
+    path = source if not inherited else os.pathsep.join([source, inherited])
+    return {**os.environ, "PYTHONPATH": path}
+
+
+_PROGRAM: Final = """
+import sys
+import time
+from pathlib import Path
+
+from mosaic.core.dataset import Dataset
+from mosaic.core.pipeline.job import job_context
+from mosaic.core.pipeline.refusal import Refusal
+
+manifest, execution_id, outcome, go = sys.argv[1:5]
+ds = Dataset(manifest_path=Path(manifest)).load()
+try:
+    with job_context(ds, kind="feature", target="t", execution_id=execution_id):
+        Path(outcome).write_text("ran")
+        while not Path(go).exists():
+            time.sleep(0.02)
+except Refusal as refusal:
+    Path(outcome).write_text("refused " + refusal.reason)
+"""
+"""A process that runs the execution id until told to stop, or is refused."""
+
+
+class _Process:
+    """A process that runs ``job_context`` of the test's execution id."""
+
+    def __init__(self, ds: Dataset, directory: Path, name: str) -> None:
+        self.outcome: Path = directory / f"{name}.outcome"
+        self.go: Path = directory / f"{name}.go"
+        self.child: subprocess.Popen[bytes] = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                _PROGRAM,
+                str(ds.manifest_path),
+                ID,
+                str(self.outcome),
+                str(self.go),
+            ],
+            env=_child_environment(),
+        )
+
+    def result(self) -> str:
+        """Wait until the process says what became of it, and return it."""
+        wait_for(self.outcome.exists, CHILD_TIMEOUT_SECONDS, "the process said nothing")
+        return self.outcome.read_text()
+
+    def release(self) -> None:
+        """Let the process leave its block, and wait for it to exit."""
+        self.go.write_text("go")
+        assert self.child.wait(timeout=CHILD_TIMEOUT_SECONDS) == 0
+
+
+@pytest.fixture
+def processes(tmp_path: Path) -> Generator[list[_Process]]:
+    started: list[_Process] = []
+    yield started
+    for process in started:
+        process.go.write_text("go")
+        if process.child.poll() is None:
+            _ = process.child.wait(timeout=CHILD_TIMEOUT_SECONDS)
+
+
+def _start(
+    ds: Dataset, tmp_path: Path, processes: list[_Process], name: str
+) -> _Process:
+    process = _Process(ds, tmp_path, name)
+    processes.append(process)
+    return process
+
+
+def _peer(pid: int, *, host: str = HERE, boot_id: str | None = None) -> InflightMarker:
+    """The claim of another process of the id, as that process wrote it."""
+    marker = new_inflight(
+        execution_id=ID, host=host, pid=pid, phase=None, idle_seconds=0.0
+    )
+    return marker.model_copy(
+        update={
+            "boot_id": current_boot_id() if boot_id is None else boot_id,
+            "started_at": "2026-12-18T09:00:00+00:00",
+        }
+    )
+
+
+def _write_claim(ds: Dataset, marker: InflightMarker) -> None:
+    write_inflight(_runs(ds), marker, claim_name=CLAIM)
+
+
+def test_two_processes_of_one_id_started_at_once_run_one_and_refuse_the_other(
+    ds: Dataset, tmp_path: Path, processes: list[_Process]
+) -> None:
+    first = _start(ds, tmp_path, processes, "first")
+    second = _start(ds, tmp_path, processes, "second")
+
+    results = sorted([first.result(), second.result()])
+
+    assert results == ["ran", "refused execution_running"]
+    runner_ = first if first.outcome.read_text() == "ran" else second
+    claim = _claim_of(ds)
+    assert claim is not None and claim.pid == runner_.child.pid
+    started = [line for line in _run_log_lines(ds) if '"ev": "started"' in line]
+    assert len(started) == 1
+
+
+def test_a_second_process_of_a_live_id_waits_the_window_then_refuses_having_written_nothing(
+    ds: Dataset,
+    tmp_path: Path,
+    processes: list[_Process],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    holder = _start(ds, tmp_path, processes, "holder")
+    assert holder.result() == "ran"
+    lines = _run_log_lines(ds)
+    locks: list[str] = []
+
+    def no_dataset_lock(*args: object, **named: object) -> None:
+        locks.append("taken")
+        raise AssertionError("the refused process took the dataset lock")
+
+    monkeypatch.setattr(job_module, "shared_dataset_lock", no_dataset_lock)
+    waited = time.monotonic()
+    with pytest.raises(Refusal) as refused:
+        with _job(ds):
+            pytest.fail("the second process ran")
+    waited = time.monotonic() - waited
+
+    assert refused.value.reason == "execution_running"
+    assert refused.value.detail["execution_id"] == ID
+    assert refused.value.detail["holder_pid"] == holder.child.pid
+    assert waited >= WINDOW
+    assert locks == []
+    assert _run_log_lines(ds) == lines
+    claim = _claim_of(ds)
+    assert claim is not None and claim.pid == holder.child.pid
+    assert _tokens(ds) == []
+
+
+def test_a_second_process_proceeds_when_the_live_one_ends_during_the_wait(
+    ds: Dataset,
+    tmp_path: Path,
+    processes: list[_Process],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MOSAIC_LIVENESS_INTERVAL_SECONDS", "2")
+    holder = _start(ds, tmp_path, processes, "holder")
+    assert holder.result() == "ran"
+    ran: list[int] = []
+
+    def second() -> None:
+        with _job(ds):
+            claim = _claim_of(ds)
+            assert claim is not None
+            ran.append(claim.pid)
+
+    thread = threading.Thread(target=second)
+    thread.start()
+    time.sleep(0.3)
+    assert ran == []
+    holder.release()
+    thread.join(timeout=CHILD_TIMEOUT_SECONDS)
+
+    assert ran == [os.getpid()]
+
+
+def test_a_resume_after_a_dead_process_takes_the_claim_over_and_proceeds(
+    ds: Dataset,
+) -> None:
+    dead = _peer(exited_pid())
+    _write_claim(ds, dead)
+
+    with _job(ds):
+        claim = _claim_of(ds)
+        assert claim is not None
+        assert claim.pid == os.getpid()
+        assert len(_tokens(ds)) == 1
+
+    assert _claim_of(ds) is None
+    assert len(_tokens(ds)) == 1
+
+
+def test_a_second_death_of_the_id_is_taken_through_a_token_of_its_own(
+    ds: Dataset,
+) -> None:
+    for _ in range(2):
+        _write_claim(ds, _peer(exited_pid()))
+        with _job(ds):
+            pass
+        time.sleep(0.01)
+
+    assert len(_tokens(ds)) == 2
+
+
+def test_a_resumed_attempt_takes_back_an_entry_that_the_process_before_it_held(
+    ds: Dataset, tmp_path: Path
+) -> None:
+    entry = tmp_path / "entry"
+    entry.mkdir()
+    before = _peer(4242, host=ELSEWHERE, boot_id=ELSEWHERE_BOOT).model_copy(
+        update={
+            "expires_at": (
+                datetime.datetime.now(datetime.UTC) + datetime.timedelta(hours=1)
+            ).isoformat()
+        }
+    )
+    write_inflight(entry, before)
+    mine = new_inflight(
+        execution_id=ID, host=HERE, pid=os.getpid(), phase=None, idle_seconds=60.0
+    )
+
+    def state() -> str:
+        return inflight_state(
+            before, work_dir=entry, run_log_base=ds.base_dir, execution_id=ID
+        )
+
+    assert state() == "live"
+    with _job(ds):
+        assert state() == "dead"
+        taken, _held = take_claim(ds, entry, mine)
+
+        assert taken
+        assert len(list(entry.glob(".mosaic-inflight.taken-*"))) == 1
+        held = read_inflight(entry)
+        assert held is not None and held.pid == os.getpid()
+
+
+def test_a_held_dataset_lock_leaves_no_process_claim(ds: Dataset) -> None:
+    with reconcile_holds_the_dataset_lock(ds.base_dir):
+        with pytest.raises(DatasetLockHeld):
+            with _job(ds):
+                pytest.fail("the attempt ran beside a pass")
+
+    assert _claim_of(ds) is None
+    assert _run_log_lines(ds) == []
+    assert _tokens(ds) == []
+
+
+def test_the_claim_is_taken_before_started_and_released_when_the_block_raises(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[bool] = []
+    original = job_module.shared_dataset_lock
+
+    def lock(base_dir: Path, *, purpose: str) -> AbstractContextManager[None]:
+        seen.append(_claim_of(ds) is not None and _run_log_lines(ds) == [])
+        return original(base_dir, purpose=purpose)
+
+    monkeypatch.setattr(job_module, "shared_dataset_lock", lock)
+    with pytest.raises(RuntimeError, match="boom"):
+        with _job(ds):
+            raise RuntimeError("boom")
+
+    assert seen == [True]
+    assert _claim_of(ds) is None
+
+
+def test_the_claim_is_released_at_the_end(ds: Dataset) -> None:
+    with _job(ds):
+        assert _claim_of(ds) is not None
+
+    assert _claim_of(ds) is None
+
+
+def test_a_claim_that_another_process_took_is_left_to_it(ds: Dataset) -> None:
+    taker = _peer(os.getpid() + 1)
+    with _job(ds):
+        write_inflight(_runs(ds), taker, claim_name=CLAIM)
+
+    assert _claim_of(ds) == taker
+
+
+def test_a_nested_context_of_the_same_id_uses_the_held_claim(ds: Dataset) -> None:
+    started = time.monotonic()
+    with _job(ds):
+        outer = _claim_of(ds)
+        with _job(ds):
+            assert _claim_of(ds) == outer
+        assert _claim_of(ds) == outer
+
+    assert time.monotonic() - started < WINDOW
+    assert _claim_of(ds) is None
+    assert _tokens(ds) == []
+
+
+def test_the_claim_stays_until_the_last_of_two_threads_of_one_id_exits(
+    ds: Dataset,
+) -> None:
+    inside = [threading.Event(), threading.Event()]
+    leave = [threading.Event(), threading.Event()]
+    errors: list[BaseException] = []
+
+    def run(index: int) -> None:
+        try:
+            with _job(ds):
+                inside[index].set()
+                assert leave[index].wait(CHILD_TIMEOUT_SECONDS)
+        except BaseException as exc:
+            errors.append(exc)
+
+    first = threading.Thread(target=run, args=(0,))
+    second = threading.Thread(target=run, args=(1,))
+    first.start()
+    assert inside[0].wait(CHILD_TIMEOUT_SECONDS)
+    second.start()
+    assert inside[1].wait(CHILD_TIMEOUT_SECONDS)
+    leave[0].set()
+    first.join(CHILD_TIMEOUT_SECONDS)
+    claim_while_second_runs = _claim_of(ds)
+    leave[1].set()
+    second.join(CHILD_TIMEOUT_SECONDS)
+
+    assert errors == []
+    assert claim_while_second_runs is not None
+    assert claim_while_second_runs.pid == os.getpid()
+    assert _claim_of(ds) is None
+    assert _tokens(ds) == []
+
+
+def test_two_threads_entering_one_id_together_both_run_under_one_claim(
+    ds: Dataset,
+) -> None:
+    together = threading.Barrier(2, timeout=CHILD_TIMEOUT_SECONDS)
+    entered = threading.Barrier(2, timeout=CHILD_TIMEOUT_SECONDS)
+    errors: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            together.wait()
+            with _job(ds):
+                entered.wait()
+        except BaseException as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=run) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(CHILD_TIMEOUT_SECONDS)
+
+    assert errors == []
+    assert _claim_of(ds) is None
+
+
+def _failing_poll(
+    monkeypatch: pytest.MonkeyPatch, error: OSError, *, after: int
+) -> list[int]:
+    """Make the take of the claim raise *error* once *after* takes have gone by."""
+    real = job_module.take_claim
+    takes: list[int] = []
+
+    def take(
+        dataset: Dataset, work_dir: Path, marker: InflightMarker, *, claim_name: str
+    ) -> tuple[bool, InflightMarker | None]:
+        takes.append(len(takes))
+        if len(takes) > after:
+            raise error
+        return real(dataset, work_dir, marker, claim_name=claim_name)
+
+    monkeypatch.setattr(job_module, "take_claim", take)
+    return takes
+
+
+_ERRORS: Final = [
+    OSError(errno.EIO, "input/output error"),
+    OSError(errno.ESTALE, "stale file handle"),
+    PermissionError(errno.EACCES, "permission denied"),
+    OSError(errno.EROFS, "read-only file system"),
+]
+
+
+@pytest.mark.parametrize("error", _ERRORS, ids=lambda error: type(error).__name__)
+def test_an_error_after_a_live_holder_was_seen_never_runs_the_attempt_untracked(
+    ds: Dataset,
+    tmp_path: Path,
+    processes: list[_Process],
+    monkeypatch: pytest.MonkeyPatch,
+    error: OSError,
+) -> None:
+    holder = _start(ds, tmp_path, processes, "holder")
+    assert holder.result() == "ran"
+    lines = _run_log_lines(ds)
+    _ = _failing_poll(monkeypatch, error, after=1)
+    ran: list[str] = []
+
+    with pytest.raises(OSError) as raised:
+        with _job(ds):
+            ran.append("ran")
+
+    assert raised.value is error
+    assert ran == []
+    assert _run_log_lines(ds) == lines
+    claim = _claim_of(ds)
+    assert claim is not None and claim.pid == holder.child.pid
+
+
+@pytest.mark.parametrize(
+    "error", [_ERRORS[0], _ERRORS[1]], ids=lambda error: error.strerror or ""
+)
+def test_a_failure_to_take_the_claim_other_than_an_unwritable_directory_propagates(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch, error: OSError
+) -> None:
+    _ = _failing_poll(monkeypatch, error, after=0)
+    ran: list[str] = []
+
+    with pytest.raises(OSError) as raised:
+        with _job(ds):
+            ran.append("ran")
+
+    assert raised.value is error
+    assert ran == []
+
+
+@pytest.mark.parametrize("error", _ERRORS[2:], ids=lambda error: type(error).__name__)
+def test_an_unwritable_run_log_directory_runs_the_attempt_untracked_with_a_note(
+    ds: Dataset,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    error: OSError,
+) -> None:
+    _ = _failing_poll(monkeypatch, error, after=0)
+    ran: list[str] = []
+
+    with _job(ds) as ctx:
+        ran.append("ran")
+        assert ctx.run_log is None
+
+    assert ran == ["ran"]
+    assert "could not take the process claim" in capsys.readouterr().err
+    assert _claim_of(ds) is None
+
+
+def test_an_untracked_context_takes_no_process_claim_and_is_not_refused(
+    ds: Dataset, processes: list[_Process], tmp_path: Path
+) -> None:
+    holder = _start(ds, tmp_path, processes, "holder")
+    assert holder.result() == "ran"
+
+    with _job(ds, track=False):
+        claim = _claim_of(ds)
+        assert claim is not None and claim.pid == holder.child.pid
+
+
+def test_an_untracked_context_leaves_no_claim(ds: Dataset) -> None:
+    with _job(ds, track=False):
+        assert not (_runs(ds) / CLAIM).exists()
+
+    assert not (_runs(ds) / CLAIM).exists()
+
+
+def test_a_context_after_the_first_ended_takes_and_releases_the_claim_again(
+    ds: Dataset,
+) -> None:
+    with _job(ds):
+        assert _claim_of(ds) is not None
+    assert _claim_of(ds) is None
+
+    with _job(ds):
+        assert _claim_of(ds) is not None
+
+    assert _claim_of(ds) is None
+
+
+def test_a_claim_that_names_this_process_from_an_earlier_run_is_taken_not_nested(
+    ds: Dataset,
+) -> None:
+    """A container restarted in its pod has its dead predecessor's host, pid and boot."""
+    predecessor = _peer(os.getpid())
+    _write_claim(ds, predecessor)
+
+    with _job(ds):
+        claim = _claim_of(ds)
+        assert claim is not None
+        assert claim.started_at != predecessor.started_at
+
+    assert _claim_of(ds) is None
+
+
+def test_a_claim_that_this_process_loses_is_reported_on_standard_error(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(entry_claim, "INFLIGHT_REFRESH_SECONDS", 0.05)
+    taker = _peer(os.getpid() + 1)
+    seen: list[str] = []
+
+    def reported() -> bool:
+        seen.append(capsys.readouterr().err)
+        return "lost the process claim" in "".join(seen)
+
+    with _job(ds):
+        write_inflight(_runs(ds), taker, claim_name=CLAIM)
+        wait_for(reported, 5.0, "the lost claim was never reported")
+
+    assert _claim_of(ds) == taker
+
+
+def test_the_claim_lasts_the_liveness_window_and_a_timer_keeps_it(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(entry_claim, "INFLIGHT_REFRESH_SECONDS", 0.05)
+    monkeypatch.setenv("MOSAIC_LIVENESS_INTERVAL_SECONDS", "6")
+    window = 60.0
+
+    def left() -> float:
+        claim = _claim_of(ds)
+        assert claim is not None
+        expires = datetime.datetime.fromisoformat(claim.expires_at)
+        return (expires - datetime.datetime.now(datetime.UTC)).total_seconds()
+
+    with _job(ds):
+        assert 0 < left() <= window
+        stamped = _claim_of(ds)
+        assert stamped is not None
+        wait_for(lambda: _claim_of(ds) != stamped, 5.0, "the timer never refreshed")
+        assert 0 < left() <= window
+
+
+def test_a_claim_left_on_another_host_before_started_lapses_within_the_wait(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A process killed after it claimed and before it wrote ``started``.
+
+    On another host with no run-log of the id, its claim is judged by its expiry,
+    so the expiry has to lie inside the window that a second process waits.
+    """
+    monkeypatch.setenv("MOSAIC_LIVENESS_INTERVAL_SECONDS", "0.5")
+    killed = _peer(4242, host=ELSEWHERE, boot_id=ELSEWHERE_BOOT).model_copy(
+        update={
+            "expires_at": (
+                datetime.datetime.now(datetime.UTC) + datetime.timedelta(seconds=1)
+            ).isoformat()
+        }
+    )
+    _write_claim(ds, killed)
+
+    waited = time.monotonic()
+    with _job(ds):
+        claim = _claim_of(ds)
+        assert claim is not None and claim.pid == os.getpid()
+    waited = time.monotonic() - waited
+
+    assert 0.5 < waited < 5.0
+    assert len(_tokens(ds)) == 1
+
+
+def test_a_cancel_ends_the_wait_and_writes_nothing(
+    ds: Dataset, processes: list[_Process], tmp_path: Path
+) -> None:
+    holder = _start(ds, tmp_path, processes, "holder")
+    assert holder.result() == "ran"
+    lines = _run_log_lines(ds)
+    token = CancelToken()
+    token.cancel()
+
+    with pytest.raises(Cancelled):
+        with job_context(
+            ds, kind="feature", target="t", execution_id=ID, cancel_token=token
+        ):
+            pytest.fail("the cancelled process ran")
+
+    assert _run_log_lines(ds) == lines
+
+
+def _feature_command(ds: Dataset, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    add_track_sequences(ds, "seq_a")
+    feature = FittingFeature(FitControl())
+
+    def build_feature(*_args: object, **_kwargs: object) -> FittingFeature:
+        return feature
+
+    monkeypatch.setattr(cli_run, "build_feature", build_feature)
+    return [
+        "run",
+        "--feature",
+        feature.name,
+        "-m",
+        str(ds.manifest_path),
+        "--execution-id",
+        ID,
+    ]
+
+
+def test_mosaic_run_refuses_a_live_execution_id_with_exit_65_on_stderr_and_in_json(
+    ds: Dataset,
+    tmp_path: Path,
+    processes: list[_Process],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    command = _feature_command(ds, monkeypatch)
+    holder = _start(ds, tmp_path, processes, "holder")
+    assert holder.result() == "ran"
+    lines = _run_log_lines(ds)
+
+    plain = runner.invoke(app, command)
+    as_json = runner.invoke(app, [*command, "--json"])
+
+    assert plain.exit_code == REFUSED_EXIT_CODE
+    assert "[mosaic] refused (execution_running)" in plain.stderr
+    assert "Traceback" not in plain.stderr
+    assert as_json.exit_code == REFUSED_EXIT_CODE
+    payload = json.loads(as_json.stdout)
+    assert payload["status"] == "refused"
+    assert payload["reason"] == "execution_running"
+    assert payload["detail"]["holder_pid"] == holder.child.pid
+    assert _run_log_lines(ds) == lines
+
+
+def test_mosaic_run_exits_1_with_one_line_when_the_claim_cannot_be_taken(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    command = _feature_command(ds, monkeypatch)
+    _ = _failing_poll(monkeypatch, OSError(errno.EIO, "input/output error"), after=0)
+
+    result = runner.invoke(app, command)
+
+    assert result.exit_code == 1
+    assert "Traceback" not in result.stderr
+    failure = [line for line in result.stderr.splitlines() if "input/output" in line]
+    assert failure == ["[mosaic] OSError: [Errno 5] input/output error"]
+    assert _run_log_lines(ds) == []

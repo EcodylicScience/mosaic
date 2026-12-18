@@ -30,6 +30,7 @@ from mosaic.core.pipeline.entry_claim import RunRootHeld, kept_claimed, kept_cla
 from mosaic.core.pipeline.index import feature_run_root
 from mosaic.core.pipeline.job import Cancelled
 from mosaic.core.pipeline.markers import (
+    INFLIGHT_MARKER_NAME,
     InflightMarker,
     inflight_marker_path,
     new_inflight,
@@ -351,10 +352,21 @@ def test_a_timer_refreshes_the_claim_while_a_fit_runs(
     real_refresh = entry_claim.refresh_inflight
 
     def refresh_inflight(
-        work_dir: Path, marker: InflightMarker, idle_seconds: float
+        work_dir: Path,
+        marker: InflightMarker,
+        idle_seconds: float,
+        *,
+        claim_name: str = INFLIGHT_MARKER_NAME,
+        ttl_seconds: float | None = None,
     ) -> InflightMarker | None:
         before = read_inflight(work_dir)
-        renewed = real_refresh(work_dir, marker, idle_seconds)
+        renewed = real_refresh(
+            work_dir,
+            marker,
+            idle_seconds,
+            claim_name=claim_name,
+            ttl_seconds=ttl_seconds,
+        )
         if before is not None and renewed is not None and not refreshed.is_set():
             stamps.append((before.expires_at, renewed.expires_at))
             refreshed.set()

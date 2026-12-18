@@ -83,6 +83,7 @@ type RefusalReason = Literal[
     "rows_uncommitted",
     "batch_committed",
     "parent_uncommitted",
+    "execution_running",
 ]
 """The reasons a :class:`Refusal` can name. A closed set on purpose.
 
@@ -159,7 +160,11 @@ that runs after a batch of attempts (``MOSAIC_AFTER_BATCHES``, ``mosaic run
 does not see within the visibility limit: its ``batch`` detail names the batch and its
 ``state`` detail is ``pending``, ``failed``, ``given_up`` or ``not_visible``, the last
 with the ``index`` and the ``generation``. The step computed nothing, and runs again
-once the commit has finished.
+once the commit has finished. ``execution_running`` is an attempt of an execution id
+whose process claim another live process holds, after the attempt waited the liveness
+window for it: its ``execution_id`` detail names the id and its ``holder_host`` and
+``holder_pid`` details the process. The attempt wrote nothing, not even a run-log line,
+so the run-log of the id stays the live process's.
 
 Not every error that declines work is a :class:`Refusal`. The rest exit 1 and
 name no reason: among them a tracker's refusal of an entry's media before its

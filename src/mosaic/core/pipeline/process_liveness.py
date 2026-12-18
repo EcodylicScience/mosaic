@@ -59,7 +59,9 @@ from .markers import (
     current_boot_id,
     current_pid_namespace,
     names_this_process,
+    process_claim_name,
     process_running_since,
+    read_inflight,
 )
 
 __all__ = [
@@ -228,8 +230,12 @@ def inflight_state(
     ``live`` means someone else holds it. Resolution order, and why:
 
     1. No marker: ``free``.
-    2. The marker names this execution id and this process: ``mine``. Another
-       process of the id is judged as a holder.
+    2. The marker names this execution id and this process: ``mine``. One that
+       names another process of the id is ``dead`` while this process holds the
+       id's process claim, which it takes only once every other process of the id
+       is over, so a resumed attempt takes its own entries back. Before this
+       process holds the process claim, another process of the id is judged as a
+       holder.
     3. A holder on this host and boot is ``live`` while
        :func:`~mosaic.core.pipeline.markers.process_running_since` holds, and
        ``dead`` once it does not. On this host in an earlier boot it is ``dead``.
@@ -254,7 +260,8 @@ def inflight_state(
         marker: The claim, as :func:`~mosaic.core.pipeline.markers.read_inflight`
             reads it.
         work_dir: The directory the marker was read from, which keys the sightings
-            of rule 6.
+            of rule 6. A claim that is a file of its own stands for the path of
+            that file.
         run_log_base: Dataset base directory holding ``.mosaic/runs``.
         execution_id: The execution asking.
         now: The current instant, for tests.
@@ -271,6 +278,10 @@ def inflight_state(
         return "free"
     if names_this_process(marker, execution_id):
         return "mine"
+    if marker.execution_id == execution_id and _holds_process_claim(
+        run_log_base, execution_id
+    ):
+        return "dead"
     moment = now or datetime.datetime.now(datetime.UTC)
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=datetime.UTC)
@@ -305,6 +316,14 @@ def inflight_state(
     return _earlier_process_state(
         marker, started[number], started[number + 1], moment, extra_silence_seconds
     )
+
+
+def _holds_process_claim(base_dir: Path, execution_id: str) -> bool:
+    """Does this process hold the process claim of *execution_id*?"""
+    held = read_inflight(
+        run_log_dir(base_dir), claim_name=process_claim_name(execution_id)
+    )
+    return held is not None and names_this_process(held, execution_id)
 
 
 def _names_process(record: Mapping[str, object], marker: InflightMarker) -> bool:

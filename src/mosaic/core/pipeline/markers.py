@@ -47,6 +47,13 @@ For a claim that is judged by its expiry alone, a holder that dies stops
 refreshing and the claim self-voids one idle window (plus grace) after its last
 line.
 
+A job also claims its execution id so that one process runs it at a time
+(:func:`~mosaic.core.pipeline.job.job_context`). That claim is the same marker in
+a file of its own, ``.mosaic/runs/<execution id>.process``
+(:func:`process_claim_name`), and every function here that takes a ``claim_name``
+works on it as on a directory's claim. Its lifetime is the liveness window, set
+with ``ttl_seconds``.
+
 **Storage constraint.** ``atomic_write`` is an ``os.replace`` and is atomic on
 one filesystem. Two hosts writing one sync-service folder can therefore both
 claim the same directory. These markers are safe for many writers on one
@@ -104,6 +111,7 @@ __all__ = [
     "new_inflight",
     "phase_fields",
     "phase_marker_path",
+    "process_claim_name",
     "process_running",
     "process_running_since",
     "read_inflight",
@@ -394,9 +402,25 @@ def clear_phase_markers(work_dir: Path) -> None:
 # --- In-flight claims -----------------------------------------------------
 
 
-def inflight_marker_path(work_dir: Path) -> Path:
-    """Return the in-flight claim path within *work_dir*."""
-    return work_dir / INFLIGHT_MARKER_NAME
+def process_claim_name(execution_id: str) -> str:
+    """Return the file name of the process claim of *execution_id*.
+
+    It lies in the run-log directory, beside ``<execution id>.jsonl``, and holds an
+    :class:`InflightMarker`. The functions below that take a ``claim_name`` read,
+    write, take over and refresh it as they do a directory's claim.
+    """
+    return f"{execution_id}.process"
+
+
+def inflight_marker_path(
+    work_dir: Path, *, claim_name: str = INFLIGHT_MARKER_NAME
+) -> Path:
+    """Return the in-flight claim path within *work_dir*.
+
+    *claim_name* names another claim file of the directory, as
+    :func:`process_claim_name` does.
+    """
+    return work_dir / claim_name
 
 
 def is_claim_file(name: str) -> bool:
@@ -408,7 +432,9 @@ def is_claim_file(name: str) -> bool:
     return name == INFLIGHT_MARKER_NAME or name.startswith(_TAKEOVER_TOKEN_PREFIX)
 
 
-def read_inflight(work_dir: Path) -> InflightMarker | None:
+def read_inflight(
+    work_dir: Path, *, claim_name: str = INFLIGHT_MARKER_NAME
+) -> InflightMarker | None:
     """Read the in-flight claim, or None if absent or unparseable.
 
     Unlike :func:`read_phase_marker` this does **not** reject a newer schema
@@ -416,15 +442,19 @@ def read_inflight(work_dir: Path) -> InflightMarker | None:
     it does not fully understand as absent would steal a directory from a live
     run. Waiting out an expiry is the cheaper mistake.
     """
-    return _load(inflight_marker_path(work_dir), InflightMarker)
+    return _load(inflight_marker_path(work_dir, claim_name=claim_name), InflightMarker)
 
 
-def write_inflight(work_dir: Path, marker: InflightMarker) -> None:
+def write_inflight(
+    work_dir: Path, marker: InflightMarker, *, claim_name: str = INFLIGHT_MARKER_NAME
+) -> None:
     """Write the in-flight claim for *work_dir*."""
-    _store(inflight_marker_path(work_dir), marker)
+    _store(inflight_marker_path(work_dir, claim_name=claim_name), marker)
 
 
-def try_create_inflight(work_dir: Path, marker: InflightMarker) -> bool:
+def try_create_inflight(
+    work_dir: Path, marker: InflightMarker, *, claim_name: str = INFLIGHT_MARKER_NAME
+) -> bool:
     """Take the claim on *work_dir*, or ``False`` because someone else holds it.
 
     An exclusive create (:func:`create_exclusive`) rather than
@@ -436,7 +466,8 @@ def try_create_inflight(work_dir: Path, marker: InflightMarker) -> bool:
     the cross-machine guard.
     """
     return create_exclusive(
-        inflight_marker_path(work_dir), marker.model_dump_json(indent=2)
+        inflight_marker_path(work_dir, claim_name=claim_name),
+        marker.model_dump_json(indent=2),
     )
 
 
@@ -498,22 +529,29 @@ def _process_digest(marker: InflightMarker) -> str:
     ).hexdigest()
 
 
-def _takeover_token_path(work_dir: Path, dead: InflightMarker) -> Path:
+def _takeover_token_path(
+    work_dir: Path, dead: InflightMarker, claim_name: str = INFLIGHT_MARKER_NAME
+) -> Path:
     """Return the token that the takeover of *dead*'s claim must create.
 
     The name carries the execution id and the process digest. Processes of one
     execution id follow each other, so a name keyed by the id alone would leave
-    a second death of that id untakeable.
+    a second death of that id untakeable. The token of a claim file that is named
+    for its execution id (:func:`process_claim_name`) is that name and
+    ``.taken-<process>``.
     """
-    name = f"{_TAKEOVER_TOKEN_PREFIX}{dead.execution_id}.{_process_digest(dead)}"
-    return work_dir / name
+    digest = _process_digest(dead)
+    if claim_name == INFLIGHT_MARKER_NAME:
+        return work_dir / f"{_TAKEOVER_TOKEN_PREFIX}{dead.execution_id}.{digest}"
+    return work_dir / f"{claim_name}.taken-{digest}"
 
 
 def _create_takeover_token(
-    work_dir: Path, dead: InflightMarker, creator: InflightMarker
+    work_dir: Path, dead: InflightMarker, creator: InflightMarker, claim_name: str
 ) -> bool:
     return create_exclusive(
-        _takeover_token_path(work_dir, dead), creator.model_dump_json(indent=2)
+        _takeover_token_path(work_dir, dead, claim_name),
+        creator.model_dump_json(indent=2),
     )
 
 
@@ -522,6 +560,7 @@ def _take_token(
     dead: InflightMarker,
     me: InflightMarker,
     creator_never_claimed: Callable[[InflightMarker], bool] | None,
+    claim_name: str,
 ) -> bool:
     """Create the token of *dead*'s takeover for *me*, or report that it is held.
 
@@ -530,18 +569,18 @@ def _take_token(
     names *me*, in one atomic replace, so that a later death of *me* can be taken
     over through it in turn.
     """
-    if _create_takeover_token(work_dir, dead, me):
+    if _create_takeover_token(work_dir, dead, me, claim_name):
         return True
-    token = _takeover_token_path(work_dir, dead)
+    token = _takeover_token_path(work_dir, dead, claim_name)
     creator = _load(token, InflightMarker)
     if creator is None or creator_never_claimed is None:
         return False
     if not creator_never_claimed(creator):
         return False
-    held = read_inflight(work_dir)
+    held = read_inflight(work_dir, claim_name=claim_name)
     if held is not None and _process_digest(held) != _process_digest(dead):
         return False
-    if not _create_takeover_token(work_dir, creator, me):
+    if not _create_takeover_token(work_dir, creator, me, claim_name):
         return False
     _store(token, me)
     return True
@@ -553,6 +592,7 @@ def take_over(
     me: InflightMarker,
     *,
     creator_never_claimed: Callable[[InflightMarker], bool] | None = None,
+    claim_name: str = INFLIGHT_MARKER_NAME,
 ) -> InflightState:
     """Replace *dead*'s claim on *work_dir* with *me*, if no other taker does.
 
@@ -591,22 +631,26 @@ def take_over(
             names *dead*'s process or none, the token is taken over through a
             token that names the creator's process. ``None`` leaves every token
             with its creator.
+        claim_name: The claim file of *work_dir*, for a claim that is not the
+            directory's own marker (:func:`process_claim_name`).
 
     Returns:
         ``mine`` when *me* holds the claim, ``live`` otherwise.
     """
-    if not _take_token(work_dir, dead, me, creator_never_claimed):
+    if not _take_token(work_dir, dead, me, creator_never_claimed, claim_name):
         return "live"
-    inflight_marker_path(work_dir).unlink(missing_ok=True)
-    if try_create_inflight(work_dir, me):
+    inflight_marker_path(work_dir, claim_name=claim_name).unlink(missing_ok=True)
+    if try_create_inflight(work_dir, me, claim_name=claim_name):
         return "mine"
-    winner = read_inflight(work_dir)
+    winner = read_inflight(work_dir, claim_name=claim_name)
     if winner is not None and _process_digest(winner) == _process_digest(dead):
-        _takeover_token_path(work_dir, dead).unlink(missing_ok=True)
+        _takeover_token_path(work_dir, dead, claim_name).unlink(missing_ok=True)
     return "live"
 
 
-def clear_inflight(work_dir: Path, *, execution_id: str = "") -> None:
+def clear_inflight(
+    work_dir: Path, *, execution_id: str = "", claim_name: str = INFLIGHT_MARKER_NAME
+) -> None:
     """Release the claim on *work_dir*. Belongs in a ``finally``.
 
     *execution_id* makes the release ownership-checked. Without it the driver's
@@ -614,13 +658,18 @@ def clear_inflight(work_dir: Path, *, execution_id: str = "") -> None:
     live peer's, on any path where this execution never claimed anything.
     """
     if execution_id:
-        held = read_inflight(work_dir)
+        held = read_inflight(work_dir, claim_name=claim_name)
         if held is not None and held.execution_id != execution_id:
             return
-    inflight_marker_path(work_dir).unlink(missing_ok=True)
+    inflight_marker_path(work_dir, claim_name=claim_name).unlink(missing_ok=True)
 
 
-def inflight_expiry(idle_seconds: float, now: datetime.datetime | None = None) -> str:
+def inflight_expiry(
+    idle_seconds: float,
+    now: datetime.datetime | None = None,
+    *,
+    ttl_seconds: float | None = None,
+) -> str:
     """Return the ``expires_at`` for a claim refreshed every *idle_seconds*.
 
     *idle_seconds* is the caller's *inactivity* bound -- the longest the phase
@@ -628,9 +677,17 @@ def inflight_expiry(idle_seconds: float, now: datetime.datetime | None = None) -
     output activity (:func:`refresh_inflight`) provably outlives any real gap
     between refreshes. The grace and the floor cover teardown, setup before the
     first output line, and modest clock skew.
+
+    *ttl_seconds* sets the lifetime itself, without the grace and the floor, for a
+    claim that a timer refreshes and that is judged by its expiry only until its
+    holder writes a run-log, as the process claim is.
     """
     moment = now or datetime.datetime.now(datetime.timezone.utc)
-    ttl = max(idle_seconds + INFLIGHT_GRACE_SECONDS, INFLIGHT_MIN_TTL_SECONDS)
+    ttl = (
+        max(idle_seconds + INFLIGHT_GRACE_SECONDS, INFLIGHT_MIN_TTL_SECONDS)
+        if ttl_seconds is None
+        else ttl_seconds
+    )
     return (moment + datetime.timedelta(seconds=ttl)).isoformat()
 
 
@@ -687,6 +744,8 @@ def refresh_inflight(
     idle_seconds: float,
     *,
     now: datetime.datetime | None = None,
+    claim_name: str = INFLIGHT_MARKER_NAME,
+    ttl_seconds: float | None = None,
 ) -> InflightMarker | None:
     """Re-stamp *marker*'s expiry while its holder is still alive and holds the claim.
 
@@ -706,25 +765,35 @@ def refresh_inflight(
     since a taker then holds or held the directory. A claim that exists and cannot
     be read is left as it is, and *marker* stands.
 
+    Args:
+        work_dir: The directory that holds the claim.
+        marker: This process's claim.
+        idle_seconds: The inactivity bound that the new expiry derives from.
+        now: The current instant, for tests.
+        claim_name: The claim file in *work_dir*, for a claim that is not the
+            directory's own marker (:func:`process_claim_name`).
+        ttl_seconds: How long the re-stamped claim lasts, in place of the lifetime
+            that *idle_seconds* gives (:func:`inflight_expiry`).
+
     Returns:
         The claim as it now stands, or ``None`` when the directory belongs to
         another process.
     """
-    expires_at = inflight_expiry(idle_seconds, now)
-    held = read_inflight(work_dir)
+    expires_at = inflight_expiry(idle_seconds, now, ttl_seconds=ttl_seconds)
+    held = read_inflight(work_dir, claim_name=claim_name)
     if held is None:
-        if _takeover_token_path(work_dir, marker).exists():
+        if _takeover_token_path(work_dir, marker, claim_name).exists():
             return None
         restored = marker.model_copy(update={"expires_at": expires_at})
-        if try_create_inflight(work_dir, restored):
+        if try_create_inflight(work_dir, restored, claim_name=claim_name):
             return restored
-        held = read_inflight(work_dir)
+        held = read_inflight(work_dir, claim_name=claim_name)
     if held is None:
         return marker
     if not same_process(held, marker):
         return None
     refreshed = held.model_copy(update={"expires_at": expires_at})
-    write_inflight(work_dir, refreshed)
+    write_inflight(work_dir, refreshed, claim_name=claim_name)
     return refreshed
 
 

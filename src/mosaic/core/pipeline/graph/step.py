@@ -1208,6 +1208,11 @@ def _run(
         # the step, so backoff and quarantine do not count it either.
         raise
     except Exception as exc:
+        if isinstance(exc, Refusal) and exc.reason == "execution_running":
+            # Another process runs this attempt's execution id. That is
+            # contention, not a failure of the step, so backoff and quarantine
+            # do not count it.
+            raise
         store.note_step_failure(
             (planned.storage_name, planned.run_id or ""),
             error=f"{type(exc).__name__}: {exc}",

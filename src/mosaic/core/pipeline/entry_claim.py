@@ -49,6 +49,7 @@ from time import monotonic
 from typing import TYPE_CHECKING, Final
 
 from mosaic.core.pipeline.markers import (
+    INFLIGHT_MARKER_NAME,
     InflightMarker,
     PhaseName,
     clear_inflight,
@@ -322,7 +323,11 @@ class ClaimRefreshingProgress:
 
 
 def take_claim(
-    ds: Dataset, work_dir: Path, marker: InflightMarker
+    ds: Dataset,
+    work_dir: Path,
+    marker: InflightMarker,
+    *,
+    claim_name: str = INFLIGHT_MARKER_NAME,
 ) -> tuple[bool, InflightMarker | None]:
     """Take the claim on *work_dir* for *marker*'s execution, or report its holder.
 
@@ -337,6 +342,9 @@ def take_claim(
         ds: The dataset whose run-logs say whether a holder is still running.
         work_dir: The directory to claim. It must exist.
         marker: The claim to hold.
+        claim_name: The claim file in *work_dir*, for a claim that is not the
+            directory's own marker, such as
+            :func:`~mosaic.core.pipeline.markers.process_claim_name`.
 
     Returns:
         Whether *marker*'s execution holds the claim, and the holder that kept it
@@ -344,23 +352,27 @@ def take_claim(
         read).
     """
     held: InflightMarker | None = None
+    sightings_key = (
+        work_dir if claim_name == INFLIGHT_MARKER_NAME else work_dir / claim_name
+    )
     for attempt in (0, 1):
-        if try_create_inflight(work_dir, marker):
+        if try_create_inflight(work_dir, marker, claim_name=claim_name):
             return True, None
-        held = read_inflight(work_dir)
+        held = read_inflight(work_dir, claim_name=claim_name)
         state = inflight_state(
             held,
-            work_dir=work_dir,
+            work_dir=sightings_key,
             run_log_base=ds.base_dir,
             execution_id=marker.execution_id,
         )
         if state == "mine":
-            write_inflight(work_dir, marker)
+            write_inflight(work_dir, marker, claim_name=claim_name)
             return True, None
         if state == "free" and attempt == 0:
             continue
         if held is not None and state in {"dead", "expired", "orphaned"}:
-            return take_over(work_dir, held, marker) == "mine", held
+            taken = take_over(work_dir, held, marker, claim_name=claim_name)
+            return taken == "mine", held
         break
     return False, held
 
@@ -921,7 +933,13 @@ def held_entries(
 
 @contextmanager
 def kept_claimed(
-    work_dir: Path, marker: InflightMarker, idle_seconds: float
+    work_dir: Path,
+    marker: InflightMarker,
+    idle_seconds: float,
+    *,
+    claim_name: str = INFLIGHT_MARKER_NAME,
+    ttl_seconds: float | None = None,
+    on_lost: Callable[[Path], None] | None = None,
 ) -> Generator[None]:
     """Re-stamp *marker* every :data:`INFLIGHT_REFRESH_SECONDS` while the block runs.
 
@@ -935,8 +953,21 @@ def kept_claimed(
         work_dir: The directory that holds the claim.
         marker: This execution's claim on *work_dir*.
         idle_seconds: How long each refreshed claim lasts without another.
+        claim_name: The claim file in *work_dir*, for a claim that is not the
+            directory's own marker.
+        ttl_seconds: How long each refreshed claim lasts, in place of the lifetime
+            that *idle_seconds* gives
+            (:func:`~mosaic.core.pipeline.markers.inflight_expiry`).
+        on_lost: Called from the timer's thread, with *work_dir*, when another
+            process has taken the claim.
     """
-    with kept_claims([(work_dir, marker)], idle_seconds):
+    with _kept(
+        [(work_dir, marker)],
+        idle_seconds,
+        on_lost,
+        claim_name=claim_name,
+        ttl_seconds=ttl_seconds,
+    ):
         yield
 
 
@@ -963,12 +994,15 @@ def _kept(
     claims: Sequence[tuple[Path, InflightMarker]],
     idle_seconds: float,
     on_lost: Callable[[Path], None] | None,
+    *,
+    claim_name: str = INFLIGHT_MARKER_NAME,
+    ttl_seconds: float | None = None,
 ) -> Generator[None]:
     """:func:`kept_claims`, calling *on_lost* from the thread for a claim taken over."""
     stop = threading.Event()
     thread = threading.Thread(
         target=_refresh_until,
-        args=(list(claims), idle_seconds, stop, on_lost),
+        args=(list(claims), idle_seconds, stop, on_lost, claim_name, ttl_seconds),
         name="claim-refresh",
         daemon=True,
     )
@@ -985,6 +1019,8 @@ def _refresh_until(
     idle_seconds: float,
     stop: threading.Event,
     on_lost: Callable[[Path], None] | None,
+    claim_name: str = INFLIGHT_MARKER_NAME,
+    ttl_seconds: float | None = None,
 ) -> None:
     """Re-stamp *claims* until *stop* is set or another process takes each directory.
 
@@ -996,7 +1032,14 @@ def _refresh_until(
         kept: list[tuple[Path, InflightMarker]] = []
         for work_dir, marker in claims:
             try:
-                if refresh_inflight(work_dir, marker, idle_seconds) is None:
+                refreshed = refresh_inflight(
+                    work_dir,
+                    marker,
+                    idle_seconds,
+                    claim_name=claim_name,
+                    ttl_seconds=ttl_seconds,
+                )
+                if refreshed is None:
                     if on_lost is not None:
                         on_lost(work_dir)
                     continue

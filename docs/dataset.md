@@ -324,6 +324,14 @@ that is the only one of its batch, such as a single `mosaic run --rows-batch` wi
 name of its own `--execution-id`, commits its rows itself when it ends, and
 `mosaic runs commit --batch NAME --attempt NAME` commits them if that failed.
 
+One process runs an execution id at a time. A job takes `.mosaic/runs/<id>.process`
+before it writes anything, and a second job of a live id waits up to ten minutes (the
+liveness window, ten times `MOSAIC_LIVENESS_INTERVAL_SECONDS`), writes nothing to the
+run-log, and exits 65 with the reason `execution_running`. A job of an id whose earlier
+process is gone takes the claim over and takes its own entries back. A requeued task
+that starts while its predecessor still runs therefore waits up to the liveness window
+for it, then refuses.
+
 A machine waits for a file another machine wrote, up to the visibility limit, 1800
 seconds unless `MOSAIC_VISIBILITY_LIMIT_SECONDS` sets another. Set it from the lag your
 site shows. Past the limit a commit or a following job refuses, and the same command run

@@ -25,6 +25,7 @@ Glossary (names collide easily, so pin them down):
 
 from __future__ import annotations
 
+import errno
 import json
 import math
 import os
@@ -35,18 +36,20 @@ import threading
 import time
 import traceback
 from collections.abc import Callable, Generator, Mapping, Sequence
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, TypeAlias
 
 from mosaic import runlog
+from mosaic.runlog import run_log_dir
 from mosaic.version import installed_version
 
 from ._utils import new_execution_id
 from .atomic_temps import writing_attempt
 from .dataset_lock import shared_dataset_lock
+from .entry_claim import ENTRY_WAIT_POLL_SECONDS, kept_claimed, take_claim
 from .gpu_lease import leased_card
 from .index_commit import (
     ROWS_BATCH_VARIABLE,
@@ -59,7 +62,17 @@ from .index_commit import (
     warn_if_unprobed_mount,
 )
 from .machine import current_machine
-from .markers import current_boot_id, current_pid_namespace
+from .markers import (
+    InflightMarker,
+    clear_inflight,
+    current_boot_id,
+    current_pid_namespace,
+    inflight_expiry,
+    names_this_process,
+    new_inflight,
+    process_claim_name,
+    read_inflight,
+)
 from .parallelism import ParallelSettings
 from .process_pool import kill_guarded_workers
 from .progress import (
@@ -846,6 +859,19 @@ def job_context(
     :class:`~mosaic.core.pipeline.dataset_lock.DatasetLockHeld` before it records
     anything, and a pass refuses to start beside an attempt.
 
+    **One process runs an execution id at a time.** A tracked attempt first takes
+    the process claim of its execution id, ``.mosaic/runs/<execution id>.process``,
+    before it takes the dataset lock and writes ``started``, and releases it when
+    the block ends and when the start raises. Two processes that share an id would
+    share every claim as their own and delete each other's work, and no check of
+    the run-log before starting can exclude two that start together. The claim is
+    judged as any holder's is (``inflight_state``): one whose process is gone, or
+    whose run-log reads ended or dead, is taken over through a token, and a live
+    one is waited for up to the liveness window, holding no lock and writing no
+    run-log line, and then refused with the ``execution_running`` refusal. An
+    untracked attempt (``track=False``) takes none, and a block entered again in
+    the process that holds the claim of its id uses the held claim.
+
     Args:
         ds: Dataset whose ``.mosaic/runs/`` directory records the attempt's run-log.
         kind, target: Job classification (``"feature"`` / ``"trex"`` / a tracking-op
@@ -879,6 +905,10 @@ def job_context(
             commits nothing: the rows wait for ``mosaic runs commit``.
 
     Raises:
+        Refusal: Another process of this execution id is running
+            (``execution_running``).
+        Cancelled: A cancel arrived while the attempt waited for another process of
+            its execution id.
         DirectIndexWriteRefused: *records_before* holds a record that changes rows.
         ValueError: *records_before* is not empty and the attempt records no rows.
 
@@ -890,24 +920,286 @@ def job_context(
     often a notebook kernel that lives on, so no liveness rule could ever read
     the attempt as over.
     """
-    with shared_dataset_lock(ds.base_dir, purpose=f"{kind} {target}"):
-        with _tracked_attempt(
-            ds,
-            kind=kind,
-            target=target,
-            execution_id=execution_id,
-            owner=owner,
-            track=track,
-            progress_callback=progress_callback,
-            cancel_token=cancel_token,
-            total=total,
-            step_id=step_id,
-            parallel=parallel,
-            records_rows=records_rows,
-            records_before=records_before,
-            commit_own=commit_own,
-        ) as ctx:
-            yield ctx
+    execution_id = execution_id or new_execution_id()
+    with _process_claim(
+        ds, execution_id, track=track, cancel_token=cancel_token
+    ) as tracked:
+        with shared_dataset_lock(ds.base_dir, purpose=f"{kind} {target}"):
+            with _tracked_attempt(
+                ds,
+                kind=kind,
+                target=target,
+                execution_id=execution_id,
+                owner=owner,
+                track=tracked,
+                progress_callback=progress_callback,
+                cancel_token=cancel_token,
+                total=total,
+                step_id=step_id,
+                parallel=parallel,
+                records_rows=records_rows,
+                records_before=records_before,
+                commit_own=commit_own,
+            ) as ctx:
+                yield ctx
+
+
+@contextmanager
+def _process_claim(
+    ds: "Dataset",
+    execution_id: str,
+    *,
+    track: bool,
+    cancel_token: CancelToken | None,
+) -> Generator[bool]:
+    """Hold the process claim of *execution_id* for the block, or refuse.
+
+    The claim is an :class:`~mosaic.core.pipeline.markers.InflightMarker` created
+    exclusively in the run-log directory. It lasts the liveness window and a timer
+    re-stamps it, because until the attempt writes ``started`` nothing else says
+    whether its process runs: a claim left by a process killed in that gap, on
+    another host and with no run-log to read, is then taken over once the window
+    has passed, which the wait for it covers. The claim is released only while it
+    names this process.
+
+    A context entered for an id this process holds, in the same thread or another,
+    uses the held claim. The claim is released when the last context of the id
+    exits. The held ids are counted in this process's memory, not read from the
+    claim file, which can name this host, pid and boot for a predecessor that died
+    in a container restarted in its pod, and that claim is taken over.
+
+    Yields:
+        Whether the attempt is tracked. It is not when *track* is ``False``, and
+        not when the run-log directory cannot be written at all (permission or a
+        read-only file system) before any holder was seen, as an attempt whose
+        run-log cannot be opened runs untracked.
+
+    Raises:
+        Refusal: Another process of *execution_id* is running (``execution_running``).
+        Cancelled: A cancel arrived while waiting for it.
+        OSError: The claim could not be taken for another reason, or any error
+            after a holder was seen. The attempt does not run.
+    """
+    if not track:
+        yield False
+        return
+    directory = run_log_dir(ds.base_dir)
+    held_key = (os.getpid(), directory, execution_id)
+    with _held_slot(held_key) as slot:
+        held = slot.contexts > 0 or _take_process_claim(
+            ds, directory, execution_id, cancel_token, slot.release
+        )
+        if held:
+            slot.contexts += 1
+    if not held:
+        yield False
+        return
+    try:
+        yield True
+    finally:
+        with _held_slot(held_key) as slot:
+            slot.contexts -= 1
+            if slot.contexts == 0:
+                slot.release.close()
+
+
+class _HeldProcessClaim:
+    """The contexts of one execution id that share this process's process claim.
+
+    Attributes:
+        lock: Held while a context of the id enters or leaves, so the claim is taken
+            by the first context and released by the last.
+        users: The contexts inside :func:`_held_slot` for the id, under the
+            module lock, so the slot is dropped only while none is in it.
+        contexts: The contexts that hold the claim.
+        release: Stops the claim's timer and removes the claim, once, when the last
+            context leaves.
+    """
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.users = 0
+        self.contexts = 0
+        self.release = ExitStack()
+
+
+_HELD_PROCESS_CLAIMS: dict[tuple[int, Path, str], _HeldProcessClaim] = {}
+"""The process claims this process holds, by its pid, run-log directory and id.
+
+Nesting is read here and not from the claim file, because a claim file that names
+this host, pid and boot can be a dead predecessor's: a container restarted in its
+pod has the same ones.
+"""
+
+_HELD_PROCESS_CLAIMS_LOCK = threading.Lock()
+
+
+@contextmanager
+def _held_slot(key: tuple[int, Path, str]) -> Generator[_HeldProcessClaim]:
+    """Enter the slot of *key* alone, holding its lock, and drop it once unused."""
+    with _HELD_PROCESS_CLAIMS_LOCK:
+        slot = _HELD_PROCESS_CLAIMS.setdefault(key, _HeldProcessClaim())
+        slot.users += 1
+    try:
+        with slot.lock:
+            yield slot
+    finally:
+        with _HELD_PROCESS_CLAIMS_LOCK:
+            slot.users -= 1
+            if slot.users == 0 and slot.contexts == 0:
+                del _HELD_PROCESS_CLAIMS[key]
+
+
+def _take_process_claim(
+    ds: "Dataset",
+    directory: Path,
+    execution_id: str,
+    cancel_token: CancelToken | None,
+    release: ExitStack,
+) -> bool:
+    """Take the process claim of *execution_id*, waiting for a live holder.
+
+    Args:
+        ds: The dataset whose run-logs say whether a holder runs.
+        directory: The run-log directory that holds the claim.
+        execution_id: The execution id.
+        cancel_token: Ends the wait when set.
+        release: Receives the callbacks that stop the claim's timer and remove the
+            claim when it closes. It is closed here when the claim cannot be kept.
+
+    Returns:
+        ``True`` when the claim is held, ``False`` when the run-log directory
+        cannot be written at all and the attempt runs untracked.
+
+    Raises:
+        Refusal: Another process of *execution_id* is running (``execution_running``).
+        Cancelled: A cancel arrived while waiting for it.
+        OSError: The claim could not be taken for another reason, or any error
+            after a holder was seen.
+    """
+    name = process_claim_name(execution_id)
+    window = runlog.LIVENESS_STALE_INTERVALS * _liveness_interval_seconds()
+    marker = _process_marker(execution_id, window)
+    try:
+        taken, holder = take_claim(ds, directory, marker, claim_name=name)
+    except OSError as exc:
+        if not _run_log_directory_unwritable(exc):
+            raise
+        print(
+            f"[job] tracking disabled (could not take the process claim): {exc}",
+            file=sys.stderr,
+        )
+        return False
+    if not taken:
+        _wait_for_process_claim(
+            ds, directory, name, marker, holder, window, cancel_token or CancelToken()
+        )
+    release.callback(_release_process_claim, directory, name, execution_id)
+    try:
+        release.enter_context(
+            kept_claimed(
+                directory,
+                marker,
+                0.0,
+                claim_name=name,
+                ttl_seconds=window,
+                on_lost=lambda _directory: print(
+                    f"[job] lost the process claim of execution {execution_id}: "
+                    "another process took it.",
+                    file=sys.stderr,
+                ),
+            )
+        )
+    except BaseException:
+        release.close()
+        raise
+    return True
+
+
+def _release_process_claim(directory: Path, name: str, execution_id: str) -> None:
+    """Remove the process claim *name* while it names this process."""
+    held = read_inflight(directory, claim_name=name)
+    if held is not None and names_this_process(held, execution_id):
+        clear_inflight(directory, claim_name=name)
+
+
+def _run_log_directory_unwritable(error: OSError) -> bool:
+    """Does *error* say the run-log directory cannot be written at all?"""
+    return isinstance(error, PermissionError) or error.errno == errno.EROFS
+
+
+def _process_marker(execution_id: str, window: float) -> InflightMarker:
+    """The process claim of this process, lasting *window* seconds from now."""
+    marker = new_inflight(
+        execution_id=execution_id,
+        host=socket.gethostname(),
+        pid=os.getpid(),
+        phase=None,
+        idle_seconds=0.0,
+    )
+    return marker.model_copy(
+        update={"expires_at": inflight_expiry(0.0, ttl_seconds=window)}
+    )
+
+
+def _wait_for_process_claim(
+    ds: "Dataset",
+    directory: Path,
+    name: str,
+    marker: InflightMarker,
+    holder: InflightMarker | None,
+    window: float,
+    cancel_token: CancelToken,
+) -> None:
+    """Take the process claim a live holder kept from *marker*, waiting up to *window*.
+
+    The wait holds no lock and writes no run-log line. It tries again every
+    :data:`~mosaic.core.pipeline.entry_claim.ENTRY_WAIT_POLL_SECONDS`, and its last
+    try comes after a full window of sightings of a holder that has not written,
+    so a holder that died unnoticed reads dead on it. An error of a try propagates:
+    once a holder was seen, no error lets the attempt run beside it.
+
+    Args:
+        ds: The dataset whose run-logs say whether the holder runs.
+        directory: The run-log directory that holds the claim.
+        name: The claim file in *directory*.
+        marker: This process's claim.
+        holder: The holder the first try found.
+        window: The seconds to wait.
+        cancel_token: Ends the wait when set.
+
+    Raises:
+        Refusal: A live process still holds the claim after the window.
+        Cancelled: A cancel arrived while waiting.
+    """
+    deadline = time.monotonic() + window
+    print(
+        f"[job] execution {marker.execution_id} is running in another process; "
+        f"waiting up to {window:g} s for it.",
+        file=sys.stderr,
+    )
+    taken = False
+    while not taken:
+        remaining = deadline - time.monotonic()
+        if cancel_token.wait(max(0.0, min(ENTRY_WAIT_POLL_SECONDS, remaining))):
+            raise Cancelled()
+        taken, kept_by = take_claim(ds, directory, marker, claim_name=name)
+        holder = kept_by or holder
+        if not taken and time.monotonic() >= deadline:
+            where = (
+                f"{holder.host}:{holder.pid}" if holder is not None else "another host"
+            )
+            raise Refusal(
+                f"execution {marker.execution_id} is already running in another "
+                f"process ({where}); a second process of one execution id would "
+                "share its claims and delete its work.",
+                reason="execution_running",
+                detail={
+                    "execution_id": marker.execution_id,
+                    "holder_host": "" if holder is None else holder.host,
+                    "holder_pid": 0 if holder is None else holder.pid,
+                },
+            )
 
 
 _LIVENESS_INTERVAL_VARIABLE = "MOSAIC_LIVENESS_INTERVAL_SECONDS"

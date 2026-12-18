@@ -194,7 +194,10 @@ def run_command(
             help=(
                 "Reuse an externally minted ULID (executor unit-of-work). With "
                 "--probe or --step-entries, an id other than the one the request "
-                "assigned the step."
+                "assigned the step. One process runs an id at a time: a second "
+                "process of a live id waits for the liveness window, then exits 65 "
+                "with the reason execution_running and writes nothing to the "
+                "run-log."
             ),
         ),
     ] = None,
@@ -526,6 +529,10 @@ def run_command(
         )
     except FileNotFoundError as exc:
         fail(str(exc))
+    except OSError as exc:
+        # The process claim of the id, or the run-log directory, cannot be used:
+        # the attempt did not run.
+        fail(f"[mosaic] {type(exc).__name__}: {exc}")
     except ValidationError as exc:
         fail(f"Invalid params: {terse(exc)}")
     except ValueError as exc:

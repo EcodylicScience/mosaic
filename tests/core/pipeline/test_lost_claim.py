@@ -183,11 +183,13 @@ def test_an_absent_claim_is_restored_by_an_exclusive_create(
     reads = [True]
     real_read = markers.read_inflight
 
-    def stale_once(work_dir: Path) -> InflightMarker | None:
+    def stale_once(
+        work_dir: Path, *, claim_name: str = markers.INFLIGHT_MARKER_NAME
+    ) -> InflightMarker | None:
         if reads:
             _ = reads.pop()
             return None
-        return real_read(work_dir)
+        return real_read(work_dir, claim_name=claim_name)
 
     monkeypatch.setattr(markers, "read_inflight", stale_once)
 
@@ -684,7 +686,7 @@ def test_a_claim_check_that_the_filesystem_refuses_lets_the_holder_go_on(
     """A refusal shortens the claim, and the next check or the timer finds the taker."""
     work_dir, holder = _taken_entry(tmp_path)
 
-    def refuse(*_args: object) -> InflightMarker | None:
+    def refuse(*_args: object, **_named: object) -> InflightMarker | None:
         raise OSError("stale handle")
 
     monkeypatch.setattr(entry_claim, "refresh_inflight", refuse)
@@ -703,12 +705,23 @@ def test_the_timer_stops_the_tool_when_a_second_refresh_would_fail(
     calls: list[int] = []
 
     def refresh(
-        directory: Path, marker: InflightMarker, idle_seconds: float
+        directory: Path,
+        marker: InflightMarker,
+        idle_seconds: float,
+        *,
+        claim_name: str = markers.INFLIGHT_MARKER_NAME,
+        ttl_seconds: float | None = None,
     ) -> InflightMarker | None:
         calls.append(1)
         if len(calls) > 1:
             raise OSError("stale handle")
-        return real(directory, marker, idle_seconds)
+        return real(
+            directory,
+            marker,
+            idle_seconds,
+            claim_name=claim_name,
+            ttl_seconds=ttl_seconds,
+        )
 
     monkeypatch.setattr(entry_claim, "refresh_inflight", refresh)
 

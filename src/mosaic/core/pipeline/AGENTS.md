@@ -1099,6 +1099,34 @@ are in `graph/AGENTS.md`.
   run-log's execution id, so a restart judges the killed commit's claim by its process
   and run-log, and a commit releases the claim only while it names its own process
   (`tests/core/pipeline/test_commit_claim.py`).
+- **One process runs an execution id at a time.** `job_context` takes the process
+  claim `.mosaic/runs/<execution id>.process` (`markers.process_claim_name`), an
+  `InflightMarker` created exclusively, before it takes the shared dataset lock and
+  writes `started`. It goes through `take_claim` and `kept_claimed` with
+  `claim_name=`, so the judgment of a holder (`inflight_state`), the takeover token
+  (`<id>.process.taken-<process>`, which stays) and the process-compared refresh are
+  the entry claim's. A timer re-stamps it, and its expiry is the liveness window
+  (`ttl_seconds=`), not the claim floor: until `started` is written nothing but the
+  expiry judges a holder on another host with no run-log, and the wait of a second
+  process lasts the window. A live holder is waited for up to the window, holding no
+  lock and writing no run-log line, then refused with
+  `Refusal(reason="execution_running")` (exit 65), which `execute_step` does not
+  count as a step failure. The claim is released at the block's end and when the
+  start raises, as on `DatasetLockHeld`, and only while it names this process. The
+  timer reports a claim another process took on standard error. `track=False` takes
+  none.
+  A context entered again for an id this process holds, in the same thread or
+  another, uses the claim, and the last context of the id to exit releases it. The
+  held ids are counted in the process's memory (`_HELD_PROCESS_CLAIMS`) and not read
+  from the file, which can name this host, pid and boot for a predecessor that died
+  in a container restarted in its pod. An error while taking the claim propagates. The attempt runs
+  untracked only when the run-log directory cannot be written at all (permission or
+  a read-only file system) and no holder was seen, so no error lets an attempt run
+  beside a holder. While this process holds the claim, `inflight_state` reads a claim
+  of another process of the id `dead`, because the process claim is taken only once
+  every other process of the id is over, so a resumed attempt takes its own entries
+  back through the entry's token. A read-only verb opens no `job_context`
+  (`tests/core/pipeline/test_process_claim.py`, `tests/cli/test_cli_read_only.py`).
   Every other holder does the same through `holding_entry`, `holding_entries` (several
   claims, one timer, no token when the tool serves them all) or `held_export` and
   `held_entries`, which yield holds: `infer-pose`, `predict-frames`,

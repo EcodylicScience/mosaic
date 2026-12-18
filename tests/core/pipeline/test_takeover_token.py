@@ -186,11 +186,16 @@ def _winner_creates_first(
     monkeypatch: pytest.MonkeyPatch, winner: InflightMarker
 ) -> None:
     """Make *winner* create its claim just before the taker's own create."""
-    real: Callable[[Path, InflightMarker], bool] = markers.try_create_inflight
+    real = markers.try_create_inflight
 
-    def create(work_dir: Path, marker: InflightMarker) -> bool:
-        _ = real(work_dir, winner)
-        return real(work_dir, marker)
+    def create(
+        work_dir: Path,
+        marker: InflightMarker,
+        *,
+        claim_name: str = INFLIGHT_MARKER_NAME,
+    ) -> bool:
+        _ = real(work_dir, winner, claim_name=claim_name)
+        return real(work_dir, marker, claim_name=claim_name)
 
     monkeypatch.setattr(markers, "try_create_inflight", create)
 
@@ -339,7 +344,9 @@ def test_a_stale_taker_cannot_open_the_claim_of_a_creator_that_did_claim(
     third = _claim("THIRD", pid=4)
     assert markers.try_create_inflight(tmp_path, third)
 
-    def stale_read(work_dir: Path) -> InflightMarker:
+    def stale_read(
+        work_dir: Path, *, claim_name: str = INFLIGHT_MARKER_NAME
+    ) -> InflightMarker:
         return dead
 
     monkeypatch.setattr(markers, "read_inflight", stale_read)

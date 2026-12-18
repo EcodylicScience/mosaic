@@ -1068,6 +1068,11 @@ CLI_READS_THAT_EXIT_ONE_WHEN_THERE_IS_NOTHING = frozenset(
 """Verbs whose fixture recipe holds nothing to compare, so they report it with exit 1."""
 
 
+def _process_claims(root: Path) -> list[Path]:
+    """The process claims and takeover tokens of execution ids under *root*."""
+    return sorted((run_log_dir(root)).glob("*.process*"))
+
+
 def _invoke_read(fixture: ReadDataset, verb: str) -> None:
     arguments = CLI_READS[verb](fixture)
     manifest = str(fixture.dataset.manifest_path)
@@ -1078,6 +1083,7 @@ def _invoke_read(fixture: ReadDataset, verb: str) -> None:
     else:
         result = invoke_ok(command)
     json.loads(result.stdout)
+    assert _process_claims(fixture.root) == [], "a read verb took a process claim"
     if fixture.canary is not None:
         assert not fixture.canary.exists()
 
