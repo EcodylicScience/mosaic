@@ -24,6 +24,16 @@ Work on a release branch in a worktree (`/mosaic-worktree`).
 
 ## Checks
 
+Before the release commit, check that CI passed on the head of `main`:
+
+```bash
+gh run list -R EcodylicScience/mosaic --workflow ci.yml --branch main -L 5
+```
+
+A failed run there fails `verify` on the tag too, so fix it on `main` first. A suite on
+the task machine does not stand in for CI: the task machine has torch and the tool
+environments, and CI's `test` job installs none of them.
+
 Run the CONTRIBUTING checks with the full suite on the task machine:
 
 ```bash
