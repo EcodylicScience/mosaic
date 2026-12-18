@@ -20,8 +20,12 @@ lands under `models/`, the per-sequence application under `features/`.
 Two features exist purely to make a choice explicit rather than to compute something
 new. `heading` derives an angle from keypoints under a *named* method; `scale-to-cm`
 converts pixels to centimeters using a recorded per-video factor. Both put the choice
-into a run identifier, which is the whole reason they are features and not columns a
-converter writes silently.
+into a run identifier when you state it (`method`, an explicit `cm_per_pixel`), which
+is the whole reason they are features and not columns a converter writes silently. A
+`scale-to-cm` run that leaves `cm_per_pixel` unset reads each video's scale from the
+media index instead. That scale is not in the run identifier. Each row records the scale
+its entry read, and a changed or cleared calibration recomputes that entry alone under
+the same run identifier, and the inventory reports the run `complete-but-drifted`.
 
 ## Inputs must align at one entity level
 

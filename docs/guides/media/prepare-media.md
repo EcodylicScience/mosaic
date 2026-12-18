@@ -287,6 +287,14 @@ features can read like any other tracks input. The default `mode="derive"` adds
 suffixed copies of the length columns instead. The feature refuses to run on an
 uncalibrated dataset rather than assuming a factor.
 
+The scale is not part of the run id. Each row records the scale its entry read, so after
+`set_media_calibration` changes or clears a sequence's scale, running the feature again
+recomputes that sequence alone under the same run id (a cleared scale is refused as an
+uncalibrated one is), and `mosaic inventory` reports the run `complete-but-drifted`.
+A feature that reads the converted output is not recomputed by it: run that feature
+again with `overwrite` or the new run's reference. A run from before the toolkit
+recorded the scale recomputes each such sequence once.
+
 ## Reference
 
 [Ops](../../reference/ops.md) has every parameter for `transcode`, `export-store` and

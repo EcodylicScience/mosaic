@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from mosaic.core.pipeline.media_scale import entry_media_scales
 from mosaic.core.pipeline.types import COLUMNS as C
 
 if TYPE_CHECKING:
@@ -46,9 +47,9 @@ def entry_cm_per_pixel(
             f"not bound to a dataset. Run it through run_feature, or pass "
             f"{override} explicitly."
         )
-    scale = ds.media_calibration(
-        group, sequence, camera=_consumed_camera(ds, (group, sequence))
-    )
+    scale = entry_media_scales(ds, [(group, sequence)])[(group, sequence)]
+    if isinstance(scale, ValueError):
+        raise scale
     if scale is None:
         raise ValueError(
             f"{feature}: sequence ({group!r}, {sequence!r}) has no recorded "
@@ -77,24 +78,3 @@ def _entry(df: pd.DataFrame, feature: str) -> tuple[str, str]:
             "per-recording, so a frame spanning several has no single scale."
         )
     return next(iter(groups)), next(iter(sequences))
-
-
-def _consumed_camera(ds: Dataset, entry: tuple[str, str]) -> str | None:
-    """Return the camera of *entry* that a tracker reads, ``None`` without one.
-
-    An entry whose media does not resolve has none, and ``None`` reads every
-    camera's scale, which must then agree.
-    """
-    from mosaic.core.pipeline.consumed_camera import (
-        consumed_cameras,
-        first_cameras,
-        resolve_entry_media,
-    )
-
-    consumed = first_cameras(
-        consumed_cameras(
-            "media-scale", resolve_entry_media(ds, [entry]), report_skipped=False
-        )
-    )
-    media = consumed.get(entry)
-    return None if media is None or isinstance(media, Exception) else media.camera

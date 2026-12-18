@@ -217,6 +217,7 @@ from .tag_reads import (
     tag_compositions,
 )
 from .tracks_identity import converted_format
+from .media_scale import MEDIA_SCALE_UNRECORDED, entry_media_scale_cells
 from .tracks_index import tracklets_by_entry, tracks_compositions
 from .types.data_config import META_COLS
 from .ops import IdentityDeferred
@@ -224,6 +225,7 @@ from .types.feature import (
     BindsRunRoot,
     ReadsSeriesContext,
     SeriesContext,
+    ReadsMediaScale,
     ReadsTags,
     ResumesFits,
     SetsTracklets,
@@ -1495,6 +1497,20 @@ def _model_state_reason(recorded: str, current: str) -> str:
     if recorded:
         return "a fit it reads no longer records a fit-state digest"
     return "nothing records which fits it read"
+
+
+def _media_scale_reason(recorded: str, current: str) -> str:
+    """Why a cached entry was refused for the media scale it read.
+
+    Args:
+        recorded: The cell the entry's row recorded.
+        current: The cell of the scale the media records now.
+    """
+    if recorded and current == MEDIA_SCALE_UNRECORDED:
+        return "the media no longer records the scale it read"
+    if recorded and current:
+        return "the media scale it read was recalibrated"
+    return "nothing records which media scale it read"
 
 
 def _model_state_blind_warning(
@@ -3230,6 +3246,7 @@ class _CachedOutput:
         neighbors: The neighbors its row recorded.
         model_state: The fit-state cell its row recorded.
         summary_join: The summary-join cell its row recorded.
+        media_scale: The media-scale cell its row recorded.
     """
 
     n_rows: int
@@ -3239,6 +3256,7 @@ class _CachedOutput:
     neighbors: str
     model_state: str
     summary_join: str
+    media_scale: str
 
 
 @dataclass
@@ -4438,6 +4456,25 @@ def _run_feature_impl(
                 summary_cells[entry] = cell
             return cell
 
+        # The media scale each entry reads, for a run whose feature reads one, read
+        # once for every entry of the run. Any other run records a blank cell.
+        reads_media_scale = isinstance(
+            feature, ReadsMediaScale
+        ) and feature.reads_media_scale(resolved)
+        scale_cells: dict[Entry, str] = {}
+        if reads_media_scale:
+            scale_cells = entry_media_scale_cells(ds, list(input_files))
+
+        def media_scale_now(entry: Entry) -> str:
+            """The cell of *entry*: the media scale it reads now, blank if none."""
+            if not reads_media_scale:
+                return ""
+            cell = scale_cells.get(entry)
+            if cell is None:
+                cell = entry_media_scale_cells(ds, [entry])[entry]
+                scale_cells[entry] = cell
+            return cell
+
         # The run's own memory before the first entry loads: the interpreter, the
         # imports and the feature's state.
         base = watch.sample()
@@ -4737,6 +4774,8 @@ def _run_feature_impl(
                 summary_disposition = cached_entry_disposition(
                     summary_was, summary_join_now(entry)
                 )
+                scale_was = recorded_reads.media_scale
+                scale_now = media_scale_now(entry)
                 disposition = cached_entry_disposition(was_made_from, now_made_of)
                 tracks_disposition = cached_entry_disposition(tracks_was, tracks_now)
                 refusal: str | None = None
@@ -4758,6 +4797,8 @@ def _run_feature_impl(
                     refusal = _model_state_reason(model_state_was, model_state_now)
                 elif summary_disposition == "recompute":
                     refusal = _SUMMARY_JOIN_REASON
+                elif cached_entry_disposition(scale_was, scale_now) == "recompute":
+                    refusal = _media_scale_reason(scale_was, scale_now)
                 if refusal is None and blind_arena_rows is not None:
                     arena_count = entry_arena_count(
                         ds, group, sequence, blind_arena_rows
@@ -4800,6 +4841,7 @@ def _run_feature_impl(
                     neighbors=neighbors_was,
                     model_state=model_state_was,
                     summary_join=summary_was,
+                    media_scale=scale_was,
                 )
 
             if state_ready and not overwrite:
@@ -4835,6 +4877,7 @@ def _run_feature_impl(
                             consumed_neighbors=cached.neighbors,
                             consumed_model_state=cached.model_state,
                             consumed_summary_join=cached.summary_join,
+                            consumed_media_scale=cached.media_scale,
                             n_rows=cached.n_rows,
                             params_hash=params_hash,
                             identity_scheme=FEATURE_IDENTITY_SCHEME,
@@ -5107,6 +5150,9 @@ def _run_feature_impl(
                         ),
                         consumed_model_state=model_state_now,
                         consumed_summary_join=summary_join_now(
+                            (meta.group, meta.sequence)
+                        ),
+                        consumed_media_scale=media_scale_now(
                             (meta.group, meta.sequence)
                         ),
                         n_rows=outcome.rows,

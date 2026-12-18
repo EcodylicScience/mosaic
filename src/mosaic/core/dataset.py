@@ -9598,8 +9598,11 @@ class Dataset:
         a reconversion does not lose it.
 
         Not applied to any table. Positions in ``tracks/`` are pixels, and
-        converting them is a feature's job, where the choice is recorded in a
-        run identifier. This records the input that feature reads.
+        converting them is a feature's job. This records the input that feature
+        reads. A feature that leaves its own scale unset reads this one, and its
+        rows record it: changing or clearing it makes the next run recompute that
+        entry under the same run identifier, and the inventory reports the run
+        drifted.
 
         Args:
             cm_per_pixel: Centimetres per pixel, or ``None`` to clear the value

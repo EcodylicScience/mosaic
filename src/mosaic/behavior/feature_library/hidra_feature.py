@@ -19,11 +19,15 @@ weights. A missing revision is refused with the command that fetches it. See NOT
 
 An explicit ``pix_per_cm`` is hashed, so two scales passed that way are two
 addressable results. Unset, each entry's scale is read from the media row of its
-video, and that scale enters neither the run identifier nor the composition that
-the cache compares. After
-:meth:`~mosaic.core.dataset.Dataset.set_media_calibration` changes it, a finished
-run keeps serving its earlier output until the run is overwritten or the scale is
-passed as ``pix_per_cm``.
+video, and that scale enters no run identifier. Each row records the scale its entry
+read in ``consumed_media_scale``, and a run compares it with the scale the media
+records now. After :meth:`~mosaic.core.dataset.Dataset.set_media_calibration` changes
+or clears the scale of a sequence, the next run, a recipe rerun and the inventory find
+that entry drifted under its unchanged run id, and the run predicts it again or
+refuses it as an uncalibrated one. A row written before the cell existed is predicted
+again once. A run that refuses the entry for its tracks, which are in centimeters or
+come from another feature's run that records no unit, reads no media scale and records
+none.
 """
 
 from __future__ import annotations
@@ -476,6 +480,33 @@ HIDRA_PROVIDES: Final = Provides(
 )
 
 
+def _media_scale_refusal(scope: ResolvedScope, ds: Dataset | None) -> str | None:
+    """Why an unset ``pix_per_cm`` is refused for the tracks of *scope*, if it is.
+
+    The tracks are in centimeters, or come from another feature's run that records
+    no unit for its output: either could be converted twice by a media scale.
+    """
+    if "plane_cm" in scope.track_spaces:
+        return (
+            "[hidra] the tracks are in centimeters, and an unset pix_per_cm "
+            "would convert them by the media scale again. Set pix_per_cm=1 "
+            "for tracks already in centimeters."
+        )
+    if ds is not None and any(
+        output_space_unrecorded(ds, storage, run_id)
+        for storage, run_id in scope.feature_inputs
+    ):
+        return (
+            "[hidra] the tracks come from another feature's run that does "
+            "not record the unit of its output, and scale-to-cm may have "
+            "converted them to centimeters. An unset pix_per_cm is the "
+            "media scale of pixels, so state pix_per_cm (1 for tracks in "
+            "centimeters), or run the producer again so that it records "
+            "its space."
+        )
+    return None
+
+
 @final
 @register_feature
 class HidraFeature:
@@ -673,6 +704,17 @@ class HidraFeature:
             self._pair_rows(df, order_col, scenes, first_frame, sequence, predicted), df
         )
 
+    def reads_media_scale(self, scope: ResolvedScope) -> bool:
+        """Whether this run reads each entry's scale from the media index.
+
+        Not when ``pix_per_cm`` is set, and not when the tracks are refused for their
+        unit, which happens before any scale is read.
+        """
+        return (
+            self.params.pix_per_cm is None
+            and _media_scale_refusal(scope, self._ds) is None
+        )
+
     def _pix_per_cm(self, df: pd.DataFrame) -> float:
         """The scale of this entry: the param when set, else its media calibration.
 
@@ -688,27 +730,10 @@ class HidraFeature:
         """
         if self.params.pix_per_cm is not None:
             return self.params.pix_per_cm
-        if self._scope is not None:
-            if "plane_cm" in self._scope.track_spaces:
-                message = (
-                    "[hidra] the tracks are in centimeters, and an unset pix_per_cm "
-                    "would convert them by the media scale again. Set pix_per_cm=1 "
-                    "for tracks already in centimeters."
-                )
-                raise HidraInputError(message)
-            if self._ds is not None and any(
-                output_space_unrecorded(self._ds, storage, run_id)
-                for storage, run_id in self._scope.feature_inputs
-            ):
-                message = (
-                    "[hidra] the tracks come from another feature's run that does "
-                    "not record the unit of its output, and scale-to-cm may have "
-                    "converted them to centimeters. An unset pix_per_cm is the "
-                    "media scale of pixels, so state pix_per_cm (1 for tracks in "
-                    "centimeters), or run the producer again so that it records "
-                    "its space."
-                )
-                raise HidraInputError(message)
+        if self._scope is not None and (
+            message := _media_scale_refusal(self._scope, self._ds)
+        ):
+            raise HidraInputError(message)
         try:
             cm_per_pixel = entry_cm_per_pixel(
                 self._ds, df, feature=self.name, override="pix_per_cm="

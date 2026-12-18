@@ -6,10 +6,11 @@ the track table is what stops a table being silently wrong about its own units -
 the failure this whole arrangement removed, where one tracker wrote centimetres
 into the columns every other tracker filled with pixels.
 
-So the conversion is a feature: the scale enters a run identifier, and two
+So the conversion is a feature: a stated scale enters a run identifier, and two
 calibrations are two addressable results rather than one column that changed
-meaning. And an uncalibrated dataset refuses, because ``1.0`` is a scale rather
-than an absence.
+meaning. A scale read from the media index enters no identifier. Each row records
+it, and reuse compares it with the media's scale now. And an uncalibrated dataset
+refuses, because ``1.0`` is a scale rather than an absence.
 """
 
 from __future__ import annotations
@@ -21,19 +22,30 @@ import pandas as pd
 import pytest
 
 from mosaic.behavior.feature_library.scale_to_cm import ScaleToCm
+from mosaic.cli._features import build_feature
 from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline.column_contract import (
     MissingInputColumns,
     check_input_columns,
 )
+from mosaic.core.pipeline.graph import Recipe, plan_pipeline, run_pipeline
+from mosaic.core.pipeline.index import feature_index, feature_index_path
+from mosaic.core.pipeline.inventory import FeatureRunRef, inventory
+from mosaic.core.pipeline.pipeline import FeatureStep, Pipeline
+from mosaic.core.pipeline.run import AllEntriesFailed, run_feature
+from mosaic.core.pipeline.types import Result
 
 from tests.helpers import (
     CARRIED_LENGTH_COLUMNS,
     CARRIED_UNSCALED_COLUMNS,
     MediaClip,
     add_media_sequence,
+    add_tracks_variant,
     carried_length_table,
+    drifted_sequences,
     make_dataset,
+    output_mtimes,
+    result_outputs,
     write_media_index,
 )
 
@@ -274,3 +286,216 @@ def test_convert_mode_scales_every_carried_length_in_place() -> None:
     for name in CARRIED_UNSCALED_COLUMNS:
         assert out[name].to_numpy() == pytest.approx(table[name].to_numpy()), name
     assert list(out.columns) == list(table.columns)
+
+
+# --- reusing a run after the media scale changed -------------------------------
+
+VARIANT = "convert-trex.0.2-1111111111"
+CONVERT: dict[str, object] = {"mode": "convert"}
+
+
+def _calibrated(tmp_path: Path, scales: dict[str, float | None]) -> Dataset:
+    """Tracks and media for each sequence of *scales*, calibrated where it names one."""
+    ds = make_dataset(tmp_path / "dataset", name="scale")
+    write_media_index(ds, list(scales))
+    add_tracks_variant(ds, VARIANT, *scales, n_rows=20, std_format="mosaic_v1")
+    for sequence, scale in scales.items():
+        if scale is not None:
+            _ = ds.set_media_calibration(scale, sequence=sequence)
+    return ds
+
+
+def _convert(ds: Dataset, **params: object) -> Result[str]:
+    return run_feature(ds, ScaleToCm(params={**CONVERT, **params}))
+
+
+def _widest(ds: Dataset, result: Result[str], sequence: str) -> float:
+    """The largest ``X`` the run wrote for *sequence*."""
+    return float(result_outputs(ds, result)[sequence]["X"].max())
+
+
+def test_a_recalibrated_sequence_recomputes_under_the_same_run_id(
+    tmp_path: Path,
+) -> None:
+    """The recorded scale decides reuse: one entry recomputes, the other is served."""
+    ds = _calibrated(tmp_path, {"seq_a": 0.25, "seq_b": 0.25})
+    first = _convert(ds)
+    before = output_mtimes(ds, first)
+    widest_before = _widest(ds, first, "seq_b")
+
+    _ = ds.set_media_calibration(0.5, sequence="seq_a")
+    second = _convert(ds)
+    after = output_mtimes(ds, second)
+
+    assert second.run_id == first.run_id
+    assert second.failed_entries == ()
+    assert after["seq_a"] != before["seq_a"]
+    assert after["seq_b"] == before["seq_b"]
+    assert _widest(ds, second, "seq_a") == pytest.approx(2.0 * widest_before)
+    assert _widest(ds, second, "seq_b") == pytest.approx(widest_before)
+
+
+def test_an_unchanged_calibration_serves_every_entry(tmp_path: Path) -> None:
+    ds = _calibrated(tmp_path, {"seq_a": 0.25, "seq_b": 0.5})
+    first = _convert(ds)
+    before = output_mtimes(ds, first)
+
+    second = _convert(ds)
+
+    assert output_mtimes(ds, second) == before
+    assert drifted_sequences(ds, second) == ()
+
+
+def test_clearing_a_calibration_refuses_that_entry_rather_than_serving_it(
+    tmp_path: Path,
+) -> None:
+    ds = _calibrated(tmp_path, {"seq_a": 0.25, "seq_b": 0.25})
+    first = _convert(ds)
+    before = output_mtimes(ds, first)
+
+    _ = ds.set_media_calibration(None, sequence="seq_a")
+    with pytest.raises(AllEntriesFailed, match="seq_a"):
+        _ = _convert(ds)
+
+    assert output_mtimes(ds, first) == before
+    assert drifted_sequences(ds, first) == ("seq_a",)
+
+
+def test_the_drift_scan_reports_the_recalibrated_entry(tmp_path: Path) -> None:
+    ds = _calibrated(tmp_path, {"seq_a": 0.25, "seq_b": 0.25})
+    first = _convert(ds)
+    assert drifted_sequences(ds, first) == ()
+
+    _ = ds.set_media_calibration(0.5, sequence="seq_b")
+    assert drifted_sequences(ds, first) == ("seq_b",)
+
+    _ = ds.set_media_calibration(None, sequence="seq_b")
+    assert drifted_sequences(ds, first) == ("seq_b",)
+
+
+def test_the_inventory_reports_the_run_complete_but_drifted(tmp_path: Path) -> None:
+    ds = _calibrated(tmp_path, {"seq_a": 0.25, "seq_b": 0.25})
+    first = _convert(ds)
+    assert first.run_id is not None
+    ref = FeatureRunRef(name=first.feature, run_id=first.run_id)
+    current = inventory(ds, kinds=["feature"]).record(ref)
+    assert current is not None
+    assert current.status == "complete"
+
+    _ = ds.set_media_calibration(0.5, sequence="seq_a")
+    record = inventory(ds, kinds=["feature"]).record(ref)
+
+    assert record is not None
+    assert record.status == "complete-but-drifted"
+    assert record.drift == (("", "seq_a"),)
+
+
+def test_an_explicit_scale_ignores_a_recalibration(tmp_path: Path) -> None:
+    """A stated scale is a parameter: the dataset's calibration is not what it read."""
+    ds = _calibrated(tmp_path, {"seq_a": 0.25, "seq_b": 0.25})
+    first = _convert(ds, cm_per_pixel=0.1)
+    before = output_mtimes(ds, first)
+
+    _ = ds.set_media_calibration(0.5, sequence="seq_a")
+    _ = ds.set_media_calibration(None, sequence="seq_b")
+    second = _convert(ds, cm_per_pixel=0.1)
+
+    assert second.failed_entries == ()
+    assert output_mtimes(ds, second) == before
+    assert drifted_sequences(ds, second) == ()
+
+
+def test_a_feature_that_reads_no_scale_ignores_a_recalibration(tmp_path: Path) -> None:
+    ds = _calibrated(tmp_path, {"seq_a": 0.25, "seq_b": 0.25})
+    first = run_feature(ds, build_feature("speed-angvel", None, None))
+    before = output_mtimes(ds, first)
+
+    _ = ds.set_media_calibration(0.5, sequence="seq_a")
+    second = run_feature(ds, build_feature("speed-angvel", None, None))
+
+    assert output_mtimes(ds, second) == before
+    assert drifted_sequences(ds, second) == ()
+
+
+def test_a_row_written_before_the_cell_existed_recomputes_once(
+    tmp_path: Path,
+) -> None:
+    ds = _calibrated(tmp_path, {"seq_a": 0.25, "seq_b": 0.25})
+    first = _convert(ds)
+    before = output_mtimes(ds, first)
+    assert first.run_id is not None
+    _ = feature_index(feature_index_path(ds, first.feature)).update_cells(
+        first.run_id, {"consumed_media_scale": ""}
+    )
+
+    second = _convert(ds)
+    middle = output_mtimes(ds, second)
+    third = _convert(ds)
+
+    assert all(middle[stem] != before[stem] for stem in before)
+    assert output_mtimes(ds, third) == middle
+
+
+CONVERT_RECIPE: dict[str, object] = {
+    "schema_version": 1,
+    "name": "convert by the media scale",
+    "steps": [
+        {
+            "id": "convert",
+            "type": "feature",
+            "feature": "scale-to-cm",
+            "inputs": ["tracks"],
+            "params": {"mode": "convert"},
+        },
+    ],
+}
+
+
+def test_a_recipe_rerun_recomputes_the_recalibrated_entry(tmp_path: Path) -> None:
+    ds = _calibrated(tmp_path, {"seq_a": 0.25, "seq_b": 0.25})
+    recipe = Recipe.model_validate(CONVERT_RECIPE)
+    _ = run_pipeline(ds, recipe)
+    convert = plan_pipeline(ds, recipe).step("convert")
+    assert convert.status == "complete"
+    assert convert.run_id is not None
+    root = Path(ds.get_root("features"))
+    mtimes = {
+        path.stem: path.stat().st_mtime_ns
+        for path in root.glob(f"*/{convert.run_id}/*.parquet")
+    }
+
+    _ = ds.set_media_calibration(0.5, sequence="seq_a")
+    plan = plan_pipeline(ds, recipe)
+
+    assert plan.step("convert").status == "complete-but-drifted"
+    assert plan.step("convert").drift_work == (("", "seq_a"),)
+    assert not plan.is_complete
+
+    done = run_pipeline(ds, recipe)
+
+    assert [outcome.state for outcome in done.outcomes] == ["ran"]
+    assert done.outcomes[0].run_id == convert.run_id
+    after = {
+        path.stem: path.stat().st_mtime_ns
+        for path in root.glob(f"*/{convert.run_id}/*.parquet")
+    }
+    assert after["seq_a"] != mtimes["seq_a"]
+    assert after["seq_b"] == mtimes["seq_b"]
+    assert plan_pipeline(ds, recipe).is_complete
+
+
+def test_a_pipeline_rerun_recomputes_the_recalibrated_entry(tmp_path: Path) -> None:
+    ds = _calibrated(tmp_path, {"seq_a": 0.25, "seq_b": 0.25})
+    pipeline = Pipeline()
+    _ = pipeline.add(FeatureStep("convert", ScaleToCm, CONVERT))
+    results = pipeline.run(ds)
+    before = output_mtimes(ds, results["convert"])
+
+    _ = ds.set_media_calibration(0.5, sequence="seq_a")
+    again = Pipeline()
+    _ = again.add(FeatureStep("convert", ScaleToCm, CONVERT))
+    results = again.run(ds)
+    after = output_mtimes(ds, results["convert"])
+
+    assert after["seq_a"] != before["seq_a"]
+    assert after["seq_b"] == before["seq_b"]

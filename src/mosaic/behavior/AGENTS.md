@@ -89,9 +89,12 @@ own environments.
   `docs/reference/features.md` lists every registered feature.
 - **A choice a converter could make is a feature, and its parameters enter the run
   id.** `heading` derives `ANGLE` under a chosen `method`. `scale-to-cm` and
-  `hidra` hash an explicit scale (`cm_per_pixel`, `pix_per_cm`) but not the scale
-  they read from the media index, and each module docstring says what a
-  recalibration then serves.
+  `hidra` hash an explicit scale (`cm_per_pixel`, `pix_per_cm`). The scale they read
+  from the media index is recorded on each row (`consumed_media_scale`) and compared
+  on reuse, so a recalibrated entry recomputes under its run id. A feature that reads
+  it declares `reads_media_scale(scope)` (`ReadsMediaScale`,
+  `core/pipeline/types/feature.py`) and reads it through
+  `core/pipeline/media_scale.py` (`tests/behavior/feature_library/test_scale_to_cm.py`).
 
 ## Relating individuals
 

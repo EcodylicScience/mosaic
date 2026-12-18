@@ -797,6 +797,18 @@ are in `graph/AGENTS.md`.
 - A division of a store is a member of its entry's media composition under its
   `imgstore-division/1` uid, so each division has its own composition, and a division
   whose chunks change frame count has a new uid (`tests/core/media/test_media_drift.py`).
+- A feature that reads each entry's scale from the media index (`ReadsMediaScale`:
+  `scale-to-cm` and `hidra` with their scale unset) records it in `consumed_media_scale`
+  (`media_scale_cell`, `media_scale.py`): `cm_per_pixel=<scale>`, or
+  `cm_per_pixel=unrecorded` when the media records none or two. `run_feature` compares it
+  with `entry_media_scale_cells` through `cached_entry_disposition`, so a recalibrated
+  or cleared entry recomputes under its run id and a cleared one is refused by the
+  feature. A blank cell is a row that read none, an explicit scale or a row that
+  predates the column. `drifted_entries` compares only a non-blank cell, because a read
+  does not import the feature: a pre-change row recomputes at its next run and shows as
+  current in the inventory until then. The cell is not part of `input_part`, so a
+  feature below such a run is not recomputed by it
+  (`tests/behavior/feature_library/test_scale_to_cm.py`).
 - A step that reads a fit records the fit's state in `consumed_model_state`. A fit
   writes `state_digest` into `fit_scope.json` right after `save_state`: a blake2b over
   the files that `save_state` created or changed. The run root is listed before and

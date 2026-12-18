@@ -8,10 +8,16 @@ The scale comes from one of two places. An explicit ``cm_per_pixel`` is hashed,
 so two scales passed that way are two addressable results. Without it, the scale
 is read from the media row of the video it describes. It is a property of the
 camera and the rig. A dataset that mixes rigs records a different value per row.
-That scale enters neither the run identifier nor the composition that the cache
-compares. After :meth:`~mosaic.core.dataset.Dataset.set_media_calibration`
-changes it, a finished run keeps serving its earlier output until the run is
-overwritten or the scale is passed as ``cm_per_pixel``.
+That scale enters no run identifier. Each row records the scale its entry read in
+``consumed_media_scale``, and a run compares it with the scale the media records now
+as it compares a composition. After
+:meth:`~mosaic.core.dataset.Dataset.set_media_calibration` changes or clears the
+scale of a sequence, the next run of that feature, a recipe rerun and the inventory
+find that entry drifted under its unchanged run id. The run recomputes that entry
+alone, and an entry whose calibration is cleared is refused as an uncalibrated one
+is. A row written before the cell existed recomputes once. A feature that reads
+this output keeps serving what it computed from the old scale until its own inputs
+move.
 
 **Uncalibrated refuses.** A dataset that has not been told its scale cannot be
 given one by default. ``1.0`` is a scale, and assuming it would reproduce the
@@ -71,6 +77,7 @@ from .registry import register_feature
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
+    from mosaic.core.pipeline._utils import ResolvedScope
     from mosaic.core.spaces import TrackSpace
 
 _CM_PER_PIXEL_DESCRIPTION = (
@@ -239,6 +246,10 @@ class ScaleToCm:
     def output_track_space(self) -> TrackSpace | None:
         """``plane_cm`` in ``convert`` mode, whose output holds centimeters in place."""
         return "plane_cm" if self.params.mode == "convert" else None
+
+    def reads_media_scale(self, scope: ResolvedScope) -> bool:
+        """Whether this run reads each entry's scale from the media index."""
+        return self.params.cm_per_pixel is None
 
     def load_state(
         self,

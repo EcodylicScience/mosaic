@@ -72,7 +72,10 @@ result = ds.run_feature(hidra)
   the reciprocal of the `cm_per_pixel` recorded for its media, which suits a dataset of
   several rigs, and an entry whose media records none fails while the others run.
   Record one with `ds.set_media_calibration(...)`. The media scale is not part of the
-  run id, so after you change it, run again with `overwrite` or state `pix_per_cm`.
+  run id. Each row records the scale its entry read, so after you change or clear it,
+  the next run predicts that entry again under the same run id and the inventory
+  reports the run `complete-but-drifted`. A run from before the toolkit recorded it
+  predicts each media-scaled entry again once.
   Unset is refused for tracks already in centimeters, such as a `trex_v1` table or the
   `convert` output of `scale-to-cm`, and for tracks read from another feature's run
   stored before runs recorded the unit of their output, which may be `scale-to-cm`'s.

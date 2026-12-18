@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     import pandas as pd
 
     from mosaic.core.dataset import Dataset
+    from mosaic.core.pipeline._utils import ResolvedScope
     from mosaic.core.revision_labels import LabelInput
 
 type DependencyLookup = dict[tuple[str, str], LabelInput]
@@ -310,6 +311,22 @@ class SetsTracklets(Protocol):
     """
 
     def set_tracklets(self, by_entry: Mapping[Entry, bool | None]) -> None: ...
+
+
+@runtime_checkable
+class ReadsMediaScale(Protocol):
+    """Declares the ``reads_media_scale`` hook of a feature that reads a media scale.
+
+    A feature that reads the scale of each entry from the media index, as
+    ``scale-to-cm`` does while ``cm_per_pixel`` is unset, answers whether this run
+    reads it. ``run_feature`` records ``consumed_media_scale`` on each row of a run
+    that does, and recomputes a cached entry whose recorded scale is not the scale the
+    media records now. A run that reads none, because it states the scale or refuses
+    the entry before it reads one, records a blank cell and is never compared. The
+    scale enters no run id.
+    """
+
+    def reads_media_scale(self, scope: ResolvedScope) -> bool: ...
 
 
 @runtime_checkable

@@ -10,6 +10,7 @@ import pandas as pd
 from mosaic.core.entry import Entry, entry_token, make_entry_key
 from mosaic.core.pipeline.cache_disposition import cached_entry_disposition
 from mosaic.core.pipeline.composition import input_part, join_input_cells
+from mosaic.core.pipeline.media_scale import entry_media_scale_cells
 from mosaic.core.pipeline.dataset_indexes import (
     feature_storages,
     register_reconcilable_index,
@@ -236,6 +237,14 @@ class FeatureIndexRow(RunIndexRowBase):
     # against the cell the entry has now, never hashed. A text cell and not a path,
     # so ``merge_linked_rows`` leaves it as stored.
     consumed_summary_join: str = ""
+    # The media scale this entry read, spelled by ``media_scale_cell``
+    # (``cm_per_pixel=<scale>``, or ``cm_per_pixel=unrecorded``). Blank when the row
+    # read none: an explicit scale, a feature that reads none, or a row written before
+    # the column existed. A non-blank cell says that the row read the media scale, so a
+    # reader that does not know the feature compares it with the scale the media
+    # records now, and a blank cell is never compared by such a reader. Recorded and
+    # compared, never hashed, so a recalibration recomputes the entry under its run id.
+    consumed_media_scale: str = ""
 
 
 LEGACY_SUMMARY_JOIN: Final = "legacy:"
@@ -612,6 +621,8 @@ class RecordedTracksReads:
             fit state.
         summary_join: Its ``consumed_summary_join``, empty when the shared-key join
             joined no summary key.
+        media_scale: Its ``consumed_media_scale``, empty when the row read no media
+            scale.
         inputs: Its ``consumed_input_composition``, empty without a feature
             input whose upstream records a declared root.
     """
@@ -620,6 +631,7 @@ class RecordedTracksReads:
     neighbors: str = ""
     model_state: str = ""
     summary_join: str = ""
+    media_scale: str = ""
     inputs: str = ""
 
 
@@ -648,6 +660,7 @@ def _tracks_reads_of(rows: pd.DataFrame) -> dict[Entry, RecordedTracksReads]:
             neighbors=str(row.get("consumed_neighbors", "")),
             model_state=str(row.get("consumed_model_state", "")),
             summary_join=str(row.get("consumed_summary_join", "")),
+            media_scale=str(row.get("consumed_media_scale", "")),
             inputs=str(row.get("consumed_input_composition", "")),
         )
         for _, row in rows.iterrows()
@@ -1124,6 +1137,11 @@ def drifted_entries(
       writes on a row that an earlier rule merged differently. It differs from
       every cell a run writes, and it is read from the row alone, with no input
       footer;
+    - its media scale: a row whose ``consumed_media_scale`` is not blank read the scale
+      of its entry from the media index, and is compared with the scale the media
+      records now (:func:`~.media_scale.entry_media_scale_cells`). A blank cell is not
+      compared: the row read no media scale, or predates the cell, and a read that does
+      not import the feature cannot tell which;
     - its fits: the row's ``consumed_model_state`` against the cell of
       :func:`fit_state_cell` over the digest each fit reference of the run
       records now (:meth:`DriftReads.fit_state`), and the run's own digest
@@ -1197,6 +1215,16 @@ def drifted_entries(
     )
 
     neighbors_of = _neighbors_now(shared, run_params, recorded_reads, entries)
+    scales_now = entry_media_scale_cells(
+        ds,
+        [
+            entry
+            for entry in entries
+            if entry in held
+            and entry in recorded_reads
+            and recorded_reads[entry].media_scale
+        ],
+    )
     drifted: list[tuple[str, str]] = []
     for entry in entries:
         if entry not in held:
@@ -1211,6 +1239,8 @@ def drifted_entries(
             channels.append((read.composition, cells.tracks))
             channels.append((read.inputs, cells.inputs))
             channels.append((read.model_state, fits_now))
+            if read.media_scale:
+                channels.append((read.media_scale, scales_now[entry]))
             earlier_merge = read.summary_join.startswith(LEGACY_SUMMARY_JOIN)
             moved_neighbors = bool(read.neighbors) and (
                 recompute_reason(

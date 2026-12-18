@@ -39,6 +39,7 @@ from mosaic.behavior.feature_library.scale_to_cm import ScaleToCm
 from mosaic.core.dataset import Dataset
 from mosaic.core.entry import make_entry_key
 from mosaic.core.pipeline._utils import ResolvedScope
+from mosaic.core.pipeline.index import feature_index, feature_index_path
 from mosaic.core.pipeline.job import CancelToken
 from mosaic.core.pipeline.run import AllEntriesFailed, run_feature
 from mosaic.core.pipeline.types import Feature, Result
@@ -47,6 +48,7 @@ from tests.helpers import (
     isolate_tool_location,
     make_dataset,
     mirrored_rows,
+    drifted_sequences,
     result_outputs,
     result_run_root,
     track_table,
@@ -574,6 +576,100 @@ def test_a_set_scale_and_the_media_scale_are_two_run_ids(
     )
 
     assert from_media.run_id != stated.run_id
+
+
+def test_a_recalibrated_entry_is_predicted_again_under_the_same_run_id(
+    tmp_path: Path, fake: _FakePredict, placement: dict[str, object]
+) -> None:
+    dataset = _calibrated_dataset(tmp_path, {"s1": 0.05, "s2": 0.05})
+    params = _params(placement, pix_per_cm=None)
+    first = run_feature(dataset, HidraFeature(params=params))
+    assert len(fake.metadata) == 2
+
+    _ = dataset.set_media_calibration(0.1, sequence="s2")
+    second = run_feature(dataset, HidraFeature(params=params))
+
+    assert second.run_id == first.run_id
+    assert len(fake.metadata) == 3
+    assert fake.metadata[-1]["pix_per_cm"].tolist() == [pytest.approx(10.0)]
+    assert drifted_sequences(dataset, second) == ()
+
+
+def test_a_cleared_calibration_refuses_the_entry_rather_than_serving_it(
+    tmp_path: Path, fake: _FakePredict, placement: dict[str, object]
+) -> None:
+    dataset = _calibrated_dataset(tmp_path, {"s1": 0.05, "s2": 0.05})
+    params = _params(placement, pix_per_cm=None)
+    _ = run_feature(dataset, HidraFeature(params=params))
+
+    _ = dataset.set_media_calibration(None, sequence="s1")
+    with pytest.raises(AllEntriesFailed, match="s1"):
+        _ = run_feature(dataset, HidraFeature(params=params))
+
+    assert len(fake.metadata) == 2
+
+
+def test_the_drift_scan_reports_a_recalibrated_entry(
+    tmp_path: Path, fake: _FakePredict, placement: dict[str, object]
+) -> None:
+    dataset = _calibrated_dataset(tmp_path, {"s1": 0.05, "s2": 0.05})
+    first = run_feature(
+        dataset, HidraFeature(params=_params(placement, pix_per_cm=None))
+    )
+    assert drifted_sequences(dataset, first) == ()
+
+    _ = dataset.set_media_calibration(0.1, sequence="s1")
+
+    assert drifted_sequences(dataset, first) == ("s1",)
+
+
+def test_a_set_scale_ignores_a_recalibration(
+    tmp_path: Path, fake: _FakePredict, placement: dict[str, object]
+) -> None:
+    dataset = _calibrated_dataset(tmp_path, {"s1": 0.05, "s2": 0.05})
+    params = _params(placement, pix_per_cm=20.0)
+    first = run_feature(dataset, HidraFeature(params=params))
+
+    _ = dataset.set_media_calibration(0.1, sequence="s1")
+    _ = dataset.set_media_calibration(None, sequence="s2")
+    second = run_feature(dataset, HidraFeature(params=params))
+
+    assert second.failed_entries == ()
+    assert len(fake.metadata) == 2
+    assert drifted_sequences(dataset, first) == ()
+
+
+def test_a_row_written_before_the_cell_existed_is_predicted_again_once(
+    tmp_path: Path, fake: _FakePredict, placement: dict[str, object]
+) -> None:
+    dataset = _calibrated_dataset(tmp_path, {"s1": 0.05, "s2": 0.05})
+    params = _params(placement, pix_per_cm=None)
+    first = run_feature(dataset, HidraFeature(params=params))
+    assert first.run_id is not None
+    _ = feature_index(feature_index_path(dataset, first.feature)).update_cells(
+        first.run_id, {"consumed_media_scale": ""}
+    )
+
+    _ = run_feature(dataset, HidraFeature(params=params))
+    _ = run_feature(dataset, HidraFeature(params=params))
+
+    assert len(fake.metadata) == 4
+
+
+def test_a_run_reads_a_media_scale_only_when_it_asks_for_one(
+    placement: dict[str, object],
+) -> None:
+    unset = HidraFeature(params=_params(placement, pix_per_cm=None))
+    stated = HidraFeature(params=_params(placement, pix_per_cm=20.0))
+
+    assert unset.reads_media_scale(ResolvedScope())
+    assert not stated.reads_media_scale(ResolvedScope())
+    assert not unset.reads_media_scale(
+        ResolvedScope(track_spaces=frozenset({"plane_cm"}))
+    )
+    assert not unset.reads_media_scale(
+        ResolvedScope(feature_inputs=(("scale-to-cm", "0.1-abc"),))
+    )
 
 
 # --- the values --------------------------------------------------------------
