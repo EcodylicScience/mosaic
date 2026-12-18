@@ -751,7 +751,9 @@ from tests.helpers.model_state import (
 from tests.helpers.models import (
     register_sleap_model,
     register_trained_model,
+    register_training_run,
     rewrite_as_older_prepared_index,
+    training_record,
 )
 from tests.helpers.ops import (
     CONSUMER_OWNED,
@@ -1911,6 +1913,7 @@ __all__ = [
     "registered_features",
     "register_sleap_model",
     "register_trained_model",
+    "register_training_run",
     "require_ffmpeg",
     "requirements_reaching",
     "around",
@@ -1925,6 +1928,7 @@ __all__ = [
     "record_published_files",
     "revision_file",
     "rewrite_as_older_prepared_index",
+    "training_record",
     "rewrite_index",
     "rule_reaching_op_params",
     "pool_call",

@@ -6,12 +6,14 @@ prepared-data index is rewritten the way an older mosaic wrote it.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 import pandas as pd
 
 from mosaic.core.pipeline.models import model_index_path, model_run_root
+from mosaic.tracking.ops.train import TRAINING_PROVENANCE_FILENAME
 from mosaic.tracking.ops.trained_models import TrainedModelIndexRow, trained_model_index
 from tests.helpers.sleap import ModelSizes, write_sleap_model
 
@@ -21,7 +23,9 @@ if TYPE_CHECKING:
 __all__ = [
     "register_sleap_model",
     "register_trained_model",
+    "register_training_run",
     "rewrite_as_older_prepared_index",
+    "training_record",
 ]
 
 _NEWEST_PREPARED_COLUMNS: Final = (
@@ -121,6 +125,48 @@ def register_sleap_model(
         data_path=data_path,
     )
     return directory
+
+
+def training_record(imgsz: object) -> str:
+    """The text of a ``training.json`` whose ``params.imgsz`` is *imgsz*.
+
+    Args:
+        imgsz: Any JSON value, so a test can record a size no training writes.
+    """
+    return json.dumps({"params": {"imgsz": imgsz}})
+
+
+def register_training_run(
+    ds: Dataset,
+    kind: str,
+    run_id: str,
+    *,
+    record: str | None,
+) -> Path:
+    """Write and register one finished training run of *kind*.
+
+    The run's ``best.pt`` holds a few bytes.
+
+    Args:
+        ds: The dataset whose model index receives the row.
+        kind: The training op kind that would have written it.
+        run_id: The training run identifier.
+        record: The text of the run's ``training.json``, or ``None`` for a run
+            without the file.
+
+    Returns:
+        The run root.
+    """
+    run_root = model_run_root(ds, kind, run_id)
+    run_root.mkdir(parents=True, exist_ok=True)
+    if record is not None:
+        _ = (run_root / TRAINING_PROVENANCE_FILENAME).write_text(
+            record, encoding="utf-8"
+        )
+    best = run_root / "best.pt"
+    _ = best.write_bytes(b"weights")
+    register_trained_model(ds, kind, run_id, best)
+    return run_root
 
 
 def rewrite_as_older_prepared_index(ds: Dataset) -> None:
