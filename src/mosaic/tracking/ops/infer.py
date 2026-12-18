@@ -62,7 +62,12 @@ from mosaic.core.params import (
 )
 from mosaic.core.pipeline.media_input import MediaInputParams
 from mosaic.core.pipeline.consumed_camera import one_camera_per_entry
-from mosaic.core.pipeline.entry_claim import open_entry, phase_activity, release_entry
+from mosaic.core.pipeline.entry_claim import (
+    holding_entry,
+    open_entry,
+    phase_activity,
+    release_entry,
+)
 from mosaic.core.pipeline.ops import (
     FROM_TRAINING,
     ModelReference,
@@ -1088,90 +1093,112 @@ def _run_inference_op(
             seq_dir, held = opened
             attempted.add(key)
             try:
-                outcome = per_video(
-                    VideoInput(
-                        video_paths=item.video_paths,
-                        work_dir=seq_dir,
-                        facts=item.facts,
-                        windows=item.windows,
-                        # Every line the model's runner writes refreshes the claim and
-                        # reports position. Without it a video longer than
-                        # ``PREDICT_IDLE_SECONDS`` expires its own claim mid-run and a
-                        # concurrent execution reads the directory as abandoned; an
-                        # in-process op simply never had a line to hang this on.
-                        on_output=progress_activity(
+                with holding_entry(
+                    seq_dir, held, PREDICT_IDLE_SECONDS, ctx.cancel_token
+                ) as hold:
+                    outcome = per_video(
+                        VideoInput(
+                            video_paths=item.video_paths,
+                            work_dir=seq_dir,
+                            facts=item.facts,
+                            windows=item.windows,
+                            # Every line the model's runner writes refreshes the claim
+                            # and reports position, and a timer keeps the claim fresh
+                            # through a silent stretch. Without them a video longer
+                            # than ``PREDICT_IDLE_SECONDS`` expires its own claim
+                            # mid-run and a concurrent execution reads the directory
+                            # as abandoned.
+                            on_output=progress_activity(
+                                ctx,
+                                key,
+                                "infer",
+                                phase_activity(
+                                    ctx, seq_dir, held, PREDICT_IDLE_SECONDS
+                                ),
+                            ),
+                            cancel_check=ctx.cancel_token.is_cancelled,
+                        )
+                    )
+                    # A runner that does not write a predictions file raises, and the
+                    # run fails.
+                    df = outcome.frame
+                    pred_path = outcome.published_path or seq_dir / _PREDICTIONS_NAME
+                    # Written here only when the caller did not publish it. An op that
+                    # ran out of process wrote the table itself, atomically, at this
+                    # same path; copying it back over itself would double the write
+                    # for nothing. Checked before it is written: a holder whose claim
+                    # was taken publishes nothing.
+                    hold.require()
+                    if outcome.published_path is None:
+                        _ = write_parquet_atomic(df, pred_path)
+
+                    if params.convert_to_tracks:
+                        ctx.progress.on_phase("bridge", key)
+                        # A table that cannot be published fails this entry on the
+                        # attempt's run-log, and the next entry still runs.
+                        failures = len(ctx.failed_keys)
+                        _ = publish_or_record(
                             ctx,
                             key,
-                            "infer",
-                            phase_activity(ctx, seq_dir, held, PREDICT_IDLE_SECONDS),
-                        ),
-                        cancel_check=ctx.cancel_token.is_cancelled,
-                    )
-                )
-                # A runner that does not write a predictions file raises, and the
-                # run fails.
-                df = outcome.frame
-                pred_path = outcome.published_path or seq_dir / _PREDICTIONS_NAME
-                # Written here only when the caller did not publish it. An op that ran
-                # out of process wrote the table itself, atomically, at this same path;
-                # copying it back over itself would double the write for nothing.
-                if outcome.published_path is None:
-                    _ = write_parquet_atomic(df, pred_path)
-
-                if params.convert_to_tracks:
-                    ctx.progress.on_phase("bridge", key)
-                    # A table that cannot be published fails this entry on the
-                    # attempt's run-log, and the next entry still runs.
-                    failures = len(ctx.failed_keys)
-                    _ = publish_or_record(
-                        ctx,
-                        key,
-                        lambda: _bridge_df_to_tracks(
-                            ds,
-                            df,
-                            item.group,
-                            item.sequence,
-                            tracks_variant=tracks_variant,
-                            producer_run_id=run_id,
+                            lambda: _bridge_df_to_tracks(
+                                ds,
+                                df,
+                                item.group,
+                                item.sequence,
+                                tracks_variant=tracks_variant,
+                                producer_run_id=run_id,
+                                kind=kind,
+                                seq_dir=seq_dir,
+                                consumed_media=item.consumed_media,
+                                model_pt=model.path,
+                                timing=item.facts[0],
+                                axis=item.axis,
+                                frames_read=outcome.frames_read,
+                            ),
                             kind=kind,
-                            seq_dir=seq_dir,
-                            consumed_media=item.consumed_media,
-                            model_pt=model.path,
-                            timing=item.facts[0],
-                            axis=item.axis,
-                            frames_read=outcome.frames_read,
-                        ),
-                        kind=kind,
-                    )
-                    if len(ctx.failed_keys) > failures:
-                        lost.add(key)
+                            hold=hold,
+                        )
+                        if len(ctx.failed_keys) > failures:
+                            lost.add(key)
 
-                # Written after the bridge, not after the parquet. A directory whose
-                # output has not reached ``tracks/`` is not finished, and the sweeper
-                # reads this marker to decide what may be reclaimed -- so marking it
-                # complete a moment early is how an unbridged run gets deleted. An
-                # entry whose bridge failed gets none, and keeps its predictions.
-                if key not in lost:
-                    write_phase_marker(
-                        seq_dir,
-                        PhaseMarker(
-                            phase="infer",
-                            run_id=run_id,
-                            execution_id=ctx.execution_id,
-                            completed_at=now_iso(),
-                            source=str(ds.relative_to_root(item.video_paths[0])),
-                            source_uid=item.source_uid,
-                            recorded_output=str(ds.relative_to_root(pred_path))
-                            if pred_path.exists()
-                            else "",
-                        ),
-                    )
-                    done += 1
+                    # Written after the bridge, not after the parquet. A directory
+                    # whose output has not reached ``tracks/`` is not finished, and
+                    # the sweeper reads this marker to decide what may be reclaimed
+                    # -- so marking it complete a moment early is how an unbridged
+                    # run gets deleted. An entry whose bridge failed gets none, and
+                    # keeps its predictions.
+                    if key not in lost:
+                        hold.require()
+                        write_phase_marker(
+                            seq_dir,
+                            PhaseMarker(
+                                phase="infer",
+                                run_id=run_id,
+                                execution_id=ctx.execution_id,
+                                completed_at=now_iso(),
+                                source=str(ds.relative_to_root(item.video_paths[0])),
+                                source_uid=item.source_uid,
+                                recorded_output=str(ds.relative_to_root(pred_path))
+                                if pred_path.exists()
+                                else "",
+                            ),
+                        )
+                        done += 1
             finally:
-                # Released whatever happened, including a cancel: a claim outliving
-                # its process is what makes the next run read a dead directory as
-                # busy, and only its expiry would ever free it.
+                # Released whatever happened, including a cancel, and only if this
+                # process still holds it: a claim outliving its process is what makes
+                # the next run read a dead directory as busy, and only its expiry
+                # would ever free it.
                 release_entry(seq_dir, ctx.execution_id)
+
+            if hold.lost:
+                # Another process holds the entry: it is that process's, and this
+                # one published nothing for it.
+                attempted.discard(key)
+                lost.discard(key)
+                ctx.entry_ended(i + 1, len(work), key, None, held_by=hold.holder)
+                ctx.heartbeat(i + 1)
+                continue
 
             ctx.entry_ended(
                 i + 1,

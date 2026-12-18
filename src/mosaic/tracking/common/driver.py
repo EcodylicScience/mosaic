@@ -33,7 +33,10 @@ from typing import TYPE_CHECKING, TypeVar
 
 from mosaic.core.pipeline.commit import commit_own_attempt
 from mosaic.core.pipeline.entry_claim import (
+    ClaimLost,
+    EntryHold,
     discard_if_empty,
+    holding_entry,
     open_entry,
     release_entry,
 )
@@ -84,6 +87,13 @@ class EntryJob:
     What the run's tracks variant records for the entry, read once per run
     (:func:`~mosaic.core.pipeline.tracks_index.recorded_first_frames`). ``None``
     when no row establishes it.
+    """
+    hold: EntryHold
+    """The claim on the entry, which a timer keeps and the bridge checks.
+
+    A tracker passes it to
+    :func:`~mosaic.tracking.common.bridge.publish_or_record`, so a holder whose
+    claim another process took publishes nothing.
     """
 
 
@@ -225,47 +235,75 @@ def run_tracker(
                     job.entry_ended(i + 1, len(items), item.key, None)
                     job.heartbeat(i + 1)
                     continue
-                work_dir, _held = opened
+                work_dir, entry_marker = opened
                 attempted.add(item.key)
 
+                row: RowT | None = None
+                lost_to = ""
                 try:
-                    row = run_entry(
-                        EntryJob(
-                            ds=ds,
-                            ctx=job,
-                            item=item,
-                            work_dir=work_dir,
-                            minted=minted,
-                            overwrite=overwrite,
-                            recorded_first_frame=placed.get(
-                                (item.group, item.sequence)
-                            ),
-                        )
-                    )
-                except (Cancelled, ProcessCancelled):
-                    # A cancelled entry published nothing and is not lost.
-                    attempted.discard(item.key)
-                    raise
-                except Exception as exc:
-                    # The run ends, and this entry published nothing. Recorded as
-                    # lost first, so `entries_written` below leaves it out. Under a
-                    # cancel the tool's error is the cancel's, and the attempt
-                    # ends cancelled with the entry neither written nor lost.
-                    if job.cancel_token.is_cancelled():
-                        attempted.discard(item.key)
-                    job.entry_failed_unless_cancelled(item.key, exc)
-                    raise
-                except BaseException:
-                    # An interrupt is a cancel the token never saw: the entry is
-                    # neither written nor lost.
-                    attempted.discard(item.key)
-                    raise
+                    with holding_entry(
+                        work_dir, entry_marker, 0.0, job.cancel_token
+                    ) as hold:
+                        try:
+                            row = run_entry(
+                                EntryJob(
+                                    ds=ds,
+                                    ctx=job,
+                                    item=item,
+                                    work_dir=work_dir,
+                                    minted=minted,
+                                    overwrite=overwrite,
+                                    recorded_first_frame=placed.get(
+                                        (item.group, item.sequence)
+                                    ),
+                                    hold=hold,
+                                )
+                            )
+                            # A tool that published nothing is checked at its row.
+                            hold.require()
+                        except ClaimLost:
+                            # The hold ends the block: another process holds the
+                            # entry, and this one published nothing and records
+                            # no row.
+                            raise
+                        except (Cancelled, ProcessCancelled):
+                            if not hold.lost:
+                                # A cancelled entry published nothing and is not lost.
+                                attempted.discard(item.key)
+                            raise
+                        except Exception as exc:
+                            if not hold.lost:
+                                # The run ends, and this entry published nothing.
+                                # Recorded as lost first, so `entries_written` below
+                                # leaves it out. Under a cancel the tool's error is
+                                # the cancel's, and the attempt ends cancelled with
+                                # the entry neither written nor lost. A failure of a
+                                # tool the hold stopped is the hold's to end.
+                                if job.cancel_token.is_cancelled():
+                                    attempted.discard(item.key)
+                                job.entry_failed_unless_cancelled(item.key, exc)
+                            raise
+                        except BaseException:
+                            # An interrupt is a cancel the token never saw: the entry
+                            # is neither written nor lost.
+                            attempted.discard(item.key)
+                            raise
+                    if hold.lost:
+                        row, lost_to = None, hold.holder
                 finally:
-                    release_entry(work_dir, job.execution_id)
-                    # An entry refused before it wrote anything -- a republish
-                    # over a swept directory -- must not leave the directory
+                    # Released after the timer has stopped, and only if this process
+                    # still holds it. An entry refused before it wrote anything -- a
+                    # republish over a swept directory -- must not leave the directory
                     # `open_entry` created for its claim.
+                    release_entry(work_dir, job.execution_id)
                     discard_if_empty(work_dir)
+
+                if lost_to:
+                    attempted.discard(item.key)
+                    skipped.append(item.key)
+                    job.entry_ended(i + 1, len(items), item.key, None, held_by=lost_to)
+                    job.heartbeat(i + 1)
+                    continue
 
                 if row is not None:
                     rows.append(row)

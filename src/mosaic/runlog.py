@@ -1834,16 +1834,21 @@ class JsonlRunLog:
         *,
         measure: EntryMeasure | None = None,
         rowed: bool = False,
+        held_by: str = "",
     ) -> None:
         """Record an entry that ended, with its cost when the writer measured it.
 
         *rowed* marks an entry whose index row the attempt owes, written as
         ``rowed`` only when set. A batch's commit counts a rowed entry whose row it
-        does not find as lost.
+        does not find as lost. *held_by* names the execution that held an entry the
+        attempt did not work, written as ``held_by`` only when set, and the entry
+        is not accounted for.
         """
         fields: dict[str, Any] = {"index": index, "total": total, "key": key}
         if rowed:
             fields["rowed"] = True
+        if held_by:
+            fields["held_by"] = held_by
         if measure is not None:
             fields.update(
                 {

@@ -39,6 +39,7 @@ from mosaic.core.pipeline.inventory.model import FramePredictionsRef
 from mosaic.core.pipeline.job import Cancelled, CancelToken, JobContext, job_context
 from mosaic.core.pipeline.markers import (
     INFLIGHT_MARKER_NAME,
+    InflightMarker,
     new_inflight,
     read_inflight,
     write_inflight,
@@ -93,9 +94,11 @@ from tests.helpers import (
     FakeSleapFrames,
     LitposeSnippetRun,
     SleapTrackCall,
+    ended_held,
     enter_attempt_mode,
     entry_error_lines,
     fake_tool_probe,
+    holder_on_disk,
     install_fake_litpose_frames,
     install_fake_point_probe,
     install_fake_pose_probe,
@@ -107,7 +110,9 @@ from tests.helpers import (
     register_trained_model,
     rowed_entries,
     sleap_instance,
+    taken_by_another_process,
     ultralytics_probe_response,
+    wait_until,
     write_frames_run,
     write_litpose_model,
     write_sleap_model,
@@ -162,6 +167,7 @@ class AdapterCall:
     probe: ToolProbe
     work_dir: Path
     on_output: Callable[[str], None]
+    cancel_check: Callable[[], bool]
 
 
 @dataclass
@@ -200,8 +206,10 @@ class FakeAdapter:
         cancel_check: Callable[[], bool],
         imgsz: int,
     ) -> AdapterResult:
-        _ = cancel_check, imgsz
-        call = AdapterCall(tuple(images), model, params, probe, work_dir, on_output)
+        _ = imgsz
+        call = AdapterCall(
+            tuple(images), model, params, probe, work_dir, on_output, cancel_check
+        )
         self.calls.append(call)
         work_dir.mkdir(parents=True, exist_ok=True)
         _ = (work_dir / "exchange.json").write_text("{}")
@@ -1853,3 +1861,137 @@ def test_a_litpose_run_leaves_its_model_unchanged_and_no_work_directory(
     work_dir = Path(run.argv[1]).parent
     assert work_dir.parent == _run_root(ds, run_id)
     assert not work_dir.exists()
+
+
+# --- a claim another process took --------------------------------------------------
+
+
+def _claim_of(directory: Path) -> InflightMarker:
+    claim = read_inflight(directory)
+    assert claim is not None
+    return claim
+
+
+def test_an_entry_taken_while_the_tool_ran_writes_nothing_and_ends_held_by(
+    ds: Dataset, fake_pose: FakeAdapter
+) -> None:
+    """The tool serves every entry, and the taken one is another process's."""
+    taken: list[InflightMarker] = []
+
+    def take_first(_call: AdapterCall) -> None:
+        directory = _run_root(ds, _planned_run_id(ds)) / "s1"
+        taken.append(taken_by_another_process(directory, _claim_of(directory)))
+
+    fake_pose.during = take_first
+
+    run_id = _run(ds, execution_id="exec-taken")
+
+    run_root = _run_root(ds, run_id)
+    assert [row["sequence"] for row in _rows(ds, run_id)] == ["s2"]
+    assert not (run_root / "s1" / "predictions.json").exists()
+    assert (run_root / "s2").is_dir()
+    assert holder_on_disk(run_root / "s1") == taken[0]
+    assert ended_held(ds) == {"s1": "exec-taken"}
+    snapshot = _snapshot(ds, "exec-taken")
+    assert snapshot["status"] == "finished"
+    assert snapshot["entries_written"] == 1
+
+
+def test_a_tool_serving_other_entries_goes_on_and_leaves_the_work_directory(
+    ds: Dataset, fake_pose: FakeAdapter, fast_claim_timer: None
+) -> None:
+    """One taken entry stops no tool and sweeps nothing: its taker shares the directory."""
+    stopped: list[bool] = []
+    works: list[Path] = []
+
+    def take_first_and_leave_a_file(call: AdapterCall) -> None:
+        directory = _run_root(ds, _planned_run_id(ds)) / "s1"
+        _ = taken_by_another_process(directory, _claim_of(directory))
+        _ = (call.work_dir / "taker.json").write_text("{}")
+        works.append(call.work_dir)
+        stopped.append(wait_until(call.cancel_check, seconds=0.5))
+
+    fake_pose.during = take_first_and_leave_a_file
+
+    run_id = _run(ds, execution_id="exec-partial")
+
+    assert stopped == [False]
+    assert [row["sequence"] for row in _rows(ds, run_id)] == ["s2"]
+    assert (works[0] / "taker.json").is_file()
+
+
+def test_a_run_whose_every_entry_was_taken_stops_the_tool_and_leaves_the_work_directory(
+    ds: Dataset, fake_pose: FakeAdapter, fast_claim_timer: None
+) -> None:
+    """With nothing left to serve, the timer stops the tool, and the taker's files stay."""
+    stopped: list[bool] = []
+    works: list[Path] = []
+
+    def take_every_entry_and_wait(call: AdapterCall) -> None:
+        for marker in _claims(ds):
+            _ = taken_by_another_process(marker.parent, _claim_of(marker.parent))
+        _ = (call.work_dir / "taker.json").write_text("{}")
+        works.append(call.work_dir)
+        stopped.append(wait_until(call.cancel_check))
+        raise ProcessCancelled(["fake-tool"])
+
+    fake_pose.during = take_every_entry_and_wait
+
+    run_id = _run(ds, execution_id="exec-all-taken")
+
+    assert stopped == [True]
+    assert _rows(ds, run_id) == []
+    assert (works[0] / "taker.json").is_file()
+    assert ended_held(ds) == {"s1": "exec-all-taken", "s2": "exec-all-taken"}
+    snapshot = _snapshot(ds, "exec-all-taken")
+    assert snapshot["status"] == "finished"
+    assert snapshot["entries_written"] == 0
+
+
+def test_an_entry_taken_after_its_file_was_written_records_no_row(
+    ds: Dataset, fake_pose: FakeAdapter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A holder that resumes between its file and its row records nothing."""
+    import mosaic.tracking.ops.predict_frames as predict_op
+
+    original = predict_op.atomic_write
+
+    def write_then_lose_s2(path: Path, write: Callable[[Path], object]) -> None:
+        original(path, write)
+        if path.parent.name == "s2":
+            _ = taken_by_another_process(path.parent, _claim_of(path.parent))
+
+    monkeypatch.setattr(predict_op, "atomic_write", write_then_lose_s2)
+
+    run_id = _run(ds, execution_id="exec-late")
+
+    assert [row["sequence"] for row in _rows(ds, run_id)] == ["s1"]
+    assert ended_held(ds) == {"s2": "exec-late"}
+
+
+def test_every_held_claim_is_refreshed_while_the_tool_prints_nothing(
+    ds: Dataset, fake_pose: FakeAdapter, fast_claim_timer: None
+) -> None:
+    renewed: list[bool] = []
+
+    def stay_silent(_call: AdapterCall) -> None:
+        markers = _claims(ds)
+        for marker in markers:
+            held = _claim_of(marker.parent)
+            write_inflight(
+                marker.parent, held.model_copy(update={"expires_at": LONG_AGO})
+            )
+        renewed.append(
+            wait_until(
+                lambda: all(
+                    _claim_of(marker.parent).expires_at != LONG_AGO
+                    for marker in markers
+                )
+            )
+        )
+
+    fake_pose.during = stay_silent
+
+    _ = _run(ds)
+
+    assert renewed == [True]

@@ -71,8 +71,10 @@ from mosaic.core.helpers import make_entry_key
 from mosaic.core.params import Declared, Params
 from mosaic.core.pipeline.dataset_indexes import register_reconcilable_index
 from mosaic.core.pipeline.entry_claim import (
+    ClaimLost,
+    EntryHold,
     discard_if_empty,
-    kept_claimed,
+    holding_entry,
     open_entry,
     phase_activity,
     release_entry,
@@ -550,25 +552,52 @@ class RebuildLmtEventsOp(Op[RebuildLmtEventsParams]):
                 attempted.add(key)
                 rowed = False
                 try:
-                    if _is_current(
-                        entry_dir, source, params.lmt_analysis_commit, resolved
-                    ):
-                        if not _has_index_row(ds, run_id, source):
-                            _append_index_row(ds, run_id, source, entry_dir)
-                            rowed = True
-                        current += 1
-                    else:
-                        self._rebuild_entry(
-                            ds, ctx, params, run_id, source, entry_dir, claim
-                        )
-                        rebuilt += 1
-                        rowed = True
-                except (_EntryRefused, LmtRebuildError, OSError) as failure:
-                    lost.add(key)
-                    ctx.entry_failed_unless_cancelled(key, failure)
+                    with holding_entry(
+                        entry_dir, claim, REBUILD_IDLE_SECONDS, ctx.cancel_token
+                    ) as hold:
+                        try:
+                            if _is_current(
+                                entry_dir, source, params.lmt_analysis_commit, resolved
+                            ):
+                                if not _has_index_row(ds, run_id, source):
+                                    hold.require()
+                                    _append_index_row(ds, run_id, source, entry_dir)
+                                    rowed = True
+                                current += 1
+                            else:
+                                self._rebuild_entry(
+                                    ds,
+                                    ctx,
+                                    params,
+                                    run_id,
+                                    source,
+                                    entry_dir,
+                                    claim,
+                                    hold,
+                                )
+                                rebuilt += 1
+                                rowed = True
+                        except ClaimLost:
+                            raise
+                        except (_EntryRefused, LmtRebuildError, OSError) as failure:
+                            if hold.lost:
+                                # The tool the hold stopped failed as a stopped
+                                # tool does, and the hold ends the entry.
+                                raise
+                            lost.add(key)
+                            ctx.entry_failed_unless_cancelled(key, failure)
                 finally:
                     release_entry(entry_dir, ctx.execution_id)
                     discard_if_empty(entry_dir)
+                if hold.lost:
+                    # Another process holds the entry: it is that process's, and
+                    # this one published nothing for it.
+                    attempted.discard(key)
+                    ctx.entry_ended(
+                        position + 1, len(sources), key, None, held_by=hold.holder
+                    )
+                    ctx.heartbeat(position + 1)
+                    continue
                 ctx.entry_ended(position + 1, len(sources), key, None, rowed=rowed)
                 ctx.heartbeat(position + 1)
         finally:
@@ -597,13 +626,19 @@ class RebuildLmtEventsOp(Op[RebuildLmtEventsParams]):
         source: _Source,
         entry_dir: Path,
         claim: InflightMarker,
+        hold: EntryHold,
     ) -> None:
         """Copy *source* into *entry_dir* and rebuild the copy's events.
+
+        The hold's timer keeps the claim through the copy and the rebuild, and the
+        hold is checked before the copy is published and before its row is
+        recorded.
 
         Raises:
             _EntryRefused: The entry cannot be rebuilt.
             LmtRebuildError: The runner stopped the rebuild.
             OSError: A file could not be read or written.
+            ClaimLost: Another process holds the entry.
         """
         key = source.key
         _drop_index_row(ds, run_id, source)
@@ -619,26 +654,26 @@ class RebuildLmtEventsOp(Op[RebuildLmtEventsParams]):
         published = entry_dir / source.path.name
         finished = False
         try:
-            with kept_claimed(entry_dir, claim, REBUILD_IDLE_SECONDS):
-                ctx.progress.on_phase("copy", key)
-                copied = _copy_and_hash(ctx, source.path, incoming)
-                if copied != source.md5:
-                    raise _EntryRefused(
-                        f"{source.path} has md5 {copied}, and the index holds "
-                        f"{source.md5}: the file changed after the scan. Run "
-                        "'mosaic scan' to index it again, which mints another run id."
-                    )
-                ctx.progress.on_phase("rebuild", key)
-                report = run_lmt_rebuild(
-                    incoming,
-                    params.lmt_analysis_commit,
-                    params.builders,
-                    report_path=entry_dir / _REPORT_NAME,
-                    log_path=entry_dir / _LOG_NAME,
-                    cancel_check=ctx.cancel_token.is_cancelled,
-                    on_line=phase_activity(ctx, entry_dir, claim, REBUILD_IDLE_SECONDS),
+            ctx.progress.on_phase("copy", key)
+            copied = _copy_and_hash(ctx, source.path, incoming)
+            if copied != source.md5:
+                raise _EntryRefused(
+                    f"{source.path} has md5 {copied}, and the index holds "
+                    f"{source.md5}: the file changed after the scan. Run "
+                    "'mosaic scan' to index it again, which mints another run id."
                 )
+            ctx.progress.on_phase("rebuild", key)
+            report = run_lmt_rebuild(
+                incoming,
+                params.lmt_analysis_commit,
+                params.builders,
+                report_path=entry_dir / _REPORT_NAME,
+                log_path=entry_dir / _LOG_NAME,
+                cancel_check=ctx.cancel_token.is_cancelled,
+                on_line=phase_activity(ctx, entry_dir, claim, REBUILD_IDLE_SECONDS),
+            )
             _refuse_journal(incoming, what="The rebuilt copy")
+            hold.require()
             _ = os.replace(incoming, published)
             _manifest(
                 run_id=run_id,
@@ -661,7 +696,9 @@ class RebuildLmtEventsOp(Op[RebuildLmtEventsParams]):
             )
             finished = True
         finally:
-            if not finished:
+            # A copy of an entry that another process holds is its taker's.
+            if not finished and not hold.lost:
                 _remove_with_journals(incoming)
                 _remove_with_journals(published)
+        hold.require()
         _append_index_row(ds, run_id, source, entry_dir)

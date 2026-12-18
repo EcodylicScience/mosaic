@@ -52,6 +52,7 @@ from mosaic.core.pipeline.index import (
 )
 from mosaic.core.pipeline.markers import (
     new_inflight,
+    read_inflight,
     refresh_inflight,
     write_inflight,
 )
@@ -822,10 +823,9 @@ def test_a_claim_refreshed_during_the_save_is_left_out(tmp_path: Path) -> None:
     before = list_run_root(run_root)
 
     _save_state(run_root)
-    marker = new_inflight(
-        execution_id="fit", host="h", pid=1, phase=None, idle_seconds=60.0
-    )
-    assert refresh_inflight(run_root, marker, 3600.0) is not None
+    held = read_inflight(run_root)
+    assert held is not None
+    assert refresh_inflight(run_root, held, 3600.0) is not None
 
     after = list_run_root(run_root)
     assert saved_state_digest(run_root, before, after) == _expected(

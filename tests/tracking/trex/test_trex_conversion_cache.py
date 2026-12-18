@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import os
 import shutil
+from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -24,6 +26,8 @@ import mosaic.tracking.trex.dataset_runs as dr
 from mosaic.core.dataset import Dataset, new_dataset_manifest
 from mosaic.core.pipeline._utils import hash_params
 from mosaic.core.pipeline.markers import (
+    InflightMarker,
+    PhaseMarker,
     phase_fields,
     read_phase_marker,
     write_phase_marker,
@@ -44,8 +48,13 @@ from mosaic.tracking.trex.version import TREX_CONVERT_VERSION
 from tests.helpers import (
     FakeTrex,
     clip_facts,
+    holder_on_disk,
     install_fake_trex,
     make_dataset,
+    observed,
+    renewed_while_silent,
+    taken_by_another_process,
+    wait_until,
     write_media_index,
 )
 
@@ -776,3 +785,187 @@ def test_the_keypoint_count_reaches_the_tracking_call(
     assert "detect_keypoint_count" not in phase_fields(TrexParams, "convert"), (
         "the conversion must not name the exported columns"
     )
+
+
+# --- a slot claim another process took ---------------------------------------
+#
+# A conversion suspended past its claim's expiry resumes after another process of
+# its own execution id took the slot. The slot's files and row are the taker's.
+
+
+def _bank_the_slot(ds: Dataset, trex: FakeTrex, tmp_path: Path) -> Path:
+    """Convert once, keep what the slot published, and leave the dataset unconverted."""
+    _ = dr.run_trex(ds, TrexParams())
+    bank = tmp_path / "bank"
+    shutil.copytree(slot_of(ds), bank)
+    shutil.rmtree(ds.get_root(CONVERT_KIND))
+    shutil.rmtree(ds.get_root("trex"))
+    trex.converted.clear()
+    trex.tracked.clear()
+    return bank
+
+
+def _in_place_of_the_wait(
+    monkeypatch: pytest.MonkeyPatch, act: Callable[[float], None]
+) -> None:
+    """Run *act* in place of the sleep of the run's wait for a slot.
+
+    Only the run's module sees it. Replacing ``time.sleep`` itself would reach
+    every thread, the test's own polling included.
+    """
+    monkeypatch.setattr(dr, "time", SimpleNamespace(sleep=act))
+
+
+def _publish_as_the_taker(slot: Path, bank: Path) -> None:
+    """Publish the banked files into *slot* and release its claim, as its taker would."""
+    for banked in bank.iterdir():
+        _ = shutil.copy2(banked, slot / banked.name)
+    (slot / ".mosaic-inflight.json").unlink(missing_ok=True)
+
+
+def _slot_rows(ds: Dataset) -> int:
+    index = ds.get_root(CONVERT_KIND) / "index.csv"
+    return len(pd.read_csv(index)) if index.is_file() else 0
+
+
+@pytest.mark.parametrize("point", ["converted", "published", "marked"])
+def test_a_slot_taken_during_its_conversion_is_left_to_its_taker(
+    point: str,
+    ds: Dataset,
+    trex: FakeTrex,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bank = _bank_the_slot(ds, trex, tmp_path)
+    takers: list[InflightMarker] = []
+
+    def take(*_args: object, **_kwargs: object) -> None:
+        if not takers:
+            slot = slot_of(ds)
+            takers.append(taken_by_another_process(slot, holder_on_disk(slot)))
+
+    def take_for_the_slot(work_dir: Path, marker: PhaseMarker) -> None:
+        if work_dir.name == "uid-vid1":
+            take()
+
+    if point == "converted":
+        trex.on_convert = take
+    elif point == "published":
+        monkeypatch.setattr(
+            dr, "publish_conversion", observed(dr.publish_conversion, take)
+        )
+    else:
+        monkeypatch.setattr(
+            dr, "write_phase_marker", observed(dr.write_phase_marker, take_for_the_slot)
+        )
+    seen: list[tuple[bool, bool, bool]] = []
+
+    def taker_finishes(_seconds: float) -> None:
+        slot = slot_of(ds)
+        seen.append(
+            (
+                (slot / f"{CONVERSION_STEM}.pv").exists(),
+                read_phase_marker(slot, "convert") is not None,
+                bool(list(slot.glob(".incoming-*"))),
+            )
+        )
+        _publish_as_the_taker(slot, bank)
+
+    _in_place_of_the_wait(monkeypatch, taker_finishes)
+
+    _ = dr.run_trex(ds, TrexParams())
+
+    assert len(takers) == 1
+    assert len(trex.converted) == 1, "the taker's slot is waited for, not rebuilt"
+    assert len(trex.tracked) == 1, "and the entry carries on from it"
+    assert _slot_rows(ds) == 0, "the row is the taker's"
+    expected = {
+        "converted": [(False, False, True)],
+        "published": [(True, False, True)],
+        "marked": [],
+    }
+    assert [step[:2] for step in seen] == [step[:2] for step in expected[point]]
+    if point == "converted":
+        assert seen[0][2], "the staging tree is the taker's"
+    if point == "marked":
+        assert holder_on_disk(slot_of(ds)) == takers[0]
+
+
+def test_the_timer_stops_the_conversion_of_a_slot_that_was_taken(
+    ds: Dataset,
+    trex: FakeTrex,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fast_claim_timer: None,
+) -> None:
+    bank = _bank_the_slot(ds, trex, tmp_path)
+    stopped: list[bool] = []
+
+    def take_and_wait(out: Path) -> None:
+        slot = out.parent
+        _ = taken_by_another_process(slot, holder_on_disk(slot))
+        check = trex.convert_kwargs[-1]["cancel_check"]
+        assert callable(check)
+        stopped.append(wait_until(lambda: bool(check())))
+
+    trex.on_convert = take_and_wait
+
+    def taker_finishes(seconds: float) -> None:
+        _publish_as_the_taker(slot_of(ds), bank)
+
+    _in_place_of_the_wait(monkeypatch, taker_finishes)
+
+    _ = dr.run_trex(ds, TrexParams())
+
+    assert stopped == [True], "the timer stopped the tool as a cancel does"
+    assert len(trex.converted) == 1
+
+
+def test_the_timer_keeps_the_claim_of_a_silent_conversion_fresh(
+    ds: Dataset, trex: FakeTrex, fast_claim_timer: None
+) -> None:
+    renewed: list[bool] = []
+    trex.on_convert = lambda out: renewed.append(renewed_while_silent(out.parent))
+
+    _ = dr.run_trex(ds, TrexParams())
+
+    assert renewed == [True]
+    assert len(slots(ds)) == 1
+
+
+@pytest.mark.parametrize("point", ["linked", "published", "marked"])
+def test_a_slot_taken_while_a_conversion_is_adopted_is_left_to_its_taker(
+    point: str, ds: Dataset, trex: FakeTrex, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    local_pv = _legacy_conversion(ds, trex)
+    takers: list[InflightMarker] = []
+
+    def take(*_args: object, **_kwargs: object) -> None:
+        slot = next(ds.get_root(CONVERT_KIND).rglob("uid-vid1"))
+        takers.append(taken_by_another_process(slot, holder_on_disk(slot)))
+
+    def take_for_the_slot(work_dir: Path, marker: PhaseMarker) -> None:
+        if work_dir.name == "uid-vid1":
+            take()
+
+    if point == "linked":
+        monkeypatch.setattr(dr, "adopt_by_link", observed(dr.adopt_by_link, take))
+    elif point == "published":
+        monkeypatch.setattr(
+            dr, "publish_conversion", observed(dr.publish_conversion, take)
+        )
+    else:
+        monkeypatch.setattr(
+            dr, "write_phase_marker", observed(dr.write_phase_marker, take_for_the_slot)
+        )
+    before = len(trex.converted)
+
+    _ = dr.run_trex(ds, TrexParams())
+
+    slot = next(ds.get_root(CONVERT_KIND).rglob("uid-vid1"))
+    assert len(trex.converted) == before, "the run uses the conversion it has"
+    assert (slot / f"{CONVERSION_STEM}.pv").exists() == (point != "linked")
+    assert (read_phase_marker(slot, "convert") is not None) == (point == "marked")
+    assert holder_on_disk(slot) == takers[0]
+    assert local_pv.stat().st_nlink == 2, "the link is the taker's"
+    assert _slot_rows(ds) == 0

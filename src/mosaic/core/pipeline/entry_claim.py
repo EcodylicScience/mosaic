@@ -52,6 +52,7 @@ from mosaic.core.pipeline.markers import (
     PhaseName,
     clear_inflight,
     is_claim_file,
+    names_this_process,
     new_inflight,
     read_inflight,
     refresh_inflight,
@@ -65,14 +66,16 @@ from mosaic.core.pipeline.refusal import Refusal
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
     from mosaic.core.json_value import JsonValue
-    from mosaic.core.pipeline.job import JobContext
+    from mosaic.core.pipeline.job import CancelToken, JobContext
 
 __all__ = [
     "ENTRY_WAIT_POLL_SECONDS",
     "EXPORT_CLAIMS_DIRECTORY",
     "EXPORT_CLAIM_IDLE_SECONDS",
     "INFLIGHT_REFRESH_SECONDS",
+    "ClaimLost",
     "ClaimRefreshingProgress",
+    "EntryHold",
     "RunRootHeld",
     "claim",
     "claim_run_root",
@@ -81,12 +84,15 @@ __all__ = [
     "held_entries",
     "held_export",
     "held_run_root",
+    "holding_entries",
+    "holding_entry",
     "kept_claimed",
     "kept_claims",
     "open_entry",
     "phase_activity",
     "release_entry",
     "renew_run_root_claim",
+    "require_claim",
     "take_claim",
     "take_entry",
     "throttled_refresh",
@@ -127,19 +133,78 @@ claim at once. ``mosaic release`` does not walk ``media/claims``.
 """
 
 
+class ClaimLost(RuntimeError):
+    """The claim on a directory names another process, which took it over.
+
+    Attributes:
+        held: The claim that stands, or ``None`` when it could not be read.
+    """
+
+    def __init__(self, message: str, *, held: InflightMarker | None) -> None:
+        super().__init__(message)
+        self.held: InflightMarker | None = held
+
+
 def claim(
-    ctx: JobContext, work_dir: Path, phase: PhaseName | None, idle_seconds: float
+    work_dir: Path, held: InflightMarker, phase: PhaseName | None, idle_seconds: float
 ) -> InflightMarker:
-    """Write this execution's in-flight claim on *work_dir*, and return it."""
-    marker = new_inflight(
-        execution_id=ctx.execution_id,
-        host=socket.gethostname(),
-        pid=os.getpid(),
-        phase=phase,
-        idle_seconds=idle_seconds,
-    )
-    write_inflight(work_dir, marker)
-    return marker
+    """Name *phase* on the claim *held* holds on *work_dir*, and return the claim.
+
+    The claim keeps the process that took it, so a timer that holds the entry's
+    claim still finds it its own after a phase named itself, and a takeover token
+    that names the process is found where it was made. The claim is re-stamped as
+    :func:`~mosaic.core.pipeline.markers.refresh_inflight` does, so a directory that
+    another process took over is not taken back.
+
+    Args:
+        work_dir: The claimed directory.
+        held: The claim this execution took on it, which the entry's hold keeps.
+        phase: The phase to name.
+        idle_seconds: How long the claim lasts without a refresh.
+
+    Raises:
+        ClaimLost: Another process holds *work_dir*, or took it over and released
+            it.
+    """
+    named = held.model_copy(update={"phase": phase})
+    refreshed = refresh_inflight(work_dir, named, idle_seconds)
+    if refreshed is None:
+        msg = (
+            f"another process holds {work_dir}, which this execution claimed: "
+            "it was taken over while this one worked"
+        )
+        raise ClaimLost(msg, held=read_inflight(work_dir))
+    labeled = refreshed.model_copy(update={"phase": phase})
+    if labeled != refreshed:
+        write_inflight(work_dir, labeled)
+    return labeled
+
+
+def require_claim(work_dir: Path, marker: InflightMarker, idle_seconds: float) -> None:
+    """Check, from the claim itself, that *marker*'s process still holds *work_dir*.
+
+    The claim is read and re-stamped as the timer does. A refusal by the filesystem
+    shortens the claim and lets the holder go on: the next check, or the timer,
+    finds a taker.
+
+    Args:
+        work_dir: The claimed directory.
+        marker: This process's claim on it.
+        idle_seconds: How long the re-stamped claim lasts without another.
+
+    Raises:
+        ClaimLost: Another process holds *work_dir*.
+    """
+    try:
+        refreshed = refresh_inflight(work_dir, marker, idle_seconds)
+    except OSError:
+        return
+    if refreshed is None:
+        msg = (
+            f"{work_dir.name} is held by another process: it was taken over while "
+            "this one worked, so this one publishes nothing for it"
+        )
+        raise ClaimLost(msg, held=read_inflight(work_dir))
 
 
 def phase_activity(
@@ -284,7 +349,8 @@ def take_claim(
             execution_id=marker.execution_id,
         )
         if state == "mine":
-            return True, held
+            write_inflight(work_dir, marker)
+            return True, None
         if state == "free" and attempt == 0:
             continue
         if held is not None and state in {"dead", "expired", "orphaned"}:
@@ -410,7 +476,7 @@ def wait_for_entry(
 @contextmanager
 def held_export(
     ds: Dataset, ctx: JobContext, kind: str, key: str
-) -> Generator[InflightMarker]:
+) -> Generator[EntryHold]:
     """Hold *key* of an export op for the block, waiting while another run holds it.
 
     The claim is the directory ``media/claims/<kind>/<key>``, taken through
@@ -422,6 +488,12 @@ def held_export(
     released, and its directory removed when empty, on leaving, whatever the
     block raised.
 
+    Another process may take the claim over while the block writes. The timer
+    then stops the export as a cancel does, and the block ends with no error and
+    the claim left to its taker. The block checks the hold before it publishes
+    (:meth:`EntryHold.require`), and the caller reads :attr:`EntryHold.lost` after
+    it.
+
     Args:
         ds: The dataset whose run-logs say whether a holder is still running.
         ctx: This execution's context, which the wait heartbeats and checks for a
@@ -430,7 +502,7 @@ def held_export(
         key: What the op writes, as one name: a clip set's identity, a store's.
 
     Yields:
-        This execution's claim.
+        The hold on this execution's claim.
 
     Raises:
         Cancelled: A cancel was requested while waiting.
@@ -445,20 +517,26 @@ def held_export(
         idle_seconds=EXPORT_CLAIM_IDLE_SECONDS,
     )
     try:
-        with kept_claimed(work_dir, marker, EXPORT_CLAIM_IDLE_SECONDS):
-            yield marker
+        with holding_entry(
+            work_dir, marker, EXPORT_CLAIM_IDLE_SECONDS, ctx.cancel_token
+        ) as hold:
+            yield hold
     finally:
         release_entry(work_dir, ctx.execution_id)
         discard_if_empty(work_dir)
 
 
-def release_entry(work_dir: Path, execution_id: str = "") -> None:
+def release_entry(work_dir: Path, execution_id: str) -> None:
     """Release *our* claim. Belongs in the caller's ``finally``.
 
-    Ownership-checked: this runs whether or not this execution ever held the
-    directory, so an unchecked unlink deleted a live peer's claim.
+    Ownership-checked by process: this runs whether or not this execution ever held
+    the directory, and another process of the same execution id may hold it since
+    a takeover, so a claim that does not name this process is left as it is.
     """
-    clear_inflight(work_dir, execution_id=execution_id)
+    held = read_inflight(work_dir)
+    if held is not None and not names_this_process(held, execution_id):
+        return
+    clear_inflight(work_dir)
 
 
 def discard_if_empty(directory: Path) -> None:
@@ -663,7 +741,7 @@ def held_run_root(
         with kept_claimed(run_root, marker, idle_seconds):
             yield marker
     finally:
-        clear_inflight(run_root, execution_id=execution_id)
+        release_entry(run_root, execution_id)
 
 
 @contextmanager
@@ -675,15 +753,17 @@ def held_entries(
     *,
     kind: str,
     idle_seconds: float,
-) -> Generator[list[str]]:
+) -> Generator[dict[str, EntryHold]]:
     """Claim each of *keys* under *run_root*, hold them for the block, and release them.
 
     For an op whose entries are claimed together before any is worked: each key is
     taken through :func:`open_entry`, so a key another live execution holds is
     skipped and never raised. One thread keeps every claim taken fresh, because
-    the work between the claims and their release prints no line that could. The
-    claims are released, and the directories they created removed when empty,
-    whatever the block raised.
+    the work between the claims and their release prints no line that could, and
+    finds one another process took over. No token reaches the work, so a taken
+    claim stops nothing: the block checks the claim's hold before it publishes
+    that key (:meth:`EntryHold.require`). The claims are released, and the
+    directories they created removed when empty, whatever the block raised.
 
     Args:
         ds: The dataset whose run-logs say whether a holder is still running.
@@ -694,7 +774,7 @@ def held_entries(
         idle_seconds: How long a claim lasts without a refresh.
 
     Yields:
-        The keys this execution holds, in the order given.
+        The hold of each key this execution holds, in the order given.
     """
     held: list[tuple[str, Path, InflightMarker]] = []
     try:
@@ -710,10 +790,10 @@ def held_entries(
             )
             if opened is not None:
                 held.append((key, opened[0], opened[1]))
-        with kept_claims(
-            [(work_dir, marker) for _, work_dir, marker in held], idle_seconds
-        ):
-            yield [key for key, _, _ in held]
+        with holding_entries(
+            [(work_dir, marker) for _, work_dir, marker in held], idle_seconds, None
+        ) as holds:
+            yield dict(zip((key for key, _, _ in held), holds, strict=True))
     finally:
         for _, work_dir, _ in held:
             release_entry(work_dir, ctx.execution_id)
@@ -755,10 +835,21 @@ def kept_claims(
         claims: Each directory that holds a claim, with this execution's claim on it.
         idle_seconds: How long each refreshed claim lasts without another.
     """
+    with _kept(claims, idle_seconds, None):
+        yield
+
+
+@contextmanager
+def _kept(
+    claims: Sequence[tuple[Path, InflightMarker]],
+    idle_seconds: float,
+    on_lost: Callable[[Path], None] | None,
+) -> Generator[None]:
+    """:func:`kept_claims`, calling *on_lost* from the thread for a claim taken over."""
     stop = threading.Event()
     thread = threading.Thread(
         target=_refresh_until,
-        args=(list(claims), idle_seconds, stop),
+        args=(list(claims), idle_seconds, stop, on_lost),
         name="claim-refresh",
         daemon=True,
     )
@@ -774,20 +865,174 @@ def _refresh_until(
     claims: list[tuple[Path, InflightMarker]],
     idle_seconds: float,
     stop: threading.Event,
+    on_lost: Callable[[Path], None] | None,
 ) -> None:
-    """Re-stamp *claims* until *stop* is set or another execution takes each directory.
+    """Re-stamp *claims* until *stop* is set or another process takes each directory.
 
-    A claim another execution took over is dropped, and the thread returns once none
-    is left. A refusal by the filesystem shortens a claim and is retried on the next
-    tick. The interval is read on every tick.
+    A claim another process took over is reported to *on_lost* and dropped, and the
+    thread returns once none is left. A refusal by the filesystem shortens a claim
+    and is retried on the next tick. The interval is read on every tick.
     """
     while claims and not stop.wait(INFLIGHT_REFRESH_SECONDS):
         kept: list[tuple[Path, InflightMarker]] = []
         for work_dir, marker in claims:
             try:
                 if refresh_inflight(work_dir, marker, idle_seconds) is None:
+                    if on_lost is not None:
+                        on_lost(work_dir)
                     continue
             except OSError:
                 pass
             kept.append((work_dir, marker))
         claims = kept
+
+
+class EntryHold:
+    """The claim of one entry's holder, which a timer keeps and its work checks.
+
+    A timer re-stamps the claim every :data:`INFLIGHT_REFRESH_SECONDS` for the whole
+    entry, whether or not its tool prints. When another process holds the entry's
+    directory, the timer stops the tool as a cancel does
+    (:meth:`~mosaic.core.pipeline.job.CancelToken.stop_entry`), and :meth:`require`
+    refuses to go on. :func:`holding_entry` and :func:`holding_entries` make them.
+
+    Attributes:
+        work_dir: The claimed directory.
+        marker: This execution's claim on it.
+    """
+
+    def __init__(
+        self,
+        work_dir: Path,
+        marker: InflightMarker,
+        idle_seconds: float,
+        cancel_token: CancelToken | None,
+    ) -> None:
+        self.work_dir: Path = work_dir
+        self.marker: InflightMarker = marker
+        self._idle_seconds = idle_seconds
+        self._cancel_token = cancel_token
+        self._lost = threading.Event()
+
+    @property
+    def lost(self) -> bool:
+        """Whether another process was found to hold the directory."""
+        return self._lost.is_set()
+
+    @property
+    def holder(self) -> str:
+        """The execution that holds the directory now, this one when none can be read."""
+        held = read_inflight(self.work_dir)
+        return held.execution_id if held is not None else self.marker.execution_id
+
+    def note_lost(self) -> None:
+        """Record that another process holds the directory, and stop the tool.
+
+        The tool is the one the hold's token reaches, when it has one.
+        """
+        self._lost.set()
+        if self._cancel_token is not None:
+            self._cancel_token.stop_entry()
+
+    def require(self) -> None:
+        """Check, from the claim itself, that this process still holds the entry.
+
+        Call it before publishing the entry's output and before recording its row.
+        The claim is read and re-stamped as the timer does.
+
+        Raises:
+            ClaimLost: Another process holds the directory.
+        """
+        if not self._lost.is_set():
+            try:
+                require_claim(self.work_dir, self.marker, self._idle_seconds)
+            except ClaimLost:
+                self.note_lost()
+                raise
+            return
+        msg = (
+            f"{self.work_dir.name} is held by another process: it was taken over "
+            "while this one worked, so this one publishes nothing for it"
+        )
+        raise ClaimLost(msg, held=read_inflight(self.work_dir))
+
+
+@contextmanager
+def holding_entries(
+    claims: Sequence[tuple[Path, InflightMarker]],
+    idle_seconds: float,
+    cancel_token: CancelToken | None,
+) -> Generator[list[EntryHold]]:
+    """Keep every claim of *claims* fresh for the block, with one thread.
+
+    The thread re-stamps each claim every :data:`INFLIGHT_REFRESH_SECONDS` and checks
+    that it still names this process. A claim another process took over marks its
+    hold lost and, when *cancel_token* is given, stops the tool that token reaches.
+    Pass no token for entries that share one tool, or whose tool writes nowhere in
+    their directories: a lost entry then publishes nothing of its own and the
+    others go on. The thread is stopped and joined whatever the block raised, a
+    stop that a lost claim set is ended on leaving, and the claims are left in
+    place: releasing them is :func:`release_entry`. A block that lost no claim
+    leaves the token as it found it, so a hold nested in another does not end
+    the stop of the one around it.
+
+    Args:
+        claims: Each claimed directory, with this execution's claim on it.
+        idle_seconds: How long each refreshed claim lasts without another.
+        cancel_token: The token the entries' tool polls, or ``None``.
+
+    Yields:
+        One hold for each of *claims*, in the order given.
+    """
+    holds = {
+        work_dir: EntryHold(work_dir, marker, idle_seconds, cancel_token)
+        for work_dir, marker in claims
+    }
+
+    def taken(work_dir: Path) -> None:
+        holds[work_dir].note_lost()
+
+    try:
+        with _kept(list(claims), idle_seconds, taken):
+            yield list(holds.values())
+    finally:
+        if cancel_token is not None and any(hold.lost for hold in holds.values()):
+            cancel_token.clear_entry_stop()
+
+
+@contextmanager
+def holding_entry(
+    work_dir: Path,
+    marker: InflightMarker,
+    idle_seconds: float,
+    cancel_token: CancelToken,
+) -> Generator[EntryHold]:
+    """Hold one entry for the block, and end the block quietly when it is taken.
+
+    :func:`holding_entries` for one entry whose tool *cancel_token* reaches. A
+    claim another process took over stops the tool, and the block then ends with
+    no error: a :class:`ClaimLost`, and any other failure raised once the hold is
+    lost (the stopped tool's own), are taken as the entry's loss. A failure
+    raised before the hold is lost is raised as it is, and so is an interrupt.
+    The caller reads :attr:`EntryHold.lost` and :attr:`EntryHold.holder` after
+    the block, and releases the claim with :func:`release_entry` once the block
+    has ended.
+
+    Args:
+        work_dir: The directory that holds the claim.
+        marker: This execution's claim on *work_dir*.
+        idle_seconds: How long each refreshed claim lasts without another.
+        cancel_token: The token the entry's tool polls.
+
+    Yields:
+        The hold, for its checks before publishing.
+    """
+    with holding_entries([(work_dir, marker)], idle_seconds, cancel_token) as holds:
+        (hold,) = holds
+        try:
+            yield hold
+        except ClaimLost:
+            hold.note_lost()
+        except Exception:
+            if not hold.lost:
+                raise

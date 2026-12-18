@@ -598,6 +598,7 @@ def run_ultralytics(
             lambda: bridge_entry(job, out_path, frames_read, rebuild=True),
             kind=ULTRALYTICS_KIND,
             republish=True,
+            hold=job.hold,
         )
         return None
 
@@ -615,7 +616,7 @@ def run_ultralytics(
         if reusable is None:
             clear_phase_marker(work_dir, "track")
             clear_outputs(work_dir, ULTRALYTICS_KIND, "track")
-            phase_claim = claim(seq_ctx, work_dir, "track", idle_timeout)
+            phase_claim = claim(work_dir, job.hold.marker, "track", idle_timeout)
             seq_ctx.progress.on_phase("track", item.key)
             # The runner reads the entry's files itself: its clips, or a store's
             # chunks. Resolved here rather than before the reuse gate, because
@@ -747,6 +748,7 @@ def run_ultralytics(
                 job, out_path, frames_read, rebuild=job.overwrite or recomputed
             ),
             kind=ULTRALYTICS_KIND,
+            hold=job.hold,
         )
         return row if bridged is None else dataclasses.replace(row, n_ids=bridged.n_ids)
 

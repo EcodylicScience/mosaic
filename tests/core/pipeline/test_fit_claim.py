@@ -342,9 +342,10 @@ def test_a_live_peer_claim_refuses_the_fit_and_stays(
 
 
 def test_a_timer_refreshes_the_claim_while_a_fit_runs(
-    scenario_dataset: Dataset, monkeypatch: pytest.MonkeyPatch
+    scenario_dataset: Dataset,
+    monkeypatch: pytest.MonkeyPatch,
+    fast_claim_timer: None,
 ) -> None:
-    monkeypatch.setattr(entry_claim, "INFLIGHT_REFRESH_SECONDS", 0.05)
     refreshed = threading.Event()
     stamps: list[tuple[str, str]] = []
     real_refresh = entry_claim.refresh_inflight
@@ -402,9 +403,8 @@ def _wait_for_refresh(work_dir: Path, stale: str) -> None:
 
 
 def test_kept_claimed_refreshes_the_claim_while_the_block_runs(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, fast_claim_timer: None
 ) -> None:
-    monkeypatch.setattr(entry_claim, "INFLIGHT_REFRESH_SECONDS", 0.05)
     work_dir, marker = _planted_claim(tmp_path)
 
     with kept_claimed(work_dir, marker, 3600.0):
@@ -420,9 +420,8 @@ def test_kept_claimed_refreshes_the_claim_while_the_block_runs(
 
 
 def test_kept_claims_refreshes_every_claim_with_one_thread(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, fast_claim_timer: None
 ) -> None:
-    monkeypatch.setattr(entry_claim, "INFLIGHT_REFRESH_SECONDS", 0.05)
     first_dir, first = _planted_claim(tmp_path)
     second_dir = tmp_path / "other"
     second_dir.mkdir()
@@ -439,9 +438,8 @@ def test_kept_claims_refreshes_every_claim_with_one_thread(
 
 
 def test_kept_claimed_stops_its_thread_on_leaving_the_block(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, fast_claim_timer: None
 ) -> None:
-    monkeypatch.setattr(entry_claim, "INFLIGHT_REFRESH_SECONDS", 0.05)
     work_dir, marker = _planted_claim(tmp_path)
 
     with kept_claimed(work_dir, marker, 3600.0):
@@ -454,9 +452,8 @@ def test_kept_claimed_stops_its_thread_on_leaving_the_block(
 
 
 def test_kept_claimed_stops_its_thread_when_the_block_raises(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, fast_claim_timer: None
 ) -> None:
-    monkeypatch.setattr(entry_claim, "INFLIGHT_REFRESH_SECONDS", 0.05)
     work_dir, marker = _planted_claim(tmp_path)
 
     with pytest.raises(RuntimeError, match="the block failed"):

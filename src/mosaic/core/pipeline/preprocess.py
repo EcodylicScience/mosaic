@@ -61,7 +61,9 @@ from mosaic.core.pipeline.consumed_camera import (
 )
 from mosaic.core.pipeline.encoder_requirement import require_encoder
 from mosaic.core.pipeline.entry_claim import (
-    kept_claimed,
+    ClaimLost,
+    EntryHold,
+    holding_entry,
     release_entry,
     take_entry,
     throttled_refresh,
@@ -899,7 +901,7 @@ def _write_variant(
     run_id: str,
     plan: _EntryPlan,
     work_dir: Path,
-    marker: InflightMarker,
+    hold: EntryHold,
 ) -> None:
     """Encode one entry's variant, count it, publish it and record its row.
 
@@ -908,79 +910,81 @@ def _write_variant(
     can collide with another entry's variant file. A partial whose coded frame
     count, or probed frame count, is not the placement's count is kept for
     inspection and refused. Otherwise it is renamed into place, and then its row
-    is written, because a row asserts that the file exists.
+    is written, because a row asserts that the file exists. *hold* is checked
+    before the rename and before the row, and the partial of an entry whose claim
+    another process took is left to that process.
 
     Raises:
         TranscodeError: If the encoded file has a different number of frames from
             the number that the steps select.
+        ClaimLost: Another process holds the entry.
     """
     dest = media_variant_path(ds, run_id, plan.group, plan.sequence, plan.camera)
     dest.parent.mkdir(parents=True, exist_ok=True)
     partial = staging_path(work_dir / dest.name)
-    refresh_claim = throttled_refresh(work_dir, marker, _ENCODE_IDLE_SECONDS)
+    refresh_claim = throttled_refresh(work_dir, hold.marker, _ENCODE_IDLE_SECONDS)
     final = plan.final
     expected = final.frames.count
     keep_partial = False
-    # A timer keeps the claim fresh through the whole encode. No frame arrives
-    # while the encoder finishes its file, which can take minutes, nor while the
-    # file is counted and probed, and a claim left to its last frame could expire
-    # there, so that a peer would encode into the partial.
-    with kept_claimed(work_dir, marker, _ENCODE_IDLE_SECONDS):
+    # The hold's timer keeps the claim fresh through the whole encode. No frame
+    # arrives while the encoder finishes its file, which can take minutes, nor
+    # while the file is counted and probed, and a claim left to its last frame
+    # could expire there, so that a peer would encode into the partial.
+    try:
+        writer = open_variant_writer(
+            params, partial, final.width, final.height, final.fps
+        )
         try:
-            writer = open_variant_writer(
-                params, partial, final.width, final.height, final.fps
-            )
-            try:
-                functions = _bind(params.steps, plan.start)
-                for frame in _source_frames(plan):
-                    writer.write(_render(frame, functions))
-                    if refresh_claim():
-                        ctx.heartbeat()
-                        ctx.check_cancel()
-            finally:
-                writer.close()
-            coded = coded_frame_count(partial)
-            if coded != expected:
-                keep_partial = True
-                message = (
-                    f"{plan.key}: the encode has {coded} frames where the steps "
-                    f"select {expected}. It is not published, and it is kept at "
-                    f"{partial} for inspection."
-                )
-                raise TranscodeError(message)
-            facts = probe_media(partial)
-            if facts.frame_count != expected:
-                keep_partial = True
-                message = (
-                    f"{plan.key}: the encode has {expected} frames but its timestamps "
-                    f"place only {facts.frame_count}, and a reader that seeks by time "
-                    f"misses frames. It is kept at {partial} for inspection."
-                )
-                raise TranscodeError(message)
-            _ = partial.replace(dest)
+            functions = _bind(params.steps, plan.start)
+            for frame in _source_frames(plan):
+                writer.write(_render(frame, functions))
+                if refresh_claim():
+                    ctx.heartbeat()
+                    ctx.check_cancel()
         finally:
-            if not keep_partial:
-                partial.unlink(missing_ok=True)
+            writer.close()
+        coded = coded_frame_count(partial)
+        if coded != expected:
+            keep_partial = True
+            message = (
+                f"{plan.key}: the encode has {coded} frames where the steps "
+                f"select {expected}. It is not published, and it is kept at "
+                f"{partial} for inspection."
+            )
+            raise TranscodeError(message)
+        facts = probe_media(partial)
+        if facts.frame_count != expected:
+            keep_partial = True
+            message = (
+                f"{plan.key}: the encode has {expected} frames but its timestamps "
+                f"place only {facts.frame_count}, and a reader that seeks by time "
+                f"misses frames. It is kept at {partial} for inspection."
+            )
+            raise TranscodeError(message)
+        hold.require()
+        _ = partial.replace(dest)
+    finally:
+        if not keep_partial and not hold.lost:
+            partial.unlink(missing_ok=True)
     upstream_video_uuid = (
         plan.source.facts.video_uuid if isinstance(plan.source, VariantSource) else ""
     )
-    write_media_variant_row(
+    row = build_media_variant_row(
         ds,
-        build_media_variant_row(
-            ds,
-            path=dest,
-            run_id=run_id,
-            group=plan.group,
-            sequence=plan.sequence,
-            camera=plan.camera,
-            upstream=params.media,
-            upstream_video_uuid=upstream_video_uuid,
-            placement=final,
-            facts=facts,
-            encoder=writer.encoder_name,
-            consumed_media_composition=plan.composition,
-        ),
+        path=dest,
+        run_id=run_id,
+        group=plan.group,
+        sequence=plan.sequence,
+        camera=plan.camera,
+        upstream=params.media,
+        upstream_video_uuid=upstream_video_uuid,
+        placement=final,
+        facts=facts,
+        encoder=writer.encoder_name,
+        consumed_media_composition=plan.composition,
     )
+    hold.require()
+    write_media_variant_row(ds, row)
     ctx.progress.on_phase(
         PREPROCESS_KIND,
         f"{plan.key}: {writer.frames_written} frames -> {dest.name} "
@@ -1016,7 +1020,7 @@ def _settle_entry(
     opened: tuple[Path, InflightMarker],
     overwrite: bool,
     tally: _Tally,
-) -> bool:
+) -> tuple[bool, str]:
     """Reuse or encode one entry whose claim is held, and release the claim.
 
     Args:
@@ -1031,7 +1035,8 @@ def _settle_entry(
 
     Returns:
         Whether this call wrote the entry's row, which a reused or a failed entry
-        does not.
+        does not, and the execution that took the entry when another process took
+        its claim, who owns what the entry published (empty otherwise).
 
     Raises:
         Cancelled: A cancel was requested.
@@ -1039,35 +1044,46 @@ def _settle_entry(
     work_dir, marker = opened
     rowed = False
     try:
-        dest = media_variant_path(ds, run_id, plan.group, plan.sequence, plan.camera)
-        reusable = False
-        if not overwrite and dest.is_file():
-            reusable = _reusable(tally.rows.get(plan.camera_entry), plan)
-            if not reusable:
-                # Read again, since another execution may have written the
-                # entry after the rows were read. Only an entry about to be
-                # encoded reads them again.
-                tally.rows = media_variant_rows(ds, run_id)
-                reusable = _reusable(tally.rows.get(plan.camera_entry), plan)
-        if reusable:
-            tally.reused += 1
-            ctx.progress.on_phase(PREPROCESS_KIND, f"{plan.key}: reused")
-        else:
-            _write_variant(ds, ctx, params, run_id, plan, work_dir, marker)
-            rowed = True
-        tally.written += 1
-        tally.covered.append(plan.camera_entry)
-    except Cancelled:
-        raise
-    except Exception as exc:
-        ctx.entry_failed_unless_cancelled(plan.key, exc)
-        tally.failed += 1
+        with holding_entry(
+            work_dir, marker, _ENCODE_IDLE_SECONDS, ctx.cancel_token
+        ) as hold:
+            try:
+                dest = media_variant_path(
+                    ds, run_id, plan.group, plan.sequence, plan.camera
+                )
+                reusable = False
+                if not overwrite and dest.is_file():
+                    reusable = _reusable(tally.rows.get(plan.camera_entry), plan)
+                    if not reusable:
+                        # Read again, since another execution may have written the
+                        # entry after the rows were read. Only an entry about to be
+                        # encoded reads them again.
+                        tally.rows = media_variant_rows(ds, run_id)
+                        reusable = _reusable(tally.rows.get(plan.camera_entry), plan)
+                if reusable:
+                    tally.reused += 1
+                    ctx.progress.on_phase(PREPROCESS_KIND, f"{plan.key}: reused")
+                else:
+                    _write_variant(ds, ctx, params, run_id, plan, work_dir, hold)
+                    rowed = True
+                tally.written += 1
+                tally.covered.append(plan.camera_entry)
+            except (Cancelled, ClaimLost):
+                raise
+            except Exception as exc:
+                if hold.lost:
+                    # The encode the hold stopped failed as a stopped one does.
+                    raise
+                ctx.entry_failed_unless_cancelled(plan.key, exc)
+                tally.failed += 1
+        if hold.lost:
+            return False, hold.holder
     finally:
         release_entry(work_dir, ctx.execution_id)
     # The count includes cache hits. A resumed run and a fresh one report the
     # same coverage.
     ctx.entries_written(tally.written)
-    return rowed
+    return rowed, ""
 
 
 def _record_recipe(ds: Dataset, params: PreprocessParams, run_id: str) -> None:
@@ -1215,11 +1231,13 @@ class PreprocessOp(Op[PreprocessParams]):
                 deferred.append((position, plan))
                 continue
             ctx.progress.on_entry_start(position, len(plans), plan.key)
-            rowed = _settle_entry(
+            rowed, held_by = _settle_entry(
                 ds, ctx, params, run_id, plan, opened, overwrite, tally
             )
             settled += 1
-            ctx.entry_ended(position + 1, len(plans), plan.key, None, rowed=rowed)
+            ctx.entry_ended(
+                position + 1, len(plans), plan.key, None, rowed=rowed, held_by=held_by
+            )
             ctx.heartbeat(done=settled)
         for position, plan in deferred:
             ctx.progress.on_entry_start(position, len(plans), plan.key)
@@ -1232,11 +1250,13 @@ class PreprocessOp(Op[PreprocessParams]):
                 overwrite=overwrite,
                 idle_seconds=_ENCODE_IDLE_SECONDS,
             )
-            rowed = _settle_entry(
+            rowed, held_by = _settle_entry(
                 ds, ctx, params, run_id, plan, opened, overwrite, tally
             )
             settled += 1
-            ctx.entry_ended(position + 1, len(plans), plan.key, None, rowed=rowed)
+            ctx.entry_ended(
+                position + 1, len(plans), plan.key, None, rowed=rowed, held_by=held_by
+            )
             ctx.heartbeat(done=settled)
 
         media_variant_index(media_variant_index_path(ds)).mark_finished(

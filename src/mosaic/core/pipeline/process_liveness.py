@@ -30,7 +30,6 @@ from __future__ import annotations
 
 import datetime
 import hashlib
-import os
 import socket
 import threading
 from collections.abc import Mapping, Sequence
@@ -59,6 +58,7 @@ from .markers import (
     boots_differ,
     current_boot_id,
     current_pid_namespace,
+    names_this_process,
     process_running_since,
 )
 
@@ -266,7 +266,7 @@ def inflight_state(
     """
     if marker is None:
         return "free"
-    if _names_this_process(marker, execution_id):
+    if names_this_process(marker, execution_id):
         return "mine"
     moment = now or datetime.datetime.now(datetime.UTC)
     if moment.tzinfo is None:
@@ -299,17 +299,6 @@ def inflight_state(
         )
     return _earlier_process_state(
         marker, started[number], started[number + 1], moment, extra_silence_seconds
-    )
-
-
-def _names_this_process(marker: InflightMarker, execution_id: str) -> bool:
-    """Does *marker* name this execution id and this process?"""
-    return (
-        bool(execution_id)
-        and marker.execution_id == execution_id
-        and marker.host == socket.gethostname()
-        and marker.pid == os.getpid()
-        and marker.boot_id in ("", current_boot_id())
     )
 
 

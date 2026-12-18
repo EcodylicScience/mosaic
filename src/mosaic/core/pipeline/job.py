@@ -95,16 +95,30 @@ class CancelToken:
     :meth:`cancel` -- so ordinary (notebook) runs are unaffected. Job code polls
     it at safe checkpoints (e.g. between manifest entries) via
     :meth:`raise_if_cancelled`.
+
+    An entry whose claim another process took stops its tool as a cancel does, and
+    the run goes on with its next entry. :meth:`stop_entry` sets that stop and
+    :meth:`clear_entry_stop` ends it, and a cancel of the run is never undone by
+    either.
     """
 
     def __init__(self, event: threading.Event | None = None) -> None:
         self._event = event or threading.Event()
+        self._entry_stop = threading.Event()
 
     def cancel(self) -> None:
         self._event.set()
 
+    def stop_entry(self) -> None:
+        """Stop the tool of the entry in progress, as a cancel does, for this entry only."""
+        self._entry_stop.set()
+
+    def clear_entry_stop(self) -> None:
+        """End the stop of :meth:`stop_entry`, leaving a cancel of the run as it is."""
+        self._entry_stop.clear()
+
     def is_cancelled(self) -> bool:
-        return self._event.is_set()
+        return self._event.is_set() or self._entry_stop.is_set()
 
     def wait(self, timeout: float) -> bool:
         """Sleep up to *timeout* seconds, ending early on a cancel.
@@ -115,7 +129,7 @@ class CancelToken:
         return self._event.wait(timeout)
 
     def raise_if_cancelled(self) -> None:
-        if self._event.is_set():
+        if self.is_cancelled():
             raise Cancelled()
 
 
@@ -552,6 +566,7 @@ class JobContext:
         measure: EntryMeasure | None,
         *,
         rowed: bool = False,
+        held_by: str = "",
     ) -> None:
         """Record that one entry ended, with its cost, and tell the progress callback.
 
@@ -568,6 +583,9 @@ class JobContext:
             rowed: Whether the attempt owes an index row for the entry, which a
                 batch's commit looks for. An entry served without a row of its
                 own, and a producer that writes one row per run, leave it unset.
+            held_by: The execution that held the entry, when the attempt skipped it
+                or lost its claim to that execution. The entry is not accounted
+                for.
 
         Raises:
             RuntimeError: *rowed* is set in attempt mode before the attempt names
@@ -582,7 +600,9 @@ class JobContext:
             )
             raise RuntimeError(msg)
         if self.run_log is not None:
-            self.run_log.on_entry_end(done, total, key, measure=measure, rowed=rowed)
+            self.run_log.on_entry_end(
+                done, total, key, measure=measure, rowed=rowed, held_by=held_by
+            )
         progress = self._injected_progress()
         if progress is not None:
             progress.on_entry_end(done, total, key)

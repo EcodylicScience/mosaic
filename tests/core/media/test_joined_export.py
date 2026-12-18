@@ -21,7 +21,6 @@ import shutil
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
-from typing import override
 
 import numpy as np
 import pytest
@@ -38,7 +37,12 @@ from mosaic.core.media.facts_columns import (
 from mosaic.core.media.video_io import FFmpegVideoWriter, open_frame_reader
 from mosaic.core.pipeline import encoder_requirement, joined_export
 from mosaic.core.pipeline._utils import hash_params
-from mosaic.core.pipeline.entry_claim import EXPORT_CLAIMS_DIRECTORY
+from mosaic.core.pipeline.entry_claim import (
+    EXPORT_CLAIMS_DIRECTORY,
+    ClaimLost,
+    EntryHold,
+)
+from mosaic.core.pipeline.markers import InflightMarker
 from mosaic.core.pipeline.joined_export import (
     CURRENT_JOINED_PARAMS,
     JoinedExportMissingError,
@@ -61,7 +65,6 @@ from mosaic.core.pipeline.media_index import (
     write_media_index_rows,
 )
 from mosaic.core.pipeline.ops import run_op
-from mosaic.core.pipeline.progress import NullProgressCallback
 from mosaic.core.pipeline.stream_copy import coded_frame_count
 from mosaic.core.scope import Scope
 from mosaic.tracking.common.scope import build_work_items
@@ -75,14 +78,27 @@ from tests.helpers import (
     add_transcode_derivative,
     clip_facts,
     encoders_listed,
+    export_claim,
+    held_by_this_process,
+    holder_on_disk,
     latest_snapshot,
     make_dataset,
+    PhaseLines,
+    observed,
+    renewed_while_silent,
     run_overlapping,
+    taken_by_another_process,
 )
 
 pytestmark = pytest.mark.media
 
 CLIP_FRAMES = 6
+
+
+@pytest.fixture
+def hold(tmp_path_factory: pytest.TempPathFactory) -> EntryHold:
+    """The claim of this process on a clip set, which no one takes."""
+    return held_by_this_process(tmp_path_factory.mktemp("claims") / "clip-set")
 
 
 @pytest.fixture
@@ -204,7 +220,7 @@ def test_a_single_clip_entry_is_a_no_op(tmp_path: Path, requires_ffmpeg: None) -
 
 
 def test_clips_that_disagree_on_geometry_are_refused_outright(
-    ds: Dataset, tmp_path: Path
+    ds: Dataset, tmp_path: Path, hold: EntryHold
 ) -> None:
     """The one mismatch no flag unlocks, because normalising it would lie.
 
@@ -218,11 +234,11 @@ def test_clips_that_disagree_on_geometry_are_refused_outright(
     wider = dataclasses.replace(facts[1], width=facts[1].width * 2)
 
     with pytest.raises(TranscodeError, match="frame geometry"):
-        _ = write_joined_export(paths, [facts[0], wider], tmp_path / "j.mp4")
+        _ = write_joined_export(paths, [facts[0], wider], tmp_path / "j.mp4", hold=hold)
 
     with pytest.raises(TranscodeError, match="frame geometry"):
         _ = write_joined_export(
-            paths, [facts[0], wider], tmp_path / "j.mp4", reencode=True
+            paths, [facts[0], wider], tmp_path / "j.mp4", reencode=True, hold=hold
         )
 
 
@@ -250,7 +266,7 @@ def _as_av1(source: Path, dest: Path) -> "MediaFacts":
 
 
 def test_a_mixed_clip_set_is_refused_by_default_naming_both_remedies(
-    ds: Dataset, tmp_path: Path
+    ds: Dataset, tmp_path: Path, hold: EntryHold
 ) -> None:
     """A copy cannot reconcile two streams, and re-encoding is opted into.
 
@@ -268,7 +284,7 @@ def test_a_mixed_clip_set_is_refused_by_default_naming_both_remedies(
     assert join_needs_reencode(mixed_facts)
 
     with pytest.raises(TranscodeError) as excinfo:
-        _ = write_joined_export(mixed_paths, mixed_facts, tmp_path / "j.mp4")
+        _ = write_joined_export(mixed_paths, mixed_facts, tmp_path / "j.mp4", hold=hold)
     assert "transcode" in str(excinfo.value)
     assert "reencode=true" in str(excinfo.value)
 
@@ -319,7 +335,7 @@ def test_an_entry_routed_to_a_derivative_in_another_profile_needs_reencoding(
 
 
 def test_reencode_normalises_the_odd_clip_and_joins_every_frame(
-    ds: Dataset, tmp_path: Path
+    ds: Dataset, tmp_path: Path, hold: EntryHold
 ) -> None:
     """The opt-in path, and it must still hold every frame in order."""
     resolved = ds.resolve_media("", "sess")
@@ -329,7 +345,9 @@ def test_reencode_normalises_the_odd_clip_and_joins_every_frame(
     mixed_facts = [facts[0], _as_av1(paths[1], other)]
     dest = tmp_path / "j.mp4"
 
-    written = write_joined_export([paths[0], other], mixed_facts, dest, reencode=True)
+    written = write_joined_export(
+        [paths[0], other], mixed_facts, dest, reencode=True, hold=hold
+    )
 
     assert written == 2 * CLIP_FRAMES
     assert int(probe_media(dest).frame_count) == 2 * CLIP_FRAMES
@@ -430,7 +448,7 @@ def test_a_join_run_is_named_by_its_recipe_alone(
 
 
 def test_a_codec_mosaic_declares_no_encoder_for_is_refused_by_name(
-    ds: Dataset, tmp_path: Path
+    ds: Dataset, tmp_path: Path, hold: EntryHold
 ) -> None:
     resolved = ds.resolve_media("", "sess")
     paths = list(resolved.paths)
@@ -443,6 +461,7 @@ def test_a_codec_mosaic_declares_no_encoder_for_is_refused_by_name(
             [exotic, exotic, facts[1]],
             tmp_path / "j.mp4",
             reencode=True,
+            hold=hold,
         )
 
 
@@ -460,6 +479,7 @@ def test_a_reencode_is_refused_by_name_when_ffmpeg_lacks_the_encoder(
     majority: str,
     odd: str,
     encoder: str,
+    hold: EntryHold,
 ) -> None:
     """Nothing is encoded, probed or written when the target's encoder is absent."""
     profiles = [(majority, "yuv420p")] * 5 + [(odd, "yuv420p")] * 4
@@ -477,7 +497,7 @@ def test_a_reencode_is_refused_by_name_when_ffmpeg_lacks_the_encoder(
     monkeypatch.setattr(joined_export, "stream_timescale", forbidden)
 
     with pytest.raises(TranscodeError) as refused:
-        _ = write_joined_export(paths, facts, dest, reencode=True)
+        _ = write_joined_export(paths, facts, dest, reencode=True, hold=hold)
 
     message = str(refused.value)
     assert ran == []
@@ -490,14 +510,18 @@ def test_a_reencode_is_refused_by_name_when_ffmpeg_lacks_the_encoder(
 
 
 def test_a_uniform_join_does_not_need_the_encoder(
-    ds: Dataset, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ds: Dataset, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hold: EntryHold
 ) -> None:
     """With nothing to re-encode, an encoder absent from ffmpeg changes nothing."""
     resolved = ds.resolve_media("", "sess")
     monkeypatch.setattr(encoder_requirement, "encoder_available", encoders_listed())
 
     written = write_joined_export(
-        list(resolved.paths), list(resolved.facts), tmp_path / "j.mp4", reencode=True
+        list(resolved.paths),
+        list(resolved.facts),
+        tmp_path / "j.mp4",
+        reencode=True,
+        hold=hold,
     )
 
     assert written == 2 * CLIP_FRAMES
@@ -508,7 +532,7 @@ def _files_beside(dest: Path) -> list[str]:
 
 
 def test_a_clip_with_no_frame_rate_leaves_no_listing_beside_the_destination(
-    ds: Dataset, tmp_path: Path
+    ds: Dataset, tmp_path: Path, hold: EntryHold
 ) -> None:
     """The listing is written before the rate is read, and is swept either way."""
     resolved = ds.resolve_media("", "sess")
@@ -517,13 +541,13 @@ def test_a_clip_with_no_frame_rate_leaves_no_listing_beside_the_destination(
     dest = tmp_path / "joins" / "j.mp4"
 
     with pytest.raises(TranscodeError, match="no frame rate"):
-        _ = write_joined_export(paths, facts, dest)
+        _ = write_joined_export(paths, facts, dest, hold=hold)
 
     assert _files_beside(dest) == []
 
 
 def test_a_failed_normalisation_sweeps_the_clips_already_normalised(
-    ds: Dataset, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ds: Dataset, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hold: EntryHold
 ) -> None:
     """The second odd clip fails after the first one, and itself, were written."""
     resolved = ds.resolve_media("", "sess")
@@ -555,14 +579,14 @@ def test_a_failed_normalisation_sweeps_the_clips_already_normalised(
     monkeypatch.setattr(joined_export, "_normalise_clip", normalise_first_only)
 
     with pytest.raises(TranscodeError, match="could not be re-encoded"):
-        _ = write_joined_export(paths, facts, dest, reencode=True)
+        _ = write_joined_export(paths, facts, dest, reencode=True, hold=hold)
 
     assert len(normalised) == 1, "the first odd clip was written before the failure"
     assert _files_beside(dest) == []
 
 
 def test_a_join_that_does_not_line_up_is_refused_and_not_published(
-    ds: Dataset, tmp_path: Path
+    ds: Dataset, tmp_path: Path, hold: EntryHold
 ) -> None:
     """The check that is the whole value of the op, because TREx does not do it.
 
@@ -580,7 +604,7 @@ def test_a_join_that_does_not_line_up_is_refused_and_not_published(
     dest = tmp_path / "j.mp4"
 
     with pytest.raises(TranscodeError, match="would not line up"):
-        _ = write_joined_export(paths, facts, dest)
+        _ = write_joined_export(paths, facts, dest, hold=hold)
 
     assert not dest.exists(), "a short join must not reach the recipe address"
     assert not list(tmp_path.glob("*.partial*")), "nor leave its partial behind"
@@ -689,24 +713,13 @@ def test_a_join_an_earlier_version_made_is_not_handed_to_a_tracker(
     assert "prune-joined" in str(excinfo.value)
 
 
-class _Phases(NullProgressCallback):
-    """Every progress line the op emits, in order."""
-
-    def __init__(self) -> None:
-        self.lines: list[str] = []
-
-    @override
-    def on_phase(self, phase: str, message: str) -> None:
-        self.lines.append(message)
-
-
 def test_joining_again_after_a_version_bump_unblocks_tracking(ds: Dataset) -> None:
     """The current join is read, and the old one is left in place and named."""
     joined = _join(ds)
     stale = _address(ds, joined, _earlier_recipe(JoinedExportParams(reencode=True)))
     _ = joined.rename(stale)
 
-    phases = _Phases()
+    phases = PhaseLines()
     _ = run_op(
         ds,
         "export-joined",
@@ -778,7 +791,7 @@ def test_the_op_reports_that_it_joined_something(ds: Dataset) -> None:
 
 
 def test_a_join_is_counted_in_frames_not_in_distinct_timestamps(
-    ds: Dataset, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ds: Dataset, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hold: EntryHold
 ) -> None:
     """The regression that refused a complete 390,986-frame session.
 
@@ -807,13 +820,15 @@ def test_a_join_is_counted_in_frames_not_in_distinct_timestamps(
     monkeypatch.setattr(module, "probe_media", under_reporting)
     dest = tmp_path / "j.mp4"
 
-    written = write_joined_export(paths, facts, dest)
+    written = write_joined_export(paths, facts, dest, hold=hold)
 
     assert written == expected, "every frame is present, so every frame counts"
     assert dest.exists(), "a complete join must reach the recipe address"
 
 
-def test_a_shortfall_names_the_clip_that_is_wrong(ds: Dataset, tmp_path: Path) -> None:
+def test_a_shortfall_names_the_clip_that_is_wrong(
+    ds: Dataset, tmp_path: Path, hold: EntryHold
+) -> None:
     """A refusal that cannot say which side is short sends the reader nowhere.
 
     The old message offered "the clips may disagree on frame rate or carry stale
@@ -828,7 +843,7 @@ def test_a_shortfall_names_the_clip_that_is_wrong(ds: Dataset, tmp_path: Path) -
     dest = tmp_path / "j.mp4"
 
     with pytest.raises(TranscodeError) as caught:
-        _ = write_joined_export(paths, facts, dest)
+        _ = write_joined_export(paths, facts, dest, hold=hold)
 
     message = str(caught.value)
     assert paths[1].name in message, "the message names the clip that disagrees"
@@ -872,7 +887,7 @@ def _clip_at_rate(dest: Path, *, fps: int, timescale: int, frames: int) -> Media
 
 
 def test_a_mixed_rate_join_gets_a_uniform_timeline(
-    tmp_path: Path, requires_ffmpeg: None
+    tmp_path: Path, requires_ffmpeg: None, hold: EntryHold
 ) -> None:
     """The defect that made TREx crawl for thirty hours and read wrong pixels.
 
@@ -891,7 +906,7 @@ def test_a_mixed_rate_join_gets_a_uniform_timeline(
     dest = tmp_path / "j.mp4"
 
     written = write_joined_export(
-        [tmp_path / "a.mp4", tmp_path / "b.mp4"], [a, b], dest
+        [tmp_path / "a.mp4", tmp_path / "b.mp4"], [a, b], dest, hold=hold
     )
 
     measured = probe_media(dest)
@@ -925,7 +940,7 @@ def test_a_normalised_clip_is_written_in_its_neighbours_ticks(
 
 
 def test_a_join_whose_timeline_is_not_uniform_is_refused_and_kept(
-    ds: Dataset, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ds: Dataset, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hold: EntryHold
 ) -> None:
     """Refused before publishing, and the evidence is kept.
 
@@ -948,7 +963,9 @@ def test_a_join_whose_timeline_is_not_uniform_is_refused_and_kept(
     dest = tmp_path / "j.mp4"
 
     with pytest.raises(TranscodeError, match="seeks by timestamp"):
-        _ = write_joined_export(list(resolved.paths), list(resolved.facts), dest)
+        _ = write_joined_export(
+            list(resolved.paths), list(resolved.facts), dest, hold=hold
+        )
 
     assert not dest.exists(), "a join that cannot be seeked must not be published"
     assert (tmp_path / "j.partial.mp4").is_file(), "the evidence is kept"
@@ -1063,3 +1080,127 @@ def test_two_runs_of_one_clip_set_in_two_recipes_leave_one_current_join(
     assert sorted(path.name for path in current[0].parent.iterdir()) == [
         current[0].name
     ]
+
+
+# --- a claim another process took -------------------------------------------
+#
+# A run suspended past its claim's expiry resumes after another process of its own
+# execution id took the clip set. The join is the taker's to publish.
+
+
+def _joined_destination(ds: Dataset) -> Path:
+    return joined_export_path(
+        ds,
+        joined_source_uid(list(ds.resolve_media("", "sess").facts)),
+        joined_recipe_hash(JoinedExportParams()),
+    )
+
+
+def test_a_join_taken_before_it_is_published_publishes_nothing(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    destination = _joined_destination(ds)
+    takers: list[InflightMarker] = []
+
+    def take(*_args: object, **_kwargs: object) -> None:
+        claim = export_claim(ds, JoinedExportOp.kind)
+        takers.append(taken_by_another_process(claim, holder_on_disk(claim)))
+
+    monkeypatch.setattr(
+        joined_export,
+        "coded_frame_count",
+        observed(joined_export.coded_frame_count, take),
+    )
+
+    phases = PhaseLines()
+    _ = run_op(
+        ds,
+        "export-joined",
+        {},
+        scope=Scope(entries=[("", "sess")]),
+        progress_callback=phases,
+    )
+
+    assert not destination.exists()
+    assert list(destination.parent.glob("*.partial.mp4")), "the partial is the taker's"
+    assert holder_on_disk(export_claim(ds, JoinedExportOp.kind)) == takers[0]
+    assert any("taken over" in line for line in phases.lines)
+
+
+def _no_ffmpeg(*_args: object, **_kwargs: object) -> None:
+    message = "ffmpeg was started for a join whose claim another process took"
+    raise AssertionError(message)
+
+
+def test_a_join_whose_claim_was_taken_starts_no_ffmpeg_and_writes_no_file(
+    ds: Dataset, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hold: EntryHold
+) -> None:
+    resolved = ds.resolve_media("", "sess")
+    dest = tmp_path / "joins" / "j.mp4"
+    monkeypatch.setattr(joined_export, "run_to_completion", _no_ffmpeg)
+    _ = taken_by_another_process(hold.work_dir, hold.marker)
+
+    with pytest.raises(ClaimLost):
+        _ = write_joined_export(
+            list(resolved.paths), list(resolved.facts), dest, hold=hold
+        )
+
+    assert _files_beside(dest) == []
+
+
+def test_a_join_taken_while_a_clip_is_normalised_normalises_no_other_clip(
+    ds: Dataset, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hold: EntryHold
+) -> None:
+    resolved = ds.resolve_media("", "sess")
+    clip = resolved.facts[0]
+    odd = dataclasses.replace(clip, codec_name="av1")
+    paths = [resolved.paths[0]] * 4
+    dest = tmp_path / "joins" / "j.mp4"
+    monkeypatch.setattr(
+        encoder_requirement, "encoder_available", encoders_listed("libx264")
+    )
+    monkeypatch.setattr(joined_export, "run_to_completion", _no_ffmpeg)
+    normalised: list[Path] = []
+
+    def take_during_the_first(
+        source: Path,
+        clip: MediaFacts,
+        profile: tuple[str, str],
+        target: Path,
+        *,
+        timescale: int,
+    ) -> None:
+        _ = shutil.copyfile(source, target)
+        normalised.append(target)
+        _ = taken_by_another_process(hold.work_dir, hold.marker)
+
+    monkeypatch.setattr(joined_export, "_normalise_clip", take_during_the_first)
+
+    with pytest.raises(ClaimLost):
+        _ = write_joined_export(
+            paths, [clip, clip, odd, odd], dest, reencode=True, hold=hold
+        )
+
+    assert len(normalised) == 1
+    assert normalised[0].exists(), "the clip written so far is the taker's now"
+
+
+@pytest.mark.usefixtures("fast_claim_timer")
+def test_the_timer_keeps_the_claim_of_a_silent_join_fresh(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    renewed: list[bool] = []
+
+    def stay_silent(*_args: object, **_kwargs: object) -> None:
+        renewed.append(renewed_while_silent(export_claim(ds, JoinedExportOp.kind)))
+
+    monkeypatch.setattr(
+        joined_export,
+        "run_to_completion",
+        observed(joined_export.run_to_completion, stay_silent),
+    )
+
+    _ = run_op(ds, "export-joined", {}, scope=Scope(entries=[("", "sess")]))
+
+    assert renewed == [True]
+    assert _joined_destination(ds).is_file()

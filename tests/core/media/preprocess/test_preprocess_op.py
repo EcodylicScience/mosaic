@@ -35,6 +35,7 @@ from mosaic.core.pipeline.graph.lanes import TRANSCODE_LANE, lane_for_step
 from mosaic.core.pipeline.identity_scheme import read_identity_scheme
 from mosaic.core.pipeline.job import CancelToken, Cancelled
 from mosaic.core.pipeline.markers import (
+    InflightMarker,
     clear_inflight,
     new_inflight,
     read_inflight,
@@ -82,16 +83,20 @@ from tests.helpers import (
     assert_tree_unchanged,
     enter_attempt_mode,
     count_index_reads,
+    ended_held,
     encoders_listed,
     entry_error_lines,
     hold_first_call,
+    holder_on_disk,
     index_media_sequence,
     make_dataset,
+    observed,
     paint_frame_code,
     printed_command_words,
     recorded_mutations,
     read_frame_code,
     run_overlapping,
+    taken_by_another_process,
     tree_snapshot,
     write_h264_mp4,
     write_media_index,
@@ -1712,3 +1717,116 @@ def test_an_attempt_records_the_variant_row_and_a_finish_naming_the_camera_entry
     ]
     (ended,) = [event for event in events if event["ev"] == "entry_end"]
     assert ended["rowed"] is True
+
+
+# --- a claim another process took -------------------------------------------
+
+
+def _work_dir(ds: Dataset, sequence: str = "s") -> Path:
+    run_id = preprocess_identity(_params([_GRAYSCALE])).run_id
+    return media_variant_work_root(ds, run_id) / sequence
+
+
+class _TakingWriter:
+    """Lets another process take the claim as the first frame is written, then waits."""
+
+    def __init__(self, inner: VariantWriter, work_dir: Path) -> None:
+        self._inner = inner
+        self._work_dir = work_dir
+        self.written = 0
+
+    def write(self, frame: Image) -> None:
+        if not self.written:
+            _ = taken_by_another_process(self._work_dir, holder_on_disk(self._work_dir))
+            time.sleep(0.4)
+        self.written += 1
+        self._inner.write(frame)
+
+    def close(self) -> None:
+        self._inner.close()
+
+    @property
+    def frames_written(self) -> int:
+        return self._inner.frames_written
+
+    @property
+    def encoder_name(self) -> str:
+        return self._inner.encoder_name
+
+
+@pytest.mark.media
+def test_an_entry_taken_before_its_file_is_published_publishes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    _entry(ds, "s", [(12, 30.0)])
+    _entry(ds, "t", [(12, 30.0)], base=50)
+    work_dir = _work_dir(ds)
+    taken: list[InflightMarker] = []
+
+    def take(path: Path) -> None:
+        if path.parent == work_dir:
+            taken.append(taken_by_another_process(work_dir, holder_on_disk(work_dir)))
+
+    monkeypatch.setattr(
+        preprocess, "coded_frame_count", observed(preprocess.coded_frame_count, take)
+    )
+
+    run_id = _run(ds, [_GRAYSCALE], ("s", "t"), execution_id="taken")
+
+    assert not media_variant_path(ds, run_id, "", "s", "").exists()
+    assert ("", "s", "") not in media_variant_rows(ds, run_id)
+    assert ("", "t", "") in media_variant_rows(ds, run_id)
+    assert holder_on_disk(work_dir) == taken[0]
+    assert _partial(ds, run_id, "s").exists(), "the partial is the taker's"
+    assert ended_held(ds) == {"s": "taken"}
+    assert _entries_written(ds, "taken") == 1
+
+
+@pytest.mark.media
+def test_an_entry_taken_after_its_file_is_published_records_no_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    _entry(ds, "s", [(12, 30.0)])
+    work_dir = _work_dir(ds)
+
+    def take(*_args: object, **_kwargs: object) -> None:
+        _ = taken_by_another_process(work_dir, holder_on_disk(work_dir))
+
+    monkeypatch.setattr(
+        preprocess,
+        "build_media_variant_row",
+        observed(preprocess.build_media_variant_row, take),
+    )
+
+    run_id = _run(ds, [_GRAYSCALE], execution_id="late")
+
+    assert ("", "s", "") not in media_variant_rows(ds, run_id)
+    assert ended_held(ds) == {"s": "late"}
+    assert _entries_written(ds, "late") == 0
+
+
+@pytest.mark.media
+def test_the_timer_stops_the_encode_of_an_entry_that_was_taken(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fast_claim_timer: None
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    _entry(ds, "s", [(12, 30.0)])
+    writers: list[_TakingWriter] = []
+
+    def wrap(inner: VariantWriter) -> VariantWriter:
+        writer = _TakingWriter(inner, _work_dir(ds))
+        writers.append(writer)
+        return writer
+
+    _ = _WriterSpy(monkeypatch, wrap=wrap)
+
+    run_id = _run(ds, [_GRAYSCALE], execution_id="stopped")
+
+    assert writers[0].written < 12, "the encode stopped as a cancel does"
+    assert ("", "s", "") not in media_variant_rows(ds, run_id)
+    assert ended_held(ds) == {"s": "stopped"}
+    snapshot = reduce_run_log(run_log_path(ds.base_dir, "stopped"))
+    assert snapshot is not None
+    assert snapshot["status"] == "finished"

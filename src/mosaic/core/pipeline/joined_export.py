@@ -110,7 +110,7 @@ from mosaic.core.params import Declared
 from mosaic.core.pipeline._utils import ResolvedScope, hash_params, staging_path
 from mosaic.core.params import Params
 from mosaic.core.pipeline.encoder_requirement import require_encoder
-from mosaic.core.pipeline.entry_claim import held_export
+from mosaic.core.pipeline.entry_claim import EntryHold, held_export
 from mosaic.core.pipeline.ops import Op, OpIdentity, register_op
 from mosaic.core.pipeline.run_commands import mosaic_run_command
 from mosaic.core.pipeline.stream_copy import (
@@ -902,6 +902,7 @@ def write_joined_export(
     dest: Path,
     *,
     reencode: bool = False,
+    hold: EntryHold,
 ) -> int:
     """Copy *paths* into *dest* back to back, and return the frames written.
 
@@ -917,7 +918,13 @@ def write_joined_export(
     normalised *to*, never *from*, so a single derivative among sixteen
     originals costs one re-encode and not sixteen.
 
+    *hold* is the claim on the clip set. It is checked before each ffmpeg run and
+    just before the rename, and a join whose claim another process took is
+    neither started, published nor swept, since its partial and listing are the
+    taker's.
+
     Raises:
+        ClaimLost: *hold* shows that another process holds the clip set.
         TranscodeError: If the clips disagree on frame geometry; if they
             disagree on stream profile and *reencode* is off; if *reencode* needs
             an encoder that the ffmpeg on ``PATH`` lacks; if normalising one
@@ -971,8 +978,10 @@ def write_joined_export(
         for i in odd:
             temp = dest.with_name(f"{dest.stem}.normalised{i}{dest.suffix}")
             normalised.append(temp)
+            hold.require()
             _normalise_clip(paths[i], facts[i], majority, temp, timescale=timescale)
             paths = [*paths[:i], temp, *paths[i + 1 :]]
+        hold.require()
         write_concat_listing(paths, listing)
         # One uniform grid for the whole join, imposed rather than inherited. The
         # concat demuxer's own arithmetic is what this op exists to distrust: it
@@ -1071,14 +1080,16 @@ def write_joined_export(
                 f"kept at {partial.name} for inspection."
             )
             raise TranscodeError(message)
+        hold.require()
         partial.replace(dest)
         return written
     finally:
-        if not keep_partial:
-            partial.unlink(missing_ok=True)
-        listing.unlink(missing_ok=True)
-        for temp in normalised:
-            temp.unlink(missing_ok=True)
+        if not hold.lost:
+            if not keep_partial:
+                partial.unlink(missing_ok=True)
+            listing.unlink(missing_ok=True)
+            for temp in normalised:
+                temp.unlink(missing_ok=True)
 
 
 def _refuse_a_second_current_join(
@@ -1245,9 +1256,23 @@ class JoinedExportOp(Op[JoinedExportParams]):
         # One claim for the clip set, whatever the recipe: two runs of one recipe
         # would write one partial file, and two recipes would each pass the check
         # for a second current join before either had written.
-        with held_export(ds, ctx, self.kind, source_uid):
+        with held_export(ds, ctx, self.kind, source_uid) as hold:
             self._join(
-                ds, params, ctx, group, sequence, paths, facts, source_uid, overwrite
+                ds,
+                params,
+                ctx,
+                group,
+                sequence,
+                paths,
+                facts,
+                source_uid,
+                overwrite,
+                hold,
+            )
+        if hold.lost:
+            ctx.progress.on_phase(
+                "export-joined",
+                f"{group}/{sequence}: taken over by {hold.holder}, which joins it",
             )
         return run_id
 
@@ -1262,6 +1287,7 @@ class JoinedExportOp(Op[JoinedExportParams]):
         facts: list[MediaFacts],
         source_uid: str,
         overwrite: bool,
+        hold: EntryHold,
     ) -> None:
         """Reuse the join of this clip set, or write it, under the clip set's claim."""
         dest = joined_export_path(ds, source_uid, joined_recipe_hash(params))
@@ -1282,7 +1308,9 @@ class JoinedExportOp(Op[JoinedExportParams]):
         ctx.progress.on_phase(
             "export-joined", f"{group}/{sequence}: joining {len(paths)} clips{note}"
         )
-        written = write_joined_export(paths, facts, dest, reencode=params.reencode)
+        written = write_joined_export(
+            paths, facts, dest, reencode=params.reencode, hold=hold
+        )
         ctx.progress.on_phase(
             "export-joined", f"{group}/{sequence}: {written} frames -> {dest.name}"
         )

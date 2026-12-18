@@ -127,6 +127,10 @@ What lives where:
   mode, with the dataset each starts from, runs any producer in both modes and compares
   the datasets strictly, sets every variable of attempt mode, and makes a finished
   attempt read as one killed after rowing, its appends lost.
+- ``claims`` lets another process of an execution id take a holder's claim, as a resumed
+  attempt does, lists the entries an attempt ended ``held_by``, names the attempt that
+  held them, finds an export's claim, holds a directory as this process, shows a timer
+  renewing a silent holder's claim, and polls until a condition holds.
 - ``rows_files`` puts a test in attempt mode, runs a conversion there, and reads back
   the records and the ``rowed`` marks that the attempt wrote.
 - ``conversion_races`` runs a delete or another conversion at a named point of a
@@ -165,6 +169,7 @@ What lives where:
 - ``modes`` -- the serial, thread and process modes a run computes its entries in,
   the ``run_feature`` arguments that ask for one, and the check that an attempt's
   entries ran in it.
+- ``progress`` keeps the phase messages an op reports.
 - ``entry_outcomes`` -- an entry task's outcome as a report or a raised error, and
   the output a worker wrote for a task.
 - ``entry_points`` -- the installed entry points a test declares in this process,
@@ -477,6 +482,7 @@ from tests.helpers.dropped_frames import (
 )
 from tests.helpers.encoders import encoders_listed
 from tests.helpers.entry_outcomes import report_of, written_by_worker
+from tests.helpers.progress import PhaseLines
 from tests.helpers.entry_points import (
     AcmeEntryPoint,
     CountingEntryPoint,
@@ -819,6 +825,18 @@ from tests.helpers.conversion_races import (
     before_the_tracks_write,
     drop_beside_an_attempt,
     staged_files,
+)
+from tests.helpers.claims import (
+    attempt_execution_id,
+    ended_entries,
+    ended_held,
+    export_claim,
+    held_by_this_process,
+    holder_on_disk,
+    renewed_while_silent,
+    taken_by_another_process,
+    taker_of,
+    wait_until,
 )
 from tests.helpers.rows_files import (
     attempt_ids,
@@ -1896,6 +1914,17 @@ __all__ = [
     "record_entry_predictions",
     "record_entry_selection",
     "recorded_mutations",
+    "PhaseLines",
+    "attempt_execution_id",
+    "ended_entries",
+    "ended_held",
+    "export_claim",
+    "held_by_this_process",
+    "holder_on_disk",
+    "renewed_while_silent",
+    "taken_by_another_process",
+    "taker_of",
+    "wait_until",
     "attempt_ids",
     "before_the_move",
     "before_the_tracks_write",

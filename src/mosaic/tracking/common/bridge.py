@@ -56,6 +56,7 @@ from mosaic.tracking.common.entry import NothingToRepublishError
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
+    from mosaic.core.pipeline.entry_claim import EntryHold
     from mosaic.core.pipeline.job import JobContext
 
 __all__ = [
@@ -330,6 +331,7 @@ def publish_or_record(
     *,
     kind: str,
     republish: bool = False,
+    hold: EntryHold | None = None,
 ) -> BridgeCounts | None:
     """Run one entry's bridge, recording a failure instead of hiding it.
 
@@ -387,10 +389,18 @@ def publish_or_record(
         kind: The tracker, for the stderr line that accompanies the record.
         republish: Whether the call rebuilds a table from kept output, which
             changes the advice of the stderr line.
+        hold: The holder's claim on the entry. It is checked before *publish* runs,
+            so a holder whose claim another process took publishes nothing.
 
     Returns:
         Whatever *publish* returned, or ``None`` when it raised.
+
+    Raises:
+        ClaimLost: *hold* shows that another process holds the entry. It is not
+            recorded as a lost entry: the entry is that process's.
     """
+    if hold is not None:
+        hold.require()
     try:
         counts = publish()
     except Exception as exc:  # noqa: BLE001 - recorded on the attempt, not hidden

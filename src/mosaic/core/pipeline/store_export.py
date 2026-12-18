@@ -70,7 +70,7 @@ from mosaic.core.media.store_division import StoreWindow
 from mosaic.core.media.store_rate import store_rate_mismatch
 from mosaic.core.media.video_io import FFmpegVideoWriter, open_frame_reader
 from mosaic.core.pipeline._utils import ResolvedScope, hash_params, staging_path
-from mosaic.core.pipeline.entry_claim import held_export
+from mosaic.core.pipeline.entry_claim import EntryHold, held_export
 from mosaic.core.pipeline.ops import Op, OpIdentity, register_op
 from mosaic.core.pipeline.transcode import (
     TRANSCODE_KIND_DIRECTORY,
@@ -525,7 +525,7 @@ class StoreExportOp(Op[StoreExportParams]):
             ctx.check_cancel()
             # The claim covers the store, whatever the recipe: both write a file
             # at their own address and then claim the one forward link.
-            with held_export(ds, ctx, self.kind, source_uuids[index]):
+            with held_export(ds, ctx, self.kind, source_uuids[index]) as hold:
                 # Read again under the claim: a run that waited for the holder finds
                 # the link the holder wrote, and reuses what it published.
                 row = _fresh_row(ds, scope, source_uuids[index], row)
@@ -561,17 +561,31 @@ class StoreExportOp(Op[StoreExportParams]):
                         f"{label}: {store.name}, copying {len(chunks)} chunks",
                     )
                     facts = copy_export(
-                        store, dest, chunks, _store_timing(store, window), ctx, index
+                        store,
+                        dest,
+                        chunks,
+                        _store_timing(store, window),
+                        ctx,
+                        index,
+                        hold,
                     )
                     encoder = ""
                 else:
                     ctx.progress.on_phase("export-store", f"{label}: {store.name}")
                     encoder = write_export(
-                        store, dest, row, params.av1_crf, ctx, index, window=window
+                        store,
+                        dest,
+                        row,
+                        params.av1_crf,
+                        ctx,
+                        index,
+                        hold,
+                        window=window,
                     )
                     facts = probe_media(dest)
 
                 verdict = derive(facts, CHROME_149, media_thresholds())
+                hold.require()
                 set_back_link(
                     ds,
                     group,
@@ -585,10 +599,17 @@ class StoreExportOp(Op[StoreExportParams]):
                     recipe_hash=recipe_hash,
                     encoder=encoder,
                 )
+                hold.require()
                 set_forward_link(
                     ds, store, source_uuids[index], derivative_rel, EXPORT_TARGET
                 )
                 ctx.heartbeat(done=(index + 1) * _TICKS)
+            if hold.lost:
+                ctx.progress.on_phase(
+                    "export-store",
+                    f"{group}/{sequence}[{index}]: taken over by {hold.holder}, "
+                    f"which exports it",
+                )
 
         return run_id
 
@@ -675,6 +696,7 @@ def copy_export(
     timing: StoreTiming,
     ctx: "JobContext",
     position: int,
+    hold: EntryHold,
 ) -> MediaFacts:
     """Concatenate *chunks* into *dest* without decoding, and return its facts.
 
@@ -692,11 +714,17 @@ def copy_export(
     more than :data:`_LARGEST_COPY_GAP_FRAME_PERIODS` apart. Its measured rate is
     the store's under :func:`~mosaic.core.media.store_rate.store_rate_mismatch`.
 
+    *hold* is checked before the listing and the ffmpeg run, and just before the
+    rename. A copy whose claim another process took is neither started, published
+    nor swept, since its partial and listing are the taker's.
+
     Raises:
+        ClaimLost: *hold* shows that another process holds the store.
         TranscodeError: If the copy fails, contains another number of frames,
             presents two frames at one timestamp, skips a frame period or
             measures at another rate, or the first chunk does not declare a rate.
     """
+    hold.require()
     partial = staging_path(dest)
     listing = dest.with_name(f"{dest.stem}.concat.txt")
     write_concat_listing(chunks, listing)
@@ -766,10 +794,12 @@ def copy_export(
                 f"the export's rate."
             )
             raise TranscodeError(message)
+        hold.require()
         partial.replace(dest)
     finally:
-        partial.unlink(missing_ok=True)
-        listing.unlink(missing_ok=True)
+        if not hold.lost:
+            partial.unlink(missing_ok=True)
+            listing.unlink(missing_ok=True)
     ctx.heartbeat(done=(position + 1) * _TICKS)
     return facts
 
@@ -797,6 +827,7 @@ def write_export(
     av1_crf: int,
     ctx: "JobContext",
     position: int,
+    hold: EntryHold,
     *,
     window: StoreWindow | None = None,
 ) -> str:
@@ -811,11 +842,21 @@ def write_export(
     Frames go out in the reader's order with nothing dropped, duplicated or
     resampled, at the store's own frame rate. That is the property the whole op
     exists for: exported frame *i* is store ``frame_index`` *i*.
+
+    *hold* is checked before the encoder opens and just before the rename. An
+    encode whose claim another process took is neither started, published nor
+    swept, since its partial is the taker's.
+
+    Raises:
+        ClaimLost: *hold* shows that another process holds the store.
+        TranscodeError: If *store* is not an imgstore, or the encode holds
+            another number of frames than the store reports.
     """
     if not is_imgstore(store):
         message = f"{store} is not an imgstore directory"
         raise TranscodeError(message)
 
+    hold.require()
     # A frame read is a raw read. The store branch of open_frame_reader calls no
     # gate at all -- target is the caller's declaration of intent -- and a
     # store's verdict carries nothing to gate on.
@@ -849,11 +890,13 @@ def write_export(
         reader.close()
 
     if written != reader.frame_count:
-        partial.unlink(missing_ok=True)
+        if not hold.lost:
+            partial.unlink(missing_ok=True)
         message = (
             f"{store}: exported {written} frames but the store reports "
             f"{reader.frame_count}; the export would not line up with the store"
         )
         raise TranscodeError(message)
+    hold.require()
     partial.replace(dest)
     return encoder_name

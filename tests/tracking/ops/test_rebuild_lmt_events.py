@@ -31,6 +31,7 @@ from mosaic.core.pipeline.job import Cancelled, CancelToken
 from mosaic.core.pipeline.markers import (
     INFLIGHT_MARKER_NAME,
     InflightMarker,
+    PhaseMarker,
     read_phase_marker,
     write_inflight,
 )
@@ -39,6 +40,7 @@ from mosaic.core.pipeline.ops import OPS, run_op
 from mosaic.core.pipeline.refusal import ToolUnavailable
 from mosaic.core.pipeline.labels_index import read_labels_index
 from mosaic.core.pipeline.run import AllEntriesFailed
+from mosaic.core.pipeline.subprocess_util import ProcessCancelled
 from mosaic.core.track_library.lmt_rebuild import (
     REBUILD_KIND,
     RebuildManifest,
@@ -63,14 +65,20 @@ from tests.helpers import (
     LmtRecording,
     alter_lmt_sqlite,
     default_lmt_recording,
+    ended_held,
     enter_attempt_mode,
     entry_error_lines,
     fail_lmt_rebuilds,
+    holder_on_disk,
+    observed,
+    renewed_while_silent,
     latest_events,
     latest_snapshot,
     lmt_dataset,
     lmt_source_state,
     rowed_entries,
+    taken_by_another_process,
+    wait_until,
 )
 
 register_ops()
@@ -1120,3 +1128,163 @@ def test_a_directory_left_by_a_killed_process_is_cleared_and_rebuilt(
     assert not (entry_dir / INFLIGHT_MARKER_NAME).exists()
     assert _index_sequences(ds) == ["only"]
     assert lmt_source_state(ds) == before
+
+
+# --- a claim another process took -----------------------------------------
+
+
+def _runner_running(
+    monkeypatch: pytest.MonkeyPatch, hook: Callable[[Path, Callable[[], bool]], None]
+) -> None:
+    """Run *hook* in the entry directory of ``first``, inside the rebuild's tool.
+
+    The hook gets the entry's directory and the tool's cancel check, and runs
+    before the real runner does.
+    """
+    real = rebuild_module.run_lmt_rebuild
+
+    def hooked(
+        database: Path,
+        commit: str,
+        builders: Sequence[str] | None,
+        *,
+        report_path: Path,
+        log_path: Path,
+        cancel_check: Callable[[], bool] | None,
+        on_line: Callable[[str], None],
+    ) -> LmtRunnerReport:
+        if database.name.endswith("first.sqlite"):
+            assert cancel_check is not None
+            hook(database.parent, cancel_check)
+        return real(
+            database,
+            commit,
+            builders,
+            report_path=report_path,
+            log_path=log_path,
+            cancel_check=cancel_check,
+            on_line=on_line,
+        )
+
+    monkeypatch.setattr(rebuild_module, "run_lmt_rebuild", hooked)
+
+
+def test_an_entry_taken_during_its_rebuild_publishes_nothing_and_ends_held_by(
+    tmp_path: Path, install_lmt: LmtAnalysisInstaller, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checkout = install_lmt()
+    ds = _two_entries(tmp_path)
+    before = lmt_source_state(ds)
+    taken: list[InflightMarker] = []
+
+    def take(entry_dir: Path, _check: Callable[[], bool]) -> None:
+        taken.append(taken_by_another_process(entry_dir, holder_on_disk(entry_dir)))
+
+    _runner_running(monkeypatch, take)
+
+    run_id = run_op(ds, REBUILD_KIND, _params(checkout.commit))
+
+    first = _run_root(ds, run_id) / "first"
+    assert not (first / "first.sqlite").exists()
+    assert list(first.glob(".incoming-*")), "the copy is the taker's"
+    assert read_phase_marker(first, "rebuild") is None
+    assert holder_on_disk(first) == taken[0]
+    assert _index_sequences(ds) == ["second"]
+    assert ended_held(ds) == {"first": latest_snapshot(ds)["execution_id"]}
+    snapshot = latest_snapshot(ds)
+    assert snapshot["status"] == "finished"
+    assert snapshot["entries_written"] == 1
+    assert lmt_source_state(ds) == before
+
+
+def test_an_entry_taken_after_its_copy_was_published_records_no_row(
+    tmp_path: Path, install_lmt: LmtAnalysisInstaller, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checkout = install_lmt()
+    ds = _two_entries(tmp_path)
+    taken: list[InflightMarker] = []
+
+    def take(work_dir: Path, marker: PhaseMarker) -> None:
+        if work_dir.name == "first":
+            taken.append(taken_by_another_process(work_dir, holder_on_disk(work_dir)))
+
+    monkeypatch.setattr(
+        rebuild_module,
+        "write_phase_marker",
+        observed(rebuild_module.write_phase_marker, take),
+    )
+
+    _ = run_op(ds, REBUILD_KIND, _params(checkout.commit))
+
+    assert _index_sequences(ds) == ["second"]
+    assert ended_held(ds) == {"first": latest_snapshot(ds)["execution_id"]}
+    assert len(taken) == 1
+
+
+def test_the_timer_stops_a_rebuild_whose_entry_was_taken(
+    tmp_path: Path,
+    install_lmt: LmtAnalysisInstaller,
+    monkeypatch: pytest.MonkeyPatch,
+    fast_claim_timer: None,
+) -> None:
+    checkout = install_lmt()
+    ds = _two_entries(tmp_path)
+    stopped: list[bool] = []
+
+    def take_and_wait(entry_dir: Path, check: Callable[[], bool]) -> None:
+        _ = taken_by_another_process(entry_dir, holder_on_disk(entry_dir))
+        stopped.append(wait_until(check))
+        raise ProcessCancelled(["runner"])
+
+    _runner_running(monkeypatch, take_and_wait)
+
+    _ = run_op(ds, REBUILD_KIND, _params(checkout.commit))
+
+    assert stopped == [True]
+    assert _index_sequences(ds) == ["second"]
+    assert entry_error_lines(ds, latest_snapshot(ds)["execution_id"]) == []
+    assert list(ended_held(ds)) == ["first"]
+
+
+def test_a_silent_rebuilds_claim_is_refreshed_by_the_timer(
+    tmp_path: Path,
+    install_lmt: LmtAnalysisInstaller,
+    monkeypatch: pytest.MonkeyPatch,
+    fast_claim_timer: None,
+) -> None:
+    checkout = install_lmt()
+    ds = _one_entry(tmp_path)
+    renewed: list[bool] = []
+
+    def stay_silent(entry_dir: Path, _check: Callable[[], bool]) -> None:
+        renewed.append(renewed_while_silent(entry_dir))
+
+    real = rebuild_module.run_lmt_rebuild
+
+    def hooked(
+        database: Path,
+        commit: str,
+        builders: Sequence[str] | None,
+        *,
+        report_path: Path,
+        log_path: Path,
+        cancel_check: Callable[[], bool] | None,
+        on_line: Callable[[str], None],
+    ) -> LmtRunnerReport:
+        stay_silent(database.parent, lambda: False)
+        return real(
+            database,
+            commit,
+            builders,
+            report_path=report_path,
+            log_path=log_path,
+            cancel_check=cancel_check,
+            on_line=on_line,
+        )
+
+    monkeypatch.setattr(rebuild_module, "run_lmt_rebuild", hooked)
+
+    _ = run_op(ds, REBUILD_KIND, _params(checkout.commit))
+
+    assert renewed == [True]
+    assert _index_sequences(ds) == ["only"]

@@ -54,7 +54,6 @@ from mosaic.core.pipeline.index_csv import IndexCSV
 from mosaic.core.pipeline.markers import (
     InflightMarker,
     PhaseMarker,
-    clear_inflight,
     new_inflight,
 )
 from mosaic.core.pipeline.op_identity import OP_IDENTITY_SCHEME, op_run_id
@@ -87,7 +86,6 @@ __all__ = [
     "conversion_slot",
     "mint_conversion_run",
     "publish_conversion",
-    "release_slot",
     "reusable_slot",
     "slot_marker_is_usable",
     "staging_dir",
@@ -394,11 +392,6 @@ def claim_slot(
     )
     taken, _ = take_claim(ds, slot, marker)
     return marker if taken else None
-
-
-def release_slot(slot: Path, execution_id: str = "") -> None:
-    """Release *our* claim on a slot. Belongs in the caller's ``finally``."""
-    clear_inflight(slot, execution_id=execution_id)
 
 
 register_reconcilable_index(CONVERT_KIND, conversion_index)

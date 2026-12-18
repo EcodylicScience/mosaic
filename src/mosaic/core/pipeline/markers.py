@@ -65,6 +65,7 @@ import functools
 import hashlib
 import os
 import secrets
+import socket
 from collections.abc import Callable
 from pathlib import Path
 from typing import Final, Literal, TypeVar, final
@@ -99,6 +100,7 @@ __all__ = [
     "inflight_marker_path",
     "is_atomic_temp",
     "is_claim_file",
+    "names_this_process",
     "new_inflight",
     "phase_fields",
     "phase_marker_path",
@@ -107,6 +109,7 @@ __all__ = [
     "read_inflight",
     "read_phase_marker",
     "refresh_inflight",
+    "same_process",
     "take_over",
     "write_inflight",
     "write_phase_marker",
@@ -651,6 +654,33 @@ def new_inflight(
     )
 
 
+def same_process(held: InflightMarker, marker: InflightMarker) -> bool:
+    """Do two claims name one process: its execution id, host, pid, boot and claim time?
+
+    Processes of one execution id follow each other, as a resume, a commit's
+    restart or a takeover of a process claim does, so the execution id alone does
+    not say whose claim it is.
+    """
+    return held.execution_id == marker.execution_id and _process_digest(
+        held
+    ) == _process_digest(marker)
+
+
+def names_this_process(marker: InflightMarker, execution_id: str) -> bool:
+    """Does *marker* name this execution id and this process?
+
+    The process is this host's, this pid and this boot. A marker written before
+    boots were recorded names no boot, and the rest of it then decides.
+    """
+    return (
+        bool(execution_id)
+        and marker.execution_id == execution_id
+        and marker.host == socket.gethostname()
+        and marker.pid == os.getpid()
+        and marker.boot_id in ("", current_boot_id())
+    )
+
+
 def refresh_inflight(
     work_dir: Path,
     marker: InflightMarker,
@@ -658,23 +688,42 @@ def refresh_inflight(
     *,
     now: datetime.datetime | None = None,
 ) -> InflightMarker | None:
-    """Re-stamp *marker*'s expiry while its phase is still producing output.
+    """Re-stamp *marker*'s expiry while its holder is still alive and holds the claim.
 
-    Called on the activity signal (each line the tool prints), so a live
-    multi-hour phase keeps its claim fresh; a holder that dies stops refreshing
-    and the claim self-voids ``idle_seconds`` (plus grace) after its last line.
-    Every identity field is preserved -- only ``expires_at`` moves.
+    Called on the activity signal (each line the tool prints) and by a timer, so a
+    live multi-hour phase keeps its claim fresh; a holder that dies stops
+    refreshing and the claim self-voids ``idle_seconds`` (plus grace) after its last
+    refresh. Only ``expires_at`` moves: the identity fields and the phase stay as
+    the claim on disk names them.
 
-    Absent is restored: something deleted our claim while the phase ran, and this
-    callback is what puts it back. Foreign is left alone and reported as ``None``:
-    a peer has taken the directory over, and re-stamping would steal it back.
+    The claim is compared by process (:func:`same_process`). One that names
+    another process is left alone and reported as ``None``: another process of the
+    same execution id took the directory over, and re-stamping would steal it back.
+
+    An absent claim is restored by an exclusive create, never by the replace of
+    :func:`write_inflight`, which could land between a taker's unlink and its
+    create. It is not restored while a takeover token names *marker*'s process,
+    since a taker then holds or held the directory. A claim that exists and cannot
+    be read is left as it is, and *marker* stands.
+
+    Returns:
+        The claim as it now stands, or ``None`` when the directory belongs to
+        another process.
     """
+    expires_at = inflight_expiry(idle_seconds, now)
     held = read_inflight(work_dir)
-    if held is not None and held.execution_id != marker.execution_id:
+    if held is None:
+        if _takeover_token_path(work_dir, marker).exists():
+            return None
+        restored = marker.model_copy(update={"expires_at": expires_at})
+        if try_create_inflight(work_dir, restored):
+            return restored
+        held = read_inflight(work_dir)
+    if held is None:
+        return marker
+    if not same_process(held, marker):
         return None
-    refreshed = marker.model_copy(
-        update={"expires_at": inflight_expiry(idle_seconds, now)}
-    )
+    refreshed = held.model_copy(update={"expires_at": expires_at})
     write_inflight(work_dir, refreshed)
     return refreshed
 

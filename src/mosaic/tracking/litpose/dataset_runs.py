@@ -407,7 +407,7 @@ def run_litpose(
         if reusable is None:
             clear_phase_marker(work_dir, "track")
             clear_outputs(work_dir, LITPOSE_KIND, "track")
-            track_claim = claim(seq_ctx, work_dir, "track", params.idle_timeout)
+            track_claim = claim(work_dir, job.hold.marker, "track", params.idle_timeout)
             seq_ctx.progress.on_phase("track", item.key)
             # Lightning Pose opens the path itself, so an imgstore recording
             # resolves to the plain video export-store wrote for it. Resolved
@@ -476,7 +476,12 @@ def run_litpose(
         if republish:
             # The prediction that the row records stands, and so does its row.
             _ = publish_or_record(
-                job.ctx, item.key, bridge, kind=LITPOSE_KIND, republish=True
+                job.ctx,
+                item.key,
+                bridge,
+                kind=LITPOSE_KIND,
+                republish=True,
+                hold=job.hold,
             )
             return None
 
@@ -510,7 +515,9 @@ def run_litpose(
 
         if not params.convert_to_tracks:
             return row
-        bridged = publish_or_record(job.ctx, item.key, bridge, kind=LITPOSE_KIND)
+        bridged = publish_or_record(
+            job.ctx, item.key, bridge, kind=LITPOSE_KIND, hold=job.hold
+        )
         return row if bridged is None else dataclasses.replace(row, n_ids=bridged.n_ids)
 
     return run_tracker(

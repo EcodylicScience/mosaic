@@ -362,6 +362,13 @@ def on_a_local_disk(monkeypatch: pytest.MonkeyPatch) -> None:
     read_mounts_as_local(monkeypatch)
 
 
+@pytest.fixture
+def fast_claim_timer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Read the interval at which a holder's timer refreshes its claim as 50 ms."""
+    entry_claim = importlib.import_module("mosaic.core.pipeline.entry_claim")
+    monkeypatch.setattr(entry_claim, "INFLIGHT_REFRESH_SECONDS", 0.05)
+
+
 @pytest.fixture(autouse=True)
 def isolated_card_leases(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
     """Keep every test off the real GPU cards of the machine that runs the suite.

@@ -31,6 +31,7 @@ from mosaic.core.pipeline.index_csv import IndexCSV, index_records
 from mosaic.core.pipeline.index_lock import lock_path_for
 from mosaic.core.pipeline.markers import (
     INFLIGHT_MARKER_NAME,
+    InflightMarker,
     new_inflight,
     read_inflight,
     write_inflight,
@@ -74,13 +75,17 @@ from mosaic.tracking.frame_extraction.selection_index import (
 )
 from tests.helpers import (
     add_tracks_table,
+    ended_held,
     enter_attempt_mode,
     entry_error_lines,
+    holder_on_disk,
+    renewed_while_silent,
     index_locked_out,
     make_dataset,
     record_entry_selection,
     recorded_mutations,
     rowed_entries,
+    taken_by_another_process,
 )
 
 register_ops()
@@ -578,6 +583,7 @@ S3: Final[Entry] = ("g", "s3")
 CONVERTED: Final = "convert-calms21_npy.0.1-0123456789"
 INFERRED: Final = "infer-pose.0.5-0123456789"
 PEER: Final = "01JPEER000000000000000000"
+LONG_AGO: Final = "2020-01-01T00:00:00+00:00"
 
 _JSON_OBJECT: Final = TypeAdapter(dict[str, object])
 
@@ -1405,3 +1411,78 @@ def test_the_rebuild_reads_the_committed_index_and_refuses_a_stale_view(
         )
 
     assert params.read_bytes() == before
+
+
+# --- a claim another process took --------------------------------------------
+
+
+def _claim_of_s1(ds: Dataset) -> Path:
+    return _run_root(ds, _planned_run_id(ds)) / make_entry_key(*S1)
+
+
+def test_an_entry_taken_before_its_selection_is_written_publishes_nothing(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    taken: list[InflightMarker] = []
+    selecting = selection.select_entry_frames
+
+    def lose_then_select(
+        table: pd.DataFrame, row: CellRow, params: SelectFramesParams
+    ) -> EntrySelection:
+        if text_cell(row.get("sequence")) == "s1":
+            directory = _claim_of_s1(ds)
+            taken.append(taken_by_another_process(directory, holder_on_disk(directory)))
+        return selecting(table, row, params)
+
+    monkeypatch.setattr(selection, "select_entry_frames", lose_then_select)
+
+    run_id = _run(ds, execution_id="exec-taken")
+
+    assert not _selection_file(ds, run_id, S1).exists()
+    assert [row["sequence"] for row in _rows(ds, run_id)] == ["s2"]
+    assert holder_on_disk(_claim_of_s1(ds)) == taken[0]
+    assert ended_held(ds) == {make_entry_key(*S1): "exec-taken"}
+    assert _snapshot(ds, "exec-taken")["entries_written"] == 1
+    assert _extract_params(ds, run_id)["frames"] == [_listed(S2, 60)]
+
+
+def test_an_entry_taken_after_its_file_was_written_records_no_row_and_keeps_the_file(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The file is the taker's by then: the holder removes nothing of it."""
+    written = selection.write_parquet_atomic
+
+    def write_then_lose(frame: pd.DataFrame, path: Path) -> object:
+        result = written(frame, path)
+        if path.parent.name == make_entry_key(*S1):
+            _ = taken_by_another_process(path.parent, holder_on_disk(path.parent))
+        return result
+
+    monkeypatch.setattr(selection, "write_parquet_atomic", write_then_lose)
+
+    run_id = _run(ds, execution_id="exec-late")
+
+    assert _selection_file(ds, run_id, S1).exists()
+    assert [row["sequence"] for row in _rows(ds, run_id)] == ["s2"]
+    assert ended_held(ds) == {make_entry_key(*S1): "exec-late"}
+    assert _snapshot(ds, "exec-late")["entries_written"] == 1
+
+
+def test_a_claim_is_refreshed_while_an_entry_is_selected(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch, fast_claim_timer: None
+) -> None:
+    renewed: list[bool] = []
+    selecting = selection.select_entry_frames
+
+    def stay_silent(
+        table: pd.DataFrame, row: CellRow, params: SelectFramesParams
+    ) -> EntrySelection:
+        if text_cell(row.get("sequence")) == "s1":
+            renewed.append(renewed_while_silent(_claim_of_s1(ds)))
+        return selecting(table, row, params)
+
+    monkeypatch.setattr(selection, "select_entry_frames", stay_silent)
+
+    _ = _run(ds)
+
+    assert renewed == [True]

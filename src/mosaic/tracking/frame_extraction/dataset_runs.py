@@ -28,8 +28,9 @@ from mosaic.core.pipeline.sequence_index import (
     media_compositions_for,
 )
 from mosaic.core.pipeline.index_csv import index_records
-from mosaic.core.pipeline.entry_claim import held_entries
+from mosaic.core.pipeline.entry_claim import ClaimLost, held_entries, require_claim
 from mosaic.core.pipeline.job import CancelToken, Cancelled, JobContext
+from mosaic.core.pipeline.markers import InflightMarker
 from mosaic.core.pipeline.joined_export import (
     JoinedExportMissingError,
     join_to_read,
@@ -506,6 +507,21 @@ def _source_identity_maps(
 
 
 @dataclass(frozen=True, slots=True)
+class _CameraClaim:
+    """The claim an execution holds on one camera, which its worker checks to publish.
+
+    Attributes:
+        directory: The claimed directory, beside the camera's own.
+        marker: This execution's claim on it.
+        idle_seconds: How long the claim lasts without a refresh.
+    """
+
+    directory: Path
+    marker: InflightMarker
+    idle_seconds: float
+
+
+@dataclass(frozen=True, slots=True)
 class _ExtractSpec:
     """Picklable unit of work for one (group, sequence, camera) -- process-safe.
 
@@ -514,7 +530,9 @@ class _ExtractSpec:
     does not name. ``exclude_entries_ignored`` counts the run's exclude entries
     without a camera in the run. ``indexed`` is true when the frames index holds
     the camera's row for the run and ``seq_dir`` exists: the only state in which
-    the camera is done.
+    the camera is done. ``claim`` is the execution's claim on the camera, which the
+    worker checks before it publishes the frames; ``None`` for a camera no claim
+    covers.
     """
 
     group: str
@@ -548,6 +566,7 @@ class _ExtractSpec:
     kmeans_n_init: str | int
     overwrite: bool
     indexed: bool
+    claim: _CameraClaim | None = None
 
 
 def _spec_label(spec: _ExtractSpec) -> str:
@@ -578,7 +597,12 @@ class _Failed:
     message: str
 
 
-type _Outcome = _Extracted | _Skipped | _Failed
+@dataclass(frozen=True, slots=True)
+class _Lost:
+    """A camera whose claim another process took, so its frames were not published."""
+
+
+type _Outcome = _Extracted | _Skipped | _Failed | _Lost
 """What the worker returns for one camera. Each member pickles, for process mode."""
 
 
@@ -597,6 +621,17 @@ def _discard_output(spec: _ExtractSpec) -> None:
     shutil.rmtree(staging_path(spec.seq_dir), ignore_errors=True)
 
 
+def _claim_held(spec: _ExtractSpec) -> bool:
+    """Whether this process still holds *spec*'s camera, from its claim on disk."""
+    if spec.claim is None:
+        return True
+    try:
+        require_claim(spec.claim.directory, spec.claim.marker, spec.claim.idle_seconds)
+    except ClaimLost:
+        return False
+    return True
+
+
 def _extract_one(spec: _ExtractSpec) -> _Outcome:
     """Extract one (group, sequence, camera), and return its outcome.
 
@@ -605,7 +640,10 @@ def _extract_one(spec: _ExtractSpec) -> _Outcome:
     camera, whole or partial, is a leftover of a run that stopped, and is
     removed first. The frames are written to a staging directory beside
     ``seq_dir`` and renamed into place when complete, so ``seq_dir`` exists only
-    whole.
+    whole. The camera's claim is checked before anything of the camera is
+    removed, before the failure path removes it, and just before the rename. A
+    camera another process took is left to it, with every directory it holds,
+    and returned as lost.
 
     An error is returned as a :class:`_Failed`, which the caller records against
     the entry. A failed camera leaves no directory. The next run then extracts
@@ -617,6 +655,8 @@ def _extract_one(spec: _ExtractSpec) -> _Outcome:
         # Reached only with overwrite=False: `_refuse_to_overwrite` has already
         # raised for the other case, before any worker started.
         return _Skipped("indexed, overwrite=False")
+    if not _claim_held(spec):
+        return _Lost()
     _discard_output(spec)
     staged = staging_path(seq_dir)
 
@@ -673,8 +713,17 @@ def _extract_one(spec: _ExtractSpec) -> _Outcome:
                 windows=list(spec.windows),
                 **kmeans_kw,
             )
+        if spec.claim is not None:
+            require_claim(
+                spec.claim.directory, spec.claim.marker, spec.claim.idle_seconds
+            )
         _ = staged.rename(seq_dir)
+    except ClaimLost:
+        # The camera is its taker's, whose directories this one does not remove.
+        return _Lost()
     except Exception as exc:
+        if not _claim_held(spec):
+            return _Lost()
         # Both directories were absent on entry, so they hold only this
         # attempt's frames.
         _discard_output(spec)
@@ -783,13 +832,15 @@ def _mark_indexed(
 def _remove_unindexed_output(
     specs: Sequence[_ExtractSpec], indexed: Collection[Path]
 ) -> None:
-    """Remove each camera's output that no index row names.
+    """Remove each camera's output that no index row names and this run holds.
 
     Called once no worker is running, so a camera that finished after a stop is
-    removed with the cameras that were cut off.
+    removed with the cameras that were cut off. A camera another process took
+    holds its taker's output, which stays, whether or not a worker of this run
+    reached it.
     """
     for spec in specs:
-        if spec.seq_dir not in indexed:
+        if spec.seq_dir not in indexed and _claim_held(spec):
             _discard_output(spec)
 
 
@@ -1200,7 +1251,18 @@ def _run_extract_frames(
             )
         )
         contended = len(specs) - len(held)
-        specs = [spec for spec in specs if _claim_key(spec) in held]
+        specs = [
+            dataclasses.replace(
+                spec,
+                claim=_CameraClaim(
+                    held[_claim_key(spec)].work_dir,
+                    held[_claim_key(spec)].marker,
+                    _EXTRACT_IDLE_SECONDS,
+                ),
+            )
+            for spec in specs
+            if _claim_key(spec) in held
+        ]
         # Read again under the claims: an execution that held a camera until
         # now has indexed it if it finished.
         specs = _mark_indexed(specs, _indexed_cameras(ds, p.method, run_id))
@@ -1233,11 +1295,23 @@ def _run_extract_frames(
         attempted: set[str] = set()
         failures: dict[str, list[tuple[str, _Failed]]] = {}
 
+        def _held_by(spec: _ExtractSpec, outcome: _Outcome) -> str:
+            """The execution that took *spec*'s camera, when *outcome* says it was."""
+            if not isinstance(outcome, _Lost):
+                return ""
+            return held[_claim_key(spec)].holder
+
         def _collect(spec: _ExtractSpec, outcome: _Outcome) -> None:
             nonlocal written
             label = _spec_label(spec)
             if isinstance(outcome, _Skipped):
                 print(f"[extract_frames] skip {label} ({outcome.reason})")
+                return
+            if isinstance(outcome, _Lost):
+                print(
+                    f"[extract_frames] {label} was taken by another process; "
+                    "publishing nothing for it"
+                )
                 return
             key = make_entry_key(spec.group, spec.sequence)
             attempted.add(key)
@@ -1308,6 +1382,7 @@ def _run_extract_frames(
                             _spec_label(spec),
                             None,
                             rowed=isinstance(outcome, _Extracted),
+                            held_by=_held_by(spec, outcome),
                         )
                         ctx.heartbeat(done)
                         _collect(spec, outcome)
@@ -1324,6 +1399,7 @@ def _run_extract_frames(
                         key,
                         None,
                         rowed=isinstance(outcome, _Extracted),
+                        held_by=_held_by(spec, outcome),
                     )
                     ctx.heartbeat(i + 1)
         finally:

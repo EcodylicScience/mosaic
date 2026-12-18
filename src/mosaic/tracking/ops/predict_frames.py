@@ -35,7 +35,10 @@ from mosaic.core.entry import make_entry_key
 from mosaic.core.helpers import entry_camera_path
 from mosaic.core.pipeline._utils import atomic_write, hash_params
 from mosaic.core.pipeline.entry_claim import (
+    ClaimLost,
+    EntryHold,
     discard_if_empty,
+    holding_entries,
     open_entry,
     phase_activity,
     release_entry,
@@ -47,6 +50,7 @@ from mosaic.core.pipeline.index_csv import (
     row_file_exists,
 )
 from mosaic.core.pipeline.job import Cancelled
+from mosaic.core.pipeline.markers import InflightMarker
 from mosaic.core.pipeline.op_identity import (
     OP_IDENTITY_SCHEME,
     op_run_id,
@@ -534,11 +538,13 @@ class _HeldEntry:
     Attributes:
         frames: The entry's images.
         seq_dir: The claimed directory.
+        marker: This execution's claim on it.
         activity: Re-stamps the claim on a line of the tool's output.
     """
 
     frames: _EntryFrames
     seq_dir: Path
+    marker: InflightMarker
     activity: Callable[[str], None]
 
 
@@ -974,6 +980,17 @@ def _liveness(held: Sequence[_HeldEntry]) -> Callable[[str], None]:
     return on_line
 
 
+def _any_taken(holds: Sequence[EntryHold]) -> bool:
+    """Whether another process holds any of *holds*, from each claim itself."""
+    taken = False
+    for hold in holds:
+        try:
+            hold.require()
+        except ClaimLost:
+            taken = True
+    return taken
+
+
 def _predict_held(
     ds: Dataset,
     ctx: JobContext,
@@ -984,8 +1001,21 @@ def _predict_held(
     recorded: PredictedPose | None,
     held: Sequence[_HeldEntry],
     work_dir: Path,
+    stop: Callable[[], bool],
 ) -> _Prediction | None:
     """Predict the images of every held entry in one call, and decide their pose.
+
+    Args:
+        ds: The dataset.
+        ctx: This execution's job context.
+        run_id: The run.
+        params: The run's params.
+        model: The resolved model.
+        tool: The tool that serves every entry.
+        recorded: The pose an earlier run recorded, when one did.
+        held: The entries this execution holds.
+        work_dir: Where the tool writes its exchange files.
+        stop: Whether the tool is to be stopped: a cancel, or every entry lost.
 
     Returns:
         The objects found in each image, in the order sent, and the pose to
@@ -994,7 +1024,7 @@ def _predict_held(
 
     Raises:
         Cancelled: The run was cancelled.
-        ProcessCancelled: The tool was stopped by a cancel.
+        ProcessCancelled: The tool was stopped by *stop*.
     """
     keys = [entry.frames.key for entry in held]
     images = _frame_images(ds, held)
@@ -1007,7 +1037,7 @@ def _predict_held(
             tool.probe,
             work_dir,
             on_output=progress_activity(ctx, run_id, "infer", _liveness(held)),
-            cancel_check=ctx.cancel_token.is_cancelled,
+            cancel_check=stop,
         )
         _refuse_unmatched(result, images)
     except (Cancelled, ProcessCancelled):
@@ -1119,13 +1149,20 @@ def _is_written(
 
 
 def _entry_done(
-    ctx: JobContext, done: int, total: int, key: str, *, rowed: bool = False
+    ctx: JobContext,
+    done: int,
+    total: int,
+    key: str,
+    *,
+    rowed: bool = False,
+    held_by: str = "",
 ) -> None:
     """Report that *done* of the run's *total* entries have ended, *key* last.
 
-    *rowed* is whether this run appended the entry's rows.
+    *rowed* is whether this run appended the entry's rows, and *held_by* the
+    execution that holds an entry this run's claim lost.
     """
-    ctx.entry_ended(done, total, key, None, rowed=rowed)
+    ctx.entry_ended(done, total, key, None, rowed=rowed, held_by=held_by)
     ctx.heartbeat(done)
 
 
@@ -1241,6 +1278,10 @@ class PredictFramesOp(Op[PredictFramesParams]):
         reused: set[str] = set()
         held: list[_HeldEntry] = []
         work_dir = run_root / f"{_WORK_PREFIX}{ctx.execution_id}"
+        # The holds of the entries this run took, kept past the timer that
+        # makes them: the work directory is named for the execution, so another
+        # process of it works in the same directory once it takes an entry.
+        taken_holds: list[EntryHold] = []
         try:
             for entry in extraction.entries:
                 ctx.check_cancel()
@@ -1267,47 +1308,109 @@ class PredictFramesOp(Op[PredictFramesParams]):
                     continue
                 activity = phase_activity(ctx, seq_dir, marker, PREDICT_IDLE_SECONDS)
                 held.append(
-                    _HeldEntry(frames=entry, seq_dir=seq_dir, activity=activity)
+                    _HeldEntry(
+                        frames=entry,
+                        seq_dir=seq_dir,
+                        marker=marker,
+                        activity=activity,
+                    )
                 )
 
-            prediction = (
-                _predict_held(
-                    ds, ctx, run_id, params, model, tool, recorded, held, work_dir
-                )
-                if held
-                else None
-            )
-            if prediction is None:
-                lost.update(entry.frames.key for entry in held)
-            position = 0
-            for entry in held:
-                count = len(entry.frames.files)
-                rowed = False
-                if prediction is not None:
-                    found = prediction.objects[position : position + count]
+            # One timer keeps every claim fresh through the tool's silence. The
+            # tool serves every entry and writes in no entry's directory, so a
+            # claim another process took stops it only once every entry is
+            # taken: that entry publishes nothing, and the others go on.
+            with holding_entries(
+                [(entry.seq_dir, entry.marker) for entry in held],
+                PREDICT_IDLE_SECONDS,
+                None,
+            ) as holds:
+                taken_holds.extend(holds)
+
+                def every_entry_taken() -> bool:
+                    return all(hold.lost for hold in holds)
+
+                prediction = None
+                if held:
                     try:
-                        rows = _write_entry(
-                            ds, run_root, facts, entry.frames, prediction.pose, found
-                        )
-                        index.append(rows)
-                        rowed = True
-                        index.mark_finished(
+                        prediction = _predict_held(
+                            ds,
+                            ctx,
                             run_id,
-                            entries=[(r.group, r.sequence, r.camera) for r in rows],
+                            params,
+                            model,
+                            tool,
+                            recorded,
+                            held,
+                            work_dir,
+                            lambda: (
+                                ctx.cancel_token.is_cancelled() or every_entry_taken()
+                            ),
                         )
-                    except Cancelled:
-                        raise
-                    except Exception as exc:
-                        ctx.entry_failed_unless_cancelled(entry.frames.key, exc)
-                        lost.add(entry.frames.key)
-                position += count
-                done += 1
-                _entry_done(ctx, done, total, entry.frames.key, rowed=rowed)
+                    except ProcessCancelled:
+                        if ctx.cancel_token.is_cancelled() or not every_entry_taken():
+                            raise
+                if prediction is None:
+                    lost.update(
+                        entry.frames.key
+                        for entry, hold in zip(held, holds, strict=True)
+                        if not hold.lost
+                    )
+                position = 0
+                for entry, hold in zip(held, holds, strict=True):
+                    count = len(entry.frames.files)
+                    rowed = False
+                    taken_by = ""
+                    if prediction is None and hold.lost:
+                        taken_by = hold.holder
+                        attempted.discard(entry.frames.key)
+                    if prediction is not None:
+                        found = prediction.objects[position : position + count]
+                        try:
+                            hold.require()
+                            rows = _write_entry(
+                                ds,
+                                run_root,
+                                facts,
+                                entry.frames,
+                                prediction.pose,
+                                found,
+                            )
+                            hold.require()
+                            index.append(rows)
+                            rowed = True
+                            index.mark_finished(
+                                run_id,
+                                entries=[(r.group, r.sequence, r.camera) for r in rows],
+                            )
+                        except Cancelled:
+                            raise
+                        except ClaimLost:
+                            # Another process holds the entry: it is that
+                            # process's, and this one wrote no row for it.
+                            taken_by = hold.holder
+                            attempted.discard(entry.frames.key)
+                        except Exception as exc:
+                            ctx.entry_failed_unless_cancelled(entry.frames.key, exc)
+                            lost.add(entry.frames.key)
+                    position += count
+                    done += 1
+                    _entry_done(
+                        ctx,
+                        done,
+                        total,
+                        entry.frames.key,
+                        rowed=rowed,
+                        held_by=taken_by,
+                    )
         finally:
+            taken_any = _any_taken(taken_holds)
             for entry in held:
                 release_entry(entry.seq_dir, ctx.execution_id)
                 discard_if_empty(entry.seq_dir)
-            shutil.rmtree(work_dir, ignore_errors=True)
+            # An entry another process took makes the directory its taker's too.
+            if not taken_any:
+                shutil.rmtree(work_dir, ignore_errors=True)
             # Reused entries count. A rerun and a first run over one scope then
             # report the same coverage.
             ctx.entries_written(len(attempted) - len(lost))

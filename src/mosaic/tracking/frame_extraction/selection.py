@@ -35,7 +35,14 @@ from mosaic.core.params import (
     has_fields,
 )
 from mosaic.core.pipeline._utils import atomic_write, hash_params
-from mosaic.core.pipeline.entry_claim import discard_if_empty, open_entry, release_entry
+from mosaic.core.pipeline.entry_claim import (
+    ClaimLost,
+    EntryHold,
+    discard_if_empty,
+    holding_entry,
+    open_entry,
+    release_entry,
+)
 from mosaic.core.pipeline.error_kind import ClassifiedError, ErrorKind
 from mosaic.core.pipeline.identity_scheme import write_identity_scheme
 from mosaic.core.pipeline.index_commit import attempt_mode_active, read_committed_index
@@ -800,8 +807,12 @@ def _write_entry(
     index: IndexCSV[FrameSelectionRow],
     row: Mapping[str, str],
     seq_dir: Path,
+    hold: EntryHold,
 ) -> EntrySelection:
     """Select one entry's frames, and record its selection and finished row.
+
+    *hold* is checked before the selection file is written and before the row is
+    recorded, so an entry whose claim another process took publishes nothing.
 
     The row is appended to *index* and finished, and the run's extract-frames
     params are rebuilt from every finished row of the run. Two executions over
@@ -813,10 +824,12 @@ def _write_entry(
         ValueError: The entry fails, for a reason that
             :func:`select_entry_frames` names.
         OSError: The table cannot be read, or a file cannot be written.
+        ClaimLost: Another process holds the entry.
     """
     table = read_parquet_table(ds.resolve_path(row.get("abs_path", "")))
     chosen = select_entry_frames(table, row, params)
     path = seq_dir / SELECTION_FILE_NAME
+    hold.require()
     _ = write_parquet_atomic(chosen.frames, path)
     scale = chosen.body_length_px
     record = FrameSelectionRow(
@@ -832,6 +845,7 @@ def _write_entry(
         body_length_px="" if scale is None else repr(float(scale)),
         params_hash=facts.params_hash,
     )
+    hold.require()
     index.append([record])
     index.mark_finished(facts.run_id, entries=[(record.group, record.sequence)])
     if not attempt_mode_active():
@@ -961,32 +975,52 @@ class SelectFramesOp(Op[SelectFramesParams]):
                 opened = open_entry(
                     ds, ctx, run_root, key, kind=SELECT_FRAMES_KIND, overwrite=overwrite
                 )
+                taken_by = ""
                 if opened is not None:
-                    seq_dir = opened[0]
+                    seq_dir, marker = opened
                     attempted.add(key)
                     try:
-                        if not overwrite and row_file_exists(ds, finished.get(entry)):
-                            reused.add(key)
-                        else:
-                            chosen = _write_entry(
-                                ds, params, facts, index, row, seq_dir
-                            )
-                            written.add(key)
-                            for criterion in chosen.skipped_criteria:
-                                reason = _SKIP_REASONS.get(criterion, "")
-                                print(
-                                    f"[{SELECT_FRAMES_KIND}] {key} skips {criterion}: "
-                                    f"{reason}."
-                                )
-                    except Cancelled:
-                        raise
-                    except Exception as exc:
-                        ctx.entry_failed_unless_cancelled(key, exc)
-                        lost.add(key)
-                        _forget_entry(ds, index, facts, entry, seq_dir)
+                        with holding_entry(
+                            seq_dir, marker, 0.0, ctx.cancel_token
+                        ) as hold:
+                            try:
+                                if not overwrite and row_file_exists(
+                                    ds, finished.get(entry)
+                                ):
+                                    reused.add(key)
+                                else:
+                                    chosen = _write_entry(
+                                        ds, params, facts, index, row, seq_dir, hold
+                                    )
+                                    written.add(key)
+                                    for criterion in chosen.skipped_criteria:
+                                        reason = _SKIP_REASONS.get(criterion, "")
+                                        print(
+                                            f"[{SELECT_FRAMES_KIND}] {key} skips "
+                                            f"{criterion}: {reason}."
+                                        )
+                            except (Cancelled, ClaimLost):
+                                raise
+                            except Exception as exc:
+                                if hold.lost:
+                                    # The entry is the taker's, whose files this
+                                    # one does not remove.
+                                    raise
+                                ctx.entry_failed_unless_cancelled(key, exc)
+                                lost.add(key)
+                                _forget_entry(ds, index, facts, entry, seq_dir)
+                        if hold.lost:
+                            taken_by = hold.holder
+                            attempted.discard(key)
+                            reused.discard(key)
+                            written.discard(key)
                     finally:
                         release_entry(seq_dir, ctx.execution_id)
                         discard_if_empty(seq_dir)
+                if taken_by:
+                    ctx.entry_ended(done, total, key, None, held_by=taken_by)
+                    ctx.heartbeat(done)
+                    continue
                 ctx.entry_ended(done, total, key, None, rowed=key in written)
                 ctx.heartbeat(done)
         finally:

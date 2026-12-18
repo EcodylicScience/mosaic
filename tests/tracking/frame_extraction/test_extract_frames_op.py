@@ -26,6 +26,7 @@ from mosaic.core.helpers import entry_camera_path
 from mosaic.core.pipeline.cancel import cancel_attempt
 from mosaic.core.pipeline.index_csv import index_records
 from mosaic.core.pipeline.job import CancelToken, Cancelled
+from mosaic.core.pipeline.markers import InflightMarker
 from mosaic.core.pipeline.rows_file import Append, Finish
 from mosaic.core.pipeline.run import AllEntriesFailed
 from mosaic.core.pipeline.run_log import (
@@ -62,12 +63,16 @@ from mosaic.tracking.frame_extraction.sampling import Exclusion
 from tests.helpers import (
     CHILD_TIMEOUT_SECONDS,
     MediaClip,
+    ended_held,
     enter_attempt_mode,
     extract_entry_camera,
+    holder_on_disk,
+    renewed_while_silent,
     make_dataset,
     recorded_mutations,
     run_child_to_files,
     stub_media_dataset,
+    taken_by_another_process,
     write_h264_mp4,
     write_media_index,
 )
@@ -1317,3 +1322,151 @@ def test_an_attempt_records_the_cameras_it_extracted_and_a_finish_naming_them(
     ]
     ends = [event for event in events if event["ev"] == "entry_end"]
     assert [bool(event.get("rowed")) for event in ends] == [True, False, True]
+
+
+# --- a claim another process took --------------------------------------------
+
+
+def _right_camera_claim(dataset: Dataset) -> Path:
+    """Where an execution claims the right camera of ``rig``, beside its directory."""
+    run_id = frames_run_id("uniform", ExtractFramesParams(n_frames=_FRAMES_PER_CAMERA))
+    return frames_run_root(dataset, "uniform", run_id) / "rig" / "right.claim"
+
+
+@pytest.mark.parametrize("parallel_workers", [1, 2], ids=["inline", "parallel"])
+def test_a_camera_taken_while_it_was_extracted_publishes_nothing_and_ends_held_by(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, parallel_workers: int
+) -> None:
+    dataset = _rig_dataset(tmp_path)
+    claim = _right_camera_claim(dataset)
+    taken: list[InflightMarker] = []
+
+    def take_the_right_camera(video: Path, _output: Path) -> None:
+        if video.stem == "rig_right":
+            taken.append(taken_by_another_process(claim, holder_on_disk(claim)))
+
+    _write_every_frame(monkeypatch, on_call=take_the_right_camera)
+
+    run_id = _run_uniform(
+        dataset, parallel_workers=parallel_workers, execution_id="FIRST"
+    )
+
+    run_root = frames_run_root(dataset, "uniform", run_id)
+    assert _indexed_cameras(dataset, run_id) == [("rig", "left"), ("solo", "")]
+    assert not _camera_directory(run_root, "rig", "right").exists()
+    assert holder_on_disk(claim) == taken[0]
+    assert ended_held(dataset) == {"rig/right": "FIRST"}
+    snapshot = read_run(run_log_dir(dataset.base_dir), "FIRST")
+    assert snapshot is not None
+    assert snapshot["status"] == "finished"
+    assert snapshot["entries_written"] == 2
+
+
+def test_a_silent_extractions_claims_are_refreshed_by_the_timer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fast_claim_timer: None
+) -> None:
+    dataset = _rig_dataset(tmp_path)
+    claim = _right_camera_claim(dataset)
+    renewed: list[bool] = []
+
+    def stay_silent(video: Path, _output: Path) -> None:
+        if video.stem == "rig_right":
+            renewed.append(renewed_while_silent(claim))
+
+    _write_every_frame(monkeypatch, on_call=stay_silent)
+
+    run_id = _run_uniform(dataset, parallel_workers=1)
+
+    assert renewed == [True]
+    _assert_run_is_whole(dataset, run_id)
+
+
+def _solo_claim(dataset: Dataset) -> Path:
+    """Where an execution claims the camera of ``solo``, beside its directory."""
+    run_id = frames_run_id("uniform", ExtractFramesParams(n_frames=_FRAMES_PER_CAMERA))
+    return frames_run_root(dataset, "uniform", run_id) / "solo.claim"
+
+
+_TAKERS_FRAMES = 7
+"""How many frames another process published for the camera it took."""
+
+
+def _take_solo_and_publish(dataset: Dataset) -> Path:
+    """Let another process take ``solo`` and publish its frames, as a taker does.
+
+    Returns:
+        The camera's directory, which holds the taker's frames now.
+    """
+    claim = _solo_claim(dataset)
+    _ = taken_by_another_process(claim, holder_on_disk(claim))
+    run_root = claim.parent
+    directory = _camera_directory(run_root, "solo", "")
+    _write_frames(directory, _TAKERS_FRAMES)
+    return directory
+
+
+@pytest.mark.parametrize("parallel_workers", [1, 2], ids=["inline", "parallel"])
+def test_a_camera_taken_before_it_starts_keeps_what_its_taker_published(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, parallel_workers: int
+) -> None:
+    """A resumed worker that reaches a taken camera removes none of its taker's frames."""
+    dataset = _rig_dataset(tmp_path)
+    taken = threading.Event()
+    published: list[Path] = []
+
+    def take_solo_while_the_rig_runs(video: Path, _output: Path) -> None:
+        if video.stem == "rig_left":
+            published.append(_take_solo_and_publish(dataset))
+            taken.set()
+        if video.stem == "rig_right":
+            assert taken.wait(timeout=60)
+
+    _write_every_frame(monkeypatch, on_call=take_solo_while_the_rig_runs)
+
+    _ = _run_uniform(dataset, parallel_workers=parallel_workers, execution_id="FIRST")
+
+    assert _frames_in(published[0]) == [
+        f"frame_{frame:06d}.png" for frame in range(_TAKERS_FRAMES)
+    ]
+    assert ended_held(dataset) == {"solo": "FIRST"}
+
+
+def test_a_camera_taken_before_its_extraction_failed_keeps_what_its_taker_published(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The failure path removes a camera's directories only while the camera is held."""
+    dataset = _rig_dataset(tmp_path)
+    published: list[Path] = []
+
+    def take_solo_then_fail(video: Path, _output: Path) -> None:
+        if video.stem == "solo":
+            published.append(_take_solo_and_publish(dataset))
+            raise RuntimeError("the tool died")
+
+    _write_every_frame(monkeypatch, on_call=take_solo_then_fail)
+
+    _ = _run_uniform(dataset, parallel_workers=1, execution_id="FIRST")
+
+    assert len(_frames_in(published[0])) == _TAKERS_FRAMES
+    assert ended_held(dataset) == {"solo": "FIRST"}
+
+
+def test_a_stopped_run_leaves_the_frames_of_a_camera_it_never_reached_and_lost(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The cleanup of a stopped run removes only the output of cameras it still holds."""
+    dataset = _rig_dataset(tmp_path)
+    token = CancelToken()
+    published: list[Path] = []
+
+    def stop_after_taking_solo(video: Path, _output: Path) -> None:
+        if video.stem == "rig_right":
+            published.append(_take_solo_and_publish(dataset))
+            token.cancel()
+
+    _write_every_frame(monkeypatch, on_call=stop_after_taking_solo)
+
+    with pytest.raises(Cancelled):
+        _ = _run_uniform(dataset, parallel_workers=1, cancel_token=token)
+
+    assert len(_frames_in(published[0])) == _TAKERS_FRAMES

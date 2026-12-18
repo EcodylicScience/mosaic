@@ -64,7 +64,9 @@ from mosaic.core.pipeline.dataset_indexes import register_reconcilable_index
 from mosaic.core.pipeline.entry_claim import (
     claim,
     discard_if_empty,
+    holding_entry,
     phase_activity,
+    release_entry,
 )
 from mosaic.core.pipeline.op_identity import (
     op_run_id,
@@ -111,7 +113,6 @@ from mosaic.tracking.trex.conversion_cache import (
     conversion_index_path,
     conversion_slot,
     publish_conversion,
-    release_slot,
     reusable_slot,
     slot_marker_is_usable,
     staging_dir,
@@ -556,6 +557,11 @@ def _conversion_from_cache(
     a run that waited out a multi-hour conversion in silence would have its
     working directory read as abandoned -- stolen by the next execution, and
     reclaimed by a concurrent sweep as ``expired_claim``, which is deletable.
+
+    **The slot is held by a timer too.** A conversion that prints nothing keeps
+    its claim fresh, and another process of this execution that takes the slot
+    over stops the conversion and publishes nothing from this one: the next pass
+    reads what the taker left, or waits for it.
     """
     seq_ctx = job.ctx
     while True:
@@ -578,44 +584,60 @@ def _conversion_from_cache(
 
         staging = staging_dir(slot, seq_ctx.execution_id)
         try:
-            # Every `.incoming-*`, not only this execution's: one left by a run
-            # that died mid-conversion would otherwise sit here forever, and a
-            # slot holding a staging tree and no marker is refused by the
-            # sweeper rather than reclaimed. Safe to do under the claim, which
-            # is what says no peer is writing.
-            _clear_staging(slot)
-            staging.mkdir(parents=True, exist_ok=True)
-            _ = convert_into(staging, CONVERSION_STEM, slot, claim_marker)
-            try:
-                pv_path = publish_conversion(staging, slot)
-            except ConversionPublishError as exc:
-                return _keep_unshareable_conversion(job, staging=staging, why=str(exc))
-            # The slot's own marker, written after every rename: reuse needs the
-            # marker *and* the output, so a torn publish leaves nothing to bind.
-            write_phase_marker(
-                slot,
-                PhaseMarker(
-                    phase="convert",
-                    run_id=slot.parent.name,
-                    params_hash=convert_hash,
-                    execution_id=seq_ctx.execution_id,
-                    completed_at=now_iso(),
-                    source=job.ds.relative_to_root(job.item.video_path),
-                    source_uid=job.item.source_uid,
-                    recorded_output=job.ds.relative_to_root(pv_path),
-                ),
-            )
-            _record_conversion_row(
-                job, slot=slot, pv_path=pv_path, convert_hash=convert_hash
-            )
+            with holding_entry(
+                slot, claim_marker, idle_timeout, seq_ctx.cancel_token
+            ) as slot_hold:
+                try:
+                    # Every `.incoming-*`, not only this execution's: one left by
+                    # a run that died mid-conversion would otherwise sit here
+                    # forever, and a slot holding a staging tree and no marker is
+                    # refused by the sweeper rather than reclaimed. Safe to do
+                    # under the claim, which is what says no peer is writing.
+                    _clear_staging(slot)
+                    staging.mkdir(parents=True, exist_ok=True)
+                    _ = convert_into(staging, CONVERSION_STEM, slot, claim_marker)
+                    slot_hold.require()
+                    try:
+                        pv_path = publish_conversion(staging, slot)
+                    except ConversionPublishError as exc:
+                        return _keep_unshareable_conversion(
+                            job, staging=staging, why=str(exc)
+                        )
+                    # The slot's own marker, written after every rename: reuse
+                    # needs the marker *and* the output, so a torn publish leaves
+                    # nothing to bind.
+                    slot_hold.require()
+                    write_phase_marker(
+                        slot,
+                        PhaseMarker(
+                            phase="convert",
+                            run_id=slot.parent.name,
+                            params_hash=convert_hash,
+                            execution_id=seq_ctx.execution_id,
+                            completed_at=now_iso(),
+                            source=job.ds.relative_to_root(job.item.video_path),
+                            source_uid=job.item.source_uid,
+                            recorded_output=job.ds.relative_to_root(pv_path),
+                        ),
+                    )
+                    slot_hold.require()
+                    _record_conversion_row(
+                        job, slot=slot, pv_path=pv_path, convert_hash=convert_hash
+                    )
+                    return pv_path
+                finally:
+                    # A conversion that raised must not leave its staging tree
+                    # behind: the slot would then hold a partial `.pv` and no
+                    # marker, which the sweeper refuses as `foreign` rather than
+                    # reclaiming. A slot another process took has the staging
+                    # tree of that process, under the same name.
+                    if not slot_hold.lost:
+                        shutil.rmtree(staging, ignore_errors=True)
         finally:
-            # A conversion that raised must not leave its staging tree behind:
-            # the slot would then hold a partial `.pv` and no marker, which the
-            # sweeper refuses as `foreign` rather than reclaiming.
-            shutil.rmtree(staging, ignore_errors=True)
-            release_slot(slot, seq_ctx.execution_id)
+            release_entry(slot, seq_ctx.execution_id)
             discard_if_empty(slot)
-        return pv_path
+        # Another process of this execution took the slot, and the pass above
+        # published nothing more. The next pass reads what it left, or waits for it.
 
 
 def _keep_entry_claim_alive(
@@ -708,34 +730,44 @@ def _adopt_into_cache(
         return None
     staging = staging_dir(slot, seq_ctx.execution_id)
     try:
-        _clear_staging(slot)
-        if not adopt_by_link(local_pv, staging):
-            return None
-        pv_path = publish_conversion(staging, slot)
-        write_phase_marker(
-            slot,
-            PhaseMarker(
-                phase="convert",
-                run_id=slot.parent.name,
-                params_hash=convert_hash,
-                execution_id=seq_ctx.execution_id,
-                completed_at=marker.completed_at or now_iso(),
-                source=marker.source,
-                source_uid=marker.source_uid,
-                recorded_output=job.ds.relative_to_root(pv_path),
-            ),
-        )
-        _record_conversion_row(
-            job, slot=slot, pv_path=pv_path, convert_hash=convert_hash
-        )
-    except ConversionPublishError as exc:
-        print(f"[{CONVERT_KIND}] {job.item.key}: {exc}", file=sys.stderr)
-        return None
+        with holding_entry(
+            slot, claim_marker, idle_timeout, seq_ctx.cancel_token
+        ) as slot_hold:
+            try:
+                _clear_staging(slot)
+                if not adopt_by_link(local_pv, staging):
+                    return None
+                slot_hold.require()
+                pv_path = publish_conversion(staging, slot)
+                slot_hold.require()
+                write_phase_marker(
+                    slot,
+                    PhaseMarker(
+                        phase="convert",
+                        run_id=slot.parent.name,
+                        params_hash=convert_hash,
+                        execution_id=seq_ctx.execution_id,
+                        completed_at=marker.completed_at or now_iso(),
+                        source=marker.source,
+                        source_uid=marker.source_uid,
+                        recorded_output=job.ds.relative_to_root(pv_path),
+                    ),
+                )
+                slot_hold.require()
+                _record_conversion_row(
+                    job, slot=slot, pv_path=pv_path, convert_hash=convert_hash
+                )
+                return pv_path
+            except ConversionPublishError as exc:
+                print(f"[{CONVERT_KIND}] {job.item.key}: {exc}", file=sys.stderr)
+                return None
+            finally:
+                if not slot_hold.lost:
+                    shutil.rmtree(staging, ignore_errors=True)
     finally:
-        shutil.rmtree(staging, ignore_errors=True)
-        release_slot(slot, seq_ctx.execution_id)
+        release_entry(slot, seq_ctx.execution_id)
         discard_if_empty(slot)
-    return pv_path
+    return None
 
 
 def _record_conversion_row(
@@ -959,6 +991,7 @@ def run_trex(
                 ),
                 kind=TREX_KIND,
                 republish=True,
+                hold=job.hold,
             )
             return None
 
@@ -1082,7 +1115,9 @@ def run_trex(
             # Taken before either route, and held across the whole conversion --
             # including any wait on a peer's. This entry's directory is claimed
             # for the duration whether the conversion happens here or elsewhere.
-            convert_claim = claim(seq_ctx, work_dir, "convert", params.idle_timeout)
+            convert_claim = claim(
+                work_dir, job.hold.marker, "convert", params.idle_timeout
+            )
             if slot is None:
                 # No content identity for this media, so there is no durable key
                 # -- only a path, and a path is a mutable key. Convert in place,
@@ -1116,7 +1151,7 @@ def run_trex(
         )
         if track_marker is None:
             clear_outputs(work_dir, TREX_KIND, "track")
-            track_claim = claim(seq_ctx, work_dir, "track", params.idle_timeout)
+            track_claim = claim(work_dir, job.hold.marker, "track", params.idle_timeout)
             seq_ctx.progress.on_phase("track", _phase_label(item))
             # Named explicitly rather than left to TRex's implicit lookup, which
             # composes `<output_dir>/<pv stem>.settings` and so finds nothing
@@ -1215,6 +1250,7 @@ def run_trex(
                     recorded_first_frame=job.recorded_first_frame,
                 ),
                 kind=TREX_KIND,
+                hold=job.hold,
             )
         return row
 

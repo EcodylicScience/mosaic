@@ -1234,7 +1234,7 @@ def run_sleap(
         if reusable is None:
             # The claim comes first, because a build can run for longer than
             # the claim that opening the entry took. Taking it clears nothing.
-            track_claim = claim(seq_ctx, work_dir, "track", idle)
+            track_claim = claim(work_dir, job.hold.marker, "track", idle)
             on_activity = phase_activity(seq_ctx, work_dir, track_claim, idle)
             # Built before the entry's marker and outputs are cleared, so a
             # failed build leaves the entry as it was.
@@ -1315,7 +1315,7 @@ def run_sleap(
         # .partial file, because this step, unlike inference, is gated on the
         # existence of its output rather than on a completion marker.
         if not no_detections and (recomputed or not h5_path.exists()):
-            export_claim = claim(seq_ctx, work_dir, "track", idle)
+            export_claim = claim(work_dir, job.hold.marker, "track", idle)
             with budget.explaining_expiry():
                 _ = run_sleap_analysis_export(
                     slp_out,
@@ -1335,7 +1335,7 @@ def run_sleap(
             and not no_detections
             and (recomputed or not readback_path.exists())
         ):
-            readback_claim = claim(seq_ctx, work_dir, "track", idle)
+            readback_claim = claim(work_dir, job.hold.marker, "track", idle)
             _ = read_back_embeddings(
                 slp_out,
                 readback_path,
@@ -1387,7 +1387,12 @@ def run_sleap(
         if republish:
             # The inference that the row records stands, and so does its row.
             _ = publish_or_record(
-                job.ctx, item.key, bridge, kind=SLEAP_KIND, republish=True
+                job.ctx,
+                item.key,
+                bridge,
+                kind=SLEAP_KIND,
+                republish=True,
+                hold=job.hold,
             )
             return None
 
@@ -1436,7 +1441,9 @@ def run_sleap(
         if not params.convert_to_tracks:
             return row
 
-        bridged = publish_or_record(job.ctx, item.key, bridge, kind=SLEAP_KIND)
+        bridged = publish_or_record(
+            job.ctx, item.key, bridge, kind=SLEAP_KIND, hold=job.hold
+        )
         if bridged is None:
             return row
         unmatched = bridged.n_vectors_unmatched
