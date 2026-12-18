@@ -8,7 +8,9 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
-## Unreleased: crops steadied by smoothed headings and head points
+## 0.30.0: crops steadied by smoothed headings and head points, overlay entries with refused ground truth fail alone, and mosaic-media 0.3.7
+
+### Crops steadied by smoothed headings and head points
 
 `interaction-crop-pipeline` goes from `0.4` to `0.5` (default golden `0.4-33c0805241` to
 `0.5-1699be5896`) and `egocentric-crop` from `0.3` to `0.4` (both goldens keep their
@@ -32,7 +34,7 @@ enter the identity only when set. Every other golden line is unchanged.
   `rotate_to_heading`, the region read before rotation, and otherwise the finished
   crop.
 
-## Unreleased: an overlay entry with refused ground truth fails alone
+### An overlay entry with refused ground truth fails alone
 
 No feature changes version and no run id moves. Every golden line is unchanged.
 
@@ -43,7 +45,7 @@ No feature changes version and no run id moves. Every golden line is unchanged.
   `failed_entries`, where before every entry failed and the run raised
   `AllEntriesFailed`. A run with no refused labels draws the same colors as before.
 
-## Unreleased: mosaic-media 0.3.7, for PyAV 19.1
+### mosaic-media 0.3.7, for PyAV 19.1
 
 No run id moves and no golden line changes.
 
