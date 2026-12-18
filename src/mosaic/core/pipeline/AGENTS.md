@@ -1099,6 +1099,20 @@ are in `graph/AGENTS.md`.
   run-log's execution id, so a restart judges the killed commit's claim by its process
   and run-log, and a commit releases the claim only while it names its own process
   (`tests/core/pipeline/test_commit_claim.py`).
+- **A claim file that cannot be read is held, not free.** `read_inflight` returns
+  `None` only for an absent file. A read that fails or text that does not parse is
+  tried again up to five times, 0.2 s apart, because a read of a file being replaced
+  failed with `EINVAL` on CIFS; a claim still unread comes back as
+  `InflightMarker(schema_version=0)`, which names no execution, host or process.
+  `inflight_state` reads it `live`, so `take_claim`, `claim_run_root`, sweep and the
+  process claim leave it, and the comparisons by process (`names_this_process`,
+  `same_process`, `clear_inflight(execution_id=)`) never match it, so no release or
+  takeover touches the file. `refresh_inflight` keeps its holder's claim when its own
+  file reads so. `claim_unread(marker)` tells the stand-in apart, which callers use to
+  name it in a message (`_where`, `_holder_detail`). `mosaic release --force` removes
+  such a claim file under a run root and the given id's process claim; without
+  `--force` it lists them (`tests/core/pipeline/test_claim_liveness.py`,
+  `tests/core/pipeline/test_run_markers.py`, `tests/cli/test_cli.py`).
 - **One process runs an execution id at a time.** `job_context` takes the process
   claim `.mosaic/runs/<execution id>.process` (`markers.process_claim_name`), an
   `InflightMarker` created exclusively, before it takes the shared dataset lock and
@@ -1115,13 +1129,13 @@ are in `graph/AGENTS.md`.
   start raises, as on `DatasetLockHeld`, and only while it names this process. The
   timer reports a claim another process took on standard error. `track=False` takes
   none.
-  A context entered again for an id this process holds, in the same thread or
-  another, uses the claim, and the last context of the id to exit releases it. The
-  held ids are counted in the process's memory (`_HELD_PROCESS_CLAIMS`) and not read
-  from the file, which can name this host, pid and boot for a predecessor that died
-  in a container restarted in its pod. An error while taking the claim propagates. The attempt runs
-  untracked only when the run-log directory cannot be written at all (permission or
-  a read-only file system) and no holder was seen, so no error lets an attempt run
+  A context entered again for an id this process holds, in the same thread or another,
+  uses the claim, and the last context of the id to exit releases it. The held ids are
+  counted in the process's memory (`_HELD_PROCESS_CLAIMS`) and not read from the file,
+  which can name this host, pid and boot for a predecessor that died in a container
+  restarted in its pod. An error while taking the claim propagates. The attempt runs
+  untracked only when the run-log directory cannot be written at all (permission or a
+  read-only file system) and no holder was seen, so no error lets an attempt run
   beside a holder. While this process holds the claim, `inflight_state` reads a claim
   of another process of the id `dead`, because the process claim is taken only once
   every other process of the id is over, so a resumed attempt takes its own entries

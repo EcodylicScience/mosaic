@@ -1187,7 +1187,9 @@ def _wait_for_process_claim(
         holder = kept_by or holder
         if not taken and time.monotonic() >= deadline:
             where = (
-                f"{holder.host}:{holder.pid}" if holder is not None else "another host"
+                f"{holder.host}:{holder.pid}"
+                if holder is not None and holder.host
+                else "a holder that cannot be read"
             )
             raise Refusal(
                 f"execution {marker.execution_id} is already running in another "

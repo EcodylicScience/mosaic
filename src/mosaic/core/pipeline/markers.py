@@ -73,6 +73,7 @@ import hashlib
 import os
 import secrets
 import socket
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Final, Literal, TypeVar, final
@@ -97,6 +98,7 @@ __all__ = [
     "PhaseMarker",
     "PhaseName",
     "boots_differ",
+    "claim_unread",
     "clear_inflight",
     "clear_phase_marker",
     "clear_phase_markers",
@@ -246,6 +248,16 @@ INFLIGHT_GRACE_SECONDS: Final = 900
 # first output line refreshes it.
 INFLIGHT_MIN_TTL_SECONDS: Final = 1800
 
+_CLAIM_READ_ATTEMPTS: Final = 5
+"""How often a claim file's read is tried before the claim reads as unread.
+
+A read of a file being replaced can fail for a moment on a network file system: one
+failed with ``EINVAL`` on CIFS.
+"""
+
+_CLAIM_READ_RETRY_SECONDS: Final = 0.2
+"""The pause between tries of a claim file's read, so the tries span under a second."""
+
 PROCESS_START_SLACK_SECONDS: Final = 2.0
 """How far a process's start time may lie after a stamp recorded once it began.
 
@@ -304,7 +316,9 @@ class InflightMarker(BaseModel):
     """A claim on a working directory by one execution.
 
     Attributes:
-        schema_version: Marker format version.
+        schema_version: Marker format version. It is ``0`` on the claim that
+            :func:`read_inflight` returns for a claim file that exists and cannot
+            be read, which names no execution, host or process.
         execution_id: Attempt holding the claim; the link into the run-log.
         host: Machine that wrote it, so a stale-claim message can name it.
         pid: Process that wrote it.
@@ -435,14 +449,47 @@ def is_claim_file(name: str) -> bool:
 def read_inflight(
     work_dir: Path, *, claim_name: str = INFLIGHT_MARKER_NAME
 ) -> InflightMarker | None:
-    """Read the in-flight claim, or None if absent or unparseable.
+    """Read the in-flight claim, ``None`` if absent, or a claim that names no one.
+
+    A claim file that exists but cannot be read or parsed is not absent: a taker
+    would take the directory from a holder that is only out of sight. A read that
+    fails, or text that does not parse, is tried again a few times within about a
+    second, because a read of a file that is being replaced can fail for a moment
+    on a network file system. A claim still unreadable reads as
+    ``InflightMarker(schema_version=0)``, which :func:`claim_unread` recognizes. It
+    names no execution, host or process, and
+    :func:`~mosaic.core.pipeline.process_liveness.inflight_state` reads it ``live``.
+    ``mosaic release --force`` removes such a file.
 
     Unlike :func:`read_phase_marker` this does **not** reject a newer schema
     version: the fields it needs are additive by contract, and treating a claim
     it does not fully understand as absent would steal a directory from a live
     run. Waiting out an expiry is the cheaper mistake.
     """
-    return _load(inflight_marker_path(work_dir, claim_name=claim_name), InflightMarker)
+    path = inflight_marker_path(work_dir, claim_name=claim_name)
+    for attempt in range(_CLAIM_READ_ATTEMPTS):
+        if attempt:
+            time.sleep(_CLAIM_READ_RETRY_SECONDS)
+        try:
+            text = path.read_text()
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        except (OSError, UnicodeDecodeError):
+            continue
+        try:
+            return InflightMarker.model_validate_json(text)
+        except ValidationError:
+            continue
+    return InflightMarker(schema_version=0)
+
+
+def claim_unread(marker: InflightMarker | None) -> bool:
+    """Is *marker* the claim :func:`read_inflight` returns for a file it cannot read?
+
+    That claim names no execution, host or process. ``None``, an absent claim, is not
+    unread.
+    """
+    return marker is not None and marker.schema_version == 0
 
 
 def write_inflight(
@@ -788,7 +835,7 @@ def refresh_inflight(
         if try_create_inflight(work_dir, restored, claim_name=claim_name):
             return restored
         held = read_inflight(work_dir, claim_name=claim_name)
-    if held is None:
+    if held is None or claim_unread(held):
         return marker
     if not same_process(held, marker):
         return None

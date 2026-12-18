@@ -21,7 +21,12 @@ from mosaic.core.dataset import Dataset
 from mosaic.core.manifest import DatasetLink
 from mosaic.core.pipeline.index_csv import IndexCSV, index_records
 from mosaic.core.pipeline.inventory import inventory
-from mosaic.core.pipeline.markers import InflightMarker, read_inflight, write_inflight
+from mosaic.core.pipeline.markers import (
+    INFLIGHT_MARKER_NAME,
+    InflightMarker,
+    read_inflight,
+    write_inflight,
+)
 from mosaic.core.pipeline.models import model_index_path, model_run_root
 from mosaic.runlog import JsonlRunLog, run_log_path
 from mosaic.tracking import delete_trained_model
@@ -34,7 +39,7 @@ from mosaic.tracking.ops.delete_model import (
 from mosaic.core.pipeline.entry_claim import RunRootHeld, claim_run_root
 from mosaic.tracking.ops.prepare import PreparedDatasetIndexRow, prepared_dataset_index
 from mosaic.tracking.ops.trained_models import TrainedModelIndexRow, trained_model_index
-from tests.helpers import make_dataset, register_trained_model
+from tests.helpers import make_dataset, register_trained_model, unwaited_claim_reads
 
 KIND = "train-pose"
 RUN_ID = "train-pose.0.2-abcdef0123"
@@ -159,6 +164,25 @@ def test_a_model_whose_run_root_a_live_execution_holds_is_refused(
 
     assert refused.value.execution_id == "TRAINING"
     assert refused.value.expires_at, "says when the claim lapses"
+    _assert_untouched(ds)
+
+
+def test_a_model_whose_claim_file_cannot_be_read_is_refused_and_the_message_says_so(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    unwaited_claim_reads(monkeypatch)
+    claim = model_run_root(ds, KIND, RUN_ID) / INFLIGHT_MARKER_NAME
+    _ = claim.write_text('{"execution_id": "TRAIN')
+
+    with pytest.raises(TrainedModelInUseError) as refused:
+        _ = delete_trained_model(ds, KIND, RUN_ID)
+
+    message = str(refused.value)
+    assert "cannot be read" in message
+    assert "mosaic release" in message
+    assert "--force" in message
+    assert ":0" not in message and "unknown time" not in message
+    assert claim.exists()
     _assert_untouched(ds)
 
 

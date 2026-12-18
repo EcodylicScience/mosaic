@@ -1429,7 +1429,8 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
 - Reason `run_root_held`: another execution is fitting or training the same run. Wait
   for the holder that `detail` names to end (`mosaic runs` lists it), then rerun, which
   reuses its result. Run `mosaic release` only for a holder that is dead, and never
-  delete the claim marker by hand.
+  delete the claim marker by hand. A claim file that cannot be read reads as held by a
+  live run; `mosaic release --force` removes it.
 - Reason `execution_running`: another process is running the same `--execution-id`.
   The job waited the liveness window for it, wrote nothing to the run-log, and took no
   lock. Wait for that process to end (`mosaic status --execution-id ID`), then rerun the

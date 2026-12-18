@@ -42,6 +42,7 @@ from mosaic.core.pipeline.index_csv import index_records
 from mosaic.core.pipeline.markers import (
     INFLIGHT_MARKER_NAME,
     InflightMarker,
+    claim_unread,
     clear_inflight,
     is_claim_file,
 )
@@ -282,6 +283,15 @@ def _in_use(
 ) -> TrainedModelInUseError:
     if held is None:
         message = f"{kind} run {run_id} is held by another execution; not deleting it."
+        return TrainedModelInUseError(
+            message, kind=kind, run_id=run_id, execution_id="", host="", expires_at=""
+        )
+    if claim_unread(held):
+        message = (
+            f"{kind} run {run_id} has a claim file that cannot be read, so it reads "
+            "as held; not deleting it. 'mosaic release --execution-id ID --force' "
+            "removes the claim file once no run holds it."
+        )
         return TrainedModelInUseError(
             message, kind=kind, run_id=run_id, execution_id="", host="", expires_at=""
         )

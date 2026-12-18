@@ -530,8 +530,11 @@ def run_command(
     except FileNotFoundError as exc:
         fail(str(exc))
     except OSError as exc:
-        # The process claim of the id, or the run-log directory, cannot be used:
-        # the attempt did not run.
+        # An attempt that wrote a run-log began, and its failure is recorded and
+        # keeps its traceback. One that has no run-log never began: the process
+        # claim of the id, taken before the run-log opens, could not be taken.
+        if read_run(run_log_dir_for(ds), exec_id) is not None:
+            raise
         fail(f"[mosaic] {type(exc).__name__}: {exc}")
     except ValidationError as exc:
         fail(f"Invalid params: {terse(exc)}")

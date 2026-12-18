@@ -50,7 +50,13 @@ from mosaic.core.pipeline.process_liveness import inflight_state
 from mosaic.core.pipeline.sweep import classify_entry
 from mosaic.core.pipeline.visibility import visibility_limit
 from mosaic.runlog import LIVENESS_STALE_INTERVALS
-from tests.helpers import make_dataset, write_run_log
+from tests.helpers import (
+    UNREAD_CLAIM,
+    failing_claim_reads,
+    make_dataset,
+    unwaited_claim_reads,
+    write_run_log,
+)
 
 UTC = datetime.UTC
 HERE = socket.gethostname()
@@ -899,6 +905,95 @@ def test_sweep_leaves_a_live_claim_alone(ds: Dataset, tmp_path: Path) -> None:
     _log(ds.base_dir, "REMOTE", [_started(_at(900)), _alive(_at(10))])
 
     assert _classified(ds, directory, now=NOW)[0] == "inflight"
+
+
+# --- A claim file that cannot be read ----------------------------------------
+
+
+def test_a_claim_file_that_cannot_be_read_reads_live(tmp_path: Path) -> None:
+    assert _state(tmp_path, UNREAD_CLAIM) == "live"
+    assert _state(tmp_path, UNREAD_CLAIM, execution_id="") == "live"
+
+
+def test_a_claim_file_that_is_absent_reads_free(tmp_path: Path) -> None:
+    assert _state(tmp_path, read_inflight(tmp_path)) == "free"
+
+
+def test_a_marker_that_parses_reads_as_before(tmp_path: Path) -> None:
+    assert _state(tmp_path, _marker(expires_in=-60)) == "expired"
+    assert _state(tmp_path, _marker(expires_in=60)) == "live"
+    assert _state(tmp_path, InflightMarker()) == "expired"
+
+
+@pytest.fixture(params=["unreadable", "unparsable"])
+def unread_claim(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> str:
+    """Make every claim file of the test read as one that cannot be read."""
+    kind = str(request.param)
+    if kind == "unreadable":
+        _ = failing_claim_reads(monkeypatch)
+    else:
+        unwaited_claim_reads(monkeypatch)
+    return kind
+
+
+def _unread_directory(directory: Path, kind: str) -> Path:
+    """A claimed directory whose claim file is garbage, for *kind* ``unparsable``."""
+    directory.mkdir(parents=True, exist_ok=True)
+    _ = (directory / INFLIGHT_MARKER_NAME).write_text(
+        '{"execution_id": "HOLD' if kind == "unparsable" else "{}"
+    )
+    return directory
+
+
+def test_take_entry_does_not_take_an_entry_whose_claim_cannot_be_read(
+    ds: Dataset, ctx: JobContext, tmp_path: Path, unread_claim: str
+) -> None:
+    run_root = tmp_path / "root"
+    work_dir = _unread_directory(run_root / "seq", unread_claim)
+    before = (work_dir / INFLIGHT_MARKER_NAME).read_bytes()
+
+    assert take_entry(ds, ctx, run_root, "seq", overwrite=False) is None
+
+    assert (work_dir / INFLIGHT_MARKER_NAME).read_bytes() == before
+    assert _tokens(work_dir) == []
+
+
+def test_claim_run_root_refuses_a_root_whose_claim_cannot_be_read(
+    ds: Dataset, ctx: JobContext, tmp_path: Path, unread_claim: str
+) -> None:
+    run_root = _unread_directory(tmp_path / "root", unread_claim)
+
+    with pytest.raises(RunRootHeld):
+        _ = claim_run_root(
+            ds, ctx.execution_id, run_root, "train", 1800.0, doing="training"
+        )
+
+    assert _tokens(run_root) == []
+
+
+def test_sweep_keeps_a_directory_whose_claim_cannot_be_read_inflight(
+    ds: Dataset, tmp_path: Path, unread_claim: str
+) -> None:
+    directory = _unread_directory(tmp_path / "seq", unread_claim)
+
+    verdict = _classified(ds, directory, now=NOW)
+
+    assert verdict == ("inflight", "held by a live execution")
+    assert (directory / INFLIGHT_MARKER_NAME).exists()
+
+
+def test_a_claim_whose_read_fails_once_is_judged_by_what_the_retry_reads(
+    ds: Dataset, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    directory = _planted(tmp_path / "seq", _held_by_a_dead_process())
+    failed = failing_claim_reads(monkeypatch, times=1)
+
+    verdict = _classified(ds, directory, now=NOW)
+
+    assert verdict == ("expired_claim", "claim is dead")
+    assert len(failed) == 1
 
 
 # --- Claim files -------------------------------------------------------------

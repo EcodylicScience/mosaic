@@ -56,6 +56,7 @@ from .markers import (
     InflightMarker,
     InflightState,
     boots_differ,
+    claim_unread,
     current_boot_id,
     current_pid_namespace,
     names_this_process,
@@ -229,7 +230,9 @@ def inflight_state(
     ``free``, ``mine``, ``dead``, ``expired`` and ``orphaned`` all mean *take it*;
     ``live`` means someone else holds it. Resolution order, and why:
 
-    1. No marker: ``free``.
+    1. No marker: ``free``. A claim file that exists and cannot be read or parsed
+       reads as a marker that names no one
+       (:func:`~mosaic.core.pipeline.markers.read_inflight`): ``live``.
     2. The marker names this execution id and this process: ``mine``. One that
        names another process of the id is ``dead`` while this process holds the
        id's process claim, which it takes only once every other process of the id
@@ -276,6 +279,8 @@ def inflight_state(
     """
     if marker is None:
         return "free"
+    if claim_unread(marker):
+        return "live"
     if names_this_process(marker, execution_id):
         return "mine"
     if marker.execution_id == execution_id and _holds_process_claim(

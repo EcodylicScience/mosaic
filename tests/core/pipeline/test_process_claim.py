@@ -60,6 +60,7 @@ from tests.helpers import (
     execution_id,
     make_dataset,
     reconcile_holds_the_dataset_lock,
+    unwaited_claim_reads,
     wait_for,
 )
 
@@ -252,6 +253,24 @@ def test_a_second_process_of_a_live_id_waits_the_window_then_refuses_having_writ
     assert _run_log_lines(ds) == lines
     claim = _claim_of(ds)
     assert claim is not None and claim.pid == holder.child.pid
+    assert _tokens(ds) == []
+
+
+def test_a_process_claim_that_cannot_be_read_refuses_the_id_and_stays_on_disk(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    unwaited_claim_reads(monkeypatch)
+    path = _runs(ds) / CLAIM
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _ = path.write_text('{"execution_id": "HOLD')
+
+    with pytest.raises(Refusal) as refused:
+        with _job(ds):
+            pytest.fail("the id ran beside a claim that could not be read")
+
+    assert refused.value.reason == "execution_running"
+    assert path.read_text() == '{"execution_id": "HOLD'
+    assert _run_log_lines(ds) == []
     assert _tokens(ds) == []
 
 
@@ -736,3 +755,24 @@ def test_mosaic_run_exits_1_with_one_line_when_the_claim_cannot_be_taken(
     failure = [line for line in result.stderr.splitlines() if "input/output" in line]
     assert failure == ["[mosaic] OSError: [Errno 5] input/output error"]
     assert _run_log_lines(ds) == []
+
+
+def test_mosaic_run_lets_the_traceback_through_for_an_error_after_the_attempt_began(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    command = _feature_command(ds, monkeypatch)
+    error = OSError(errno.EIO, "input/output error")
+
+    def run_that_fails_after_started(*_args: object, **_kwargs: object) -> None:
+        with _job(ds):
+            raise error
+
+    monkeypatch.setattr(
+        "mosaic.core.pipeline.run.run_feature", run_that_fails_after_started
+    )
+
+    result = runner.invoke(app, command)
+
+    assert result.exit_code == 1
+    assert result.exception is error
+    assert "[mosaic] OSError" not in result.stderr

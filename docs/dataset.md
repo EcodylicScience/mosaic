@@ -330,7 +330,11 @@ liveness window, ten times `MOSAIC_LIVENESS_INTERVAL_SECONDS`), writes nothing t
 run-log, and exits 65 with the reason `execution_running`. A job of an id whose earlier
 process is gone takes the claim over and takes its own entries back. A requeued task
 that starts while its predecessor still runs therefore waits up to the liveness window
-for it, then refuses.
+for it, then refuses. A claim file that exists but cannot be read, after a few tries
+within a second, counts as held by a live process: the job refuses, and so does a
+tracker or a sweep that meets such a claim on a run root. `mosaic release --force`
+removes the unreadable claim files of the run roots, and with `--execution-id ID` the
+unreadable process claim of that id; without `--force` it lists them.
 
 A machine waits for a file another machine wrote, up to the visibility limit, 1800
 seconds unless `MOSAIC_VISIBILITY_LIMIT_SECONDS` sets another. Set it from the lag your

@@ -10,6 +10,7 @@ value on stdout; breadcrumbs on stderr).
 from __future__ import annotations
 
 import json
+import socket
 from pathlib import Path
 
 import pytest
@@ -26,6 +27,7 @@ from tests.helpers import (
     hide_package,
     invoke_json,
     speed_recipe,
+    unwaited_claim_reads,
 )
 
 runner = CliRunner()
@@ -603,6 +605,75 @@ def test_release_refuses_a_claim_whose_process_is_still_running(
     )
     assert forced["released"] == [str(root)]
     assert not (root / INFLIGHT_MARKER_NAME).exists()
+
+
+def _unreadable_claim(root: Path) -> Path:
+    """Leave a claim file in *root* that no read can parse."""
+    from mosaic.core.pipeline.markers import INFLIGHT_MARKER_NAME
+
+    path = root / INFLIGHT_MARKER_NAME
+    _ = path.write_text('{"execution_id": "01TORN')
+    return path
+
+
+def test_release_force_removes_a_claim_file_that_cannot_be_read(
+    dataset: tuple[Path, Dataset], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Such a claim names no execution, so only ``--force`` clears it."""
+    unwaited_claim_reads(monkeypatch)
+    manifest, ds = dataset
+    root = _claimed_root(ds, "01OTHER", pid=424242, host=socket.gethostname())
+    claim = _unreadable_claim(root)
+    command = ["release", "-m", str(manifest), "--execution-id", "01NOTHING", "--json"]
+
+    plain = runner.invoke(app, command)
+    assert plain.exit_code == 0
+    assert json.loads(plain.stdout)["released"] == []
+    assert "cannot be read" in plain.stderr
+    assert str(claim) in plain.stderr
+    assert claim.exists()
+
+    forced = invoke_json([*command, "--force"])
+    assert forced["released"] == [str(root)]
+    assert not claim.exists()
+
+
+def test_release_force_counts_the_claim_files_it_removed_not_run_roots(
+    dataset: tuple[Path, Dataset], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    unwaited_claim_reads(monkeypatch)
+    manifest, ds = dataset
+    root = _claimed_root(ds, "01OTHER", pid=424242, host=socket.gethostname())
+    _ = _unreadable_claim(root)
+
+    forced = runner.invoke(
+        app, ["release", "-m", str(manifest), "--execution-id", "01NONE", "--force"]
+    )
+
+    assert forced.exit_code == 0
+    assert "removed 1 claim file(s) that cannot be read" in forced.stderr
+    assert "run root" not in forced.stderr
+
+
+def test_release_force_removes_a_process_claim_that_cannot_be_read(
+    dataset: tuple[Path, Dataset], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mosaic.core.pipeline.markers import process_claim_name
+    from mosaic.runlog import run_log_dir
+
+    unwaited_claim_reads(monkeypatch)
+    manifest, ds = dataset
+    claim = run_log_dir(ds.base_dir) / process_claim_name("01STUCK")
+    claim.parent.mkdir(parents=True, exist_ok=True)
+    _ = claim.write_text("not json")
+    command = ["release", "-m", str(manifest), "--execution-id", "01STUCK", "--json"]
+
+    assert json.loads(runner.invoke(app, command).stdout)["released"] == []
+    assert claim.exists()
+
+    forced = invoke_json([*command, "--force"])
+    assert forced["released"] == [str(claim)]
+    assert not claim.exists()
 
 
 def test_release_says_so_when_nothing_is_claimed(

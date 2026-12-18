@@ -29,6 +29,7 @@ from mosaic.core.pipeline.markers import (
     MARKER_SCHEMA_VERSION,
     InflightMarker,
     PhaseMarker,
+    claim_unread,
     clear_inflight,
     clear_phase_marker,
     clear_phase_markers,
@@ -48,7 +49,13 @@ from mosaic.core.pipeline.markers import (
 )
 from mosaic.core.pipeline.process_liveness import inflight_state
 from mosaic.runlog import JsonlRunLog, run_log_path
-from tests.helpers import CHILD_TIMEOUT_SECONDS, wait_for
+from tests.helpers import (
+    UNREAD_CLAIM,
+    CHILD_TIMEOUT_SECONDS,
+    failing_claim_reads,
+    unwaited_claim_reads,
+    wait_for,
+)
 
 UTC = datetime.timezone.utc
 
@@ -131,7 +138,7 @@ def test_a_marker_that_is_not_text_reads_as_none(tmp_path: Path) -> None:
     _ = inflight_marker_path(tmp_path).write_bytes(b"\xff\xfe\x00binary")
 
     assert read_phase_marker(tmp_path, "convert") is None
-    assert read_inflight(tmp_path) is None
+    assert read_inflight(tmp_path) == UNREAD_CLAIM
 
 
 def test_newer_schema_marker_reads_as_none(tmp_path: Path) -> None:
@@ -213,6 +220,100 @@ def test_inflight_round_trips_and_clears(tmp_path: Path) -> None:
     assert not inflight_marker_path(tmp_path).exists()
 
     clear_inflight(tmp_path)  # idempotent
+
+
+def test_only_the_stand_in_of_a_claim_that_cannot_be_read_is_unread() -> None:
+    assert claim_unread(UNREAD_CLAIM)
+    assert not claim_unread(None)
+    assert not claim_unread(InflightMarker())
+    assert not claim_unread(
+        new_inflight(
+            execution_id="EXEC1", host="box", pid=42, phase=None, idle_seconds=900
+        )
+    )
+
+
+def test_an_absent_claim_reads_none_without_a_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    slept: list[float] = []
+    monkeypatch.setattr("mosaic.core.pipeline.markers.time.sleep", slept.append)
+
+    assert read_inflight(tmp_path) is None
+    assert read_inflight(tmp_path / "no-such-directory") is None
+    assert slept == []
+
+
+def test_a_claim_read_that_fails_once_is_read_on_the_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    marker = new_inflight(
+        execution_id="EXEC1", host="box", pid=42, phase="track", idle_seconds=900
+    )
+    write_inflight(tmp_path, marker)
+    failed = failing_claim_reads(monkeypatch, times=1)
+
+    assert read_inflight(tmp_path) == marker
+    assert len(failed) == 1
+
+
+def test_a_claim_that_stays_unreadable_reads_unread_and_stays_on_disk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_inflight(
+        tmp_path,
+        new_inflight(
+            execution_id="EXEC1", host="box", pid=42, phase=None, idle_seconds=900
+        ),
+    )
+    failed = failing_claim_reads(monkeypatch)
+
+    assert read_inflight(tmp_path) == UNREAD_CLAIM
+    assert len(failed) > 1
+    assert inflight_marker_path(tmp_path).exists()
+
+
+def test_a_claim_that_does_not_parse_reads_unread_after_a_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    unwaited_claim_reads(monkeypatch)
+    _ = inflight_marker_path(tmp_path).write_text('{"execution_id": "EXE')
+
+    assert read_inflight(tmp_path) == UNREAD_CLAIM
+    assert inflight_marker_path(tmp_path).exists()
+
+
+def test_a_claim_that_does_not_parse_the_first_time_is_read_on_the_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    marker = new_inflight(
+        execution_id="EXEC1", host="box", pid=42, phase=None, idle_seconds=900
+    )
+    path = inflight_marker_path(tmp_path)
+    _ = path.write_text('{"execution_id": "EXE')
+
+    def finish_the_write(_seconds: float) -> None:
+        _ = path.write_text(marker.model_dump_json())
+
+    monkeypatch.setattr("mosaic.core.pipeline.markers.time.sleep", finish_the_write)
+
+    assert read_inflight(tmp_path) == marker
+
+
+def test_an_unread_claim_is_neither_released_nor_refreshed_by_a_holder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mine = new_inflight(
+        execution_id="EXEC1", host="box", pid=42, phase=None, idle_seconds=900
+    )
+    write_inflight(tmp_path, mine)
+    _ = failing_claim_reads(monkeypatch)
+
+    assert refresh_inflight(tmp_path, mine, 60.0) == mine
+    clear_inflight(tmp_path, execution_id="EXEC1")
+
+    monkeypatch.undo()
+    assert read_inflight(tmp_path) == mine
 
 
 def test_newer_schema_inflight_is_still_honoured(tmp_path: Path) -> None:

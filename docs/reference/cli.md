@@ -214,7 +214,7 @@ $ mosaic release [OPTIONS]
 
 * `-m, --manifest <path>`: Path to the dataset manifest (dataset.yaml).  [required]
 * `--execution-id <str>`: Attempt ULID whose claim to release.  [required]
-* `--force`: Release even though the claiming process is still running here.
+* `--force`: Release even though the claiming process is still running here, and remove claim files that cannot be read.
 * `--json`: Emit the result as JSON on stdout.
 * `--help`: Show this message and exit.
 

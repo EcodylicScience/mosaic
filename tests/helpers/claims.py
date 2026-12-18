@@ -10,11 +10,15 @@ tool prints nothing.
 
 from __future__ import annotations
 
+import errno
 import os
 import time
 from collections.abc import Callable
 from pathlib import Path
 
+import pytest
+
+import mosaic.core.pipeline.markers as markers
 from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline.entry_claim import EXPORT_CLAIMS_DIRECTORY, EntryHold
 from mosaic.core.pipeline.run_log import read_runs, run_log_dir
@@ -29,18 +33,56 @@ from tests.helpers.runlog import latest_events
 
 _LONG_AGO = "2020-01-01T00:00:00+00:00"
 
+UNREAD_CLAIM = InflightMarker(schema_version=0)
+"""The claim :func:`read_inflight` returns for a file that cannot be read."""
+
 __all__ = [
+    "UNREAD_CLAIM",
     "attempt_execution_id",
     "ended_entries",
     "ended_held",
     "export_claim",
+    "failing_claim_reads",
     "held_by_this_process",
     "holder_on_disk",
     "renewed_while_silent",
     "taken_by_another_process",
     "taker_of",
+    "unwaited_claim_reads",
     "wait_until",
 ]
+
+
+def unwaited_claim_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Take the pause out of the retries of a claim read, so a test does not wait."""
+    monkeypatch.setattr(markers, "_CLAIM_READ_RETRY_SECONDS", 0.0)
+
+
+def failing_claim_reads(
+    monkeypatch: pytest.MonkeyPatch, *, times: int | None = None
+) -> list[Path]:
+    """Make reads of a claim file raise ``EINVAL``, the first *times* or every one.
+
+    The retries of a read take no pause (:func:`unwaited_claim_reads`).
+
+    Returns:
+        The paths whose reads failed, in order, filled as the reads happen.
+    """
+    unwaited_claim_reads(monkeypatch)
+    real = Path.read_text
+    failed: list[Path] = []
+
+    def read_text(self: Path) -> str:
+        is_claim = self.name == markers.INFLIGHT_MARKER_NAME or self.name.endswith(
+            ".process"
+        )
+        if is_claim and (times is None or len(failed) < times):
+            failed.append(self)
+            raise OSError(errno.EINVAL, "invalid argument", str(self))
+        return real(self)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    return failed
 
 
 def taker_of(holder: InflightMarker) -> InflightMarker:

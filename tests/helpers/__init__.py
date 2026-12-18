@@ -130,7 +130,8 @@ What lives where:
 - ``claims`` lets another process of an execution id take a holder's claim, as a resumed
   attempt does, lists the entries an attempt ended ``held_by``, names the attempt that
   held them, finds an export's claim, holds a directory as this process, shows a timer
-  renewing a silent holder's claim, and polls until a condition holds.
+  renewing a silent holder's claim, makes reads of a claim file fail with ``EINVAL``,
+  takes the pause out of a claim read's retries, and polls until a condition holds.
 - ``rows_files`` puts a test in attempt mode, runs a conversion there, and reads back
   the records and the ``rowed`` marks that the attempt wrote.
 - ``conversion_races`` runs a delete or another conversion at a named point of a
@@ -827,15 +828,18 @@ from tests.helpers.conversion_races import (
     staged_files,
 )
 from tests.helpers.claims import (
+    UNREAD_CLAIM,
     attempt_execution_id,
     ended_entries,
     ended_held,
     export_claim,
+    failing_claim_reads,
     held_by_this_process,
     holder_on_disk,
     renewed_while_silent,
     taken_by_another_process,
     taker_of,
+    unwaited_claim_reads,
     wait_until,
 )
 from tests.helpers.rows_files import (
@@ -1920,10 +1924,13 @@ __all__ = [
     "ended_held",
     "export_claim",
     "held_by_this_process",
+    "UNREAD_CLAIM",
+    "failing_claim_reads",
     "holder_on_disk",
     "renewed_while_silent",
     "taken_by_another_process",
     "taker_of",
+    "unwaited_claim_reads",
     "wait_until",
     "attempt_ids",
     "before_the_move",

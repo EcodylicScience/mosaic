@@ -52,6 +52,7 @@ from mosaic.core.pipeline.markers import (
     INFLIGHT_MARKER_NAME,
     InflightMarker,
     PhaseName,
+    claim_unread,
     clear_inflight,
     is_claim_file,
     names_this_process,
@@ -348,8 +349,10 @@ def take_claim(
 
     Returns:
         Whether *marker*'s execution holds the claim, and the holder that kept it
-        from this execution (``None`` when it holds the claim or when none could be
-        read).
+        from this execution (``None`` when it holds the claim). A claim file that
+        cannot be read keeps the claim from this execution as a ``live`` one and
+        comes back as the claim :func:`~mosaic.core.pipeline.markers.read_inflight`
+        returns for it, which names no host, pid or execution.
     """
     held: InflightMarker | None = None
     sightings_key = (
@@ -686,6 +689,15 @@ def discard_if_empty(directory: Path) -> None:
         pass
 
 
+def _where(held: InflightMarker | None) -> str:
+    """Where *held* runs, for a message: its host and pid, or why that is not known."""
+    if held is None:
+        return "another host"
+    if claim_unread(held):
+        return "a claim file that cannot be read"
+    return f"{held.host}:{held.pid}"
+
+
 def _holder_detail(held: InflightMarker | None) -> dict[str, JsonValue]:
     """The holder of a refused claim, as the keys a refusal's ``error_json`` spreads.
 
@@ -693,7 +705,7 @@ def _holder_detail(held: InflightMarker | None) -> dict[str, JsonValue]:
     ``message``. A claim that could not be read names no holder: its text fields
     are empty and its pid is ``None``.
     """
-    if held is None:
+    if held is None or claim_unread(held):
         return {
             "holder_execution_id": "",
             "holder_host": "",
@@ -777,10 +789,10 @@ def claim_run_root(
     taken, held = take_claim(ds, run_root, marker)
     if taken:
         return marker
-    where = f"{held.host}:{held.pid}" if held is not None else "another host"
     raise RunRootHeld(
         f"[{kind}] {run_root.name} is being produced by execution "
-        f"{held.execution_id if held else '?'} on {where}; not {doing} it again.",
+        f"{(held.execution_id if held else '') or '?'} on {_where(held)}; "
+        f"not {doing} it again.",
         held=held,
     )
 
@@ -805,11 +817,10 @@ def renew_run_root_claim(
     if renewed is not None:
         return renewed
     held = read_inflight(run_root)
-    holder = held.execution_id if held is not None else "?"
-    where = f"{held.host}:{held.pid}" if held is not None else "another host"
+    holder = (held.execution_id if held is not None else "") or "?"
     msg = (
-        f"[{kind}] execution {holder} on {where} took {run_root.name} over while "
-        "this execution worked; not writing into it."
+        f"[{kind}] execution {holder} on {_where(held)} took {run_root.name} over "
+        "while this execution worked; not writing into it."
     )
     raise RunRootHeld(msg, held=held)
 
