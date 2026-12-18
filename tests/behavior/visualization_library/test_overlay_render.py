@@ -1537,3 +1537,129 @@ def test_the_overlay_draws_the_ground_truth_of_a_scoring_revision(
     # A revision's content is compared per entry on the cache check, as for every
     # reader of a behavior revision, so the run id stays and the entry is redrawn.
     assert first.run_id == second.run_id
+
+
+def _refuse_segments(ds: Dataset, sequence: str) -> None:
+    from mosaic.core.label_intervals import LabelSegments
+    from tests.helpers import add_segments_only_labels
+
+    segments = LabelSegments(
+        start_frame=np.array([0]), end_frame=np.array([2]), label=np.array([1])
+    )
+    _ = add_segments_only_labels(ds, "", sequence, segments, names=["rest", "chase"])
+
+
+def _refuse_multi_label(ds: Dataset, sequence: str) -> None:
+    from tests.helpers import add_multi_label_labels
+
+    _ = add_multi_label_labels(
+        ds, "", sequence, [(0, -1, 1, 0, 2)], [(0, -1, 1, 0, 4)], names=["a", "b"]
+    )
+
+
+@pytest.mark.parametrize(
+    "refuse",
+    [_refuse_segments, _refuse_multi_label],
+    ids=["segments_v1", "multi_label_v1"],
+)
+def test_an_entry_whose_ground_truth_is_refused_fails_alone(
+    tmp_path: Path,
+    make_media_dataset: Callable[[Path], Dataset],
+    make_imgstore: Callable[..., tuple[Path, list[np.ndarray]]],
+    capsys: pytest.CaptureFixture[str],
+    refuse: Callable[[Dataset, str], None],
+) -> None:
+    """The other entries rank their ids and render; the refused entry fails alone."""
+    from mosaic.core.pipeline.index import feature_run_root
+    from mosaic.core.pipeline.run import run_feature
+    from tests.helpers import add_labels
+
+    pytest.importorskip("imgstore")
+    ds = _labeled_dataset(tmp_path, make_media_dataset, make_imgstore)
+    search = ds.get_root("media_raw") / "recordings"
+    _ = make_imgstore(
+        name="other",
+        parent=search,
+        nframes=_FRAMES,
+        chunksize=4,
+        shape=(_SIZE[1], _SIZE[0], 3),
+    )
+    ds.index_media([search])
+    variant = "trex.0.1-bbbbbbbbbb"
+    _add_variant(ds, variant, pose=False)
+    _add_variant(ds, variant, pose=False, sequence="other")
+    _ = add_labels(ds, "", "seq", _GT_EVENTS)
+    refuse(ds, "other")
+
+    result = run_feature(
+        ds, Overlay(params={"color_by": "gt"}), tracks_run_id=variant, track=False
+    )
+
+    run_root = feature_run_root(ds, "overlay__from__tracks", result.run_id)
+    assert (run_root / "seq.mp4").is_file()
+    assert not (run_root / "other.mp4").exists()
+    assert [key for key in result.failed_entries if "other" in key] == list(
+        result.failed_entries
+    )
+    assert len(result.failed_entries) == 1
+    out = capsys.readouterr().out
+    assert "[overlay] warning:" in out
+    assert "sequence='other'" in out
+
+
+def test_the_ground_truth_ids_skip_a_refused_entry_once(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from types import SimpleNamespace
+
+    from mosaic.behavior.visualization_library import overlay_feature
+    from mosaic.core.label_intervals import SegmentsOnlyLabels
+
+    read: list[object] = []
+
+    def fake_load(source: object) -> pd.DataFrame:
+        read.append(source)
+        if source == "refused":
+            raise SegmentsOnlyLabels("segments_v1 holds no frames")
+        return pd.DataFrame({"label_id": [4, 2, 4]})
+
+    monkeypatch.setattr(overlay_feature, "load_ground_truth_labels", fake_load)
+    overlay = Overlay(params={"color_by": "gt"})
+    entries = {("g", "kept"), ("g", "refused")}
+    overlay.set_scope(SimpleNamespace(entries=entries, tracks_variants=()))
+    _ = overlay.load_state(
+        tmp_path,
+        {},
+        {"labels": {("g", "kept"): "kept", ("g", "refused"): "refused"}},
+    )
+
+    first = overlay.ground_truth_label_ids()
+    again = overlay.ground_truth_label_ids()
+
+    assert first == again == [4, 2]
+    assert sorted(map(str, read)) == ["kept", "refused"]
+    warning = capsys.readouterr().out
+    assert "[overlay] warning:" in warning
+    assert "group='g' sequence='refused'" in warning
+
+
+def test_the_ground_truth_ids_do_not_swallow_a_missing_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from mosaic.behavior.visualization_library import overlay_feature
+
+    def fake_load(source: object) -> pd.DataFrame:
+        raise FileNotFoundError(str(source))
+
+    monkeypatch.setattr(overlay_feature, "load_ground_truth_labels", fake_load)
+    overlay = Overlay(params={"color_by": "gt"})
+    overlay.set_scope(SimpleNamespace(entries={("g", "s")}, tracks_variants=()))
+    _ = overlay.load_state(tmp_path, {}, {"labels": {("g", "s"): "gone"}})
+
+    with pytest.raises(FileNotFoundError):
+        _ = overlay.ground_truth_label_ids()

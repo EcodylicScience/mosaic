@@ -8,6 +8,17 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: an overlay entry with refused ground truth fails alone
+
+No feature changes version and no run id moves. Every golden line is unchanged.
+
+- Fixed: an overlay with `color_by: gt` or `pair_box_feature: gt` ranks the
+  ground-truth label ids of the run's other entries when one entry's labels are
+  refused (a `segments_v1` or `multi_label_v1` file, or a `labels` array of more than
+  one dimension), and warns naming that entry. That entry alone fails and is listed in
+  `failed_entries`, where before every entry failed and the run raised
+  `AllEntriesFailed`. A run with no refused labels draws the same colors as before.
+
 ## 0.29.0: behavior label series and scoring revisions, tracks import, per-attempt index rows, multi-head classifiers, individual series and keyed joins
 
 ### Overlay ground truth from a labels source, and refused label reads

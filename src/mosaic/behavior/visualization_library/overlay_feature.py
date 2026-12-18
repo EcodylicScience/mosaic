@@ -414,6 +414,11 @@ class Overlay:
         An id takes its color from its rank among them, so it has one color in
         every video of the run. Read once per run, and only when the ground truth
         colors something. ``None`` when it does not.
+
+        An entry whose labels the reader refuses, such as a ``segments_v1`` or
+        ``multi_label_v1`` file, is left out with a warning, so the other entries
+        still render. That entry fails in its own render, which reads its labels
+        again.
         """
         params = self.params
         colors = (params.color_by or "").strip().lower() == "gt" or (
@@ -422,14 +427,21 @@ class Overlay:
         if not colors or not self._labels_lookup:
             return None
         if self._ground_truth_values is None:
-            self._ground_truth_values = [
-                label_id
-                for entry, source in self._labels_lookup.items()
-                if entry in self._run_entries
-                for label_id in load_ground_truth_labels(source)["label_id"]
-                .unique()
-                .tolist()
-            ]
+            values: list[Any] = []
+            for (group, sequence), source in self._labels_lookup.items():
+                if (group, sequence) not in self._run_entries:
+                    continue
+                try:
+                    labels = load_ground_truth_labels(source)
+                except ValueError as refused:
+                    print(
+                        f"[overlay] warning: the ground-truth labels of "
+                        f"group={group!r} sequence={sequence!r} are not ranked "
+                        f"for colors: {refused}"
+                    )
+                    continue
+                values.extend(labels["label_id"].unique().tolist())
+            self._ground_truth_values = values
         return self._ground_truth_values
 
     def _colored_label_values(
