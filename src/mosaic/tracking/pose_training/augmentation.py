@@ -3,7 +3,8 @@
 Provides curated augmentation configurations for the three model types:
 
 - **YOLO pose / POLO point**: Named presets that resolve to ultralytics
-  parameter dicts (``"none"``, ``"light"``, ``"medium"``, ``"heavy"``).
+  parameter dicts (``"none"``, ``"standard"``, ``"light"``, ``"medium"``,
+  ``"heavy"``).
 - **Localizer**: Typed configuration with geometric (flip, rot90) and
   photometric (brightness, contrast, noise) transforms using pure torch ops.
 """
@@ -39,6 +40,8 @@ YOLO_AUGMENTATION_PRESETS: dict[str, dict[str, Any]] = {
         "hsv_s": 0.0,
         "hsv_v": 0.0,
     },
+    # Rotation alone: every other key stays at Ultralytics' default.
+    "standard": {"degrees": 180.0},
     "light": {
         "degrees": 5.0,
         "translate": 0.1,
@@ -91,7 +94,8 @@ def resolve_augmentation(
     Args:
         augmentation: A preset name, a dict or ``None``:
 
-            - ``str``: preset name (``"none"``, ``"light"``, ``"medium"``, ``"heavy"``).
+            - ``str``: preset name (``"none"``, ``"standard"``, ``"light"``,
+              ``"medium"``, ``"heavy"``).
             - ``dict``: if it contains a ``"preset"`` key, start from that preset
               and override with the remaining keys; otherwise pass through as-is.
             - ``None``: return ``None`` (use ultralytics defaults).

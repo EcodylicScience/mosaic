@@ -12,7 +12,7 @@
   "templates/tracks_variant": "",
   "train/entries": "",
   "train/lane": "gpu-train",
-  "train/run_id": "train-pose.0.3-dd853abcde",
+  "train/run_id": "train-pose.0.3-0b50430ace",
   "train/storage_name": "",
   "train/tracks_variant": "",
   "transcode/entries": ":seq_a;:seq_b",

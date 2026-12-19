@@ -728,7 +728,7 @@ Train a POLO point-detection model, registering the directory it produces.
 | `imgsz` | `integer` | `640` |  | The side a training image is resized to before the model reads it. [px] |
 | `patience` | `integer` | `50` |  | How long training continues without improvement before stopping early. [epochs] |
 | `resume` | `boolean` | `false` |  | Continue training from this run's own last checkpoint instead of starting from the given weights. |
-| `augmentation` | `string` \| `object` \| `None` | `null` |  | A preset name, or a dict with a preset key to start from one and override, or without one to replace the augmentation set outright. A resumed run applies no augmentation. |
+| `augmentation` | `string` \| `object` \| `None` | `"standard"` |  | A preset name, or a dict with a preset key to start from one and override, or without one to replace the augmentation set outright. The default, standard, keeps Ultralytics' defaults and rotates up to 180 degrees. Null applies Ultralytics' defaults without rotation. A resumed run applies no augmentation. |
 | `train_overrides` | `object` \| `None` | `null` |  | Extra keyword arguments forwarded verbatim to yolo.train. Keys that would collide with a typed field or with an argument the op supplies are refused. |
 | `device` | `string` | `"0"` |  | Which accelerator trains the model: a GPU index, or cpu. A GPU index counts within the GPUs the run may use: under a queue worker pinned to one GPU, or a cluster allocation, 0 is the first GPU it was given. A GPU step of a local request is given one card, which 0 names, and another index is refused. |
 | `batch` | `integer` | `16` |  | How many training images the model reads in one forward pass. |
@@ -753,7 +753,7 @@ Train a YOLO pose model, registering the directory it produces.
 | `imgsz` | `integer` | `640` |  | The side a training image is resized to before the model reads it. [px] |
 | `patience` | `integer` | `50` |  | How long training continues without improvement before stopping early. [epochs] |
 | `resume` | `boolean` | `false` |  | Continue training from this run's own last checkpoint instead of starting from the given weights. |
-| `augmentation` | `string` \| `object` \| `None` | `null` |  | A preset name, or a dict with a preset key to start from one and override, or without one to replace the augmentation set outright. A resumed run applies no augmentation. |
+| `augmentation` | `string` \| `object` \| `None` | `"standard"` |  | A preset name, or a dict with a preset key to start from one and override, or without one to replace the augmentation set outright. The default, standard, keeps Ultralytics' defaults and rotates up to 180 degrees. Null applies Ultralytics' defaults without rotation. A resumed run applies no augmentation. |
 | `train_overrides` | `object` \| `None` | `null` |  | Extra keyword arguments forwarded verbatim to yolo.train. Keys that would collide with a typed field or with an argument the op supplies are refused. |
 | `device` | `string` | `"0"` |  | Which accelerator trains the model: a GPU index, or cpu. A GPU index counts within the GPUs the run may use: under a queue worker pinned to one GPU, or a cluster allocation, 0 is the first GPU it was given. A GPU step of a local request is given one card, which 0 names, and another index is refused. |
 | `batch` | `integer` | `16` |  | How many training images the model reads in one forward pass. |

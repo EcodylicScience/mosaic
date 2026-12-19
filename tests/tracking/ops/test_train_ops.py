@@ -11,12 +11,13 @@ from pathlib import Path
 import pytest
 
 from mosaic.core.pipeline.job import CancelToken, Cancelled
-from mosaic.core.pipeline.ops import run_op
+from mosaic.core.pipeline.ops import OPS, run_op
 from mosaic.core.pipeline.subprocess_util import ProcessCancelled
 from mosaic.tracking.external.runner.ultralytics_protocol import TrainRequestBase
 from mosaic.tracking.pose_training.ultralytics_train import TrainingOutcome
 from mosaic.core.pipeline.run_log import read_run, read_runs, run_log_dir
 from mosaic.tracking import resolve_model
+from mosaic.tracking.ops.train import PointTrainParams, PoseTrainParams, train_run_id
 
 from tests.helpers import FakeTrainer, stub_media_dataset
 
@@ -231,3 +232,79 @@ def test_point_train_default_model_is_polo26n():
     from mosaic.tracking.ops.train import PointTrainParams
 
     assert PointTrainParams(data="d.yaml").model == "polo26n.yaml"
+
+
+def _train_pose_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **params: object
+) -> TrainRequestBase:
+    ds = stub_media_dataset(tmp_path, ["vid1", "vid2"])
+    trainer = _install_fake_pose_trainer(monkeypatch)
+    data_yaml = tmp_path / "data.yaml"
+    _ = data_yaml.write_text("kpt_shape: [4, 3]\n")
+    _ = run_op(
+        ds,
+        "train-pose",
+        {"data": str(data_yaml), "epochs": 2, "device": "cpu", **params},
+    )
+    return trainer.last_request
+
+
+def test_a_default_train_pose_request_rotates_through_the_standard_preset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    request = _train_pose_request(tmp_path, monkeypatch)
+
+    assert request.augment == {"degrees": 180.0}
+
+
+def test_a_null_augmentation_hands_the_trainer_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    request = _train_pose_request(tmp_path, monkeypatch, augmentation=None)
+
+    assert request.augment == {}
+
+
+def test_a_stated_preset_hands_the_trainer_its_own_keys(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    request = _train_pose_request(tmp_path, monkeypatch, augmentation="light")
+
+    assert request.augment["degrees"] == 5.0
+
+
+def test_a_degrees_override_rides_beside_the_standard_augmentation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The runner applies ``train_overrides`` after ``augment``, so this one wins."""
+    request = _train_pose_request(
+        tmp_path, monkeypatch, train_overrides={"degrees": 10.0}
+    )
+
+    assert request.augment == {"degrees": 180.0}
+    assert request.train_overrides == {"degrees": 10.0}
+
+
+def test_both_trainers_default_to_the_standard_preset() -> None:
+    assert PoseTrainParams(data="d.yaml").augmentation == "standard"
+    assert PointTrainParams(data="d.yaml").augmentation == "standard"
+
+
+@pytest.mark.parametrize(
+    ("params_class", "kind", "augmentation", "run_id"),
+    [
+        (PoseTrainParams, "train-pose", None, "train-pose.0.3-24c008ba68"),
+        (PoseTrainParams, "train-pose", "light", "train-pose.0.3-f4060fc7c6"),
+        (PointTrainParams, "train-points", None, "train-points.0.3-bf2bf90402"),
+        (PointTrainParams, "train-points", "light", "train-points.0.3-9b0eaac735"),
+    ],
+)
+def test_a_request_that_states_its_augmentation_keeps_its_run_id(
+    params_class: type[PoseTrainParams],
+    kind: str,
+    augmentation: str | None,
+    run_id: str,
+) -> None:
+    params = params_class(data="d.yaml", epochs=3, augmentation=augmentation)
+
+    assert train_run_id(kind, OPS[kind].version, params, "deadbeefcafe", "") == run_id

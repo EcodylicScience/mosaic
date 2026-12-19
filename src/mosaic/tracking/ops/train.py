@@ -643,8 +643,10 @@ _RESUME_DESCRIPTION = (
 
 _AUGMENTATION_DESCRIPTION = (
     "A preset name, or a dict with a preset key to start from one and "
-    "override, or without one to replace the augmentation set outright. A "
-    "resumed run applies no augmentation."
+    "override, or without one to replace the augmentation set outright. The "
+    "default, standard, keeps Ultralytics' defaults and rotates up to 180 "
+    "degrees. Null applies Ultralytics' defaults without rotation. A resumed "
+    "run applies no augmentation."
 )
 
 _TRAIN_OVERRIDES_DESCRIPTION = (
@@ -725,9 +727,9 @@ class PoseTrainParams(Params):
     resume: Annotated[bool, Declared(_RESUME_DESCRIPTION)] = False
     augmentation: Annotated[
         str | dict[str, JsonValue] | None,
-        Field(examples=["none", "light", "medium", "heavy"]),
+        Field(examples=["standard", "none", "light", "medium", "heavy"]),
         Declared(_AUGMENTATION_DESCRIPTION),
-    ] = None
+    ] = "standard"
     # Hashed: a different learning rate is a different model.
     train_overrides: Annotated[
         dict[str, JsonValue] | None, Declared(_TRAIN_OVERRIDES_DESCRIPTION)

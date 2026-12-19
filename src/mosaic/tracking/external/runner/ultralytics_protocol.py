@@ -961,7 +961,7 @@ class TrainRequestBase(BaseModel):
     The preset tables live in mosaic and import no Ultralytics, so they stay where
     they are read and an unknown preset name is refused at submit -- before a run
     root is claimed and before an interpreter is spawned. Empty means *apply none
-    of mosaic's*, which is what both an unset augmentation and a resuming run
+    of mosaic's*, which is what both a null augmentation and a resuming run
     send: a resume restores the augmentation its checkpoint was trained under, and
     overriding that is not what resuming means.
     """
