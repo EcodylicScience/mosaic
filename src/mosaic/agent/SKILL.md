@@ -45,7 +45,7 @@ exist, it samples frames for annotation and trains pose models.
 mosaic init study --name "Experiment 1"
 mosaic sources add -m study/dataset.yaml --kind media --path /data/day1 --extensions .mp4
 mosaic scan -m study/dataset.yaml
-mosaic track trex -m study/dataset.yaml --set track_max_individuals=4
+mosaic track trex -m study/dataset.yaml --set detect_type=background_subtraction --set track_max_individuals=4
 mosaic run -m study/dataset.yaml --feature speed-angvel
 mosaic inventory -m study/dataset.yaml
 ```
@@ -71,7 +71,9 @@ def main() -> None:
         MediaScanSource(id="day1", path="/data/day1", extensions=(".mp4",))
     )
     ds.scan_media()
-    run_trex(ds, TrexParams(track_max_individuals=4))
+    run_trex(
+        ds, TrexParams(detect_type="background_subtraction", track_max_individuals=4)
+    )
     # For imported tracks, in place of run_trex:
     # ds.add_scan_source(TracksScanSource(id="day1-tracks", path="/data/day1",
     #                                     patterns=("*.npz",), src_format="trex_npz"))
@@ -1262,6 +1264,14 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
 
 - Tracker settings are `--set key=value`, and `mosaic tracking describe <kind> --json`
   lists them.
+- TRex detects with YOLO unless `detect_type` says otherwise, and refuses that without
+  a `detect_model`, a `train-pose` or `train-points` run id or weights path. State
+  `detect_type=background_subtraction` when the user has no detection model. Unset,
+  `track_max_speed` is a quarter of the video width per second, in the units of
+  `cm_per_pixel`, so a video converted without a scale allows a quarter of its width in
+  pixels per second. Give the number of animals as `max_tracks` (and `max_instances` to
+  cap detections) for SLEAP, and as `track_max_individuals` for TRex. `max_tracks` needs
+  no `candidates_method` beside it: unset, that resolves to `local_queues`.
 - TRex, SLEAP and Lightning Pose read one file. A multi-clip entry or an imgstore
   needs an `export-joined` or `export-store` run first. Before a tracker, an `infer-*`
   op, `extract-frames` or `preprocess`, run `mosaic prerequisites` with the `--kind`,
@@ -1296,9 +1306,9 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
   user, and compare it with `runtime="checkpoint"`, the default.
   - `input_scale` takes one model, and a top-down pair refuses it. For a faster
     pair, train the centroid model with `train-sleap`'s `input_scale`
-    (https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/#train-at-a-lower-resolution).
-    `train-sleap`'s `filters` sets a unet's width. It is refused with
-    `base_model`, `convnext` and `swint`.
+    (https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/#settings-of-each-head).
+    `train-sleap`'s `filters` and `filters_rate` set a unet's width. They are refused
+    with `base_model`, `convnext` and `swint`.
   - `export-sleap` stores a model, or a centroid then centered-instance pair,
     as ONNX, the portable form that a TensorRT engine is built from, and
     `runtime="onnx"` runs it through ONNX Runtime. Do not claim a speed for it.
@@ -1327,11 +1337,26 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
     pre-releases included.
 - A `sleap` run whose only model is a centroid model publishes a table of one
   keypoint.
-- `train-sleap`'s default `head`, `centered_instance`, is the second half of a top-down
-  model. A `sleap` run refuses a `centered_instance` or `multi_class_topdown` model with
-  no `centroid` model before it starts. Train a `centroid` model beside it and give the
-  centroid run first, or train `single_instance`, `bottomup` or `multi_class_bottomup`,
-  which run alone.
+- `train-sleap` needs a `head` and refuses a request without one. Use `single_instance`
+  when every labeled frame holds at most one animal, the `centroid` and
+  `centered_instance` pair otherwise, and `bottomup` for one model of many animals.
+  `suggested_sleap_heads` in `mosaic.tracking.sleap.training` gives the choice from the
+  most animals on one labeled frame. A `centered_instance` or `multi_class_topdown`
+  model is the second half of a top-down model. A `sleap` run refuses one with no
+  `centroid` model before it starts, so train a `centroid` model beside it and give the
+  centroid run first.
+- A pose head's unset `rotation` (180 degrees), `input_scale`, `filters`, `filters_rate`,
+  `max_stride` and `output_stride` take the values of SLEAP's profile for the head, so
+  state them only to change them. A fine-tune takes its unset `input_scale`, `filters`,
+  `filters_rate`, `max_stride` and `output_stride` from its `base_model`'s training
+  configuration, and `rotation` still fills from the profile. The run refuses an `output_stride` above
+  `max_stride`, a `max_stride` below a stride the heads need, and an override of the
+  backbone `output_stride` in `sleap_overrides`. A request that omits the fields and
+  one that states the profile's values name one run.
+- `train-pose` and `train-points` rotate by up to 180 degrees through their default
+  `augmentation` of `standard`. `"augmentation": null` trains without rotation.
+  `extract-frames` samples 20 frames by `kmeans` when it is given no `method` or
+  `n_frames`.
 - A `sleap` model list that ends in an embedding model (a `train-sleap` run with
   `head=embedding`) is an embedding run. It tracks by appearance and writes an appearance
   table, `tracks/<variant>/appearance/<entry>.parquet`, beside each tracks table. Set

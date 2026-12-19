@@ -10,17 +10,16 @@ tracker](run-a-tracker.md) first: training produces the model a tracker then use
 ## 1. Sample frames to annotate
 
 ```bash
-mosaic run -m dataset.yaml --kind extract-frames \
-    --params '{"n_frames": 20, "method": "kmeans"}'
+mosaic run -m dataset.yaml --kind extract-frames
 ```
 
-Writes PNGs into `media/frames`. `uniform` spreads the sample evenly across each
-video; `kmeans` picks diverse frames, so the annotation budget is not spent on near
-duplicates of the same pose. `list` writes the frames you name, such as the ones where
-a tracker fails — see [Extract the frames you
-choose](../media/prepare-media.md#extract-the-frames-you-choose). The method names are
-matched exactly. Sample from part of the dataset with `--entries`, `--groups` or
-`--sequences` rather than a key inside `--params`, which is refused.
+Writes 20 PNGs per video into `media/frames`, picked by `kmeans`: diverse frames, so the
+annotation budget is not spent on near duplicates. `--params '{"n_frames": 40}'` changes
+the count. `"method": "uniform"` spreads the sample evenly across each video instead, and
+`list` writes the frames you name, such as the ones where a tracker fails, see
+[Extract the frames you choose](../media/prepare-media.md#extract-the-frames-you-choose).
+The method names are matched exactly. Sample from part of the dataset with `--entries`,
+`--groups` or `--sequences` rather than a key inside `--params`, which is refused.
 
 ## 2. Annotate
 
@@ -71,14 +70,20 @@ inside the fork.
 and `results.csv` complete up to the epoch that finished. Ultralytics cannot be
 interrupted inside an epoch, so on a long one a cancel is not immediate.
 
-**SLEAP's `head` decides whether the model runs alone.** `single_instance`, `bottomup`
-and `multi_class_bottomup` produce a model that the `sleap` tracker takes by itself.
-`centroid` and `centered_instance` (the default) are the two halves of a top-down
-model, and `multi_class_topdown` is a second half with identity: train a `centroid`
-model as well, and give the tracker the centroid run and then the second-half run.
-A `sleap` run whose models include a `centered_instance` or `multi_class_topdown`
-model and no `centroid` model is refused before it starts. A run whose only model is a
-`centroid` model runs and publishes a table of one keypoint.
+**`train-sleap` needs a `head`, which decides whether the model runs alone.** A request
+without one is refused with the choice. Use `single_instance` when every labeled frame
+holds at most one animal, and the `centroid` and `centered_instance` pair otherwise.
+`bottomup` is one model of many animals. `suggested_sleap_heads(max_instances_per_frame)`
+in `mosaic.tracking.sleap.training` returns that choice from the most animals on one
+labeled frame.
+
+`single_instance`, `bottomup` and `multi_class_bottomup` produce a model that the `sleap`
+tracker takes by itself. `centroid` and `centered_instance` are the two halves of a
+top-down model, trained as two runs, and `multi_class_topdown` is a second half with
+identity. Give the tracker the centroid run and then the second-half run. A `sleap` run
+whose models include a `centered_instance` or `multi_class_topdown` model and no
+`centroid` model is refused before it starts. A run whose only model is a `centroid` model
+runs and publishes a table of one keypoint.
 
 **SLEAP's two identity heads need labels that carry identity.** `multi_class_topdown`
 and `multi_class_bottomup` classify which animal each detection is, so they train
@@ -94,38 +99,60 @@ from one trains the other four heads only.
 The `embedding` head trains a model that tells animals apart by how they look.
 See [Train an embedding model](#train-an-embedding-model).
 
-### Train at a lower resolution
+### Settings of each head
 
-`train-sleap` takes `input_scale`, the factor the images are resized by before
-training. The model trains at that resolution, and `sleap` reads the scale back
-for each stage. Inference therefore runs at it too. A lower scale makes
-training and inference faster and the model less accurate. `filters` sets the
-base width of a `unet` backbone, which defaults to sleap-nn's 32. A smaller
-width is faster in the same way. A training that sets neither keeps its run id.
+A pose head's unset settings take the values of the profile that SLEAP ships for the head,
+so a request that states only `labels` and `head` trains the way SLEAP's own profile does:
+
+| `head`                 | `input_scale` | `filters` | `filters_rate` | `max_stride` | `output_stride` |
+| ---------------------- | ------------- | --------- | -------------- | ------------ | --------------- |
+| `centroid`             | 0.5           | 16        | 2.0            | 16           | 2               |
+| `centered_instance`    | 1.0           | 24        | 2.0            | 16           | 4               |
+| `single_instance`      | 1.0           | 16        | 2.0            | 16           | 2               |
+| `bottomup`             | 1.0           | 16        | 2.0            | 32           | 4               |
+| `multi_class_bottomup` | 1.0           | 16        | 1.5            | 8            | 2               |
+| `multi_class_topdown`  | 1.0           | 16        | 1.5            | 16           | 2               |
+
+Every pose head also rotates each training sample by an angle up to `rotation`, which
+defaults to 180 degrees. A request that states the head's values and one that leaves them
+unset name one run. The embedding head fills none of them, and refuses `rotation` and
+`output_stride`.
+
+`input_scale` is the factor the images are resized by before training. The model trains at
+that resolution, and `sleap` reads the scale back for each stage, so inference runs at it
+too. A lower scale makes training and inference faster and the model less accurate.
+`filters` and `filters_rate` set the width of a `unet` backbone: the first level's
+filters, and the growth from one level to the next. `output_stride` is the stride of the
+head's confidence maps, a power of two no larger than `max_stride`. A smaller stride gives
+finer maps and costs more memory.
 
 ```bash
 mosaic run -m dataset.yaml --kind train-sleap \
-    --params '{"labels": "<prepare-training-data run id>", "input_scale": 0.5, "filters": 16}'
+    --params '{"labels": "<prepare-training-data run id>", "head": "centroid", "input_scale": 0.25}'
 ```
 
-- **A faster top-down model.** Train the centroid model at a lower
-  `input_scale`. `sleap`'s own `input_scale` is refused for a pair, because it
-  would rescale the crops as well.
-- **`base_model`.** A fine-tune keeps the width of its base model's weights.
-  `filters` with `base_model` is refused. Train without `base_model`, or leave
-  `filters` unset.
-- **`convnext` and `swint`.** Their width is `backbone_size`, and `filters` is
-  refused with them.
-- **`sleap_overrides`.** A key that a typed field or the op writes is refused,
-  and so is a section that holds one. That covers the epoch count, the seed,
-  the validation fraction, the label paths, the checkpoint directory, the run
-  name, and the path of every typed setting that is set, such as
-  `data_config.preprocessing.scale` and
-  `model_config.backbone_config.unet.filters`. One key would have two values.
-  Keys inside the chosen backbone or head section, and the `base_model` and
-  `device` defaults, stay allowed. On Lightning Pose the same holds for
-  `model.model_type`, `model.backbone` and `training.max_epochs`. The
-  [ops reference](../../reference/ops.md) lists each refusal.
+- **A faster top-down model.** Train the centroid model at a lower `input_scale`.
+  `sleap`'s own `input_scale` is refused for a pair, because it would rescale the crops as
+  well. The centroid profile already trains at 0.5.
+- **Strides.** sleap-nn raises `max_stride` to the largest stride of a head section
+  without a message, so the run would train at a stride that its run id does not name.
+  `train-sleap` refuses a `max_stride` below that stride, and an `output_stride` above
+  `max_stride`. An override of the backbone's `output_stride` in `sleap_overrides` is
+  refused as well, because sleap-nn replaces it with the smallest section stride. Set the
+  `output_stride` field.
+- **`convnext` and `swint`.** Their width is `backbone_size`, and `filters` and
+  `filters_rate` are refused with them. They fill nothing but `rotation` and
+  `input_scale`.
+- **`sleap_overrides`.** A key that a typed field or the op writes is refused, and so is a
+  section that holds one. That covers the epoch count, the seed, the validation fraction,
+  the label paths, the checkpoint directory, the run name, and the path of every typed
+  setting that is set, such as `data_config.preprocessing.scale` and
+  `model_config.backbone_config.unet.filters`. One key would have two values. A key that
+  names the path of an unset setting leaves that setting unset, so the override governs.
+  Keys inside the chosen backbone or head section, and the `base_model` and `device`
+  defaults, stay allowed. On Lightning Pose the same holds for `model.model_type`,
+  `model.backbone` and `training.max_epochs`. The [ops reference](../../reference/ops.md)
+  lists each refusal.
 
 An exported model keeps its scale in the graph and needs frames whose scaled
 size suits its stride.
@@ -341,6 +368,19 @@ annotations with its backbone and head starting from those weights, at epoch zer
 fresh optimizer. The base must be a training of the same head. Fine-tuning is a new run,
 with its own id.
 
+A pose-head fine-tune follows its base. Each setting that the request leaves unset
+(`filters`, `filters_rate`, `max_stride`, `output_stride` and `input_scale`) takes the
+value that the base's training configuration states, so the new model has the base's
+architecture and scale. A base without a configuration, or one that does not state a
+setting, leaves it to sleap-nn's default. A base named by path adds its configuration to
+the run's name, so editing that file names a new run. `rotation` fills as it does for any
+pose head. `filters` and `filters_rate` stay refused with `base_model`.
+
+When the run starts, a stated `output_stride` above the base's `max_stride` is refused,
+and so is a stated `max_stride` below a stride that the base states. A base trained
+outside SLEAP's profiles keeps the strides it states, whether or not they follow the
+head's ratio. A fine-tune of an embedding model keeps its run id.
+
 ### Predict on frames
 
 ```bash
@@ -475,7 +515,9 @@ The run refuses, before it starts, each of these:
   other than 1.
 
 Typed fields set the backbone and the training. Each is unset by default. Unset, a pose
-head keeps sleap-nn's default, and an embedding head takes the value that trained
+head keeps sleap-nn's default, apart from `max_stride`, which a unet without `base_model`
+fills from the head's profile ([Settings of each head](#settings-of-each-head)). An
+embedding head takes the value that trained
 [the four-mice embedding model](../analysis/identify-individuals.md#how-well-it-separates):
 
 | Field | Sets | Embedding value |
@@ -516,12 +558,21 @@ The run trains with light augmentation: rotation of up to 10 degrees and a 5% sh
 no flips, erasing or intensity changes. Those would remove appearance cues that the
 model learns. These are the values of that run, and a starting point.
 
-## Augmentation is opt-in
+## Augmentation
 
-Build the training environment with `uv sync --python 3.12 --extra augment` to add
-`albumentations`. Ultralytics then applies Blur, MedianBlur, ToGray and CLAHE at p=0.01
-during YOLO and POLO training. Nothing records which way a run went, so decide before
-you build: the choice belongs to the environment, not to a mosaic extra.
+`train-pose` and `train-points` rotate each training image by up to 180 degrees, because
+animals face any way. Their `augmentation` defaults to `standard`, which sets `degrees` to
+180 and leaves every other Ultralytics key at its default. A request that omits
+`augmentation` and one that states `"standard"` name one run. Set `"augmentation": null`
+to train with Ultralytics' defaults and no rotation, or name another preset (`none`,
+`light`, `medium` or `heavy`) or a dictionary of keys. `train_overrides` applies after the
+augmentation, so a `degrees` set there wins.
+
+Albumentations is opt-in. Build the training environment with
+`uv sync --python 3.12 --extra augment` to add it. Ultralytics then applies Blur,
+MedianBlur, ToGray and CLAHE at p=0.01 during YOLO and POLO training. Nothing records
+which way a run went, so decide before you build: the choice belongs to the environment,
+not to a mosaic extra.
 
 ## Worked examples
 

@@ -8,6 +8,117 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: working defaults up to tracking
+
+No op changes `version`. A changed default or a new field reaches the run id through its
+own value, and no field that a request already stated changes what it means, so every run
+on disk keeps its id and keeps naming what it computed. A request that omits a changed
+field names a new run, and for an op whose old value a request can state, stating it names
+the old run again. A `train-sleap` pose head cannot: its old value was unset, and the
+profile settings fill unless `sleap_overrides` names their paths, so an existing
+pose-head `train-sleap` run is requested again only by a request whose overrides name
+every setting that would fill. The golden lines that moved are the ones listed below
+and nothing else.
+
+- Changed: `extract-frames` samples 20 frames by `kmeans` when it is given no `method` or
+  `n_frames`. `method` defaulted to `uniform` and `n_frames` was required, so a request
+  with empty params was refused. A request that sets `n_frames` and omits `method` now
+  names a `kmeans-` run, where it named a `uniform-` one. A request that states its method
+  keeps its run id, a request that omits `n_frames` names the run of an explicit 20, and
+  the frozen extraction ids (`frames_run_id`) do not move.
+- Changed: `train-pose` and `train-points` default `augmentation` to the new preset
+  `standard`, which sets Ultralytics' `degrees` to 180 and leaves every other key at its
+  default. A request that omits `augmentation` names a new run id. A request that states a
+  preset, a dictionary or `null` keeps its run id, and `null` still trains with
+  Ultralytics' defaults and no rotation. `train_overrides` applies after the augmentation,
+  so a `degrees` set there wins. A resumed run applies none.
+- Changed: `train-sleap` fills each unset setting of a pose head from the SLEAP profile of
+  the head, and writes the filled values. Rotation fills on every backbone and
+  `input_scale` on every backbone without `base_model`. `filters`, `filters_rate`,
+  `max_stride` and `output_stride` fill on a unet without `base_model`. The rows are
+  `SLEAP_PROFILE_SETTINGS`, the profiles that SLEAP 1.6.6 ships: `centroid` 0.5, 16, 2.0,
+  16, 2; `centered_instance` 1.0, 24, 2.0, 16, 4; `single_instance` 1.0, 16, 2.0, 16, 2;
+  `bottomup` 1.0, 16, 2.0, 32, 4; `multi_class_bottomup` 1.0, 16, 1.5, 8, 2; and
+  `multi_class_topdown` 1.0, 16, 1.5, 16, 2 (`input_scale`, `filters`, `filters_rate`,
+  `max_stride`, `output_stride`). Every pose head rotates by up to 180 degrees. A field
+  that `sleap_overrides` names stays unset, so the override governs. The embedding head
+  fills nothing.
+- Added: the `train-sleap` fields `rotation`, `filters_rate` and `output_stride`, and
+  `suggested_sleap_heads(max_instances_per_frame)` in `mosaic.tracking.sleap.training`,
+  which returns `single_instance` for labels of one animal per frame at most, and the
+  `centroid` and `centered_instance` pair otherwise.
+- Changed: a pose-head `train-sleap` fine-tune follows its base. Each unset `filters`,
+  `filters_rate`, `max_stride`, `output_stride` and `input_scale` takes the value that the
+  base's training configuration states, and each head section takes the stride the base
+  states for it. A base without a configuration, or without those keys, gives none and
+  keeps the document of before. A fine-tune's run id gains `base_settings`, and a base
+  named by path gains the content digest of its configuration, so editing that file names
+  a new run.
+- Changed: a `sleap` request with `max_tracks` and no `candidates_method` validates, and
+  its unset `candidates_method` resolves to `local_queues` beside a track cap and to
+  `fixed_window` otherwise. It was refused before. It names the run of an explicit
+  `local_queues`, and every other `sleap` request keeps its run id.
+- Moved, requests that name a new run id: an `extract-frames` request that omits `method`
+  and sets `n_frames`; a `train-pose` or `train-points` request that omits `augmentation`;
+  every `train-sleap` pose-head request, because the filled settings and `rotation` enter
+  its digest; and a pose-head fine-tune, which adds `base_settings`.
+- Unchanged, requests that keep their run id: every `extract-frames` request that states
+  its method; a `train-pose` or `train-points` request that states `augmentation`, `null`
+  included; every `train-sleap` embedding request, fine-tunes included; every `sleap`
+  request that validated before; and every `trex` request that validates, since the
+  detection refusal below moves no id.
+- Moved, golden lines: `train-pose/data`, `train-pose/run-id`,
+  `train-pose/run-id-bare-base` and `train-points/data`; `train-sleap/labels`,
+  `train-sleap/with-overrides`, `train-sleap/input-scale`, `train-sleap/filters` and
+  `train-sleap/run-id`; and the `centered_instance` pose document built through
+  `TrainSleapParams` in `sleap_pose_head_configs.json`, which gains the profile's width,
+  strides and scale, the rotation keys and `use_augmentations_train`.
+  `train-sleap/embedding` and the 36 documents built without settings do not move. In the
+  worked pipeline recipe (`pipeline_plan_golden.json`), the `train-pose` step moves
+  because it omits `augmentation`, and the `trex` step moves because it now states
+  `detect_type: background_subtraction`: the recipe digest and the run ids of `train`,
+  `trex`, its tracks variant, `speed`, `templates` and `tsne` change, and the `trex` id
+  equals that of `trex/background-subtraction-max-individuals`.
+- Refused: `train-sleap` without `head`, with the choice named. Stored `train-sleap`
+  params that omitted it are refused when submitted again.
+- Refused: a `trex` request with YOLO detection and no `detect_model`, that is with
+  `detect_type` unset or `yolo` (in the field or in `convert_extra_settings`), which
+  loaded TRex's stock COCO `yolo11n.pt`, a model with no class for most lab animals. The
+  refusal names the remedies: a `train-pose` or `train-points` run id or weights path in
+  `detect_model`, or `detect_type` `background_subtraction`. It moves no run id and
+  retires some: the runs on disk that such a request named cannot be requested again. The
+  goldens `trex/defaults` and `trex/max-individuals` become `trex/background-subtraction`
+  and `trex/background-subtraction-max-individuals`.
+- Refused: strides that sleap-nn would change without a message. sleap-nn raises
+  `max_stride` to the largest stride of a head section, so a stated or filled pair whose
+  sections pass `max_stride` is refused, naming the section, and so is a `sleap_overrides`
+  `max_stride` below the sections or a section stride above it. `output_stride` must be a
+  power of two no larger than `max_stride`. An override of the backbone's `output_stride`
+  is refused whatever its value, because sleap-nn replaces it with the smallest section
+  stride; set the `output_stride` field. At run, a fine-tune refuses a stated
+  `output_stride` above its base's `max_stride`, a stated `max_stride` below a stride the
+  base states, and an override of a head section's stride above the base's `max_stride`. A
+  base whose sections do not follow the head's ratio is accepted and keeps its strides.
+- Refused: `rotation` and `output_stride` with the embedding head, `filters_rate` with
+  `convnext`, `swint` or `base_model`, and a `sleap_overrides` key that names the path of
+  a set `rotation`, `filters_rate` or `output_stride`. `suggested_sleap_heads` refuses a
+  negative count with `ValueError`.
+- Corrected, descriptions only, so no id moves: `track_max_speed` of `trex`. Unset, TRex
+  does not apply 40: its conversion writes a quarter of the video width per second,
+  `width * cm_per_pixel / 4` (80, 160 and 200 for widths 320, 640 and 800 at
+  `cm_per_pixel` 1), measured with TRex on clips of known size. A conversion without a
+  scale limits a fast animal to a quarter of the width in pixels per second, not to 40.
+  `track_max_reassign_time` is TRex's documented 0.5 seconds, which no run states. The
+  `detect_model` and `detect_type` descriptions give the requirement above, and the
+  `n_frames`, `candidates_method`, `max_tracks` and `augmentation` descriptions and the
+  `train-sleap` field descriptions follow the new defaults. mosaic does not send the
+  speed, so every `trex` run keeps its tracking.
+- Corrected, description and guide: `cm_per_pixel` of `trex` and the media variant guide
+  said that TRex derives an unset `cm_per_pixel` as `meta_real_width / video_width`. TRex
+  2.0.0 applies 1, and a `meta_real_width` of 64 on a 640 pixel clip left it at 1, so an
+  unset `cm_per_pixel` tracks in pixels and a crop changes no factor. State `cm_per_pixel`
+  to track in centimeters. No run id moves.
+
 ## Unreleased: the image size that a prediction uses
 
 The default of `imgsz` is now `"auto"`, the size recorded with the model's mosaic

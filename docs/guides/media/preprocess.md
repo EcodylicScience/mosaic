@@ -220,12 +220,11 @@ Every other tracker setting applies to the video that the tracker reads:
 - A setting in seconds reads the variant's frame rate, described under
   [Frame rate](#frame-rate).
 
-When `cm_per_pixel` is unset, TREx derives it as `meta_real_width / video_width`. A
-crop narrows the video. That changes the factor, and with it every TREx threshold given
-in centimeters, such as `track_max_speed`. When tracking a cropped variant with TREx,
-set `cm_per_pixel` to `meta_real_width` divided by the original video's width in
-pixels. TREx takes `meta_real_width` as 30 when it is unset. A recording 1920 pixels
-wide then gives `"cm_per_pixel": 0.015625`.
+Unset, TREx 2.0.0 applies a `cm_per_pixel` of 1, so it tracks in pixels, and a crop
+changes no factor. State `cm_per_pixel` to track in centimeters. A crop does not rescale,
+so the factor of the original video is the factor of the cropped variant. A TREx setting
+that is a fraction of the video, such as the unset `track_max_speed`, a quarter of the
+video's width per second, follows the width of the variant.
 
 ## Frame rate
 

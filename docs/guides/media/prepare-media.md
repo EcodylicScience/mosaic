@@ -87,7 +87,8 @@ row for another reason, such as a new or changed store uuid or a stale facts cel
 make first:
 
 ```bash
-mosaic prerequisites -m dataset.yaml --kind trex
+mosaic prerequisites -m dataset.yaml --kind trex \
+    --params '{"detect_type": "background_subtraction"}'
 ```
 
 ```text
@@ -98,7 +99,7 @@ runs: 1
      mosaic run -m /data/ds/dataset.yaml --kind export-joined --entries day1:trial01 --params '{"reencode":false}'
 refusals: 0
 command:
-  mosaic run -m /data/ds/dataset.yaml --kind trex
+  mosaic run -m /data/ds/dataset.yaml --kind trex --params '{"detect_type":"background_subtraction"}'
 ```
 
 Run the commands under `runs` in order, then the one under `command`. The verb does not
@@ -149,16 +150,16 @@ synchronized set of stores is not divided.
 ## Extract frames to annotate
 
 ```bash
-mosaic run -m dataset.yaml --kind extract-frames \
-    --params '{"n_frames": 20, "method": "kmeans"}'
+mosaic run -m dataset.yaml --kind extract-frames
 ```
 
-Writes PNGs into `media/frames`. `uniform` spreads the sample evenly across each video;
-`kmeans` picks visually diverse frames, so the annotation budget is not spent on near
-duplicates. The method names are matched exactly — `"KMeans"` is refused rather than
-folded to lower case. Narrow with `--entries`, `--groups` or `--sequences`; naming a
-selector inside `--params` is refused.
-[Train a pose model](../tracking/train-a-pose-model.md) picks up from here.
+Writes 20 PNGs per video into `media/frames`, picked by `kmeans`: visually diverse frames,
+so the annotation budget is not spent on near duplicates. `--params '{"n_frames": 40}'`
+changes the count, and `"method": "uniform"` spreads the sample evenly across each video
+instead. The method names are matched exactly: `"KMeans"` is refused rather than folded to
+lower case. Narrow with `--entries`, `--groups` or `--sequences`; naming a selector inside
+`--params` is refused. [Train a pose model](../tracking/train-a-pose-model.md) picks up
+from here.
 
 ### Extract the frames you choose
 

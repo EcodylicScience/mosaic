@@ -98,7 +98,8 @@ mosaic sources add -m study/dataset.yaml --kind media \
 mosaic scan -m study/dataset.yaml
 
 # Track it, then derive something from the result.
-mosaic track trex -m study/dataset.yaml --set track_max_individuals=4
+mosaic track trex -m study/dataset.yaml \
+    --set detect_type=background_subtraction --set track_max_individuals=4
 mosaic run  -m study/dataset.yaml --feature speed-angvel
 
 # What does this dataset now hold, and is any of it stale?

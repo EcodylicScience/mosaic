@@ -305,7 +305,7 @@ Run TRex (convert + track) over scoped videos, bridging results into ``tracks/``
 | `detect_type` | `string` \| `None` | `null` |  | The detection algorithm. Known values are yolo, background_subtraction and points. Unset, TREx detects with yolo, which needs detect_model. |
 | `detect_conf_threshold` | `number` \| `None` | `null` |  | The minimum YOLO detection confidence. Unset, TREx applies 0.1. |
 | `detect_iou_threshold` | `number` \| `None` | `null` |  | The NMS IoU threshold for suppressing overlapping detections. TREx leaves it unset by default: unset preserves the upstream model's default postprocessing, and setting it may disable end-to-end NMS-free inference. A number here is a choice about the detector as well as a threshold. |
-| `cm_per_pixel` | `number` \| `None` | `null` |  | The spatial calibration factor. Unset, TREx derives it from meta_real_width / video_width. [cm/px] |
+| `cm_per_pixel` | `number` \| `None` | `null` |  | The spatial calibration factor. Unset, TREx 2.0.0 applies 1 and tracks in pixels. Set it to track in centimeters. [cm/px] |
 | `meta_encoding` | `string` \| `None` | `null` |  | The pixel encoding. Known values are gray and rgb8. |
 | `convert_extra_settings` | `object` \| `None` | `null` |  | Additional TREx parameters sent as -key value pairs for the conversion phase. A None value removes a parameter mosaic would otherwise send. |
 | `track_max_individuals` | `integer` \| `None` | `null` |  | The maximum number of simultaneous individuals to track. Unset, TREx applies 1024. |

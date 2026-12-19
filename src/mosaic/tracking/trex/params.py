@@ -61,8 +61,8 @@ _DETECT_IOU_THRESHOLD_DESCRIPTION = (
 )
 
 _CM_PER_PIXEL_DESCRIPTION = (
-    "The spatial calibration factor. Unset, TREx derives it from "
-    "meta_real_width / video_width."
+    "The spatial calibration factor. Unset, TREx 2.0.0 applies 1 and tracks "
+    "in pixels. Set it to track in centimeters."
 )
 
 _META_ENCODING_DESCRIPTION = "The pixel encoding. Known values are gray and rgb8."

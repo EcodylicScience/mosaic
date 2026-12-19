@@ -4,8 +4,13 @@ Four trackers are integrated. `mosaic track <kind>` scopes the videos, runs the
 tool, and bridges its output into `tracks/` in one command, e.g.
 
 ```bash
-mosaic track trex -m dataset.yaml --set track_max_individuals=4
+mosaic track trex -m dataset.yaml \
+    --set detect_type=background_subtraction --set track_max_individuals=4
 ```
+
+TRex detects with YOLO unless `detect_type` says otherwise, and the run refuses YOLO
+detection without a `detect_model`. Name a detection model, such as a
+[trained one](train-a-pose-model.md#4-use-it), or state `detect_type`, as above.
 
 | Kind | What it is |
 | --- | --- |
@@ -37,8 +42,12 @@ window. The standardized tables land under `tracks/` and stay.
 Each tracker declares its own parameters, and `--set` takes any of them:
 
 ```bash
-mosaic track sleap -m dataset.yaml --set peak_threshold=0.3 --set max_instances=4
+mosaic track sleap -m dataset.yaml --set peak_threshold=0.3 --set max_tracks=4
 ```
+
+`max_tracks` caps the number of tracks, and it needs no `candidates_method` beside it:
+unset, the candidates resolve to `local_queues` with a cap and to `fixed_window` without
+one. A stated `fixed_window` with `max_tracks` is refused.
 
 `mosaic tracking describe <kind>` lists one tracker's keys with their types and
 defaults, and the ops reference has all four —
@@ -158,14 +167,13 @@ of one keypoint.
 
 ### Input scale
 
-`input_scale` resizes every frame before the model reads it. Unset, each model
-keeps the scale it was trained at. It is accepted for a single model. A
-top-down pair refuses it, because it would rescale the instance crops too. For
-a faster top-down pair, train the centroid model at a lower scale with
-`train-sleap`'s
-[`input_scale`](train-a-pose-model.md#train-at-a-lower-resolution). `sleap`
-reads that scale back for the stage. An export bakes its scale in, and the run
-refuses `input_scale` beside `runtime="onnx"` or `"tensorrt"`.
+`input_scale` resizes every frame before the model reads it. Unset, each model keeps the
+scale it was trained at. It is accepted for a single model. A top-down pair refuses it,
+because it would rescale the instance crops too. For a faster top-down pair, train the
+centroid model at a lower scale with `train-sleap`'s
+[`input_scale`](train-a-pose-model.md#settings-of-each-head). `sleap` reads that scale
+back for the stage. An export bakes its scale in, and the run refuses `input_scale` beside
+`runtime="onnx"` or `"tensorrt"`.
 
 ### Export a model
 
@@ -268,7 +276,9 @@ from mosaic.tracking.litpose import LitposeParams
 from mosaic.tracking.sleap import SleapParams
 from mosaic.tracking.trex import TrexParams
 
-run_trex(ds, TrexParams(track_max_individuals=4))
+run_trex(
+    ds, TrexParams(detect_type="background_subtraction", track_max_individuals=4)
+)
 run_sleap(ds, SleapParams(model_paths=["models/sleap_bottomup"]))
 run_litpose(ds, LitposeParams(model_path="models/litpose_model"))
 ```
@@ -282,17 +292,12 @@ TRex additionally exposes its two phases separately, which is useful when you wa
 convert once and re-track several times:
 
 ```python
-from pathlib import Path
-
 from mosaic.tracking.trex import TREX_ENV, TrexParams, run_trex_convert, run_trex_track
 
-params = TrexParams(track_max_individuals=4)
+params = TrexParams(detect_type="background_subtraction", track_max_individuals=4)
 where = TREX_ENV.placed(conda_env="trex")
 
-conv = run_trex_convert(
-    "video.mp4", "out/",
-    params=params, detect_model_path=Path("yolo.pt"), env=where,
-)
+conv = run_trex_convert("video.mp4", "out/", params=params, env=where)
 trk = run_trex_track(conv.pv_path, "out/", params=params, env=where)
 ```
 
@@ -365,11 +370,28 @@ recomputes once when the row first records one.
     defaults to unset and is then absent from the command entirely, so **TRex's own
     default applies**. Set the ones you care about and leave the rest alone.
 
-    One default deserves a check. `track_max_speed` defaults to 40 in TRex, read in cm/s
-    through the conversion's `cm_per_pixel`. When the conversion applied no scale
-    (`cm_per_pixel` of 1, as recorded in the converted NPZ), the limit is 40 pixels per
-    second, which can drop most positions of a fast animal in a small frame while the run
-    still reports success. Set `cm_per_pixel` or `track_max_speed` for such a video.
+    Two defaults are worth knowing. Unset, `track_max_speed` is a quarter of the video
+    width per second: TRex's conversion sets it as `width * cm_per_pixel / 4`, using the
+    `cm_per_pixel` the conversion applied. A 640 pixel wide video converted without a
+    scale (`cm_per_pixel` of 1) allows 160 pixels per second, which can drop positions of
+    a fast animal in a small frame while the run still reports success. Set
+    `cm_per_pixel` or `track_max_speed` for such a video. Unset, `track_max_reassign_time`
+    is TRex's documented 0.5 seconds.
+
+??? note "The number of animals"
+
+    Give the number of animals as `max_tracks` (and `max_instances` to cap detections)
+    for SLEAP, and as `track_max_individuals` for TRex. Unset, TRex tracks up to 1024
+    individuals. Both TRex phases read `track_max_individuals`, so a changed count
+    converts the video again.
+
+??? note "TRex: the detection model"
+
+    TRex detects with YOLO when `detect_type` is unset or `yolo`. It then needs
+    `detect_model`, a `train-pose` or `train-points` run id or a weights path, and the
+    run refuses a request without one: TRex would load its stock COCO model, which has
+    no class for most lab animals. A `detect_type` of `background_subtraction` or `points`
+    needs no model. A `detect_type` in `convert_extra_settings` decides over the field.
 
 ??? note "TRex: which tracklet a row belongs to"
 
@@ -410,6 +432,7 @@ recomputes once when the row first records one.
     run_trex(
         ds,
         TrexParams(
+            detect_type="background_subtraction",
             track_extra_settings={
                 "output_fields": [*TREX_DEFAULT_OUTPUT_FIELDS, ["blobid", []]]
             }

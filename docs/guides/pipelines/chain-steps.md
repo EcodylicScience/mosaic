@@ -20,7 +20,8 @@ JSON, portable across datasets, checked before it runs, and drivable from
      "params": {"target": "analysis"}},
 
     {"id": "trex", "type": "op", "kind": "trex",
-     "params": {"track_max_individuals": 4, "cm_per_pixel": 0.05},
+     "params": {"detect_type": "background_subtraction",
+                "track_max_individuals": 4, "cm_per_pixel": 0.05},
      "after": ["transcode"]},
 
     {"id": "speed", "type": "feature", "feature": "speed-angvel",
