@@ -23,6 +23,7 @@ from mosaic.core.entry import (
     EntryKeyCollisionError,
     entry_key_collision,
     entry_token,
+    parse_camera_entry_token,
     parse_entry_tokens,
     validate_entry_name,
     validate_group_name,
@@ -256,3 +257,34 @@ def test_a_collision_already_in_the_index_still_reads(tmp_path: Path) -> None:
 
     assert list(dataset.match_media_rows("R", "0900")["name"]) == ["R-0900.mp4"]
     assert list(dataset.match_media_rows("", "R__0900")["name"]) == ["R__0900.mp4"]
+
+
+@pytest.mark.parametrize(
+    ("token", "entry"),
+    [
+        ("g:s1", ("g", "s1")),
+        ("g:s1/left", ("g", "s1", "left")),
+        ("s1", ("", "s1")),
+        ("s1/left", ("", "s1", "left")),
+        ("g:a:b/left", ("g", "a:b", "left")),
+    ],
+)
+def test_a_camera_suffix_follows_the_sequence_and_stays_apart_from_it(
+    token: str, entry: tuple[str, ...]
+) -> None:
+    assert parse_camera_entry_token(token) == entry
+
+
+@pytest.mark.parametrize("token", ["", "g:", "g:/left", "g:s1/"])
+def test_a_token_without_a_sequence_or_with_an_empty_camera_is_refused(
+    token: str,
+) -> None:
+    with pytest.raises(ValueError, match="names no"):
+        parse_camera_entry_token(token)
+
+
+@pytest.mark.parametrize("token", ["g:s1", "s1", "g:a:b"])
+def test_a_token_without_a_camera_reads_as_parse_entry_tokens_reads_it(
+    token: str,
+) -> None:
+    assert (parse_camera_entry_token(token),) == tuple(parse_entry_tokens([token]))

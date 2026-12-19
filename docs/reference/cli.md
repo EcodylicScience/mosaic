@@ -793,6 +793,7 @@ $ mosaic runs [OPTIONS] COMMAND [ARGS]...
 
 * `errors`: List the entities that one attempt lost,...
 * `commit`: Commit the rows files of a batch into the...
+* `expect`: Record the entries that a batch defined...
 
 ### `mosaic runs errors`
 
@@ -850,6 +851,31 @@ $ mosaic runs commit [OPTIONS]
 * `--expect-tasks <int range>`: Commit a job array of this many tasks, numbered from 0, without naming its attempts. The commit reads the batch's rows files, groups them by the task of their header, and waits until every task has an attempt that ended on its own. Past the visibility limit it fails naming the missing tasks and commits nothing. Run a missing task again under the batch, with MOSAIC_ROWS_BATCH set to the batch and MOSAIC_ROWS_TASK to the task's index (or mosaic run --rows-batch), and run the same command again.  [x>=1]
 * `--leave-out <str>`: A rows file of the batch, by path from the dataset root (repeatable), that the batch's finished commit did not apply and no generation record names. It is added to the commit's files left out, so that reconcile skips it. Nothing is applied, no index changes, and the file stays where it is. Run the work of its attempt again under a new batch first. It takes no other option but --batch.
 * `--accept-current <str>`: Take the index at this path (relative to the dataset root, as the error that names this option prints it) as the file is. A writer outside the generation fence replaced it, and every commit to it stops until a person accepts it. The rows that write dropped come back from the retained records, except those a later record removed. A params.json of a run or a variant that was edited by hand, or written by an older release, and no longer matches its record stops every writer in the same way, and is accepted as it is. The sidecars taken up are listed as sidecars.
+* `--json`: Emit as JSON on stdout.
+* `--help`: Show this message and exit.
+
+### `mosaic runs expect`
+
+Record the entries that a batch defined outside a queue owes, once.
+
+Run it before the first run of the batch: before ``sbatch`` for a Slurm array,
+before the first ``mosaic run --rows-batch`` for a manual batch. The record names
+the entries the batch owes, whichever task owes each. A batch has one record and it
+is never rewritten. Exit 0 means the record now holds these entries, written by
+this call or by an earlier one. A record of other entries exits 65 with
+``expected_entries_differ`` and changes nothing.
+
+**Usage**:
+
+```console
+$ mosaic runs expect [OPTIONS]
+```
+
+**Options**:
+
+* `-m, --manifest <path>`: Path to the dataset manifest (dataset.yaml). Defaults to the one given before 'expect'.
+* `--batch <str>`: The batch whose entries to record: the name of its directory under .mosaic/rows.
+* `--entries <path>`: A file of the entries the batch owes, one per line, each optionally prefixed by the task that owes it and a tab. An entry is GROUP:SEQUENCE, or GROUP:SEQUENCE/CAMERA where the cameras are known. A line without a task prefix belongs to the batch without tasks. A blank or malformed line refuses, naming its line number.
 * `--json`: Emit as JSON on stdout.
 * `--help`: Show this message and exit.
 

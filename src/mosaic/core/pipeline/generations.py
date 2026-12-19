@@ -152,6 +152,7 @@ __all__ = [
     "index_is_foreign",
     "sidecars_differ",
     "is_tracked",
+    "link_new",
     "merged_sidecars",
     "named_rows_files",
     "parse_generation_record",
@@ -187,6 +188,8 @@ def retention_cutoff(now: datetime) -> datetime:
 
 
 _UNSUPPORTED_LINK: Final = frozenset({errno.EPERM, errno.EOPNOTSUPP})
+_RECORD: Final = "a generation record"
+_RECORD_CONSEQUENCE: Final = "Several hosts cannot write an index there at once"
 
 
 class IndexGenerationStale(RuntimeError):
@@ -199,7 +202,7 @@ class IndexGenerationStale(RuntimeError):
 
 
 class IndexFenceUnsupported(RuntimeError):
-    """A mount refuses the hard links that a generation record is made with."""
+    """A mount refuses the hard links that a write-once record is made with."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -747,12 +750,94 @@ class _NotYetVisible(Exception):
     """The rows a replay needs are not all readable on this host yet."""
 
 
-def _write_synced(path: Path, data: bytes) -> None:
-    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+def _write_synced(path: Path, data: bytes, *, mode: int = 0o644) -> None:
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
     with os.fdopen(descriptor, "wb") as handle:
         _ = handle.write(data)
         handle.flush()
         os.fsync(handle.fileno())
+
+
+def _link_exclusive(
+    view: SharedView, source: Path, target: Path, *, what: str, consequence: str
+) -> None:
+    """Link *source* to *target*, an exclusive create.
+
+    Args:
+        view: The file operations of this host's view of the mount.
+        source: The complete file to link.
+        target: The name to create.
+        what: What the link creates, as the refusal's message names it.
+        consequence: What a mount that refuses hard links stops, as the refusal's
+            message gives it.
+
+    Raises:
+        FileExistsError: *target* exists.
+        IndexFenceUnsupported: The mount refuses hard links.
+    """
+    try:
+        view.link(source, target)
+    except FileExistsError:
+        raise
+    except OSError as error:
+        if error.errno in _UNSUPPORTED_LINK:
+            directory = target.parent.resolve()
+            code = errno.errorcode.get(error.errno or 0, str(error.errno))
+            msg = (
+                f"the filesystem holding {directory}"
+                f"{mount_description(directory)} refuses hard links ({code}), "
+                f"which {what} is created with. {consequence}: use a mount that "
+                "supports hard links."
+            )
+            raise IndexFenceUnsupported(msg) from None
+        raise
+
+
+def link_new(
+    view: SharedView,
+    path: Path,
+    data: bytes,
+    *,
+    mode: int,
+    what: str,
+    consequence: str,
+) -> bool:
+    """Create *path* holding *data*, once, through a complete temporary file.
+
+    The temporary file is written whole and made durable before it is linked to the
+    name, so the name never shows a partial file and exactly one creator wins. The
+    directory of *path* exists. A writer whose file must outlive the link, as an
+    index rewrite's does until it publishes, links it itself.
+
+    Args:
+        view: The file operations of this host's view of the mount.
+        path: The name to create.
+        data: The content.
+        mode: The mode the temporary file is created with, which the process's
+            umask reduces.
+        what: What the link creates, as the refusal's message names it.
+        consequence: What a mount that refuses hard links stops, as the refusal's
+            message gives it.
+
+    Returns:
+        ``True`` when this call created *path*, ``False`` when the name was taken.
+
+    Raises:
+        IndexFenceUnsupported: The mount refuses hard links.
+    """
+    staged = path.parent / (
+        f"{ATOMIC_TEMP_PREFIX}{path.stem}-{secrets.token_hex(8)}{ATOMIC_TEMP_SUFFIX}"
+    )
+    _write_synced(staged, data, mode=mode)
+    try:
+        try:
+            _link_exclusive(view, staged, path, what=what, consequence=consequence)
+        except FileExistsError:
+            return False
+        view.fsync_directory(path.parent)
+        return True
+    finally:
+        _remove(staged)
 
 
 def _remove(path: Path) -> None:
@@ -1678,20 +1763,20 @@ class _Fence[V](_Observer):
             at=_now(),
         )
         self.directory.mkdir(parents=True, exist_ok=True)
-        staged = self.directory / f"{ATOMIC_TEMP_PREFIX}0-{token}{ATOMIC_TEMP_SUFFIX}"
-        _write_synced(staged, record.to_json())
-        try:
-            try:
-                self._link(staged, 0)
-            except FileExistsError:
-                found = self.read_record(0)
-                self.seen = max(self.seen, 0)
-                if found is None or found.token != token:
-                    return Observation(_Lost(0), False)
+        if not link_new(
+            self.view,
+            self.directory / "0.json",
+            record.to_json(),
+            mode=0o644,
+            what=_RECORD,
+            consequence=_RECORD_CONSEQUENCE,
+        ):
+            found = self.read_record(0)
             self.seen = max(self.seen, 0)
-            return _Observed(0, record, seen.data, seen.digest, seen.at)
-        finally:
-            _remove(staged)
+            if found is None or found.token != token:
+                return Observation(_Lost(0), False)
+        self.seen = max(self.seen, 0)
+        return _Observed(0, record, seen.data, seen.digest, seen.at)
 
     def _link(self, source: Path, number: int) -> None:
         """Link *source* to ``<number>.json``, an exclusive create.
@@ -1700,23 +1785,13 @@ class _Fence[V](_Observer):
             FileExistsError: The number is taken.
             IndexFenceUnsupported: The mount refuses hard links.
         """
-        try:
-            self.view.link(source, self.directory / f"{number}.json")
-        except FileExistsError:
-            raise
-        except OSError as error:
-            if error.errno in _UNSUPPORTED_LINK:
-                directory = self.directory.resolve()
-                code = errno.errorcode.get(error.errno or 0, str(error.errno))
-                msg = (
-                    f"the filesystem holding {directory}"
-                    f"{mount_description(directory)} refuses hard links ({code}), "
-                    "which a generation record is created with. Several hosts "
-                    "cannot write an index there at once: use a mount that "
-                    "supports hard links."
-                )
-                raise IndexFenceUnsupported(msg) from None
-            raise
+        _link_exclusive(
+            self.view,
+            source,
+            self.directory / f"{number}.json",
+            what=_RECORD,
+            consequence=_RECORD_CONSEQUENCE,
+        )
 
     def _write(
         self, seen: _Observed, built: GenerationBuild[V], *, foreign: bool = False

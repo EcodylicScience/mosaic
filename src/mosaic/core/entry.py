@@ -31,6 +31,7 @@ __all__ = [
     "entry_token",
     "from_safe_name",
     "make_entry_key",
+    "parse_camera_entry_token",
     "parse_entry_key",
     "parse_entry_tokens",
     "to_safe_name",
@@ -76,6 +77,36 @@ def parse_entry_tokens(tokens: Iterable[str] | None) -> list[Entry]:
         group, separator, sequence = token.partition(":")
         pairs.append((group, sequence) if separator else ("", group))
     return pairs
+
+
+def parse_camera_entry_token(token: str) -> Entry | CameraEntry:
+    """Parse ``group:sequence`` or ``group:sequence/camera`` as an entry.
+
+    The grammar of :func:`parse_entry_tokens` with a camera suffix after the first
+    ``/``, which no entry name holds (:func:`validate_entry_name`). Only a record of the
+    entries a batch owes names a camera this way. A token of an entry on a command line
+    or in an op's ``entries`` parameter does not.
+
+    Args:
+        token: The token.
+
+    Returns:
+        The entry, or the camera entry when the token has a suffix.
+
+    Raises:
+        ValueError: The token names no sequence, or has a ``/`` and no camera after it.
+    """
+    named, separator, camera = token.partition("/")
+    ((group, sequence),) = parse_entry_tokens([named])
+    if not sequence:
+        msg = f"{token!r} names no sequence"
+        raise ValueError(msg)
+    if not separator:
+        return (group, sequence)
+    if not camera:
+        msg = f"{token!r} names no camera after the '/'"
+        raise ValueError(msg)
+    return (group, sequence, camera)
 
 
 def entry_token(group: str, sequence: str) -> str:

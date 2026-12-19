@@ -102,6 +102,7 @@ __all__ = [
     "BatchCommitState",
     "CommitStatus",
     "DroppedEntry",
+    "NoRowReason",
     "InlineCommit",
     "EntryMeasure",
     "EntryErrorPage",
@@ -1287,9 +1288,23 @@ class JsonlRunLog:
             **process,
         )
 
-    def set_run_id(self, run_id: str) -> None:
-        """Record the content-addressed ``run_id`` once the job computes it."""
-        self._emit("run_id", run_id=run_id)
+    def set_run_id(
+        self, run_id: str, *, rows_in: Sequence[Mapping[str, object]] = ()
+    ) -> None:
+        """Record the content-addressed ``run_id`` once the job computes it.
+
+        Args:
+            run_id: The run the attempt computes.
+            rows_in: The pairs the attempt owes per-entry rows in, each
+                ``{"index", "run_id", "generation"}``, written as ``rows_in`` only
+                when given. ``generation`` is -1 when the writing host listed no
+                record of the index, which every committed generation follows. A
+                reader that predates the field folds the event as before.
+        """
+        fields: dict[str, object] = {}
+        if rows_in:
+            fields["rows_in"] = [dict(pair) for pair in rows_in]
+        self._emit("run_id", run_id=run_id, **fields)
 
     def set_total(self, total: int) -> None:
         """Declare the total number of entries/epochs (progress denominator)."""
@@ -1835,6 +1850,7 @@ class JsonlRunLog:
         measure: EntryMeasure | None = None,
         rowed: bool = False,
         held_by: str = "",
+        no_row: NoRowReason | None = None,
     ) -> None:
         """Record an entry that ended, with its cost when the writer measured it.
 
@@ -1842,11 +1858,15 @@ class JsonlRunLog:
         ``rowed`` only when set. A batch's commit counts a rowed entry whose row it
         does not find as lost. *held_by* names the execution that held an entry the
         attempt did not work, written as ``held_by`` only when set, and the entry
-        is not accounted for.
+        is not accounted for. *no_row* names why the attempt owes no row for the
+        entry, written as ``no_row`` only when set, and the commit counts the entry
+        accounted for.
         """
         fields: dict[str, Any] = {"index": index, "total": total, "key": key}
         if rowed:
             fields["rowed"] = True
+        if no_row is not None:
+            fields["no_row"] = no_row
         if held_by:
             fields["held_by"] = held_by
         if measure is not None:
@@ -1914,10 +1934,17 @@ def _dropped_fields(
     entries_dropped: Sequence[DroppedEntry],
 ) -> list[dict[str, object]]:
     """The ``entries_dropped`` field of an event: one object per entry."""
-    return [
-        {"index": item.index, "run_id": item.run_id, "entry": list(item.entry)}
-        for item in entries_dropped
-    ]
+    fields: list[dict[str, object]] = []
+    for item in entries_dropped:
+        field: dict[str, object] = {
+            "index": item.index,
+            "run_id": item.run_id,
+            "entry": list(item.entry),
+        }
+        if item.reason:
+            field["reason"] = item.reason
+        fields.append(field)
+    return fields
 
 
 def _final_fields(
@@ -2309,6 +2336,14 @@ def read_run(run_dir: Path | str, execution_id: str) -> RunLogSnapshot | None:
     return reduce_run_log(Path(run_dir) / f"{execution_id}.jsonl")
 
 
+type NoRowReason = Literal["linked", "no_input", "nothing_to_write"]
+"""Why an attempt owes no row for an entry it ended.
+
+``linked`` is an entry served by a linked output, ``no_input`` one the scope selects
+and no input row exists for, and ``nothing_to_write`` one whose selection or
+extraction came out empty. The entry's ``entry_end`` records it as ``no_row``.
+"""
+
 type InlineCommit = Literal["finished", "failed"]
 """How the commit that an attempt ran over its own rows ended.
 
@@ -2333,11 +2368,13 @@ class DroppedEntry:
         index: The index path from the dataset root.
         run_id: The run the row belonged to.
         entry: The entry as ``(group, sequence)`` or ``(group, sequence, camera)``.
+        reason: Why the entry is dropped, ``""`` for a log that names none.
     """
 
     index: str
     run_id: str
     entry: tuple[str, ...]
+    reason: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -2433,7 +2470,10 @@ def _dropped_entry(value: object) -> DroppedEntry | None:
     names = [name for name in entry if isinstance(name, str)]
     if len(names) != len(entry):
         return None
-    return DroppedEntry(index, run_id, tuple(names))
+    reason = value.get("reason")
+    return DroppedEntry(
+        index, run_id, tuple(names), reason if isinstance(reason, str) else ""
+    )
 
 
 def attempt_commit_state(

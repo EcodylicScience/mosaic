@@ -35,7 +35,7 @@ import sys
 import threading
 import time
 import traceback
-from collections.abc import Callable, Generator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -45,12 +45,14 @@ from typing import TYPE_CHECKING, Protocol, TypeAlias
 
 from mosaic import runlog
 from mosaic.runlog import run_log_dir
-from mosaic.version import installed_version
+from mosaic.version import installed_version, toolkit_label
 
 from ._utils import new_execution_id
 from .atomic_temps import writing_attempt
 from .dataset_lock import shared_dataset_lock
 from .entry_claim import ENTRY_WAIT_POLL_SECONDS, kept_claimed, take_claim
+from .expected_entries import ExpectedEntries, write_expected_entries
+from .generations import generation_directory, record_number
 from .gpu_lease import leased_card
 from .index_commit import (
     ROWS_BATCH_VARIABLE,
@@ -85,9 +87,11 @@ from .refusal import Refusal
 from .rows_file import IndexMutation
 from .run_log import JsonlRunLog, run_log_path
 from .toolenv import failed_tool_streams
+from .visibility import OS_VIEW
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
+    from mosaic.core.entry import CameraEntry, Entry
     from mosaic.core.pipeline.loading import UnmatchedRows
     from mosaic.core.timebase import IrregularNotice
     from mosaic.runlog import EntryMeasure, ResourceReport
@@ -261,6 +265,8 @@ class JobContext:
     """How many entries the attempt may compute at once, and how."""
     base_dir: Path | None = None
     """The base directory of the dataset whose run-log records the attempt."""
+    rows_batch: str = ""
+    """The batch the attempt records its rows in, ``""`` when it records none."""
     run_id: str | None = None
     failed_keys: list[str] = field(default_factory=list)
     failure_causes: dict[str, BaseException] = field(default_factory=dict)
@@ -293,6 +299,67 @@ class JobContext:
         self.run_id = run_id
         if self.run_log is not None:
             self.run_log.set_run_id(run_id)
+
+    def declare_rows_in(self, pairs: Iterable[tuple[str, str]]) -> None:
+        """Declare the indexes and runs the attempt owes per-entry rows in.
+
+        The commit judges each entry of the batch's record in every pair. Each pair
+        carries the newest generation of its index that this host lists, without
+        reading the index, so an attempt neither waits nor refuses for an index it
+        does not need. The generation is -1 when this host lists no record of the
+        index, so every committed generation is later than it. The declaration is a
+        second ``run_id`` event for the same run.
+
+        Args:
+            pairs: ``(index, run_id)``, the index as a path from the dataset root.
+
+        Raises:
+            RuntimeError: The attempt has not named its run (:meth:`set_run_id`).
+        """
+        if not self.run_id:
+            msg = "rows are declared before the attempt names its run: call set_run_id first"
+            raise RuntimeError(msg)
+        if self.run_log is None or self.base_dir is None:
+            return
+        base_dir = self.base_dir
+        self.run_log.set_run_id(
+            self.run_id,
+            rows_in=[
+                {
+                    "index": index,
+                    "run_id": run_id,
+                    "generation": _listed_generation(base_dir, index),
+                }
+                for index, run_id in sorted(set(pairs))
+            ],
+        )
+
+    def expect_entries(
+        self, entries: Sequence[Entry | CameraEntry]
+    ) -> ExpectedEntries | None:
+        """Record the entries a batch of one owes, before the attempt computes any.
+
+        A batch of one is the batch named by its only attempt's execution id. The
+        record is created once; an attempt that finds one adopts it, whatever
+        entries it holds.
+
+        Args:
+            entries: The entries the attempt's scope resolves, as
+                ``(group, sequence)`` or ``(group, sequence, camera)``.
+
+        Returns:
+            The record in force, or ``None`` when the attempt records no rows or
+            its batch has other attempts, which the batch's definer writes for.
+        """
+        if self.base_dir is None or self.rows_batch != self.execution_id:
+            return None
+        return write_expected_entries(
+            self.base_dir,
+            self.rows_batch,
+            {"": [list(entry) for entry in entries]},
+            written_by=toolkit_label(),
+            adopt=True,
+        )
 
     def set_total(self, total: int) -> None:
         """Declare the total number of entries (for progress denominators)."""
@@ -584,6 +651,7 @@ class JobContext:
         *,
         rowed: bool = False,
         held_by: str = "",
+        no_row: runlog.NoRowReason | None = None,
     ) -> None:
         """Record that one entry ended, with its cost, and tell the progress callback.
 
@@ -604,13 +672,19 @@ class JobContext:
                 or lost its claim to that execution. The entry is not accounted
                 for. An entry the attempt skipped as held (:attr:`entry_holders`)
                 names its holder when *held_by* is empty.
+            no_row: Why the attempt owes no row for the entry, which the batch's
+                commit counts as accounted for.
 
         Raises:
+            ValueError: *rowed* and *no_row* are both set.
             RuntimeError: *rowed* is set in attempt mode before the attempt names
                 its run (:meth:`set_run_id`). The commit looks for the entry's row
                 in the run, and an entry that names none is reported as dropped
                 from no run.
         """
+        if rowed and no_row is not None:
+            msg = f"entry {key} owes a row and owes none ({no_row})"
+            raise ValueError(msg)
         if rowed and not self.run_id and attempt_mode_active():
             msg = (
                 f"entry {key} is marked rowed before the attempt names its run: "
@@ -620,7 +694,13 @@ class JobContext:
         held_by = held_by or self.entry_holders.pop(key, "")
         if self.run_log is not None:
             self.run_log.on_entry_end(
-                done, total, key, measure=measure, rowed=rowed, held_by=held_by
+                done,
+                total,
+                key,
+                measure=measure,
+                rowed=rowed,
+                held_by=held_by,
+                no_row=no_row,
             )
         progress = self._injected_progress()
         if progress is not None:
@@ -654,6 +734,20 @@ class JobContext:
     def check_cancel(self) -> None:
         """Raise :class:`Cancelled` if a cancel has been requested."""
         self.cancel_token.raise_if_cancelled()
+
+
+def _listed_generation(base_dir: Path, index: str) -> int:
+    """The newest generation of *index* this host lists, -1 when it lists none."""
+    directory = generation_directory(base_dir, base_dir / index)
+    OS_VIEW.refresh_directory(directory)
+    try:
+        names = OS_VIEW.list_directory(directory)
+    except FileNotFoundError:
+        return -1
+    return max(
+        (number for name in names if (number := record_number(name)) is not None),
+        default=-1,
+    )
 
 
 def _rows_final(recorder: AttemptRecorder | None) -> dict[str, int] | None:
@@ -1415,6 +1509,7 @@ def _tracked_attempt(
         progress=progress,
         cancel_token=token,
         base_dir=ds.base_dir,
+        rows_batch=rows_batch or "",
         owner=owner,
         step_id=step_id,
         parallel=parallel or ParallelSettings(),

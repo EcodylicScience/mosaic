@@ -84,6 +84,7 @@ type RefusalReason = Literal[
     "batch_committed",
     "parent_uncommitted",
     "execution_running",
+    "expected_entries_differ",
 ]
 """The reasons a :class:`Refusal` can name. A closed set on purpose.
 
@@ -164,7 +165,10 @@ once the commit has finished. ``execution_running`` is an attempt of an executio
 whose process claim another live process holds, after the attempt waited the liveness
 window for it: its ``execution_id`` detail names the id and its ``holder_host`` and
 ``holder_pid`` details the process. The attempt wrote nothing, not even a run-log line,
-so the run-log of the id stays the live process's.
+so the run-log of the id stays the live process's. ``expected_entries_differ`` is a
+writer of a batch's definition (``mosaic runs expect``) whose batch already holds a
+record of other entries: its ``batch`` detail names the batch. The record stays as it
+was, and the writer's entries are not recorded.
 
 Not every error that declines work is a :class:`Refusal`. The rest exit 1 and
 name no reason: among them a tracker's refusal of an entry's media before its

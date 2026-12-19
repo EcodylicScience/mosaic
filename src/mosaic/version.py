@@ -22,7 +22,7 @@ from __future__ import annotations
 from importlib.metadata import PackageNotFoundError, version as _distribution_version
 from typing import Final
 
-__all__ = ["DISTRIBUTION_NAME", "installed_version"]
+__all__ = ["DISTRIBUTION_NAME", "installed_version", "toolkit_label"]
 
 DISTRIBUTION_NAME: Final = "mosaic-behavior"
 """What mosaic is distributed as, which is not what it is imported as."""
@@ -40,3 +40,14 @@ def installed_version() -> str:
         return _distribution_version(DISTRIBUTION_NAME)
     except PackageNotFoundError:
         return ""
+
+
+def toolkit_label() -> str:
+    """The toolkit as an artifact names its writer, such as ``mosaic-behavior 0.11.0``.
+
+    Returns:
+        The distribution name and the installed version, or the name alone when
+        the version is unknown (see :func:`installed_version`).
+    """
+    version = installed_version()
+    return f"{DISTRIBUTION_NAME} {version}" if version else DISTRIBUTION_NAME

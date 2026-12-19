@@ -27,6 +27,13 @@ refuses with ``batch_committed``, naming the attempts, when one is not.
 ``reconcile`` skips. It resumes the commit of an attempt that committed its own rows
 when it ended (``mosaic run --rows-batch`` with the attempt's own execution id) and
 failed.
+
+``mosaic runs expect`` records the entries that a batch defined outside a queue owes: a
+bare Slurm array, or several ``mosaic run --rows-batch`` calls. It reads one entry per
+line of ``--entries``, optionally prefixed by a task and a tab. An entry is
+``GROUP:SEQUENCE``, or ``GROUP:SEQUENCE/CAMERA`` where the cameras are known. It exits 0
+when the batch's record holds those entries, written now or by an earlier call, and
+exits 65 with ``expected_entries_differ`` when it holds others.
 """
 
 from __future__ import annotations
@@ -37,15 +44,17 @@ from typing import TYPE_CHECKING, Annotated, Final
 import typer
 
 from mosaic.cli._context import load_dataset, run_log_dir_for
-from mosaic.cli._io import emit_json, fail, log, stdout_to_stderr
+from mosaic.cli._io import emit_json, exit_refused, fail, log, stdout_to_stderr
 from mosaic.cli._render import recorded_error_text, render_kv, render_table
 
 if TYPE_CHECKING:
+    from mosaic.core.entry import CameraEntry, Entry
     from mosaic.core.pipeline.commit import CommitOutcome
     from mosaic.core.pipeline.graph import EntryErrorsWire
 
 _COLUMNS = ["execution_id", "kind", "target", "run_id", "status", "owner"]
 _ERROR_COLUMNS: Final = ["key", "retry", "attempts", "not_before", "error"]
+_TASK_SEPARATOR: Final = "\t"
 
 runs_app = typer.Typer(
     name="runs",
@@ -358,6 +367,173 @@ def commit_rows(
     _commit_batch(manifest, batch, attempts, expect_tasks, as_json=as_json)
 
 
+@runs_app.command("expect")
+def expect_entries(
+    ctx: typer.Context,
+    manifest: Annotated[
+        Path | None,
+        typer.Option(
+            "--manifest",
+            "-m",
+            help=(
+                "Path to the dataset manifest (dataset.yaml). Defaults to the one "
+                "given before 'expect'."
+            ),
+        ),
+    ] = None,
+    batch: Annotated[
+        str | None,
+        typer.Option(
+            "--batch",
+            help="The batch whose entries to record: the name of its directory "
+            "under .mosaic/rows.",
+        ),
+    ] = None,
+    entries: Annotated[
+        Path | None,
+        typer.Option(
+            "--entries",
+            help="A file of the entries the batch owes, one per line, each "
+            "optionally prefixed by the task that owes it and a tab. An entry is "
+            "GROUP:SEQUENCE, or GROUP:SEQUENCE/CAMERA where the cameras are known. "
+            "A line without a task prefix belongs to the batch without tasks. A "
+            "blank or malformed line refuses, naming its line number.",
+        ),
+    ] = None,
+    as_json: JsonOption = False,
+) -> None:
+    """Record the entries that a batch defined outside a queue owes, once.
+
+    Run it before the first run of the batch: before ``sbatch`` for a Slurm array,
+    before the first ``mosaic run --rows-batch`` for a manual batch. The record names
+    the entries the batch owes, whichever task owes each. A batch has one record and it
+    is never rewritten. Exit 0 means the record now holds these entries, written by
+    this call or by an earlier one. A record of other entries exits 65 with
+    ``expected_entries_differ`` and changes nothing.
+    """
+    manifest = _manifest_of(ctx, manifest)
+    if batch is None:
+        fail("Name the batch with --batch.", code=2)
+    if entries is None:
+        fail("Name the file of entries with --entries.", code=2)
+    from mosaic.core.pipeline.rows_file import check_batch_name
+
+    try:
+        check_batch_name(batch)
+    except ValueError as exc:
+        fail(str(exc), code=2)
+    tasks = _tasks_of(entries)
+    _record_expected(manifest, batch, tasks, as_json=as_json)
+
+
+def _tasks_of(path: Path) -> dict[str, list[Entry | CameraEntry]]:
+    """The entries of the file at *path* by task, or exit 2 naming the line at fault."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        fail(f"cannot read the entries file {path}: {exc}", code=2)
+    tasks: dict[str, list[Entry | CameraEntry]] = {}
+    lines = text.split("\n")
+    if lines[-1] == "":
+        del lines[-1]
+    prefixed: bool | None = None
+    for number, line in enumerate(lines, start=1):
+        try:
+            task, entry = _entry_of(line)
+        except ValueError as exc:
+            fail(f"{path}: line {number}: {exc}", code=2)
+        if prefixed is None:
+            prefixed = task is not None
+        elif prefixed != (task is not None):
+            fail(
+                f"{path}: line {number}: the file mixes lines with and without a "
+                "task prefix; a batch without tasks has none, and a batch of tasks "
+                "has one on every line.",
+                code=2,
+            )
+        tasks.setdefault(task or "", []).append(entry)
+    if not tasks:
+        fail(f"{path} names no entries.", code=2)
+    return tasks
+
+
+def _entry_of(line: str) -> tuple[str | None, Entry | CameraEntry]:
+    """The task and the entry that *line* names.
+
+    Returns:
+        The task, or ``None`` when the line has no task prefix, and the entry.
+
+    Raises:
+        ValueError: The line is blank, or its task or its entry is malformed or has
+            spaces around it.
+    """
+    from mosaic.core.entry import parse_camera_entry_token
+
+    if not line.strip():
+        msg = "the line is blank"
+        raise ValueError(msg)
+    task, separator, token = line.rpartition(_TASK_SEPARATOR)
+    if separator and not task:
+        msg = "the line names no task before its tab"
+        raise ValueError(msg)
+    if not token:
+        msg = "the line names no entry after its tab"
+        raise ValueError(msg)
+    if task != task.strip():
+        msg = "the task has spaces around it"
+        raise ValueError(msg)
+    if token != token.strip():
+        msg = "the entry has spaces around it"
+        raise ValueError(msg)
+    return (task if separator else None), parse_camera_entry_token(token)
+
+
+def _record_expected(
+    manifest: Path,
+    batch: str,
+    tasks: dict[str, list[Entry | CameraEntry]],
+    *,
+    as_json: bool,
+) -> None:
+    """Write the record of *batch*, and report what it holds or its refusal."""
+    from mosaic.core.pipeline.expected_entries import (
+        ExpectedEntriesDiffer,
+        write_expected_entries,
+    )
+    from mosaic.core.pipeline.generations import IndexFenceUnsupported
+    from mosaic.core.pipeline.refusal import Refusal
+    from mosaic.version import toolkit_label
+
+    ds = load_dataset(manifest, ensure_roots=False)
+    try:
+        record = write_expected_entries(
+            ds.base_dir, batch, tasks, written_by=toolkit_label()
+        )
+    except ExpectedEntriesDiffer as exc:
+        exit_refused(
+            "",
+            Refusal(
+                str(exc), reason="expected_entries_differ", detail={"batch": batch}
+            ),
+            as_json=as_json,
+        )
+    except (IndexFenceUnsupported, ValueError) as exc:
+        fail(f"recording the expected entries of batch {batch} failed: {exc}")
+    held = record.tasks or {}
+    payload: dict[str, object] = {
+        "status": "expected",
+        "batch": record.batch,
+        "written_by": record.written_by,
+        "at": record.at,
+        "entries": len(record.entries),
+        "tasks": {task: len(entries) for task, entries in held.items()},
+    }
+    if as_json:
+        emit_json(payload)
+    else:
+        render_kv(payload)
+
+
 def _leave_out(manifest: Path, batch: str, files: list[str], *, as_json: bool) -> None:
     """Record *files* of *batch* as left out of its finished commit, and report it."""
     from mosaic.core.pipeline.commit import LeaveOutRefused, leave_out_files
@@ -466,8 +642,6 @@ def _commit_payload(outcome: CommitOutcome) -> dict[str, object]:
 
 def _report_commit(outcome: CommitOutcome, *, as_json: bool) -> None:
     """Print the commit's outcome, or report its refusal and exit with its code."""
-    from mosaic.cli._io import exit_refused
-
     if outcome.refusal is not None:
         exit_refused(outcome.execution_id, outcome.refusal, as_json=as_json)
     payload = _commit_payload(outcome)
