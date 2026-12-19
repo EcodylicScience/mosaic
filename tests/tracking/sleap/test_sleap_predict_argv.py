@@ -25,6 +25,7 @@ import pytest
 from pydantic import ValidationError
 
 from mosaic.tracking.sleap import run as sleap_run
+from mosaic.tracking.sleap.dataset_runs import sleap_run_id, sleap_settings
 from mosaic.tracking.sleap.params import SleapParams
 from mosaic.tracking.sleap.run import (
     SleapCandidatesMethod,
@@ -36,6 +37,7 @@ from mosaic.tracking.sleap.run import (
     sleap_device_args,
     sleap_predict_argv,
 )
+from tests.helpers import narrowed_params
 
 _TRACKING_OPTIONS = (
     "-t",
@@ -598,11 +600,43 @@ def test_an_unusable_device_is_refused_at_validation(device: str) -> None:
 # --- params the tool would not honor as stated ------------------------------------
 
 
-def test_a_track_cap_without_local_queues_is_refused() -> None:
+def test_a_track_cap_beside_fixed_window_is_refused() -> None:
     """sleap-nn enforces a cap only through local_queues; under fixed_window one
     release drops it and another switches candidates itself."""
     with pytest.raises(ValidationError, match="local_queues"):
-        SleapParams(model_paths=["m"], max_tracks=4)
+        SleapParams(model_paths=["m"], max_tracks=4, candidates_method="fixed_window")
+
+
+def test_unset_candidates_resolve_to_fixed_window_without_a_track_cap() -> None:
+    assert SleapParams(model_paths=["m"]).candidates_method == "fixed_window"
+
+
+def test_a_track_cap_alone_resolves_the_candidates_to_local_queues() -> None:
+    assert (
+        SleapParams(model_paths=["m"], max_tracks=4).candidates_method == "local_queues"
+    )
+
+
+def test_a_track_cap_alone_names_the_run_of_the_cap_with_local_queues() -> None:
+    alone = SleapParams(model_paths=["m"], max_tracks=4)
+    explicit = SleapParams(
+        model_paths=["m"], max_tracks=4, candidates_method="local_queues"
+    )
+
+    def named(params: SleapParams) -> str:
+        return sleap_run_id(sleap_settings(params, model_id="0123456789abcdef"))
+
+    assert named(alone) == named(explicit)
+
+
+def test_a_narrowed_model_without_a_track_cap_resolves_to_fixed_window() -> None:
+    narrowed = narrowed_params(SleapParams, {"max_tracks"})
+    assert narrowed(model_paths=["m"]).candidates_method == "fixed_window"
+
+
+def test_a_narrowed_model_without_candidates_gives_no_verdict() -> None:
+    narrowed = narrowed_params(SleapParams, {"candidates_method"})
+    assert narrowed(model_paths=["m"], max_tracks=4).max_tracks == 4
 
 
 @pytest.mark.parametrize(

@@ -273,12 +273,12 @@ Run SLEAP (infer + track) over scoped videos, bridging results into ``tracks/``.
 | `model_paths` | list of `string` | _required_ |  | One trained SLEAP model directory, or two for a top-down model (centroid, then centered-instance). With runtime onnx or tensorrt, one export-sleap export, by run id or directory. |
 | `tracking` | `boolean` | `true` |  | Assign identities to detections across frames. When False, no tracker is attached. |
 | `use_flow` | `boolean` | `false` |  | Shift each candidate pose by optical flow before matching it to a detection, sent as --use_flow. |
-| `candidates_method` | `"fixed_window"` \| `"local_queues"` | `"fixed_window"` |  | Where match candidates come from, sent as --candidates_method: fixed_window takes every instance of the last few frames, local_queues the last few instances of each track. |
+| `candidates_method` | `"fixed_window"` \| `"local_queues"` \| `None` | `null` |  | Where match candidates come from, sent as --candidates_method: fixed_window takes every instance of the last few frames, local_queues the last few instances of each track. Unset, it resolves to local_queues when max_tracks is set and to fixed_window otherwise. |
 | `features` | `"keypoints"` \| `"centroids"` \| `"bboxes"` \| `"image"` \| `"embeddings"` | `"keypoints"` |  | What a detection and a candidate are compared by, sent as --features: keypoints, centroids, bboxes, image or embeddings. embeddings compares the appearance vectors of an embedding model, and requires one as the last model. |
 | `scoring_method` | `"oks"` \| `"cosine_sim"` \| `"iou"` \| `"euclidean_dist"` | `"oks"` |  | How that comparison is scored, sent as --scoring_method: oks, cosine_sim, iou or euclidean_dist. |
 | `track_matching_method` | `"hungarian"` \| `"greedy"` | `"hungarian"` |  | How detections are assigned to tracks from those scores, sent as --track_matching_method: hungarian or greedy. |
 | `tracking_window_size` | `integer` | `5` |  | How many frames, or instances per track under local_queues, are kept as match candidates, sent as --tracking_window_size. |
-| `max_tracks` | `integer` \| `None` | `null` |  | The maximum number of tracks, sent as --max_tracks. sleap-nn enforces it only through local_queues candidates, so it requires that candidates_method. |
+| `max_tracks` | `integer` \| `None` | `null` |  | The maximum number of tracks, sent as --max_tracks. sleap-nn enforces it only through local_queues candidates, which an unset candidates_method resolves to beside it. |
 | `max_instances` | `integer` \| `None` | `null` |  | The maximum number of instances to detect per frame. |
 | `peak_threshold` | `number` | `0.2` |  | The minimum confidence for a detected peak. |
 | `input_scale` | `number` \| `None` | `null` |  | The factor every frame is resized by before the model reads it, sent as --input_scale. Unset uses the scale each model was trained at. Lower is faster and less accurate. |

@@ -75,7 +75,8 @@ _USE_FLOW_DESCRIPTION = (
 _CANDIDATES_METHOD_DESCRIPTION = (
     "Where match candidates come from, sent as --candidates_method: "
     "fixed_window takes every instance of the last few frames, local_queues the "
-    "last few instances of each track."
+    "last few instances of each track. Unset, it resolves to local_queues when "
+    "max_tracks is set and to fixed_window otherwise."
 )
 
 _FEATURES_DESCRIPTION = (
@@ -107,7 +108,8 @@ _MAX_INSTANCES_DESCRIPTION = "The maximum number of instances to detect per fram
 
 _MAX_TRACKS_DESCRIPTION = (
     "The maximum number of tracks, sent as --max_tracks. sleap-nn enforces it "
-    "only through local_queues candidates, so it requires that candidates_method."
+    "only through local_queues candidates, which an unset candidates_method "
+    "resolves to beside it."
 )
 
 _PEAK_THRESHOLD_DESCRIPTION = "The minimum confidence for a detected peak."
@@ -215,12 +217,13 @@ class SleapParams(TrackerOpParams, MediaInputParams):
     # resolves an unset candidates method, features and scoring method from the
     # model. The values are no optical flow, fixed-window candidates, keypoint
     # OKS, hungarian matching and a five-frame window. A track cap resolves to
-    # `local_queues` under `predict`, which is why `max_tracks` requires it.
+    # `local_queues` under `predict`, so an unset `candidates_method` resolves
+    # to `local_queues` beside `max_tracks` and to `fixed_window` otherwise.
     tracking: Annotated[bool, Declared(_TRACKING_DESCRIPTION)] = True
     use_flow: Annotated[bool, Declared(_USE_FLOW_DESCRIPTION)] = False
     candidates_method: Annotated[
-        SleapCandidatesMethod, Declared(_CANDIDATES_METHOD_DESCRIPTION)
-    ] = "fixed_window"
+        SleapCandidatesMethod | None, Declared(_CANDIDATES_METHOD_DESCRIPTION)
+    ] = None
     features: Annotated[SleapFeatures, Declared(_FEATURES_DESCRIPTION)] = "keypoints"
     scoring_method: Annotated[
         SleapScoringMethod, Declared(_SCORING_METHOD_DESCRIPTION)
@@ -377,6 +380,23 @@ class SleapParams(TrackerOpParams, MediaInputParams):
             return self
         if self.runtime == "tensorrt":
             _ = sleap_tensorrt_placement(self.device, None)
+        return self
+
+    @model_validator(mode="after")
+    def _candidates_follow_the_track_cap(self) -> Self:
+        """Resolve unset candidates from the track cap.
+
+        sleap-nn enforces ``--max_tracks`` only through ``local_queues``, so an
+        unset ``candidates_method`` becomes ``local_queues`` beside a cap and
+        ``fixed_window`` otherwise. A subclass without ``candidates_method``
+        returns without a verdict, and one without ``max_tracks`` resolves to
+        ``fixed_window``.
+        """
+        if not has_fields(self, "candidates_method"):
+            return self
+        if self.candidates_method is None:
+            capped = has_fields(self, "max_tracks") and self.max_tracks is not None
+            self.candidates_method = "local_queues" if capped else "fixed_window"
         return self
 
     @model_validator(mode="after")

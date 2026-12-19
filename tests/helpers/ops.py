@@ -80,6 +80,7 @@ _RULE_REACHING: dict[str, dict[str, dict[str, object]]] = {
     "export-sleap": {"input_scale_one_model": {"input_scale": 0.5}},
     "sleap": {
         "max_tracks": {"max_tracks": 2, "candidates_method": "local_queues"},
+        "max_tracks_alone": {"max_tracks": 2},
         "input_scale_one_model": {"input_scale": 0.5},
         "exported_runtime": {"runtime": "onnx", "precision": "fp32"},
         "tensorrt_device": {

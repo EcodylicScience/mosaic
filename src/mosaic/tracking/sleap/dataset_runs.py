@@ -715,6 +715,9 @@ def _tracker_args(
         )
     if not params.tracking:
         return None
+    if params.candidates_method is None:
+        msg = "candidates_method is unresolved on validated SleapParams."
+        raise ValueError(msg)
     return SleapTrackerArgs(
         use_flow=params.use_flow,
         candidates_method=params.candidates_method,
