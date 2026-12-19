@@ -1,4 +1,8 @@
-"""A CalMS21 file is parsed once per conversion, however many sequences it holds."""
+"""A CalMS21 file is parsed once to list its sequences and once to convert them.
+
+The listing of a dataset conversion states the entries before its first table. The
+conversion of the file then parses it once for all its sequences.
+"""
 
 from __future__ import annotations
 
@@ -79,7 +83,7 @@ def test_the_table_function_reads_its_file_at_most_once(
     assert len(parses) == 1
 
 
-def test_a_dataset_conversion_parses_each_file_once(
+def test_a_dataset_conversion_parses_each_file_once_to_list_it_and_once_to_convert_it(
     tmp_path: Path, source: Path, parses: list[object]
 ) -> None:
     ds = make_dataset(tmp_path / "ds", save=False, ensure_roots=False)
@@ -92,7 +96,7 @@ def test_a_dataset_conversion_parses_each_file_once(
 
     ds.convert_all_tracks()
 
-    assert len(parses) == 1
+    assert len(parses) == 2
 
 
 def test_a_changed_file_is_read_again(tmp_path: Path, parses: list[object]) -> None:

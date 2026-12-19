@@ -18,6 +18,7 @@ runs on a stepped clock.
 
 from __future__ import annotations
 
+import json
 import sys
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
@@ -1439,11 +1440,10 @@ def test_a_module_that_registers_no_hook_fails_the_commit_loudly(
 # --- a delete racing a conversion attempt -----------------------------------------
 
 
-def test_an_attempt_whose_raw_row_is_removed_before_its_flush_records_no_row_and_the_commit_lists_the_entry(
+def test_an_attempt_whose_raw_row_is_removed_before_its_flush_records_no_row_and_the_commit_accounts_for_the_entry_by_its_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ds, files = sleap_imports(tmp_path, "a", "b")
-    variant = ds.track_conversion_variant(SLEAP_FORMAT)
     _ = enter_attempt_mode(monkeypatch, BATCH)
     before_the_tracks_write(
         monkeypatch,
@@ -1467,6 +1467,7 @@ def test_an_attempt_whose_raw_row_is_removed_before_its_flush_records_no_row_and
     assert snapshot["entries_failed"] == 1
     assert attempt_outcome(snapshot["status"], snapshot["entries_failed"]) == "partial"
     (error,) = entry_error_lines(ds, attempt_id)
+    assert json.loads(error)["key"] == key_of(("g", "a"))
     assert str(files["a"]) in error
     assert "RawRowRemoved" in error
 
@@ -1477,15 +1478,13 @@ def test_an_attempt_whose_raw_row_is_removed_before_its_flush_records_no_row_and
 
     assert ran.outcome.status == "finished"
     assert tracks_sequences(ds) == ["b"]
-    assert dropped_of(ds) == (
-        DroppedEntry(TRACKS_INDEX, variant, ("g", "a"), "row_lost"),
-    )
+    assert dropped_of(ds) == ()
     committed = read_run(run_log_dir(ds.base_dir), COMMIT)
     assert committed is not None
     assert committed["status"] == "finished"
-    assert committed["entries_failed"] == 1
+    assert committed["entries_failed"] == 0
     assert (
-        attempt_outcome(committed["status"], committed["entries_failed"]) == "partial"
+        attempt_outcome(committed["status"], committed["entries_failed"]) == "finished"
     )
 
 

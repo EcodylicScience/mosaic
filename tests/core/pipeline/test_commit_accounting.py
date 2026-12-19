@@ -341,7 +341,6 @@ def test_a_failure_in_one_attempt_accounts_for_an_entry_a_later_attempt_ended_wi
 NO_ROW_REASONS: Final[tuple[NoRowReason, ...]] = (
     "linked",
     "no_input",
-    "nothing_to_write",
 )
 
 
@@ -495,6 +494,113 @@ def test_an_entry_is_judged_in_every_pair_and_listed_for_each_pair_that_lacks_it
     _ = commit(ds, [written])
 
     assert dropped_of(ds) == (lost(OTHER_INDEX, "r", S1, "row_lost"),)
+
+
+def test_a_pair_that_names_the_entries_it_owes_is_judged_over_those_entries_only(
+    ds: Dataset,
+) -> None:
+    _ = expect_entries(ds, [S1, S2])
+    written = attempt(
+        ds,
+        1,
+        lines=[
+            run_id_line(
+                "r",
+                rows_in=[(ENTRY_INDEX, "r"), (OTHER_INDEX, "r")],
+                owed={(OTHER_INDEX, "r"): [S2]},
+            )
+        ],
+        run_id="",
+    )
+
+    _ = commit(ds, [written])
+
+    assert dropped_of(ds) == (
+        lost(OTHER_INDEX, "r", S2, "not_reached"),
+        lost(ENTRY_INDEX, "r", S1, "not_reached"),
+        lost(ENTRY_INDEX, "r", S2, "not_reached"),
+    )
+
+
+def test_a_pair_that_a_record_names_is_judged_over_the_entries_its_declaration_names(
+    ds: Dataset,
+) -> None:
+    _ = expect_entries(ds, [S1, S2])
+    written = attempt(
+        ds,
+        1,
+        [entry_append([S2])],
+        lines=[
+            *rowed(S2),
+            run_id_line(
+                "r", rows_in=[(ENTRY_INDEX, "r")], owed={(ENTRY_INDEX, "r"): [S2]}
+            ),
+        ],
+    )
+
+    ran = commit(ds, [written])
+
+    assert ran.outcome.status == "finished"
+    assert dropped_of(ds) == ()
+
+
+def test_the_declarations_of_a_pair_owe_the_union_of_the_entries_they_name(
+    ds: Dataset,
+) -> None:
+    _ = expect_entries(ds, [S1, S2, S3])
+    first = attempt(
+        ds,
+        1,
+        lines=[
+            run_id_line(
+                "r", rows_in=[(OTHER_INDEX, "r")], owed={(OTHER_INDEX, "r"): [S1]}
+            )
+        ],
+        run_id="",
+    )
+    second = attempt(
+        ds,
+        2,
+        lines=[
+            run_id_line(
+                "r", rows_in=[(OTHER_INDEX, "r")], owed={(OTHER_INDEX, "r"): [S3]}
+            )
+        ],
+        run_id="",
+    )
+
+    _ = commit(ds, [first, second])
+
+    assert dropped_of(ds) == (
+        lost(OTHER_INDEX, "r", S1, "not_reached"),
+        lost(OTHER_INDEX, "r", S3, "not_reached"),
+    )
+
+
+def test_a_declaration_that_names_no_entries_owes_the_pair_over_every_expected_entry(
+    ds: Dataset,
+) -> None:
+    _ = expect_entries(ds, [S1, S2])
+    scoped = attempt(
+        ds,
+        1,
+        lines=[
+            run_id_line(
+                "r", rows_in=[(OTHER_INDEX, "r")], owed={(OTHER_INDEX, "r"): [S1]}
+            )
+        ],
+        run_id="",
+    )
+    whole = attempt(
+        ds, 2, lines=[run_id_line("r", rows_in=[(OTHER_INDEX, "r")])], run_id=""
+    )
+
+    _ = commit(ds, [scoped, whole])
+
+    assert dropped_of(ds) == (
+        lost(OTHER_INDEX, "r", S1, "not_reached"),
+        lost(OTHER_INDEX, "r", S2, "not_reached"),
+    )
 
 
 def test_a_family_of_one_row_per_run_is_not_judged_per_entry(ds: Dataset) -> None:
@@ -875,7 +981,7 @@ def test_a_camera_that_owes_no_row_accounts_for_that_camera_alone(
         ds,
         1,
         [camera_append([FRONT])],
-        lines=[entry_end_line("g__s1/rear", no_row="nothing_to_write")],
+        lines=[entry_end_line("g__s1/rear", no_row="no_input")],
     )
 
     _ = commit(ds, [written])
@@ -890,7 +996,7 @@ def test_the_no_row_of_one_camera_does_not_account_for_another(ds: Dataset) -> N
         ds,
         1,
         [camera_append([TOP])],
-        lines=[entry_end_line("g__s1/rear", no_row="nothing_to_write")],
+        lines=[entry_end_line("g__s1/rear", no_row="no_input")],
     )
 
     _ = commit(ds, [written])
@@ -973,7 +1079,7 @@ def test_a_camera_is_given_the_reason_its_own_label_has_when_it_has_one(
     )
 
 
-def test_a_pair_that_only_a_run_log_declares_is_judged_by_the_entry_alone(
+def test_a_pair_that_only_a_run_log_declares_with_no_family_is_judged_by_the_entry(
     ds: Dataset,
 ) -> None:
     write_cameras(ds, {S1: ["front", "rear"]})
@@ -981,6 +1087,54 @@ def test_a_pair_that_only_a_run_log_declares_is_judged_by_the_entry_alone(
     _ = commit(ds, [other], batch=OTHER_BATCH)
     _ = expect_entries(ds, [S1])
     written = attempt(ds, 1, lines=[run_id_line("r", rows_in=[(CAMERA_INDEX, "r")])])
+
+    _ = commit(ds, [written])
+
+    assert dropped_of(ds) == ()
+
+
+def test_a_pair_that_a_run_log_declares_with_a_camera_family_is_judged_by_camera(
+    ds: Dataset,
+) -> None:
+    write_cameras(ds, {S1: ["front", "rear"]})
+    other = attempt(ds, 2, [camera_append([FRONT])], batch=OTHER_BATCH)
+    _ = commit(ds, [other], batch=OTHER_BATCH)
+    _ = expect_entries(ds, [S1])
+    written = attempt(
+        ds,
+        1,
+        lines=[
+            run_id_line(
+                "r",
+                rows_in=[(CAMERA_INDEX, "r")],
+                families={(CAMERA_INDEX, "r"): "CameraRow"},
+            )
+        ],
+    )
+
+    _ = commit(ds, [written])
+
+    assert dropped_of(ds) == (lost(CAMERA_INDEX, "r", REAR, "not_reached"),)
+
+
+def test_a_pair_declared_with_a_family_that_is_not_keyed_by_camera_is_judged_by_entry(
+    ds: Dataset,
+) -> None:
+    write_cameras(ds, {S1: ["front", "rear"]})
+    other = attempt(ds, 2, [entry_append([S1])], batch=OTHER_BATCH)
+    _ = commit(ds, [other], batch=OTHER_BATCH)
+    _ = expect_entries(ds, [S1])
+    written = attempt(
+        ds,
+        1,
+        lines=[
+            run_id_line(
+                "r",
+                rows_in=[(ENTRY_INDEX, "r")],
+                families={(ENTRY_INDEX, "r"): "EntryRow"},
+            )
+        ],
+    )
 
     _ = commit(ds, [written])
 

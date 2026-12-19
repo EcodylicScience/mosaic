@@ -72,6 +72,7 @@ from mosaic.core.pipeline.tracks_index import (
     read_media_frames,
     rows_in_scope,
     select_variant_rows,
+    tracks_index_path,
     tracks_rows,
     write_tracks_row,
 )
@@ -794,6 +795,10 @@ class AssignIdentitiesOp(Op[AssignIdentitiesParams]):
             )
             variant_root = tracks_variant_root(tracks_root, variant)
             recorded = written_tables(ds, variant)
+            ctx.state_entries(
+                sorted({each.entry for each in scoped}),
+                [(tracks_index_path(ds), variant)],
+            )
             for done, each in enumerate(scoped, start=1):
                 ctx.check_cancel()
                 group, sequence = each.entry

@@ -43,25 +43,32 @@ commit that took the claim, and a build that runs again after a lost link all sk
 **Losses.** A batch records the entries it owes (``expected-entries.json``, read by
 :func:`~mosaic.core.pipeline.expected_entries.read_expected_entries`). Once every
 attempt of the batch is committed, the commit judges each expected entry in every pair
-``(index, run)`` that the batch names: the pairs of the records of every attempt, for
-a row family that writes one row per entry, and the pairs that every ``run_id`` event
-of every attempt declares in ``rows_in``. An entry is accounted for when the final
-index holds its row in a pair, whoever applied it, or when an attempt of the batch
-recorded it as failed (``entry_error``) or as owing no row (``no_row``). The sets are
-unions over every attempt, in any order, so an entry that one attempt failed and a retry
-rowed is rowed. Every other expected entry is listed once for each pair that lacks its
-row, with the reason the batch's run-logs give: ``row_lost`` (an attempt marked it
-``rowed``), ``interrupted`` (the last attempt to start it never ended it),
-``ended_without_row``, ``held`` (an attempt skipped it as held by another execution) or
-``not_reached``. A pair of a family keyed by camera is judged camera by camera: an
-expected entry of two names owes a row at each camera the media index lists for it,
-and is listed at each camera that lacks one, at its three names. An entry of three
-names owes its own camera. A batch that names no pair lists each with an empty index
-and the run that a ``run_id`` event names, and says so on standard error. A record of
-no tasks judges nothing. A key that two entries of a family that refuses key collisions
-share commits neither row. An entry whose key a committed row of another run holds does
-not commit its own, and one whose key a committed row of its own run holds is lost with
-that row, which the commit removes: that is decided as the rows apply, listed by the
+``(index, run)`` that the batch names: the pairs of the records of every attempt, for a
+row family that writes one row per entry, and the pairs that every ``run_id`` event of
+every attempt declares in ``rows_in``. An entry is accounted for when the final index
+holds its row in a pair, whoever applied it, or when an attempt of the batch recorded it
+as failed (``entry_error``) or as owing no row (``no_row``). The sets are unions over
+every attempt, in any order, so an entry that one attempt failed and a retry rowed is
+rowed. Every other expected entry is listed once for each pair that lacks its row, with
+the reason the batch's run-logs give: ``row_lost`` (an attempt marked it ``rowed``),
+``interrupted`` (the last attempt to start it never ended it), ``ended_without_row``,
+``held`` (an attempt skipped it as held by another execution) or ``not_reached``. A pair
+that every declaration of it names with the entries it owes rows for (``entries`` in
+``rows_in``) is judged over the union of those entries only, whether the commit learns
+of the pair from a record or from ``rows_in``. A pair that a declaration names without
+``entries``, or that an attempt records and declares nowhere, is judged over every
+expected entry. A pair of a family keyed by camera is judged camera by camera: an
+expected entry of two names owes a row at each camera the media index lists for it, and
+is listed at each camera that lacks one, at its three names. An entry of three names
+owes its own camera. A pair that a ``run_id`` event declares names its row family
+(``family`` in ``rows_in``), and one that names a family keyed by camera is judged
+camera by camera though no record of it exists; one that names no family is judged per
+entry. A batch that names no pair lists each with an empty index and the
+run that a ``run_id`` event names, and says so on standard error. A record of no tasks
+judges nothing. A key that two entries of a family that refuses key collisions share
+commits neither row. An entry whose key a committed row of another run holds does not
+commit its own, and one whose key a committed row of its own run holds is lost with that
+row, which the commit removes: that is decided as the rows apply, listed by the
 ``committed`` event of the pass with the reason ``collision``, and not listed again for
 its missing row. A loss is decided from the record, the marks and the committed rows,
 never from the content of an output. The last ``committed`` event and the terminal event
@@ -167,7 +174,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar, Final, Literal
 
-from mosaic.core.entry import Entry, make_entry_key
+from mosaic.core.entry import Entry, entry_label, make_entry_key
 from mosaic.core.narrowing import is_object_list
 from mosaic.runlog import (
     TERMINAL_STATUSES,
@@ -276,6 +283,9 @@ CLAIM_NAME: Final = ".commit-claim"
 
 CLAIM_IDLE_SECONDS: Final = 120.0
 """How long the claim lasts without a refresh, before the claim's own minimum."""
+
+type Owed = frozenset[tuple[str, ...]] | None
+"""The entries a pair owes rows for, ``None`` when every expected entry owes one."""
 
 
 class RowsNotVisible(Refusal, RuntimeError):
@@ -1200,19 +1210,23 @@ class _AttemptRead:
         skipped: The run-log lines that did not read.
         run_ids: The runs its ``run_id`` events name, each once, in order.
         declared: The ``(index, run)`` pairs those events declare in ``rows_in``,
-            each once, in order.
+            each once, in order, with the entries it owes rows for, ``None`` for
+            every expected entry.
         trails: What its run-log says of each entry, by the entry's label.
         finished_at: When its last terminal event was written, ``None`` for an
             attempt that wrote none or wrote an unreadable time.
+        declared_by_camera: The declared pairs whose declaration names a row family
+            of one row per camera of an entry.
     """
 
     processes: tuple[_Process, ...]
     ended: bool
     skipped: int
     run_ids: tuple[str, ...]
-    declared: tuple[tuple[str, str], ...]
+    declared: Mapping[tuple[str, str], Owed]
     trails: Mapping[str, _Trail]
     finished_at: datetime | None = None
+    declared_by_camera: frozenset[tuple[str, str]] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
@@ -1245,6 +1259,8 @@ class _Ready:
             belong to a family of one row per entry, and those it declares.
         by_camera: The judged pairs whose records belong to a family of one row per
             camera of an entry.
+        owed: The entries each pair it declares owes rows for, ``None`` for every
+            expected entry.
     """
 
     execution_id: str
@@ -1253,6 +1269,9 @@ class _Ready:
     trails: Mapping[str, _Trail] = field(default_factory=lambda: dict[str, _Trail]())
     judged: frozenset[tuple[str, str]] = frozenset()
     by_camera: frozenset[tuple[str, str]] = frozenset()
+    owed: Mapping[tuple[str, str], Owed] = field(
+        default_factory=lambda: dict[tuple[str, str], Owed]()
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -1402,7 +1421,8 @@ def _read_attempt(
     reported: dict[str, int] = {}
     named: list[str] = []
     run_ids: dict[str, None] = {}
-    declared: dict[tuple[str, str], None] = {}
+    declared: dict[tuple[str, str], Owed] = {}
+    declared_by_camera: set[tuple[str, str]] = set()
     trails: dict[str, _Trail] = {}
     finished_at: datetime | None = None
     for record in log.records:
@@ -1410,7 +1430,10 @@ def _read_attempt(
         if event == "run_id":
             if _text(record, "run_id"):
                 run_ids[_text(record, "run_id")] = None
-            declared.update(dict.fromkeys(_declared_pairs(record)))
+            for declaration in _declared_pairs(record):
+                _widen(declared, declaration.pair, declaration.owed)
+                if declaration.by_camera:
+                    declared_by_camera.add(declaration.pair)
         elif event in {"entry_start", "entry_end", "entry_error"}:
             _note_entry(trails, event, record)
         elif event == "started":
@@ -1448,26 +1471,84 @@ def _read_attempt(
         ended,
         log.skipped,
         tuple(run_ids),
-        tuple(declared),
+        declared,
         trails,
         finished_at,
+        frozenset(declared_by_camera),
     )
 
 
-def _declared_pairs(record: Mapping[str, object]) -> list[tuple[str, str]]:
-    """The ``(index, run)`` pairs that a ``run_id`` event declares in ``rows_in``."""
+@dataclass(frozen=True, slots=True)
+class _Declaration:
+    """One pair of a ``rows_in`` declaration.
+
+    Attributes:
+        pair: The ``(index, run)``.
+        owed: The entries it owes rows for, ``None`` for every expected entry.
+        by_camera: Whether the declaration names a row family of one row per camera
+            of an entry. A declaration that names no family, as an older run-log's,
+            is judged per entry.
+    """
+
+    pair: tuple[str, str]
+    owed: Owed
+    by_camera: bool
+
+
+def _declared_pairs(record: Mapping[str, object]) -> list[_Declaration]:
+    """The pairs that a ``run_id`` event declares in ``rows_in``.
+
+    Each comes with the entries it owes rows for, or ``None`` when the declaration
+    names none and the pair is owed by every expected entry, and with whether its
+    row family is keyed by camera.
+    """
     declared = record.get("rows_in")
     if not is_object_list(declared):
         return []
-    pairs: list[tuple[str, str]] = []
+    pairs: list[_Declaration] = []
     for item in declared:
         if not is_record(item):
             continue
         index = _text(item, "index")
         run_id = _text(item, "run_id")
         if index:
-            pairs.append((index, run_id))
+            family = _text(item, "family")
+            pairs.append(
+                _Declaration(
+                    (index, run_id),
+                    _owed_entries(item.get("entries")),
+                    bool(family) and row_family(family).per_camera,
+                )
+            )
     return pairs
+
+
+def _owed_entries(named: object) -> Owed:
+    """The entries a ``rows_in`` pair owes rows for, ``None`` when it names none."""
+    if not is_object_list(named):
+        return None
+    entries: set[tuple[str, ...]] = set()
+    for item in named:
+        if not is_object_list(item) or not all(isinstance(name, str) for name in item):
+            return None
+        entries.add(tuple(str(name) for name in item))
+    return frozenset(entries)
+
+
+def _widen(
+    known: dict[tuple[str, str], Owed], pair: tuple[str, str], owed: Owed
+) -> None:
+    """Add what *owed* says of *pair* to *known*.
+
+    A pair is owed by the union of the entries its declarations name, and by every
+    expected entry once any declaration of it, or any attempt that only records it,
+    names none.
+    """
+    if pair not in known:
+        known[pair] = owed
+        return
+    held = known[pair]
+    known[pair] = None if held is None or owed is None else held | owed
 
 
 def _note_entry(
@@ -1814,12 +1895,6 @@ def _camera_pairs(files: Sequence[_File]) -> set[tuple[str, str]]:
     }
 
 
-def entry_label(entry: Sequence[str]) -> str:
-    """The label of *entry* in a run-log: its key, and its camera when it has one."""
-    key = make_entry_key(entry[0], entry[1])
-    return f"{key}/{entry[2]}" if len(entry) > 2 and entry[2] else key
-
-
 def _has_row(
     rows: Collection[EntryCells], entry: tuple[str, ...], *, by_camera: bool
 ) -> bool:
@@ -1980,6 +2055,7 @@ class _Commit:
         self.items: dict[str, _Ready] = {}
         self.pairs: set[tuple[str, str]] = set()
         self.by_camera: set[tuple[str, str]] = set()
+        self.owed: dict[tuple[str, str], Owed] = {}
         self.run_ids: dict[str, None] = {}
         self.record: ExpectedEntries | None = None
 
@@ -2337,6 +2413,8 @@ class _Commit:
     def _note_pairs(self, item: _Ready) -> None:
         """Remember the pairs and the runs that the run-log and records of *item* name."""
         self.pairs.update(item.judged)
+        for pair in item.judged:
+            _widen(self.owed, pair, item.owed.get(pair))
         self.by_camera.update(item.by_camera)
         self.run_ids.update(dict.fromkeys(item.run_ids))
 
@@ -2387,7 +2465,10 @@ class _Commit:
         for index, run_id in pairs:
             rows = held[index][run_id]
             by_camera = (index, run_id) in self.by_camera
+            only = self.owed.get((index, run_id))
             for entry in entries:
+                if only is not None and entry not in only and entry[:2] not in only:
+                    continue
                 for owed in self._owed(entry, cameras if by_camera else None):
                     if (
                         self._accounted(accounted, owed)
@@ -2517,7 +2598,8 @@ class _Commit:
             read.run_ids,
             read.trails,
             frozenset(judged),
-            frozenset(_camera_pairs(files)),
+            frozenset(_camera_pairs(files)) | read.declared_by_camera,
+            read.declared,
         )
 
     def _taken(

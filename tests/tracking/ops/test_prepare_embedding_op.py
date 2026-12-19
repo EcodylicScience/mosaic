@@ -57,6 +57,9 @@ from tests.helpers import (
     ReadbackRecord,
     StubInstance,
     StubSavedLabels,
+    assert_judged_by_nothing,
+    execution_id,
+    in_a_batch,
     install_fake_sleap,
     install_fake_tool_python,
     logged_events,
@@ -1008,3 +1011,17 @@ def test_each_source_starts_a_shard_and_numbers_continue() -> None:
     )
 
     assert planned == [(0, 0), (), (1,)]
+
+
+ATTEMPT = execution_id(95)
+
+
+@pytest.mark.usefixtures("on_a_local_disk")
+def test_a_run_in_a_batch_of_one_is_judged_by_nothing(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    in_a_batch(monkeypatch, ATTEMPT)
+
+    _ = _prepare(world, execution_id=ATTEMPT)
+
+    assert_judged_by_nothing(world.ds.base_dir, ATTEMPT)

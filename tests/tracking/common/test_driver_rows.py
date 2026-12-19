@@ -23,7 +23,7 @@ from mosaic.core.pipeline.index_commit import ROWS_BATCH_VARIABLE
 from mosaic.core.pipeline.job import JobContext, job_context
 from mosaic.core.pipeline.rows_file import Append, Finish, IndexMutation, VariantParams
 from mosaic.core.pipeline.run_log import read_runs, run_log_dir
-from mosaic.runlog import EntryMeasure
+from mosaic.runlog import EntryMeasure, NoRowReason
 from mosaic.tracking.common.driver import EntryJob, run_tracker
 from mosaic.tracking.common.index import tracker_index, tracker_index_path
 from mosaic.tracking.common.mint import MintedRun
@@ -71,6 +71,7 @@ def _run(
         minted=minted,
         work_items=WorkItems(items=items),
         index=tracker_index(tracker_index_path(ds, "trex"), TRexIndexRow),
+        convert_to_tracks=True,
         run_entry=run_entry,
     )
 
@@ -130,6 +131,7 @@ def test_a_run_minted_before_its_attempt_cannot_run_inside_an_open_one(
                 minted=minted,
                 work_items=WorkItems(items=()),
                 index=tracker_index(tracker_index_path(ds, "trex"), TRexIndexRow),
+                convert_to_tracks=True,
                 run_entry=_row_of,
                 ctx=open_job,
             )
@@ -177,7 +179,7 @@ def test_an_attempt_records_one_append_per_entry_and_one_finish_that_names_them(
     assert finish.entries == (("g", "s1"), ("g", "s2"), ("g", "s3"))
 
 
-def test_an_entry_is_marked_rowed_only_after_its_row_is_recorded(
+def test_an_entry_is_marked_rowed_once_its_table_is_published_and_before_its_row(
     tmp_path: Path, attempt: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ds = make_dataset(tmp_path)
@@ -192,20 +194,24 @@ def test_an_entry_is_marked_rowed_only_after_its_row_is_recorded(
         measure: EntryMeasure | None,
         *,
         rowed: bool = False,
+        held_by: str = "",
+        no_row: NoRowReason | None = None,
     ) -> None:
         if rowed:
             recorded_when_marked[key] = _appended_sequences(
                 recorded_mutations(ds.base_dir, attempt)
             )
-        marks(self, done, total, key, measure, rowed=rowed)
+        marks(
+            self, done, total, key, measure, rowed=rowed, held_by=held_by, no_row=no_row
+        )
 
     monkeypatch.setattr(JobContext, "entry_ended", spy)
 
     _run(ds, 2, _row_of)
 
     assert recorded_when_marked == {
-        make_entry_key("g", "s1"): ["s1"],
-        make_entry_key("g", "s2"): ["s1", "s2"],
+        make_entry_key("g", "s1"): [],
+        make_entry_key("g", "s2"): ["s1"],
     }
     (snap,) = read_runs(run_log_dir(ds.base_dir))
     assert rowed_entries(ds.base_dir, snap["execution_id"]) == {
@@ -294,6 +300,7 @@ run_tracker(
     minted=minted,
     work_items=WorkItems(items=items),
     index=tracker_index(tracker_index_path(ds, "trex"), TRexIndexRow),
+    convert_to_tracks=True,
     run_entry=run_entry,
 )
 """

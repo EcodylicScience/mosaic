@@ -11,6 +11,7 @@ from typer.testing import CliRunner
 from mosaic.cli import app
 import mosaic.core.pipeline.parallelism as parallelism
 from mosaic.core.dataset import ConversionOutcome, Dataset
+from mosaic.core.entry import make_entry_key
 from mosaic.core.pipeline.parallelism import ParallelSettings
 from mosaic.core.pipeline.tracks_index import read_tracks_index
 from mosaic.core.selections import save_selection
@@ -145,7 +146,8 @@ def test_convert_tracks_reports_partial_and_exits_zero_when_some_entries_convert
     assert payload["status"] == "partial"
     assert (payload["converted"], payload["failed"]) == (1, 1)
     (failure,) = payload["failed_entries"]
-    assert failure["key"] == str(ds.base_dir / "raw" / "bad_fish0.npz")
+    assert failure["key"] == make_entry_key("", "bad")
+    assert failure["source"] == str(ds.base_dir / "raw" / "bad_fish0.npz")
     assert failure["entry"] == {"group": "", "sequence": "bad"}
     assert failure["error"]
 
@@ -190,10 +192,14 @@ def test_convert_tracks_names_each_failed_file_in_raw_index_order(
 
     failures = failed_entries(payload)
     assert payload["failed"] == len(failures) == 2
-    named = [Path(str(failure["key"])).name for failure in failures]
+    named = [Path(str(failure["source"])).name for failure in failures]
     order = [Path(row["abs_path"]).name for row in ds.read_tracks_raw_index()]
     assert sorted(named) == ["a_fish0.npz", "b_fish0.npz"]
     assert named == sorted(named, key=order.index)
+    assert sorted(str(failure["key"]) for failure in failures) == [
+        make_entry_key("", "a"),
+        make_entry_key("", "b"),
+    ]
 
 
 class _Stopped(Exception):

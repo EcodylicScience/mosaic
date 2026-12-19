@@ -299,14 +299,23 @@ def failure_json(failure: ConversionFailure) -> dict[str, object]:
     """One failed file, sequence or entry of a conversion, as the commands report it.
 
     The ``entry`` is ``{"group": ..., "sequence": ...}``, or ``null`` for a failure
-    that did not reach an entry.
+    that did not reach an entry. ``key`` is the entry's key, or the raw file's path
+    for a failure that reached no entry, and ``source`` is the raw file, present when
+    the failure is of one.
     """
     entry = (
         None
         if failure.entry is None
         else {"group": failure.entry[0], "sequence": failure.entry[1]}
     )
-    return {"key": failure.key, "entry": entry, "error": failure.error}
+    found: dict[str, object] = {
+        "key": failure.key,
+        "entry": entry,
+        "error": failure.error,
+    }
+    if failure.source is not None:
+        found["source"] = failure.source
+    return found
 
 
 def fail_classified(

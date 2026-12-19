@@ -33,8 +33,10 @@ from mosaic.core.annotations.pose_predictions import (
 from mosaic.core.dataset import Dataset
 from mosaic.core.entry import Entry, make_entry_key
 from mosaic.core.manifest import DatasetLink
+from mosaic.core.pipeline.expected_entries import read_expected_entries
 from mosaic.core.pipeline.graph import Recipe, plan_pipeline
 from mosaic.core.pipeline.identity_scheme import MARKER_NAME, read_identity_scheme
+from mosaic.core.pipeline.index_commit import index_from_root
 from mosaic.core.pipeline.index_csv import index_records
 from mosaic.core.pipeline.inventory.model import FramePredictionsRef
 from mosaic.core.pipeline.job import Cancelled, CancelToken, JobContext, job_context
@@ -59,7 +61,14 @@ from mosaic.core.pipeline.rows_file import Finish
 from mosaic.core.pipeline.run import AllEntriesFailed
 from mosaic.core.pipeline.subprocess_util import ProcessCancelled
 from mosaic.core.scope import Scope
-from mosaic.runlog import RunLogSnapshot, read_run, run_log_dir
+from mosaic.runlog import (
+    DroppedEntry,
+    RunLogSnapshot,
+    batch_commit_state,
+    commit_execution_id,
+    read_run,
+    run_log_dir,
+)
 from mosaic.tracking import register_ops
 from mosaic.tracking.common.ultralytics_env import UnsupportedModelError
 from mosaic.tracking.external.runner.ultralytics_protocol import ProbeResponse
@@ -74,7 +83,10 @@ from mosaic.tracking.frame_predictions.errors import (
     PredictFramesNotFound,
     PredictFramesUnavailable,
 )
-from mosaic.tracking.frame_predictions.index import prediction_kind_root
+from mosaic.tracking.frame_predictions.index import (
+    prediction_index_path,
+    prediction_kind_root,
+)
 from mosaic.tracking.frame_predictions.params import PredictFramesParams
 from mosaic.tracking.frame_predictions.read import (
     list_prediction_runs,
@@ -93,13 +105,24 @@ from tests.helpers import (
     assert_attempt_matches_shared,
     FakeLitposeFrames,
     FakeSleapFrames,
+    Killed,
     LitposeSnippetRun,
     SleapTrackCall,
+    commit,
+    declared_entries,
+    declared_families,
+    declared_pairs,
+    end_as_killed,
+    ended_entries_of,
     ended_held,
     enter_attempt_mode,
     entry_error_lines,
+    execution_id,
+    expect_entries,
+    expected_record_path,
     fake_tool_probe,
     holder_on_disk,
+    in_a_batch,
     install_fake_litpose_frames,
     install_fake_point_probe,
     install_fake_pose_probe,
@@ -112,8 +135,10 @@ from tests.helpers import (
     rowed_entries,
     sleap_instance,
     taken_by_another_process,
+    terminal_of,
     ultralytics_probe_response,
     wait_for,
+    write_cameras,
     write_frames_run,
     write_litpose_model,
     write_sleap_model,
@@ -1997,3 +2022,148 @@ def test_every_held_claim_is_refreshed_while_the_tool_prints_nothing(
     _ = _run(ds)
 
     assert renewed == [True]
+
+
+# --- the entries a run owes ----------------------------------------------------------
+
+ATTEMPT: Final = execution_id(93)
+SPLIT: Final = f"{ATTEMPT}.s"
+"""The batch of a split plan, which no attempt carries as its own name."""
+COMMIT: Final = commit_execution_id(ATTEMPT)
+OTHER: Final[Entry] = ("", "other")
+
+local_disk = pytest.mark.usefixtures("on_a_local_disk")
+
+
+def _predictions_pair(ds: Dataset, run_id: str) -> tuple[str, str]:
+    """The index and run in which a batch judges the cameras of a prediction run."""
+    return (index_from_root(ds.base_dir, prediction_index_path(ds, KIND)), run_id)
+
+
+@local_disk
+def test_a_run_in_a_batch_of_one_states_its_entries_and_its_predictions_pair(
+    ds: Dataset, fake_pose: FakeAdapter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    in_a_batch(monkeypatch, ATTEMPT)
+
+    run_id = _run(ds, execution_id=ATTEMPT)
+
+    found = read_expected_entries(ds.base_dir, ATTEMPT)
+    assert found is not None
+    assert found.tasks == {"": (S1, S2)}
+    pair = _predictions_pair(ds, run_id)
+    assert declared_pairs(ds.base_dir, ATTEMPT) == [[pair]]
+    assert declared_entries(ds.base_dir, ATTEMPT) == {pair: None}
+    assert declared_families(ds.base_dir, ATTEMPT) == {pair: "FramePredictionsRow"}
+    assert terminal_of(ds.base_dir, ATTEMPT)["commit"] == "finished"
+    state = batch_commit_state(ds.base_dir, ATTEMPT)
+    assert (state.status, state.entries_dropped) == ("committed", ())
+    assert terminal_of(ds.base_dir, COMMIT)["expected"] == {
+        "count": 2,
+        "in": [{"index": pair[0], "run_id": pair[1]}],
+    }
+
+
+@local_disk
+def test_a_scoped_entry_the_extraction_lacks_ends_with_no_input(
+    ds: Dataset, fake_pose: FakeAdapter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    in_a_batch(monkeypatch, ATTEMPT)
+
+    _ = _run(ds, entries=[S1, S2, OTHER], execution_id=ATTEMPT)
+
+    found = read_expected_entries(ds.base_dir, ATTEMPT)
+    assert found is not None
+    assert found.tasks == {"": (OTHER, S1, S2)}
+    ended = ended_entries_of(ds.base_dir, ATTEMPT)
+    assert ended["other"]["no_row"] == "no_input"
+    assert "rowed" not in ended["other"]
+    state = batch_commit_state(ds.base_dir, ATTEMPT)
+    assert (state.status, state.entries_dropped) == ("committed", ())
+
+
+@local_disk
+def test_a_camera_the_media_lists_and_the_extraction_lacks_is_owed_no_row(
+    ds: Dataset, fake_pose: FakeAdapter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _extract(ds, TWO_CAMERAS, camera="cam1")
+    write_cameras(ds, {TWO_CAMERAS: ["cam1", "cam2"]})
+    in_a_batch(monkeypatch, ATTEMPT)
+
+    run_id = _run(ds, entries=[TWO_CAMERAS], execution_id=ATTEMPT)
+
+    found = read_expected_entries(ds.base_dir, ATTEMPT)
+    assert found is not None
+    assert found.tasks == {"": (TWO_CAMERAS,)}
+    ended = ended_entries_of(ds.base_dir, ATTEMPT)
+    assert ended["g__s3/cam2"]["no_row"] == "no_input"
+    assert [row["camera"] for row in _rows(ds, run_id)] == ["cam1"]
+    state = batch_commit_state(ds.base_dir, ATTEMPT)
+    assert (state.status, state.entries_dropped) == ("committed", ())
+
+
+@local_disk
+def test_an_attempt_of_a_split_batch_adopts_the_record_and_declares_its_pair(
+    ds: Dataset, fake_pose: FakeAdapter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _ = expect_entries(ds, [S1, S2], batch=SPLIT)
+    held = expected_record_path(ds.base_dir, SPLIT).read_bytes()
+    in_a_batch(monkeypatch, SPLIT)
+
+    run_id = _run(ds, execution_id=ATTEMPT)
+
+    assert expected_record_path(ds.base_dir, SPLIT).read_bytes() == held
+    assert read_expected_entries(ds.base_dir, ATTEMPT) is None
+    assert declared_pairs(ds.base_dir, ATTEMPT) == [[_predictions_pair(ds, run_id)]]
+    assert "commit" not in terminal_of(ds.base_dir, ATTEMPT)
+    ran = commit(ds, [ATTEMPT], batch=SPLIT)
+    assert (ran.outcome.status, ran.outcome.entries_dropped) == ("finished", ())
+
+
+@local_disk
+def test_an_entry_the_record_lacks_is_still_predicted(
+    ds: Dataset, fake_pose: FakeAdapter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _ = expect_entries(ds, [S1], batch=SPLIT)
+    in_a_batch(monkeypatch, SPLIT)
+
+    _ = _run(ds, execution_id=ATTEMPT)
+
+    assert rowed_entries(ds.base_dir, ATTEMPT) == {"s1": True, "s2": True}
+
+
+@local_disk
+def test_a_run_killed_before_any_row_is_judged_by_its_declared_pair_camera_by_camera(
+    ds: Dataset, fake_pose: FakeAdapter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _extract(ds, TWO_CAMERAS, camera="cam1")
+    _extract(ds, TWO_CAMERAS, camera="cam2")
+    write_cameras(ds, {TWO_CAMERAS: ["cam1", "cam2"]})
+    _ = expect_entries(ds, [TWO_CAMERAS], batch=SPLIT)
+    in_a_batch(monkeypatch, SPLIT)
+
+    def killed(_call: AdapterCall) -> None:
+        raise Killed
+
+    fake_pose.during = killed
+
+    with pytest.raises(Killed):
+        _ = _run(ds, entries=[TWO_CAMERAS], execution_id=ATTEMPT)
+
+    end_as_killed(ds.base_dir, ATTEMPT)
+    (pair,) = declared_pairs(ds.base_dir, ATTEMPT)[0]
+    ran = commit(ds, [ATTEMPT], batch=SPLIT)
+    assert ran.outcome.status == "finished"
+    assert set(ran.outcome.entries_dropped) == {
+        DroppedEntry(*pair, ("g", "s3", "cam1"), "not_reached"),
+        DroppedEntry(*pair, ("g", "s3", "cam2"), "not_reached"),
+    }
+
+
+def test_a_run_outside_a_batch_states_nothing(
+    ds: Dataset, fake_pose: FakeAdapter
+) -> None:
+    _ = _run(ds, execution_id=ATTEMPT)
+
+    assert read_expected_entries(ds.base_dir, ATTEMPT) is None
+    assert declared_pairs(ds.base_dir, ATTEMPT) == []

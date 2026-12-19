@@ -1013,6 +1013,7 @@ class PrepareEmbeddingDataOp(Op[PrepareEmbeddingDataParams]):
         ensure_models_root(ds)
         run_id = self.plan_identity(ds, params, scope).run_id
         ctx.set_run_id(run_id)
+        ctx.expect_entries(None)
         _refuse_shared_recordings(ds, params)
         if not overwrite:
             consumed = _reusable_predictions(ds, self.kind, run_id)

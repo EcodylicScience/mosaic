@@ -26,6 +26,7 @@ from typing import (
     Final,
     Iterable,
     Mapping,
+    NamedTuple,
     Optional,
     Tuple,
     TypeGuard,
@@ -2313,17 +2314,19 @@ class ConversionFailure:
     """One raw file, sequence or entry that a conversion did not convert.
 
     Attributes:
-        key: What the failure is recorded under: the raw file's path, or the key of
-            a sequence or an entry.
+        key: What the failure is recorded under: the key of the entry it belongs
+            to, or the raw file's path when it reached none.
         error: The error text.
         entry: The ``(group, sequence)`` entry the failure belongs to, when the
             conversion had reached one. A file that failed before it named an entry
             has none.
+        source: The raw file that failed, when the failure is of one.
     """
 
     key: str
     error: str
     entry: Entry | None = None
+    source: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -2690,6 +2693,84 @@ def raw_row_cells(row: pd.Series) -> tuple[str, str]:
     its file holds several, which the converter lists.
     """
     return text_cell(row.get("group", "")), text_cell(row.get("sequence", ""))
+
+
+def _file_failure(
+    entry: Entry | None, source: Path | str, error: Exception
+) -> EntryFailure:
+    """Capture *error* of the raw file *source* under the label of the entry it names.
+
+    A failure of a file that names one entry is that entry's, and an entry is
+    accounted for by the label of its error alone. A file that names no single
+    entry fails under its path. Call it from the ``except`` block that caught
+    *error*.
+
+    Args:
+        entry: The ``(group, sequence)`` the file names, ``None`` when it names none.
+        source: The raw file.
+        error: The exception caught.
+    """
+    if entry is None:
+        return EntryFailure.capture(str(source), error)
+    error.add_note(f"raw file: {source}")
+    return EntryFailure.capture(make_entry_key(*entry), error)
+
+
+class ListedSequence(NamedTuple):
+    """One sequence of a raw file that holds several, as its converter lists it.
+
+    Attributes:
+        infile_group: The group the file records for the sequence, ``""`` when
+            it records none.
+        group: The group the entry is filed under, by the ``group_from`` policy.
+        sequence: The sequence.
+    """
+
+    infile_group: str
+    group: str
+    sequence: str
+
+    @property
+    def entry(self) -> Entry:
+        """The ``(group, sequence)`` entry the sequence converts into."""
+        return (self.group, self.sequence)
+
+
+def _listed_sequences(
+    converter: TrackConverter[Any],
+    path: Path,
+    group_cell: str,
+    group_from: str | None,
+    scope: Scope | None,
+) -> list[ListedSequence]:
+    """The sequences of the raw file at *path* that a conversion under *scope* reads.
+
+    The one listing that converting such a file and stating its entries both use,
+    so the entries a batch owes are the entries the conversion produces.
+
+    Args:
+        converter: The converter of the file's format, which enumerates it.
+        path: The raw file.
+        group_cell: The group of the file's raw row, ``""`` when blank.
+        group_from: The ``group_from`` policy that files each sequence.
+        scope: Leaves out the sequences it does not select. ``None`` keeps all.
+
+    Raises:
+        ValueError: The converter lists no sequence of the file.
+    """
+    pairs = converter.enumerate_sequences(path)
+    if not pairs:
+        raise ValueError(f"No (group, sequence) pairs enumerated for {path}")
+    fixed_group = _file_entry_group(group_cell, group_from)
+    selected = None if scope is None else scope.selecting()
+    found: list[ListedSequence] = []
+    for group, sequence in pairs:
+        infile_group = group or ""
+        filed_under = infile_group if fixed_group is None else fixed_group
+        if selected is not None and not selected((filed_under, sequence)):
+            continue
+        found.append(ListedSequence(infile_group, filed_under, sequence))
+    return found
 
 
 def _file_entry_group(group_cell: str, group_from: str | None) -> str | None:
@@ -12757,7 +12838,16 @@ class Dataset:
             raise
         except Exception as exc:
             path = str(raw_row.get("abs_path"))
-            outcome.failure = EntryFailure.capture(path, exc)
+            group, sequence = raw_row_cells(raw_row)
+            outcome.failure = _file_failure(
+                outcome.covered[-1]
+                if outcome.covered
+                else (group, sequence)
+                if sequence
+                else None,
+                path,
+                exc,
+            )
             outcome.warning = f"[WARN] convert failed for {path}: {exc}"
         return outcome
 
@@ -12859,29 +12949,16 @@ class Dataset:
         if (not seq_value) and converter.enumerable:
             # policy: 'filename' (default), 'infile', 'both'
             policy = str(params.get("group_from", _GROUP_FROM_DEFAULT))
-            fixed_group = _file_entry_group(group_value, policy)
-
-            pairs = converter.enumerate_sequences(src_path)
-            if not pairs:
-                raise ValueError(
-                    f"No (group, sequence) pairs enumerated for {src_path}"
-                )
             # The file's frame count, asked when the first table is staged and
             # shared by every sequence after it.
             frames_asked = False
             file_frames_read: int | None = None
-            selected = None if scope is None else scope.selecting()
-            for g, s in pairs:
-                # canonical (with '/')
-                canon_seq = s
-                # decide output group by policy
-                canon_group_infile = g or ""
-                out_group_canon = (
-                    canon_group_infile if fixed_group is None else fixed_group
-                )
-                if selected is not None and not selected((out_group_canon, canon_seq)):
-                    continue
-
+            for listed in _listed_sequences(
+                converter, src_path, group_value, policy, scope
+            ):
+                canon_seq = listed.sequence
+                canon_group_infile = listed.infile_group
+                out_group_canon = listed.group
                 outcome.covered.append((out_group_canon, canon_seq))
                 # The output path: make_entry_key does the safe-name encoding.
                 entry_key = make_entry_key(out_group_canon, canon_seq)
@@ -13225,6 +13302,8 @@ class Dataset:
         on_resources: ResourceReporter | None = None,
         execution_id: str | None = None,
         on_entry_rowed: Callable[[str], None] | None = None,
+        on_expected: Callable[[Sequence[Entry], Mapping[str, Sequence[Entry]]], None]
+        | None = None,
     ) -> ConversionOutcome:
         """
         Convert all raw track files (from tracks_raw/index.csv) to standard T-Rex-like parquet files.
@@ -13296,6 +13375,13 @@ class Dataset:
                 every staged table that no attempt owns.
             on_entry_rowed: Called with the entry key of each table as it is handed
                 to the committer that writes its row, in the order of the raw index.
+            on_expected: Called once, as ``on_expected(entries, corrections)``, before
+                any table is written. *entries* are the sorted entries the raw rows
+                name, those of a file that names no sequence listed by its
+                converter, as its conversion lists them. A file whose listing
+                fails names none, and fails under its path. *corrections* maps the
+                variant of each promoted correction to the sorted entries that
+                correction covers.
         """
         raw_idx = self.get_root("tracks_raw") / "index.csv"
         if not raw_idx.exists():
@@ -13348,6 +13434,7 @@ class Dataset:
             ]
         total = int(len(df))
         handled = 0
+        stated, corrections = self._stated_track_entries(df, params, group_from, scope)
 
         def advance(count: int) -> None:
             nonlocal handled
@@ -13433,7 +13520,12 @@ class Dataset:
         settings = parallel or ParallelSettings()
         works: dict[int, _TrackWork] = {}
         committer = TableCommitter(
-            self, overwrite=overwrite, on_entry_rowed=on_entry_rowed
+            self,
+            overwrite=overwrite,
+            on_entry_rowed=on_entry_rowed,
+            on_expected=None
+            if on_expected is None
+            else lambda entries: on_expected(entries, corrections),
         )
         # The rows that convert get the digests they lack, and every entry's
         # composition is composed from the rows with them. Currency is judged and
@@ -13491,7 +13583,10 @@ class Dataset:
                 )
                 failures.append(
                     ConversionFailure(
-                        key=failure.key, error=str(failure.error), entry=entry
+                        key=failure.key,
+                        error=str(failure.error),
+                        entry=entry,
+                        source=str(self.resolve_path(work.path)),
                     )
                 )
                 unconverted.add(make_entry_key(*entry))
@@ -13504,6 +13599,7 @@ class Dataset:
                         key=result.failure.key,
                         error=str(result.failure.error),
                         entry=result.failed_entry,
+                        source=str(self.resolve_path(work.path)),
                     )
                 )
                 if result.failed_entry is not None:
@@ -13528,6 +13624,7 @@ class Dataset:
             cancel_check=cancel_check,
         )
         ref = dataset_ref(self, settings.mode)
+        committer.expect(stated)
         try:
             for index, work in enumerate(
                 self._track_conversion_work(
@@ -13595,6 +13692,60 @@ class Dataset:
                 file=sys.stderr,
             )
         return outcome
+
+    def _stated_track_entries(
+        self,
+        df: pd.DataFrame,
+        params: dict[str, object] | None,
+        group_from: str,
+        scope: Scope | None,
+    ) -> tuple[set[Entry], dict[str, list[Entry]]]:
+        """The entries that converting the raw rows of *df* produces, before it runs.
+
+        A row that names its sequence names its entry. A file that names none and
+        whose converter enumerates sequences is listed by the listing its
+        conversion uses (:func:`_listed_sequences`), so the two cannot differ. A
+        file whose listing fails, and a row of another kind that names no
+        sequence, name no entry.
+
+        Returns:
+            Every entry, and for the variant of each promoted correction the sorted
+            entries that correction covers.
+        """
+        stated: set[Entry] = set()
+        corrections: dict[str, set[Entry]] = {}
+        for _, row in df.iterrows():
+            group, sequence = raw_row_cells(row)
+            found: list[Entry] = []
+            if sequence:
+                found.append((group, sequence))
+            else:
+                src_format = text_cell(row["src_format"])
+                try:
+                    converter = get_track_converter(src_format)
+                    if converter.enumerable:
+                        listed = _listed_sequences(
+                            converter,
+                            self.resolve_path(row["abs_path"]),
+                            group,
+                            group_from,
+                            scope,
+                        )
+                        found.extend(each.entry for each in listed)
+                except Exception:
+                    # Converting the file reports the failure under its path.
+                    continue
+            stated.update(found)
+            revision = int(row[_CORRECTION_COL])
+            if revision:
+                variant = self._row_variant(
+                    text_cell(row["src_format"]), params, revision
+                )
+                if variant is not None:
+                    corrections.setdefault(variant, set()).update(found)
+        return stated, {
+            variant: sorted(entries) for variant, entries in corrections.items()
+        }
 
     def conversion_facts(
         self,
@@ -13986,7 +14137,9 @@ class Dataset:
                 # success over a dataset quietly missing this sequence.
                 raise
             except Exception as e:
-                outcome.failure = EntryFailure.capture(str(src_path), e)
+                outcome.failure = _file_failure(
+                    (text_cell(group), text_cell(sequence)), src_path, e
+                )
                 outcome.warning = (
                     f"[WARN] convert failed for {src_path}: {e}; "
                     f"skipping sequence ({group}, {sequence})"
@@ -14008,8 +14161,8 @@ class Dataset:
                 ),
             )
         except ValueError as e:
-            outcome.failure = EntryFailure.capture(
-                str(self.resolve_path(first_row["abs_path"])), e
+            outcome.failure = _file_failure(
+                merged_entry, self.resolve_path(first_row["abs_path"]), e
             )
             outcome.warning = f"[WARN] convert failed for ({group}, {sequence}): {e}"
             return outcome
@@ -14074,6 +14227,7 @@ class Dataset:
         tracks_run_id: str | None = None,
         on_failure: Callable[[str, BaseException], None] | None = None,
         on_entry_rowed: Callable[[str], None] | None = None,
+        on_expected: Callable[[Sequence[Entry]], None] | None = None,
         **kwargs: object,
     ) -> LabelConversionOutcome:
         """
@@ -14113,6 +14267,10 @@ class Dataset:
                 error.
             on_entry_rowed: Called with the entry key of each entry whose label file is
                 written, before its row is.
+            on_expected: Called once, with the sorted entries the raw files hold,
+                those kept as current and those that fail for want of tracks
+                included, after every file is converted and before the first label
+                file is written.
             **kwargs: Passed to converter (e.g., group_from, fps, etc.)
 
         Returns:
@@ -14211,6 +14369,7 @@ class Dataset:
         # A file with no entry leaves no row, so the variant records it.
         parsed: set[str] = set()
         empty: dict[str, str] = {}
+        produced: set[Entry] = set()
         total = int(len(df_raw))
         # A file counts as converted only when the index holds its row: a write
         # that stopped between the file and its row leaves a file to convert again.
@@ -14261,6 +14420,7 @@ class Dataset:
             empty[stored_source] = source_md5
             for entry in entries:
                 _ = empty.pop(stored_source, None)
+                produced.add((entry.group, entry.sequence))
                 key = make_entry_key(entry.group, entry.sequence)
                 # One row records one source, so an entry that two files produce
                 # would be rewritten from each in turn.
@@ -14348,6 +14508,8 @@ class Dataset:
             )
             pending.append((entry, payload, out_path, src_path, source_md5))
 
+        if on_expected is not None:
+            on_expected(sorted(produced))
         for entry, payload, out_path, src_path, source_md5 in pending:
             atomic_savez(out_path, **dict(payload))
             if on_entry_rowed is not None:

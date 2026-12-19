@@ -1185,6 +1185,7 @@ class PreprocessOp(Op[PreprocessParams]):
         run_id = self.plan_identity(ds, params, scope).run_id
         ctx.set_run_id(run_id)
         entries = sorted(scope.entries)
+        ctx.state_entries(entries, [(media_variant_index_path(ds), run_id)])
         ctx.set_total(len(entries))
         if params.codec == "h264":
             require_encoder(

@@ -1161,6 +1161,7 @@ class ScorePredictionsOp(Op[ScorePredictionsParams]):
         _ = scope
         inputs, run_id = self._identified(ds, params, require_data=False)
         ctx.set_run_id(run_id)
+        ctx.expect_entries(None)
         if not overwrite and _already_scored(ds, run_id):
             ctx.cache_hit()
             return run_id

@@ -592,6 +592,7 @@ class TranscodeOp(Op[TranscodeParams]):
         # re-probed fails here rather than half way through.
         run_id = self.plan_identity(ds, params, scope).run_id
         ctx.set_run_id(run_id)
+        ctx.expect_entries(None)
 
         encoding = (
             ANALYSIS_ENCODING if params.target == "analysis" else PLAYBACK_ENCODING

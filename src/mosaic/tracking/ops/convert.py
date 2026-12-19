@@ -282,6 +282,7 @@ class ConvertPointsOp(Op[ConvertPointsParams]):
 
         run_id = self.plan_identity(ds, params, scope).run_id
         ctx.set_run_id(run_id)
+        ctx.expect_entries(None)
         out = model_run_root(ds, self.kind, run_id)
         data_yaml = out / "data.yaml"
 

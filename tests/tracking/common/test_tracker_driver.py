@@ -77,6 +77,7 @@ def test_a_run_that_skips_every_entry_ends_at_its_total(tmp_path: Path) -> None:
         minted=minted,
         work_items=WorkItems(items=tuple(items)),
         index=tracker_index(tracker_index_path(ds, "trex"), TRexIndexRow),
+        convert_to_tracks=True,
         run_entry=_never_run,
     )
 
@@ -119,6 +120,7 @@ def _run_two_entries(
         minted=minted,
         work_items=WorkItems(items=items),
         index=tracker_index(tracker_index_path(ds, "trex"), TRexIndexRow),
+        convert_to_tracks=True,
         run_entry=run_entry,
         cancel_token=cancel_token,
     )

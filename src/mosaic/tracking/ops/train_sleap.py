@@ -1267,6 +1267,7 @@ class TrainSleapOp(Op[TrainSleapParams]):
             ds, params, labels_path, base_configuration, require_data=False
         ).run_id
         ctx.set_run_id(run_id)
+        ctx.expect_entries(None)
         if not overwrite and linked_training_complete(ds, self.kind, run_id):
             print(f"[{self.kind}] {run_id} already trained; reusing it.")
             ctx.cache_hit()

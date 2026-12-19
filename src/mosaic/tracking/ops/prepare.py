@@ -1000,6 +1000,7 @@ class PrepareTrainingDataOp(Op[PrepareTrainingDataParams]):
         run_id = self.plan_identity(ds, params, scope).run_id
         sets = resolve_keypoint_sets(ds, params.sets, kind=self.kind)
         ctx.set_run_id(run_id)
+        ctx.expect_entries(None)
         out = model_run_root(ds, self.kind, run_id)
         data_yaml = out / "data.yaml"
 

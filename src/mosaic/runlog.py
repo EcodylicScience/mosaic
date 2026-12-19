@@ -1298,7 +1298,8 @@ class JsonlRunLog:
         Args:
             run_id: The run the attempt computes.
             rows_in: The pairs the attempt owes per-entry rows in, each
-                ``{"index", "run_id", "generation"}``, written as ``rows_in`` only
+                ``{"index", "run_id", "generation"}`` and, for a pair that only some
+                entries owe rows in, ``"entries"``, written as ``rows_in`` only
                 when given. ``generation`` is -1 when the writing host listed no
                 record of the index, which every committed generation follows. A
                 reader that predates the field folds the event as before.
@@ -2351,12 +2352,12 @@ def read_run(run_dir: Path | str, execution_id: str) -> RunLogSnapshot | None:
     return reduce_run_log(Path(run_dir) / f"{execution_id}.jsonl")
 
 
-type NoRowReason = Literal["linked", "no_input", "nothing_to_write"]
+type NoRowReason = Literal["linked", "no_input"]
 """Why an attempt owes no row for an entry it ended.
 
-``linked`` is an entry served by a linked output, ``no_input`` one the scope selects
-and no input row exists for, and ``nothing_to_write`` one whose selection or
-extraction came out empty. The entry's ``entry_end`` records it as ``no_row``.
+``linked`` is an entry served by a linked output, and ``no_input`` one the scope
+selects and no input row exists for. The entry's ``entry_end`` records the reason as
+``no_row``.
 """
 
 type InlineCommit = Literal["finished", "failed"]

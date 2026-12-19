@@ -396,6 +396,7 @@ def _run_two_entries(
         minted=minted,
         work_items=WorkItems(items=items),
         index=tracker_index(tracker_index_path(ds, "trex"), TRexIndexRow),
+        convert_to_tracks=True,
         run_entry=run_entry,
     )
 
@@ -494,6 +495,7 @@ def test_a_real_cancel_during_the_entry_still_cancels_the_run(
                 )
             ),
             index=tracker_index(tracker_index_path(ds, "trex"), TRexIndexRow),
+            convert_to_tracks=True,
             run_entry=tool,
             cancel_token=token,
         )

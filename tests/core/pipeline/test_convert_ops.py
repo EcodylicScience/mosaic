@@ -273,7 +273,7 @@ def test_a_trex_set_split_by_clip_fails_its_entry_and_the_attempt_finishes(
     assert snapshot["status"] == "finished"
     assert (snapshot["entries_written"], snapshot["entries_failed"]) == (1, 1)
     [event] = latest_events(ds, "entry_error")
-    assert "clipped_fish0.npz" in str(event["key"])
+    assert event["key"] == make_entry_key("", "clipped")
     assert [
         (row["group"], row["sequence"]) for _, row in read_tracks_index(ds).iterrows()
     ] == [("", "whole")]
@@ -1104,7 +1104,7 @@ def test_a_sleap_conversion_with_no_fallback_rate_names_one_variant_whatever_the
         assert snapshot["status"] == "finished"
         assert (snapshot["entries_written"], snapshot["entries_failed"]) == (1, 1)
         (event,) = latest_events(ds, "entry_error")
-        assert str(event["key"]).endswith("g/a/sleap_analysis_h5/t.h5")
+        assert event["key"] == make_entry_key("g", "a")
         assert json.loads(str(event["error"]))["type"] == "FrameRateUnknownError"
         index = read_tracks_index(ds)
         assert list(index["sequence"]) == ["b"]

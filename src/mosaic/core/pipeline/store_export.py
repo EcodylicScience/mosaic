@@ -509,6 +509,7 @@ class StoreExportOp(Op[StoreExportParams]):
         # Named in one place, so a planner and this run cannot disagree.
         run_id = self.plan_identity(ds, params, scope).run_id
         ctx.set_run_id(run_id)
+        ctx.expect_entries(None)
 
         media_root = ds.get_root("media")
         export_root = media_root / TRANSCODE_KIND_DIRECTORY

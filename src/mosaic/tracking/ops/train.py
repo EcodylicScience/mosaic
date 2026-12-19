@@ -925,6 +925,7 @@ class TrainPoseOp(Op[PoseTrainParams]):
         # and it is the one a planner does not read.
         run_id = self.plan_identity(ds, params, scope, require_data=False).run_id
         ctx.set_run_id(run_id)
+        ctx.expect_entries(None)
         if not overwrite and linked_training_complete(ds, self.kind, run_id):
             print(f"[{self.kind}] {run_id} already trained; reusing it.")
             ctx.cache_hit()
@@ -1062,6 +1063,7 @@ class TrainPointsOp(Op[PointTrainParams]):
         # and it is the one a planner does not read.
         run_id = self.plan_identity(ds, params, scope, require_data=False).run_id
         ctx.set_run_id(run_id)
+        ctx.expect_entries(None)
         if not overwrite and linked_training_complete(ds, self.kind, run_id):
             print(f"[{self.kind}] {run_id} already trained; reusing it.")
             ctx.cache_hit()
@@ -1193,6 +1195,7 @@ class TrainLocalizerOp(Op[LocalizerTrainParams]):
 
         run_id = self.plan_identity(ds, params, scope, require_data=False).run_id
         ctx.set_run_id(run_id)
+        ctx.expect_entries(None)
         if not overwrite and linked_training_complete(ds, self.kind, run_id):
             print(f"[{self.kind}] {run_id} already trained; reusing it.")
             ctx.cache_hit()

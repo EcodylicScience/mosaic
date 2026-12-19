@@ -263,6 +263,16 @@ def run_retirement(
     execution id are read back, so a run is not removed twice and a removal it
     began is finished.
 
+    An attempt in a batch of its own records the drop of each run's rows and
+    deletes the directories once its commit ends ``finished``
+    (:func:`~mosaic.core.pipeline.feature_run_removal.remove_feature_run`). Its
+    outcome lists those runs as ``pending``, and the run-log records each
+    deletion. A commit that does not finish deletes nothing. A run that
+    something began to read or write after its rows' drop was recorded is kept
+    when its deletion comes, and the run-log records it kept. When every
+    deletion fails after a finished commit, the attempt reads ``partial`` and
+    not failed, because the removal of the rows succeeded.
+
     Args:
         ds: The dataset.
         plan: The approved retirement.
@@ -276,17 +286,18 @@ def run_retirement(
         now: The instant ages are judged at. ``None`` reads the clock.
 
     Returns:
-        What it removed, kept and failed to remove.
+        What it removed, kept and failed to remove, and the runs whose deletion
+        follows the commit.
 
     Raises:
         ValueError: *ctx* has no run-log, because no removal is made without its
             record.
+        RuntimeError: *ctx* records its rows in a batch that is not its own, or a
+            run a keeper expects, whose directory existed before, is gone after.
         Cancelled: The cancel token of *ctx* fired between runs.
         AllEntriesFailed: Every approved run whose removal was attempted raised,
             and no earlier attempt with the same execution id removed an
             approved run.
-        RuntimeError: A run a keeper expects, whose directory existed before, is
-            gone after.
     """
     from ..definitions.scope import definition_scope
     from ..inventory.cache import InventoryCache
@@ -301,6 +312,13 @@ def run_retirement(
         raise ValueError(
             f"retirement {ctx.execution_id} has no run-log, and a run is never "
             f"removed without its record"
+        )
+    if ctx.rows_batch and ctx.rows_batch != ctx.execution_id:
+        raise RuntimeError(
+            f"retirement {ctx.execution_id} records its rows in batch "
+            f"{ctx.rows_batch}, which is not its own. It deletes a run's "
+            f"directory only after its own commit ends, and it cannot follow the "
+            f"commit of another batch. A retirement runs as a batch of one"
         )
     base = ds.base_dir
     ctx.set_total(len(plan.approved))
@@ -336,6 +354,7 @@ def run_retirement(
             prior=prior,
             progress=lambda done, _total: ctx.heartbeat(done),
             label=f"retirement {ctx.execution_id}",
+            after_commit=ctx.after_commit if ctx.rows_batch else None,
         )
     if outcome.status == "cancelled":
         raise Cancelled(f"retirement {ctx.execution_id} was cancelled between runs")
@@ -343,7 +362,12 @@ def run_retirement(
         prior.get((target.storage, target.run_id)) == "removed"
         for target in plan.approved
     )
-    if outcome.failed and not outcome.removed and not removed_before:
+    if (
+        outcome.failed
+        and not outcome.removed
+        and not outcome.pending
+        and not removed_before
+    ):
         raise AllEntriesFailed(
             f"retirement {ctx.execution_id} failed to remove each of the "
             f"{len(outcome.failed)} approved runs it tried: "

@@ -1223,6 +1223,7 @@ class JoinedExportOp(Op[JoinedExportParams]):
         group, sequence = _one_entry(scope)
         run_id = self.plan_identity(ds, params, scope).run_id
         ctx.set_run_id(run_id)
+        ctx.expect_entries(None)
         ctx.set_total(1)
 
         resolved = ds.resolve_media(group, sequence)

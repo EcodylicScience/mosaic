@@ -301,6 +301,7 @@ class ExportSleapOp(Op[ExportSleapParams]):
 
         run_id = self._identity(ds, params)
         ctx.set_run_id(run_id)
+        ctx.expect_entries(None)
         if not overwrite and linked_training_complete(ds, self.kind, run_id):
             print(f"[{self.kind}] {run_id} already exported; reusing it.")
             ctx.cache_hit()

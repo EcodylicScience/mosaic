@@ -15,6 +15,7 @@ import threading
 import time
 from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
+from typing import Final
 
 import numpy as np
 import numpy.typing as npt
@@ -31,8 +32,10 @@ from mosaic.core.helpers import make_entry_key
 from mosaic.core.media.preprocess import FrameMap, Placement
 from mosaic.core.media.video_io import open_frame_reader
 from mosaic.core.pipeline import encoder_requirement, entry_claim, preprocess
+from mosaic.core.pipeline.expected_entries import read_expected_entries
 from mosaic.core.pipeline.graph.lanes import TRANSCODE_LANE, lane_for_step
 from mosaic.core.pipeline.identity_scheme import read_identity_scheme
+from mosaic.core.pipeline.index_commit import index_from_root
 from mosaic.core.pipeline.job import CancelToken, Cancelled
 from mosaic.core.pipeline.markers import (
     InflightMarker,
@@ -62,6 +65,7 @@ from mosaic.core.pipeline.preprocess_index import (
     write_media_variant_row,
 )
 from mosaic.core.pipeline.preprocess_layout import (
+    media_variant_index_path,
     media_variant_path,
     media_variant_recipe_path,
     media_variant_run_root,
@@ -73,21 +77,38 @@ from mosaic.core.pipeline.run import AllEntriesFailed
 from mosaic.core.pipeline.tracks_index import media_composition_for
 from mosaic.core.pipeline.variant_source import VariantLookup
 from mosaic.core.scope import Scope
-from mosaic.runlog import parse_instant, reduce_run_log, run_log_path
+from mosaic.runlog import (
+    DroppedEntry,
+    batch_commit_state,
+    commit_execution_id,
+    parse_instant,
+    reduce_run_log,
+    run_log_path,
+)
 
 from tests.helpers import (
     GatedSeam,
     IndexReads,
+    Killed,
     MediaClip,
     add_media_variant,
     assert_tree_unchanged,
+    commit,
+    declared_entries,
+    declared_families,
+    declared_pairs,
+    end_as_killed,
     enter_attempt_mode,
+    execution_id,
+    expect_entries,
+    expected_record_path,
     count_index_reads,
     ended_held,
     encoders_listed,
     entry_error_lines,
     hold_first_call,
     holder_on_disk,
+    in_a_batch,
     index_media_sequence,
     make_dataset,
     observed,
@@ -95,8 +116,10 @@ from tests.helpers import (
     printed_command_words,
     recorded_mutations,
     read_frame_code,
+    rowed_entries,
     run_overlapping,
     taken_by_another_process,
+    terminal_of,
     tree_snapshot,
     write_h264_mp4,
     write_media_index,
@@ -1071,8 +1094,8 @@ def test_two_executions_of_one_entry_and_recipe_encode_it_once(
     assert "waiting" in outcome.stderr
     assert run_ids["first"] == run_ids["second"]
     assert len(spy.opened) == 1
-    for execution_id in ("first", "second"):
-        snapshot = reduce_run_log(run_log_path(ds.base_dir, execution_id))
+    for attempt in ("first", "second"):
+        snapshot = reduce_run_log(run_log_path(ds.base_dir, attempt))
         assert snapshot is not None
         assert snapshot["status"] == "finished"
         assert snapshot["entries_written"] == 1
@@ -1717,6 +1740,109 @@ def test_an_attempt_records_the_variant_row_and_a_finish_naming_the_camera_entry
     ]
     (ended,) = [event for event in events if event["ev"] == "entry_end"]
     assert ended["rowed"] is True
+
+
+# --- the entries a run owes --------------------------------------------------
+
+ATTEMPT: Final = execution_id(94)
+SPLIT: Final = f"{ATTEMPT}.s"
+"""The batch of a split plan, which no attempt carries as its own name."""
+COMMIT: Final = commit_execution_id(ATTEMPT)
+
+local_disk = pytest.mark.usefixtures("on_a_local_disk")
+
+
+def _variant_pair(ds: Dataset, run_id: str) -> tuple[str, str]:
+    """The index and run in which a batch judges the entries of a variant."""
+    return (index_from_root(ds.base_dir, media_variant_index_path(ds)), run_id)
+
+
+@pytest.mark.media
+@local_disk
+def test_a_run_in_a_batch_of_one_states_its_entries_and_its_variant_pair(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    _entry(ds, "s", [(6, 10.0)])
+    _entry(ds, "t", [(6, 10.0)], base=50)
+    in_a_batch(monkeypatch, ATTEMPT)
+
+    run_id = _run(ds, [_GRAYSCALE], ("s", "t"), execution_id=ATTEMPT)
+
+    found = read_expected_entries(ds.base_dir, ATTEMPT)
+    assert found is not None
+    assert found.tasks == {"": (("", "s"), ("", "t"))}
+    pair = _variant_pair(ds, run_id)
+    assert declared_pairs(ds.base_dir, ATTEMPT) == [[pair]]
+    assert declared_entries(ds.base_dir, ATTEMPT) == {pair: None}
+    assert declared_families(ds.base_dir, ATTEMPT) == {}
+    assert terminal_of(ds.base_dir, ATTEMPT)["commit"] == "finished"
+    state = batch_commit_state(ds.base_dir, ATTEMPT)
+    assert (state.status, state.entries_dropped) == ("committed", ())
+    assert terminal_of(ds.base_dir, COMMIT)["expected"] == {
+        "count": 2,
+        "in": [{"index": pair[0], "run_id": pair[1]}],
+    }
+
+
+@pytest.mark.media
+@local_disk
+def test_an_attempt_of_a_split_batch_adopts_the_record_and_declares_its_pair(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    _entry(ds, "s", [(6, 10.0)])
+    _entry(ds, "t", [(6, 10.0)], base=50)
+    _ = expect_entries(ds, [("", "s")], batch=SPLIT)
+    held = expected_record_path(ds.base_dir, SPLIT).read_bytes()
+    in_a_batch(monkeypatch, SPLIT)
+
+    run_id = _run(ds, [_GRAYSCALE], ("s", "t"), execution_id=ATTEMPT)
+
+    assert expected_record_path(ds.base_dir, SPLIT).read_bytes() == held
+    assert read_expected_entries(ds.base_dir, ATTEMPT) is None
+    assert declared_pairs(ds.base_dir, ATTEMPT) == [[_variant_pair(ds, run_id)]]
+    assert rowed_entries(ds.base_dir, ATTEMPT) == {"s": True, "t": True}
+    ran = commit(ds, [ATTEMPT], batch=SPLIT)
+    assert (ran.outcome.status, ran.outcome.entries_dropped) == ("finished", ())
+
+
+@pytest.mark.media
+@local_disk
+def test_a_run_killed_before_any_row_is_judged_by_its_declared_pair(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    _entry(ds, "s", [(6, 10.0)])
+    _ = expect_entries(ds, [("", "s")], batch=SPLIT)
+    in_a_batch(monkeypatch, SPLIT)
+
+    def killed(*_: object, **__: object) -> None:
+        raise Killed
+
+    monkeypatch.setattr(preprocess, "take_entry", killed)
+
+    with pytest.raises(Killed):
+        _ = _run(ds, [_GRAYSCALE], execution_id=ATTEMPT)
+
+    end_as_killed(ds.base_dir, ATTEMPT)
+    (pair,) = declared_pairs(ds.base_dir, ATTEMPT)[0]
+    ran = commit(ds, [ATTEMPT], batch=SPLIT)
+    assert ran.outcome.status == "finished"
+    assert set(ran.outcome.entries_dropped) == {
+        DroppedEntry(*pair, ("", "s"), "not_reached")
+    }
+
+
+@pytest.mark.media
+def test_a_run_outside_a_batch_states_nothing(tmp_path: Path) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    _entry(ds, "s", [(6, 10.0)])
+
+    _ = _run(ds, [_GRAYSCALE], execution_id=ATTEMPT)
+
+    assert read_expected_entries(ds.base_dir, ATTEMPT) is None
+    assert declared_pairs(ds.base_dir, ATTEMPT) == []
 
 
 # --- a claim another process took -------------------------------------------

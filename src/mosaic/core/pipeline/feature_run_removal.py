@@ -1,19 +1,38 @@
 """Removing one whole feature run: its index rows, its directory, and a record of both.
 
 :func:`remove_feature_run` is the one way a whole feature run is removed outside
-``Pipeline.clean``. It goes in four steps, each before the next:
+``Pipeline.clean``. Both modes refuse a run directory outside the dataset's
+``features`` root, or an index row of the run that names a file outside that
+directory, and record the intent in the cleanup's run-log with the run's whole
+``params.json``, from which the run can be computed again. They differ in who
+changes the index.
 
-1. It refuses a run directory outside the dataset's ``features`` root, or an
-   index row of the run that names a file outside that directory.
-2. It records the intent in the cleanup's run-log, with the run's whole
-   ``params.json``, from which the run can be computed again.
-3. It drops the run's index rows.
-4. It deletes the run's directory, and records that it did.
+**Shared mode.** The process drops the run's index rows
+(:meth:`~mosaic.core.pipeline.index_csv.IndexCSV.drop_runs`), deletes the run's
+directory, and records that it did. A crash leaves at worst an intent without an
+outcome, which reads as ``interrupted``
+(:func:`~mosaic.runlog.read_removal_records`), or rows already dropped beside a
+directory still on disk, which ``mosaic reindex`` and a resumed cleanup repair.
 
-A crash leaves at worst an intent without an outcome, which reads as
-``interrupted`` (:func:`~mosaic.runlog.read_removal_records`), or rows already
-dropped beside a directory still on disk, which ``mosaic reindex`` and a resumed
-cleanup repair. A deletion never happens without its record.
+**Attempt mode.** An attempt writes no index, and a drop that replaces the whole
+index is refused, so the caller passes ``after_commit``
+(:meth:`~mosaic.core.pipeline.job.JobContext.after_commit`). The process records
+the drop of the run's rows, one entry for each ``(group, sequence)`` the index
+rows for the run, the ``("", "")`` row of a run without inputs included, and
+leaves the directory in place. When the attempt's own commit ends ``finished``,
+the registered step reads the committed index and deletes the directory only if
+the index no longer rows the run, then records the run removed. A crash before
+the commit, or a commit that does not finish, deletes nothing: the run reads
+``interrupted`` with its rows and directory in place, and a later retirement judges
+it again. A finished commit that leaves a row of the run keeps the directory and
+records the run as a lost entry, and a run that an attempt began to read since the
+drop is kept (:func:`~mosaic.core.pipeline.graph.cleanup.remove_approved_runs`).
+A later commit of the dead attempt's batch (``mosaic runs commit --batch X
+--attempt X``) drops the rows and leaves them dropped beside a directory still on
+disk, as does a crash between the commit and the deletion. ``mosaic reindex`` and
+a resumed cleanup repair that state.
+
+A deletion never happens without its record.
 
 Importing this module imports the standard library and :mod:`mosaic.runlog`
 alone. The index helpers, which import pandas, are imported where they are used,
@@ -23,23 +42,36 @@ so :mod:`~mosaic.core.pipeline.sweep` can measure a directory with
 
 from __future__ import annotations
 
+import json
 import shutil
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, overload
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from mosaic.core.dataset import Dataset
     from mosaic.runlog import JsonlRunLog
 
     from .inventory.params import RunParams
 
 __all__ = [
+    "AfterCommit",
     "RemovedRun",
     "finish_feature_run_removal",
     "remove_feature_run",
     "run_bytes",
 ]
+
+
+type AfterCommit = Callable[[str, Callable[[], None]], None]
+"""Registers a step to run once the attempt's own commit ends ``finished``.
+
+It takes a label that names the step's work and the step, as
+:meth:`~mosaic.core.pipeline.job.JobContext.after_commit` does.
+"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,6 +111,7 @@ def run_bytes(run_root: Path) -> tuple[int, int]:
     return total, files
 
 
+@overload
 def remove_feature_run(
     ds: Dataset,
     storage: str,
@@ -89,7 +122,37 @@ def remove_feature_run(
     reason: str,
     superseded_by: str,
     retired: str = "",
-) -> RemovedRun:
+    after_commit: None = None,
+) -> RemovedRun: ...
+
+
+@overload
+def remove_feature_run(
+    ds: Dataset,
+    storage: str,
+    run_id: str,
+    *,
+    params: RunParams,
+    log: JsonlRunLog,
+    reason: str,
+    superseded_by: str,
+    retired: str = "",
+    after_commit: AfterCommit,
+) -> None: ...
+
+
+def remove_feature_run(
+    ds: Dataset,
+    storage: str,
+    run_id: str,
+    *,
+    params: RunParams,
+    log: JsonlRunLog,
+    reason: str,
+    superseded_by: str,
+    retired: str = "",
+    after_commit: AfterCommit | None = None,
+) -> RemovedRun | None:
     """Remove one feature run: record it, drop its rows, then delete its files.
 
     The caller has read the run's ``params.json`` and refuses a run without
@@ -105,12 +168,16 @@ def remove_feature_run(
         superseded_by: The run that replaces it.
         retired: The digest of the retired recipe whose request wrote the run,
             ``""`` for a superseded run.
+        after_commit: Given by a caller in attempt mode, which records the drop of
+            the run's rows and leaves the directory until its own commit ends
+            ``finished`` (see the module docstring). ``None`` drops the rows and
+            deletes the directory now.
 
     The caller holds the dataset lock (:func:`~mosaic.core.pipeline.dataset_lock.shared_dataset_lock`),
     so no ``reconcile --apply`` remaps the run's rows or moves its root meanwhile.
 
     Returns:
-        What was removed.
+        What was removed, or ``None`` when *after_commit* took the deletion.
 
     Raises:
         RuntimeError: The run's directory is outside the ``features`` root, or
@@ -119,8 +186,6 @@ def remove_feature_run(
         OSError: Its rows or its directory could not be removed. The intent is
             recorded, and the rows are dropped when only the directory failed.
     """
-    from .index import feature_index, feature_index_path
-
     run_root = _checked_run_root(ds, storage, run_id)
     log.run_removing(
         feature=storage,
@@ -130,49 +195,149 @@ def remove_feature_run(
         params=params.model_dump(mode="json", by_alias=True),
         retired=retired,
     )
-    dropped = feature_index(feature_index_path(ds, storage)).drop_runs({run_id})
-    size, files = run_bytes(run_root)
-    if run_root.exists():
-        shutil.rmtree(run_root)
-    log.run_removed(
-        feature=storage, run_id=run_id, bytes=size, files=files, rows=len(dropped)
-    )
-    return RemovedRun(
-        storage=storage,
-        run_id=run_id,
-        bytes=size,
-        files=files,
-        rows_dropped=len(dropped),
-    )
+    return _drop_and_delete(ds, storage, run_id, run_root, log, after_commit)
+
+
+@overload
+def finish_feature_run_removal(
+    ds: Dataset,
+    storage: str,
+    run_id: str,
+    *,
+    log: JsonlRunLog,
+    after_commit: None = None,
+) -> RemovedRun: ...
+
+
+@overload
+def finish_feature_run_removal(
+    ds: Dataset,
+    storage: str,
+    run_id: str,
+    *,
+    log: JsonlRunLog,
+    after_commit: AfterCommit,
+) -> None: ...
 
 
 def finish_feature_run_removal(
-    ds: Dataset, storage: str, run_id: str, *, log: JsonlRunLog
-) -> RemovedRun:
+    ds: Dataset,
+    storage: str,
+    run_id: str,
+    *,
+    log: JsonlRunLog,
+    after_commit: AfterCommit | None = None,
+) -> RemovedRun | None:
     """Finish a removal that its run-log records as begun and not ended.
 
     The intent is already recorded. Rows still in the index are dropped, the
-    directory is deleted when it is still there, and the outcome is recorded.
+    directory is deleted when it is still there, and the outcome is recorded. A
+    caller in attempt mode passes *after_commit*, as for
+    :func:`remove_feature_run`, and gets ``None`` when it took the deletion.
 
     Raises:
         RuntimeError: As for :func:`remove_feature_run`.
     """
+    run_root = _checked_run_root(ds, storage, run_id)
+    return _drop_and_delete(ds, storage, run_id, run_root, log, after_commit)
+
+
+def _drop_and_delete(
+    ds: Dataset,
+    storage: str,
+    run_id: str,
+    run_root: Path,
+    log: JsonlRunLog,
+    after_commit: AfterCommit | None,
+) -> RemovedRun | None:
+    """Drop the run's rows and delete its directory, or leave the deletion to a commit.
+
+    Without *after_commit* the rows go and the directory is deleted. With it, the
+    drop of the run's rows is recorded and the deletion is registered.
+    """
     from .index import feature_index, feature_index_path
 
-    run_root = _checked_run_root(ds, storage, run_id)
-    dropped = feature_index(feature_index_path(ds, storage)).drop_runs({run_id})
+    if after_commit is None:
+        dropped = feature_index(feature_index_path(ds, storage)).drop_runs({run_id})
+        return _delete_run_root(storage, run_id, run_root, log, rows=len(dropped))
+    rows = _record_drop(ds, storage, run_id)
+    after_commit(
+        f"{storage}/{run_id}",
+        partial(_delete_once_unrowed, ds, storage, run_id, run_root, log, rows),
+    )
+    return None
+
+
+def _record_drop(ds: Dataset, storage: str, run_id: str) -> int:
+    """Record the drop of every row of *run_id* in attempt mode, and count the rows.
+
+    The entries are the ``(group, sequence)`` pairs the rows of the run have, read
+    through the process's own pending records. The row of a run without inputs
+    names the pair ``("", "")``. A run the index rows nowhere records nothing.
+    """
+    from mosaic.core.scope import Scope
+
+    from .index import feature_index, feature_index_path
+
+    index = feature_index(feature_index_path(ds, storage))
+    try:
+        rows = index.read(run_id=run_id)
+    except FileNotFoundError:
+        return 0
+    pairs = sorted(
+        {
+            (str(group), str(sequence))
+            for group, sequence in zip(rows["group"], rows["sequence"], strict=True)
+        }
+    )
+    dropped = index.drop_entries(scope=Scope(entries=pairs), run_id=run_id)
+    return len(dropped)
+
+
+def _delete_once_unrowed(
+    ds: Dataset,
+    storage: str,
+    run_id: str,
+    run_root: Path,
+    log: JsonlRunLog,
+    rows: int,
+) -> None:
+    """Delete the run's directory if the committed index rows no run of that id.
+
+    It runs after the attempt's commit ended ``finished``. A row of the run that
+    the commit left keeps the directory and is recorded as a lost entry.
+    """
+    from .index import feature_index_path
+    from .index_commit import read_committed_index
+
+    frame = read_committed_index(feature_index_path(ds, storage))
+    if "run_id" in frame.columns and (frame["run_id"] == run_id).any():
+        log.entry_failed(
+            f"{storage}/{run_id}",
+            json.dumps(
+                {
+                    "type": "RowsRemain",
+                    "message": (
+                        f"the committed index of {storage} still rows {run_id}, so "
+                        f"its directory {run_root} is kept"
+                    ),
+                }
+            ),
+        )
+        return
+    _ = _delete_run_root(storage, run_id, run_root, log, rows=rows)
+
+
+def _delete_run_root(
+    storage: str, run_id: str, run_root: Path, log: JsonlRunLog, *, rows: int
+) -> RemovedRun:
+    """Measure and delete *run_root*, record the run removed, and describe it."""
     size, files = run_bytes(run_root)
     if run_root.exists():
         shutil.rmtree(run_root)
-    log.run_removed(
-        feature=storage, run_id=run_id, bytes=size, files=files, rows=len(dropped)
-    )
+    log.run_removed(feature=storage, run_id=run_id, bytes=size, files=files, rows=rows)
     return RemovedRun(
-        storage=storage,
-        run_id=run_id,
-        bytes=size,
-        files=files,
-        rows_dropped=len(dropped),
+        storage=storage, run_id=run_id, bytes=size, files=files, rows_dropped=rows
     )
 
 

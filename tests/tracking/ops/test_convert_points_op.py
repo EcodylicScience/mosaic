@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Final
 
 import pytest
 
@@ -18,7 +19,10 @@ from mosaic.core.pipeline.run_log import read_runs, run_log_dir, run_log_path
 
 from tests.helpers import (
     assert_attempt_matches_shared,
+    assert_judged_by_nothing,
     enter_attempt_mode,
+    execution_id,
+    in_a_batch,
     recorded_mutations,
     stub_media_dataset,
 )
@@ -296,3 +300,24 @@ def test_a_committed_attempt_leaves_the_files_and_rows_of_a_shared_run(
     )
 
     assert any("convert-points" in name for name in expected)
+
+
+ATTEMPT: Final = execution_id(95)
+
+
+@pytest.mark.usefixtures("on_a_local_disk")
+def test_a_run_in_a_batch_of_one_is_judged_by_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = stub_media_dataset(tmp_path, ["vid1", "vid2"])
+    xml, images_dir = _write_cvat_points_fixture(ds.base_dir)
+    in_a_batch(monkeypatch, ATTEMPT)
+
+    _ = run_op(
+        ds,
+        "convert-points",
+        _converted_params(ds, xml, images_dir),
+        execution_id=ATTEMPT,
+    )
+
+    assert_judged_by_nothing(ds.base_dir, ATTEMPT)

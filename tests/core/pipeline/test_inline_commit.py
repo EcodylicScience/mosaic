@@ -485,6 +485,137 @@ def test_a_commit_whose_claim_another_process_holds_is_a_failed_inline_commit(
     assert not (ds.base_dir / ENTRY_INDEX).exists()
 
 
+# --- Steps that follow the commit ---------------------------------------------------
+
+
+def after_the_commit(
+    ds: Dataset,
+    steps: Sequence[tuple[str, Callable[[], None]]],
+    *,
+    commit_own: CommitOwnAttempt | None = commit_own_attempt,
+    fail: bool = False,
+) -> None:
+    """Run an attempt that records a row and registers *steps* to run after its commit."""
+    with job_context(
+        ds,
+        kind="feature",
+        target="speed",
+        execution_id=ATTEMPT,
+        commit_own=commit_own,
+    ) as context:
+        record(ds, ENTRY_INDEX, entry_append([("g", "a")]))
+        for label, step in steps:
+            context.after_commit(label, step)
+        if fail:
+            raise RuntimeError("the body failed")
+
+
+def test_a_step_runs_after_the_commit_ends_and_before_the_terminal_event(
+    ds: Dataset,
+) -> None:
+    seen: list[tuple[str, list[str], str, bool]] = []
+
+    def step(label: str) -> Callable[[], None]:
+        def run() -> None:
+            ended = attempt_events(ds)[-1]["ev"] in ("finished", "failed", "cancelled")
+            seen.append(
+                (
+                    label,
+                    sequences_of(ds),
+                    batch_commit_state(ds.base_dir, ATTEMPT).status,
+                    ended,
+                )
+            )
+
+        return run
+
+    after_the_commit(ds, [("first", step("first")), ("second", step("second"))])
+
+    assert seen == [
+        ("first", ["a"], "committed", False),
+        ("second", ["a"], "committed", False),
+    ]
+    assert terminal_of(ds)["commit"] == "finished"
+
+
+def test_a_step_does_not_run_when_the_commit_does_not_finish(ds: Dataset) -> None:
+    ran: list[str] = []
+    _ = hold_commit_claim(ds.base_dir, ATTEMPT)
+
+    after_the_commit(ds, [("only", lambda: ran.append("only"))])
+
+    assert terminal_of(ds)["commit"] == "failed"
+    assert ran == []
+
+
+def test_a_step_does_not_run_for_an_attempt_that_commits_nothing(ds: Dataset) -> None:
+    ran: list[str] = []
+
+    after_the_commit(ds, [("only", lambda: ran.append("only"))], commit_own=None)
+
+    assert "commit" not in terminal_of(ds)
+    assert ran == []
+
+
+def test_a_step_runs_for_an_attempt_that_failed_after_its_rows_committed(
+    ds: Dataset,
+) -> None:
+    ran: list[str] = []
+
+    with pytest.raises(RuntimeError, match="the body failed"):
+        after_the_commit(ds, [("only", lambda: ran.append("only"))], fail=True)
+
+    terminal = terminal_of(ds)
+    assert (terminal["ev"], terminal["commit"]) == ("failed", "finished")
+    assert ran == ["only"]
+
+
+def test_a_step_runs_for_an_attempt_that_was_cancelled_after_its_rows_committed(
+    ds: Dataset,
+) -> None:
+    ran: list[str] = []
+
+    with (
+        pytest.raises(Cancelled),
+        job_context(
+            ds,
+            kind="feature",
+            target="speed",
+            execution_id=ATTEMPT,
+            commit_own=commit_own_attempt,
+        ) as context,
+    ):
+        record(ds, ENTRY_INDEX, entry_append([("g", "a")]))
+        context.after_commit("only", lambda: ran.append("only"))
+        raise Cancelled("stopped")
+
+    terminal = terminal_of(ds)
+    assert (terminal["ev"], terminal["commit"]) == ("cancelled", "finished")
+    assert ran == ["only"]
+
+
+def test_a_step_that_raises_is_a_lost_entry_and_the_others_still_run(
+    ds: Dataset,
+) -> None:
+    ran: list[str] = []
+
+    def refuse() -> None:
+        raise OSError("busy")
+
+    after_the_commit(
+        ds,
+        [("broken", refuse), ("after", lambda: ran.append("after"))],
+    )
+
+    errors = [event for event in attempt_events(ds) if event["ev"] == "entry_error"]
+    assert [event["key"] for event in errors] == ["broken"]
+    assert ran == ["after"]
+    assert terminal_of(ds)["ev"] == "finished"
+    snapshot = read_run(run_log_dir(ds.base_dir), ATTEMPT)
+    assert snapshot is not None
+    assert snapshot["entries_failed"] == 1
+
+
 # --- A finished commit run-log is not resumed ---------------------------------------
 
 

@@ -15,6 +15,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 
 import pytest
 from mosaic_media import MediaProbeError
@@ -25,9 +26,12 @@ import mosaic.tracking.trex.dataset_runs as trex_runs
 import mosaic.tracking.ultralytics_track.dataset_runs as ultralytics_runs
 from mosaic.core.dataset import Dataset
 from mosaic.core.entry import Entry
+from mosaic.core.pipeline.expected_entries import read_expected_entries
+from mosaic.core.pipeline.index_commit import forget_pending
 from mosaic.core.pipeline.ops import run_op
 from mosaic.core.pipeline.run import AllEntriesFailed
 from mosaic.core.pipeline.tracks_index import read_tracks_index
+from mosaic.runlog import batch_commit_state
 from mosaic.tracking.common.scope import build_work_items
 from mosaic.tracking.litpose.params import LitposeParams
 from mosaic.tracking.sleap.params import SleapParams
@@ -37,6 +41,7 @@ from mosaic.tracking.ultralytics_track.params import UltralyticsParams
 from tests.helpers import (
     MediaClip,
     entry_error_lines,
+    in_a_batch,
     install_fake_litpose,
     install_fake_point_inference,
     install_fake_pose_inference,
@@ -54,58 +59,109 @@ _ROTATED = MediaClip(sequence="vid2", rotation=90)
 _EXECUTION_ID = "exec-unrouted"
 
 
+class Runs(Protocol):
+    """Runs a tracker over a dataset as the attempt *execution_id*."""
+
+    def __call__(
+        self,
+        ds: Dataset,
+        tmp_path: Path,
+        execution_id: str | None,
+        convert_to_tracks: bool = True,
+    ) -> str: ...
+
+
 @dataclass(frozen=True)
 class Tracker:
     """A tracker under test: how it is installed and how it runs."""
 
     name: str
-    run: Callable[[Dataset, Path, str | None], str]
+    run: Runs
     install: Callable[[pytest.MonkeyPatch], object]
 
 
-def _run_sleap(ds: Dataset, tmp_path: Path, execution_id: str | None) -> str:
-    params = SleapParams(model_paths=[str(write_sleap_model(tmp_path / "sleap"))])
+def _run_sleap(
+    ds: Dataset,
+    tmp_path: Path,
+    execution_id: str | None,
+    convert_to_tracks: bool = True,
+) -> str:
+    params = SleapParams(
+        model_paths=[str(write_sleap_model(tmp_path / "sleap"))],
+        convert_to_tracks=convert_to_tracks,
+    )
     return sleap_runs.run_sleap(ds, params, execution_id=execution_id)
 
 
-def _run_trex(ds: Dataset, tmp_path: Path, execution_id: str | None) -> str:
+def _run_trex(
+    ds: Dataset,
+    tmp_path: Path,
+    execution_id: str | None,
+    convert_to_tracks: bool = True,
+) -> str:
     del tmp_path
-    return trex_runs.run_trex(
-        ds, TrexParams(detect_type="background_subtraction"), execution_id=execution_id
+    params = TrexParams(
+        detect_type="background_subtraction", convert_to_tracks=convert_to_tracks
     )
+    return trex_runs.run_trex(ds, params, execution_id=execution_id)
 
 
-def _run_litpose(ds: Dataset, tmp_path: Path, execution_id: str | None) -> str:
-    params = LitposeParams(model_path=str(write_litpose_model(tmp_path / "lp")))
+def _run_litpose(
+    ds: Dataset,
+    tmp_path: Path,
+    execution_id: str | None,
+    convert_to_tracks: bool = True,
+) -> str:
+    params = LitposeParams(
+        model_path=str(write_litpose_model(tmp_path / "lp")),
+        convert_to_tracks=convert_to_tracks,
+    )
     return litpose_runs.run_litpose(ds, params, execution_id=execution_id)
 
 
-def _run_ultralytics(ds: Dataset, tmp_path: Path, execution_id: str | None) -> str:
+def _run_ultralytics(
+    ds: Dataset,
+    tmp_path: Path,
+    execution_id: str | None,
+    convert_to_tracks: bool = True,
+) -> str:
     weights = tmp_path / "yolo" / "best.pt"
     weights.parent.mkdir(parents=True)
     _ = weights.write_bytes(b"weights")
-    params = UltralyticsParams.model_validate({"model_path": str(weights)})
+    params = UltralyticsParams.model_validate(
+        {"model_path": str(weights), "convert_to_tracks": convert_to_tracks}
+    )
     return ultralytics_runs.run_ultralytics(ds, params, execution_id=execution_id)
 
 
-def _run_infer_pose(ds: Dataset, tmp_path: Path, execution_id: str | None) -> str:
+def _run_infer_pose(
+    ds: Dataset,
+    tmp_path: Path,
+    execution_id: str | None,
+    convert_to_tracks: bool = True,
+) -> str:
     model = tmp_path / "pose.pt"
     _ = model.write_bytes(b"w")
     return run_op(
         ds,
         "infer-pose",
-        {"model": str(model), "convert_to_tracks": True},
+        {"model": str(model), "convert_to_tracks": convert_to_tracks},
         execution_id=execution_id,
     )
 
 
-def _run_infer_points(ds: Dataset, tmp_path: Path, execution_id: str | None) -> str:
+def _run_infer_points(
+    ds: Dataset,
+    tmp_path: Path,
+    execution_id: str | None,
+    convert_to_tracks: bool = True,
+) -> str:
     model = tmp_path / "points.pt"
     _ = model.write_bytes(b"w")
     return run_op(
         ds,
         "infer-points",
-        {"model": str(model), "convert_to_tracks": True},
+        {"model": str(model), "convert_to_tracks": convert_to_tracks},
         execution_id=execution_id,
     )
 
@@ -167,6 +223,47 @@ def test_a_run_tracks_the_routable_entry_and_loses_the_other(
     snapshot = latest_snapshot(mixed)
     assert snapshot["entries_failed"] == 1
     assert snapshot["entries_written"] == 1
+
+
+@pytest.mark.usefixtures("on_a_local_disk")
+def test_a_batch_of_one_states_an_unroutable_entry_and_accounts_for_it_by_its_error(
+    mixed: Dataset,
+    tracker: Tracker,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    forget_pending()
+    in_a_batch(monkeypatch, _EXECUTION_ID)
+
+    _ = tracker.run(mixed, tmp_path, _EXECUTION_ID)
+
+    found = read_expected_entries(mixed.base_dir, _EXECUTION_ID)
+    assert found is not None
+    assert found.tasks == {"": (("", "vid1"), ("", "vid2"))}
+    state = batch_commit_state(mixed.base_dir, _EXECUTION_ID)
+    assert (state.status, state.entries_dropped) == ("committed", ())
+    forget_pending()
+
+
+@pytest.mark.usefixtures("on_a_local_disk")
+def test_a_batch_of_one_that_publishes_no_tracks_drops_nothing(
+    mixed: Dataset,
+    tracker: Tracker,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    forget_pending()
+    in_a_batch(monkeypatch, _EXECUTION_ID)
+
+    _ = tracker.run(mixed, tmp_path, _EXECUTION_ID, convert_to_tracks=False)
+
+    found = read_expected_entries(mixed.base_dir, _EXECUTION_ID)
+    assert found is not None
+    assert found.tasks == {"": (("", "vid1"), ("", "vid2"))}
+    assert read_tracks_index(mixed).empty
+    state = batch_commit_state(mixed.base_dir, _EXECUTION_ID)
+    assert (state.status, state.entries_dropped) == ("committed", ())
+    forget_pending()
 
 
 def test_the_lost_entry_records_the_traceback_of_its_routing_error(

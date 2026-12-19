@@ -623,7 +623,7 @@ def _commit_batch(
 
 def _commit_payload(outcome: CommitOutcome) -> dict[str, object]:
     """The JSON object that the verb prints for a commit that did not fail."""
-    from mosaic.core.pipeline.commit import entry_label
+    from mosaic.core.entry import entry_label
     from mosaic.runlog import attempt_outcome, dropped_entry_fields
 
     head: dict[str, object] = {

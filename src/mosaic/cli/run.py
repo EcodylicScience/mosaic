@@ -610,7 +610,7 @@ def _report_parents_dropped(dropped: Sequence[DroppedEntry]) -> None:
     """
     if not dropped:
         return
-    from mosaic.core.pipeline.commit import entry_label
+    from mosaic.core.entry import entry_label
 
     count = len(dropped)
     noun = "entry" if count == 1 else "entries"

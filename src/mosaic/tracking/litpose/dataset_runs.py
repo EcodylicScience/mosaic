@@ -533,6 +533,7 @@ def run_litpose(
         execution_id=execution_id,
         owner=owner,
         track=track,
+        convert_to_tracks=params.convert_to_tracks,
         progress_callback=progress_callback,
         cancel_token=cancel_token,
         ctx=ctx,

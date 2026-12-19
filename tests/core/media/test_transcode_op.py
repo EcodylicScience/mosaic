@@ -27,6 +27,9 @@ from mosaic.core.helpers import to_safe_name
 from mosaic.core.media.facts_columns import MEDIA_INDEX_COLUMNS, row_to_facts
 from mosaic.core.scope import Scope
 from tests.helpers import (
+    assert_judged_by_nothing,
+    execution_id,
+    in_a_batch,
     CHILD_TIMEOUT_SECONDS,
     copy_of,
     entry_error_lines,
@@ -54,6 +57,8 @@ from mosaic.runlog import reduce_run_log, run_log_path
 
 GS = Scope(entries=[("g", "s")])
 """The one entry the fixtures below index, as the selector a caller writes."""
+
+ATTEMPT = execution_id(63)
 
 
 def _write_analysis_required_mp4(path: Path, duration: str = "2") -> None:
@@ -1159,3 +1164,27 @@ def test_an_unset_encoder_is_not_a_hash_term() -> None:
         "field to EncodingParameters must not move it"
     )
     assert named != base, "an encoder that was actually chosen is a different recipe"
+
+
+@pytest.mark.usefixtures("on_a_local_disk")
+def test_a_transcode_in_a_batch_of_one_is_judged_by_nothing(
+    tmp_path: Path,
+    make_media_dataset: Callable[[Path], Dataset],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ds = make_media_dataset((tmp_path / "dataset").resolve())
+    source_dir = tmp_path / "raw_src"
+    source_dir.mkdir()
+    _write_analysis_required_mp4(source_dir / "vfr.mp4")
+    group, sequence = _indexed_entry(ds, source_dir)
+    in_a_batch(monkeypatch, ATTEMPT)
+
+    _ = run_op(
+        ds,
+        "transcode",
+        TranscodeParams(target="analysis"),
+        scope=Scope(entries=[(group, sequence)]),
+        execution_id=ATTEMPT,
+    )
+
+    assert_judged_by_nothing(ds.base_dir, ATTEMPT)

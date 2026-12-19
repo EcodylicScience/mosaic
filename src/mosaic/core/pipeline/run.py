@@ -2655,10 +2655,9 @@ def _state_expected_entries(
             and judges no entry.
         left_out: The entries the inputs' intersection left out of the run.
     """
-    _ = ctx.expect_entries(entries)
+    ctx.state_entries(entries, [(feature_index_path(ds, storage), run_id)])
     if not ctx.rows_batch or entries is None:
         return
-    ctx.declare_rows_in([(feature_index_path(ds, storage), run_id)])
     for entry in sorted(left_out):
         ctx.entry_ended(0, ctx.total, make_entry_key(*entry), None, no_row="no_input")
 

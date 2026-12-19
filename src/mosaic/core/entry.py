@@ -20,7 +20,7 @@ defined here as well.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from urllib.parse import quote, unquote
 
 __all__ = [
@@ -28,6 +28,7 @@ __all__ = [
     "Entry",
     "EntryKeyCollisionError",
     "entry_key_collision",
+    "entry_label",
     "entry_token",
     "from_safe_name",
     "make_entry_key",
@@ -224,6 +225,17 @@ def make_entry_key(group: str, sequence: str) -> str:
     safe_group = to_safe_name(group) if group else ""
     safe_seq = to_safe_name(sequence)
     return f"{safe_group + '__' if safe_group else ''}{safe_seq}"
+
+
+def entry_label(entry: Sequence[str]) -> str:
+    """Return the label of *entry* in a run-log: its key, and its camera when it has one.
+
+    Args:
+        entry: ``(group, sequence)``, or ``(group, sequence, camera)``. An empty
+            camera names the entry itself.
+    """
+    key = make_entry_key(entry[0], entry[1])
+    return f"{key}/{entry[2]}" if len(entry) > 2 and entry[2] else key
 
 
 def parse_entry_key(key: str) -> tuple[str, str]:

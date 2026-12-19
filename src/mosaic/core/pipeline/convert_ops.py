@@ -189,6 +189,8 @@ class ConvertTracksOp(Op[ConvertTracksParams]):
         overwrite: bool,
         ctx: JobContext,
     ) -> str:
+        from mosaic.core.pipeline.tracks_index import tracks_index_path
+
         identity = self.plan_identity(ds, params, scope)
         ctx.set_run_id(identity.run_id)
 
@@ -206,6 +208,17 @@ class ConvertTracksOp(Op[ConvertTracksParams]):
             on_resources=ctx.resources,
             execution_id=ctx.execution_id,
             on_entry_rowed=ctx.entry_rowed,
+            on_expected=lambda entries, corrections: ctx.state_entries(
+                entries,
+                [
+                    (tracks_index_path(ds), variant)
+                    for variant in (identity.run_id, *corrections)
+                ],
+                owed={
+                    (tracks_index_path(ds), variant): covered
+                    for variant, covered in corrections.items()
+                },
+            ),
         )
         # No ``tracks_variant`` event: it records the variants an attempt read,
         # and a conversion reads raw files. The variant it wrote is its run id.
@@ -319,6 +332,8 @@ class ConvertLabelsOp(Op[ConvertLabelsParams]):
         overwrite: bool,
         ctx: JobContext,
     ) -> str:
+        from mosaic.core.pipeline.labels_index import labels_index_path
+
         identity = self.plan_identity(ds, params, scope)
         ctx.set_run_id(identity.run_id)
 
@@ -332,6 +347,10 @@ class ConvertLabelsOp(Op[ConvertLabelsParams]):
             cancel_check=ctx.check_cancel,
             on_failure=ctx.entry_failed,
             on_entry_rowed=ctx.entry_rowed,
+            on_expected=lambda entries: ctx.state_entries(
+                entries,
+                [(labels_index_path(ds, params.kind), identity.run_id)],
+            ),
         )
         ctx.entries_written(outcome.written + outcome.skipped)
         if outcome.lost_everything:

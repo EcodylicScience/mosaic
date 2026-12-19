@@ -126,14 +126,33 @@ def run_id_line(
     run_id: str,
     *,
     rows_in: Sequence[tuple[str, str]] = (),
+    owed: Mapping[tuple[str, str], Sequence[Sequence[str]]] | None = None,
+    families: Mapping[tuple[str, str], str] | None = None,
     generation: int = -1,
     at: str = LONG_AGO,
 ) -> dict[str, object]:
-    """A ``run_id`` event, with the ``(index, run)`` pairs the attempt owes rows in."""
+    """A ``run_id`` event, with the ``(index, run)`` pairs the attempt owes rows in.
+
+    A pair named in *owed* carries the entries it owes rows for, and the others are
+    owed by every expected entry. A pair named in *families* carries the name of
+    its row family.
+    """
     line: dict[str, object] = {"t": at, "ev": "run_id", "run_id": run_id}
     if rows_in:
+        found = owed or {}
+        named = families or {}
         line["rows_in"] = [
-            {"index": index, "run_id": run, "generation": generation}
+            {
+                "index": index,
+                "run_id": run,
+                "generation": generation,
+                **(
+                    {"entries": [list(entry) for entry in found[index, run]]}
+                    if (index, run) in found
+                    else {}
+                ),
+                **({"family": named[index, run]} if (index, run) in named else {}),
+            }
             for index, run in rows_in
         ]
     return line

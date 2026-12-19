@@ -51,6 +51,7 @@ from mosaic.core.pipeline.op_identity import OP_IDENTITY_SCHEME, op_run_id
 from mosaic.core.pipeline.placement import EntryAxis
 from mosaic.core.pipeline.tracking_roots import tracking_root, tracking_root_default
 from mosaic.core.pipeline.tracks_axis import register_frames_read_reader
+from mosaic.core.pipeline.tracks_index import tracks_index_path
 from mosaic.core.pipeline.tracks_identity import (
     infer_variant_payload,
     tracks_run_id,
@@ -957,6 +958,24 @@ def _run_inference_op(
     scope_entries = scope.op_entries if scope is not None else None
     unrouted: dict[Entry, MediaProbeError] = {}
     media_scope = ds.resolve_media_scope(scope_entries, errors=unrouted)
+    unrouted_entries = unrouted_failures(ds, unrouted)
+    # What a batch's commit judges, stated before any entry runs: every entry the
+    # scope resolves, those whose media could not be routed among them. It states
+    # the entries only. Every entry the scope resolves is still handed to the model.
+    # A run that publishes no tracks still records its tracks variant, so it declares
+    # the tracks pair, which no entry owes a row in.
+    entries = sorted(
+        {
+            *((entry.group, entry.sequence) for entry in media_scope),
+            *((failure.group, failure.sequence) for failure in unrouted_entries),
+        }
+    )
+    tracks_pair = (tracks_index_path(ds), identity.tracks_variant)
+    ctx.state_entries(
+        entries,
+        [tracks_pair],
+        owed=None if params.convert_to_tracks else {tracks_pair: ()},
+    )
     if not (media_scope or unrouted):
         print(f"[{kind}] No media entries match the given scope.")
         return run_id
@@ -967,7 +986,6 @@ def _run_inference_op(
     # frame axis. Each is recorded as failed here, and counts as attempted and
     # lost below.
     unread: dict[str, ResolvedScopeEntry] = {}
-    unrouted_entries = unrouted_failures(ds, unrouted)
     record_unresolved(ctx, unrouted_entries)
     unplaced = {failure.key for failure in unrouted_entries}
     # Entries whose join or store export cannot be read. They fail the run

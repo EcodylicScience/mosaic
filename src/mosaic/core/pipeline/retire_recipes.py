@@ -9,8 +9,10 @@ again before it removes anything
 stopped being removable since the approval is kept.
 
 The attempt's run-log records each removal and each run kept, and a removal that
-raised is a lost entry, so ``mosaic run`` reports ``partial`` for it. A recipe
-cannot run this op (``EXCLUDED_KINDS``).
+raised is a lost entry, so ``mosaic run`` reports ``partial`` for it. In a batch
+of its own the attempt records the drop of each run's rows and deletes the
+directories after its commit ends ``finished``; a commit that does not finish
+deletes nothing. A recipe cannot run this op (``EXCLUDED_KINDS``).
 
 Params past the length of one command-line argument go to ``mosaic run`` as
 ``--params @<file>`` or ``--params @-``.
@@ -94,5 +96,6 @@ class RetireRecipesOp(Op[RetireRecipesParams]):
 
         run_id = self.plan_identity(ds, params, scope).run_id
         ctx.set_run_id(run_id)
+        ctx.expect_entries(None)
         _ = run_retirement(ds, params.retirement, params.manager, ctx=ctx)
         return run_id

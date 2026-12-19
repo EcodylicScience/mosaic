@@ -513,6 +513,10 @@ class RebuildLmtEventsOp(Op[RebuildLmtEventsParams]):
         run_id = self.plan_identity(ds, params, scope).run_id
         ctx.set_run_id(run_id)
         sources = _covered_rows(ds, scope)
+        ctx.state_entries(
+            [(source.group, source.sequence) for source in sources],
+            [(ds.get_root(REBUILD_KIND) / "index.csv", run_id)],
+        )
 
         ctx.phase("probe")
         with tempfile.TemporaryDirectory(prefix="mosaic-lmt-probe-") as scratch:

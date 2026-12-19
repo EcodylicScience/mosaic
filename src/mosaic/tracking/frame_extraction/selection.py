@@ -665,11 +665,11 @@ class _ScopedRows:
     Attributes:
         rows: One tracks-index row per scoped entry that the variant has a row
             for, in entry order.
-        skipped: How many scoped entries the variant has no row for.
+        unrowed: The scoped entries the variant has no row for, sorted.
     """
 
     rows: tuple[dict[str, str], ...]
-    skipped: int
+    unrowed: tuple[Entry, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -715,8 +715,36 @@ def _scoped_rows(ds: Dataset, variant: str, scope: ResolvedScope) -> _ScopedRows
             f"{variant!r}. The scope names {named or 'no entry'}."
         )
         raise SelectFramesConflict(message)
-    skipped = 0 if wanted is None else len(wanted) - len(scoped)
-    return _ScopedRows(rows=tuple(scoped), skipped=skipped)
+    held = {(row.get("group", ""), row.get("sequence", "")) for row in scoped}
+    unrowed = () if wanted is None else tuple(sorted(wanted - held))
+    return _ScopedRows(rows=tuple(scoped), unrowed=unrowed)
+
+
+def _state_expected_entries(
+    ds: Dataset, ctx: JobContext, run_id: str, scoped: _ScopedRows
+) -> None:
+    """State the entries a run owes, and end the ones that owe no row of their own.
+
+    A batch of one records every scoped entry; a split batch's definer wrote its
+    record already, and the run adopts it. A run in a batch declares the selections
+    index and run as the pair its entries are judged in. A scoped entry the variant
+    has no row for has no input, so it ends at once with that reason. A run outside
+    a batch states nothing and writes no event.
+
+    Args:
+        ds: The dataset.
+        ctx: The attempt.
+        run_id: The run, which the attempt has named.
+        scoped: The variant's rows of the scoped entries, and the entries it lacks.
+    """
+    rowed = [(row.get("group", ""), row.get("sequence", "")) for row in scoped.rows]
+    ctx.state_entries(
+        sorted({*rowed, *scoped.unrowed}), [(selection_index_path(ds), run_id)]
+    )
+    if not ctx.rows_batch:
+        return
+    for entry in scoped.unrowed:
+        ctx.entry_ended(0, ctx.total, make_entry_key(*entry), None, no_row="no_input")
 
 
 def _extract_frames_params(
@@ -943,12 +971,14 @@ class SelectFramesOp(Op[SelectFramesParams]):
         variant = params.source_tracks_run_id
         scoped = _scoped_rows(ds, variant, scope)
         ctx.tracks_variant([variant])
-        if scoped.skipped:
-            noun = "entry has" if scoped.skipped == 1 else "entries have"
+        if scoped.unrowed:
+            skipped = len(scoped.unrowed)
+            noun = "entry has" if skipped == 1 else "entries have"
             print(
-                f"[{SELECT_FRAMES_KIND}] {scoped.skipped} scoped {noun} no row in the "
+                f"[{SELECT_FRAMES_KIND}] {skipped} scoped {noun} no row in the "
                 f"tracks variant {variant}; skipping them."
             )
+        _state_expected_entries(ds, ctx, run_id, scoped)
 
         run_root = selections_kind_root(ds) / run_id
         write_identity_scheme(run_root, OP_IDENTITY_SCHEME)

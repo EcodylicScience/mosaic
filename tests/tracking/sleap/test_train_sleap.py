@@ -90,6 +90,9 @@ from mosaic.tracking.sleap.version import PREPARE_EMBEDDING_DATA_KIND
 
 from tests.helpers import (
     ModelSizes,
+    assert_judged_by_nothing,
+    execution_id,
+    in_a_batch,
     dotted_values,
     install_sleap_probe_subprocess,
     make_dataset,
@@ -103,6 +106,8 @@ from tests.helpers import (
 )
 
 register_ops()
+
+_ATTEMPT: Final = execution_id(96)
 
 
 def _fake_trainer(
@@ -4636,3 +4641,24 @@ def test_the_sleap_idle_timeout_description_covers_the_evaluation_pass() -> None
     assert "early stopping" in description
     assert "labeled frame" in description
     assert "without printing" in description
+
+
+@pytest.mark.usefixtures("on_a_local_disk")
+def test_a_training_in_a_batch_of_one_is_judged_by_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = make_dataset(tmp_path, save=False)
+    _point_at_sleap(tmp_path, monkeypatch)
+    _ = _fake_trainer(monkeypatch)
+    labels = tmp_path / "session.slp"
+    _ = labels.write_bytes(b"slp")
+    in_a_batch(monkeypatch, _ATTEMPT)
+
+    _ = run_op(
+        ds,
+        "train-sleap",
+        {"labels": str(labels), "max_epochs": 1, "head": "centered_instance"},
+        execution_id=_ATTEMPT,
+    )
+
+    assert_judged_by_nothing(ds.base_dir, _ATTEMPT)

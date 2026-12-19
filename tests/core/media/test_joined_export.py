@@ -70,6 +70,9 @@ from mosaic.core.scope import Scope
 from mosaic.tracking.common.scope import build_work_items
 from mosaic.tracking.common.tool_input import resolve_tool_inputs
 from tests.helpers import (
+    assert_judged_by_nothing,
+    execution_id,
+    in_a_batch,
     CHILD_TIMEOUT_SECONDS,
     EVEN_STORE_TIMING,
     GatedSeam,
@@ -93,6 +96,8 @@ from tests.helpers import (
 pytestmark = pytest.mark.media
 
 CLIP_FRAMES = 6
+
+ATTEMPT = execution_id(61)
 
 
 @pytest.fixture
@@ -1204,3 +1209,20 @@ def test_the_timer_keeps_the_claim_of_a_silent_join_fresh(
 
     assert renewed == [True]
     assert _joined_destination(ds).is_file()
+
+
+@pytest.mark.usefixtures("on_a_local_disk")
+def test_a_join_in_a_batch_of_one_is_judged_by_nothing(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    in_a_batch(monkeypatch, ATTEMPT)
+
+    _ = run_op(
+        ds,
+        "export-joined",
+        {},
+        scope=Scope(entries=[("", "sess")]),
+        execution_id=ATTEMPT,
+    )
+
+    assert_judged_by_nothing(ds.base_dir, ATTEMPT)

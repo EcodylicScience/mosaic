@@ -135,8 +135,12 @@ What lives where:
   takes the pause out of a claim read's retries, names this process's pid namespace for
   every reader of a claim, lets a live process of another
   execution take a claim, and polls until a condition holds.
-- ``rows_files`` puts a test in attempt mode, runs a conversion there, and reads back
-  the records and the ``rowed`` marks that the attempt wrote.
+- ``identity_tracks`` seeds a tracks variant with appearance vectors, a reference
+  entry and scored entries for an ``assign-identities`` run.
+- ``rows_files`` puts a test in attempt mode or in a named batch, runs a conversion
+  there, and reads back the records, the ``rowed`` marks and the entries that the
+  attempt wrote, its terminal event, and ends a killed attempt's run-log as its
+  launcher does.
 - ``conversion_races`` runs a delete or another conversion at a named point of a
   conversion's commit, and lists the staged files of a dataset.
 - ``staged_tracks`` stages a track table beside its final name, with the draft of the
@@ -856,12 +860,20 @@ from tests.helpers.claims import (
     unwaited_claim_reads,
 )
 from tests.helpers.rows_files import (
+    assert_judged_by_nothing,
     attempt_ids,
+    declared_entries,
+    declared_families,
+    declared_pairs,
+    end_as_killed,
+    ended_entries_of,
     enter_attempt_mode,
+    in_a_batch,
     queued_conversion,
     read_mounts_as_local,
     recorded_mutations,
     rowed_entries,
+    terminal_of,
 )
 from tests.helpers.staged_tracks import STAGED_VARIANT, staged_track_table
 from tests.helpers.runlog import (
@@ -1213,6 +1225,23 @@ from tests.helpers.tracks import (
     registered_world_points,
 )
 from tests.helpers.identity import run_id_digest
+from tests.helpers.identity_tracks import (
+    ASSIGN_SOURCE,
+    BETWEEN,
+    DIM,
+    LOOKS_A,
+    LOOKS_B,
+    LOOKS_C,
+    LOOKS_D,
+    REFERENCE_TRACKS,
+    SCORED_TRACKS,
+    Track,
+    Vector,
+    entry_tables,
+    seed_entry,
+    seed_standard,
+    unit,
+)
 from tests.helpers.index_locks import (
     LOCAL_ROOT_MOUNT_LINE,
     cifs_mountinfo_line,
@@ -1963,7 +1992,30 @@ __all__ = [
     "drop_beside_an_attempt",
     "queued_conversion",
     "staged_files",
+    "ASSIGN_SOURCE",
+    "BETWEEN",
+    "DIM",
+    "LOOKS_A",
+    "LOOKS_B",
+    "LOOKS_C",
+    "LOOKS_D",
+    "REFERENCE_TRACKS",
+    "SCORED_TRACKS",
+    "Track",
+    "Vector",
+    "entry_tables",
+    "seed_entry",
+    "seed_standard",
+    "unit",
+    "end_as_killed",
+    "assert_judged_by_nothing",
+    "declared_entries",
+    "declared_families",
+    "declared_pairs",
+    "ended_entries_of",
     "enter_attempt_mode",
+    "in_a_batch",
+    "terminal_of",
     "read_mounts_as_local",
     "rowed_entries",
     "STAGED_VARIANT",

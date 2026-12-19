@@ -35,6 +35,7 @@ from mosaic.runlog import (
 )
 from mosaic.version import DISTRIBUTION_NAME, installed_version, toolkit_label
 from tests.helpers import (
+    CameraRow,
     all_logged_events,
     execution_id,
     expected_record_path,
@@ -154,6 +155,25 @@ def test_an_attempt_declares_each_pair_with_the_newest_generation_this_host_list
         {"index": INDEX, "run_id": "r1", "generation": 2},
         {"index": UNTRACKED_INDEX, "run_id": "u1", "generation": -1},
         {"index": SECOND_INDEX, "run_id": "v1", "generation": -1},
+    ]
+
+
+def test_a_declaration_names_the_family_of_a_pair_keyed_by_camera(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv(ROWS_BATCH_VARIABLE, raising=False)
+    with job_context(ds, kind="feature", target="speed", execution_id=ATTEMPT) as ctx:
+        ctx.set_run_id("r1")
+        ctx.declare_rows_in(
+            [(ds.base_dir / INDEX, "r1"), (ds.base_dir / SECOND_INDEX, "r1")],
+            families={(ds.base_dir / INDEX, "r1"): CameraRow},
+        )
+
+    declared = logged_events(ds.base_dir, ATTEMPT, "run_id")[-1]
+
+    assert declared["rows_in"] == [
+        {"index": INDEX, "run_id": "r1", "generation": -1, "family": "CameraRow"},
+        {"index": SECOND_INDEX, "run_id": "r1", "generation": -1},
     ]
 
 

@@ -320,9 +320,11 @@ than that without asking the user.
 - `mosaic convert-tracks --json` reports `written` and `current` beside `converted`. A
   second conversion into a dataset that holds the first reports the first as `current`
   and rewrites nothing. `failed_entries` lists each raw file or sequence that did not
-  convert, in raw index order, as `key`, `entry` (`group` and `sequence`, or `null` when
-  the failure reached no entry) and `error`. `convert-labels --json` lists the entries
-  that have no tracks in the same fields.
+  convert, in raw index order, as `key` (the entry's key, or the raw file's path when
+  the failure reached no entry), `entry` (`group` and `sequence`, or `null` when the
+  failure reached no entry), `source` (the raw file, when the failure is of one) and
+  `error`. `convert-labels --json` lists the entries that have no tracks as `key`,
+  `entry` and `error`.
 - `mosaic convert-tracks` takes `--entries`, `--groups` and `--sequences` as `mosaic
   run` does, read against the raw files and not the media. A scope that selects no raw
   file is refused. In a recipe, a `convert-tracks` step takes a step scope, and the

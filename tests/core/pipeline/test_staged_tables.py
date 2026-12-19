@@ -20,7 +20,7 @@ import pytest
 
 from mosaic.core import dataset as dataset_module
 from mosaic.core.dataset import Dataset
-from mosaic.core.entry import Entry, EntryKeyCollisionError
+from mosaic.core.entry import Entry, EntryKeyCollisionError, make_entry_key
 from mosaic.core.pipeline import entry_keys, staged_tables, tracks_index
 from mosaic.core.pipeline.entry_pool import EntryFailure
 from mosaic.core.pipeline.index_commit import (
@@ -608,7 +608,7 @@ def test_a_conversion_whose_raw_row_is_removed_before_its_commit_is_not_publishe
     failures = _commit(TableCommitter(ds, overwrite=False), [gone, kept])
 
     [failure] = failures
-    assert failure.key == str(files["a"])
+    assert failure.key == make_entry_key("g", "a")
     assert str(files["a"]) in str(failure.error)
     assert isinstance(failure.error, RawRowRemoved)
     assert "raw row" in str(failure.error)
@@ -629,7 +629,7 @@ def test_a_conversion_whose_raw_row_is_removed_after_its_table_moved_is_not_rowe
     outcome = ds.convert_all_tracks(source_format=SLEAP_FORMAT)
 
     [failure] = outcome.failures
-    assert failure.key == str(files["a"])
+    assert failure.key == make_entry_key("g", "a")
     assert "raw row" in failure.error
     assert tables_on_disk(ds) == ["g__b"]
     assert tracks_sequences(ds) == ["b"]
@@ -652,7 +652,7 @@ def test_a_single_conversion_refuses_a_table_whose_raw_row_is_removed(
     assert read_tracks_index(ds).empty
 
 
-def test_a_merged_table_whose_first_raw_row_is_removed_is_refused_by_that_path(
+def test_a_merged_table_whose_first_raw_row_is_removed_is_refused_under_its_entry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ds = sleap_import_dataset(tmp_path / "ds")
@@ -675,7 +675,7 @@ def test_a_merged_table_whose_first_raw_row_is_removed_is_refused_by_that_path(
     outcome = ds.convert_all_tracks(source_format="trex_npz")
 
     [failure] = outcome.failures
-    assert failure.key == str(directory / "x_fish0.npz")
+    assert failure.key == make_entry_key("t", "x")
     assert tables_on_disk(ds) == []
     assert read_tracks_index(ds).empty
 
@@ -707,7 +707,7 @@ def test_the_committer_unlinks_exactly_the_tables_the_write_left_out(
 
     failures = _commit(TableCommitter(ds, overwrite=False), [gone, kept, unrelated])
 
-    assert [failure.key for failure in failures] == [str(files["a"])]
+    assert [failure.key for failure in failures] == [make_entry_key("g", "a")]
     assert not gone.row.out_path.exists()
     assert kept.row.out_path.exists()
     assert unrelated.row.out_path.exists()
@@ -917,7 +917,7 @@ def test_a_batch_whose_rows_are_all_left_out_writes_no_index(tmp_path: Path) -> 
 
     failures = _commit(TableCommitter(ds, overwrite=False), [gone])
 
-    assert [failure.key for failure in failures] == [str(files["a"])]
+    assert [failure.key for failure in failures] == [make_entry_key("g", "a")]
     assert not tracks_index_path(ds).exists()
     assert tables_on_disk(ds) == []
 
@@ -1051,7 +1051,7 @@ def test_a_delete_interleaved_with_a_conversions_commit_leaves_no_table_over_rem
         assert [row["sequence"] for row in dropped.tracks] == ["a"]
     else:
         [failure] = failures
-        assert failure.key == str(files["a"])
+        assert failure.key == make_entry_key("g", "a")
         assert isinstance(failure.error, RawRowRemoved)
         assert dropped.tracks == ()
 

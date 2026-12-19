@@ -135,13 +135,17 @@ def test_an_entry_with_no_rate_fails_alone_and_the_run_is_partial(
 
     outcome = dataset.convert_all_tracks(
         merge_per_sequence=merge,
-        on_failure=lambda path, exc: failures.append((path, exc)),
+        on_failure=lambda key, exc: failures.append((key, exc)),
     )
 
     assert not outcome.ok
     assert outcome.failed == 1
-    ((path, error),) = failures
-    assert path.endswith("s1.h5")
+    ((key, error),) = failures
+    assert key == "s1"
+    assert [failure.key for failure in outcome.failures] == ["s1"]
+    (source,) = [failure.source for failure in outcome.failures]
+    assert source is not None
+    assert source.endswith("s1.h5")
     assert isinstance(error, FrameRateUnknownError)
     assert sorted(read_tracks_index(dataset)["sequence"]) == ["s2"]
     assert _time_step(dataset, "s2") == pytest.approx(1 / 15.0)
@@ -498,13 +502,17 @@ def test_an_entry_whose_table_runs_past_its_media_fails_alone_and_the_run_is_par
     failures: list[tuple[str, BaseException]] = []
 
     outcome = dataset.convert_all_tracks(
-        on_failure=lambda path, exc: failures.append((path, exc))
+        on_failure=lambda key, exc: failures.append((key, exc))
     )
 
     assert not outcome.ok
     assert outcome.failed == 1
-    ((path, error),) = failures
-    assert path.endswith("s1.h5")
+    ((key, error),) = failures
+    assert key == "s1"
+    assert [failure.key for failure in outcome.failures] == ["s1"]
+    (source,) = [failure.source for failure in outcome.failures]
+    assert source is not None
+    assert source.endswith("s1.h5")
     assert "holds frame 5" in str(error)
     assert sorted(read_tracks_index(dataset)["sequence"]) == ["s2"]
 

@@ -35,7 +35,14 @@ import sys
 import threading
 import time
 import traceback
-from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
+from collections.abc import (
+    Callable,
+    Collection,
+    Generator,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -85,6 +92,7 @@ from .progress import (
     ProgressCallback,
 )
 from .refusal import Refusal
+from .row_families import family_of
 from .rows_file import IndexMutation
 from .run_log import JsonlRunLog, run_log_path
 from .toolenv import failed_tool_streams
@@ -280,6 +288,9 @@ class JobContext:
     entry_holders: dict[str, str] = field(default_factory=dict)
     """The execution that held each entry the attempt skipped, by key, until the entry
     ends: :meth:`entry_ended` names it as ``held_by``."""
+    _after_commit_steps: list[tuple[str, Callable[[], None]]] = field(
+        default_factory=list, repr=False
+    )
     _total: int = 0
     _done: int = 0
     _hb_count: int = 0
@@ -303,10 +314,17 @@ class JobContext:
         if self.run_log is not None:
             self.run_log.set_run_id(run_id)
 
-    def declare_rows_in(self, pairs: Iterable[tuple[Path, str]]) -> None:
+    def declare_rows_in(
+        self,
+        pairs: Iterable[tuple[Path, str]],
+        *,
+        owed: Mapping[tuple[Path, str], Collection[Entry | CameraEntry]] | None = None,
+        families: Mapping[tuple[Path, str], type[object]] | None = None,
+    ) -> None:
         """Declare the indexes and runs the attempt owes per-entry rows in.
 
-        The commit judges each entry of the batch's record in every pair. Each pair
+        The commit judges each entry of the batch's record in every pair, except that
+        a pair named in *owed* is judged over those entries only. Each pair
         carries the newest generation of its index that this host lists, without
         reading the index, so an attempt neither waits nor refuses for an index it
         does not need. The generation is -1 when this host lists no record of the
@@ -316,6 +334,13 @@ class JobContext:
         Args:
             pairs: ``(index, run_id)``, the index as the path the attempt writes it
                 at. The event names it from the dataset root, as a rows file does.
+            owed: The entries a pair owes rows for, by pair, for the pairs that not
+                every expected entry owes a row in. A pair absent from it is owed
+                by every expected entry, and one that no declaration of it, in this
+                attempt or another, gives entries for stays so.
+            families: The row class of each pair whose rows are keyed by camera, so
+                that the commit judges the pair camera by camera though the attempt
+                wrote no row in it. A pair absent from it is judged per entry.
 
         Raises:
             RuntimeError: The attempt has not named its run (:meth:`set_run_id`).
@@ -328,6 +353,16 @@ class JobContext:
             return
         base_dir = self.base_dir
         named = {(index_from_root(base_dir, index), run_id) for index, run_id in pairs}
+        entries = {
+            (index_from_root(base_dir, index), run_id): sorted(
+                list(entry) for entry in found
+            )
+            for (index, run_id), found in (owed or {}).items()
+        }
+        named_families = {
+            (index_from_root(base_dir, index), run_id): family_of(row_class).name
+            for (index, run_id), row_class in (families or {}).items()
+        }
         self.run_log.set_run_id(
             self.run_id,
             rows_in=[
@@ -335,10 +370,36 @@ class JobContext:
                     "index": index,
                     "run_id": run_id,
                     "generation": _listed_generation(base_dir, index),
+                    **(
+                        {"entries": entries[index, run_id]}
+                        if (index, run_id) in entries
+                        else {}
+                    ),
+                    **(
+                        {"family": named_families[index, run_id]}
+                        if (index, run_id) in named_families
+                        else {}
+                    ),
                 }
                 for index, run_id in sorted(named)
             ],
         )
+
+    def after_commit(self, label: str, step: Callable[[], None]) -> None:
+        """Register *step* to run once the attempt's inline commit ends ``finished``.
+
+        The steps run in the order registered, after the commit and before the
+        terminal event, whichever way the attempt ended. A commit that did not
+        finish, and an attempt that commits no rows of its own, run none. A step
+        that raises is recorded as a lost entry named *label*, and the others
+        still run.
+
+        Args:
+            label: What names the step's work in the run-log if it fails.
+            step: The work, such as the deletion of files whose rows the commit
+                dropped.
+        """
+        self._after_commit_steps.append((label, step))
 
     def expect_entries(
         self, entries: Sequence[Entry | CameraEntry] | None
@@ -368,6 +429,39 @@ class JobContext:
             written_by=toolkit_label(),
             adopt=True,
         )
+
+    def state_entries(
+        self,
+        entries: Sequence[Entry | CameraEntry] | None,
+        rows_in: Iterable[tuple[Path, str]],
+        *,
+        owed: Mapping[tuple[Path, str], Collection[Entry | CameraEntry]] | None = None,
+        families: Mapping[tuple[Path, str], type[object]] | None = None,
+    ) -> None:
+        """State the entries the attempt owes, and where its batch judges them.
+
+        A batch of one records *entries* as :meth:`expect_entries` does. An attempt in
+        a batch, of one or of several, declares *rows_in* as :meth:`declare_rows_in`
+        does. An attempt outside a batch states nothing, and so does a producer of
+        one row per run (*entries* ``None``).
+
+        Args:
+            entries: The entries the attempt's scope resolves, or ``None`` for a
+                producer that writes one row per run.
+            rows_in: ``(index, run_id)``, the index as the path the attempt writes
+                it at, which the entries are judged in.
+            owed: The entries a pair of *rows_in* owes rows for, as
+                :meth:`declare_rows_in` takes them.
+            families: The row class of each pair of *rows_in* keyed by camera, as
+                :meth:`declare_rows_in` takes them.
+
+        Raises:
+            RuntimeError: The attempt is in a batch and has not named its run
+                (:meth:`set_run_id`).
+        """
+        _ = self.expect_entries(entries)
+        if self.rows_batch and entries is not None:
+            self.declare_rows_in(rows_in, owed=owed, families=families)
 
     def set_total(self, total: int) -> None:
         """Declare the total number of entries (for progress denominators)."""
@@ -914,6 +1008,30 @@ def _commit_before_terminal(
             file=sys.stderr,
         )
         return "failed", interrupt
+
+
+def _run_after_commit(
+    steps: Sequence[tuple[str, Callable[[], None]]],
+    run_log: JsonlRunLog,
+    commit: runlog.InlineCommit | None,
+) -> None:
+    """Run *steps* in order when the commit *finished*.
+
+    A step that raises is recorded as a lost entry in *run_log*, and the steps
+    after it run.
+    """
+    if commit != "finished":
+        return
+    for label, step in steps:
+        try:
+            step()
+        except Exception as error:
+            run_log.entry_failed(
+                label,
+                json.dumps(
+                    {"type": type(error).__name__, "message": str(error)[:2000]}
+                ),
+            )
 
 
 def _flush_progress(ctx: JobContext) -> None:
@@ -1516,6 +1634,7 @@ def _tracked_attempt(
     token = cancel_token or CancelToken()
     host = socket.gethostname()
     pid = os.getpid()
+    steps: list[tuple[str, Callable[[], None]]] = []
     ctx = JobContext(
         execution_id=execution_id,
         kind=kind,
@@ -1529,6 +1648,7 @@ def _tracked_attempt(
         step_id=step_id,
         parallel=parallel or ParallelSettings(),
         _total=total,
+        _after_commit_steps=steps,
     )
 
     lost = threading.Event()
@@ -1582,6 +1702,7 @@ def _tracked_attempt(
                 final,
                 _commit_unless_lost(lost, commit_own),
             )
+            _run_after_commit(steps, run_log, commit)
             run_log.cancelled(rows_final=final, commit=commit)
             if interrupt is not None:
                 raise interrupt
@@ -1597,6 +1718,7 @@ def _tracked_attempt(
                 final,
                 _commit_unless_lost(lost, commit_own),
             )
+            _run_after_commit(steps, run_log, commit)
             run_log.failed(
                 _capture_error(exc, step_id),
                 tool_log=_keep_tool_output(ds.base_dir, execution_id, exc),
@@ -1617,6 +1739,7 @@ def _tracked_attempt(
                 final,
                 _commit_unless_lost(lost, commit_own),
             )
+            _run_after_commit(steps, run_log, commit)
             run_log.finished(
                 rows_final=final,
                 entries_dropped=tuple(ctx.entries_dropped),

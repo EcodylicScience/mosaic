@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -29,6 +29,7 @@ from uuid import uuid4
 
 import pandas as pd
 
+from mosaic.core.entry import Entry
 from mosaic.core.helpers import make_entry_key, text_cell
 
 from .entry_pool import EntryFailure
@@ -187,6 +188,9 @@ class TableCommitter:
     In attempt mode the flush records one ``append`` of the batch's rows in the
     attempt's rows file, after the tables are in place, and changes no index.
 
+    A committer that is given *on_expected* takes no table before :meth:`expect`
+    states the entries its sources hold, which the batch's commit judges.
+
     Stretching the wait with the duration of the last flush keeps writing the index
     to at most a fifth of a long run however large the index grows. A batch that
     names a colliding entry is refused before any table moves.
@@ -206,6 +210,9 @@ class TableCommitter:
             it, which is when the committer owes the index the table's row. An
             attempt marks the entry ``rowed`` here, so a commit that finds no row
             for it reports the entry as dropped.
+        on_expected: Called once, with the sorted entries :meth:`expect` is given,
+            before the first table is added. An attempt states them as the entries
+            its batch owes.
     """
 
     def __init__(
@@ -217,9 +224,12 @@ class TableCommitter:
         interval: float = 10.0,
         clock: Callable[[], float] | None = None,
         on_entry_rowed: Callable[[str], None] | None = None,
+        on_expected: Callable[[Sequence[Entry]], None] | None = None,
     ) -> None:
         self._ds: Dataset = ds
         self._on_entry_rowed: Callable[[str], None] | None = on_entry_rowed
+        self._on_expected: Callable[[Sequence[Entry]], None] | None = on_expected
+        self._expected: bool = on_expected is None
         self._overwrite: bool = overwrite
         self._max_batch: int = max_batch
         self._pacer: Pacer = Pacer(
@@ -228,12 +238,34 @@ class TableCommitter:
         self._published: set[Path] = set()
         self._pending: list[StagedTrackTable] = []
 
+    def expect(self, entries: Iterable[Entry]) -> None:
+        """State the entries the committer's sources hold, before it takes a table.
+
+        Args:
+            entries: Every entry the tables of this committer's run may be for,
+                those the run finds current and those that fail included. They
+                are stated sorted and without repeats.
+        """
+        self._expected = True
+        if self._on_expected is not None:
+            self._on_expected(sorted(set(entries)))
+
     def add(self, tables: Iterable[StagedTrackTable]) -> list[EntryFailure]:
         """Add *tables* to the batch, and publish the batch when it is due.
 
         Returns:
             The failures of the tables a flush found gone, as :meth:`flush` does.
+
+        Raises:
+            RuntimeError: The committer was given *on_expected*, and :meth:`expect`
+                has not stated the entries.
         """
+        if not self._expected:
+            msg = (
+                "a table is added before the entries of its sources are stated: "
+                "call expect first"
+            )
+            raise RuntimeError(msg)
         added = list(tables)
         if self._on_entry_rowed is not None:
             for table in added:
@@ -306,10 +338,11 @@ class TableCommitter:
     @staticmethod
     def _raw_row_removed(draft: TracksRowDraft) -> EntryFailure:
         """The failure of an entry whose raw row was removed before its row."""
+        key = make_entry_key(text_cell(draft.group), text_cell(draft.sequence))
         try:
             raise RawRowRemoved.of(draft)
         except RawRowRemoved as removed:
-            return EntryFailure.capture(str(draft.source), removed)
+            return EntryFailure.capture(key, removed)
 
     @staticmethod
     def _lost(table: StagedTrackTable, cause: FileNotFoundError) -> EntryFailure:

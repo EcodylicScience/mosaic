@@ -31,9 +31,10 @@ from mosaic.core.annotations.pose_predictions import (
     PredictedPose,
     pose_predictions_payload,
 )
-from mosaic.core.entry import make_entry_key
+from mosaic.core.entry import entry_label, make_entry_key
 from mosaic.core.helpers import entry_camera_path
 from mosaic.core.pipeline._utils import atomic_write, hash_params
+from mosaic.core.pipeline.arena_index import media_cameras
 from mosaic.core.pipeline.entry_claim import (
     ClaimLost,
     EntryHold,
@@ -745,8 +746,52 @@ def _entry_frames(
     return _EntryFrames(group=group, sequence=sequence, cameras=cameras)
 
 
+def _state_expected_entries(
+    ds: Dataset,
+    ctx: JobContext,
+    run_id: str,
+    scoped: Sequence[Entry],
+    cameras: Mapping[Entry, Sequence[Mapping[str, str]]],
+) -> None:
+    """State the entries a run owes, and end the ones that owe no row of their own.
+
+    A batch of one records *scoped*; a split batch's definer wrote its record
+    already, and the run adopts it. A run in a batch declares the predictions index
+    and run as the pair its cameras are judged in. A scoped entry the extraction has
+    no frames for, and a camera the media index lists for an entry that the
+    extraction did not cut, has no input, so each ends at once with that reason.
+    A run outside a batch states nothing and writes no event.
+
+    Args:
+        ds: The dataset.
+        ctx: The attempt.
+        run_id: The run, which the attempt has named.
+        scoped: Every entry the scope resolves.
+        cameras: The extraction run's frames-index rows of each entry it covers.
+    """
+    pair = (prediction_index_path(ds, _KIND), run_id)
+    ctx.state_entries(scoped, [pair], families={pair: FramePredictionsRow})
+    if not ctx.rows_batch:
+        return
+    listed = media_cameras(ds)
+    for entry in scoped:
+        key = make_entry_key(*entry)
+        if entry not in cameras:
+            ctx.entry_ended(0, ctx.total, key, None, no_row="no_input")
+            continue
+        extracted = {row.get("camera", "") for row in cameras[entry]}
+        for camera in sorted(listed.get(entry, set()) - extracted):
+            if camera:
+                label = entry_label((*entry, camera))
+                ctx.entry_ended(0, ctx.total, label, None, no_row="no_input")
+
+
 def _extraction(
-    ds: Dataset, ctx: JobContext, frames_run_id: str, scope: ResolvedScope
+    ds: Dataset,
+    ctx: JobContext,
+    run_id: str,
+    frames_run_id: str,
+    scope: ResolvedScope,
 ) -> _Extraction:
     """Read the images of each scoped entry of the extraction run *frames_run_id*.
 
@@ -792,6 +837,7 @@ def _extraction(
             f"[{_KIND}] {skipped} scoped {noun} no frames in the extraction run "
             f"{frames_run_id}; skipping them."
         )
+    _state_expected_entries(ds, ctx, run_id, scoped, cameras)
     entries: list[_EntryFrames] = []
     unreadable: list[str] = []
     for entry in claimable:
@@ -1223,7 +1269,7 @@ class PredictFramesOp(Op[PredictFramesParams]):
         elif model_kind == _LITPOSE_KIND:
             _refuse_single_frame_type(params.model, model.model_type)
         recorded = _recorded_pose(ds, model_kind, params.model)
-        extraction = _extraction(ds, ctx, params.frames_run_id, scope)
+        extraction = _extraction(ds, ctx, run_id, params.frames_run_id, scope)
         if not extraction.entries:
             unreadable = extraction.unreadable
             message = (

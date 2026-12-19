@@ -100,7 +100,7 @@ if TYPE_CHECKING:
     from mosaic.core.scope import Scope
     from mosaic.runlog import RunLogSnapshot
 
-    from ..feature_run_removal import RemovedRun
+    from ..feature_run_removal import AfterCommit, RemovedRun
     from ..fit_scope import FitScope
     from ..inventory.cache import InventoryCache
     from mosaic.runlog import JsonlRunLog
@@ -614,6 +614,10 @@ class CleanupOutcome:
             cleanup, or the retirement op's attempt.
         status: How it ended.
         removed: The runs it removed.
+        pending: The runs whose rows' drop an attempt in a batch recorded, as
+            ``storage/run_id``, and whose directories its own commit's end deletes.
+            Empty outside attempt mode. The attempt's run-log records each
+            deletion, so ``removed`` lists only what is already deleted.
         kept: The approved runs it kept, as ``(storage, run_id, reason)``.
         failed: The approved runs whose removal raised, as ``storage/run_id``.
         error: What failed a request's cleanup as a whole, ``""`` otherwise.
@@ -624,6 +628,7 @@ class CleanupOutcome:
     execution_id: str
     status: CleanupStatus
     removed: tuple[RemovedRun, ...] = ()
+    pending: tuple[str, ...] = ()
     kept: tuple[tuple[str, str, str], ...] = ()
     failed: tuple[str, ...] = ()
     error: str = ""
@@ -828,6 +833,49 @@ def _remove_approved(
     )
 
 
+def _kept_if_held(
+    after_commit: AfterCommit | None,
+    ds: Dataset,
+    key: tuple[str, str],
+    watch: RemovalWatch,
+    log: JsonlRunLog,
+) -> AfterCommit | None:
+    """*after_commit*, so that a step it registers keeps the run if it is held by then.
+
+    A run's directory is deleted after its commit, which can end well after the
+    rows' drop was recorded. The step reads *watch* again, and a run that something
+    began to read or write since is kept and recorded as such, as before a removal.
+    """
+    if after_commit is None:
+        return None
+
+    def register(label: str, step: Callable[[], None]) -> None:
+        def guarded() -> None:
+            hold = watch.holding(ds, key)
+            if hold is None:
+                step()
+                return
+            reason, detail = hold
+            log.run_kept(feature=key[0], run_id=key[1], reason=reason, detail=detail)
+
+        after_commit(label, guarded)
+
+    return register
+
+
+def _tally(
+    done: RemovedRun | None,
+    target: CleanupTarget,
+    removed: list[RemovedRun],
+    pending: list[str],
+) -> None:
+    """List *target* as removed, or as pending when its deletion follows a commit."""
+    if done is None:
+        pending.append(f"{target.storage}/{target.run_id}")
+    else:
+        removed.append(done)
+
+
 def _record_lost_removal(
     failed: list[str], log: JsonlRunLog, target: CleanupTarget, error: Exception
 ) -> None:
@@ -856,6 +904,7 @@ def remove_approved_runs(
     prior: Mapping[tuple[str, str], str],
     progress: Callable[[int, int], None],
     label: str,
+    after_commit: AfterCommit | None = None,
 ) -> CleanupOutcome:
     """Remove each approved run still removable, recording every one in *log*.
 
@@ -887,6 +936,11 @@ def remove_approved_runs(
             ``(storage, run_id)``.
         progress: Called with the runs done and their total after each run.
         label: What names the work in an error, as "the cleanup of request X".
+        after_commit: Given by a caller in attempt mode: a run's rows are dropped
+            through its rows file and its directory deleted once the attempt's
+            own commit ends ``finished``
+            (:func:`~mosaic.core.pipeline.feature_run_removal.remove_feature_run`).
+            Such a run is listed in ``pending`` and not in ``removed``.
 
     Returns:
         What it removed, kept and failed to remove, and whether it was cancelled.
@@ -913,6 +967,7 @@ def remove_approved_runs(
     ]
 
     removed: list[RemovedRun] = []
+    pending: list[str] = []
     kept: list[tuple[str, str, str]] = []
     failed: list[str] = []
     status: CleanupStatus = "finished"
@@ -952,11 +1007,16 @@ def remove_approved_runs(
                     reason, detail = hold
                 else:
                     try:
-                        removed.append(
-                            finish_feature_run_removal(
-                                ds, target.storage, target.run_id, log=log
-                            )
+                        finished = finish_feature_run_removal(
+                            ds,
+                            target.storage,
+                            target.run_id,
+                            log=log,
+                            after_commit=_kept_if_held(
+                                after_commit, ds, key, watch, log
+                            ),
                         )
+                        _tally(finished, target, removed, pending)
                     except (OSError, RuntimeError) as error:
                         _record_lost_removal(failed, log, target, error)
             else:
@@ -970,18 +1030,18 @@ def remove_approved_runs(
                 reason, detail = "params_unknown", "its params.json no longer reads"
             else:
                 try:
-                    removed.append(
-                        remove_feature_run(
-                            ds,
-                            target.storage,
-                            target.run_id,
-                            params=params,
-                            log=log,
-                            reason="retired" if judged_run.retired_by else "superseded",
-                            superseded_by=judged_run.superseded_by,
-                            retired=judged_run.retired_by,
-                        )
+                    done_run = remove_feature_run(
+                        ds,
+                        target.storage,
+                        target.run_id,
+                        params=params,
+                        log=log,
+                        reason="retired" if judged_run.retired_by else "superseded",
+                        superseded_by=judged_run.superseded_by,
+                        retired=judged_run.retired_by,
+                        after_commit=_kept_if_held(after_commit, ds, key, watch, log),
                     )
+                    _tally(done_run, target, removed, pending)
                 except (OSError, RuntimeError) as error:
                     _record_lost_removal(failed, log, target, error)
         if reason:
@@ -1003,6 +1063,7 @@ def remove_approved_runs(
         execution_id=execution_id,
         status=status,
         removed=tuple(removed),
+        pending=tuple(pending),
         kept=tuple(kept),
         failed=tuple(failed),
     )

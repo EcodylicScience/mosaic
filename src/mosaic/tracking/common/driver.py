@@ -45,7 +45,7 @@ from mosaic.core.pipeline.index_csv import IndexCSV
 from mosaic.core.pipeline.job import Cancelled, CancelToken, JobContext, job_context
 from mosaic.core.pipeline.run import AllEntriesFailed
 from mosaic.core.pipeline.subprocess_util import ProcessCancelled
-from mosaic.core.pipeline.tracks_index import recorded_first_frames
+from mosaic.core.pipeline.tracks_index import recorded_first_frames, tracks_index_path
 from mosaic.core.pipeline.variant_source import unreadable_variant_refusal
 from mosaic.tracking.common.entry import NothingToRepublishError
 from mosaic.tracking.common.index import TrackerRunRowBase
@@ -135,6 +135,7 @@ def run_tracker(
     work_items: WorkItems,
     index: IndexCSV[RowT],
     run_entry: Callable[[EntryJob], RowT | None],
+    convert_to_tracks: bool,
     overwrite: bool = False,
     republish: bool = False,
     execution_id: str | None = None,
@@ -168,6 +169,8 @@ def run_tracker(
             not the channel for failure: an exception records the entry as lost
             and propagates, ending the run and leaving the rows for the entries
             that did finish.
+        convert_to_tracks: Whether the run publishes tracks tables. A run that does
+            not owes its tracks variant's index no row for any entry.
         overwrite: Clear each entry's working directory before running it.
         republish: Whether *run_entry* rebuilds each entry's table from the
             tool's finished output and returns no row. The closing line then
@@ -214,6 +217,25 @@ def run_tracker(
     with managed as job:
         job.set_run_id(minted.run_id)
         job.set_total(len(items))
+        # What a batch's commit judges, stated before the first entry runs: every
+        # entry the scope resolved, those the tool could not be handed among them.
+        # The record only states the entries. Every item below still runs.
+        tracks_pair = (tracks_index_path(ds), minted.tracks_variant)
+        job.state_entries(
+            sorted(
+                {
+                    *((item.group, item.sequence) for item in items),
+                    *(
+                        (failure.group, failure.sequence)
+                        for failure in work_items.failures
+                    ),
+                }
+            ),
+            [(index.path, minted.run_id), tracks_pair],
+            # A run that publishes no tracks still records its tracks variant, so it
+            # declares the pair, which no entry owes a row in.
+            owed=None if convert_to_tracks else {tracks_pair: ()},
+        )
         record_unresolved(job, work_items.failures)
         placed = recorded_first_frames(ds, minted.tracks_variant)
 
@@ -268,7 +290,8 @@ def run_tracker(
                             raise
                         except (Cancelled, ProcessCancelled):
                             if not hold.lost:
-                                # A cancelled entry published nothing and is not lost.
+                                # A cancelled entry published nothing and is not lost
+                                # in this attempt's own count.
                                 attempted.discard(item.key)
                             raise
                         except Exception as exc:
@@ -277,15 +300,17 @@ def run_tracker(
                                 # Recorded as lost first, so `entries_written` below
                                 # leaves it out. Under a cancel the tool's error is
                                 # the cancel's, and the attempt ends cancelled with
-                                # the entry neither written nor lost. A failure of a
-                                # tool the hold stopped is the hold's to end.
+                                # the entry neither written nor lost in this
+                                # attempt's own count; a batch's commit still reports
+                                # it. A failure of a tool the hold stopped is the
+                                # hold's to end.
                                 if job.cancel_token.is_cancelled():
                                     attempted.discard(item.key)
                                 job.entry_failed_unless_cancelled(item.key, exc)
                             raise
                         except BaseException:
                             # An interrupt is a cancel the token never saw: the entry
-                            # is neither written nor lost.
+                            # is neither written nor lost in this attempt's own count.
                             attempted.discard(item.key)
                             raise
                     if hold.lost:
@@ -305,13 +330,15 @@ def run_tracker(
                     job.heartbeat(i + 1)
                     continue
 
+                # Marked once the entry's table is published, before its row is
+                # recorded, so a kill between the two reads as a lost row.
+                job.entry_ended(
+                    i + 1, len(items), item.key, None, rowed=row is not None
+                )
                 if row is not None:
                     rows.append(row)
                     if recording:
                         index.append([row])
-                job.entry_ended(
-                    i + 1, len(items), item.key, None, rowed=row is not None
-                )
                 job.heartbeat(i + 1)
         except ProcessCancelled as exc:
             # A killed subprocess is a cancelled attempt, not a failed one.

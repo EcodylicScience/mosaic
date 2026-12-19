@@ -86,7 +86,10 @@ from mosaic.tracking.ops.score_predictions import (
 from mosaic.tracking.training_provenance import SeenFrames
 from tests.helpers import (
     MOUSE,
+    assert_judged_by_nothing,
+    execution_id,
     extract_entry_camera,
+    in_a_batch,
     make_dataset,
     pose_frame,
     pose_object,
@@ -1364,3 +1367,17 @@ def test_an_image_annotated_without_a_frame_index_takes_its_prediction_frames_ke
         )
     )
     assert _frames(dataset, run_id)["frame_key"].tolist() == [expected]
+
+
+ATTEMPT: Final = execution_id(95)
+
+
+@pytest.mark.usefixtures("on_a_local_disk")
+def test_a_run_in_a_batch_of_one_is_judged_by_nothing(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    in_a_batch(monkeypatch, ATTEMPT)
+
+    _ = _score(ds, execution_id=ATTEMPT)
+
+    assert_judged_by_nothing(ds.base_dir, ATTEMPT)

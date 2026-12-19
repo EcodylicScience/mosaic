@@ -25,8 +25,10 @@ from mosaic.core.dataset import Dataset
 from mosaic.core.entry import Entry, make_entry_key
 from mosaic.core.helpers import text_cell
 from mosaic.core.pipeline.commit import commit_batch
+from mosaic.core.pipeline.expected_entries import read_expected_entries
 from mosaic.core.pipeline.generations import IndexGenerationStale
 from mosaic.core.pipeline.graph.resolve import describe_step_type
+from mosaic.core.pipeline.index_commit import index_from_root
 from mosaic.core.pipeline.index_csv import IndexCSV, index_records
 from mosaic.core.pipeline.index_lock import lock_path_for
 from mosaic.core.pipeline.markers import (
@@ -45,7 +47,14 @@ from mosaic.core.pipeline.run import AllEntriesFailed
 from mosaic.core.pipeline.tracks_index import CellRow, read_tracks_index
 from mosaic.core.scope import Scope
 from mosaic.core.track_quality import select
-from mosaic.runlog import RunLogSnapshot, read_run, run_log_dir
+from mosaic.runlog import (
+    DroppedEntry,
+    RunLogSnapshot,
+    batch_commit_state,
+    commit_execution_id,
+    read_run,
+    run_log_dir,
+)
 from mosaic.tracking import register_ops
 from mosaic.tracking.frame_extraction.dataset_runs import (
     EntryFrames,
@@ -74,12 +83,22 @@ from mosaic.tracking.frame_extraction.selection_index import (
     selections_kind_root,
 )
 from tests.helpers import (
+    Killed,
     add_tracks_table,
+    commit,
+    declared_entries,
+    declared_pairs,
+    end_as_killed,
+    ended_entries_of,
     ended_held,
     enter_attempt_mode,
     entry_error_lines,
+    execution_id,
     expect_attempted_entries,
+    expect_entries,
+    expected_record_path,
     holder_on_disk,
+    in_a_batch,
     renewed_while_silent,
     index_locked_out,
     make_dataset,
@@ -87,6 +106,7 @@ from tests.helpers import (
     recorded_mutations,
     rowed_entries,
     taken_by_another_process,
+    terminal_of,
 )
 
 register_ops()
@@ -1519,3 +1539,180 @@ def test_a_claim_is_refreshed_while_an_entry_is_selected(
     _ = _run(ds)
 
     assert renewed == [True]
+
+
+# --- the entries a run owes ---------------------------------------------------------
+
+ATTEMPT: Final = execution_id(91)
+SPLIT: Final = f"{ATTEMPT}.s"
+"""The batch of a split plan, which no attempt carries as its own name."""
+COMMIT: Final = commit_execution_id(ATTEMPT)
+S9: Final[Entry] = ("g", "s9")
+
+local_disk = pytest.mark.usefixtures("on_a_local_disk")
+
+
+def _selection_pair(ds: Dataset, run_id: str) -> tuple[str, str]:
+    """The index and run in which a batch judges the entries of a selection."""
+    return (index_from_root(ds.base_dir, selection_index_path(ds)), run_id)
+
+
+@local_disk
+def test_a_run_in_a_batch_of_one_states_its_entries_and_its_selection_pair(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    in_a_batch(monkeypatch, ATTEMPT)
+
+    run_id = _run(ds, execution_id=ATTEMPT)
+
+    found = read_expected_entries(ds.base_dir, ATTEMPT)
+    assert found is not None
+    assert found.tasks == {"": (S1, S2)}
+    pair = _selection_pair(ds, run_id)
+    assert declared_pairs(ds.base_dir, ATTEMPT) == [[pair]]
+    assert declared_entries(ds.base_dir, ATTEMPT) == {pair: None}
+    assert terminal_of(ds.base_dir, ATTEMPT)["commit"] == "finished"
+    state = batch_commit_state(ds.base_dir, ATTEMPT)
+    assert (state.status, state.entries_dropped) == ("committed", ())
+    assert terminal_of(ds.base_dir, COMMIT)["expected"] == {
+        "count": 2,
+        "in": [{"index": pair[0], "run_id": pair[1]}],
+    }
+
+
+@local_disk
+def test_an_entry_the_variant_has_no_row_for_ends_with_no_input_and_is_not_dropped(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    in_a_batch(monkeypatch, ATTEMPT)
+
+    run_id = _run(ds, entries=[S1, S2, S9], execution_id=ATTEMPT)
+
+    found = read_expected_entries(ds.base_dir, ATTEMPT)
+    assert found is not None
+    assert found.tasks == {"": (S1, S2, S9)}
+    ended = ended_entries_of(ds.base_dir, ATTEMPT)
+    assert ended[make_entry_key(*S9)]["no_row"] == "no_input"
+    assert "rowed" not in ended[make_entry_key(*S9)]
+    assert [row["sequence"] for row in _rows(ds, run_id)] == ["s1", "s2"]
+    state = batch_commit_state(ds.base_dir, ATTEMPT)
+    assert (state.status, state.entries_dropped) == ("committed", ())
+
+
+@local_disk
+def test_an_entry_whose_selection_is_empty_still_owes_the_row_it_writes(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _publish(ds, S3, onset=None)
+    in_a_batch(monkeypatch, ATTEMPT)
+
+    run_id = _run(ds, execution_id=ATTEMPT)
+
+    ended = ended_entries_of(ds.base_dir, ATTEMPT)
+    assert [ended[make_entry_key(*entry)].get("rowed") for entry in (S1, S2, S3)] == [
+        True,
+        True,
+        True,
+    ]
+    assert all("no_row" not in event for event in ended.values())
+    assert [(row["sequence"], row["n_selected"]) for row in _rows(ds, run_id)] == [
+        ("s1", "1"),
+        ("s2", "1"),
+        ("s3", "0"),
+    ]
+    state = batch_commit_state(ds.base_dir, ATTEMPT)
+    assert (state.status, state.entries_dropped) == ("committed", ())
+
+
+@local_disk
+def test_a_kill_after_an_empty_selection_is_written_and_before_its_row_is_recorded(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _publish(ds, S3, onset=None)
+    appending = IndexCSV[FrameSelectionRow].append
+
+    def die_on_the_empty_entry(
+        self: IndexCSV[FrameSelectionRow], rows: list[FrameSelectionRow]
+    ) -> None:
+        if any(row.sequence == S3[1] for row in rows):
+            raise Killed
+        appending(self, rows)
+
+    monkeypatch.setattr(IndexCSV, "append", die_on_the_empty_entry)
+    in_a_batch(monkeypatch, SPLIT)
+    _ = expect_entries(ds, [S1, S2, S3], batch=SPLIT)
+
+    with pytest.raises(Killed):
+        _ = _run(ds, execution_id=ATTEMPT)
+
+    end_as_killed(ds.base_dir, ATTEMPT)
+    pair = _selection_pair(ds, _planned_run_id(ds))
+    ran = commit(ds, [ATTEMPT], batch=SPLIT)
+    assert ran.outcome.status == "finished"
+    assert ran.outcome.entries_dropped == (
+        DroppedEntry(pair[0], pair[1], S3, "not_reached"),
+    )
+
+
+@local_disk
+def test_an_attempt_of_a_split_batch_adopts_the_record_and_declares_its_pair(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _ = expect_entries(ds, [S1, S2], batch=SPLIT)
+    held = expected_record_path(ds.base_dir, SPLIT).read_bytes()
+    in_a_batch(monkeypatch, SPLIT)
+
+    run_id = _run(ds, execution_id=ATTEMPT)
+
+    assert expected_record_path(ds.base_dir, SPLIT).read_bytes() == held
+    assert read_expected_entries(ds.base_dir, ATTEMPT) is None
+    assert declared_pairs(ds.base_dir, ATTEMPT) == [[_selection_pair(ds, run_id)]]
+    assert "commit" not in terminal_of(ds.base_dir, ATTEMPT)
+    ran = commit(ds, [ATTEMPT], batch=SPLIT)
+    assert (ran.outcome.status, ran.outcome.entries_dropped) == ("finished", ())
+
+
+@local_disk
+def test_an_entry_the_record_lacks_is_still_selected(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _ = expect_entries(ds, [S1], batch=SPLIT)
+    in_a_batch(monkeypatch, SPLIT)
+
+    _ = _run(ds, execution_id=ATTEMPT)
+
+    assert rowed_entries(ds.base_dir, ATTEMPT) == {
+        make_entry_key(*S1): True,
+        make_entry_key(*S2): True,
+    }
+
+
+@local_disk
+def test_a_selection_killed_before_any_row_reports_each_entry_it_never_reached(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def killed(table: pd.DataFrame, row: CellRow, params: SelectFramesParams) -> object:
+        raise Killed
+
+    monkeypatch.setattr(selection, "select_entry_frames", killed)
+    in_a_batch(monkeypatch, SPLIT)
+    _ = expect_entries(ds, [S1, S2], batch=SPLIT)
+
+    with pytest.raises(Killed):
+        _ = _run(ds, execution_id=ATTEMPT)
+
+    end_as_killed(ds.base_dir, ATTEMPT)
+    pair = _selection_pair(ds, _planned_run_id(ds))
+    ran = commit(ds, [ATTEMPT], batch=SPLIT)
+    assert ran.outcome.status == "finished"
+    assert set(ran.outcome.entries_dropped) == {
+        DroppedEntry(pair[0], pair[1], S1, "not_reached"),
+        DroppedEntry(pair[0], pair[1], S2, "not_reached"),
+    }
+
+
+def test_a_run_outside_a_batch_states_nothing(ds: Dataset) -> None:
+    _ = _run(ds, execution_id=ATTEMPT)
+
+    assert read_expected_entries(ds.base_dir, ATTEMPT) is None
+    assert declared_pairs(ds.base_dir, ATTEMPT) == []

@@ -60,6 +60,7 @@ from mosaic.core.pipeline.tracks_identity import (
 from mosaic.core.pipeline.tracks_index import (
     TracksRowDraft,
     read_carries_tracklets,
+    tracks_index_path,
 )
 from mosaic.core.params import (
     Declared,
@@ -73,6 +74,7 @@ from mosaic.tracking.ops.chained_tracks import (
     one_source_variant,
     open_table,
     refuse_incomplete_variant,
+    source_entries,
     source_table_path,
     stale_rows,
     table_current,
@@ -268,8 +270,14 @@ class ResampleTracksOp(Op[ResampleTracksParams]):
         _ = sweep_atomic_temps(variant_root, ds.base_dir, ctx.execution_id)
         written = written_tables(ds, variant)
         committer = TableCommitter(
-            ds, overwrite=overwrite, on_entry_rowed=ctx.entry_rowed
+            ds,
+            overwrite=overwrite,
+            on_entry_rowed=ctx.entry_rowed,
+            on_expected=lambda entries: ctx.state_entries(
+                entries, [(tracks_index_path(ds), variant)]
+            ),
         )
+        committer.expect(source_entries(rows))
 
         failed: list[str] = []
         done = 0

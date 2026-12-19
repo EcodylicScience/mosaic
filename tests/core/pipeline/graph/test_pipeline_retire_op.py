@@ -7,6 +7,7 @@ approved, and the op receives the approval as params.
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -24,9 +25,12 @@ from mosaic.core.pipeline.graph import (
     retirement_status_wire,
     run_pipeline,
 )
-from mosaic.core.pipeline.index import feature_run_root
+from mosaic.core.pipeline.index import feature_index_path, feature_run_root
+from mosaic.core.pipeline.index_commit import forget_pending, read_index_frame
 from mosaic.core.pipeline.graph.status import CLEANUP_RUN_SAMPLE
-from mosaic.core.pipeline.job import Cancelled, CancelToken
+from mosaic.core.pipeline.job import Cancelled, CancelToken, OwnAttemptCommitted
+from mosaic.core.pipeline import ops as ops_module
+from mosaic.core.pipeline.commit import commit_own_attempt
 from mosaic.core.pipeline.ops import registered_op, run_op
 from mosaic.core.pipeline.run import AllEntriesFailed
 from mosaic.runlog import (
@@ -38,15 +42,22 @@ from mosaic.runlog import (
     run_log_path,
 )
 from tests.helpers import (
+    assert_judged_by_nothing,
+    execution_id,
+    hold_commit_claim,
+    in_a_batch,
     HEADING_STORAGE,
     LOOSE,
     OldRuns,
     SPEED_STORAGE,
+    record_open_attempt,
     add_tracks_variant,
+    all_logged_events,
     make_dataset,
     managed_dataset,
     run_id_of,
     speed_heading_recipe,
+    terminal_of,
 )
 
 runner = CliRunner()
@@ -54,6 +65,8 @@ runner = CliRunner()
 VARIANT = "convert-trex.0.2-1111111111"
 
 KIND = "retire-recipes"
+
+ATTEMPT = execution_id(64)
 
 MAX_ARGUMENT_BYTES = 128 * 1024
 """Linux's cap on one command-line argument (``MAX_ARG_STRLEN``)."""
@@ -487,3 +500,179 @@ def test_a_recipe_step_of_the_op_is_refused() -> None:
     assert problem.where == "kind"
     assert KIND in problem.message
     assert "may not run as a graph step" in problem.message
+
+
+@pytest.mark.usefixtures("on_a_local_disk")
+def test_a_retirement_in_a_batch_of_one_is_judged_by_nothing(
+    dataset: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = OldRuns(dataset)
+    _ = run_op(dataset, KIND, _params(old.spec), overwrite=True)
+    in_a_batch(monkeypatch, ATTEMPT)
+
+    _ = run_op(dataset, KIND, _params(old.spec), execution_id=ATTEMPT)
+
+    assert_judged_by_nothing(dataset.base_dir, ATTEMPT)
+
+
+# --- attempt mode ------------------------------------------------------------------
+
+
+def _rowed_runs(ds: Dataset, storage: str) -> set[str]:
+    """The runs the feature index of *storage* rows, read as the commit leaves it."""
+    frame = read_index_frame(feature_index_path(ds, storage))
+    return set(frame["run_id"]) if "run_id" in frame.columns else set()
+
+
+@pytest.mark.usefixtures("on_a_local_disk")
+def test_a_retirement_in_a_batch_of_one_removes_its_runs_once_the_commit_ends(
+    dataset: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = OldRuns(dataset)
+    assert _rowed_runs(dataset, SPEED_STORAGE) == {old.speed}
+    in_a_batch(monkeypatch, ATTEMPT)
+
+    _ = run_op(dataset, KIND, _params(old.spec), execution_id=ATTEMPT)
+
+    assert not _exists(dataset, SPEED_STORAGE, old.speed)
+    assert not _exists(dataset, HEADING_STORAGE, old.heading)
+    assert _rowed_runs(dataset, SPEED_STORAGE) == set()
+    assert _rowed_runs(dataset, HEADING_STORAGE) == set()
+    records = {
+        record["run_id"]: record
+        for record in read_removal_records(run_log_dir(dataset.base_dir), ATTEMPT)
+    }
+    assert {run_id: record["state"] for run_id, record in records.items()} == {
+        old.speed: "removed",
+        old.heading: "removed",
+    }
+    assert records[old.speed]["bytes"] > 0
+    removed = {
+        str(event["run_id"]): event
+        for event in all_logged_events(dataset.base_dir, ATTEMPT)
+        if event["ev"] == "run_removed"
+    }
+    assert removed[old.speed]["rows"] == 2
+    terminal = terminal_of(dataset.base_dir, ATTEMPT)
+    assert (terminal["ev"], terminal["commit"]) == ("finished", "finished")
+    snapshot = reduce_run_log(run_log_path(dataset.base_dir, ATTEMPT))
+    assert snapshot is not None
+    assert (snapshot["status"], snapshot["entries_failed"]) == ("finished", 0)
+
+
+@pytest.mark.usefixtures("on_a_local_disk")
+def test_mosaic_run_reports_a_retirement_in_a_batch_of_one_finished(
+    dataset: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = OldRuns(dataset)
+    in_a_batch(monkeypatch, ATTEMPT)
+
+    result = runner.invoke(
+        app,
+        [
+            "run",
+            "--manifest",
+            str(dataset.manifest_path),
+            "--json",
+            "--kind",
+            KIND,
+            "--execution-id",
+            ATTEMPT,
+            "--params",
+            json.dumps(_params(old.spec)),
+        ],
+    )
+
+    payload = json.loads(result.stdout)
+    assert result.exit_code == 0
+    assert (payload["status"], payload["entries_failed"]) == ("finished", 0)
+    assert not _exists(dataset, SPEED_STORAGE, old.speed)
+    assert not _exists(dataset, HEADING_STORAGE, old.heading)
+
+
+@pytest.mark.usefixtures("on_a_local_disk")
+def test_a_commit_that_does_not_finish_leaves_the_runs_rows_and_directories(
+    dataset: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = OldRuns(dataset)
+    in_a_batch(monkeypatch, ATTEMPT)
+    _ = hold_commit_claim(dataset.base_dir, ATTEMPT)
+
+    _ = run_op(dataset, KIND, _params(old.spec), execution_id=ATTEMPT)
+
+    assert terminal_of(dataset.base_dir, ATTEMPT)["commit"] == "failed"
+    assert _exists(dataset, SPEED_STORAGE, old.speed)
+    assert _exists(dataset, HEADING_STORAGE, old.heading)
+    assert _rowed_runs(dataset, SPEED_STORAGE) == {old.speed}
+    assert _rowed_runs(dataset, HEADING_STORAGE) == {old.heading}
+    records = read_removal_records(run_log_dir(dataset.base_dir), ATTEMPT)
+    assert {record["state"] for record in records} == {"interrupted"}
+    assert len(records) == 2
+
+
+@pytest.mark.usefixtures("on_a_local_disk")
+def test_a_retirement_that_a_commit_left_is_judged_again_by_the_next_one(
+    dataset: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = OldRuns(dataset)
+    in_a_batch(monkeypatch, ATTEMPT)
+    claim = hold_commit_claim(dataset.base_dir, ATTEMPT)
+    _ = run_op(dataset, KIND, _params(old.spec), execution_id=ATTEMPT)
+    shutil.rmtree(claim)
+    forget_pending()
+    later = execution_id(65)
+    in_a_batch(monkeypatch, later)
+
+    _ = run_op(dataset, KIND, _params(old.spec), execution_id=later)
+
+    assert not _exists(dataset, SPEED_STORAGE, old.speed)
+    assert not _exists(dataset, HEADING_STORAGE, old.heading)
+    assert _rowed_runs(dataset, SPEED_STORAGE) == set()
+
+
+@pytest.mark.usefixtures("on_a_local_disk")
+def test_a_retirement_in_a_batch_that_is_not_its_own_is_refused(
+    dataset: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = OldRuns(dataset)
+    in_a_batch(monkeypatch, execution_id(66))
+
+    with pytest.raises(RuntimeError, match=f"batch {execution_id(66)}"):
+        _ = run_op(dataset, KIND, _params(old.spec), execution_id=ATTEMPT)
+
+    assert _exists(dataset, SPEED_STORAGE, old.speed)
+    assert _exists(dataset, HEADING_STORAGE, old.heading)
+    assert _rowed_runs(dataset, SPEED_STORAGE) == {old.speed}
+    assert read_removal_records(run_log_dir(dataset.base_dir), ATTEMPT) == []
+
+
+@pytest.mark.usefixtures("on_a_local_disk")
+def test_a_run_an_attempt_holds_once_its_rows_are_recorded_keeps_its_directory(
+    dataset: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = OldRuns(dataset)
+    in_a_batch(monkeypatch, ATTEMPT)
+
+    def hold_then_commit(
+        ds: Dataset, execution_id: str, rows_final: dict[str, int], /
+    ) -> OwnAttemptCommitted:
+        _ = record_open_attempt(ds, old.speed, target=SPEED_STORAGE)
+        return commit_own_attempt(ds, execution_id, rows_final)
+
+    monkeypatch.setattr(ops_module, "commit_own_attempt", hold_then_commit)
+
+    _ = run_op(dataset, KIND, _params(old.spec), execution_id=ATTEMPT)
+
+    assert _exists(dataset, SPEED_STORAGE, old.speed)
+    assert not _exists(dataset, HEADING_STORAGE, old.heading)
+    events = all_logged_events(dataset.base_dir, ATTEMPT)
+    [kept] = [event for event in events if event["ev"] == "run_kept"]
+    assert (kept["run_id"], kept["reason"]) == (old.speed, "attempt_open")
+    assert [event["run_id"] for event in events if event["ev"] == "run_removed"] == [
+        old.heading
+    ]
+    records = {
+        record["run_id"]: record["state"]
+        for record in read_removal_records(run_log_dir(dataset.base_dir), ATTEMPT)
+    }
+    assert records == {old.speed: "kept", old.heading: "removed"}

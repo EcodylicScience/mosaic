@@ -675,7 +675,7 @@ def test_a_conversion_that_loses_one_entry_finishes_and_the_command_reports_part
     assert snapshot["status"] == "finished"
     assert snapshot["entries_failed"] == 1
     [event] = latest_events(ds, "entry_error")
-    assert "t1_fish0.npz" in str(event["key"])
+    assert event["key"] == make_entry_key("", "t1")
     assert "holds frame 6" in str(event["error"])
     assert list(read_tracks_index(ds)["sequence"]) == ["t2"]
 

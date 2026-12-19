@@ -51,12 +51,14 @@ from mosaic.core.pipeline.tracks_identity import (
 from mosaic.core.pipeline.tracks_index import (
     read_carries_tracklets,
     read_first_frame,
+    tracks_index_path,
     write_tracks_row,
 )
 from mosaic.tracking.ops.chained_tracks import (
     SOURCE_TRACKS_RUN_ID_DESCRIPTION,
     WrittenTable,
     chained_source_rows,
+    source_entries,
     digested_table,
     folded_composition,
     one_source_variant,
@@ -309,6 +311,7 @@ class AssignArenasOp(Op[AssignArenasParams]):
         )
         variant_root = tracks_variant_root(tracks_root, variant)
         written = written_tables(ds, variant)
+        ctx.state_entries(source_entries(rows), [(tracks_index_path(ds), variant)])
 
         failed: list[str] = []
         for done, (_, row) in enumerate(rows.iterrows(), start=1):

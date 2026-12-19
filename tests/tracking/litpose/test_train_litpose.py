@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import NamedTuple
+from typing import Final, NamedTuple
 
 import pytest
 import yaml
@@ -34,6 +34,9 @@ from mosaic.tracking.ops.trained_models import trained_model_index
 from mosaic.tracking.ops.train_litpose import TrainLitposeParams
 
 from tests.helpers import (
+    assert_judged_by_nothing,
+    execution_id,
+    in_a_batch,
     dotted_values,
     make_dataset,
     narrowed_params,
@@ -42,6 +45,8 @@ from tests.helpers import (
 )
 
 register_ops()
+
+_ATTEMPT: Final = execution_id(97)
 
 
 def _base_config(tmp_path: Path) -> Path:
@@ -834,3 +839,26 @@ def test_the_default_backbone_launches_with_the_variable_unset(
     launch()
 
     assert len(launch.launches.argv) == 1
+
+
+@pytest.mark.usefixtures("on_a_local_disk")
+def test_a_training_in_a_batch_of_one_is_judged_by_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = make_dataset(tmp_path, save=False)
+    _point_at_litpose(tmp_path, monkeypatch)
+    _ = _fake_trainer(monkeypatch)
+    in_a_batch(monkeypatch, _ATTEMPT)
+
+    _ = run_op(
+        ds,
+        "train-litpose",
+        {
+            "project": str(_project(tmp_path)),
+            "base_config": str(_base_config(tmp_path)),
+            "max_epochs": 2,
+        },
+        execution_id=_ATTEMPT,
+    )
+
+    assert_judged_by_nothing(ds.base_dir, _ATTEMPT)

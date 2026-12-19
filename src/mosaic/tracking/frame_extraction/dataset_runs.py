@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Annotated, Final, Literal, TypeIs
 from mosaic_media import MediaFacts
 from pydantic import Field, ValidationInfo, field_validator
 
-from mosaic.core.entry import Entry
+from mosaic.core.entry import CameraEntry, Entry, entry_label
 from mosaic.core.helpers import entry_camera_path, make_entry_key
 from mosaic.core.pipeline._utils import (
     ResolvedScope,
@@ -568,8 +568,7 @@ class _ExtractSpec:
 
 def _spec_label(spec: _ExtractSpec) -> str:
     """Display label for a work spec, camera-qualified for a multi-camera entry."""
-    key = make_entry_key(spec.group, spec.sequence)
-    return f"{key}/{spec.camera}" if spec.camera else key
+    return entry_label((spec.group, spec.sequence, spec.camera))
 
 
 @dataclass(frozen=True, slots=True)
@@ -1111,6 +1110,24 @@ def _claim_key(spec: _ExtractSpec) -> str:
     return f"{_spec_label(spec)}.claim"
 
 
+def _state_expected_cameras(
+    ds: Dataset,
+    ctx: JobContext,
+    run_id: str,
+    method: ExtractionMethod,
+    cameras: Sequence[Entry | CameraEntry],
+) -> None:
+    """State the cameras a run owes, and the frames index and run they are judged in.
+
+    A batch of one records *cameras*; a split batch's definer wrote its record
+    already, and the run adopts it. A run in a batch declares the method's frames
+    index and the run as the pair its cameras are judged in, camera by camera. A run
+    outside a batch states nothing and writes no event.
+    """
+    pair = (frames_index_path(ds, method), run_id)
+    ctx.state_entries(cameras, [pair], families={pair: FramesIndexRow})
+
+
 def _run_extract_frames(
     ds: Dataset,
     p: ExtractFramesParams,
@@ -1138,6 +1155,7 @@ def _run_extract_frames(
         print(
             "[extract_frames] No media entries match the given scope.", file=sys.stderr
         )
+        _state_expected_cameras(ds, ctx, run_id, p.method, [])
         return run_id
     _refuse_unjoined(ds, media_scope)
 
@@ -1226,6 +1244,18 @@ def _run_extract_frames(
     _refuse_out_of_range(specs, field="frames")
     _refuse_out_of_range(specs, field="exclude")
     _refuse_to_overwrite(specs)
+    _state_expected_cameras(
+        ds,
+        ctx,
+        run_id,
+        p.method,
+        [
+            (spec.group, spec.sequence, spec.camera)
+            if spec.camera
+            else (spec.group, spec.sequence)
+            for spec in specs
+        ],
+    )
 
     # Created only once every refusal has passed, so a refused run leaves no
     # run directory for a scan of the frames root to list as a run with none.

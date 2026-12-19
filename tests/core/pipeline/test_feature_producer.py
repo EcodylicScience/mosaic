@@ -30,7 +30,6 @@ from mosaic.core.pipeline.expected_entries import (
 )
 from mosaic.core.pipeline.index import feature_index_path
 from mosaic.core.pipeline.index_commit import (
-    ROWS_BATCH_VARIABLE,
     forget_pending,
     index_from_root,
 )
@@ -38,7 +37,6 @@ from mosaic.core.pipeline.job import Cancelled, CancelToken
 from mosaic.core.pipeline.types import Result
 from mosaic.core.pipeline import run as run_module
 from mosaic.core.pipeline.run import run_feature
-from mosaic.core.pipeline.visibility import VISIBILITY_LIMIT_VARIABLE
 from mosaic.core.scope import Scope
 from mosaic.runlog import (
     DroppedEntry,
@@ -56,12 +54,15 @@ from tests.helpers import (
     copy_of,
     declared_join_dataset,
     echo_of,
+    ended_entries_of,
     execution_id,
     expect_entries,
     expected_record_path,
+    in_a_batch,
     keyed_run,
     make_dataset,
     raw_source,
+    terminal_of,
     track_table,
 )
 
@@ -83,12 +84,6 @@ def no_held_records() -> Generator[None]:
     forget_pending()
 
 
-def in_a_batch(monkeypatch: pytest.MonkeyPatch, batch: str) -> None:
-    """Name *batch* for the runs that follow the test's set-up, which name none."""
-    monkeypatch.setenv(VISIBILITY_LIMIT_VARIABLE, "0.3")
-    monkeypatch.setenv(ROWS_BATCH_VARIABLE, batch)
-
-
 def in_a_batch_of_one(monkeypatch: pytest.MonkeyPatch) -> None:
     """Name the batch :data:`ATTEMPT`, so the run of that attempt is its own batch."""
     in_a_batch(monkeypatch, ATTEMPT)
@@ -106,20 +101,6 @@ def run_stand_in(
         feature, execution_id=execution_id, cancel_token=cancel_token
     )
     return result
-
-
-def ended_entries(ds: Dataset) -> dict[str, dict[str, object]]:
-    """The ``entry_end`` event of each entry :data:`ATTEMPT` ended, by key."""
-    return {
-        str(event["key"]): event
-        for event in all_logged_events(ds.base_dir, ATTEMPT)
-        if event["ev"] == "entry_end"
-    }
-
-
-def terminal_of(ds: Dataset, name: str = ATTEMPT) -> dict[str, object]:
-    """The last event of an attempt's run-log, which is its terminal event."""
-    return all_logged_events(ds.base_dir, name)[-1]
 
 
 def index_of(ds: Dataset, storage: str) -> str:
@@ -151,16 +132,16 @@ def test_a_linked_entry_is_accounted_for_by_no_row(
     found = read_expected_entries(copy.base_dir, ATTEMPT)
     assert found is not None
     assert found.tasks == {"": SOURCE_ENTRIES}
-    ended = ended_entries(copy)
+    ended = ended_entries_of(copy.base_dir, ATTEMPT)
     assert set(ended) == {make_entry_key(*entry) for entry in SOURCE_ENTRIES}
     for served in ended.values():
         assert served["no_row"] == "linked"
         assert "rowed" not in served
-    assert terminal_of(copy)["commit"] == "finished"
+    assert terminal_of(copy.base_dir, ATTEMPT)["commit"] == "finished"
     state = batch_commit_state(copy.base_dir, ATTEMPT)
     assert (state.status, state.entries_dropped) == ("committed", ())
     assert result.run_id is not None
-    assert terminal_of(copy, COMMIT)["expected"] == {
+    assert terminal_of(copy.base_dir, COMMIT)["expected"] == {
         "count": 2,
         "in": [{"index": index_of(copy, result.feature), "run_id": result.run_id}],
     }
@@ -187,17 +168,17 @@ def test_an_entry_the_inputs_leave_out_is_accounted_for_by_no_row(
     found = read_expected_entries(ds.base_dir, ATTEMPT)
     assert found is not None
     assert found.tasks == {"": (("g", "s1"), ("g", "s2"), ("g", "s3"))}
-    ended = ended_entries(ds)
+    ended = ended_entries_of(ds.base_dir, ATTEMPT)
     for sequence in ("s2", "s3"):
         left_out = ended[make_entry_key("g", sequence)]
         assert left_out["no_row"] == "no_input"
         assert "rowed" not in left_out
     assert ended[make_entry_key("g", "s1")]["rowed"] is True
-    assert terminal_of(ds)["commit"] == "finished"
+    assert terminal_of(ds.base_dir, ATTEMPT)["commit"] == "finished"
     state = batch_commit_state(ds.base_dir, ATTEMPT)
     assert (state.status, state.entries_dropped) == ("committed", ())
     assert result.run_id is not None
-    assert terminal_of(ds, COMMIT)["expected"] == {
+    assert terminal_of(ds.base_dir, COMMIT)["expected"] == {
         "count": 3,
         "in": [{"index": index_of(ds, result.feature), "run_id": result.run_id}],
     }
@@ -218,7 +199,7 @@ def test_a_feature_without_inputs_states_a_record_that_judges_nothing(
     found = read_expected_entries(ds.base_dir, ATTEMPT)
     assert found is not None
     assert found.tasks is None
-    assert terminal_of(ds)["commit"] == "finished"
+    assert terminal_of(ds.base_dir, ATTEMPT)["commit"] == "finished"
     state = batch_commit_state(ds.base_dir, ATTEMPT)
     assert (state.status, state.entries_dropped) == ("committed", ())
     frame = pd.read_csv(feature_index_path(ds, result.feature))
@@ -279,7 +260,7 @@ def test_a_cache_hit_is_accounted_for_by_its_committed_row(
     state = batch_commit_state(ds.base_dir, ATTEMPT)
     assert (state.status, state.entries_dropped) == ("committed", ())
     assert first.run_id is not None
-    assert terminal_of(ds, COMMIT)["expected"] == {
+    assert terminal_of(ds.base_dir, COMMIT)["expected"] == {
         "count": 2,
         "in": [{"index": index_of(ds, first.feature), "run_id": first.run_id}],
     }
@@ -321,8 +302,8 @@ def test_a_cancelled_attempt_drops_the_entries_it_never_reached(
             ds, CancelsAfterTwo(token), cancel_token=token, execution_id=ATTEMPT
         )
 
-    assert terminal_of(ds)["ev"] == "cancelled"
-    assert terminal_of(ds)["commit"] == "finished"
+    assert terminal_of(ds.base_dir, ATTEMPT)["ev"] == "cancelled"
+    assert terminal_of(ds.base_dir, ATTEMPT)["commit"] == "finished"
     found = read_expected_entries(ds.base_dir, ATTEMPT)
     assert found is not None
     assert found.tasks == {"": SCOPE}
@@ -356,7 +337,7 @@ def test_a_run_that_fails_before_it_records_a_row_or_its_params_names_the_pair_i
     ]
     run_id = str(named["run_id"])
     index = index_of(ds, "prov-plain__from__tracks")
-    assert terminal_of(ds)["commit"] == "finished"
+    assert terminal_of(ds.base_dir, ATTEMPT)["commit"] == "finished"
     state = batch_commit_state(ds.base_dir, ATTEMPT)
     assert state.entries_dropped == (
         DroppedEntry(index, run_id, ("g", "a"), "not_reached"),
@@ -391,10 +372,10 @@ def test_an_attempt_of_a_split_batch_adopts_the_record_and_states_what_it_owes(
     assert declared["rows_in"] == [
         {"index": index, "run_id": result.run_id, "generation": -1}
     ]
-    ended = ended_entries(ds)
+    ended = ended_entries_of(ds.base_dir, ATTEMPT)
     for sequence in ("s2", "s3"):
         assert ended[make_entry_key("g", sequence)]["no_row"] == "no_input"
     assert ended[make_entry_key("g", "s1")]["rowed"] is True
-    assert "commit" not in terminal_of(ds)
+    assert "commit" not in terminal_of(ds.base_dir, ATTEMPT)
     ran = commit(ds, [ATTEMPT], batch=SPLIT)
     assert (ran.outcome.status, ran.outcome.entries_dropped) == ("finished", ())

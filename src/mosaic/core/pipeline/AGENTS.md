@@ -368,10 +368,27 @@ are in `graph/AGENTS.md`.
   `assign-arenas`, `assign-identities` and `convert-labels` through
   `JobContext.entry_rowed` (`TableCommitter(on_entry_rowed=...)` marks a table as it
   is added). The producers that write one row per run need none. A write that replaces a whole index is not
-  recordable (`drop_runs`, `prune_missing`, `remap_run_id`, `IndexCSV.replace`,
+  recordable (`prune_missing`, `remap_run_id`, `IndexCSV.replace`,
   `write_media_index_rows` and the scan writers of `Dataset`). A worker that calls
   one raises `DirectIndexWriteRefused` from `write_index_file`
-  (`tests/core/pipeline/test_attempt_mode.py`).
+  (`tests/core/pipeline/test_attempt_mode.py`). `drop_runs` is refused the same way,
+  and a feature run's removal records `DropEntries` instead (next item).
+- **A retirement removes a run in attempt mode by recording the drop and deleting
+  after the commit.** `remove_feature_run` and `finish_feature_run_removal` take
+  `after_commit` (`JobContext.after_commit`). They log `run_removing`, record
+  `DropEntries` over every `(group, sequence)` the run's rows have, read through
+  the process overlay (the `("", "")` row of a run without inputs included), and
+  leave the directory. `job_context` runs the registered steps after the inline
+  commit ends `finished` and before the terminal event, whichever way the attempt
+  ended. Each step reads the committed index through the verified read, deletes the
+  directory only when no row of the run is left, and then logs `run_removed`. A row
+  left, or a hold that `RemovalWatch` finds since the drop, keeps the directory and
+  is logged as a lost entry or `run_kept`. A commit that does not finish runs none,
+  so the run reads `interrupted` with its rows in place. `run_retirement` refuses a
+  batch that is not its own, because it cannot follow another batch's commit. Its
+  `CleanupOutcome` lists the runs awaiting that deletion as `pending`
+  (`tests/core/pipeline/test_feature_run_removal.py`,
+  `graph/test_pipeline_retire_op.py`).
 - **A commit reports what it cannot apply and stamps finished runs** (`commit.py`). Once
   every attempt of the batch is committed, each entry of the batch's expected-entries
   record that no attempt accounts for is lost: `dropped = expected - rowed in every
@@ -390,8 +407,10 @@ are in `graph/AGENTS.md`.
   `no_row` (the label `key/camera`) accounts for that camera, and the entry's for all of
   them.
   Any other family, and an entry the media index lists no camera for, is met by a row
-  of the entry. A pair that only a `rows_in` declares is judged per entry, because it
-  names no family. A record of no tasks judges nothing. When no pair names an index the
+  of the entry. A pair that only a `rows_in` declares is judged by the family its
+  declaration names (`family`), so a camera family is judged per camera though the
+  attempt wrote no row; a declaration that names none, as an older run-log's, is judged
+  per entry. A record of no tasks judges nothing. When no pair names an index the
   entries are listed with an empty `index` and the first run the run-logs name (empty
   when none), and standard error says so. The commit ends `finished` with one
   `entry_error` event per entry label, which reads `partial`, and its terminal event
@@ -1215,7 +1234,8 @@ are in `graph/AGENTS.md`.
 - Outside `Pipeline.clean`, a whole feature run is removed only through
   `remove_feature_run` (`feature_run_removal.py`): an intent record with the run's
   `params.json` in the cleanup's run-log, then the index rows, then the directory,
-  then a done record (`tests/core/pipeline/test_feature_run_removal.py`).
+  then a done record. In attempt mode the rows go through the rows file and the
+  directory after the commit (`tests/core/pipeline/test_feature_run_removal.py`).
 - A fit runs under `held_run_root` (`entry_claim.py`): `run_feature` claims the run
   root once `load_state` misses, loads the state again under the claim, and a timer
   refreshes the claim until the fit and its save end. A live holder refuses with

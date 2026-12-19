@@ -10,6 +10,7 @@ from __future__ import annotations
 import csv
 import json
 from pathlib import Path
+from typing import Final
 
 import pytest
 from pydantic import ValidationError
@@ -34,6 +35,9 @@ from mosaic.tracking.sleap.exports import (
 )
 
 from tests.helpers import (
+    assert_judged_by_nothing,
+    execution_id,
+    in_a_batch,
     FakeSleap,
     ModelSizes,
     install_fake_sleap,
@@ -42,6 +46,8 @@ from tests.helpers import (
 )
 
 register_ops()
+
+_ATTEMPT: Final = execution_id(98)
 
 _KIND = "export-sleap"
 _CENTROID = "train-sleap.0.3-aaaaaaaaaa"
@@ -687,3 +693,21 @@ def test_a_model_without_a_declared_stride_is_not_judged(
     _ = _export(ds, _BOTTOMUP, input_height=571, input_width=641)
 
     assert len(fake.exported) == 1
+
+
+@pytest.mark.usefixtures("on_a_local_disk")
+def test_an_export_in_a_batch_of_one_is_judged_by_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _dataset(tmp_path)
+    _ = install_fake_sleap(monkeypatch)
+    in_a_batch(monkeypatch, _ATTEMPT)
+
+    _ = run_op(
+        ds,
+        _KIND,
+        {"model": [_BOTTOMUP], **_SIZE},
+        execution_id=_ATTEMPT,
+    )
+
+    assert_judged_by_nothing(ds.base_dir, _ATTEMPT)

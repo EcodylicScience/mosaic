@@ -19,7 +19,15 @@ from mosaic.core.pipeline.run_log import read_run, read_runs, run_log_dir
 from mosaic.tracking import resolve_model
 from mosaic.tracking.ops.train import PointTrainParams, PoseTrainParams, train_run_id
 
-from tests.helpers import FakeTrainer, stub_media_dataset
+from tests.helpers import (
+    FakeTrainer,
+    assert_judged_by_nothing,
+    execution_id,
+    in_a_batch,
+    stub_media_dataset,
+)
+
+ATTEMPT = execution_id(95)
 
 
 def _install_fake_pose_trainer(monkeypatch) -> FakeTrainer:
@@ -308,3 +316,83 @@ def test_a_request_that_states_its_augmentation_keeps_its_run_id(
     params = params_class(data="d.yaml", epochs=3, augmentation=augmentation)
 
     assert train_run_id(kind, OPS[kind].version, params, "deadbeefcafe", "") == run_id
+
+
+@pytest.mark.usefixtures("on_a_local_disk")
+def test_a_pose_training_in_a_batch_of_one_is_judged_by_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = stub_media_dataset(tmp_path, ["vid1", "vid2"])
+    _ = _install_fake_pose_trainer(monkeypatch)
+    data_yaml = tmp_path / "data.yaml"
+    _ = data_yaml.write_text("kpt_shape: [4, 3]\n")
+    in_a_batch(monkeypatch, ATTEMPT)
+
+    _ = run_op(
+        ds,
+        "train-pose",
+        {"data": str(data_yaml), "epochs": 2, "device": "cpu"},
+        execution_id=ATTEMPT,
+    )
+
+    assert_judged_by_nothing(ds.base_dir, ATTEMPT)
+
+
+@pytest.mark.usefixtures("on_a_local_disk")
+def test_a_points_training_in_a_batch_of_one_is_judged_by_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = stub_media_dataset(tmp_path, ["vid1", "vid2"])
+    _ = _install_fake_pose_trainer(monkeypatch)
+    data_yaml = tmp_path / "data.yaml"
+    _ = data_yaml.write_text("names: {0: point}\n")
+    in_a_batch(monkeypatch, ATTEMPT)
+
+    _ = run_op(
+        ds,
+        "train-points",
+        {"data": str(data_yaml), "epochs": 2, "device": "cpu"},
+        execution_id=ATTEMPT,
+    )
+
+    assert_judged_by_nothing(ds.base_dir, ATTEMPT)
+
+
+@pytest.mark.usefixtures("on_a_local_disk")
+def test_a_localizer_training_in_a_batch_of_one_is_judged_by_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import mosaic.tracking.pose_training.localizer_train as lt
+
+    ds = stub_media_dataset(tmp_path, ["vid1", "vid2"])
+    dataset_dir = tmp_path / "patches"
+    (dataset_dir / "train").mkdir(parents=True)
+    _ = (dataset_dir / "train" / "patches.npy").write_bytes(b"patches")
+
+    def fake_train_localizer(
+        dataset_dir: str | Path, *, project: str | Path, name: str, **kw: object
+    ) -> lt.TrainingResult:
+        run_dir = Path(project) / name
+        (run_dir / "weights").mkdir(parents=True, exist_ok=True)
+        weights = run_dir / "weights" / "best.pt"
+        _ = weights.write_bytes(b"localizer weights")
+        _ = (run_dir / "results.csv").write_text("epoch,loss\n0,0.1\n")
+        return lt.TrainingResult(
+            best_model_path=weights,
+            last_model_path=weights,
+            run_dir=run_dir,
+            best_epoch=0,
+            best_val_loss=0.1,
+        )
+
+    monkeypatch.setattr(lt, "train_localizer", fake_train_localizer)
+    in_a_batch(monkeypatch, ATTEMPT)
+
+    _ = run_op(
+        ds,
+        "train-localizer",
+        {"dataset_dir": str(dataset_dir), "epochs": 1, "device": "cpu"},
+        execution_id=ATTEMPT,
+    )
+
+    assert_judged_by_nothing(ds.base_dir, ATTEMPT)

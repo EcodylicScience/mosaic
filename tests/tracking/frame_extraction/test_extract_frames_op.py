@@ -24,6 +24,8 @@ import mosaic.tracking.frame_extraction.dataset_runs as dataset_runs
 from mosaic.cli import app
 from mosaic.core.helpers import entry_camera_path
 from mosaic.core.pipeline.cancel import cancel_attempt
+from mosaic.core.pipeline.expected_entries import read_expected_entries
+from mosaic.core.pipeline.index_commit import index_from_root
 from mosaic.core.pipeline.index_csv import index_records
 from mosaic.core.pipeline.job import CancelToken, Cancelled
 from mosaic.core.pipeline.markers import InflightMarker
@@ -39,7 +41,14 @@ from mosaic.core.dataset import Dataset
 from mosaic.core.entry import make_entry_key
 from mosaic.core.manifest import DatasetLink
 from mosaic.core.scope import Scope
-from mosaic.runlog import TERMINAL_STATUSES, read_entry_errors, read_run
+from mosaic.runlog import (
+    TERMINAL_STATUSES,
+    DroppedEntry,
+    batch_commit_state,
+    commit_execution_id,
+    read_entry_errors,
+    read_run,
+)
 from mosaic.tracking.frame_extraction.dataset_runs import (
     ExtractFramesParams,
     ListedFramesRefused,
@@ -62,18 +71,31 @@ from mosaic.tracking.frame_extraction.sampling import Exclusion
 
 from tests.helpers import (
     CHILD_TIMEOUT_SECONDS,
+    Killed,
     MediaClip,
+    commit,
+    declared_entries,
+    declared_families,
+    declared_pairs,
+    end_as_killed,
+    ended_entries_of,
     ended_held,
     enter_attempt_mode,
+    execution_id,
+    expect_entries,
+    expected_record_path,
     extract_entry_camera,
     holder_on_disk,
+    in_a_batch,
     logged_events,
     renewed_while_silent,
     make_dataset,
     recorded_mutations,
+    rowed_entries,
     run_child_to_files,
     stub_media_dataset,
     taken_by_another_process,
+    terminal_of,
     write_h264_mp4,
     write_media_index,
 )
@@ -1513,3 +1535,211 @@ def test_a_stopped_run_leaves_the_frames_of_a_camera_it_never_reached_and_lost(
         _ = _run_uniform(dataset, parallel_workers=1, cancel_token=token)
 
     assert len(_frames_in(published[0])) == _TAKERS_FRAMES
+
+
+# --- the cameras a run owes ---------------------------------------------------
+
+ATTEMPT = execution_id(92)
+SPLIT = f"{ATTEMPT}.s"
+"""The batch of a split plan, which no attempt carries as its own name."""
+COMMIT = commit_execution_id(ATTEMPT)
+LEFT = ("", "rig", "left")
+RIGHT = ("", "rig", "right")
+SOLO = ("", "solo")
+
+local_disk = pytest.mark.usefixtures("on_a_local_disk")
+
+
+def _frames_pair(dataset: Dataset, run_id: str) -> tuple[str, str]:
+    """The index and run in which a batch judges the cameras of a uniform run."""
+    return (
+        index_from_root(dataset.base_dir, frames_index_path(dataset, "uniform")),
+        run_id,
+    )
+
+
+@local_disk
+def test_a_run_in_a_batch_of_one_states_its_cameras_and_its_frames_pair(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dataset = _rig_dataset(tmp_path)
+    _write_every_frame(monkeypatch)
+    in_a_batch(monkeypatch, ATTEMPT)
+
+    run_id = _run_uniform(dataset, parallel_workers=1, execution_id=ATTEMPT)
+
+    found = read_expected_entries(dataset.base_dir, ATTEMPT)
+    assert found is not None
+    assert found.tasks == {"": (LEFT, RIGHT, SOLO)}
+    pair = _frames_pair(dataset, run_id)
+    assert declared_pairs(dataset.base_dir, ATTEMPT) == [[pair]]
+    assert declared_entries(dataset.base_dir, ATTEMPT) == {pair: None}
+    assert declared_families(dataset.base_dir, ATTEMPT) == {pair: "FramesIndexRow"}
+    ended = ended_entries_of(dataset.base_dir, ATTEMPT)
+    assert [event.get("rowed") for event in ended.values()] == [True, True, True]
+    assert all("no_row" not in event for event in ended.values())
+    assert terminal_of(dataset.base_dir, ATTEMPT)["commit"] == "finished"
+    state = batch_commit_state(dataset.base_dir, ATTEMPT)
+    assert (state.status, state.entries_dropped) == ("committed", ())
+    assert terminal_of(dataset.base_dir, COMMIT)["expected"] == {
+        "count": 3,
+        "in": [{"index": pair[0], "run_id": pair[1]}],
+    }
+
+
+@local_disk
+def test_a_camera_another_batch_holds_reads_held_in_the_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dataset = _rig_dataset(tmp_path)
+    claim = _right_camera_claim(dataset)
+
+    def take_the_right_camera(video: Path, _output: Path) -> None:
+        if video.stem == "rig_right":
+            _ = taken_by_another_process(claim, holder_on_disk(claim))
+
+    _write_every_frame(monkeypatch, on_call=take_the_right_camera)
+    in_a_batch(monkeypatch, ATTEMPT)
+
+    run_id = _run_uniform(dataset, parallel_workers=1, execution_id=ATTEMPT)
+
+    ended = ended_entries_of(dataset.base_dir, ATTEMPT)
+    assert ended["rig/right"]["held_by"] == ATTEMPT
+    index, _ = _frames_pair(dataset, run_id)
+    state = batch_commit_state(dataset.base_dir, ATTEMPT)
+    assert state.entries_dropped == (DroppedEntry(index, run_id, RIGHT, "held"),)
+
+
+@local_disk
+@pytest.mark.parametrize("workers", [1, 3], ids=["in-line", "pooled"])
+def test_a_camera_that_extracts_no_frame_still_owes_the_row_it_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workers: int
+) -> None:
+    dataset = _rig_dataset(tmp_path)
+
+    def extract_nothing(*, output_dir: Path, **_: object) -> _Written:
+        output_dir.mkdir(parents=True)
+        return _Written(n_extracted=0, n_requested=0)
+
+    monkeypatch.setattr(dataset_runs, "_extract_frames", extract_nothing)
+    in_a_batch(monkeypatch, ATTEMPT)
+
+    run_id = _run_uniform(dataset, parallel_workers=workers, execution_id=ATTEMPT)
+
+    ended = ended_entries_of(dataset.base_dir, ATTEMPT)
+    assert [event.get("rowed") for event in ended.values()] == [True] * 3
+    assert all("no_row" not in event for event in ended.values())
+    assert _indexed_cameras(dataset, run_id) == _RIG_CAMERAS
+    state = batch_commit_state(dataset.base_dir, ATTEMPT)
+    assert (state.status, state.entries_dropped) == ("committed", ())
+
+
+@local_disk
+def test_a_kill_after_an_empty_extraction_is_written_and_before_its_row_is_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dataset = _rig_dataset(tmp_path)
+
+    def extract_nothing(*, output_dir: Path, **_: object) -> _Written:
+        output_dir.mkdir(parents=True)
+        return _Written(n_extracted=0, n_requested=0)
+
+    def killed(*_: object) -> None:
+        raise Killed
+
+    monkeypatch.setattr(dataset_runs, "_extract_frames", extract_nothing)
+    monkeypatch.setattr(dataset_runs, "_rewrite_manifest", killed)
+    _ = expect_entries(dataset, [("", "rig"), SOLO], batch=SPLIT)
+    in_a_batch(monkeypatch, SPLIT)
+
+    with pytest.raises(Killed):
+        _ = _run_uniform(dataset, parallel_workers=1, execution_id=ATTEMPT)
+
+    end_as_killed(dataset.base_dir, ATTEMPT)
+    (pair,) = declared_pairs(dataset.base_dir, ATTEMPT)[0]
+    ran = commit(dataset, [ATTEMPT], batch=SPLIT)
+    assert ran.outcome.status == "finished"
+    assert set(ran.outcome.entries_dropped) == {
+        DroppedEntry(*pair, LEFT, "interrupted"),
+        DroppedEntry(*pair, RIGHT, "not_reached"),
+        DroppedEntry(*pair, SOLO, "not_reached"),
+    }
+
+
+@local_disk
+def test_an_attempt_of_a_split_batch_adopts_the_record_and_declares_its_pair(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dataset = _rig_dataset(tmp_path)
+    _write_every_frame(monkeypatch)
+    _ = expect_entries(dataset, [("", "rig"), SOLO], batch=SPLIT)
+    held = expected_record_path(dataset.base_dir, SPLIT).read_bytes()
+    in_a_batch(monkeypatch, SPLIT)
+
+    run_id = _run_uniform(dataset, parallel_workers=1, execution_id=ATTEMPT)
+
+    assert expected_record_path(dataset.base_dir, SPLIT).read_bytes() == held
+    assert read_expected_entries(dataset.base_dir, ATTEMPT) is None
+    assert declared_pairs(dataset.base_dir, ATTEMPT) == [
+        [_frames_pair(dataset, run_id)]
+    ]
+    assert "commit" not in terminal_of(dataset.base_dir, ATTEMPT)
+    ran = commit(dataset, [ATTEMPT], batch=SPLIT)
+    assert (ran.outcome.status, ran.outcome.entries_dropped) == ("finished", ())
+
+
+@local_disk
+def test_a_camera_the_record_lacks_is_still_extracted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dataset = _rig_dataset(tmp_path)
+    _write_every_frame(monkeypatch)
+    _ = expect_entries(dataset, [SOLO], batch=SPLIT)
+    in_a_batch(monkeypatch, SPLIT)
+
+    _ = _run_uniform(dataset, parallel_workers=1, execution_id=ATTEMPT)
+
+    assert rowed_entries(dataset.base_dir, ATTEMPT) == {
+        "rig/left": True,
+        "rig/right": True,
+        "solo": True,
+    }
+
+
+@local_disk
+def test_an_extraction_killed_before_any_row_is_judged_camera_by_camera(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dataset = _rig_dataset(tmp_path)
+
+    def killed(video: Path, _output: Path) -> None:
+        raise Killed
+
+    _write_every_frame(monkeypatch, on_call=killed)
+    _ = expect_entries(dataset, [("", "rig"), SOLO], batch=SPLIT)
+    in_a_batch(monkeypatch, SPLIT)
+
+    with pytest.raises(Killed):
+        _ = _run_uniform(dataset, parallel_workers=1, execution_id=ATTEMPT)
+
+    end_as_killed(dataset.base_dir, ATTEMPT)
+    (pair,) = declared_pairs(dataset.base_dir, ATTEMPT)[0]
+    ran = commit(dataset, [ATTEMPT], batch=SPLIT)
+    assert ran.outcome.status == "finished"
+    assert set(ran.outcome.entries_dropped) == {
+        DroppedEntry(*pair, LEFT, "interrupted"),
+        DroppedEntry(*pair, RIGHT, "not_reached"),
+        DroppedEntry(*pair, SOLO, "not_reached"),
+    }
+
+
+def test_a_run_outside_a_batch_states_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dataset = _rig_dataset(tmp_path)
+    _write_every_frame(monkeypatch)
+
+    _ = _run_uniform(dataset, parallel_workers=1, execution_id=ATTEMPT)
+
+    assert read_expected_entries(dataset.base_dir, ATTEMPT) is None
+    assert declared_pairs(dataset.base_dir, ATTEMPT) == []

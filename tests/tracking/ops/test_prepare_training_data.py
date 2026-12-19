@@ -86,9 +86,12 @@ from tests.helpers import (
     CONSUMER_OWNED,
     MOUSE,
     add_track_sequences,
+    assert_judged_by_nothing,
     assert_tree_unchanged,
     copy_of,
+    execution_id,
     extract_entry_camera,
+    in_a_batch,
     make_dataset,
     narrowed_params,
     pose_frame,
@@ -2912,3 +2915,26 @@ def test_a_model_prepared_without_a_hold_out_reports_none(
 
     assert found.held_out_sets == ()
     assert found.as_json()["held_out_sets"] == []
+
+
+ATTEMPT = execution_id(95)
+
+
+@pytest.mark.usefixtures("on_a_local_disk")
+def test_a_run_in_a_batch_of_one_is_judged_by_nothing(
+    world: tuple[Dataset, Dataset, Dataset], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _mice, _rats, library = world
+    in_a_batch(monkeypatch, ATTEMPT)
+
+    _ = run_op(
+        library,
+        KIND,
+        {
+            "sets": [{"set_key": "17-openfield"}, {"set_key": "21-arena"}],
+            "split": (0.5, 0.5, 0.0),
+        },
+        execution_id=ATTEMPT,
+    )
+
+    assert_judged_by_nothing(library.base_dir, ATTEMPT)

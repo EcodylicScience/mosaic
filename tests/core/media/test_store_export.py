@@ -61,6 +61,9 @@ from mosaic.tracking.common.tool_input import (
 )
 
 from tests.helpers import (
+    assert_judged_by_nothing,
+    execution_id,
+    in_a_batch,
     DIVISION_CREATED_UTC,
     GatedSeam,
     hold_first_call,
@@ -89,6 +92,8 @@ pytest.importorskip("imgstore")
 # at any quality. Uniform frames do, which keeps the assertion about the export's
 # ordering rather than about the encoder's fidelity.
 _LOSSLESS = 0
+
+ATTEMPT = execution_id(62)
 
 
 def _store_dataset(
@@ -1519,3 +1524,24 @@ def test_the_timer_keeps_the_claim_of_a_silent_export_fresh(
 
     assert renewed == [True]
     assert len(_exports(ds)) == 1
+
+
+@pytest.mark.usefixtures("on_a_local_disk")
+def test_an_export_in_a_batch_of_one_is_judged_by_nothing(
+    tmp_path: Path,
+    make_media_dataset: Callable[[Path], Dataset],
+    make_imgstore: MakeStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ds, group, sequence = _store_dataset(tmp_path, make_media_dataset, make_imgstore)
+    in_a_batch(monkeypatch, ATTEMPT)
+
+    _ = run_op(
+        ds,
+        "export-store",
+        StoreExportParams(av1_crf=_LOSSLESS),
+        scope=Scope(entries=[(group, sequence)]),
+        execution_id=ATTEMPT,
+    )
+
+    assert_judged_by_nothing(ds.base_dir, ATTEMPT)

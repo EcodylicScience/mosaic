@@ -44,6 +44,7 @@ __all__ = [
     "one_source_variant",
     "open_table",
     "refuse_incomplete_variant",
+    "source_entries",
     "source_table_path",
     "stale_rows",
     "stale_tables",
@@ -94,6 +95,21 @@ def chained_source_rows(
     if resolved.empty:
         return resolved
     return rows_in_scope(resolved, entries)
+
+
+def source_entries(rows: pd.DataFrame) -> list[Entry]:
+    """The entries of the source *rows*, sorted and without repeats.
+
+    These are the entries a batch's commit judges a chained run over.
+    """
+    if rows.empty:
+        return []
+    return sorted(
+        {
+            (text_cell(group), text_cell(sequence))
+            for group, sequence in zip(rows["group"], rows["sequence"], strict=True)
+        }
+    )
 
 
 def source_table_path(ds: Dataset, row: pd.Series) -> Path:
