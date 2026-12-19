@@ -25,7 +25,9 @@ and nothing else.
   with empty params was refused. A request that sets `n_frames` and omits `method` now
   names a `kmeans-` run, where it named a `uniform-` one. A request that states its method
   keeps its run id, a request that omits `n_frames` names the run of an explicit 20, and
-  the frozen extraction ids (`frames_run_id`) do not move.
+  the frozen extraction ids (`frames_run_id`) do not move. The Python functions
+  `extract_frames_single` and `extract_frames_multi` default to the same 20 frames by
+  `kmeans`, where they took 50 by `uniform`.
 - Changed: `train-pose` and `train-points` default `augmentation` to the new preset
   `standard`, which sets Ultralytics' `degrees` to 180 and leaves every other key at its
   default. A request that omits `augmentation` names a new run id. A request that states a

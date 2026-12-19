@@ -33,6 +33,7 @@ from mosaic.core.media.video_io import (
 )
 
 from .sampling import (
+    DEFAULT_FRAMES_PER_CAMERA,
     Exclusion,
     ExtractionMethod,
     KmeansSettings,
@@ -310,8 +311,8 @@ def _crop_to_dict(
 def extract_frames(
     video_path: Path | str,
     output_root: Path | str | None = None,
-    n_frames: int | None = 50,
-    method: str = "uniform",
+    n_frames: int | None = DEFAULT_FRAMES_PER_CAMERA,
+    method: str = "kmeans",
     start_frame: Optional[int] = None,
     end_frame: Optional[int] = None,
     candidate_step: int = 1,
@@ -336,9 +337,11 @@ def extract_frames(
     Args:
         video_path: Path to source video.
         output_root: Root directory where run outputs are created.
-        n_frames: Number of frames to extract under "uniform" or "kmeans". Not read
+        n_frames: Number of frames to extract under "uniform" or "kmeans", by default
+            ``DEFAULT_FRAMES_PER_CAMERA``, the extract-frames op's default. Not read
             under "list".
-        method: "uniform", "kmeans" or "list".
+        method: "uniform", "kmeans" or "list". ``kmeans``, the extract-frames op's
+            default, by default.
         start_frame, end_frame: Optional inclusive frame range; defaults to full video.
         candidate_step: Candidate downsampling stride in frames (>=1).
         crop: Optional crop rectangle as (x, y, w, h) or {"x","y","w","h"}.
@@ -464,8 +467,8 @@ def extract_frames(
 def extract_frames_multi(
     video_paths: Sequence[Path | str],
     output_root: Path | str | None = None,
-    n_frames: int | None = 50,
-    method: str = "uniform",
+    n_frames: int | None = DEFAULT_FRAMES_PER_CAMERA,
+    method: str = "kmeans",
     start_frame: Optional[int] = None,
     end_frame: Optional[int] = None,
     candidate_step: int = 1,

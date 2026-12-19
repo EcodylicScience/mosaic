@@ -586,3 +586,20 @@ def test_a_range_without_a_decoded_candidate_is_refused_as_without_exclude(
         )
     assert source.reads == [(0, 10, 2)]
     assert source.exact_reads == []
+
+
+def test_the_extraction_functions_default_to_the_ops_method_and_count() -> None:
+    """A call without a method or count samples what an extract-frames request does."""
+    import inspect
+
+    from mosaic.tracking.frame_extraction.dataset_runs import ExtractFramesParams
+    from mosaic.tracking.frame_extraction.extraction import (
+        extract_frames,
+        extract_frames_multi,
+    )
+
+    params = ExtractFramesParams()
+    for function in (extract_frames, extract_frames_multi):
+        parameters = inspect.signature(function).parameters
+        assert parameters["method"].default == params.method
+        assert parameters["n_frames"].default == params.n_frames
