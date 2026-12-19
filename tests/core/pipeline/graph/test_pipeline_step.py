@@ -61,7 +61,7 @@ from mosaic.core.pipeline.graph.claims import FileFailureStore
 from mosaic.core.pipeline.graph.resolve import builtin_declaration_catalog
 from mosaic.core.pipeline.graph.digest import document_digest, recipe_digest
 from mosaic.core.pipeline.entry_claim import RunRootHeld
-from mosaic.core.pipeline.job import Cancelled
+from mosaic.core.pipeline.job import Cancelled, job_context
 from mosaic.core.pipeline.parallelism import ParallelSettings
 from mosaic.core.pipeline.ops import registered_op
 from mosaic.core.pipeline.refusal import REFUSED_EXIT_CODE, Refusal, ToolUnavailable
@@ -71,6 +71,7 @@ from mosaic.core.pipeline.gpu_lease import GPU_CARD_VAR
 from mosaic.runlog import (
     TERMINAL_STATUSES,
     JsonlRunLog,
+    attempt_outcome,
     read_machine,
     read_run,
     read_run_records,
@@ -749,6 +750,34 @@ def test_two_variants_of_one_family_do_not_refuse_a_sweep(
     _ = execute_step(tracked, submitted.request, "trex_10")
 
     assert len(ran) == 1
+
+
+def test_an_op_step_that_lost_an_entry_reports_it_and_reads_partial(
+    tracked: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``run_op`` returns a bare run id, so the step reads its losses from the run-log."""
+    submitted = submit_request(tracked, _sweep(10))
+    run_id = submitted.plan.step("trex_10").run_id or ""
+
+    def _loses_one(*args: object, **kwargs: object) -> str:
+        with job_context(
+            tracked,
+            kind="trex",
+            target="trex",
+            execution_id=str(kwargs["execution_id"]),
+        ) as ctx:
+            try:
+                raise ValueError("the tool failed")
+            except ValueError as exc:
+                ctx.entry_failed("seq_a", exc)
+        return run_id
+
+    monkeypatch.setattr(step_module, "run_op", _loses_one)
+
+    outcome = execute_step(tracked, submitted.request, "trex_10")
+
+    assert outcome.failed_entries == ("seq_a",)
+    assert attempt_outcome("finished", len(outcome.failed_entries)) == "partial"
 
 
 def test_two_families_on_one_entry_do_not_refuse_a_recipe_that_reads_no_tracks(

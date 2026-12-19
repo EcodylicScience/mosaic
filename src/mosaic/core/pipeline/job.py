@@ -50,7 +50,10 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, TypeAlias
 
+import pandas as pd
+
 from mosaic import runlog
+from mosaic.core.entry import entry_label, make_entry_key
 from mosaic.runlog import run_log_dir
 from mosaic.version import installed_version, toolkit_label
 
@@ -58,14 +61,17 @@ from ._utils import new_execution_id
 from .atomic_temps import writing_attempt
 from .dataset_lock import shared_dataset_lock
 from .entry_claim import ENTRY_WAIT_POLL_SECONDS, kept_claimed, take_claim
+from .entry_accounts import Declaration, owes_a_row
 from .expected_entries import ExpectedEntries, write_expected_entries
-from .generations import generation_directory, record_number
+from .generations import IndexGenerationStale, generation_directory, record_number
 from .gpu_lease import leased_card
 from .index_commit import (
     ROWS_BATCH_VARIABLE,
     AttemptRecorder,
+    DirectIndexWriteRefused,
     attempt_mode_active,
     index_from_root,
+    read_committed_index,
     register_recorder,
     rows_batch_from_environment,
     require_sidecar_records,
@@ -92,7 +98,7 @@ from .progress import (
     ProgressCallback,
 )
 from .refusal import Refusal
-from .row_families import family_of
+from .row_families import EntryRowCells, entry_cells_by_run, family_of, holds_entry_row
 from .rows_file import IndexMutation
 from .run_log import JsonlRunLog, run_log_path
 from .toolenv import failed_tool_streams
@@ -259,6 +265,18 @@ def _keep_tool_output(
 
 
 @dataclass
+class _StatedWork:
+    """The entries an attempt outside a batch stated, and where it owes their rows.
+
+    Each pair is a :class:`~mosaic.core.pipeline.entry_accounts.Declaration`, as a
+    batch's ``run_id`` event declares it.
+    """
+
+    entries: list[tuple[str, ...]] = field(default_factory=list)
+    pairs: list[Declaration] = field(default_factory=list)
+
+
+@dataclass
 class JobContext:
     """Handle yielded by :func:`job_context` for the duration of one attempt."""
 
@@ -286,8 +304,13 @@ class JobContext:
     expected: runlog.Expected | None = None
     """What a batch's commit judged against its record, which the terminal event names."""
     entry_holders: dict[str, str] = field(default_factory=dict)
-    """The execution that held each entry the attempt skipped, by key, until the entry
-    ends: :meth:`entry_ended` names it as ``held_by``."""
+    """The execution that held each entry the attempt skipped or lost its claim of.
+
+    :meth:`entry_ended` names it as ``held_by``, and records a *held_by* it is given.
+    The record stays until the attempt ends, and an attempt outside a batch looks
+    again at each entry it names then: one with no row in the index is reported as a
+    failed entry of type ``EntryHeld``."""
+    _stated: _StatedWork = field(default_factory=_StatedWork, repr=False)
     _after_commit_steps: list[tuple[str, Callable[[], None]]] = field(
         default_factory=list, repr=False
     )
@@ -442,8 +465,9 @@ class JobContext:
 
         A batch of one records *entries* as :meth:`expect_entries` does. An attempt in
         a batch, of one or of several, declares *rows_in* as :meth:`declare_rows_in`
-        does. An attempt outside a batch states nothing, and so does a producer of
-        one row per run (*entries* ``None``).
+        does. A producer of one row per run (*entries* ``None``) states nothing. An
+        attempt outside a batch keeps what it states, for the look at its held
+        entries when it ends (:func:`_report_unrowed_holds`).
 
         Args:
             entries: The entries the attempt's scope resolves, or ``None`` for a
@@ -460,8 +484,31 @@ class JobContext:
                 (:meth:`set_run_id`).
         """
         _ = self.expect_entries(entries)
-        if self.rows_batch and entries is not None:
+        if entries is None:
+            return
+        if self.rows_batch:
             self.declare_rows_in(rows_in, owed=owed, families=families)
+            return
+        if self.base_dir is None:
+            return
+        self._stated.entries.extend(entries)
+        for index, run_id in rows_in:
+            pair = (index, run_id)
+            entries_owed = None if owed is None or pair not in owed else owed[pair]
+            row_class = None if families is None else families.get(pair)
+            try:
+                named = index_from_root(self.base_dir, index)
+            except DirectIndexWriteRefused:
+                continue
+            self._stated.pairs.append(
+                Declaration(
+                    (named, run_id),
+                    None
+                    if entries_owed is None
+                    else frozenset(tuple(entry) for entry in entries_owed),
+                    row_class is not None and family_of(row_class).per_camera,
+                )
+            )
 
     def set_total(self, total: int) -> None:
         """Declare the total number of entries (for progress denominators)."""
@@ -800,7 +847,10 @@ class JobContext:
                 "call set_run_id first"
             )
             raise RuntimeError(msg)
-        held_by = held_by or self.entry_holders.pop(key, "")
+        if held_by:
+            self.entry_holders[key] = held_by
+        else:
+            held_by = self.entry_holders.get(key, "")
         if self.run_log is not None:
             self.run_log.on_entry_end(
                 done,
@@ -1043,6 +1093,78 @@ def _flush_progress(ctx: JobContext) -> None:
         ctx.flush_progress()
     except Exception:
         pass
+
+
+def _rows_of_pair(
+    base_dir: Path, pair: Declaration, frames: dict[str, pd.DataFrame]
+) -> frozenset[EntryRowCells]:
+    """The entries that the index of *pair* holds a row of in the run of *pair*.
+
+    An index is read once for every pair that names it. One that cannot be read, or
+    whose latest record the file does not show within the visibility limit, holds no
+    row that the attempt can vouch for.
+    """
+    index, run_id = pair.pair
+    if index not in frames:
+        try:
+            frames[index] = read_committed_index(base_dir / index)
+        except (IndexGenerationStale, OSError):
+            frames[index] = pd.DataFrame()
+    return entry_cells_by_run(frames[index], [run_id])[run_id]
+
+
+def _lacks_row(
+    base_dir: Path,
+    entry: tuple[str, ...],
+    pairs: Sequence[Declaration],
+    frames: dict[str, pd.DataFrame],
+) -> bool:
+    """Whether some pair that owes *entry* a row holds none."""
+    return any(
+        owes_a_row(pair.owed, entry)
+        and not holds_entry_row(
+            _rows_of_pair(base_dir, pair, frames), entry, by_camera=pair.by_camera
+        )
+        for pair in pairs
+    )
+
+
+def _report_unrowed_holds(
+    holders: Mapping[str, str],
+    stated: _StatedWork,
+    run_log: JsonlRunLog,
+    base_dir: Path,
+) -> None:
+    """Report each entry the attempt left to a holder that has no row now.
+
+    An attempt outside a batch writes the index itself and no commit judges it, so a
+    holder that died before it wrote the row would leave the entry missing from an
+    attempt that reads ``finished``. Each entry of
+    :attr:`JobContext.entry_holders`, one the attempt skipped as held or lost to
+    another execution, is looked up in the index and run the attempt stated it in.
+    One without a row there is recorded as a failed entry of type ``EntryHeld`` that
+    names the holder. An attempt in a batch states its entries to its commit and
+    keeps none here, so it reports nothing: the commit judges a held entry.
+    """
+    if not holders:
+        return
+    labeled: dict[str, list[tuple[str, ...]]] = {}
+    for entry in stated.entries:
+        for label in {entry_label(entry), make_entry_key(entry[0], entry[1])}:
+            labeled.setdefault(label, []).append(entry)
+    frames: dict[str, pd.DataFrame] = {}
+    for key, holder in sorted(holders.items()):
+        if any(
+            _lacks_row(base_dir, entry, stated.pairs, frames)
+            for entry in labeled.get(key, ())
+        ):
+            message = (
+                f"another execution, {holder}, held {key} and this attempt left it "
+                "to it, and the index holds no row of the entry at the attempt's end"
+            )
+            run_log.entry_failed(
+                key, json.dumps({"type": "EntryHeld", "message": message})
+            )
 
 
 _parents_dropped: ContextVar[list[runlog.DroppedEntry] | None] = ContextVar(
@@ -1635,6 +1757,7 @@ def _tracked_attempt(
     host = socket.gethostname()
     pid = os.getpid()
     steps: list[tuple[str, Callable[[], None]]] = []
+    stated = _StatedWork()
     ctx = JobContext(
         execution_id=execution_id,
         kind=kind,
@@ -1649,6 +1772,7 @@ def _tracked_attempt(
         parallel=parallel or ParallelSettings(),
         _total=total,
         _after_commit_steps=steps,
+        _stated=stated,
     )
 
     lost = threading.Event()
@@ -1730,6 +1854,7 @@ def _tracked_attempt(
         raise
     else:
         if run_log is not None:
+            _report_unrowed_holds(ctx.entry_holders, stated, run_log, ds.base_dir)
             _flush_progress(ctx)
             final = _rows_final(recorder)
             commit, interrupt = _commit_before_terminal(

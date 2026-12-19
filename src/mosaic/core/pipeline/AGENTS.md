@@ -1125,7 +1125,12 @@ are in `graph/AGENTS.md`.
   It waits only while its execution holds no entry in the process, so the shards of
   one batch that take several entries each, through `held_entries` or one after the
   other, skip a held one at once instead of waiting for each other
-  (`tests/core/pipeline/test_same_batch_wait.py`). `preprocess` takes its held
+  (`tests/core/pipeline/test_same_batch_wait.py`). The records stay in `entry_holders`
+  until the attempt ends. An attempt outside a batch then looks each one up in the
+  index and run it stated through `state_entries`, and reports one with no row as an
+  `entry_error` of type `EntryHeld` naming the holder, so the attempt reads `partial`
+  (`_report_unrowed_holds` in `job.py`, `tests/core/pipeline/test_shared_held.py`). In
+  a batch the commit judges a held entry. `preprocess` takes its held
   entries up after the others through `wait_for_entry`, because a skipped variant
   reads as a finished run to the tracker chained after it, and keeps its claim
   refreshed through the encoder's close and the file's count and probe (`tests/core/media/preprocess/test_preprocess_op.py`).

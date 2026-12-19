@@ -1279,7 +1279,8 @@ def test_the_timer_stops_a_rebuild_whose_entry_was_taken(
 
     assert stopped == [True]
     assert _index_sequences(ds) == ["second"]
-    assert entry_error_lines(ds, latest_snapshot(ds)["execution_id"]) == []
+    (error,) = entry_error_lines(ds, latest_snapshot(ds)["execution_id"])
+    assert "EntryHeld" in error
     assert list(ended_held(ds)) == ["first"]
 
 

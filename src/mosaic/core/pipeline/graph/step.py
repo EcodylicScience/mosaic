@@ -44,6 +44,7 @@ from mosaic.runlog import (
     ProbeRecord,
     is_probe_batch_of,
     is_work_round_of,
+    read_entry_error_keys,
     read_run,
     record_exited_attempt,
     run_log_dir,
@@ -1186,6 +1187,7 @@ def _run(
             state="ran",
             planned_run_id=planned.run_id,
             execution_id=attempt,
+            failed_entries=_entries_the_attempt_lost(ds, attempt),
         )
 
     spec = planned.spec
@@ -1286,6 +1288,17 @@ def _run(
         execution_id=attempt,
         failed_entries=result.failed_entries,
     )
+
+
+def _entries_the_attempt_lost(ds: Dataset, attempt: str) -> tuple[str, ...]:
+    """The entries that the run-log of *attempt* records as lost, each once.
+
+    An op reports its losses through its run-log alone: ``run_op`` returns a bare
+    run id. The log holds what the op failed and what a shared-mode attempt left to
+    a holder that wrote no row, so a step that lost either reads ``partial``.
+    """
+    keys = read_entry_error_keys(run_log_dir(ds.base_dir), attempt)
+    return tuple(dict.fromkeys(keys))
 
 
 def _probe_phases(

@@ -1016,7 +1016,9 @@ def test_an_entry_held_elsewhere_is_not_attempted(
         "s1",
     ]
     assert [row["sequence"] for row in _rows(ds, run_id)] == ["s1"]
-    assert entry_error_lines(ds, "exec-contended") == []
+    (held_error,) = entry_error_lines(ds, "exec-contended")
+    assert "EntryHeld" in held_error
+    assert PEER in held_error
     claim = read_inflight(held)
     assert claim is not None
     assert claim.execution_id == PEER

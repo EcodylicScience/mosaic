@@ -963,8 +963,11 @@ def test_an_entry_held_elsewhere_is_not_attempted(
 
     assert selected == ["s1"]
     assert [row["sequence"] for row in _rows(ds, run_id)] == ["s1"]
-    assert entry_error_lines(ds, "exec-contended") == []
+    (held_error,) = entry_error_lines(ds, "exec-contended")
+    assert "EntryHeld" in held_error
+    assert PEER in held_error
     assert _snapshot(ds, "exec-contended")["entries_written"] == 1
+    assert _snapshot(ds, "exec-contended")["entries_failed"] == 1
     claim = read_inflight(held)
     assert claim is not None
     assert claim.execution_id == PEER

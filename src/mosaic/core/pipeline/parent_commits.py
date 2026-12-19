@@ -59,6 +59,7 @@ from .entry_accounts import (
     Trail,
     accounted_for,
     fold_entry_accounts,
+    owes_a_row,
     widen_owed,
 )
 from .expected_entries import read_expected_entries
@@ -291,7 +292,7 @@ def _unaccounted(
         by_camera = (index, run_id) in accounts.by_camera
         only = accounts.owed.get((index, run_id))
         for entry in entries:
-            if only is not None and entry not in only and entry[:2] not in only:
+            if not owes_a_row(only, entry):
                 continue
             if (
                 accounted_for(accounted, entry)

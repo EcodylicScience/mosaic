@@ -232,6 +232,7 @@ from .entry_accounts import (
     Owed,
     Trail,
     accounted_for,
+    owes_a_row,
     widen_owed,
 )
 from .row_families import (
@@ -2391,7 +2392,7 @@ class _Commit:
             by_camera = (index, run_id) in self.by_camera
             only = self.owed.get((index, run_id))
             for entry in entries:
-                if only is not None and entry not in only and entry[:2] not in only:
+                if not owes_a_row(only, entry):
                     continue
                 for owed in self._owed(entry, cameras if by_camera else None):
                     if (

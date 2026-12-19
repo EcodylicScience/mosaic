@@ -32,6 +32,7 @@ __all__ = [
     "declared_pairs",
     "fold_entry_accounts",
     "note_entry",
+    "owes_a_row",
     "widen_owed",
 ]
 
@@ -122,6 +123,15 @@ def _owed_entries(named: object) -> Owed:
             return None
         entries.add(tuple(str(name) for name in item))
     return frozenset(entries)
+
+
+def owes_a_row(owed: Owed, entry: tuple[str, ...]) -> bool:
+    """Whether a pair whose owed entries are *owed* owes a row for *entry*.
+
+    A pair that names no entries is owed by every one. A pair that names an entry
+    of two names owes a row for each camera of it.
+    """
+    return owed is None or entry in owed or entry[:2] in owed
 
 
 def widen_owed(
