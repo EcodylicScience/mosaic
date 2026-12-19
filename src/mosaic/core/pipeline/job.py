@@ -58,10 +58,11 @@ from mosaic.runlog import run_log_dir
 from mosaic.version import installed_version, toolkit_label
 
 from ._utils import new_execution_id
+from .arena_index import media_cameras
 from .atomic_temps import writing_attempt
 from .dataset_lock import shared_dataset_lock
 from .entry_claim import ENTRY_WAIT_POLL_SECONDS, kept_claimed, take_claim
-from .entry_accounts import Declaration, owes_a_row
+from .entry_accounts import Declaration, rows_lacking
 from .expected_entries import ExpectedEntries, write_expected_entries
 from .generations import IndexGenerationStale, generation_directory, record_number
 from .gpu_lease import leased_card
@@ -98,7 +99,7 @@ from .progress import (
     ProgressCallback,
 )
 from .refusal import Refusal
-from .row_families import EntryRowCells, entry_cells_by_run, family_of, holds_entry_row
+from .row_families import EntryRowCells, entry_cells_by_run, family_of
 from .rows_file import IndexMutation
 from .run_log import JsonlRunLog, run_log_path
 from .toolenv import failed_tool_streams
@@ -302,7 +303,7 @@ class JobContext:
     entries_dropped: list[runlog.DroppedEntry] = field(default_factory=list)
     """The entries a batch's commit could not row, which the terminal event lists."""
     expected: runlog.Expected | None = None
-    """What a batch's commit judged against its record, which the terminal event names."""
+    """What a batch's commit judged against its record, named in the terminal event."""
     entry_holders: dict[str, str] = field(default_factory=dict)
     """The execution that held each entry the attempt skipped or lost its claim of.
 
@@ -349,9 +350,9 @@ class JobContext:
         The commit judges each entry of the batch's record in every pair, except that
         a pair named in *owed* is judged over those entries only. Each pair
         carries the newest generation of its index that this host lists, without
-        reading the index, so an attempt neither waits nor refuses for an index it
+        reading the index. An attempt neither waits nor refuses for an index it
         does not need. The generation is -1 when this host lists no record of the
-        index, so every committed generation is later than it. The declaration is a
+        index. Every committed generation is later than it. The declaration is a
         second ``run_id`` event for the same run.
 
         Args:
@@ -370,7 +371,10 @@ class JobContext:
             DirectIndexWriteRefused: An index lies outside the dataset.
         """
         if not self.run_id:
-            msg = "rows are declared before the attempt names its run: call set_run_id first"
+            msg = (
+                "rows are declared before the attempt names its run: "
+                "call set_run_id first"
+            )
             raise RuntimeError(msg)
         if self.run_log is None or self.base_dir is None:
             return
@@ -1118,12 +1122,16 @@ def _lacks_row(
     entry: tuple[str, ...],
     pairs: Sequence[Declaration],
     frames: dict[str, pd.DataFrame],
+    cameras_of: Callable[[], Mapping[tuple[str, str], Collection[str]]],
 ) -> bool:
     """Whether some pair that owes *entry* a row holds none."""
     return any(
-        owes_a_row(pair.owed, entry)
-        and not holds_entry_row(
-            _rows_of_pair(base_dir, pair, frames), entry, by_camera=pair.by_camera
+        rows_lacking(
+            _rows_of_pair(base_dir, pair, frames),
+            pair.owed,
+            entry,
+            by_camera=pair.by_camera,
+            cameras=cameras_of() if pair.by_camera else {},
         )
         for pair in pairs
     )
@@ -1133,18 +1141,18 @@ def _report_unrowed_holds(
     holders: Mapping[str, str],
     stated: _StatedWork,
     run_log: JsonlRunLog,
-    base_dir: Path,
+    ds: "Dataset",
 ) -> None:
     """Report each entry the attempt left to a holder that has no row now.
 
-    An attempt outside a batch writes the index itself and no commit judges it, so a
+    An attempt outside a batch writes the index itself and no commit judges it. A
     holder that died before it wrote the row would leave the entry missing from an
-    attempt that reads ``finished``. Each entry of
-    :attr:`JobContext.entry_holders`, one the attempt skipped as held or lost to
-    another execution, is looked up in the index and run the attempt stated it in.
-    One without a row there is recorded as a failed entry of type ``EntryHeld`` that
-    names the holder. An attempt in a batch states its entries to its commit and
-    keeps none here, so it reports nothing: the commit judges a held entry.
+    attempt that reads ``finished``. Each entry of :attr:`JobContext.entry_holders`, one
+    the attempt skipped as held or lost to another execution, is looked up in the index
+    and run the attempt stated it in. One without a row there is recorded as a failed
+    entry of type ``EntryHeld`` that names the holder. An attempt in a batch states its
+    entries to its commit and keeps none here. It reports nothing: the commit judges
+    a held entry.
     """
     if not holders:
         return
@@ -1153,9 +1161,17 @@ def _report_unrowed_holds(
         for label in {entry_label(entry), make_entry_key(entry[0], entry[1])}:
             labeled.setdefault(label, []).append(entry)
     frames: dict[str, pd.DataFrame] = {}
+    cameras: dict[tuple[str, str], set[str]] | None = None
+
+    def cameras_of() -> dict[tuple[str, str], set[str]]:
+        nonlocal cameras
+        if cameras is None:
+            cameras = media_cameras(ds)
+        return cameras
+
     for key, holder in sorted(holders.items()):
         if any(
-            _lacks_row(base_dir, entry, stated.pairs, frames)
+            _lacks_row(ds.base_dir, entry, stated.pairs, frames, cameras_of)
             for entry in labeled.get(key, ())
         ):
             message = (
@@ -1854,7 +1870,7 @@ def _tracked_attempt(
         raise
     else:
         if run_log is not None:
-            _report_unrowed_holds(ctx.entry_holders, stated, run_log, ds.base_dir)
+            _report_unrowed_holds(ctx.entry_holders, stated, run_log, ds)
             _flush_progress(ctx)
             final = _rows_final(recorder)
             commit, interrupt = _commit_before_terminal(

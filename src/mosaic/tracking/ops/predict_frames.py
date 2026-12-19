@@ -759,7 +759,7 @@ def _state_expected_entries(
     already, and the run adopts it. A run in a batch declares the predictions index
     and run as the pair its cameras are judged in. A scoped entry the extraction has
     no frames for, and a camera the media index lists for an entry that the
-    extraction did not cut, has no input, so each ends at once with that reason.
+    extraction did not cut, has no input. Each ends at once with that reason.
     A run outside a batch states nothing and writes no event.
 
     Args:

@@ -77,7 +77,10 @@ def _render_run_status(report: RunStatusWire) -> None:
     if report.error is not None:
         typer.echo(f"error: {recorded_error_text(report.error)}")
     for entry in report.failed_entries:
-        message = "" if entry.error is None else recorded_error_text(entry.error)
+        if entry.error is not None:
+            message = recorded_error_text(entry.error)
+        else:
+            message = entry.reason if entry.reason == "parents_dropped" else ""
         typer.echo(f"failed entry {entry.key}: {message}")
     if report.failed_entries_has_more:
         hidden = report.entries_failed - len(report.failed_entries)

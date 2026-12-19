@@ -352,13 +352,13 @@ class _SpoilsTheExportOfVid2(FakeTrex):
         return result
 
 
-def test_a_tracker_entry_whose_bridge_failed_is_reported_by_its_attempt_and_accounted_for(
+def test_a_tracker_entry_whose_bridge_failed_is_reported_and_accounted_for(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The tracker reports the entry in its attempt, and the commit counts it accounted for.
+    """The tracker reports the entry in its attempt, and the commit accounts for it.
 
     The tracker's own row is committed and the entry's table row is missing from the
-    tracks index. The attempt's ``entry_error`` accounts for the entry, so the commit
+    tracks index. The attempt's ``entry_error`` accounts for the entry. The commit
     lists nothing.
     """
     ds = stub_media_dataset(tmp_path / "ds", ["vid1", "vid2"])

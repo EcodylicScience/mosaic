@@ -755,7 +755,7 @@ def test_two_variants_of_one_family_do_not_refuse_a_sweep(
 def test_an_op_step_that_lost_an_entry_reports_it_and_reads_partial(
     tracked: Dataset, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``run_op`` returns a bare run id, so the step reads its losses from the run-log."""
+    """``run_op`` returns a bare run id. The step reads its losses off the log."""
     submitted = submit_request(tracked, _sweep(10))
     run_id = submitted.plan.step("trex_10").run_id or ""
 

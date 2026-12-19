@@ -232,7 +232,7 @@ def run_tracker(
                 }
             ),
             [(index.path, minted.run_id), tracks_pair],
-            # A run that publishes no tracks still records its tracks variant, so it
+            # A run that publishes no tracks still records its tracks variant. It
             # declares the pair, which no entry owes a row in.
             owed=None if convert_to_tracks else {tracks_pair: ()},
         )
@@ -331,7 +331,7 @@ def run_tracker(
                     continue
 
                 # Marked once the entry's table is published, before its row is
-                # recorded, so a kill between the two reads as a lost row.
+                # recorded. A kill between the two reads as a lost row.
                 job.entry_ended(
                     i + 1, len(items), item.key, None, rowed=row is not None
                 )

@@ -14,13 +14,13 @@ without tasks has the one key ``""``. An entry is ``[group, sequence]``, or
 marks a producer that writes one row per run.
 
 The record is created once, as a generation record is: a complete temporary file is
-linked to the name, so a reader never finds a partial record, and a second writer
+linked to the name. A reader never finds a partial record, and a second writer
 loses the link. It reads what the winner wrote. It returns when the winner holds the
 same entries and raises :class:`ExpectedEntriesDiffer` when it holds others. A writer
 that adopts takes whatever it finds. The record is never rewritten, and it goes with
 its batch directory.
 
-The name is not a rows file (``.jsonl``), so the commit's listings do not see it.
+The name is not a rows file (``.jsonl``). The commit's listings do not see it.
 """
 
 from __future__ import annotations
@@ -230,7 +230,7 @@ def read_expected_entries(
 def _found_after_exists(
     base_dir: Path, batch: str, view: SharedView
 ) -> ExpectedEntries:
-    """The record whose name another writer took, waited for until this host reads it."""
+    """The record whose name another writer took, once this host reads it."""
 
     def look() -> Observation[ExpectedEntries | None]:
         found = read_expected_entries(base_dir, batch, view=view)

@@ -34,6 +34,7 @@ __all__ = [
     "make_entry_key",
     "parse_camera_entry_token",
     "parse_entry_key",
+    "parse_entry_label",
     "parse_entry_tokens",
     "to_safe_name",
     "validate_entry_name",
@@ -228,7 +229,7 @@ def make_entry_key(group: str, sequence: str) -> str:
 
 
 def entry_label(entry: Sequence[str]) -> str:
-    """Return the label of *entry* in a run-log: its key, and its camera when it has one.
+    """Return the label of *entry* in a run-log: its key, and its camera if it has one.
 
     Args:
         entry: ``(group, sequence)``, or ``(group, sequence, camera)``. An empty
@@ -255,6 +256,17 @@ def parse_entry_key(key: str) -> tuple[str, str]:
     if not separator:
         return "", from_safe_name(key)
     return from_safe_name(safe_group), from_safe_name(safe_sequence)
+
+
+def parse_entry_label(label: str) -> tuple[str, str, str]:
+    """Return the ``(group, sequence, camera)`` of an :func:`entry_label` result.
+
+    The camera is split off at the first ``/``, which no entry key holds, and ``""``
+    when the label names none. The rest parses as :func:`parse_entry_key` does.
+    """
+    key, _, camera = label.partition("/")
+    group, sequence = parse_entry_key(key)
+    return group, sequence, camera
 
 
 class EntryKeyCollisionError(ValueError):

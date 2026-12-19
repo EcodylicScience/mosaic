@@ -199,11 +199,11 @@ class RowFamily(Generic[R_co]):
         refuses_key_collision: Whether two entries whose keys name one file may not
             both row the index. A commit applies neither row of such a collision.
         per_entry: Whether a run writes one row per entry of the dataset, keyed by
-            run, group and sequence, so that a commit owes each expected entry a row
-            in the index. ``False`` for an index of one row per run, one of rows no
+            run, group and sequence, and a commit owes each expected entry a row in
+            the index. ``False`` for an index of one row per run, one of rows no
             run owns, and one whose rows do not name an entry.
-        per_camera: Whether those rows are keyed by camera as well, so that a commit
-            owes each camera of an expected entry a row. Only a ``per_entry`` family
+        per_camera: Whether those rows are keyed by camera as well, and a commit owes
+            each camera of an expected entry a row. Only a ``per_entry`` family
             declares it.
         schema: The ``{column: pandas dtype}`` of the row class.
     """
@@ -310,8 +310,8 @@ def register_row_family[R](
     """Register the family of *row_cls* under the class's name and return it.
 
     *per_entry* and *per_camera* say how a commit judges the index's rows
-    (:attr:`RowFamily.per_entry`, :attr:`RowFamily.per_camera`). A family declares
-    both, so that a new one cannot leave the question unasked.
+    (:attr:`RowFamily.per_entry`, :attr:`RowFamily.per_camera`). A family must declare
+    both, and a new one cannot leave the question unasked.
 
     *post_commit_module* names the module that calls :func:`register_post_commit`
     for the family when it is imported. A family whose hook lives in a module that

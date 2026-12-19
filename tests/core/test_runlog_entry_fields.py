@@ -1,7 +1,7 @@
 """The run-log fields of an attempt: ``no_row``, ``rows_in`` and a drop's ``reason``.
 
-Each field is written only when it is set, so a log of an attempt that sets none is
-the log an older mosaic wrote. A reader ignores a field it does not know, so a log
+Each field is written only when it is set. A log of an attempt that sets none is
+the log an older mosaic wrote. A reader ignores a field it does not know. A log
 written before these fields reads unchanged. ``JobContext.expect_entries`` records the
 entries a batch of one owes, and does nothing in any other batch.
 """
@@ -291,7 +291,7 @@ def test_a_dropped_entry_with_a_field_the_reader_does_not_know_still_reads(
 
 
 def log_lines(extra: Mapping[str, object]) -> list[dict[str, object]]:
-    """The lines of one attempt, with *extra* merged into its ``run_id`` and ``entry_end``."""
+    """One attempt's lines, with *extra* merged into ``run_id`` and ``entry_end``."""
     return [
         {"t": "2026-01-01T00:00:00Z", "ev": "started", "kind": "feature"},
         {"t": "2026-01-01T00:00:01Z", "ev": "run_id", "run_id": "r1", **extra},

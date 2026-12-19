@@ -137,7 +137,7 @@ def the_parent_lost(
 def parents_dropped_events(
     dataset: Dataset, request: Request
 ) -> list[list[dict[str, object]]]:
-    """The ``entries_dropped`` of each ``parents_dropped`` event of the step's attempt."""
+    """The ``entries_dropped`` of each ``parents_dropped`` event of the attempt."""
     events = all_logged_events(dataset.base_dir, request.execution_of("mean_speed"))
     return [
         RECORDS.validate_python(event["entries_dropped"])
@@ -301,7 +301,7 @@ SPEED_THEN_RESAMPLE: Final = Recipe.model_validate(
 def test_an_op_step_after_a_parents_dropped_entry_runs_and_records_nothing(
     resampleable: Dataset, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An op follows a parent for its order only, so the parent's loss is not its own."""
+    """An op follows a parent for its order only. The parent's loss is no loss."""
     request = submit_request(resampleable, SPEED_THEN_RESAMPLE).request
     parent = execute_step(resampleable, request, "speed")
     assert parent.run_id is not None

@@ -20,6 +20,7 @@ from mosaic.runlog import (
     EntryMeasure,
     FlightSpan,
     InFlightLevel,
+    DroppedEntry,
     JsonlRunLog,
     MachineFacts,
     ResourceReport,
@@ -30,6 +31,7 @@ from mosaic.runlog import (
     read_entry_error_keys,
     read_entry_errors,
     read_machine,
+    read_parents_dropped,
     read_run,
     read_run_progress,
     read_runs,
@@ -155,6 +157,84 @@ def test_a_resumed_attempt_reports_what_its_latest_process_lost(
         ["again"],
     )
     assert read_entry_error_keys(run_log_dir(tmp_path), "E1") == ["g__s1"]
+
+
+def test_the_entries_a_run_records_as_dropped_by_its_parents_read_it_partial(
+    tmp_path: Path,
+) -> None:
+    with _log(tmp_path, "E1") as log:
+        log.started(kind="feature", target="speed")
+        log.parents_dropped(
+            [
+                DroppedEntry("a/index.csv", "r", ("g", "s1")),
+                DroppedEntry("b/index.csv", "r", ("g", "s1")),
+                DroppedEntry("a/index.csv", "r", ("g", "s2", "front")),
+            ]
+        )
+        log.finished()
+
+    snapshot = runlog.read_run(run_log_dir(tmp_path), "E1")
+
+    assert snapshot is not None
+    assert snapshot["entries_failed"] == 2
+    assert attempt_outcome(snapshot["status"], snapshot["entries_failed"]) == "partial"
+    assert read_entry_error_keys(run_log_dir(tmp_path), "E1") == []
+    assert read_entry_errors(run_log_dir(tmp_path), "E1")["total"] == 0
+
+
+def test_a_failed_entry_and_a_dropped_entry_count_beside_each_other(
+    tmp_path: Path,
+) -> None:
+    with _log(tmp_path, "E1") as log:
+        log.started(kind="feature", target="speed")
+        log.parents_dropped([DroppedEntry("a/index.csv", "r", ("g", "s1"))])
+        log.entry_failed("g__s2", '{"type": "ValueError"}')
+        log.finished()
+
+    snapshot = runlog.read_run(run_log_dir(tmp_path), "E1")
+
+    assert snapshot is not None
+    assert snapshot["entries_failed"] == 2
+    assert read_entry_error_keys(run_log_dir(tmp_path), "E1") == ["g__s2"]
+
+
+def test_an_entry_the_parents_dropped_and_the_run_failed_counts_once(
+    tmp_path: Path,
+) -> None:
+    with _log(tmp_path, "E1") as log:
+        log.started(kind="feature", target="speed")
+        log.parents_dropped(
+            [
+                DroppedEntry("a/index.csv", "r", ("g", "s1")),
+                DroppedEntry("a/index.csv", "r", ("g", "s2", "front")),
+                DroppedEntry("a/index.csv", "r", ("g", "s3")),
+            ]
+        )
+        log.entry_failed("g__s1", '{"type": "ValueError"}')
+        log.entry_failed("g__s2/front", '{"type": "ValueError"}')
+        log.finished()
+
+    snapshot = runlog.read_run(run_log_dir(tmp_path), "E1")
+
+    assert snapshot is not None
+    assert snapshot["entries_failed"] == 3
+    assert list(read_parents_dropped(run_log_dir(tmp_path), "E1")) == [("g", "s3")]
+
+
+def test_a_resumed_attempt_still_reads_the_entries_its_parents_dropped(
+    tmp_path: Path,
+) -> None:
+    with _log(tmp_path, "E1") as log:
+        log.started(kind="feature", target="speed")
+        log.parents_dropped([DroppedEntry("a/index.csv", "r", ("g", "s1"))])
+    with _log(tmp_path, "E1") as log:
+        log.started(kind="feature", target="speed")
+        log.finished()
+
+    snapshot = runlog.read_run(run_log_dir(tmp_path), "E1")
+
+    assert snapshot is not None
+    assert snapshot["entries_failed"] == 1
 
 
 def test_entry_errors_of_an_absent_run_log_are_empty(tmp_path: Path) -> None:

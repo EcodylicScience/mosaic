@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Annotated, Final, cast
 
 import typer
@@ -499,7 +499,7 @@ def run_command(
                 "kind": op_kind,
                 "run_id": run_id,
                 **facts,
-                **_parents_dropped_fields(parents_dropped, facts),
+                **_parents_dropped_fields(parents_dropped),
             }
     except Cancelled:
         if as_json:
@@ -631,27 +631,17 @@ def _report_parents_dropped(dropped: Sequence[DroppedEntry]) -> None:
         log(f"[mosaic]   and {count - _DROPPED_LISTED} more, listed in the run-log")
 
 
-def _parents_dropped_fields(
-    dropped: Sequence[DroppedEntry], facts: Mapping[str, object] | None = None
-) -> dict[str, object]:
-    """The payload fields for the entries the parents' commits dropped from the scope.
+def _parents_dropped_fields(dropped: Sequence[DroppedEntry]) -> dict[str, object]:
+    """The payload field for the entries the parents' commits dropped from the scope.
 
-    ``parents_dropped`` is always present, empty when the parents dropped none, so a
-    reader need not tell an absent key from an empty one. A run that lost entries
-    reads ``partial`` and lists them, so the loss shows in the run's own outcome and
-    not only in its event log. A run with none keeps its own status.
+    ``parents_dropped`` is always present, empty when the parents dropped none. A
+    reader need not tell an absent key from an empty one. The run-log of a run that
+    lost entries folds to ``partial``, and the payload's status follows it.
 
     Args:
         dropped: The entries of the run's scope that the parents' commits dropped.
-        facts: What the attempt's run-log says of it, when the payload carries a
-            status of its own that the loss may change.
     """
-    fields: dict[str, object] = {"parents_dropped": dropped_entry_fields(dropped)}
-    if dropped and facts is not None:
-        fields["status"] = (
-            "partial" if facts["status"] == "finished" else facts["status"]
-        )
-    return fields
+    return {"parents_dropped": dropped_entry_fields(dropped)}
 
 
 def _unmatched_counts(ds: Dataset, execution_id: str) -> dict[str, int]:

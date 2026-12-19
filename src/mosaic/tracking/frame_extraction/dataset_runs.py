@@ -1309,7 +1309,7 @@ def _run_extract_frames(
         ctx.set_total(total)
         # A camera another execution holds ends at once, naming its holder. The
         # holder was recorded under the camera's claim key, which is not the
-        # camera's own label, so the record moves to the label.
+        # camera's own label. The record moves to the label.
         for ended, spec in enumerate(left_to_others, start=1):
             holder = ctx.entry_holders.pop(_claim_key(spec), "")
             if holder:

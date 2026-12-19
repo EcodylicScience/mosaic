@@ -9,7 +9,7 @@ same batch and attempt commits the rows later. A commit run-log whose last termi
 is ``finished`` is never resumed.
 
 A producer-shaped attempt (:func:`produce`) states its entries through
-``JobContext.expect_entries``, so the commit judges them: a cancelled one, which a real
+``JobContext.expect_entries``. The commit judges them: a cancelled one, which a real
 SIGTERM ends in a child process, and a resumed one are judged against the record
 the first attempt wrote.
 
@@ -495,7 +495,7 @@ def after_the_commit(
     commit_own: CommitOwnAttempt | None = commit_own_attempt,
     fail: bool = False,
 ) -> None:
-    """Run an attempt that records a row and registers *steps* to run after its commit."""
+    """Run an attempt that records a row and registers *steps* to run after commit."""
     with job_context(
         ds,
         kind="feature",
@@ -934,7 +934,7 @@ def produce(
 
     The attempt names its run and the pair it rows in, states the entries *scope*
     resolves, and computes every entry of *scope*, each with one row. The record in
-    force decides what the commit judges, so an entry the record lacks is computed
+    force decides what the commit judges. An entry the record lacks is computed
     and judged by no one.
 
     Args:

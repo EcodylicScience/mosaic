@@ -2642,7 +2642,7 @@ def _state_expected_entries(
     A batch of one records *entries*; a split batch's definer wrote its record
     already, and the run adopts it. A run in a batch declares the feature's index
     and run as the pair its entries are judged in. An entry of *left_out* has no
-    input row, so it ends at once with that reason. A run outside a batch states
+    input row. It ends at once with that reason. A run outside a batch states
     nothing and writes no event.
 
     Args:

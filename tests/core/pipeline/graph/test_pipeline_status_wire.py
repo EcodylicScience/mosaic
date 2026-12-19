@@ -30,6 +30,7 @@ from mosaic.core.pipeline.graph import (
 )
 from mosaic.core.pipeline.refusal import Refusal
 from mosaic.runlog import (
+    DroppedEntry,
     JsonlRunLog,
     ResourceReport,
     RunLogSnapshot,
@@ -93,6 +94,84 @@ def test_a_finished_run_that_lost_entries_reports_partial_and_samples_them(
     assert (first.error.type, first.error.message) == ("ValueError", "bad 0")
     assert report.progress_fraction == 1.0
     assert report.progress is None
+
+
+def _dropped(*sequences: str) -> list[DroppedEntry]:
+    return [DroppedEntry("features/speed/index.csv", "r", ("g", s)) for s in sequences]
+
+
+def test_a_run_partial_only_from_its_parents_dropped_entries_lists_them(
+    tmp_path: Path,
+) -> None:
+    with _log(tmp_path, "E1") as log:
+        log.started(kind="feature", target="speed")
+        log.parents_dropped(_dropped("s1", "s2") + _dropped("s1"))
+        log.finished()
+
+    report = run_status_wire(tmp_path, "E1")
+
+    assert report is not None
+    assert (report.outcome, report.entries_failed) == ("partial", 2)
+    assert [(e.key, e.reason, e.error) for e in report.failed_entries] == [
+        ("g__s1", "parents_dropped", None),
+        ("g__s2", "parents_dropped", None),
+    ]
+    assert not report.failed_entries_has_more
+
+
+def test_a_run_lists_its_parents_dropped_entries_beside_its_failed_ones(
+    tmp_path: Path,
+) -> None:
+    with _log(tmp_path, "E1") as log:
+        log.started(kind="feature", target="speed")
+        log.parents_dropped(_dropped("s1"))
+        log.entry_failed("g__s2", _crash("bad"))
+        log.finished()
+
+    report = run_status_wire(tmp_path, "E1")
+
+    assert report is not None
+    assert report.entries_failed == 2
+    assert [(e.key, e.reason) for e in report.failed_entries] == [
+        ("g__s1", "parents_dropped"),
+        ("g__s2", "entry_error"),
+    ]
+
+
+def test_an_entry_the_parents_dropped_and_the_run_failed_is_listed_once_with_its_error(
+    tmp_path: Path,
+) -> None:
+    with _log(tmp_path, "E1") as log:
+        log.started(kind="feature", target="speed")
+        log.parents_dropped(_dropped("s1", "s2"))
+        log.entry_failed("g__s1", _crash("bad"))
+        log.finished()
+
+    report = run_status_wire(tmp_path, "E1")
+
+    assert report is not None
+    assert report.entries_failed == 2
+    assert [(e.key, e.reason, e.error is not None) for e in report.failed_entries] == [
+        ("g__s2", "parents_dropped", False),
+        ("g__s1", "entry_error", True),
+    ]
+
+
+def test_a_step_partial_only_from_its_parents_dropped_entries_lists_them(
+    tmp_path: Path,
+) -> None:
+    with _log(tmp_path, "E1") as log:
+        log.started(kind="feature", target="speed")
+        log.parents_dropped(_dropped("s1"))
+        log.finished()
+
+    report = request_status_wire(tmp_path, _request(speed="E1"))
+
+    (speed,) = report.steps
+    assert (speed.outcome, speed.entries_failed) == ("partial", 1)
+    assert [(e.key, e.reason) for e in speed.failed_entries] == [
+        ("g__s1", "parents_dropped")
+    ]
 
 
 def test_a_refusal_is_parsed_into_its_envelope(tmp_path: Path) -> None:

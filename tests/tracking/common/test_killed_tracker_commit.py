@@ -1,9 +1,9 @@
 """What the commit of a killed tracker attempt reports of the entries it did not row.
 
-A tracker attempt marks an entry ``rowed`` only after it recorded the entry's row, so a
-kill between the entry's published table and its row leaves a table with no row and no
-mark. Entries the attempt never reached leave nothing at all. The commit reports a loss
-only for an entry marked ``rowed``, so it ends ``finished`` with nothing dropped.
+A tracker attempt marks an entry ``rowed`` once the entry's table is published and
+before it records the row. A kill between the two leaves a table and a mark with no
+row. The commit reports that entry as dropped. It reports an entry the attempt never
+reached as dropped too, with the reason ``not_reached``.
 
 The attempt runs the real ``run_tracker`` in a child process that dies as a SIGKILL
 does, and the commit runs in this process, which judges the child dead by its pid.

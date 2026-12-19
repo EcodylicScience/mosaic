@@ -28,7 +28,13 @@ from mosaic.core.pipeline.index_commit import (
 from mosaic.core.pipeline.parent_commits import AFTER_BATCHES_VARIABLE
 from mosaic.core.pipeline.refusal import REFUSED_EXIT_CODE
 from mosaic.core.pipeline.visibility import VISIBILITY_LIMIT_VARIABLE
-from mosaic.runlog import DroppedEntry, batch_commit_state
+from mosaic.runlog import (
+    DroppedEntry,
+    attempt_outcome,
+    batch_commit_state,
+    read_run,
+    run_log_dir,
+)
 from tests.helpers import (
     add_track_sequences,
     all_logged_events,
@@ -476,6 +482,41 @@ def test_a_run_over_dropped_entries_reads_partial_and_lists_them(
         assert reported[field] == ran[field]
 
 
+def folded_outcome(ds: Dataset, stdout: str) -> tuple[str, int]:
+    """The outcome and failed count that the reported attempt's run-log folds to."""
+    name = str(PAYLOAD.validate_json(stdout)["execution_id"])
+    snapshot = read_run(run_log_dir(ds.base_dir), name)
+    assert snapshot is not None
+    failed = snapshot["entries_failed"]
+    return attempt_outcome(snapshot["status"], failed), failed
+
+
+def test_a_run_over_dropped_entries_reads_partial_in_its_run_log(
+    dataset: tuple[Path, Dataset],
+) -> None:
+    manifest, ds = dataset
+    after_a_commit_that_dropped(ds, FIRST, SECOND)
+
+    code, out, _ = run_feature(manifest, "--after-batch", "array-1")
+
+    assert code == 0
+    assert folded_outcome(ds, out) == ("partial", 2)
+
+
+def test_a_run_whose_scope_holds_no_dropped_entry_reads_finished_in_its_run_log(
+    dataset: tuple[Path, Dataset],
+) -> None:
+    manifest, ds = dataset
+    after_a_commit_that_dropped(ds, SECOND)
+
+    code, out, _ = run_feature(
+        manifest, "--after-batch", "array-1", "--entries", "g:s1"
+    )
+
+    assert code == 0
+    assert folded_outcome(ds, out) == ("finished", 0)
+
+
 def test_a_run_whose_scope_holds_no_dropped_entry_reads_finished(
     dataset: tuple[Path, Dataset],
 ) -> None:
@@ -567,6 +608,18 @@ def test_an_op_run_over_dropped_entries_reads_partial_and_lists_them(
     assert reported["status"] == "partial"
     assert reported["parents_dropped"] == [record_of(FIRST)]
     assert reported_in(ds, out) == [[record_of(FIRST)]]
+
+
+def test_an_op_run_over_dropped_entries_reads_partial_in_its_run_log(
+    dataset: tuple[Path, Dataset],
+) -> None:
+    manifest, ds = dataset
+    after_a_commit_that_dropped(ds, FIRST, SECOND)
+
+    code, out, output = run_op(manifest, "--after-batch", "array-1")
+
+    assert code == 0, output
+    assert folded_outcome(ds, out) == ("partial", 2)
 
 
 def test_an_op_run_with_nothing_dropped_reads_finished_with_an_empty_list(

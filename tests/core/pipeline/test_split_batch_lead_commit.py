@@ -2,11 +2,11 @@
 
 An attempt whose batch is its own execution id is a batch of one: it commits its own
 rows at its end and finishes the batch's commit run-log. A split batch is named for no
-attempt, so its lead is not a batch of one, and the commit that the gate places over
+attempt. Its lead is not a batch of one, and the commit that the gate places over
 every attempt applies the rows of every task. A split batch named for its lead is read
 as a batch of one: the lead commits inline, and the batch's later commit refuses the
-rows of the other tasks as ``batch_committed``, which is why a queue names a split
-batch apart from its lead.
+rows of the other tasks as ``batch_committed``. A queue therefore names a split batch
+apart from its lead.
 """
 
 from __future__ import annotations

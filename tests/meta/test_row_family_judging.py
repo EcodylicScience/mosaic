@@ -2,7 +2,7 @@
 
 A commit owes an expected entry one row in each index whose family writes one row per
 entry, and one row per camera where the family keys on a camera. A family keyed by run,
-group and sequence that declares neither is one a commit would never judge, so the
+group and sequence that declares neither is one a commit would never judge. The
 entries it loses would go unreported.
 """
 
@@ -24,7 +24,7 @@ ENTRY_KEY: Final = ("run_id", "group", "sequence")
 
 NOT_KEYED_BY_ENTRY: Final = {
     "ConversionIndexRow": (
-        "its sequence column holds a source uid and its group is empty, so a "
+        "its sequence column holds a source uid and its group is empty. A "
         "row names a conversion slot and no entry"
     ),
 }

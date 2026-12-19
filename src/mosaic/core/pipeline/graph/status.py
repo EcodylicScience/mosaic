@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Final, Literal, TypeGuard, get_args
 from pydantic import ValidationError
 
 from mosaic.core.json_object import JSON_OBJECT
+from mosaic.core.entry import entry_label
 from mosaic.core.json_value import JsonValue
 from mosaic.runlog import (
     ERROR_MESSAGE_LIMIT,
@@ -41,6 +42,7 @@ from mosaic.runlog import (
     error_summary,
     parse_instant,
     read_entry_errors,
+    read_parents_dropped,
     read_labels_left_out,
     read_removal_records,
     read_run,
@@ -210,18 +212,29 @@ class LabelsLeftOutWire(GraphModel):
     recorded_at: str
 
 
+type LostReason = Literal["entry_error", "parents_dropped"]
+"""Why an attempt lost an entity.
+
+``entry_error`` is an entity that raised while the attempt continued, and
+``parents_dropped`` one that the commits of its parents dropped from its scope, which
+the attempt inherits and which feeds no retry and no quarantine.
+"""
+
+
 class FailedEntryWire(GraphModel):
     """One entity that an attempt lost while it continued.
 
     Attributes:
         key: The entity, as the attempt named it.
         recorded_at: When the attempt recorded the failure.
-        error: The failure it recorded.
+        error: The failure it recorded, ``None`` for an entity its parents dropped.
+        reason: Why the attempt lost it.
     """
 
     key: str
     recorded_at: str
     error: RecordedErrorWire | None
+    reason: LostReason = "entry_error"
 
 
 class RunStatusWire(GraphModel):
@@ -239,7 +252,8 @@ class RunStatusWire(GraphModel):
             until a total is declared.
         error: The attempt's ``error_json`` parsed, ``None`` when it recorded none.
         failed_entries: The first of the entities it lost, at most
-            :data:`FAILED_ENTRY_SAMPLE`, in the order it recorded them.
+            :data:`FAILED_ENTRY_SAMPLE`: the ones its parents' commits dropped,
+            then the ones that raised in the order it recorded them.
         failed_entries_has_more: Whether it lost more than ``failed_entries``
             lists. ``entries_failed`` counts them all.
         time_irregular: The first of its uneven-time events, at most
@@ -351,7 +365,8 @@ class StepStatusWire(GraphModel):
         entries_unmatched: How many entries its inputs left out of the run.
         host: The host its process recorded, ``""`` before it starts.
         started_at: When that process started, ``""`` before.
-        heartbeat_at: When the attempt last wrote a line, ``""`` before.
+        heartbeat_at: When the attempt's last process last wrote a line,
+            ``""`` before.
         phase: The last phase it declared, such as ``fit`` or ``apply``.
         workers: How many entries it computed at once, 0 before it reports.
         parallel_mode: How it computed them, ``""`` for one at a time or before it
@@ -1147,14 +1162,32 @@ def _step_status(
 def _failed_entries(
     logs: Path, execution_id: str, entries_failed: int
 ) -> tuple[tuple[FailedEntryWire, ...], bool]:
-    """The first failed entries of one attempt, and whether it lost more.
+    """The first lost entities of one attempt, and whether it lost more.
 
-    The run-log is read again only when the attempt counts a failed entry.
+    The entities its parents dropped come first, as the run-log records them before
+    its own failures. The run-log is read again only when the attempt counts a lost
+    entity.
     """
     if entries_failed <= 0:
         return (), False
+    dropped = tuple(
+        dropped_entry(entry, recorded_at)
+        for entry, recorded_at in read_parents_dropped(logs, execution_id).items()
+    )
     page = read_entry_errors(logs, execution_id, limit=FAILED_ENTRY_SAMPLE)
-    return tuple(failed_entry(record) for record in page["items"]), page["has_more"]
+    lost = (*dropped, *(failed_entry(record) for record in page["items"]))
+    listed = lost[:FAILED_ENTRY_SAMPLE]
+    return listed, len(dropped) + page["total"] > len(listed)
+
+
+def dropped_entry(entry: tuple[str, ...], recorded_at: str) -> FailedEntryWire:
+    """Return an entity that the parents' commits dropped as a wire model."""
+    return FailedEntryWire(
+        key=entry_label(entry),
+        recorded_at=recorded_at,
+        error=None,
+        reason="parents_dropped",
+    )
 
 
 def _sampled[Record, Wire](

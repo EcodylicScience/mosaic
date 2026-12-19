@@ -130,7 +130,7 @@ def attempt(
 
 
 def rowed(*entries: Entry) -> list[Mapping[str, object]]:
-    """The events of an attempt that started and ended each entry as one that owes a row."""
+    """The events of an attempt that started and ended each entry as owing a row."""
     lines: list[Mapping[str, object]] = []
     for entry in entries:
         lines.append(entry_start_line(key_of(entry)))
@@ -154,7 +154,7 @@ def lost(index: str, run_id: str, entry: tuple[str, ...], reason: str) -> Droppe
 
 
 def killed_at_start(ds: Dataset, number: int, *run_lines: Mapping[str, object]) -> str:
-    """An attempt whose process died before it named a rows file, so it wrote none."""
+    """An attempt whose process died before it named a rows file. It wrote none."""
     start = {
         key: value
         for key, value in started_line(
@@ -167,7 +167,7 @@ def killed_at_start(ds: Dataset, number: int, *run_lines: Mapping[str, object]) 
     return name
 
 
-def test_an_attempt_that_died_before_its_rows_file_leaves_each_entry_not_reached_with_no_index(
+def test_an_attempt_that_died_before_its_rows_file_leaves_each_entry_not_reached(
     ds: Dataset, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _ = expect_entries(ds, [S1, S2])
@@ -317,7 +317,7 @@ def test_a_row_in_one_attempt_and_a_failure_in_its_retry_leaves_nothing_dropped(
     assert dropped_of(ds) == ()
 
 
-def test_a_failure_in_one_attempt_accounts_for_an_entry_a_later_attempt_ended_with_no_row(
+def test_a_failure_in_one_attempt_accounts_for_an_entry_a_later_one_ended_bare(
     ds: Dataset,
 ) -> None:
     _ = expect_entries(ds, [S1, S2])
@@ -681,7 +681,7 @@ def test_an_entry_the_last_attempt_to_start_never_ended_is_interrupted(
     assert reasons_of(ds) == {S2: "interrupted", S3: "not_reached"}
 
 
-def test_an_entry_a_retry_started_and_never_ended_is_interrupted_whatever_an_earlier_attempt_did(
+def test_an_entry_a_retry_started_and_never_ended_is_interrupted_whatever_came_before(
     ds: Dataset,
 ) -> None:
     _ = expect_entries(ds, [S1, S2])

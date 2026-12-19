@@ -4,7 +4,7 @@ Without ``MOSAIC_ROWS_BATCH`` the run writes the index itself and no commit judg
 the attempt. An entry it skipped because a live execution held it ends ``held_by``,
 and the holder may still die before it writes the row. At the attempt's end the
 entry is checked once more: one with no row in the index is an ``entry_error`` of
-type ``EntryHeld`` that names the holder, so the attempt reads ``partial``. One the
+type ``EntryHeld`` that names the holder. The attempt reads ``partial``. One the
 holder rowed meanwhile is not reported. In a batch the commit judges a held entry,
 and the attempt reports nothing.
 """
@@ -40,6 +40,7 @@ from tests.helpers import (
     latest_snapshot,
     logged_events,
     make_dataset,
+    write_cameras,
 )
 from mosaic.tracking.common.driver import EntryJob, run_tracker
 from mosaic.tracking.common.index import tracker_index, tracker_index_path
@@ -205,6 +206,24 @@ def test_a_held_camera_is_reported_though_another_camera_of_its_entry_has_a_row(
         execution_id = ctx.execution_id
 
     assert [event["key"] for event in _entries_held(ds, execution_id)] == [held_label]
+
+
+def test_a_held_entry_is_reported_when_a_camera_the_media_index_lists_has_no_row(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path)
+    write_cameras(ds, {("g", "s1"): ["left", "right"]})
+    _write_rows(ds, camera_append([("g", "s1", "left")], run_id=RUN))
+    _hold(ds, _FIRST)
+
+    with job_context(ds, kind="extract_frames", target="frames") as ctx:
+        ctx.set_run_id(RUN)
+        pair = (ds.base_dir / CAMERA_INDEX, RUN)
+        ctx.state_entries([("g", "s1")], [pair], families={pair: CameraRow})
+        _skip(ds, ctx, _FIRST, 1, 1)
+        execution_id = ctx.execution_id
+
+    assert [event["key"] for event in _entries_held(ds, execution_id)] == [_FIRST]
 
 
 def test_a_pair_no_entry_owes_does_not_count_against_a_held_entry(

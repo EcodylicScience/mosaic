@@ -636,8 +636,11 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   in `cli/run.py` and does not refuse: it prints the entries its scope selects
   (`dropped_in_scope`), records them in a `parents_dropped` event through
   `parents_dropped_for_job`, and lists them as `parents_dropped` in its payload (always
-  present, empty for none), which reads `"status": "partial"` when any is listed
-  (`tests/cli/test_cli_run_rows_batch.py`).
+  present, empty for none), which reads `"status": "partial"` when any is listed. The
+  run-log's fold counts each entry of a `parents_dropped` event once in
+  `entries_failed`, so `mosaic status` and the queue read the run `partial` too, and no
+  `entry_error` feeds a backoff or a quarantine for it
+  (`tests/cli/test_cli_run_rows_batch.py`, `tests/core/test_runlog_readers.py`).
 - An entry inside its backoff only narrows this attempt. An entry with `QUARANTINE_AFTER`
   failed attempts (`failures.py`) is quarantined and keeps the step back until
   `allow_partial` excludes it. Waiting does not exclude an entry

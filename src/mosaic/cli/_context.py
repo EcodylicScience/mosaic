@@ -112,8 +112,8 @@ def attempt_facts(ds: "Dataset", execution_id: str) -> dict[str, object]:
     Read from the run-log rather than returned by ``run_op``, whose ``-> str``
     is also called by mosaic-queue and mosaic-api -- and the log is the record
     that survives the queue giving the child's stderr to ``DEVNULL``.
-    ``reduce_run_log`` already folds the ``entry_error`` events into
-    ``entries_failed``, so nothing new is derived here.
+    ``reduce_run_log`` already folds the ``entry_error`` and ``parents_dropped``
+    events into ``entries_failed``. Nothing new is derived here.
 
     ``partial`` is deliberately **not** a terminal status and is absent from
     ``runlog.TERMINAL_STATUSES``: mosaic-api's sweeper treats that set as

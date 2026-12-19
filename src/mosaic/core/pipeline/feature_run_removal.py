@@ -1,48 +1,47 @@
 """Removing one whole feature run: its index rows, its directory, and a record of both.
 
 :func:`remove_feature_run` is the one way a whole feature run is removed outside
-``Pipeline.clean``. Both modes refuse a run directory outside the dataset's
-``features`` root, or an index row of the run that names a file outside that
-directory, and record the intent in the cleanup's run-log with the run's whole
-``params.json``, from which the run can be computed again. They differ in who
-changes the index.
+``Pipeline.clean``. Both modes refuse a run directory outside the dataset's ``features``
+root, or an index row of the run that names a file outside that directory, and record
+the intent in the cleanup's run-log with the run's whole ``params.json``, from which the
+run can be computed again. They differ in who changes the index.
 
 **Shared mode.** The process drops the run's index rows
 (:meth:`~mosaic.core.pipeline.index_csv.IndexCSV.drop_runs`), deletes the run's
 directory, and records that it did. A crash leaves at worst an intent without an
-outcome, which reads as ``interrupted``
-(:func:`~mosaic.runlog.read_removal_records`), or rows already dropped beside a
-directory still on disk, which ``mosaic reindex`` and a resumed cleanup repair.
+outcome, which reads as ``interrupted`` (:func:`~mosaic.runlog.read_removal_records`),
+or rows already dropped beside a directory still on disk, which ``mosaic reindex`` and a
+resumed cleanup repair.
 
-**Attempt mode.** An attempt writes no index, and a drop that replaces the whole
-index is refused, so the caller passes ``after_commit``
-(:meth:`~mosaic.core.pipeline.job.JobContext.after_commit`). The process records
-the drop of the run's rows, one entry for each ``(group, sequence)`` the index
-rows for the run, the ``("", "")`` row of a run without inputs included, and
-leaves the directory in place. When the attempt's own commit ends ``finished``,
-the registered step reads the committed index and deletes the directory only if
-the index no longer rows the run, then records the run removed. A crash before
-the commit, or a commit that does not finish, deletes nothing: the run reads
-``interrupted`` with its rows and directory in place, and a later retirement judges
-it again. A finished commit that leaves a row of the run keeps the directory and
-records the run as a lost entry, and a run that an attempt began to read since the
-drop is kept (:func:`~mosaic.core.pipeline.graph.cleanup.remove_approved_runs`).
+**Attempt mode.** An attempt writes no index, and a drop that replaces the whole index
+is refused. The caller passes ``after_commit``
+(:meth:`~mosaic.core.pipeline.job.JobContext.after_commit`). The process records the
+drop of the run's rows, one entry for each ``(group, sequence)`` the index rows for the
+run, the ``("", "")`` row of a run without inputs included, and leaves the directory in
+place. When the attempt's own commit ends ``finished``, the registered step reads the
+committed index and deletes the directory only if the index no longer rows the run, then
+records the run removed. A crash before the commit, or a commit that does not finish,
+deletes nothing: the run reads ``interrupted`` with its rows and directory in place, and
+a later retirement judges it again. A finished commit that leaves a row of the run keeps
+the directory and records the run as a lost entry, and a run that an attempt began to
+read since the drop is kept
+(:func:`~mosaic.core.pipeline.graph.cleanup.remove_approved_runs`).
 A later commit of the dead attempt's batch (``mosaic runs commit --batch X
 --attempt X``) drops the rows and leaves them dropped beside a directory still on
-disk, as does a crash between the commit and the deletion. ``mosaic reindex`` and
-a resumed cleanup repair that state.
+disk, as does a crash between the commit and the deletion. ``mosaic reindex`` and a
+resumed cleanup repair that state.
 
 A deletion never happens without its record.
 
-Importing this module imports the standard library and :mod:`mosaic.runlog`
-alone. The index helpers, which import pandas, are imported where they are used,
-so :mod:`~mosaic.core.pipeline.sweep` can measure a directory with
-:func:`run_bytes`.
+Importing this module imports the standard library and :mod:`mosaic.runlog` alone. The
+index helpers, which import pandas, are imported where they are used, so
+:mod:`~mosaic.core.pipeline.sweep` can measure a directory with :func:`run_bytes`.
 """
 
 from __future__ import annotations
 
 import json
+import re
 import shutil
 from dataclasses import dataclass
 from functools import partial
@@ -61,9 +60,29 @@ __all__ = [
     "AfterCommit",
     "RemovedRun",
     "finish_feature_run_removal",
+    "is_removal_label",
+    "removal_label",
     "remove_feature_run",
     "run_bytes",
 ]
+
+
+_RUN_ID_SUFFIX: re.Pattern[str] = re.compile(r"^[0-9]+(?:\.[0-9]+)*-[0-9a-f]{10}$")
+
+
+def removal_label(storage: str, run_id: str) -> str:
+    """The name under which a run's removal appears in a run-log, as a lost entry."""
+    return f"{storage}/{run_id}"
+
+
+def is_removal_label(label: str) -> bool:
+    """Whether *label* is a :func:`removal_label` and so names no entry.
+
+    The part after the ``/`` of an entry label is a camera. One that has the shape of a
+    feature run identifier, a version and a ten-digit digest, is a run.
+    """
+    _, separator, suffix = label.partition("/")
+    return bool(separator) and _RUN_ID_SUFFIX.match(suffix) is not None
 
 
 type AfterCommit = Callable[[str, Callable[[], None]], None]
@@ -230,10 +249,10 @@ def finish_feature_run_removal(
 ) -> RemovedRun | None:
     """Finish a removal that its run-log records as begun and not ended.
 
-    The intent is already recorded. Rows still in the index are dropped, the
-    directory is deleted when it is still there, and the outcome is recorded. A
-    caller in attempt mode passes *after_commit*, as for
-    :func:`remove_feature_run`, and gets ``None`` when it took the deletion.
+    The intent is already recorded. Rows still in the index are dropped, the directory
+    is deleted when it is still there, and the outcome is recorded. A caller in attempt
+    mode passes *after_commit*, as for :func:`remove_feature_run`, and gets ``None``
+    when it took the deletion.
 
     Raises:
         RuntimeError: As for :func:`remove_feature_run`.
@@ -262,7 +281,7 @@ def _drop_and_delete(
         return _delete_run_root(storage, run_id, run_root, log, rows=len(dropped))
     rows = _record_drop(ds, storage, run_id)
     after_commit(
-        f"{storage}/{run_id}",
+        removal_label(storage, run_id),
         partial(_delete_once_unrowed, ds, storage, run_id, run_root, log, rows),
     )
     return None
@@ -313,7 +332,7 @@ def _delete_once_unrowed(
     frame = read_committed_index(feature_index_path(ds, storage))
     if "run_id" in frame.columns and (frame["run_id"] == run_id).any():
         log.entry_failed(
-            f"{storage}/{run_id}",
+            removal_label(storage, run_id),
             json.dumps(
                 {
                     "type": "RowsRemain",

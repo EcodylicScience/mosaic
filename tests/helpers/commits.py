@@ -204,7 +204,7 @@ def expect_attempted_entries(
     A commit of several attempts owes a record, and a test that wrote none leaves the
     entries to the attempts: the entries their rows files append to an index of one
     row per entry, and the entries their run-logs mark failed or owed no row. Each is
-    accounted for when the attempts write one run per index, so the commit judges
+    accounted for when the attempts write one run per index. The commit judges
     nothing new. The record has no run dimension: where the attempts write several
     runs to one index, every run is judged over every entry, and a test of that
     writes its own record.

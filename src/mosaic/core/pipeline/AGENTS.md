@@ -293,10 +293,10 @@ are in `graph/AGENTS.md`.
   event must show the counts of its `rows_final` with no gap below them, and a
   count that stays invisible past the visibility limit raises `RowsFileCorrupt`
   and drops nothing. After any other end (a terminal written by the gate or the
-  launcher, or a dead heartbeat) the commit waits the limit and then takes the
-  records up to the first gap and reports the entries past it. A newer
-  `rows_format` and a record kind the commit does not know raise
-  `RowsFileCorrupt`. The local exception to `rw-safe-concurrency` is here: a
+  launcher, or a dead heartbeat) the commit waits until the attempt's deadline, at
+  most the limit, and then takes the records up to the first gap and reports the
+  entries past it. A newer `rows_format` and a record kind the commit does not know
+  raise `RowsFileCorrupt`. The local exception to `rw-safe-concurrency` is here: a
   rows-file append is not atomic, as a run-log append is not. Each file has one
   writer, each append is `fsync`ed before a `rows` event acknowledges it, and
   holes and torn tails are read by rule. Every other index write stays locked
@@ -388,49 +388,48 @@ are in `graph/AGENTS.md`.
   ended. Each step reads the committed index through the verified read, deletes the
   directory only when no row of the run is left, and then logs `run_removed`. A row
   left, or a hold that `RemovalWatch` finds since the drop, keeps the directory and
-  is logged as a lost entry or `run_kept`. A commit that does not finish runs none,
-  so the run reads `interrupted` with its rows in place. `run_retirement` refuses a
+  is logged as a lost entry or `run_kept`. A commit that does not finish runs none.
+  The run reads `interrupted` with its rows in place. `run_retirement` refuses a
   batch that is not its own, because it cannot follow another batch's commit. Its
   `CleanupOutcome` lists the runs awaiting that deletion as `pending`
   (`tests/core/pipeline/test_feature_run_removal.py`,
   `graph/test_pipeline_retire_op.py`).
 - **A commit reports what it cannot apply and stamps finished runs** (`commit.py`). Once
   every attempt of the batch is committed, each entry of the batch's expected-entries
-  record that no attempt accounts for is lost: `dropped = expected - rowed in every
-  judged pair - entry_error - no_row + collisions`, the three sets unions over every
-  attempt, in any order. A judged pair `(index, run_id)` comes from the attempts'
-  records, for per-entry row families only (`RowFamily.per_entry`), a params record
-  always, and from `rows_in` on every `run_id` event of every attempt. An entry with no
-  row in a judged pair is listed with a reason: `row_lost` (an attempt marked it
-  `rowed` and the index holds no row), `interrupted` (the last attempt that started it
-  never ended it), `ended_without_row` (it ended with no row and no `entry_error` or
-  `no_row`), `held` or `not_reached`, and `collision` for the entries of a key collision
-  between new rows. A pair of a family keyed by camera (`RowFamily.per_camera`) is
-  judged per camera: an expected entry of two names owes a row at each camera the media
-  index lists for it (`media_cameras`) and is listed at each camera that lacks one, at
-  its three names; one of three names owes its own camera; a camera's `entry_error` or
-  `no_row` (the label `key/camera`) accounts for that camera, and the entry's for all of
-  them.
-  Any other family, and an entry the media index lists no camera for, is met by a row
-  of the entry. A pair that only a `rows_in` declares is judged by the family its
-  declaration names (`family`), so a camera family is judged per camera though the
-  attempt wrote no row; a declaration that names none, as an older run-log's, is judged
-  per entry. A record of no tasks judges nothing. When no pair names an index the
-  entries are listed with an empty `index` and the first run the run-logs name (empty
-  when none), and standard error says so. The commit ends `finished` with one
-  `entry_error` event per entry label, which reads `partial`, and its terminal event
-  carries `expected` (`count` and the judged `in` pairs). The last `committed` event and
-  the terminal event report the losses as `entries_dropped`. A commit that fails with
-  `rows_not_visible` reports only the collisions its passes found. The step preflight
-  counts a loss with an empty index against each parent whose run it names. A key
-  collision between a new entry and a held row is decided in one place,
-  `colliding_entries` (`row_families.py`): when the held row and the new entry belong to
-  the same run both lose, and the held row is removed from the index by a drop that
-  leads the records `without_collisions` returns, so a replay over the same base, which
-  settles the same collisions, removes it without a record of its own. When they belong
-  to different runs the held row stays and only the new entry loses. Two new entries
-  that share a key both lose. The entries a commit left out, the removed held ones
-  included, are kept in its generation record (`left_out`), so a replay,
+  record that no attempt accounts for is lost:
+  `dropped = expected - rowed in every judged pair - entry_error - no_row + collisions`,
+  the three sets unions over every attempt, in any order. A judged pair
+  `(index, run_id)` comes from the attempts' records, for per-entry row families only
+  (`RowFamily.per_entry`), a params record always, and from `rows_in` on every `run_id`
+  event of every attempt. An entry with no row in a judged pair is listed with a reason:
+  `row_lost` (an attempt marked it `rowed` and the index holds no row), `interrupted`
+  (the last attempt that started it never ended it), `ended_without_row` (it ended with
+  no row and no `entry_error` or `no_row`), `held` or `not_reached`, and `collision` for
+  the entries of a key collision between new rows. A pair of a family keyed by camera
+  (`RowFamily.per_camera`) is judged per camera: an expected entry of two names owes a
+  row at each camera the media index lists for it (`media_cameras`) and is listed at
+  each camera that lacks one, at its three names; one of three names owes its own
+  camera; a camera's `entry_error` or `no_row` (the label `key/camera`) accounts for
+  that camera, and the entry's for all of them. Any other family, and an entry the media
+  index lists no camera for, is met by a row of the entry. A pair that only a `rows_in`
+  declares is judged by the family its declaration names (`family`). A camera family
+  is judged per camera though the attempt wrote no row; a declaration that names none,
+  as an older run-log's, is judged per entry. An empty record judges nothing. When
+  no pair names an index the entries are listed with an empty `index` and the first run
+  the run-logs name (empty when none), and standard error says so. The commit ends
+  `finished` with one `entry_error` event per entry label, which reads `partial`, and
+  its terminal event carries `expected` (`count` and the judged `in` pairs). The last
+  `committed` event and the terminal event report the losses as `entries_dropped`. A
+  commit that fails with `rows_not_visible` reports only the collisions its passes
+  found. The step preflight counts a loss with an empty index against each parent whose
+  run it names. A key collision between a new entry and a held row is decided in one
+  place, `colliding_entries` (`row_families.py`): when the held row and the new entry
+  belong to the same run both lose, and the held row is removed from the index by a drop
+  that leads the records `without_collisions` returns. A replay over the same base,
+  which settles the same collisions, removes it without a record of its own. When they
+  belong to different runs the held row stays and only the new entry loses. Two new
+  entries that share a key both lose. The entries a commit left out, the removed held
+  ones included, are kept in its generation record (`left_out`). A replay,
   `accept_current` and a resumed commit leave them out too. A `finish` stamps its rows
   once the index rows every entry it names, and is otherwise kept in the generation
   record's `pending_finishes`, decided again by every later write to the index, a shared
@@ -1128,7 +1127,7 @@ are in `graph/AGENTS.md`.
   (`tests/core/pipeline/test_same_batch_wait.py`). The records stay in `entry_holders`
   until the attempt ends. An attempt outside a batch then looks each one up in the
   index and run it stated through `state_entries`, and reports one with no row as an
-  `entry_error` of type `EntryHeld` naming the holder, so the attempt reads `partial`
+  `entry_error` of type `EntryHeld` naming the holder. The attempt reads `partial`
   (`_report_unrowed_holds` in `job.py`, `tests/core/pipeline/test_shared_held.py`). In
   a batch the commit judges a held entry. `preprocess` takes its held
   entries up after the others through `wait_for_entry`, because a skipped variant

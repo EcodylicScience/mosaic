@@ -59,7 +59,7 @@ COMMIT: Final = commit_execution_id(ATTEMPT)
 RUN_ID: Final = "trex.0.1-0123456789"
 SEQUENCES: Final = ("s1", "s2", "s3")
 UNRESOLVED: Final = "s0"
-"""An entry whose media could not be routed, so the tool is never handed it."""
+"""An entry whose media could not be routed. The tool is never handed it."""
 
 
 @pytest.fixture(autouse=True)

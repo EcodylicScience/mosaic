@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from mosaic.core.scope import Scope
+from mosaic.runlog import dropped_entry_order
 
 from ..manifest import MixedTrackSchemas, refuse_mixed_track_schemas
 from ..refusal import StepRefused
@@ -63,7 +64,7 @@ from .topo import topological_order
 from .validate import RecipeInvalid
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Iterable, Mapping, Sequence
+    from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 
     from mosaic.core.dataset import Dataset
     from mosaic.core.entry import Entry
@@ -115,7 +116,7 @@ class CoverageShortfall(StepRefused):
             "A later run of the step computes them under the same run id once its "
             "parents hold them"
             if entry_scoped
-            else "Its identity covers the set it was fitted on, so this is a "
+            else "Its identity covers the set it was fitted on. This is a "
             "different run from the one planned"
         )
         super().__init__(
@@ -631,22 +632,27 @@ def refuse_shortfall(
     raise CoverageShortfall(planned.step_id, len(target - missing), len(target), detail)
 
 
+def _read_entry_by_entry[T](
+    planned: PlannedStep, by_parent: Mapping[str, Iterable[T]]
+) -> Iterator[T]:
+    """What *by_parent* holds of the parents that *planned* reads entry by entry.
+
+    A parent read otherwise (a params reference, ``after``) is no entry's input.
+    """
+    by_status = frozenset(planned.status_parents)
+    for parent, items in by_parent.items():
+        if parent not in by_status:
+            yield from items
+
+
 def _parents_dropped_in_target(
     plan: Plan, planned: PlannedStep, failed: Mapping[str, frozenset[Entry]]
 ) -> frozenset[Entry]:
     """The entries of *planned*'s target that the parents it reads entry by entry lost.
 
     *failed* names, by parent, the entries that parent's commit reports as dropped.
-    A parent read otherwise (a params reference, ``after``) is no entry's input.
     """
-    by_status = frozenset(planned.status_parents)
-    lost = frozenset(
-        entry
-        for parent, entries in failed.items()
-        if parent not in by_status
-        for entry in entries
-    )
-    return lost & step_target(planned, plan)
+    return frozenset(_read_entry_by_entry(planned, failed)) & step_target(planned, plan)
 
 
 def _refuse_parents_dropped(
@@ -772,15 +778,14 @@ def parents_dropped_in_scope(
     """
     planned = plan.step(step_id)
     target = step_target(planned, plan)
-    by_status = frozenset(planned.status_parents)
     found = {
         item
-        for parent, items in _dropped_by_parent(ds, plan, planned, dropped).items()
-        if parent not in by_status
-        for item in items
+        for item in _read_entry_by_entry(
+            planned, _dropped_by_parent(ds, plan, planned, dropped)
+        )
         if (item.entry[0], item.entry[1]) in target
     }
-    return tuple(sorted(found, key=lambda item: (item.index, item.run_id, item.entry)))
+    return tuple(sorted(found, key=dropped_entry_order))
 
 
 def _relative_posix(base_dir: Path, path: Path) -> str | None:

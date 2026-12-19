@@ -92,6 +92,7 @@ from ..dataset_lock import shared_dataset_lock
 from ..definitions.scope import definition_scope, scope_version_slugs
 from ..definitions.store import is_definition_slug
 from ..error_kind import ClassifiedError
+from ..feature_run_removal import removal_label
 from ..storage_names import SHORTENED_MARKER, feature_slug_of
 from .model import REQUEST_HOLD_FLOOR_HOURS, CleanupPolicy, FeatureStepSpec
 
@@ -840,11 +841,11 @@ def _kept_if_held(
     watch: RemovalWatch,
     log: JsonlRunLog,
 ) -> AfterCommit | None:
-    """*after_commit*, so that a step it registers keeps the run if it is held by then.
+    """*after_commit*, extended to keep a run that is held by the time its step runs.
 
     A run's directory is deleted after its commit, which can end well after the
     rows' drop was recorded. The step reads *watch* again, and a run that something
-    began to read or write since is kept and recorded as such, as before a removal.
+    began to read or write since is kept, and the run-log records it as kept.
     """
     if after_commit is None:
         return None
@@ -871,7 +872,7 @@ def _tally(
 ) -> None:
     """List *target* as removed, or as pending when its deletion follows a commit."""
     if done is None:
-        pending.append(f"{target.storage}/{target.run_id}")
+        pending.append(removal_label(target.storage, target.run_id))
     else:
         removed.append(done)
 
@@ -882,7 +883,7 @@ def _record_lost_removal(
     """Record *target*'s removal as a lost entry: in *failed* and as an ``entry_error``."""
     import json
 
-    entry = f"{target.storage}/{target.run_id}"
+    entry = removal_label(target.storage, target.run_id)
     failed.append(entry)
     log.entry_failed(
         entry, json.dumps({"type": type(error).__name__, "message": str(error)})

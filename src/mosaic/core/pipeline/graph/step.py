@@ -1295,7 +1295,7 @@ def _entries_the_attempt_lost(ds: Dataset, attempt: str) -> tuple[str, ...]:
 
     An op reports its losses through its run-log alone: ``run_op`` returns a bare
     run id. The log holds what the op failed and what a shared-mode attempt left to
-    a holder that wrote no row, so a step that lost either reads ``partial``.
+    a holder that wrote no row. A step that lost either reads ``partial``.
     """
     keys = read_entry_error_keys(run_log_dir(ds.base_dir), attempt)
     return tuple(dict.fromkeys(keys))

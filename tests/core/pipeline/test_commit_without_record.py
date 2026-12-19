@@ -1,8 +1,8 @@
 """A commit of a batch that holds no record of the entries it owes.
 
 A batch whose name is its one attempt's execution id is a batch of one: its attempt
-computed nothing before it wrote its rows, and its own outcome reports what it lost, so
-its commit judges an empty set without a record. Every other batch, whether it has
+computed nothing before it wrote its rows, and its own outcome reports what it lost.
+Its commit judges an empty set without a record. Every other batch, whether it has
 several attempts, an array of tasks, or one attempt under another name, owes a record,
 and a commit that finds none refuses and applies nothing. A record that names a task
 the array does not have refuses the commit of that array.

@@ -39,7 +39,7 @@ from __future__ import annotations
 import os
 import sys
 import time
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
@@ -49,23 +49,25 @@ from mosaic.runlog import (
     DroppedEntry,
     batch_commit_state,
     commit_execution_id,
+    dropped_entry_order,
     parse_run_records,
     read_run_records,
     run_log_dir,
 )
 
+from .arena_index import media_cameras
 from .entry_accounts import (
     Owed,
     Trail,
     accounted_for,
     fold_entry_accounts,
-    owes_a_row,
+    rows_lacking,
     widen_owed,
 )
 from .expected_entries import read_expected_entries
 from .generations import IndexGenerationStale, boot_seconds, verified_index_read
 from .refusal import StepRefused
-from .row_families import entry_cells_by_run, holds_entry_row
+from .row_families import entry_cells_by_run
 from .rows_file import check_batch_name
 from .visibility import OS_VIEW, Observation, SharedView, wait_until
 
@@ -216,6 +218,14 @@ def await_parent_batches(
     for index, (number, batch) in sorted(reached.items()):
         frames[index] = read_index(index, number, batch)
     if accounting:
+        cameras: dict[tuple[str, str], set[str]] | None = None
+
+        def cameras_of() -> dict[tuple[str, str], set[str]]:
+            nonlocal cameras
+            if cameras is None:
+                cameras = media_cameras(ds)
+            return cameras
+
         for batch, state in sorted(states.items()):
 
             def frame_of(index: str, batch: str = batch) -> pd.DataFrame:
@@ -223,10 +233,12 @@ def await_parent_batches(
                     frames[index] = read_index(index, None, batch)
                 return frames[index]
 
-            lost = _unaccounted(base_dir, batch, state, scope, view, frame_of)
+            lost = _unaccounted(
+                base_dir, batch, state, scope, view, frame_of, cameras_of
+            )
             _report_unaccounted(batch, lost)
             dropped.update(lost)
-    return tuple(sorted(dropped, key=_entry_order))
+    return tuple(sorted(dropped, key=dropped_entry_order))
 
 
 def _unaccounted(
@@ -236,6 +248,7 @@ def _unaccounted(
     scope: Scope | None,
     view: SharedView,
     frame_of: Callable[[str], pd.DataFrame],
+    cameras_of: Callable[[], Mapping[tuple[str, str], Collection[str]]],
 ) -> list[DroppedEntry]:
     """The expected entries of *batch* in *scope* that its commit did not account for.
 
@@ -255,6 +268,8 @@ def _unaccounted(
         scope: What the child covers, ``None`` for every entry.
         view: The file operations of this host's view of the mount.
         frame_of: The verified rows of an index, by its path from *base_dir*.
+        cameras_of: The cameras of each entry's media rows, read when a judged pair is
+            keyed by camera.
     """
     expected = state.expected
     if expected is None:
@@ -290,17 +305,17 @@ def _unaccounted(
     for index, run_id in expected.judged:
         rows = entry_cells_by_run(frame_of(index), [run_id])[run_id]
         by_camera = (index, run_id) in accounts.by_camera
-        only = accounts.owed.get((index, run_id))
         for entry in entries:
-            if not owes_a_row(only, entry):
-                continue
-            if (
-                accounted_for(accounted, entry)
-                or listed.holds(index, run_id, entry)
-                or holds_entry_row(rows, entry, by_camera=by_camera)
+            for owed in rows_lacking(
+                rows,
+                accounts.owed.get((index, run_id)),
+                entry,
+                by_camera=by_camera,
+                cameras=cameras_of() if by_camera else {},
             ):
-                continue
-            lost.append(DroppedEntry(index, run_id, entry, UNACCOUNTED))
+                if accounted_for(accounted, owed) or listed.holds(index, run_id, owed):
+                    continue
+                lost.append(DroppedEntry(index, run_id, owed, UNACCOUNTED))
     return lost
 
 
@@ -453,7 +468,3 @@ def _ended_commit(
 def _refused(step_id: str, message: str, detail: dict[str, JsonValue]) -> StepRefused:
     """The refusal of a child whose parents' rows are not there."""
     return StepRefused("parent_uncommitted", step_id, message, detail)
-
-
-def _entry_order(item: DroppedEntry) -> tuple[str, str, tuple[str, ...]]:
-    return (item.index, item.run_id, item.entry)

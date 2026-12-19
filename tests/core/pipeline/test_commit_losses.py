@@ -1440,7 +1440,7 @@ def test_a_module_that_registers_no_hook_fails_the_commit_loudly(
 # --- a delete racing a conversion attempt -----------------------------------------
 
 
-def test_an_attempt_whose_raw_row_is_removed_before_its_flush_records_no_row_and_the_commit_accounts_for_the_entry_by_its_error(
+def test_a_raw_row_removed_before_the_flush_is_accounted_for_by_the_attempts_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ds, files = sleap_imports(tmp_path, "a", "b")

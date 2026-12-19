@@ -14,7 +14,7 @@ from mosaic.core.pipeline.graph import (
     entry_errors_wire,
 )
 from mosaic.core.pipeline.refusal import Refusal
-from mosaic.runlog import JsonlRunLog, run_log_path
+from mosaic.runlog import DroppedEntry, JsonlRunLog, run_log_path
 
 STORAGE = "speed-angvel__from__tracks"
 RUN_ID = "0.2-abcdef0123"
@@ -108,6 +108,106 @@ def test_the_entities_are_parsed_and_sampled_up_to_the_limit(tmp_path: Path) -> 
         STORAGE,
         RUN_ID,
     )
+
+
+def _lose_to_parents(base: Path, execution_id: str, *sequences: str) -> None:
+    """Write a finished attempt that its parents' dropped *sequences* left partial."""
+    with JsonlRunLog(run_log_path(base, execution_id), execution_id) as log:
+        log.started(kind="feature", target=STORAGE)
+        log.set_run_id(RUN_ID)
+        log.parents_dropped(
+            [DroppedEntry("features/x/index.csv", RUN_ID, ("g", s)) for s in sequences]
+        )
+        log.finished()
+
+
+def test_an_attempt_partial_only_from_its_parents_dropped_entries_lists_them(
+    tmp_path: Path,
+) -> None:
+    _lose_to_parents(tmp_path, "E1", "s1", "s2")
+    _fail(tmp_path, "g", "s1", QUARANTINE_AFTER)
+
+    report = entry_errors_wire(tmp_path, "E1")
+
+    assert report is not None
+    assert (report.total, report.has_more, report.outcome) == (2, False, "partial")
+    assert [(e.key, e.reason, e.attempts, e.retry) for e in report.entries] == [
+        ("g__s1", "parents_dropped", 0, "unrecorded"),
+        ("g__s2", "parents_dropped", 0, "unrecorded"),
+    ]
+    assert not report.held_back_by_quarantine
+
+
+def test_an_entry_the_parents_dropped_and_the_run_failed_is_listed_once(
+    tmp_path: Path,
+) -> None:
+    with JsonlRunLog(run_log_path(tmp_path, "E1"), "E1") as log:
+        log.started(kind="feature", target=STORAGE)
+        log.set_run_id(RUN_ID)
+        log.parents_dropped([DroppedEntry("i", RUN_ID, ("g", s)) for s in ("s1", "s2")])
+        log.entry_failed("g__s1", _crash("bad"))
+        log.finished()
+
+    report = entry_errors_wire(tmp_path, "E1")
+
+    assert report is not None
+    assert report.total == 2
+    assert [(e.key, e.reason) for e in report.entries] == [
+        ("g__s2", "parents_dropped"),
+        ("g__s1", "entry_error"),
+    ]
+
+
+def test_a_camera_is_split_from_the_entry_key_before_the_key_is_parsed(
+    tmp_path: Path,
+) -> None:
+    _lose(tmp_path, "E1", "g__s1/front", "g__s2")
+    _fail(tmp_path, "g", "s1", 1)
+
+    report = entry_errors_wire(tmp_path, "E1")
+
+    assert report is not None
+    assert [(e.group, e.sequence, e.camera, e.attempts) for e in report.entries] == [
+        ("g", "s1", "front", 1),
+        ("g", "s2", "", 0),
+    ]
+
+
+def test_a_removal_that_was_lost_names_no_entry(tmp_path: Path) -> None:
+    _lose(tmp_path, "E1", f"{STORAGE}/{RUN_ID}")
+    _fail(tmp_path, "speed-angvel", "from__tracks", QUARANTINE_AFTER)
+
+    report = entry_errors_wire(tmp_path, "E1")
+
+    assert report is not None
+    (lost,) = report.entries
+    assert lost.key == f"{STORAGE}/{RUN_ID}"
+    assert (lost.group, lost.sequence, lost.camera) == ("", "", "")
+    assert (lost.attempts, lost.retry) == (0, "unrecorded")
+    assert not report.held_back_by_quarantine
+
+
+def test_a_limit_is_shared_by_the_dropped_and_the_failed_entries(
+    tmp_path: Path,
+) -> None:
+    with JsonlRunLog(run_log_path(tmp_path, "E1"), "E1") as log:
+        log.started(kind="feature", target=STORAGE)
+        log.set_run_id(RUN_ID)
+        log.parents_dropped([DroppedEntry("i", RUN_ID, ("g", "d1"))])
+        for key in ("g__f1", "g__f2", "g__f3"):
+            log.entry_failed(key, _crash(key))
+        log.finished()
+    _fail(tmp_path, "g", "f3", QUARANTINE_AFTER)
+
+    report = entry_errors_wire(tmp_path, "E1", limit=2)
+
+    assert report is not None
+    assert (report.total, report.has_more) == (4, True)
+    assert [(e.key, e.reason) for e in report.entries] == [
+        ("g__d1", "parents_dropped"),
+        ("g__f1", "entry_error"),
+    ]
+    assert report.held_back_by_quarantine
 
 
 def test_a_refused_entity_reports_its_refusal(tmp_path: Path) -> None:

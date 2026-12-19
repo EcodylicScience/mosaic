@@ -805,7 +805,7 @@ def link_new(
     """Create *path* holding *data*, once, through a complete temporary file.
 
     The temporary file is written whole and made durable before it is linked to the
-    name, so the name never shows a partial file and exactly one creator wins. The
+    name. The name never shows a partial file and exactly one creator wins. The
     directory of *path* exists. A writer whose file must outlive the link, as an
     index rewrite's does until it publishes, links it itself.
 

@@ -2716,7 +2716,7 @@ def _file_failure(
     return EntryFailure.capture(make_entry_key(*entry), error)
 
 
-class ListedSequence(NamedTuple):
+class _ListedSequence(NamedTuple):
     """One sequence of a raw file that holds several, as its converter lists it.
 
     Attributes:
@@ -2742,11 +2742,11 @@ def _listed_sequences(
     group_cell: str,
     group_from: str | None,
     scope: Scope | None,
-) -> list[ListedSequence]:
+) -> list[_ListedSequence]:
     """The sequences of the raw file at *path* that a conversion under *scope* reads.
 
-    The one listing that converting such a file and stating its entries both use,
-    so the entries a batch owes are the entries the conversion produces.
+    The one listing that converting such a file and stating its entries both use.
+    The entries a batch owes are the entries the conversion produces.
 
     Args:
         converter: The converter of the file's format, which enumerates it.
@@ -2763,13 +2763,13 @@ def _listed_sequences(
         raise ValueError(f"No (group, sequence) pairs enumerated for {path}")
     fixed_group = _file_entry_group(group_cell, group_from)
     selected = None if scope is None else scope.selecting()
-    found: list[ListedSequence] = []
+    found: list[_ListedSequence] = []
     for group, sequence in pairs:
         infile_group = group or ""
         filed_under = infile_group if fixed_group is None else fixed_group
         if selected is not None and not selected((filed_under, sequence)):
             continue
-        found.append(ListedSequence(infile_group, filed_under, sequence))
+        found.append(_ListedSequence(infile_group, filed_under, sequence))
     return found
 
 
@@ -13704,7 +13704,7 @@ class Dataset:
 
         A row that names its sequence names its entry. A file that names none and
         whose converter enumerates sequences is listed by the listing its
-        conversion uses (:func:`_listed_sequences`), so the two cannot differ. A
+        conversion uses (:func:`_listed_sequences`). The two cannot differ. A
         file whose listing fails, and a row of another kind that names no
         sequence, name no entry.
 

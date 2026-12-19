@@ -28,7 +28,7 @@ from mosaic.core.pipeline.graph import (
 from mosaic.core.pipeline.job import JobContext
 from mosaic.core.pipeline.loading import UnmatchedRows
 from mosaic.core.pipeline.refusal import Refusal
-from mosaic.runlog import JsonlRunLog, run_log_path
+from mosaic.runlog import DroppedEntry, JsonlRunLog, run_log_path
 from tests.helpers import invoke_json, invoke_ok, write_driver_lease
 
 RECIPE: dict[str, object] = {
@@ -423,6 +423,46 @@ def test_plain_status_prints_the_error_and_each_failed_entry_as_text(
     assert "error: refused (coverage_shortfall): short by 2" in lines
     assert "failed entry g__s1: ValueError: no frames" in lines
     assert not any(line.startswith(("progress:", "failed_entries:")) for line in lines)
+
+
+def test_plain_status_prints_each_entry_the_parents_dropped_as_a_failed_entry(
+    dataset: tuple[Path, Dataset],
+) -> None:
+    manifest, ds = dataset
+    with JsonlRunLog(run_log_path(ds.base_dir, "E1"), "E1") as log:
+        log.started(kind="feature", target="speed")
+        log.parents_dropped([DroppedEntry("i", "r", ("g", "s1"))])
+        log.finished()
+
+    lines = invoke_ok(
+        ["status", "-m", str(manifest), "--execution-id", "E1"]
+    ).stdout.splitlines()
+
+    assert "outcome: partial" in lines
+    assert "failed entry g__s1: parents_dropped" in lines
+
+
+def test_plain_status_counts_exactly_the_failed_entries_it_does_not_list(
+    dataset: tuple[Path, Dataset],
+) -> None:
+    manifest, ds = dataset
+    crash = json.dumps({"type": "ValueError", "message": "no frames"})
+    with JsonlRunLog(run_log_path(ds.base_dir, "E1"), "E1") as log:
+        log.started(kind="feature", target="speed")
+        log.parents_dropped([DroppedEntry("i", "r", ("g", "d1"))])
+        for index in range(FAILED_ENTRY_SAMPLE + 3):
+            log.entry_failed(f"g__f{index}", crash)
+        log.finished()
+
+    lines = invoke_ok(
+        ["status", "-m", str(manifest), "--execution-id", "E1"]
+    ).stdout.splitlines()
+
+    assert sum(line.startswith("failed entry g__") for line in lines) == (
+        FAILED_ENTRY_SAMPLE
+    )
+    assert "failed entry g__d1: parents_dropped" in lines
+    assert "failed entries not listed: 4" in lines
 
 
 def test_pipeline_list_prints_a_page_of_requests_newest_first(

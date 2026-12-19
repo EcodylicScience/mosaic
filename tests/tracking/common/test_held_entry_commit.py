@@ -1,9 +1,10 @@
 """An entry another execution holds is never lost without a report.
 
-A tracker skips an entry whose claim a live execution holds, and expects that
-execution to publish it. When the holder is dead, nobody does. The batch's commit
-then ends ``finished`` with nothing dropped, and a step over the run's tracks covers
-one entry fewer than the scope. ``AGENTS.md`` requires that a run reports its losses.
+A tracker skips an entry whose claim a live execution holds, and expects that execution
+to publish it. When the holder is dead, nobody does. The batch's commit then lists the
+entry as dropped with the reason ``held`` and reads ``partial``. A step over the run's
+tracks is told of the entry that is missing from its scope. ``AGENTS.md`` requires that
+a run reports its losses.
 """
 
 from __future__ import annotations

@@ -22,8 +22,10 @@ from mosaic.core.entry import (
     Entry,
     EntryKeyCollisionError,
     entry_key_collision,
+    entry_label,
     entry_token,
     parse_camera_entry_token,
+    parse_entry_label,
     parse_entry_tokens,
     validate_entry_name,
     validate_group_name,
@@ -288,3 +290,21 @@ def test_a_token_without_a_camera_reads_as_parse_entry_tokens_reads_it(
     token: str,
 ) -> None:
     assert (parse_camera_entry_token(token),) == tuple(parse_entry_tokens([token]))
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        ("g", "s1"),
+        ("g", "s1", "front"),
+        ("", "s1"),
+        ("g", "a__b", "left"),
+        ("g/x", "s"),
+    ],
+)
+def test_an_entry_label_parses_back_to_its_entry_and_camera(
+    entry: tuple[str, ...],
+) -> None:
+    group, sequence, camera = parse_entry_label(entry_label(entry))
+
+    assert (group, sequence, camera) == (*entry[:2], entry[2] if len(entry) > 2 else "")

@@ -962,7 +962,7 @@ def _run_inference_op(
     # What a batch's commit judges, stated before any entry runs: every entry the
     # scope resolves, those whose media could not be routed among them. It states
     # the entries only. Every entry the scope resolves is still handed to the model.
-    # A run that publishes no tracks still records its tracks variant, so it declares
+    # A run that publishes no tracks still records its tracks variant. It declares
     # the tracks pair, which no entry owes a row in.
     entries = sorted(
         {

@@ -359,26 +359,28 @@ again continues.
 
 What a commit reports:
 
-- `entries_dropped` lists the entries whose rows it could not apply: an entry marked as
-  rowed whose rows a killed job never recorded, two new entries with one key, and a new
-  entry whose key a committed row already holds. When both belong to one run, the commit
-  removes the held row too. An entry with an empty `index` was rowed by an attempt whose
-  records name no index. Each entry carries the `reason` it has no row: `not_reached`
-  (no attempt started or ended it), `interrupted` (the last attempt to start it never
-  ended it), `held` (another execution held it), `row_lost` (an attempt marked it rowed
-  and its rows never arrived), `ended_without_row` (an attempt ended it with no row and
-  no reason), `collision` (its key is another entry's), and `unaccounted`, which only a
-  following job reads: an entry the batch expected that the commit neither rowed,
-  listed, nor left to an attempt's failure or `no_row`. The commit finishes, reads
-  `partial`, and lists them as failed entries. A pipeline step that follows reads them
-  as its parent's failed entries and refuses the shortfall unless it allows partial
-  input. A `mosaic run --feature` or `--kind` after `--after-batch` does not refuse. It
-  prints the entries in its scope on standard error, one line each, records them in a
-  `parents_dropped` event of its run-log, and goes on over what the commit applied. Its
-  `--json` payload lists them as `parents_dropped` (empty when there are none) and reads
-  `"status": "partial"` when any is listed, as a run that lost entries of its own does.
-  Read the commit's `entries_dropped` (`mosaic runs commit --json`) for all of them, and
-  run the work of those entries again.
+- `entries_dropped` lists the entries the batch owed a row that its index does not hold
+  once the commit has applied the batch, and the entries whose rows the commit could not
+  apply: two new entries with one key, and a new entry whose key a committed row already
+  holds. When both belong to one run, the commit removes the held row too. An entry that
+  an attempt recorded as failed or as owing no row is not listed. An entry with an empty
+  `index` is listed because no attempt named an index to look in. Each entry carries the
+  `reason` it has no row: `not_reached` (no attempt started or ended it), `interrupted`
+  (the last attempt to start it never ended it), `held` (another execution held it),
+  `row_lost` (an attempt marked it rowed and its rows never arrived),
+  `ended_without_row` (an attempt ended it with no row and no reason), `collision` (its
+  key is another entry's), and `unaccounted`, which only a following job reads: an entry
+  the batch expected that the commit neither rowed, listed, nor left to an attempt's
+  failure or `no_row`. The commit finishes, reads `partial`, and lists them as failed
+  entries. A pipeline step that follows reads them as its parent's failed entries and
+  refuses the shortfall unless it allows partial input. A `mosaic run --feature` or
+  `--kind` after `--after-batch` does not refuse. It prints the entries in its scope on
+  standard error, one line each, records them in a `parents_dropped` event of its
+  run-log, and goes on over what the commit applied. Its `--json` payload lists them as
+  `parents_dropped` (empty when there are none) and reads `"status": "partial"` when any
+  is listed, as a run that lost entries of its own does. Read the commit's
+  `entries_dropped` (`mosaic runs commit --json`) for all of them, and run the work of
+  those entries again.
 - `files_left_out` lists a rows file that a commit does not apply: one whose attempt
   never showed a `started` record within the visibility limit, in a task that another
   attempt ended, and one that `--leave-out` recorded. The file stays on disk.

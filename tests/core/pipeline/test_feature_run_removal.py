@@ -20,7 +20,9 @@ from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline import feature_run_removal
 from mosaic.core.pipeline.feature_run_removal import (
     finish_feature_run_removal,
+    is_removal_label,
     remove_feature_run,
+    removal_label,
     run_bytes,
 )
 from mosaic.core.pipeline.index import (
@@ -488,3 +490,11 @@ def test_finishing_a_removal_in_attempt_mode_records_the_drop_and_defers_the_fil
     assert finished is None
     assert not feature_run_root(dataset, STORAGE, old).exists()
     assert old not in _committed_runs(dataset)
+
+
+def test_a_removal_label_names_no_entry_and_an_entry_label_does() -> None:
+    assert is_removal_label(
+        removal_label("speed-angvel__from__tracks", "0.2-abcdef0123")
+    )
+    assert not is_removal_label("g__s1/front")
+    assert not is_removal_label("g__s1")

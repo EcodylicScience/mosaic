@@ -4,13 +4,13 @@
 names its own batch. After it resolves its scope it records the manifest's entries
 and the entries the inputs' intersection left out, and the batch's commit judges
 each against the feature's index. A linked entry and an entry with no input row own
-no row of their own, so each says why (``no_row``). A feature without inputs writes
+no row of their own. Each says why (``no_row``). A feature without inputs writes
 one row for the whole run, and its record judges nothing. An attempt of a split
 batch adopts the record its definer wrote, declares the pair its entries are judged
 in, and ends the entries it owes no row.
 
 Each test runs a real feature through ``run_feature`` with the variable naming the
-batch, so the commit reads what the run recorded.
+batch. The commit reads what the run recorded.
 """
 
 from __future__ import annotations
@@ -85,7 +85,7 @@ def no_held_records() -> Generator[None]:
 
 
 def in_a_batch_of_one(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Name the batch :data:`ATTEMPT`, so the run of that attempt is its own batch."""
+    """Name the batch :data:`ATTEMPT`. The run of that attempt is its own batch."""
     in_a_batch(monkeypatch, ATTEMPT)
 
 

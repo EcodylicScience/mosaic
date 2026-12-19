@@ -9,11 +9,11 @@ host's page cache.
 
 A commit placed late counts from the last line the writer itself wrote, when that
 line names its process: the writer's last line plus the interval, the append lag, the
-visibility limit and a margin of one interval, so a commit that finds an attempt long
+visibility limit and a margin of one interval. A commit that finds an attempt long
 dead is not held for a limit it no longer needs.
 
 The commit runs on a stepped clock, and the wall clock that judges an attempt's
-heartbeat runs ahead of the real one by the seconds the clock slept, so a wait of
+heartbeat runs ahead of the real one by the seconds the clock slept. A wait of
 a thousand seconds costs none.
 """
 
@@ -55,10 +55,10 @@ from tests.helpers import (
 pytestmark = pytest.mark.usefixtures("on_a_local_disk")
 
 LIMIT: Final = 1000.0
-"""A visibility limit longer than the liveness window of 600 s that the attempts declare."""
+"""A visibility limit longer than the 600 s liveness window the attempts declare."""
 
 INTERVAL: Final = 60.0
-"""The liveness interval that :func:`~tests.helpers.batch_attempts.started_line` declares."""
+"""The liveness interval of :func:`~tests.helpers.batch_attempts.started_line`."""
 
 
 @pytest.fixture(autouse=True)
@@ -102,7 +102,7 @@ def a_killed_attempt(
 
 
 def seconds_after_start(clock: SteppedClock) -> str:
-    """The instant that the commit's wall clock reads when *clock* stands where it is."""
+    """The instant that the commit's wall clock reads when *clock* stands as it does."""
     return (datetime.now(UTC) + timedelta(seconds=clock.now)).isoformat()
 
 

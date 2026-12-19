@@ -728,7 +728,7 @@ def _state_expected_entries(
     A batch of one records every scoped entry; a split batch's definer wrote its
     record already, and the run adopts it. A run in a batch declares the selections
     index and run as the pair its entries are judged in. A scoped entry the variant
-    has no row for has no input, so it ends at once with that reason. A run outside
+    has no row for has no input. It ends at once with that reason. A run outside
     a batch states nothing and writes no event.
 
     Args:

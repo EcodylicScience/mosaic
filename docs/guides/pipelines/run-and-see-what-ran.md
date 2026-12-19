@@ -171,10 +171,11 @@ cleanly, and counts the rest.
 `mosaic pipeline run --json` prints a `partial` list for a step that finished and lost
 some entries: its `step`, `execution_id` and `run_id`, `entries_failed`, and the first
 `failed_entries` with each error (`failed_entries_has_more` is true when it lost more
-than it lists). The list is empty when no step lost an entry. Under `--request`, the
-payload's `status` is the request's one-shot status and stays `finished` for a partial
-run, `verdict` reads `partial`, and `ran` lists every step that started, partial ones
-included. The exit code is 0 for a partial run.
+than it lists). An entry that its parents' commits dropped is listed first, with
+`reason` `parents_dropped` and no error. The list is empty when no step lost an entry.
+Under `--request`, the payload's `status` is the request's one-shot status and stays
+`finished` for a partial run, `verdict` reads `partial`, and `ran` lists every step that
+started, partial ones included. The exit code is 0 for a partial run.
 
 ### When a process is gone
 

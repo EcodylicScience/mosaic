@@ -24,14 +24,13 @@ and then takes the process's records up to the first gap. The deadline is the ea
 three times: the visibility limit after the first look that read the attempt ended or
 dead, the limit plus one liveness interval after the first look that saw the attempt's
 current last run-log line while the attempt read ``alive`` (a line that appears later
-restarts that count), and, for a process whose ``alive`` and ``rows`` lines name it,
-its own last line plus the interval, the append lag
-(:data:`APPEND_VISIBILITY_SECONDS`), the limit and one interval, which ends the wait of
-a commit placed long after the attempt. A process whose pid this host shows dead, in
-the boot it began in, needs no wait: its writes are in this host's page cache. A
-file named by a ``rows`` or ``rows_final`` event and by no visible ``started`` belongs
-to a start that a gap in the run-log hides, so it waits the same limit before it is
-read.
+restarts that count), and, for a process whose ``alive`` and ``rows`` lines name it, its
+own last line plus the interval, the append lag (:data:`APPEND_VISIBILITY_SECONDS`), the
+limit and one interval, which ends the wait of a commit placed long after the attempt. A
+process whose pid this host shows dead, in the boot it began in, needs no wait: its
+writes are in this host's page cache. A file named by a ``rows`` or ``rows_final`` event
+and by no visible ``started`` belongs to a start that a gap in the run-log hides. It
+waits the same limit before it is read.
 
 **Order.** The attempts apply in the order the caller gave, a process's records in
 sequence order and the processes of one attempt in the order its run-log first names
@@ -56,7 +55,7 @@ row family that writes one row per entry, and the pairs that every ``run_id`` ev
 every attempt declares in ``rows_in``. An entry is accounted for when the final index
 holds its row in a pair, whoever applied it, or when an attempt of the batch recorded it
 as failed (``entry_error``) or as owing no row (``no_row``). The sets are unions over
-every attempt, in any order, so an entry that one attempt failed and a retry rowed is
+every attempt, in any order. An entry that one attempt failed and a retry rowed is
 rowed. Every other expected entry is listed once for each pair that lacks its row, with
 the reason the batch's run-logs give: ``row_lost`` (an attempt marked it ``rowed``),
 ``interrupted`` (the last attempt to start it never ended it), ``ended_without_row``,
@@ -71,19 +70,19 @@ is listed at each camera that lacks one, at its three names. An entry of three n
 owes its own camera. A pair that a ``run_id`` event declares names its row family
 (``family`` in ``rows_in``), and one that names a family keyed by camera is judged
 camera by camera though no record of it exists; one that names no family is judged per
-entry. A batch that names no pair lists each with an empty index and the
-run that a ``run_id`` event names, and says so on standard error. A record of no tasks
-judges nothing. A key that two entries of a family that refuses key collisions share
-commits neither row. An entry whose key a committed row of another run holds does not
-commit its own, and one whose key a committed row of its own run holds is lost with that
-row, which the commit removes: that is decided as the rows apply, listed by the
-``committed`` event of the pass with the reason ``collision``, and not listed again for
-its missing row. A loss is decided from the record, the marks and the committed rows,
-never from the content of an output. The last ``committed`` event and the terminal event
-list the entries, and the terminal event names the count and the pairs it judged
-(``expected``). Each is a failed entry, so the commit ends ``finished`` and reads
-``partial`` through ``attempt_outcome``. An entry lost from several indexes is one
-failed entry. A commit that ends ``failed`` judged no attempt and lists none.
+entry. A batch that names no pair lists each with an empty index and the run that a
+``run_id`` event names, and says so on standard error. An empty record, one with
+``"tasks": null`` or no entries, judges nothing. A key that two entries of a family that
+refuses key collisions share commits neither row. An entry whose key a committed row of
+another run holds does not commit its own, and one whose key a committed row of its own
+run holds is lost with that row, which the commit removes: that is decided as the rows
+apply, listed by the ``committed`` event of the pass with the reason ``collision``, and
+not listed again for its missing row. A loss is decided from the record, the marks and
+the committed rows, never from the content of an output. The last ``committed`` event
+and the terminal event list the entries, and the terminal event names the count and the
+pairs it judged (``expected``). Each is a failed entry. The commit ends ``finished``
+and reads ``partial`` through ``attempt_outcome``. An entry lost from several indexes is
+one failed entry. A commit that ends ``failed`` judged no attempt and lists none.
 
 **Finishing.** A ``finish`` record stamps ``finished_at`` once the committed index rows
 every entry it names, and is kept in the generation record's ``pending_finishes`` until
@@ -102,7 +101,7 @@ the reason ``rows_not_visible``, and a commit placed again continues.
 
 **Without a record.** A batch whose name is its only attempt's execution id is a batch
 of one: its attempt computed nothing before it wrote its rows, and its own outcome
-reports what it lost, so a batch of one without a record is judged over no entries.
+reports what it lost. A batch of one without a record is judged over no entries.
 Every other batch owes a record: several attempts, an array of tasks, or one attempt
 under another name. A commit of such a batch waits for the record for the visibility
 limit, as for any other file of the batch, and when none shows refuses with
@@ -182,7 +181,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar, Final, Literal
 
-from mosaic.core.entry import Entry, entry_label, make_entry_key
+from mosaic.core.entry import entry_label, make_entry_key
 from mosaic.runlog import (
     TERMINAL_STATUSES,
     DroppedEntry,
@@ -191,6 +190,7 @@ from mosaic.runlog import (
     BatchCommitState,
     batch_commit_state,
     commit_execution_id,
+    dropped_entry_order,
     is_record,
     fold_run_records,
     new_execution_id,
@@ -232,7 +232,7 @@ from .entry_accounts import (
     Owed,
     Trail,
     accounted_for,
-    owes_a_row,
+    rows_lacking,
     widen_owed,
 )
 from .row_families import (
@@ -240,7 +240,6 @@ from .row_families import (
     apply_records_finishing,
     cell_entry,
     entry_cells_by_run,
-    holds_entry_row,
     post_commit_hook,
     row_family,
 )
@@ -300,7 +299,7 @@ __all__ = [
     "refuse_uncommitted_rows",
 ]
 
-COLLISION: Final = "collision"
+_COLLISION: Final = "collision"
 """The reason of an entry whose key another entry of its family shares."""
 
 CLAIM_NAME: Final = ".commit-claim"
@@ -312,13 +311,12 @@ CLAIM_IDLE_SECONDS: Final = 120.0
 APPEND_VISIBILITY_SECONDS: Final = 32.0
 """The largest lag measured between a process appending a line and a host reading it.
 
-The append-visibility pilot of 2026-12-18 at FU, ESI and Konstanz appended a line every
-5 s and timed when a reading host saw it. The largest lag was on FU's NFS, where the
-attribute cache holds a file's size for its minimum age, and this is that lag rounded
-up to a whole second. A longer tail than the pilot saw is absorbed by the margin of one
-liveness interval that a late commit adds. A commit adds the constant to the writer's
-last line, a liveness interval and the visibility limit when it counts a late wait
-from the writer's own clock.
+Measured by appending a line every 5 s on hosts at FU, ESI and Konstanz and timing when
+a reading host saw it. The largest lag was on FU's NFS, where the attribute cache holds
+a file's size for its minimum age, and this is that lag rounded up to a whole second.
+A longer tail is absorbed by the margin of one liveness interval that a late commit
+adds. A commit adds the constant to the writer's last line, a liveness interval and the
+visibility limit when it counts a late wait from the writer's own clock.
 """
 
 
@@ -1518,7 +1516,7 @@ def _is_gone_here(execution_id: str, started: Mapping[str, object]) -> bool:
     """Whether this host shows the process that wrote *started* dead, in its own boot.
 
     A process of another boot may have lost writes that were still in its host's page
-    cache, so only the boot it began in counts. The process is judged as
+    cache. Only the boot it began in counts. The process is judged as
     :func:`~mosaic.core.pipeline.process_liveness.attempt_liveness` judges a pid on
     this host, and a process of another host reads unknown.
     """
@@ -1830,7 +1828,7 @@ def _camera_pairs(files: Sequence[_File]) -> set[tuple[str, str]]:
     }
 
 
-NOT_REACHED: Final = "not_reached"
+_NOT_REACHED: Final = "not_reached"
 """The reason of an entry that no attempt started or ended."""
 
 
@@ -1851,11 +1849,7 @@ def _reason_of(trails: Sequence[Trail]) -> str:
         return "ended_without_row"
     if any(trail.held for trail in trails):
         return "held"
-    return NOT_REACHED
-
-
-def _dropped_order(item: DroppedEntry) -> tuple[str, str, tuple[str, ...]]:
-    return item.index, item.run_id, item.entry
+    return _NOT_REACHED
 
 
 def _touched(files: Sequence[_File]) -> set[tuple[str, str, str]]:
@@ -1884,9 +1878,9 @@ def _touched(files: Sequence[_File]) -> set[tuple[str, str, str]]:
 def _dropped(index: str, left_out: Collection[LeftOut]) -> tuple[DroppedEntry, ...]:
     """*left_out* as the entries that *index* did not row, sorted."""
     found = {
-        DroppedEntry(index, item.run_id, item.entry, COLLISION) for item in left_out
+        DroppedEntry(index, item.run_id, item.entry, _COLLISION) for item in left_out
     }
-    return tuple(sorted(found, key=_dropped_order))
+    return tuple(sorted(found, key=dropped_entry_order))
 
 
 def _left_out_earlier(
@@ -2033,7 +2027,7 @@ class _Commit:
             raise RowsNotVisible(
                 pending, self.reported, visibility_limit_seconds(), self.left_out
             )
-        lost = tuple(sorted(self.dropped, key=_dropped_order))
+        lost = tuple(sorted(self.dropped, key=dropped_entry_order))
         by_label: dict[str, list[DroppedEntry]] = {}
         for item in lost:
             by_label.setdefault(entry_label(item.entry), []).append(item)
@@ -2060,7 +2054,7 @@ class _Commit:
 
         A batch that owes it waits for the record for the visibility limit, as the
         commit waits for any other file of the batch. An array of tasks names no
-        attempt before its tasks resolve, so it is never a batch of one.
+        attempt before its tasks resolve. It is never a batch of one.
 
         Raises:
             ExpectedEntriesMissing: The batch owes a record and holds none.
@@ -2331,12 +2325,12 @@ class _Commit:
         if names or reached or reported:
             if self.context.run_log is not None:
                 self.context.run_log.committed(
-                    names, reached, sorted(reported, key=_dropped_order)
+                    names, reached, sorted(reported, key=dropped_entry_order)
                 )
         return changed or bool(names)
 
     def _note_pairs(self, item: _Ready) -> None:
-        """Remember the pairs and the runs that the run-log and records of *item* name."""
+        """Remember the pairs and runs that the run-log and records of *item* name."""
         self.pairs.update(item.judged)
         for pair in item.judged:
             widen_owed(self.owed, pair, item.owed.get(pair))
@@ -2347,9 +2341,9 @@ class _Commit:
         """The expected entries that no committed row or attempt accounts for.
 
         Decided once every attempt of the batch is committed, over the rows the indexes
-        hold then, whoever applied each of them. A batch of one with no record,
-        and a record of no tasks, judge nothing. An entry that a key collision
-        already dropped from a pair is not listed again for it.
+        hold then, whoever applied each of them. A batch of one with no record, and an
+        empty record, judge nothing. An entry that a key collision already dropped from
+        a pair is not listed again for it.
 
         A pair of a family keyed by camera owes a row for each camera. An expected
         entry of two names owes one for each camera the media index lists for it, and is
@@ -2389,38 +2383,23 @@ class _Commit:
         lost: set[DroppedEntry] = set()
         for index, run_id in pairs:
             rows = held[index][run_id]
-            by_camera = (index, run_id) in self.by_camera
-            only = self.owed.get((index, run_id))
             for entry in entries:
-                if not owes_a_row(only, entry):
-                    continue
-                for owed in self._owed(entry, cameras if by_camera else None):
+                for owed in rows_lacking(
+                    rows,
+                    self.owed.get((index, run_id)),
+                    entry,
+                    by_camera=(index, run_id) in self.by_camera,
+                    cameras=cameras,
+                ):
                     if (
                         accounted_for(accounted, owed)
                         or (index, run_id, owed) in collided
                         or (index, run_id, entry) in collided
-                        or holds_entry_row(rows, owed, by_camera=by_camera)
                     ):
                         continue
                     reason = _reason_of(self._trails_of(trails, owed))
                     lost.add(DroppedEntry(index, run_id, owed, reason))
         return lost
-
-    @staticmethod
-    def _owed(
-        entry: tuple[str, ...], cameras: Mapping[Entry, set[str]] | None
-    ) -> list[tuple[str, ...]]:
-        """The entries that *entry* owes a row of in a pair.
-
-        With *cameras*, the cameras of the pair's family: an entry of two names is the
-        entry at each camera the media index lists for it, or itself when it lists
-        none. Without, or for an entry that names its camera, the entry itself.
-        """
-        named = tuple(entry[:2])
-        if cameras is None or len(entry) > 2 or len(named) < 2:
-            return [entry]
-        names = sorted(name for name in cameras.get((named[0], named[1]), ()) if name)
-        return [(*entry, name) for name in names] or [entry]
 
     @staticmethod
     def _trails_of(
@@ -2432,7 +2411,7 @@ class _Commit:
         )
 
     def _trails_by_label(self) -> dict[str, list[Trail]]:
-        """What each attempt's run-log says of each entry, in the order of the commit."""
+        """What each attempt's run-log says of each entry, in the commit's order."""
         found: dict[str, list[Trail]] = {}
         for name in self.attempts:
             for label, trail in self.items[name].trails.items():
@@ -2450,7 +2429,7 @@ class _Commit:
         if pending:
             print(
                 f"[commit] batch {self.batch}: no attempt named an index that its "
-                f"entries are rowed in, so the commit could not look in an index for "
+                f"entries are rowed in. The commit could not look in an index for "
                 f"the rows of {len(pending)} expected entries.",
                 file=sys.stderr,
             )
@@ -2550,13 +2529,13 @@ class _Commit:
     def _deadline(self, name: str, limit: float) -> float | None:
         """When the commit stops waiting for the records of attempt *name*.
 
-        ``None`` while no look has read the attempt over, so the commit never ends
-        before the attempts it takes are over. The deadline is the earliest of three
-        times: the limit after the first look that read it ended or dead, the limit
-        plus one of its liveness intervals after the first look that saw its current
-        last line while it read alive, and the bound that the writer's own last line
-        gives (:meth:`_note_writer_end`), which a commit placed long after the attempt
-        died reaches soonest.
+        ``None`` while no look has read the attempt over. The commit never ends before
+        the attempts it takes are over. The deadline is the earliest of three times: the
+        limit after the first look that read it ended or dead, the limit plus one of its
+        liveness intervals after the first look that saw its current last line while it
+        read alive, and the bound that the writer's own last line gives
+        (:meth:`_note_writer_end`), which a commit placed long after the attempt died
+        reaches soonest.
         """
         first = self.ended_at.get(name)
         if first is None:

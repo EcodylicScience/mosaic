@@ -4,7 +4,7 @@ One rule, :func:`attempt_liveness`, answers for every reader: the status reports
 the driver's refusal to resume, a cancel, the agent's views of runs and the
 inventory's reading of whether a run has ended. It reads what an attempt's
 ``started`` event recorded (its host, pid, boot, pid namespace and liveness
-interval) and when the attempt last wrote a line, and it answers ``alive``,
+interval) and when its last process last wrote a line, and it answers ``alive``,
 ``unknown``, ``dead`` or ``ended`` (:data:`~mosaic.runlog.AttemptLiveness`).
 
 A pid is checked only where it means something: on the host that recorded it, in
@@ -129,7 +129,7 @@ def attempt_liveness(
         host: The host the process recorded.
         pid: The process, 0 when unrecorded.
         started_at: When the process started, ISO-8601.
-        heartbeat_at: When the attempt last wrote a line, ISO-8601.
+        heartbeat_at: When the attempt's last process last wrote a line, ISO-8601.
         boot_id: The boot the process recorded (:func:`~.markers.current_boot_id`).
         pid_ns: The pid namespace the process recorded.
         liveness_interval: The seconds between ``alive`` events it promised, 0
@@ -214,7 +214,7 @@ def writer_last_line_at(
     The lines are those that :func:`last_process_liveness` folds: the last ``started``
     and what follows it, without an ``alive`` or ``rows`` line that names another
     process. A reader that counts from this time is counting from the writer's own
-    clock, so it applies only to a writer that names itself: a run-log whose lines
+    clock. It applies only to a writer that names itself: a run-log whose lines
     after the last ``started`` name no process (one written before the lines did)
     returns ``None``, and its reader keeps to the rule that does not need the time.
 

@@ -11,10 +11,11 @@ JSONL file named by its ``execution_id``, under ``<dataset_root>/.mosaic/runs/``
 **Why this module is a top-level leaf.** The readers (:func:`read_run` / :func:`read_runs`
 / :func:`read_run_progress`) are on a hot path for external tools -- mosaic-api's ledger
 sweeper reduces every non-terminal run's log on every tick, and ``mosaic-queue`` workers read
-them from inside the web/worker process. So this module imports **stdlib only** (no numpy /
-pandas / pydantic) and lives at ``mosaic.runlog`` -- ``mosaic/__init__.py`` is empty, so
-``import mosaic.runlog`` pulls nothing heavy. ``mosaic.core.pipeline.run_log`` re-exports
-these names for back-compat (its package ``__init__`` eagerly imports the heavy pipeline).
+them from inside the web/worker process. So this module imports **stdlib only** and the
+leaf :mod:`mosaic.core.entry` (no numpy / pandas / pydantic) and lives at
+``mosaic.runlog``. ``mosaic/__init__.py`` is empty. ``import mosaic.runlog`` pulls
+nothing heavy. ``mosaic.core.pipeline.run_log`` re-exports these names for back-compat
+(its package ``__init__`` eagerly imports the heavy pipeline).
 
 Design properties:
 
@@ -94,6 +95,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final, Literal, TypedDict, TypeIs, cast
 
+from mosaic.core.entry import entry_label
+
 __all__ = [
     "is_record",
     "ALIVE_EVENT",
@@ -139,6 +142,7 @@ __all__ = [
     "commit_execution_id",
     "derived_execution_id",
     "dropped_entry_fields",
+    "dropped_entry_order",
     "error_fields",
     "error_summary",
     "excerpt",
@@ -160,6 +164,7 @@ __all__ = [
     "read_entry_errors",
     "read_labels_left_out",
     "read_machine",
+    "read_parents_dropped",
     "read_removal_records",
     "read_run",
     "read_run_log",
@@ -205,9 +210,13 @@ class RunLogSnapshot(TypedDict):
     there lets a reader see that the fit still moves.
 
     ``entries_failed`` counts the entities that raised while the attempt carried
-    on. A non-zero count on an otherwise ``finished`` run is the partial outcome:
-    the run did what it could and lost the rest. Consumers index this TypedDict
-    with ``.get``, so the key is additive rather than breaking.
+    on, and each entry that its ``parents_dropped`` event lists and no ``entry_error``
+    names, once, however many indexes and runs lost it. A non-zero count on an
+    otherwise ``finished`` run is the partial outcome: the run did what it could and
+    lost the rest. An entry its parents dropped is a loss the run inherits. It is
+    counted here and is no ``entry_error``: it feeds no retry and no quarantine.
+    Consumers index this TypedDict with ``.get``. The key is additive rather than
+    breaking.
 
     ``entries_written`` counts the entries the attempt leaves holding a valid
     output row -- cache hits included, so a resumed run and a fresh one report the
@@ -769,8 +778,7 @@ class EntryErrorPage(TypedDict):
 
     Attributes:
         items: The records, in the order the attempt wrote them.
-        total: How many entities the attempt lost, ``entries_failed`` of its
-            snapshot.
+        total: How many ``entry_error`` events the attempt recorded.
         has_more: Whether *total* exceeds the records listed.
     """
 
@@ -966,7 +974,7 @@ def _boot_fields(boot_id: str, pid_ns: str) -> dict[str, Any]:
     """The boot and pid namespace of a process, each only when recorded.
 
     A ``started`` event and the ``alive`` and ``rows`` lines of the same process write
-    them in this shape, so a reader compares the lines of a process by the host, the
+    them in this shape. A reader compares the lines of a process by the host, the
     pid, these two fields.
     """
     fields: dict[str, Any] = {}
@@ -1066,10 +1074,11 @@ _PROBE_NUMBERS: Final = (1, 2)
 
 
 def work_round_batch(step_execution_id: str, round_number: int) -> str:
-    """Return the batch that the work attempts of round *round_number* of a step record into.
+    """Return the batch that the work attempts of a step's round record into.
 
-    A sized step plans its work in rounds. The name starts with the step's execution
-    id, so the commit of the round carries the step's time.
+    A sized step plans its work in rounds, and *round_number* names one. The name
+    starts with the step's execution id. The commit of the round carries the
+    step's time.
     """
     return f"{step_execution_id}.w{round_number}"
 
@@ -1089,7 +1098,7 @@ def probe_batch(step_execution_id: str, number: int) -> str:
     """Return the batch that the *number*-th probe attempt of a step records into.
 
     A probe records into the batch of its own execution id, which derives from the
-    step's, so a step finds its probes' batches without listing them.
+    step's. A step finds its probes' batches without listing them.
     """
     return derived_execution_id(step_execution_id, "probe", number)
 
@@ -1392,7 +1401,7 @@ class JsonlRunLog:
     def rows(self, file: str, count: int) -> None:
         """Acknowledge the records of a rows file that are on disk.
 
-        Written after the file was ``fsync``ed, and ``fsync``ed itself, so a count
+        Written after the file was ``fsync``ed, and ``fsync``ed itself. A count
         that a reader sees acknowledged is on disk. The line names the process that
         wrote it, as ``started`` does. The event is neither a status nor terminal,
         and a reader that predates it folds the log as before.
@@ -2020,6 +2029,11 @@ class JsonlRunLog:
         self.close()
 
 
+def dropped_entry_order(item: DroppedEntry) -> tuple[str, str, tuple[str, ...]]:
+    """The sort key of a dropped entry: its index, its run and its entry."""
+    return item.index, item.run_id, item.entry
+
+
 def dropped_entry_fields(
     entries_dropped: Sequence[DroppedEntry],
 ) -> list[dict[str, object]]:
@@ -2261,7 +2275,7 @@ def fold_run_records(
     """Fold an attempt's records into a :class:`RunLogSnapshot`.
 
     An ``alive`` or ``rows`` line that names a process other than the last ``started``'s
-    is left out, so a leftover process of an earlier run cannot move ``heartbeat_at``.
+    is left out. A leftover process of an earlier run cannot move ``heartbeat_at``.
 
     Args:
         execution_id: The attempt the records belong to.
@@ -2403,6 +2417,7 @@ def fold_run_records(
             if ev == "failed":
                 snap["error_json"] = record_text(rec, "error")
                 snap["tool_log"] = record_text(rec, "tool_log")
+    snap["entries_failed"] += len(_parents_dropped_unfailed(records))
     return snap
 
 
@@ -2571,12 +2586,9 @@ def batch_commit_state(base_dir: Path | str, batch: str) -> BatchCommitState:
             for index, number in reached.items():
                 if isinstance(number, int) and not isinstance(number, bool):
                     generations[index] = max(generations.get(index, number), number)
-        lost = rec.get("entries_dropped")
-        if _is_list(lost):
-            for item in lost:
-                entry = _dropped_entry(item)
-                if entry is not None and entry not in dropped:
-                    dropped.append(entry)
+        for entry in _dropped_entries(rec):
+            if entry not in dropped:
+                dropped.append(entry)
     terminals = [name for name in names if name in TERMINAL_STATUSES]
     status: CommitStatus
     if terminals and terminals[-1] == "finished":
@@ -2619,6 +2631,43 @@ def _expected(value: object) -> Expected | None:
 
 def _is_list(value: object) -> TypeIs[list[object]]:
     return isinstance(value, list)
+
+
+def _parents_dropped_unfailed(
+    records: Sequence[Mapping[str, object]],
+) -> dict[tuple[str, ...], str]:
+    """The entries the parents dropped that the attempt has no ``entry_error`` for.
+
+    Each comes once, however many indexes and runs lost it, with the time of the
+    first ``parents_dropped`` event that names it. The events of every process of the
+    attempt count, because a resumed attempt inherits the loss it recorded first. An
+    entry the attempt then failed is counted and listed by its ``entry_error``, which
+    carries the error.
+    """
+    lost: dict[tuple[str, ...], str] = {}
+    for rec in records:
+        if rec.get("ev") == "parents_dropped":
+            for item in _dropped_entries(rec):
+                lost.setdefault(item.entry, record_text(rec, "t"))
+    failed = {
+        record_text(rec, "key")
+        for rec in last_attempt_records(records)
+        if rec.get("ev") == "entry_error"
+    }
+    return {
+        entry: recorded_at
+        for entry, recorded_at in lost.items()
+        if entry_label(entry) not in failed
+    }
+
+
+def _dropped_entries(record: Mapping[str, object]) -> list[DroppedEntry]:
+    """The entries that the ``entries_dropped`` field of *record* names."""
+    lost = record.get("entries_dropped")
+    if not _is_list(lost):
+        return []
+    found = (_dropped_entry(item) for item in lost)
+    return [entry for entry in found if entry is not None]
 
 
 def _dropped_entry(value: object) -> DroppedEntry | None:
@@ -2950,6 +2999,29 @@ def read_entry_errors(
             }
         )
     return {"items": items, "total": total, "has_more": total > len(items)}
+
+
+def read_parents_dropped(
+    run_dir: Path | str, execution_id: str
+) -> dict[tuple[str, ...], str]:
+    """Return the entries that the parents' commits dropped from one attempt's scope.
+
+    Each entry comes once, however many indexes and runs lost it, with the time its
+    first ``parents_dropped`` event recorded it, in file order. These are the entries
+    that :func:`reduce_run_log` counts in ``entries_failed`` beside the ``entry_error``
+    events. An entry that the attempt also failed is left out, since its ``entry_error``
+    counts and lists it. They are no ``entry_error``. They feed no retry and no
+    quarantine.
+
+    Args:
+        run_dir: The run-log directory.
+        execution_id: The attempt.
+
+    Returns:
+        The entries as ``(group, sequence)`` or ``(group, sequence, camera)``, empty
+        for an absent run-log.
+    """
+    return _parents_dropped_unfailed(read_run_records(run_dir, execution_id))
 
 
 def read_time_irregular(
@@ -3314,7 +3386,7 @@ def names_process(
 ) -> bool:
     """Whether the process that a record's fields name is the one given.
 
-    The host, pid and boot are equal and the pid namespaces agree, so the run-log of
+    The host, pid and boot are equal and the pid namespaces agree. The run-log of
     an id that two containers share is not read for the other one's process. The
     record is a ``started`` event or an ``alive`` or ``rows`` line. This is the one
     comparison of a process as a run-log names it.

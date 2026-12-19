@@ -1,7 +1,7 @@
 """The entries a conversion of tracks states before its first table.
 
-A raw file that names no sequence is listed through the listing its conversion uses,
-so the entries it states are the ones it converts. A promoted correction converts into
+A raw file that names no sequence is listed through the listing its conversion uses.
+The entries it states are the ones it converts. A promoted correction converts into
 a variant of its own, which only the entries it covers owe a row in.
 """
 

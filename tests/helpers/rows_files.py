@@ -43,7 +43,7 @@ def enter_attempt_mode(monkeypatch: pytest.MonkeyPatch, batch: str) -> str:
 def in_a_batch(monkeypatch: pytest.MonkeyPatch, batch: str) -> None:
     """Name *batch* for the runs that follow the test's set-up, which name none.
 
-    The visibility limit is short, so a commit that waits for a record gives up
+    The visibility limit is short. A commit that waits for a record gives up
     within the test.
     """
     monkeypatch.setenv(VISIBILITY_LIMIT_VARIABLE, "0.3")

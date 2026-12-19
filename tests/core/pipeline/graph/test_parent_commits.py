@@ -57,11 +57,13 @@ from mosaic.runlog import (
     run_log_path,
 )
 from tests.helpers import (
+    CAMERA_INDEX,
     ENTRY_INDEX,
     RecordingView,
     SteppedClock,
     add_tracks_variant,
     assert_tree_unchanged,
+    camera_append,
     chain_recipe,
     commit,
     entry_append,
@@ -76,6 +78,7 @@ from tests.helpers import (
     tree_snapshot,
     variant_append,
     write_attempt,
+    write_cameras,
     write_commit_log,
 )
 
@@ -374,7 +377,7 @@ def test_the_entries_of_a_failed_commit_are_not_read_as_dropped(ds: Dataset) -> 
     assert refusal.reason == "parent_uncommitted"
 
 
-# --- What a commit did not account for ---------------------------------------------------
+# --- What a commit did not account for ----------------------------------------------
 
 
 def omit_dropped_from_commit_log(ds: Dataset, batch: str) -> None:
@@ -536,7 +539,7 @@ def test_the_check_writes_nothing(ds: Dataset) -> None:
 
 
 def test_an_entry_a_commit_lists_with_no_index_is_reported_once(ds: Dataset) -> None:
-    """A batch that judged no index lists its entries under its first run, with no index."""
+    """A batch that judged no index lists its entries under its first run, no index."""
     _ = expect_entries(ds, [S1, S2], batch=BATCH_ONE)
     written = write_attempt(ds.base_dir, BATCH_ONE, execution_id(1), [], run_id="r")
     assert commit(ds, [written], batch=BATCH_ONE).outcome.status == "finished"
@@ -576,6 +579,40 @@ def test_a_variant_row_of_one_camera_meets_every_camera_the_batch_expects(
 
     assert dropped == ()
     assert "unaccounted" not in capsys.readouterr().err
+
+
+def committed_by_camera(ds: Dataset) -> None:
+    """Commit a batch that expects ``g/s1`` and rows its front camera alone."""
+    write_cameras(ds, {S1: ["front", "rear"]})
+    _ = expect_entries(ds, [S1], batch=BATCH_ONE)
+    attempt = write_attempt(
+        ds.base_dir,
+        BATCH_ONE,
+        execution_id(1),
+        [camera_append([("g", "s1", "front")])],
+        run_id="r",
+        extra_lines=[
+            run_id_line(
+                "r",
+                rows_in=[(CAMERA_INDEX, "r")],
+                families={(CAMERA_INDEX, "r"): "CameraRow"},
+            )
+        ],
+    )
+    assert commit(ds, [attempt], batch=BATCH_ONE).outcome.status == "finished"
+    omit_dropped_from_commit_log(ds, BATCH_ONE)
+
+
+def test_a_camera_without_a_row_reads_unaccounted_beside_a_camera_of_its_entry_with_one(
+    ds: Dataset,
+) -> None:
+    committed_by_camera(ds)
+
+    dropped = await_on(ds, SteppedClock(), BATCH_ONE)
+
+    assert dropped == (
+        DroppedEntry(CAMERA_INDEX, "r", ("g", "s1", "rear"), "unaccounted"),
+    )
 
 
 def test_an_attempts_run_log_is_read_through_the_view(ds: Dataset) -> None:

@@ -95,7 +95,8 @@ class StepAttempt:
         pid: That process, 0 before it started or for an attempt recorded by
             another process.
         started_at: When that process started, ISO-8601 UTC.
-        heartbeat_at: When the attempt last wrote a line, ISO-8601 UTC.
+        heartbeat_at: When the attempt's last process last wrote a line,
+            ISO-8601 UTC.
         boot_id: The boot of the host its process recorded, ``""`` when
             unrecorded.
         pid_ns: The pid namespace of that process, ``""`` when unrecorded.

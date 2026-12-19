@@ -1,4 +1,4 @@
-"""What an attempt's run-log says of the entries it owes: its declared pairs and its trails.
+"""What an attempt's run-log says of the entries it owes.
 
 A ``run_id`` event declares the ``(index, run)`` pairs an attempt owes rows in
 (``rows_in``), each with the entries it owes a row for when it names them. An
@@ -20,7 +20,7 @@ from mosaic.core.entry import entry_label, make_entry_key
 from mosaic.core.narrowing import is_object_list
 from mosaic.runlog import is_record, record_text
 
-from .row_families import row_family
+from .row_families import EntryRowCells, holds_entry_row, row_family
 
 __all__ = [
     "ACCOUNT_EVENTS",
@@ -32,7 +32,7 @@ __all__ = [
     "declared_pairs",
     "fold_entry_accounts",
     "note_entry",
-    "owes_a_row",
+    "rows_lacking",
     "widen_owed",
 ]
 
@@ -125,13 +125,63 @@ def _owed_entries(named: object) -> Owed:
     return frozenset(entries)
 
 
-def owes_a_row(owed: Owed, entry: tuple[str, ...]) -> bool:
+def _owes_a_row(owed: Owed, entry: tuple[str, ...]) -> bool:
     """Whether a pair whose owed entries are *owed* owes a row for *entry*.
 
     A pair that names no entries is owed by every one. A pair that names an entry
     of two names owes a row for each camera of it.
     """
     return owed is None or entry in owed or entry[:2] in owed
+
+
+def _entries_owed(
+    entry: tuple[str, ...], cameras: Mapping[tuple[str, str], Collection[str]]
+) -> list[tuple[str, ...]]:
+    """The entries that *entry* owes a row of in a pair keyed by camera.
+
+    An entry of two names is the entry at each camera that *cameras* lists for it, or
+    itself when it lists none. An entry that names its camera is itself.
+    """
+    if len(entry) != 2:
+        return [entry]
+    names = sorted(name for name in cameras.get((entry[0], entry[1]), ()) if name)
+    return [(*entry, name) for name in names] or [entry]
+
+
+def rows_lacking(
+    rows: Collection[EntryRowCells],
+    owed: Owed,
+    entry: tuple[str, ...],
+    *,
+    by_camera: bool,
+    cameras: Mapping[tuple[str, str], Collection[str]],
+) -> list[tuple[str, ...]]:
+    """The entries of *entry* that a pair owes a row and *rows* hold none of.
+
+    One shared judgment of whether a pair accounts for an entry: the commit of a
+    batch, a child that reads its parents' commits and an attempt that left an entry
+    to a holder each ask it. Nothing is returned for an entry the pair does not owe.
+
+    Args:
+        rows: The entries that the pair's index holds a row of, in its run.
+        owed: The entries the pair owes rows for, ``None`` for every expected entry.
+        entry: The expected entry, of two or three names.
+        by_camera: Whether the pair's row family has one row per camera. A pair that
+            has not owes a row for *entry* itself, whatever its camera.
+        cameras: The cameras of each entry's media rows. A pair keyed by camera owes
+            an entry of two names a row at each camera listed for it.
+
+    Returns:
+        The entries lacking a row, sorted by camera: *entry*, or its cameras.
+    """
+    if not _owes_a_row(owed, entry):
+        return []
+    named = _entries_owed(entry, cameras) if by_camera else [entry]
+    return [
+        found
+        for found in named
+        if not holds_entry_row(rows, found, by_camera=by_camera)
+    ]
 
 
 def widen_owed(
