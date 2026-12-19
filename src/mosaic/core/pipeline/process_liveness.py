@@ -49,9 +49,12 @@ from mosaic.runlog import (
     AttemptLiveness,
     RunLogSnapshot,
     fold_run_records,
+    names_a_process,
+    names_another_process,
+    names_process,
     parse_instant,
+    pid_namespaces_agree,
     read_run_records,
-    record_count,
     record_seconds,
     record_text,
     run_log_dir,
@@ -65,7 +68,6 @@ from .markers import (
     current_boot_id,
     current_pid_namespace,
     names_this_process,
-    pid_namespaces_agree,
     process_claim_name,
     process_running_since,
     read_inflight,
@@ -79,6 +81,7 @@ __all__ = [
     "last_process_liveness",
     "liveness_window_seconds",
     "snapshot_liveness",
+    "writer_last_line_at",
 ]
 
 
@@ -183,8 +186,9 @@ def last_process_liveness(
     An execution id that runs again appends a new ``started`` to its run-log, so the
     records before the last one belong to a process that has ended or died and say
     nothing of the one that runs now. Only the records from the last ``started`` on
-    are folded. An entry point for mosaic-queue's reapers and gate, and the rule
-    for the generation fence's writer.
+    are folded, without an ``alive`` or ``rows`` line that names another process, which
+    an earlier process that is still writing leaves there. An entry point for
+    mosaic-queue's reapers and gate, and the rule for the generation fence's writer.
 
     Args:
         execution_id: The attempt.
@@ -195,13 +199,60 @@ def last_process_liveness(
     Returns:
         The liveness, or ``None`` when no record is a ``started``.
     """
+    process = _last_process_records(records)
+    if not process:
+        return None
+    snapshot = fold_run_records(execution_id, process)
+    return None if snapshot is None else snapshot_liveness(snapshot, now=now)
+
+
+def writer_last_line_at(
+    records: Sequence[Mapping[str, object]],
+) -> datetime.datetime | None:
+    """Return when the process of the last ``started`` wrote its last line.
+
+    The lines are those that :func:`last_process_liveness` folds: the last ``started``
+    and what follows it, without an ``alive`` or ``rows`` line that names another
+    process. A reader that counts from this time is counting from the writer's own
+    clock, so it applies only to a writer that names itself: a run-log whose lines
+    after the last ``started`` name no process (one written before the lines did)
+    returns ``None``, and its reader keeps to the rule that does not need the time.
+
+    Args:
+        records: The run-log records in file order, as
+            :func:`~mosaic.runlog.read_run_records` returns them.
+
+    Returns:
+        The time of the last line that reads, ``None`` when no record is a
+        ``started`` or no line after it names the process.
+    """
+    process = _last_process_records(records)
+    if not any(names_a_process(record) for record in process[1:]):
+        return None
+    return _last_line_at(process)
+
+
+def _last_process_records(
+    records: Sequence[Mapping[str, object]],
+) -> list[Mapping[str, object]]:
+    """The records of the process that wrote the last ``started``, in file order.
+
+    An ``alive`` or ``rows`` line that names another process is left out
+    (:func:`~mosaic.runlog.names_another_process`): a process that lost its claim and
+    wrote one after its taker started must not keep the taker alive. A line that names
+    no process, as every line of an older run-log, is the last process's.
+    """
     starts = [
         number for number, record in enumerate(records) if record.get("ev") == "started"
     ]
     if not starts:
-        return None
-    snapshot = fold_run_records(execution_id, records[starts[-1] :])
-    return None if snapshot is None else snapshot_liveness(snapshot, now=now)
+        return []
+    started = records[starts[-1]]
+    return [started] + [
+        record
+        for record in records[starts[-1] + 1 :]
+        if not names_another_process(record, started)
+    ]
 
 
 def attempt_is_over(base_dir: Path, execution_id: str) -> bool:
@@ -342,16 +393,13 @@ def _holds_process_claim(base_dir: Path, execution_id: str) -> bool:
 
 
 def _names_process(record: Mapping[str, object], marker: InflightMarker) -> bool:
-    """Does a ``started`` record name the process that wrote *marker*?
-
-    The host, pid and boot are equal and the pid namespaces agree, so the run-log
-    of an id that two containers share is not read for the other one's claim.
-    """
-    return (
-        record_text(record, "host") == marker.host
-        and record_count(record, "pid") == marker.pid
-        and record_text(record, "boot_id") == marker.boot_id
-        and pid_namespaces_agree(record_text(record, "pid_ns"), marker.pid_ns)
+    """Does a ``started`` record name the process that wrote *marker*?"""
+    return names_process(
+        record,
+        host=marker.host,
+        pid=marker.pid,
+        boot_id=marker.boot_id,
+        pid_ns=marker.pid_ns,
     )
 
 

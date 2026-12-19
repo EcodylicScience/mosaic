@@ -19,8 +19,16 @@ ended. A process that wrote its own terminal event names the records it wrote in
 ``rows_final``, and its file must hold exactly those, with no gap below them. A pending
 file is waited for, and one that still lacks a record after the visibility limit is
 :class:`~mosaic.core.pipeline.rows_file.RowsFileCorrupt`. Any other end (a terminal
-another process wrote, or none and a dead process) waits until the end has been visible
-for the visibility limit, and then takes the process's records up to the first gap. A
+another process wrote, or none and a dead process) waits until the attempt's deadline,
+and then takes the process's records up to the first gap. The deadline is the earlier of
+three times: the visibility limit after the first look that read the attempt ended or
+dead, the limit plus one liveness interval after the first look that saw the attempt's
+current last run-log line while the attempt read ``alive`` (a line that appears later
+restarts that count), and, for a process whose ``alive`` and ``rows`` lines name it,
+its own last line plus the interval, the append lag
+(:data:`APPEND_VISIBILITY_SECONDS`), the limit and one interval, which ends the wait of
+a commit placed long after the attempt. A process whose pid this host shows dead, in
+the boot it began in, needs no wait: its writes are in this host's page cache. A
 file named by a ``rows`` or ``rows_final`` event and by no visible ``started`` belongs
 to a start that a gap in the run-log hides, so it waits the same limit before it is
 read.
@@ -170,7 +178,7 @@ import time
 from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar, Final, Literal
 
@@ -185,8 +193,10 @@ from mosaic.runlog import (
     batch_commit_state,
     commit_execution_id,
     is_record,
+    fold_run_records,
     new_execution_id,
     parse_instant,
+    record_seconds,
     run_log_dir,
     run_log_path,
 )
@@ -210,7 +220,12 @@ from .generations import (
 )
 from .index_commit import forget_applied_pending
 from .job import JobContext, job_context
-from .process_liveness import last_process_liveness
+from .markers import boots_differ, current_boot_id
+from .process_liveness import (
+    attempt_liveness,
+    last_process_liveness,
+    writer_last_line_at,
+)
 from .refusal import Refusal
 from .row_families import (
     ENTRY_COLUMNS,
@@ -254,6 +269,7 @@ if TYPE_CHECKING:
     from mosaic.core.json_value import JsonValue
 
 __all__ = [
+    "APPEND_VISIBILITY_SECONDS",
     "BatchCommitted",
     "CommitOutcome",
     "ExpectedEntriesMissing",
@@ -283,6 +299,18 @@ CLAIM_NAME: Final = ".commit-claim"
 
 CLAIM_IDLE_SECONDS: Final = 120.0
 """How long the claim lasts without a refresh, before the claim's own minimum."""
+
+APPEND_VISIBILITY_SECONDS: Final = 32.0
+"""The largest lag measured between a process appending a line and a host reading it.
+
+The append-visibility pilot of 2026-12-18 at FU, ESI and Konstanz appended a line every
+5 s and timed when a reading host saw it. The largest lag was on FU's NFS, where the
+attribute cache holds a file's size for its minimum age, and this is that lag rounded
+up to a whole second. A longer tail than the pilot saw is absorbed by the margin of one
+liveness interval that a late commit adds. A commit adds the constant to the writer's
+last line, a liveness interval and the visibility limit when it counts a late wait
+from the writer's own clock.
+"""
 
 type Owed = frozenset[tuple[str, ...]] | None
 """The entries a pair owes rows for, ``None`` when every expected entry owes one."""
@@ -1170,11 +1198,13 @@ class _Process:
         reported: The records it reports in ``rows_final``, ``None`` for a process
             that wrote no terminal event of its own.
         hidden: Whether no visible ``started`` names the file.
+        gone_here: Whether this host shows the process dead, in the boot it began in.
     """
 
     file: str
     reported: int | None
     hidden: bool
+    gone_here: bool = False
 
 
 @dataclass(slots=True)
@@ -1217,6 +1247,11 @@ class _AttemptRead:
             attempt that wrote none or wrote an unreadable time.
         declared_by_camera: The declared pairs whose declaration names a row family
             of one row per camera of an entry.
+        alive: Whether the attempt's last process reads ``alive``.
+        interval: The seconds between the ``alive`` lines that its last process
+            declared, 0 for none.
+        written_at: When its last process wrote its last line, by the writer's
+            clock, ``None`` for a process whose lines name none.
     """
 
     processes: tuple[_Process, ...]
@@ -1227,6 +1262,24 @@ class _AttemptRead:
     trails: Mapping[str, _Trail]
     finished_at: datetime | None = None
     declared_by_camera: frozenset[tuple[str, str]] = frozenset()
+    alive: bool = False
+    interval: float = 0.0
+    written_at: datetime | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _Sight:
+    """The last run-log line of an attempt as a commit first saw it while it read alive.
+
+    Attributes:
+        lines: The lines the run-log held then.
+        at: The commit's clock when it first saw that many.
+        interval: The liveness interval the attempt declared.
+    """
+
+    lines: int
+    at: float
+    interval: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -1412,12 +1465,12 @@ def _read_attempt(
         for number, record in enumerate(log.records)
         if record.get("ev") == "started"
     ]
-    started: set[str] = set()
+    started: dict[str, Mapping[str, object]] = {}
     for number in starts:
         record = log.records[number]
         name = _text(record, "rows_file")
         if _text(record, "rows_batch") == batch and is_valid_name(name):
-            started.add(name)
+            started[name] = record
     reported: dict[str, int] = {}
     named: list[str] = []
     run_ids: dict[str, None] = {}
@@ -1461,11 +1514,16 @@ def _read_attempt(
                 if name not in named:
                     named.append(name)
     processes = tuple(
-        _Process(name, reported.get(name), hidden=name not in started) for name in named
+        _Process(
+            name,
+            reported.get(name),
+            hidden=name not in started,
+            gone_here=name in started and _is_gone_here(execution_id, started[name]),
+        )
+        for name in named
     )
-    ended = own is not None or last_process_liveness(
-        execution_id, log.records, now=now
-    ) in {"ended", "dead"}
+    liveness = last_process_liveness(execution_id, log.records, now=now)
+    ended = own is not None or liveness in {"ended", "dead"}
     return _AttemptRead(
         processes,
         ended,
@@ -1475,6 +1533,39 @@ def _read_attempt(
         trails,
         finished_at,
         frozenset(declared_by_camera),
+        alive=own is None and liveness == "alive",
+        interval=record_seconds(log.records[starts[-1]], "liveness_interval")
+        if starts
+        else 0.0,
+        written_at=None if own is not None else writer_last_line_at(log.records),
+    )
+
+
+def _is_gone_here(execution_id: str, started: Mapping[str, object]) -> bool:
+    """Whether this host shows the process that wrote *started* dead, in its own boot.
+
+    A process of another boot may have lost writes that were still in its host's page
+    cache, so only the boot it began in counts. The process is judged as
+    :func:`~mosaic.core.pipeline.process_liveness.attempt_liveness` judges a pid on
+    this host, and a process of another host reads unknown.
+    """
+    snapshot = fold_run_records(execution_id, [started])
+    current = current_boot_id()
+    if snapshot is None or not snapshot["boot_id"] or not current:
+        return False
+    if boots_differ(snapshot["boot_id"], current):
+        return False
+    return (
+        attempt_liveness(
+            status="",
+            host=snapshot["host"],
+            pid=snapshot["pid"],
+            started_at=snapshot["started_at"],
+            heartbeat_at="",
+            boot_id=snapshot["boot_id"],
+            pid_ns=snapshot["pid_ns"],
+        )
+        == "dead"
     )
 
 
@@ -2047,6 +2138,9 @@ class _Commit:
         )
         self.ledgers: dict[str, GenerationLedger] = {}
         self.ended_at: dict[str, float] = {}
+        self.writer_ends: dict[str, float] = {}
+        self.sights: dict[str, _Sight] = {}
+        self.lines_seen: dict[str, int] = {}
         self.committed: set[str] = set()
         self.reported: dict[str, int] = {}
         self.latest: dict[str, int] = {}
@@ -2085,13 +2179,14 @@ class _Commit:
             return Observation(None, not self._pending_attempts())
 
         def ended_attempts_wait_until() -> float | None:
-            """When the limit, counted from the end of the last attempt, passes."""
+            """When the deadline of the last attempt to be over passes."""
             waiting = [
-                self.ended_at[name]
+                deadline
                 for name in self._pending_attempts()
-                if name in self.ended_at
+                if (deadline := self._deadline(name, visibility_limit_seconds()))
+                is not None
             ]
-            return max(waiting) + visibility_limit_seconds() if waiting else None
+            return max(waiting) if waiting else None
 
         _ = wait_until(
             look,
@@ -2577,12 +2672,22 @@ class _Commit:
         own = (
             self.own if self.own is not None and self.own.execution_id == name else None
         )
-        read = _read_attempt(log, name, self.batch, self.wall_clock(), own)
+        wall = self.wall_clock()
+        read = _read_attempt(log, name, self.batch, wall, own)
+        lines = len(log.records) + log.skipped
+        self.lines_seen[name] = lines
+        if read.alive and read.interval > 0:
+            seen = self.sights.get(name)
+            if seen is None or lines > seen.lines:
+                self.sights[name] = _Sight(lines, now, read.interval)
         if not read.ended:
             _ = self.ended_at.pop(name, None)
+            _ = self.writer_ends.pop(name, None)
             return None
-        first = self.ended_at.setdefault(name, now)
-        waited = now - first >= limit
+        _ = self.ended_at.setdefault(name, now)
+        self._note_writer_end(name, read, now, wall, limit)
+        deadline = self._deadline(name, limit)
+        waited = deadline is not None and now >= deadline
         files: list[_File] = []
         for process in read.processes:
             taken = self._taken(name, process, read.skipped, waited, limit)
@@ -2602,10 +2707,52 @@ class _Commit:
             read.declared,
         )
 
+    def _note_writer_end(
+        self, name: str, read: _AttemptRead, now: float, wall: datetime, limit: float
+    ) -> None:
+        """Keep when the writer's own last line ends the wait for attempt *name*.
+
+        The time is on the commit's clock: the writer's last line, plus the interval
+        its process declared (the longest that it can have run on after that line),
+        the append lag, the limit, and one interval for clocks that differ. It is left
+        out for a process whose lines name none, or that declared no interval.
+        """
+        if read.written_at is None or read.interval <= 0:
+            _ = self.writer_ends.pop(name, None)
+            return
+        ends = read.written_at + timedelta(
+            seconds=read.interval + APPEND_VISIBILITY_SECONDS + limit + read.interval
+        )
+        self.writer_ends[name] = now + (ends - wall).total_seconds()
+
+    def _deadline(self, name: str, limit: float) -> float | None:
+        """When the commit stops waiting for the records of attempt *name*.
+
+        ``None`` while no look has read the attempt over, so the commit never ends
+        before the attempts it takes are over. The deadline is the earliest of three
+        times: the limit after the first look that read it ended or dead, the limit
+        plus one of its liveness intervals after the first look that saw its current
+        last line while it read alive, and the bound that the writer's own last line
+        gives (:meth:`_note_writer_end`), which a commit placed long after the attempt
+        died reaches soonest.
+        """
+        first = self.ended_at.get(name)
+        if first is None:
+            return None
+        deadline = first + limit
+        seen = self.sights.get(name)
+        if seen is not None and seen.lines == self.lines_seen.get(name):
+            deadline = min(deadline, seen.at + limit + seen.interval)
+        written = self.writer_ends.get(name)
+        if written is not None:
+            deadline = min(deadline, written)
+        return deadline
+
     def _taken(
         self, attempt: str, process: _Process, skipped: int, waited: bool, limit: float
     ) -> tuple[str, Sequence[RowsRecord]] | None:
         """The records of *process* that the commit takes, or ``None`` while it waits."""
+        waited = waited or process.gone_here
         relative = f".mosaic/rows/{self.batch}/{process.file}"
         path = self.base_dir / relative
         self.view.refresh_directory(path.parent)
@@ -2622,10 +2769,13 @@ class _Commit:
         if len(usable) >= process.reported:
             return relative, usable[: process.reported]
         if waited:
+            if process.gone_here:
+                since = "its process is dead on this host, which shows every record"
+            else:
+                since = f"still does {limit:g} s after the attempt ended"
             msg = (
                 f"{path} holds {len(usable)} of the {process.reported} records that "
-                f"attempt {attempt} reports, and still does {limit:g} s after the "
-                "attempt ended"
+                f"attempt {attempt} reports, and {since}"
             )
             raise RowsFileCorrupt(msg)
         return None

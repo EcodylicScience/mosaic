@@ -246,12 +246,17 @@ are in `graph/AGENTS.md`.
   `job_context` creates the attempt's `AttemptRecorder` (`index_commit.py`) before the
   `started` event, which names the batch and the rows file (`rows_batch`, `rows_file`);
   the recorder writes each mutation that `write_index_file` is given to the rows file,
-  `fsync`s it, and then logs a `rows` event, and the attempt's terminal event carries
-  `rows_final` after the trailer. A write that changes the index without naming a
-  change it can record, or that a context other than the recorder's makes, raises
-  `DirectIndexWriteRefused`, and `ensure` and an attempt-mode write take no
-  `index_lock`, which would create an absent index. A dataset on a mount outside NFS,
-  GPFS and a local disk warns `UnprobedMountWarning` at the start
+  `fsync`s it, and then logs a `rows` event, which it `fsync`s too and which, like each
+  `alive` line, names its process (`host`, `pid`, `boot_id`, `pid_ns`, as `started`
+  does). `fold_run_records` and `last_process_liveness` leave out such a line of
+  another process, and the commit's wait ends at the writer's last line plus two
+  intervals, `APPEND_VISIBILITY_SECONDS` and the visibility limit when that is sooner
+  than its other deadlines. The attempt's terminal event carries `rows_final` after
+  the trailer. A write that changes the index without naming a change it can record,
+  or that a context other than the recorder's makes, raises `DirectIndexWriteRefused`,
+  and `ensure` and an attempt-mode write take no `index_lock`, which would create an
+  absent index. A dataset on a mount outside NFS, GPFS and a local disk warns
+  `UnprobedMountWarning` at the start
   (`tests/core/pipeline/test_attempt_mode.py`). The recorder is registered
   in the context of the thread that opened the attempt (a `ContextVar`), so two jobs in
   two threads of one process record into their own files, and an index write from a
@@ -1217,7 +1222,7 @@ are in `graph/AGENTS.md`.
   in a container restarted in its pod. A restarted container gets a new namespace, so
   a predecessor's claim that records one is judged through its run-log, up to the
   window. Two containers that share a host name and a boot, each with
-  mosaic as pid 1, differ by `pid_ns`. `markers.pid_namespaces_agree` is the one
+  mosaic as pid 1, differ by `pid_ns`. `runlog.pid_namespaces_agree` is the one
   rule (a namespace left unrecorded allows any), and `names_this_process`,
   `same_process`, the match of a claim to a run-log `started` record and
   `process_liveness.is_local` all use it, and so do the pid checks of a driver lease

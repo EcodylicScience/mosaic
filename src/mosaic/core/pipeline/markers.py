@@ -79,7 +79,7 @@ from typing import Final, Literal, TypeVar, final
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from mosaic.runlog import now_iso, parse_instant
+from mosaic.runlog import now_iso, parse_instant, pid_namespaces_agree
 
 __all__ = [
     "ATOMIC_TEMP_PREFIX",
@@ -112,7 +112,6 @@ __all__ = [
     "new_inflight",
     "phase_fields",
     "phase_marker_path",
-    "pid_namespaces_agree",
     "process_claim_name",
     "process_running",
     "process_running_since",
@@ -720,16 +719,6 @@ def new_inflight(
         started_at=now_iso(),
         expires_at=inflight_expiry(idle_seconds),
     )
-
-
-def pid_namespaces_agree(recorded: str, other: str) -> bool:
-    """Do two pid namespaces allow one process?
-
-    They do unless both are recorded and differ: a namespace left unrecorded, or
-    unreadable by a reader, allows any. Every comparison of the namespaces of two
-    processes goes through here.
-    """
-    return not recorded or not other or recorded == other
 
 
 def same_process(held: InflightMarker, marker: InflightMarker) -> bool:

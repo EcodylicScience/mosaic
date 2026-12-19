@@ -40,7 +40,6 @@ from mosaic.core.pipeline.markers import (
     names_this_process,
     new_inflight,
     phase_marker_path,
-    pid_namespaces_agree,
     process_running,
     process_running_since,
     read_inflight,
@@ -53,7 +52,7 @@ from mosaic.core.pipeline.markers import (
     write_phase_marker,
 )
 from mosaic.core.pipeline.process_liveness import inflight_state
-from mosaic.runlog import JsonlRunLog, run_log_path
+from mosaic.runlog import JsonlRunLog, pid_namespaces_agree, run_log_path
 from tests.helpers import (
     UNREAD_CLAIM,
     CHILD_TIMEOUT_SECONDS,

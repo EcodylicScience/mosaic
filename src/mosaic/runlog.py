@@ -57,10 +57,14 @@ held.
 namespace (``pid_ns``) and the ``liveness_interval`` it promises. While the attempt runs,
 a thread (:meth:`JsonlRunLog.start_liveness`) appends an ``alive`` event after each
 interval in which nothing else was written, so a reader on any host can tell a silent
-attempt from a dead one. ``alive`` is an event and not a status. The interval is
-:data:`LIVENESS_INTERVAL_SECONDS` unless a site sets
-``MOSAIC_LIVENESS_INTERVAL_SECONDS``. A consumer judging an attempt by its silence uses a
-time-to-live of at least twice the declared interval; mosaic's own rule
+attempt from a dead one. ``alive`` is an event and not a status. An ``alive`` line and
+a ``rows`` line name their process with the ``host``, ``pid``, ``boot_id`` and
+``pid_ns`` that its ``started`` recorded, and :func:`fold_run_records` leaves out such
+a line of an earlier process that shares the log (:func:`names_another_process`). A
+line of a log written before the fields existed names none, and is read as the process
+that started last. The interval is :data:`LIVENESS_INTERVAL_SECONDS` unless a site sets
+``MOSAIC_LIVENESS_INTERVAL_SECONDS``. A consumer judging an attempt by its silence uses
+a time-to-live of at least twice the declared interval; mosaic's own rule
 (``mosaic.core.pipeline.process_liveness``) waits :data:`LIVENESS_STALE_INTERVALS`
 intervals.
 
@@ -141,9 +145,13 @@ __all__ = [
     "fold_run_records",
     "last_attempt_records",
     "list_runs",
+    "names_a_process",
+    "names_another_process",
+    "names_process",
     "new_execution_id",
     "now_iso",
     "parse_instant",
+    "pid_namespaces_agree",
     "read_entry_error_keys",
     "read_entry_errors",
     "read_labels_left_out",
@@ -949,6 +957,21 @@ def now_iso() -> str:
     return datetime.datetime.now(datetime.timezone.utc).isoformat()
 
 
+def _boot_fields(boot_id: str, pid_ns: str) -> dict[str, Any]:
+    """The boot and pid namespace of a process, each only when recorded.
+
+    A ``started`` event and the ``alive`` and ``rows`` lines of the same process write
+    them in this shape, so a reader compares the lines of a process by the host, the
+    pid, these two fields.
+    """
+    fields: dict[str, Any] = {}
+    if boot_id:
+        fields["boot_id"] = boot_id
+    if pid_ns:
+        fields["pid_ns"] = pid_ns
+    return fields
+
+
 def parse_instant(stamp: str) -> datetime.datetime | None:
     """Return the ISO-8601 instant *stamp*, read as UTC when it names no zone.
 
@@ -1112,6 +1135,9 @@ class JsonlRunLog:
         self._liveness: threading.Thread | None = None
         self._progress_writes: int = 0
         self._last_progress: tuple[int, int] | None = None
+        # The process the attempt's ``started`` named, which the ``alive`` and ``rows``
+        # lines repeat. Empty before ``started``.
+        self._process: dict[str, Any] = {}
 
     @property
     def progress_writes(self) -> int:
@@ -1138,6 +1164,7 @@ class JsonlRunLog:
         *,
         end: bool = False,
         progress: tuple[int, int] | None = None,
+        durable: bool = False,
     ) -> bool:
         """Append one event line, returning ``False`` when the log is closed.
 
@@ -1145,6 +1172,7 @@ class JsonlRunLog:
             event: The event kind.
             fields: The event's fields.
             end: Whether the event is terminal. No ``alive`` line follows one.
+            durable: Whether the line is ``fsync``ed once it is written.
             progress: The ``(done, total)`` that the event folds to, for an
                 event that sets the progress count. A written one increments
                 :attr:`progress_writes` and becomes :attr:`last_progress`.
@@ -1156,7 +1184,7 @@ class JsonlRunLog:
         with self._lock:
             if self._file is None:
                 return False
-            self._append(line)
+            self._append(line, durable=durable)
             if end:
                 self._ended = True
             if progress is not None:
@@ -1166,15 +1194,15 @@ class JsonlRunLog:
 
     def _write_alive(self) -> bool:
         """Append an ``alive`` event, returning ``False`` once the attempt has ended."""
-        line = json.dumps({"t": now_iso(), "ev": ALIVE_EVENT}) + "\n"
+        line = json.dumps({"t": now_iso(), "ev": ALIVE_EVENT, **self._process}) + "\n"
         with self._lock:
             if self._file is None or self._ended:
                 return False
             self._append(line)
         return True
 
-    def _append(self, line: str) -> None:
-        """Write and flush *line*, with the lock held.
+    def _append(self, line: str, *, durable: bool = False) -> None:
+        """Write and flush *line*, with the lock held, and ``fsync`` it when *durable*.
 
         After a write that raised, or on a file that ends mid-line, *line* begins
         with a newline, which ends the partial line. The reader skips the partial
@@ -1185,6 +1213,8 @@ class JsonlRunLog:
         self._torn = True
         self._file.write(line)
         self._file.flush()
+        if durable:
+            os.fsync(self._file.fileno())
         self._torn = False
         self._last_write = time.monotonic()
 
@@ -1262,11 +1292,8 @@ class JsonlRunLog:
         *rows_file* name the batch of an attempt that records its index rows in a
         rows file and the file of this process, written only when set.
         """
-        process: dict[str, Any] = {}
-        if boot_id:
-            process["boot_id"] = boot_id
-        if pid_ns:
-            process["pid_ns"] = pid_ns
+        process = _boot_fields(boot_id, pid_ns)
+        self._process = {"host": host, "pid": pid, **process}
         if liveness_interval > 0:
             process["liveness_interval"] = liveness_interval
         if gpu_card:
@@ -1322,14 +1349,18 @@ class JsonlRunLog:
     def rows(self, file: str, count: int) -> None:
         """Acknowledge the records of a rows file that are on disk.
 
-        Written after the file was ``fsync``ed. The event is neither a status nor
-        terminal, and a reader that predates it folds the log as before.
+        Written after the file was ``fsync``ed, and ``fsync``ed itself, so a count
+        that a reader sees acknowledged is on disk. The line names the process that
+        wrote it, as ``started`` does. The event is neither a status nor terminal,
+        and a reader that predates it folds the log as before.
 
         Args:
             file: The name of the rows file, as ``started`` gave it.
             count: The records the file holds so far.
         """
-        self._emit("rows", file=file, count=count)
+        _ = self._write(
+            "rows", {"file": file, "count": count, **self._process}, durable=True
+        )
 
     def committed(
         self,
@@ -2171,6 +2202,9 @@ def fold_run_records(
 ) -> RunLogSnapshot | None:
     """Fold an attempt's records into a :class:`RunLogSnapshot`.
 
+    An ``alive`` or ``rows`` line that names a process other than the last ``started``'s
+    is left out, so a leftover process of an earlier run cannot move ``heartbeat_at``.
+
     Args:
         execution_id: The attempt the records belong to.
         records: Its records in file order, as :func:`read_run_records` returns
@@ -2224,12 +2258,16 @@ def fold_run_records(
     if not records:
         return None
     unmatched_entries: set[str] = set()
+    started: Mapping[str, object] | None = None
     for rec in records:
+        if started is not None and names_another_process(rec, started):
+            continue
         ev = record_text(rec, "ev")
         ts = record_text(rec, "t")
         if ts:
             snap["heartbeat_at"] = ts  # last-seen event time == liveness
         if ev == "started":
+            started = rec
             _reset_for_start(snap)
             unmatched_entries.clear()
             snap["kind"] = record_text(rec, "kind")
@@ -3162,6 +3200,56 @@ def record_text(rec: Mapping[str, object], key: str) -> str:
     """A string field of a run-log record, ``""`` when absent or not a string."""
     value = rec.get(key)
     return value if isinstance(value, str) else ""
+
+
+def pid_namespaces_agree(recorded: str, other: str) -> bool:
+    """Do two pid namespaces allow one process?
+
+    They do unless both are recorded and differ: a namespace left unrecorded, or
+    unreadable by a reader, allows any. Every comparison of the namespaces of two
+    processes goes through here.
+    """
+    return not recorded or not other or recorded == other
+
+
+def names_process(
+    rec: Mapping[str, object], *, host: str, pid: int, boot_id: str, pid_ns: str
+) -> bool:
+    """Whether the process that a record's fields name is the one given.
+
+    The host, pid and boot are equal and the pid namespaces agree, so the run-log of
+    an id that two containers share is not read for the other one's process. The
+    record is a ``started`` event or an ``alive`` or ``rows`` line. This is the one
+    comparison of a process as a run-log names it.
+    """
+    return (
+        record_text(rec, "host") == host
+        and record_count(rec, "pid") == pid
+        and record_text(rec, "boot_id") == boot_id
+        and pid_namespaces_agree(record_text(rec, "pid_ns"), pid_ns)
+    )
+
+
+def names_a_process(rec: Mapping[str, object]) -> bool:
+    """Whether a record is an ``alive`` or ``rows`` line that names its process."""
+    return rec.get("ev") in (ALIVE_EVENT, "rows") and "pid" in rec
+
+
+def names_another_process(
+    rec: Mapping[str, object], started: Mapping[str, object]
+) -> bool:
+    """Whether a record is a line of a process other than the one *started* names.
+
+    A line that names no process, as every line of a run-log written before the lines
+    did, is not.
+    """
+    return names_a_process(rec) and not names_process(
+        rec,
+        host=record_text(started, "host"),
+        pid=record_count(started, "pid"),
+        boot_id=record_text(started, "boot_id"),
+        pid_ns=record_text(started, "pid_ns"),
+    )
 
 
 def record_flag(rec: Mapping[str, object], key: str) -> bool:
