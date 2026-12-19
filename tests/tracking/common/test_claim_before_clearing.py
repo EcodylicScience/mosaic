@@ -144,7 +144,9 @@ def test_trex_removes_nothing_of_an_entry_another_process_took(
         cleared_by=phase,
     )
 
-    _ = trex_runs.run_trex(ds, TrexParams(), scope_over(("", "vid1")))
+    _ = trex_runs.run_trex(
+        ds, TrexParams(detect_type="background_subtraction"), scope_over(("", "vid1"))
+    )
 
     _kept(written)
     assert fake.tracked == []

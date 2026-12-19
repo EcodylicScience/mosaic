@@ -199,7 +199,11 @@ def _bound_to_older_speed(dataset: Dataset) -> dict[str, object]:
 @pytest.mark.parametrize(
     ("recipe", "arguments_of", "expected"),
     [
-        (_op_recipe("trex", {}), _over_entries, {"gpu_lane", "tracking_op"}),
+        (
+            _op_recipe("trex", {"detect_type": "background_subtraction"}),
+            _over_entries,
+            {"gpu_lane", "tracking_op"},
+        ),
         (SPEED_RECIPE, _partial_over_entries, {"allow_partial"}),
         (SPEED_RECIPE, _bound_to_older_speed, {"bind"}),
     ],

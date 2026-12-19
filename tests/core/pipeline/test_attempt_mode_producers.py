@@ -380,7 +380,9 @@ def test_a_tracker_entry_whose_bridge_failed_is_one_loss_in_each_log_it_belongs_
     _ = install_fake_trex(monkeypatch, _SpoilsTheExportOfVid2())
     monkeypatch.setenv(ROWS_BATCH_VARIABLE, ATTEMPT)
 
-    _ = trex_runs.run_trex(ds, TrexParams(), execution_id=ATTEMPT)
+    _ = trex_runs.run_trex(
+        ds, TrexParams(detect_type="background_subtraction"), execution_id=ATTEMPT
+    )
 
     attempt = read_run(run_log_dir(ds.base_dir), ATTEMPT)
     assert attempt is not None

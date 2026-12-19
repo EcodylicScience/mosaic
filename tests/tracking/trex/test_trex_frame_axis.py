@@ -42,7 +42,9 @@ def test_a_joined_session_records_the_length_of_its_media(
     trex.npz_frames = 600
     index_session(ds, "c0.mp4", "c1.mp4", frame_count=300)
 
-    _ = dr.run_trex(ds, TrexParams(), scope_over(("", "sess")))
+    _ = dr.run_trex(
+        ds, TrexParams(detect_type="background_subtraction"), scope_over(("", "sess"))
+    )
 
     assert read_media_frames(_tracks_row(ds)) == 600
     assert latest_snapshot(ds)["entries_frame_axis_mismatch"] == 0
@@ -57,7 +59,9 @@ def test_a_short_joined_conversion_records_both_numbers(
     trex.npz_frames = 596
     index_session(ds, "c0.mp4", "c1.mp4", frame_count=300)
 
-    _ = dr.run_trex(ds, TrexParams(), scope_over(("", "sess")))
+    _ = dr.run_trex(
+        ds, TrexParams(detect_type="background_subtraction"), scope_over(("", "sess"))
+    )
 
     row = _tracks_row(ds)
     assert read_media_frames(row) == 600
@@ -74,7 +78,9 @@ def test_a_short_joined_conversion_reports_itself_on_the_run_log(
     trex.npz_frames = 596
     index_session(ds, "c0.mp4", "c1.mp4", frame_count=300)
 
-    _ = dr.run_trex(ds, TrexParams(), scope_over(("", "sess")))
+    _ = dr.run_trex(
+        ds, TrexParams(detect_type="background_subtraction"), scope_over(("", "sess"))
+    )
 
     assert latest_snapshot(ds)["entries_frame_axis_mismatch"] == 1
 
@@ -93,7 +99,9 @@ def test_a_short_joined_conversion_still_publishes_a_usable_table(
     trex.npz_frames = 596
     index_session(ds, "c0.mp4", "c1.mp4", frame_count=300)
 
-    _ = dr.run_trex(ds, TrexParams(), scope_over(("", "sess")))
+    _ = dr.run_trex(
+        ds, TrexParams(detect_type="background_subtraction"), scope_over(("", "sess"))
+    )
 
     row = _tracks_row(ds)
     table = ds.resolve_path(str(row["abs_path"]))
@@ -125,7 +133,11 @@ def test_an_analysis_range_run_asks_no_question(
     trex.npz_frames = 100
     index_session(ds, "c0.mp4", "c1.mp4", frame_count=300)
 
-    _ = dr.run_trex(ds, TrexParams.model_validate(window), scope_over(("", "sess")))
+    _ = dr.run_trex(
+        ds,
+        TrexParams.model_validate({"detect_type": "background_subtraction", **window}),
+        scope_over(("", "sess")),
+    )
 
     assert read_media_frames(_tracks_row(ds)) is None
     assert ds.frame_axis_mismatches() == ()
@@ -148,7 +160,9 @@ def test_a_table_that_ends_early_is_not_a_short_conversion(
     trex.npz_frames, trex.pv_frames = 280, 300
     index_session(ds, "c0.mp4", frame_count=300)
 
-    _ = dr.run_trex(ds, TrexParams(), scope_over(("", "sess")))
+    _ = dr.run_trex(
+        ds, TrexParams(detect_type="background_subtraction"), scope_over(("", "sess"))
+    )
 
     row = _tracks_row(ds)
     assert read_frame_extent(row) == (0, 279)

@@ -35,7 +35,9 @@ def _track_at(ds: Dataset, trex: FakeTrex, *, media_fps: float) -> pd.DataFrame:
         "VX": np.full(_FRAMES, 2.0),
     }
 
-    _ = dr.run_trex(ds, TrexParams(), scope_over(("", "vid1")))
+    _ = dr.run_trex(
+        ds, TrexParams(detect_type="background_subtraction"), scope_over(("", "vid1"))
+    )
 
     rows = read_tracks_index(ds)
     assert len(rows) == 1

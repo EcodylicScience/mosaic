@@ -462,7 +462,7 @@ def _finished_trex(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FinishedR
 
     ds = stub_media_dataset(tmp_path, ["vid1"])
     _ = install_fake_trex(monkeypatch)
-    params = TrexParams()
+    params = TrexParams(detect_type="background_subtraction")
     run_id = runs.run_trex(ds, params)
     return FinishedRun(
         ds,

@@ -485,9 +485,15 @@ def test_a_trex_variant_run_does_not_reuse_the_entry_conversion(
     """
     ds = _dataset(tmp_path)
     variant = _variant(ds)
-    _ = trex_runs.run_trex(ds, TrexParams(), scope_over(("", "s")))
+    _ = trex_runs.run_trex(
+        ds, TrexParams(detect_type="background_subtraction"), scope_over(("", "s"))
+    )
 
-    _ = trex_runs.run_trex(ds, TrexParams(media=variant), scope_over(("", "s")))
+    _ = trex_runs.run_trex(
+        ds,
+        TrexParams(detect_type="background_subtraction", media=variant),
+        scope_over(("", "s")),
+    )
 
     variant_file = media_variant_path(ds, variant, "", "s", "")
     assert trex.sources[1] == [variant_file]
@@ -495,7 +501,11 @@ def test_a_trex_variant_run_does_not_reuse_the_entry_conversion(
     (plain,) = build_work_items(ds, scope, kind="trex").items
     (item,) = build_work_items(ds, scope, kind="trex", media=variant).items
     settings = trex_runs.phase_settings(
-        trex_runs.trex_settings(TrexParams(), detect_model_id=None, vi_model_id=None),
+        trex_runs.trex_settings(
+            TrexParams(detect_type="background_subtraction"),
+            detect_model_id=None,
+            vi_model_id=None,
+        ),
         "convert",
     )
     variant_slot = conversion_slot(ds, settings, item)
@@ -510,7 +520,11 @@ def test_a_trex_variant_table_is_mapped_into_source_space(
     ds = _dataset(tmp_path)
     variant = _variant(ds)
 
-    run_id = trex_runs.run_trex(ds, TrexParams(media=variant), scope_over(("", "s")))
+    run_id = trex_runs.run_trex(
+        ds,
+        TrexParams(detect_type="background_subtraction", media=variant),
+        scope_over(("", "s")),
+    )
 
     (row,) = [row for _, row in _tracks(ds, "trex").iterrows()]
     table = _table(ds, row)

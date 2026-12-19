@@ -18,7 +18,9 @@ Usage
 ...     TREX_ENV, TrexParams, run_trex_batch, run_trex_convert, run_trex_track,
 ... )
 >>>
->>> params = TrexParams(detect_type="yolo", track_max_individuals=4)
+>>> params = TrexParams(
+...     detect_type="yolo", detect_model="model.pt", track_max_individuals=4
+... )
 >>> result = run_trex_convert(
 ...     "video.mp4", "output/", params=params, detect_model_path=Path("model.pt")
 ... )

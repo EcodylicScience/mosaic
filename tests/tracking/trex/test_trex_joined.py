@@ -192,7 +192,9 @@ def test_a_joined_session_reports_the_columns_its_retiming_dropped(
     trex.extra_fields = {"timestamp": np.arange(600) / 30.0}
     index_session(ds, "c0.mp4", "c1.mp4", frame_count=300)
 
-    _ = dr.run_trex(ds, TrexParams(), scope_over(("", "sess")))
+    _ = dr.run_trex(
+        ds, TrexParams(detect_type="background_subtraction"), scope_over(("", "sess"))
+    )
 
     table = published_table(ds, "trex")
     assert "timestamp" not in table.columns

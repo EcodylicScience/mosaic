@@ -69,7 +69,10 @@ def _recipe(model: Path) -> Recipe:
             "id": "trex",
             "type": "op",
             "kind": "trex",
-            "params": {"track_max_individuals": 2},
+            "params": {
+                "detect_type": "background_subtraction",
+                "track_max_individuals": 2,
+            },
         },
         {
             "id": "pose",

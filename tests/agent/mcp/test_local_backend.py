@@ -978,7 +978,7 @@ def test_a_plan_lists_the_media_that_awaits_an_analysis_transcode(
         "id": "trex",
         "type": "op",
         "kind": "trex",
-        "params": {"track_max_individuals": 2},
+        "params": {"detect_type": "background_subtraction", "track_max_individuals": 2},
     }
 
     plan = _call(
@@ -999,7 +999,11 @@ def _tracker(speed: int) -> dict[str, object]:
         "id": f"trex_{speed}",
         "type": "op",
         "kind": "trex",
-        "params": {"track_max_individuals": 2, "track_max_speed": speed},
+        "params": {
+            "detect_type": "background_subtraction",
+            "track_max_individuals": 2,
+            "track_max_speed": speed,
+        },
     }
 
 

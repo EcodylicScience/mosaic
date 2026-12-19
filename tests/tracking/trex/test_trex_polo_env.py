@@ -280,7 +280,9 @@ def test_a_run_without_a_detection_model_runs_in_the_main_environment(
     ds = stub_media_dataset(tmp_path, ["vid1"])
 
     fake = install_fake_trex(monkeypatch, FakeTrex())
-    _ = run_trex(ds, TrexParams(), scope_over(("", "vid1")))
+    _ = run_trex(
+        ds, TrexParams(detect_type="background_subtraction"), scope_over(("", "vid1"))
+    )
 
     assert [kwargs["env"] for kwargs in fake.convert_kwargs] == [TREX_ENV]
 

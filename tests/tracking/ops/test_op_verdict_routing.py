@@ -179,7 +179,9 @@ def test_run_trex_routes_required_row_to_derivative(tmp_path, monkeypatch):
 
     fake = install_fake_trex(monkeypatch)
 
-    dr.run_trex(ds, TrexParams(), scope_over(("", "vid1")))
+    dr.run_trex(
+        ds, TrexParams(detect_type="background_subtraction"), scope_over(("", "vid1"))
+    )
     # TREx tracked the clean analysis derivative, never the defective original.
     assert [p.resolve() for p in fake.converted] == [derivative.resolve()]
 
@@ -199,7 +201,10 @@ def test_run_trex_required_unlinked_fails_its_entry(tmp_path, monkeypatch):
     # TREx subprocess opens the defective original, and it is the run's only entry.
     with pytest.raises(AllEntriesFailed, match="vid1"):
         dr.run_trex(
-            ds, TrexParams(), scope_over(("", "vid1")), execution_id="exec-unlinked"
+            ds,
+            TrexParams(detect_type="background_subtraction"),
+            scope_over(("", "vid1")),
+            execution_id="exec-unlinked",
         )
     (line,) = entry_error_lines(ds, "exec-unlinked")
     assert "requires an analysis transcode" in line

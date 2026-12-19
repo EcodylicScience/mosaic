@@ -684,6 +684,7 @@ def _sweep(*speeds: float) -> Recipe:
                     "type": "op",
                     "kind": "trex",
                     "params": {
+                        "detect_type": "background_subtraction",
                         "track_max_individuals": 2,
                         "track_max_speed": speed,
                     },
@@ -703,7 +704,10 @@ def _tracked_then_read() -> Document:
                 "id": "track",
                 "type": "op",
                 "kind": "trex",
-                "params": {"track_max_individuals": 2},
+                "params": {
+                    "detect_type": "background_subtraction",
+                    "track_max_individuals": 2,
+                },
             },
             {
                 "id": "speed",
@@ -866,7 +870,10 @@ def test_a_sibling_op_runs_beside_an_unpinned_reader_of_two_families(
             "id": "trex",
             "type": "op",
             "kind": "trex",
-            "params": {"track_max_individuals": 2},
+            "params": {
+                "detect_type": "background_subtraction",
+                "track_max_individuals": 2,
+            },
         }
     )
     request = submit_request(tracked, Recipe.model_validate(document)).request
@@ -1069,7 +1076,10 @@ def test_only_the_unpinned_reader_is_refused(
             "id": "trex",
             "type": "op",
             "kind": "trex",
-            "params": {"track_max_individuals": 2},
+            "params": {
+                "detect_type": "background_subtraction",
+                "track_max_individuals": 2,
+            },
         }
     )
     request = submit_request(tracked, Recipe.model_validate(document)).request

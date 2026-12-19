@@ -807,7 +807,7 @@ def test_a_step_reference_names_the_variant_the_tracker_step_writes(
         "id": "track",
         "type": "op",
         "kind": "trex",
-        "params": {"track_max_individuals": 2},
+        "params": {"detect_type": "background_subtraction", "track_max_individuals": 2},
     }
 
     plan = plan_pipeline(ds, _recipe(track, _assign_step({"step": "track"})))

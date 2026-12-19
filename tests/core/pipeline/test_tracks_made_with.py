@@ -114,7 +114,9 @@ def test_both_of_trexs_models_are_found(tmp_path: Path) -> None:
         kind=TREX_KIND,
         version=TREX_TRACK_VERSION,
         settings=trex_settings(
-            TrexParams(), detect_model_id=detect, vi_model_id=identify
+            TrexParams(detect_model=detect),
+            detect_model_id=detect,
+            vi_model_id=identify,
         ),
     )
     add_tracks_variant(ds, minted.tracks_variant, "s1")

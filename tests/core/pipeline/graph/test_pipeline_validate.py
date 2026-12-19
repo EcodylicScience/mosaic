@@ -69,7 +69,11 @@ WORKED_EXAMPLE: Document = {
             "id": "trex",
             "type": "op",
             "kind": "trex",
-            "params": {"track_max_individuals": 4, "cm_per_pixel": 0.05},
+            "params": {
+                "detect_type": "background_subtraction",
+                "track_max_individuals": 4,
+                "cm_per_pixel": 0.05,
+            },
             "after": ["transcode"],
         },
         {
@@ -411,7 +415,7 @@ def test_templates_and_model_together_are_refused() -> None:
                 "id": "a",
                 "type": "op",
                 "kind": "trex",
-                "params": {"overwrite": True},
+                "params": {"detect_type": "background_subtraction", "overwrite": True},
             },
             "a graph step may not overwrite",
         ),
@@ -456,7 +460,12 @@ def test_an_op_may_not_be_wired_into_a_feature_s_inputs() -> None:
     problem = _at(
         {
             "steps": [
-                {"id": "trex", "type": "op", "kind": "trex"},
+                {
+                    "id": "trex",
+                    "type": "op",
+                    "kind": "trex",
+                    "params": {"detect_type": "background_subtraction"},
+                },
                 {
                     "id": "speed",
                     "type": "feature",
@@ -593,6 +602,7 @@ def test_an_ordering_edge_from_a_media_writer_is_permitted() -> None:
                         "id": "trex",
                         "type": "op",
                         "kind": "trex",
+                        "params": {"detect_type": "background_subtraction"},
                         "after": ["transcode"],
                     },
                 ]

@@ -253,7 +253,7 @@ def _run_tracker(ds: Dataset) -> object:
     from mosaic.tracking.trex.dataset_runs import run_trex
     from mosaic.tracking.trex.params import TrexParams
 
-    return run_trex(ds, TrexParams())
+    return run_trex(ds, TrexParams(detect_type="background_subtraction"))
 
 
 def _sleap_media(path: Path, monkeypatch: pytest.MonkeyPatch) -> Dataset:

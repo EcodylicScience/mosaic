@@ -114,7 +114,9 @@ def _tracker(
     trex = install_fake_trex(monkeypatch)
     return Tracker(
         kind,
-        run=lambda ds: trex_runs.run_trex(ds, TrexParams()),
+        run=lambda ds: trex_runs.run_trex(
+            ds, TrexParams(detect_type="background_subtraction")
+        ),
         calls=lambda: len(trex.tracked),
     )
 

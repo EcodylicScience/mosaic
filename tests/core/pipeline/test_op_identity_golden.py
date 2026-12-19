@@ -244,10 +244,18 @@ OP_CASES: tuple[OpCase, ...] = (
         frozen=True,
     ),
     # --- trex -----------------------------------------------------------------
-    OpCase(case_id="trex/defaults", params=_op_params("trex")),
     OpCase(
-        case_id="trex/max-individuals",
-        params=_op_params("trex", track_max_individuals=4, cm_per_pixel=0.05),
+        case_id="trex/background-subtraction",
+        params=_op_params("trex", detect_type="background_subtraction"),
+    ),
+    OpCase(
+        case_id="trex/background-subtraction-max-individuals",
+        params=_op_params(
+            "trex",
+            detect_type="background_subtraction",
+            track_max_individuals=4,
+            cm_per_pixel=0.05,
+        ),
     ),
     # --- sleap ----------------------------------------------------------------
     OpCase(

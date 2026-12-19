@@ -54,7 +54,7 @@ def test_every_running_line_is_the_summary_of_the_argv_run(
             _ = trex_run.run_trex_convert(
                 tmp_path / "clip.mp4",
                 tmp_path / "out",
-                params=TrexParams(),
+                params=TrexParams(detect_type="background_subtraction"),
                 env=trex_run.TREX_ENV.placed(bin_path=tmp_path / "trex"),
             )
         elif site == "sleap":

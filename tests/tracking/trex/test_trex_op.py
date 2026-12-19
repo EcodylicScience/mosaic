@@ -30,16 +30,26 @@ def test_trex_registered_as_gpu_convert_op():
     assert op_resource_class("trex") == "gpu"
 
 
-def test_track_max_speed_description_names_the_default_and_the_pixel_unit():
+def test_track_max_speed_description_states_the_width_rule_and_the_pixel_unit():
     from mosaic.tracking.trex.params import TrexParams
 
     schema = TrexParams.model_json_schema()["properties"]["track_max_speed"]
     description = schema["description"]
 
-    assert "40" in description
-    assert "pixels per second" in description
+    assert "a quarter of the video width per second" in description
     assert "cm_per_pixel" in description
+    assert "pixels per second" in description
+    assert "40" not in description
     assert schema["x-mosaic-unit"] == "cm/s"
+
+
+def test_track_max_reassign_time_description_states_the_documented_default():
+    from mosaic.tracking.trex.params import TrexParams
+
+    schema = TrexParams.model_json_schema()["properties"]["track_max_reassign_time"]
+
+    assert "0.5 seconds" in schema["description"]
+    assert schema["x-mosaic-unit"] == "s"
 
 
 def test_trex_op_run_id_matches_standalone_run_trex(tmp_path):
@@ -51,8 +61,15 @@ def test_trex_op_run_id_matches_standalone_run_trex(tmp_path):
 
     ds = stub_media_dataset(tmp_path, ["vid1", "vid2"])
     absent = ("", "nonexistent")
-    direct = run_trex(ds, TrexParams(), scope_over(absent))
-    via_op = run_op(ds, "trex", {}, scope=Scope(entries=[absent]))
+    direct = run_trex(
+        ds, TrexParams(detect_type="background_subtraction"), scope_over(absent)
+    )
+    via_op = run_op(
+        ds,
+        "trex",
+        {"detect_type": "background_subtraction"},
+        scope=Scope(entries=[absent]),
+    )
     assert direct == via_op
     assert direct.startswith("trex.")
 
@@ -154,7 +171,90 @@ def test_a_trex_run_records_tracklets(
     ds = stub_media_dataset(tmp_path, ["vid1"])
     _ = install_fake_trex(monkeypatch)
 
-    _ = run_trex(ds, TrexParams())
+    _ = run_trex(ds, TrexParams(detect_type="background_subtraction"))
 
     cells = [str(value) for value in read_tracks_index(ds)["carries_tracklets"]]
     assert cells == ["true"]
+
+
+@pytest.mark.parametrize("detect_type", [None, "yolo"])
+def test_yolo_detection_without_a_model_is_refused(detect_type: str | None) -> None:
+    from pydantic import ValidationError
+
+    from mosaic.tracking.trex.params import TrexParams
+
+    with pytest.raises(ValidationError) as caught:
+        _ = TrexParams(detect_type=detect_type)
+
+    message = str(caught.value)
+    assert "yolo11n.pt" in message
+    assert "train-pose" in message
+    assert "train-points" in message
+    assert "background_subtraction" in message
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"detect_type": "background_subtraction"},
+        {"detect_model": "weights.pt"},
+        {"detect_type": "yolo", "detect_model": "weights.pt"},
+        {"convert_extra_settings": {"detect_type": "background_subtraction"}},
+        {
+            "detect_type": "yolo",
+            "convert_extra_settings": {"detect_type": "background_subtraction"},
+        },
+    ],
+)
+def test_a_detection_model_or_background_subtraction_passes(
+    fields: dict[str, object],
+) -> None:
+    from mosaic.tracking.trex.params import TrexParams
+
+    _ = TrexParams.model_validate(fields)
+
+
+def test_yolo_in_convert_extra_settings_overrides_background_subtraction() -> None:
+    from pydantic import ValidationError
+
+    from mosaic.tracking.trex.params import TrexParams
+
+    with pytest.raises(ValidationError, match="train-pose"):
+        _ = TrexParams(
+            detect_type="background_subtraction",
+            convert_extra_settings={"detect_type": "yolo"},
+        )
+
+
+def test_a_removed_detect_type_in_convert_extra_settings_is_refused() -> None:
+    from pydantic import ValidationError
+
+    from mosaic.tracking.trex.params import TrexParams
+
+    with pytest.raises(ValidationError, match="train-pose"):
+        _ = TrexParams(
+            detect_type="background_subtraction",
+            convert_extra_settings={"detect_type": None},
+        )
+
+
+@pytest.mark.parametrize("owned", [{"detect_model"}, {"detect_type"}])
+def test_a_narrowed_subclass_without_detect_model_or_type_validates(
+    owned: set[str],
+) -> None:
+    from mosaic.tracking.trex.params import TrexParams
+    from tests.helpers import narrowed_params
+
+    _ = narrowed_params(TrexParams, owned).model_validate({})
+
+
+def test_a_subclass_without_convert_extra_settings_decides_from_the_fields() -> None:
+    from pydantic import ValidationError
+
+    from mosaic.tracking.trex.params import TrexParams
+    from tests.helpers import narrowed_params
+
+    narrowed = narrowed_params(TrexParams, {"convert_extra_settings"})
+    _ = narrowed.model_validate({"detect_type": "background_subtraction"})
+    with pytest.raises(ValidationError, match="train-pose"):
+        _ = narrowed.model_validate({})

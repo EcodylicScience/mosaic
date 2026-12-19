@@ -236,7 +236,7 @@ def _captured_argv(
         raise _Captured
 
     monkeypatch.setattr(trex_run, "run_supervised", fake_supervised)
-    params = TrexParams.model_validate(values)
+    params = TrexParams.model_validate({"detect_model": "weights.pt", **values})
     out = tmp_path / phase
     with pytest.raises(_Captured):
         if phase == "convert":
@@ -346,7 +346,10 @@ def _convert_argv(
     monkeypatch.setattr(trex_run, "run_supervised", fake_supervised)
     monkeypatch.setattr(trex_run, "_trex_invocation", _bare_name_invocation)
     _ = trex_run.run_trex_convert(
-        video_path, tmp_path, params=TrexParams(), output_name=output_name
+        video_path,
+        tmp_path,
+        params=TrexParams(detect_type="background_subtraction"),
+        output_name=output_name,
     )
     return captured["cmd"]
 
@@ -402,7 +405,7 @@ def test_the_located_pv_follows_output_name(
     result = trex_run.run_trex_convert(
         [tmp_path / "c0.mp4", tmp_path / "c1.mp4"],
         tmp_path,
-        params=TrexParams(),
+        params=TrexParams(detect_type="background_subtraction"),
         output_name="grp__sess",
     )
     assert result.pv_path == tmp_path / "grp__sess.pv"
@@ -432,7 +435,9 @@ def _track_argv(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, **fields: objec
     pv = tmp_path / "conversion.pv"
     _ = pv.write_bytes(b"pv")
     _ = trex_run.run_trex_track(
-        pv, tmp_path / "out", params=TrexParams.model_validate(fields)
+        pv,
+        tmp_path / "out",
+        params=TrexParams.model_validate({"detect_model": "weights.pt", **fields}),
     )
     return seen["args"]
 
@@ -551,6 +556,7 @@ def test_the_batch_wrapper_sends_each_phase_the_fields_it_declares(
         [tmp_path / "v0.mp4", tmp_path / "v1.mp4"],
         tmp_path / "out",
         params=TrexParams(
+            detect_type="background_subtraction",
             track_max_individuals=4,
             detect_conf_threshold=0.3,
             track_max_speed=50.0,
@@ -648,7 +654,9 @@ def test_a_refusal_names_every_offending_key_in_sorted_order() -> None:
 
 def test_a_key_of_the_other_phase_is_not_refused() -> None:
     """``m`` belongs to the convert phase's list only."""
-    assert TrexParams(track_extra_settings={"m": "x"}).track_extra_settings
+    assert TrexParams(
+        detect_type="background_subtraction", track_extra_settings={"m": "x"}
+    ).track_extra_settings
 
 
 def test_an_allowed_convert_key_reaches_the_argv(

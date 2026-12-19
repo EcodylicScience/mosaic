@@ -15,9 +15,9 @@ own adapter. ``tracking/trex/version.py`` is declared here for the same reason.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Annotated, Final
+from typing import Annotated, Final, Self
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 
 from mosaic.core.pipeline.markers import Phase
 from mosaic.core.pipeline.media_input import MediaInputParams
@@ -26,6 +26,7 @@ from mosaic.core.json_value import JsonValue
 from mosaic.core.params import (
     Declared,
     Probability,
+    has_fields,
 )
 from mosaic.tracking.common.override_keys import (
     colliding_overrides,
@@ -39,11 +40,13 @@ __all__ = ["TREX_DETECT_MODEL", "TrexParams"]
 _DETECT_MODEL_DESCRIPTION = (
     "A YOLO .pt path, or the run id of the training op that produced the "
     "weights. Identity records the training run id when the reference is one, "
-    "and the weights' content digest when it is a bare path."
+    "and the weights' content digest when it is a bare path. Required when TREx "
+    "detects with yolo, which it does when detect_type is unset."
 )
 
 _DETECT_TYPE_DESCRIPTION = (
-    "The detection algorithm. Known values are yolo, background_subtraction and points."
+    "The detection algorithm. Known values are yolo, background_subtraction and "
+    "points. Unset, TREx detects with yolo, which needs detect_model."
 )
 
 _DETECT_CONF_THRESHOLD_DESCRIPTION = (
@@ -74,15 +77,16 @@ _TRACK_MAX_INDIVIDUALS_DESCRIPTION = (
 )
 
 _TRACK_MAX_SPEED_DESCRIPTION = (
-    "The maximum plausible speed. Unset, TREx applies 40. TREx reads it in "
-    "centimeters per second and converts through the cm_per_pixel the "
-    "conversion applied. When the conversion applied no scale (cm_per_pixel "
-    "1), the limit is in pixels per second, so the default of 40 allows "
-    "little movement."
+    "The maximum plausible speed. Unset, TREx's conversion sets a quarter of "
+    "the video width per second (video width * cm_per_pixel / 4), using the "
+    "cm_per_pixel the conversion applied. When the conversion applied no "
+    "scale (cm_per_pixel 1), the limit is a quarter of the width in pixels "
+    "per second."
 )
 
 _TRACK_MAX_REASSIGN_TIME_DESCRIPTION = (
-    "How long to wait before giving up on a lost individual. Unset, TREx applies 0.5."
+    "How long to wait before giving up on a lost individual. Unset, TREx "
+    "applies its documented default of 0.5 seconds."
 )
 
 _TRACK_TRUSTED_PROBABILITY_DESCRIPTION = (
@@ -196,7 +200,10 @@ class TrexParams(PhasedTrackerOpParams, MediaInputParams):
 
     Every tool-facing parameter but ``auto_train`` defaults to ``None``, which
     sends no flag and leaves TREx's own default in force; each field's
-    description names the value that is.
+    description names the value that is. The one exception is the detection
+    model: YOLO detection, which TREx applies when ``detect_type`` is unset,
+    is refused without a ``detect_model``, since TREx's stock COCO
+    ``yolo11n.pt`` has no class for most lab animals.
 
     Leaving a parameter unset and setting it to the value TREx would have
     applied are two different runs. Unset is recorded as a setting of its own,
@@ -217,7 +224,9 @@ class TrexParams(PhasedTrackerOpParams, MediaInputParams):
     # No field states a default of mosaic's own. One that differed from TREx's
     # would impose an opinion a caller cannot decline, and None reaches the argv
     # builder, which omits the flag -- so unset is expressed the whole way down
-    # rather than being translated into a stand-in value.
+    # rather than being translated into a stand-in value. The one refusal is
+    # YOLO detection without a detect_model, which would run TREx's stock COCO
+    # detector.
     detect_model: Annotated[
         str | None, Declared(_DETECT_MODEL_DESCRIPTION), Phase("convert")
     ] = None
@@ -343,6 +352,36 @@ class TrexParams(PhasedTrackerOpParams, MediaInputParams):
             colliding_overrides(sorted(value or {}), _TRACK_KEYS),
         )
         return value
+
+    @model_validator(mode="after")
+    def _yolo_detection_has_a_model(self) -> Self:
+        """Refuse YOLO detection without a ``detect_model``.
+
+        The effective detection type is ``convert_extra_settings["detect_type"]``
+        when that key is present, else ``detect_type``. TREx detects with YOLO
+        when it is ``yolo`` or unset. A subclass without ``detect_model`` or
+        ``detect_type`` returns without a verdict, and one without
+        ``convert_extra_settings`` decides from the two fields alone.
+        """
+        if not has_fields(self, "detect_model", "detect_type"):
+            return self
+        detect_type: JsonValue = self.detect_type
+        extra = (
+            self.convert_extra_settings
+            if has_fields(self, "convert_extra_settings")
+            else None
+        )
+        if extra is not None and "detect_type" in extra:
+            detect_type = extra["detect_type"]
+        if detect_type not in (None, "yolo") or self.detect_model is not None:
+            return self
+        msg = (
+            "TREx would detect with its stock COCO yolo11n.pt, which has no "
+            "class for most lab animals. Set detect_model to a train-pose or "
+            "train-points run id or weights path, or set detect_type to "
+            "background_subtraction."
+        )
+        raise ValueError(msg)
 
 
 TREX_DETECT_MODEL: Final = ModelReference(

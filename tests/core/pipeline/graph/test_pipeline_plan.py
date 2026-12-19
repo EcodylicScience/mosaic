@@ -482,7 +482,7 @@ TREX: Document = {
     "id": "trex",
     "type": "op",
     "kind": "trex",
-    "params": {"track_max_individuals": 2},
+    "params": {"detect_type": "background_subtraction", "track_max_individuals": 2},
 }
 
 SPEED_BELOW_TREX: Document = {
@@ -514,7 +514,7 @@ def test_a_tracker_step_resolves_the_variant_its_run_writes(
 
     produced = trex_runs.run_trex(
         dataset,
-        TrexParams(track_max_individuals=2),
+        TrexParams(detect_type="background_subtraction", track_max_individuals=2),
         scope_over(("", "vid1")),
     )
 
@@ -536,7 +536,7 @@ def test_a_feature_below_a_tracker_resolves_to_what_it_then_records(
 
     _ = trex_runs.run_trex(
         dataset,
-        TrexParams(track_max_individuals=2),
+        TrexParams(detect_type="background_subtraction", track_max_individuals=2),
         scope_over(("", "vid1")),
     )
     speed = plan.step("speed")
@@ -1540,7 +1540,11 @@ def test_a_tracker_reading_a_media_variant_is_not_checked(tmp_path: Path) -> Non
                 },
                 {
                     **TREX,
-                    "params": {"track_max_individuals": 2, "media": {"step": "pre"}},
+                    "params": {
+                        "detect_type": "background_subtraction",
+                        "track_max_individuals": 2,
+                        "media": {"step": "pre"},
+                    },
                 },
             ]
         }

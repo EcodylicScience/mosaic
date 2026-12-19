@@ -75,7 +75,7 @@ _MINIMAL: dict[str, dict[str, object]] = {
         "head": "centered_instance",
     },
     "transcode": {},
-    "trex": {},
+    "trex": {"detect_type": "background_subtraction"},
     "ultralytics": {"model_path": "models/ultralytics/run/model.pt"},
 }
 
@@ -118,6 +118,12 @@ _RULE_REACHING: dict[str, dict[str, dict[str, object]]] = {
                 "data_config.augmentation_config.geometric.rotation_min": -45.0
             },
         },
+    },
+    "trex": {
+        "detect_type_in_extra_settings": {
+            "detect_type": None,
+            "convert_extra_settings": {"detect_type": "background_subtraction"},
+        }
     },
     "train-litpose": {
         "overrides_beside_typed_fields": {

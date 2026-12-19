@@ -67,7 +67,11 @@ BRANCH_STEPS: list[Document] = [
         "id": "trex",
         "type": "op",
         "kind": "trex",
-        "params": {"track_max_individuals": 4, "cm_per_pixel": 0.05},
+        "params": {
+            "detect_type": "background_subtraction",
+            "track_max_individuals": 4,
+            "cm_per_pixel": 0.05,
+        },
         "after": ["transcode"],
     },
     {

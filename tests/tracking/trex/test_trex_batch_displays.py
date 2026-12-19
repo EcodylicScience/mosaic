@@ -26,7 +26,9 @@ def _batch(
     return run_trex_batch(
         [tmp_path / f"v{i}.mp4" for i in range(videos)],
         tmp_path / "out",
-        params=TrexParams(track_max_individuals=2),
+        params=TrexParams(
+            detect_type="background_subtraction", track_max_individuals=2
+        ),
         parallel_workers=workers,
         displays=displays,
     )

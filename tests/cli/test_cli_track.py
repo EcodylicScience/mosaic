@@ -135,6 +135,8 @@ def test_a_tracker_specific_parameter_reaches_the_op(manifest: Path) -> None:
             "--sequences",
             "nonexistent",
             "--set",
+            "detect_type=background_subtraction",
+            "--set",
             "cm_per_pixel=0.05",
             "--set",
             "track_max_individuals=4",
@@ -157,6 +159,8 @@ def test_a_json_value_is_read_as_json_not_as_a_string(manifest: Path) -> None:
             str(manifest),
             "--sequences",
             "nonexistent",
+            "--set",
+            "detect_type=background_subtraction",
             "--set",
             'track_extra_settings={"blob_size_range": [1, 100]}',
             "--json",
@@ -181,7 +185,18 @@ def test_a_clean_run_reports_finished_with_no_lost_entries(manifest: Path) -> No
     "this command does not report failures" by the absence of a key.
     """
     result = runner.invoke(
-        app, ["track", "trex", "-m", str(manifest), "--sequences", "none", "--json"]
+        app,
+        [
+            "track",
+            "trex",
+            "-m",
+            str(manifest),
+            "--sequences",
+            "none",
+            "--set",
+            "detect_type=background_subtraction",
+            "--json",
+        ],
     )
 
     assert result.exit_code == 0, result.output
@@ -219,7 +234,18 @@ def test_a_run_that_lost_an_entry_reports_partial(
     monkeypatch.setattr(ops_module, "run_op", run_op_losing_an_entry)
 
     result = runner.invoke(
-        app, ["track", "trex", "-m", str(manifest), "--sequences", "none", "--json"]
+        app,
+        [
+            "track",
+            "trex",
+            "-m",
+            str(manifest),
+            "--sequences",
+            "none",
+            "--set",
+            "detect_type=background_subtraction",
+            "--json",
+        ],
     )
 
     assert result.exit_code == 0, result.output
@@ -269,6 +295,8 @@ def test_a_trex_republish_reaches_the_op(manifest: Path) -> None:
             str(manifest),
             "--sequences",
             "nonexistent",
+            "--set",
+            "detect_type=background_subtraction",
             "--republish",
             "--json",
         ],

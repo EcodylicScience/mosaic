@@ -111,7 +111,12 @@ def _dataset(tmp_path: Path, clips: int = 1) -> Dataset:
 def _trex(**params: object) -> Producer:
     def run(ds: Dataset, _tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         _ = install_fake_trex(monkeypatch)
-        _ = trex_runs.run_trex(ds, TrexParams.model_validate(params))
+        _ = trex_runs.run_trex(
+            ds,
+            TrexParams.model_validate(
+                {"detect_type": "background_subtraction", **params}
+            ),
+        )
 
     return run
 
@@ -557,7 +562,7 @@ def _tracked(
     )
     _ = ds.rebuild_sequence_index("media_raw")
     _ = install_fake_trex(monkeypatch)
-    _ = trex_runs.run_trex(ds, TrexParams())
+    _ = trex_runs.run_trex(ds, TrexParams(detect_type="background_subtraction"))
     return ds
 
 

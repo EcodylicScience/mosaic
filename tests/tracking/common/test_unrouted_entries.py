@@ -70,7 +70,9 @@ def _run_sleap(ds: Dataset, tmp_path: Path, execution_id: str | None) -> str:
 
 def _run_trex(ds: Dataset, tmp_path: Path, execution_id: str | None) -> str:
     del tmp_path
-    return trex_runs.run_trex(ds, TrexParams(), execution_id=execution_id)
+    return trex_runs.run_trex(
+        ds, TrexParams(detect_type="background_subtraction"), execution_id=execution_id
+    )
 
 
 def _run_litpose(ds: Dataset, tmp_path: Path, execution_id: str | None) -> str:

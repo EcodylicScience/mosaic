@@ -41,7 +41,7 @@ STAND_IN = re.compile(r"\b0\.0-[0-9a-f]{10}\b")
 """The shape of the identifier that validation substitutes for a step reference."""
 
 CONSUMERS: dict[str, dict[str, JsonValue]] = {
-    "trex": {},
+    "trex": {"detect_type": "background_subtraction"},
     "sleap": {"model_paths": ["train-sleap.0.1-aaaaaaaaaa"]},
     "litpose": {"model_path": "train-litpose.0.1-aaaaaaaaaa"},
     "ultralytics": {"model_path": "train-pose.0.1-aaaaaaaaaa"},

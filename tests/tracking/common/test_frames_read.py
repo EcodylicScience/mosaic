@@ -150,7 +150,7 @@ class TestEachProducerRecordsWhatItsToolRead:
         trex = install_fake_trex(monkeypatch)
         trex.npz_frames, trex.pv_frames = 20, 28
 
-        _ = trex_runs.run_trex(ds, TrexParams())
+        _ = trex_runs.run_trex(ds, TrexParams(detect_type="background_subtraction"))
 
         assert _recorded(ds) == 28
 
@@ -160,10 +160,12 @@ class TestEachProducerRecordsWhatItsToolRead:
         ds = _dataset(tmp_path)
         trex = install_fake_trex(monkeypatch)
         trex.npz_frames, trex.pv_frames = 20, 28
-        _ = trex_runs.run_trex(ds, TrexParams())
+        _ = trex_runs.run_trex(ds, TrexParams(detect_type="background_subtraction"))
         set_tracks_cell(ds, "frames_read", "")
 
-        _ = trex_runs.run_trex(ds, TrexParams(), republish=True)
+        _ = trex_runs.run_trex(
+            ds, TrexParams(detect_type="background_subtraction"), republish=True
+        )
 
         assert _recorded(ds) == 28
 
@@ -330,7 +332,7 @@ class TestAPastRowIsFilledFromWhatItsRunLeft:
         ds = _dataset(tmp_path)
         trex = install_fake_trex(monkeypatch)
         trex.npz_frames, trex.pv_frames = 20, 28
-        _ = trex_runs.run_trex(ds, TrexParams())
+        _ = trex_runs.run_trex(ds, TrexParams(detect_type="background_subtraction"))
         _blank_frames_read(ds)
 
         would = backfill_frames_read(ds, dry_run=True)
@@ -346,7 +348,7 @@ class TestAPastRowIsFilledFromWhatItsRunLeft:
     ) -> None:
         ds = _dataset(tmp_path)
         _ = install_fake_trex(monkeypatch)
-        _ = trex_runs.run_trex(ds, TrexParams())
+        _ = trex_runs.run_trex(ds, TrexParams(detect_type="background_subtraction"))
         _blank_frames_read(ds)
         for pv in ds.get_root("trex-convert").rglob("*.pv"):
             pv.unlink()
@@ -363,7 +365,7 @@ class TestAPastRowIsFilledFromWhatItsRunLeft:
         ds = _dataset(tmp_path)
         trex = install_fake_trex(monkeypatch)
         trex.npz_frames, trex.pv_frames = 20, 28
-        _ = trex_runs.run_trex(ds, TrexParams())
+        _ = trex_runs.run_trex(ds, TrexParams(detect_type="background_subtraction"))
         for pv in ds.get_root("trex-convert").rglob("*.pv"):
             pv.unlink()
         for pv in ds.get_root("trex").rglob("*.pv"):
@@ -381,7 +383,7 @@ class TestAPastRowIsFilledFromWhatItsRunLeft:
         ds = _dataset(tmp_path)
         trex = install_fake_trex(monkeypatch)
         trex.npz_frames, trex.pv_frames = 20, 28
-        _ = trex_runs.run_trex(ds, TrexParams())
+        _ = trex_runs.run_trex(ds, TrexParams(detect_type="background_subtraction"))
         set_tracks_cell(ds, "frames_read", "5")
 
         done = backfill_frames_read(ds)

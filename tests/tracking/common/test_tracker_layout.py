@@ -313,7 +313,7 @@ def fake_trex(monkeypatch: pytest.MonkeyPatch) -> FakeTrex:
 def test_trex_leaves_this_shape(ds: Dataset, fake_trex: FakeTrex) -> None:
     import mosaic.tracking.trex.dataset_runs as trex_runs
 
-    run_id = trex_runs.run_trex(ds, TrexParams())
+    run_id = trex_runs.run_trex(ds, TrexParams(detect_type="background_subtraction"))
     got = snapshot(ds, "trex", run_id)
 
     # The conversion is no longer in here. It is shared between every run over
@@ -339,7 +339,7 @@ def test_trex_leaves_this_shape(ds: Dataset, fake_trex: FakeTrex) -> None:
             "params_hash": "<masked>",
             "phase": "convert",
             "recorded_output": (
-                "_tracking/trex-convert/trex-convert.0.2-66a0875bb3/uid-vid1/"
+                "_tracking/trex-convert/trex-convert.0.2-a61cd00fa2/uid-vid1/"
                 "conversion.pv"
             ),
             "run_id": "<run>",
@@ -398,7 +398,7 @@ def test_trex_gates_its_two_phases_on_different_parameter_subsets(
     """
     import mosaic.tracking.trex.dataset_runs as trex_runs
 
-    run_id = trex_runs.run_trex(ds, TrexParams())
+    run_id = trex_runs.run_trex(ds, TrexParams(detect_type="background_subtraction"))
     seq_dir = trex_runs.trex_run_root(ds, run_id) / "vid1"
 
     convert = json.loads((seq_dir / ".mosaic-convert.json").read_text())
@@ -442,7 +442,7 @@ def test_an_extra_trex_column_survives_into_the_tracks_table(
         ),
     )
 
-    run_id = trex_runs.run_trex(ds, TrexParams())
+    run_id = trex_runs.run_trex(ds, TrexParams(detect_type="background_subtraction"))
 
     table = pd.read_parquet(next(ds.get_root("tracks").rglob("*.parquet")))
     assert "tracklet_id" in table.columns, "an extra TREx field was dropped"
@@ -526,7 +526,11 @@ def test_a_lost_entry_is_recorded_and_the_others_still_publish(
     _add_second_entry(ds)
     _ = _trex_failing_for(monkeypatch, {"vid1"})
 
-    _ = trex_runs.run_trex(ds, TrexParams(), execution_id="exec-partial")
+    _ = trex_runs.run_trex(
+        ds,
+        TrexParams(detect_type="background_subtraction"),
+        execution_id="exec-partial",
+    )
 
     snapshot = _snapshot_for(ds, "exec-partial")
     assert snapshot["entries_failed"] == 1
@@ -564,7 +568,11 @@ def test_the_lost_entry_keeps_its_row_so_a_rerun_can_adopt_it(
     _add_second_entry(ds)
     _ = _trex_failing_for(monkeypatch, {"vid1"})
 
-    _ = trex_runs.run_trex(ds, TrexParams(), execution_id="exec-keeps-row")
+    _ = trex_runs.run_trex(
+        ds,
+        TrexParams(detect_type="background_subtraction"),
+        execution_id="exec-keeps-row",
+    )
 
     listed = trex_runs.list_trex_runs(ds)
     assert set(listed["sequence"]) == {"vid1", "vid2"}
@@ -580,7 +588,9 @@ def test_the_run_log_names_the_entry_and_the_error(
     _add_second_entry(ds)
     _ = _trex_failing_for(monkeypatch, {"vid1"})
 
-    _ = trex_runs.run_trex(ds, TrexParams(), execution_id="exec-named")
+    _ = trex_runs.run_trex(
+        ds, TrexParams(detect_type="background_subtraction"), execution_id="exec-named"
+    )
 
     log_path = run_log_dir(ds.base_dir) / "exec-named.jsonl"
     events = [json.loads(line) for line in log_path.read_text().splitlines() if line]
@@ -606,7 +616,11 @@ def test_losing_every_entry_raises_instead_of_reporting_success(
     _ = _trex_failing_for(monkeypatch, {"vid1", "vid2"})
 
     with pytest.raises(AllEntriesFailed, match="produced no tracks"):
-        _ = trex_runs.run_trex(ds, TrexParams(), execution_id="exec-all-lost")
+        _ = trex_runs.run_trex(
+            ds,
+            TrexParams(detect_type="background_subtraction"),
+            execution_id="exec-all-lost",
+        )
 
 
 def test_the_tracking_rows_survive_the_all_lost_raise(
@@ -620,7 +634,11 @@ def test_the_tracking_rows_survive_the_all_lost_raise(
     _ = _trex_failing_for(monkeypatch, {"vid1", "vid2"})
 
     with pytest.raises(AllEntriesFailed):
-        _ = trex_runs.run_trex(ds, TrexParams(), execution_id="exec-rows-survive")
+        _ = trex_runs.run_trex(
+            ds,
+            TrexParams(detect_type="background_subtraction"),
+            execution_id="exec-rows-survive",
+        )
 
     listed = trex_runs.list_trex_runs(ds)
     assert set(listed["sequence"]) == {"vid1", "vid2"}
@@ -640,7 +658,9 @@ def test_not_converting_to_tracks_is_not_a_failure(
     _ = _trex_failing_for(monkeypatch, {"vid1", "vid2"})
 
     _ = trex_runs.run_trex(
-        ds, TrexParams(convert_to_tracks=False), execution_id="exec-no-bridge"
+        ds,
+        TrexParams(detect_type="background_subtraction", convert_to_tracks=False),
+        execution_id="exec-no-bridge",
     )
 
     assert _snapshot_for(ds, "exec-no-bridge")["entries_failed"] == 0
@@ -667,7 +687,9 @@ def test_an_entry_with_no_detections_is_a_success_not_a_loss(
         lambda *_args, **_kwargs: BridgeCounts(n_rows=0, n_ids=0),
     )
 
-    _ = trex_runs.run_trex(ds, TrexParams(), execution_id="exec-empty")
+    _ = trex_runs.run_trex(
+        ds, TrexParams(detect_type="background_subtraction"), execution_id="exec-empty"
+    )
 
     assert _snapshot_for(ds, "exec-empty")["entries_failed"] == 0
     # A published table of zero rows is still a published entry: the count is of
@@ -689,7 +711,9 @@ def test_a_tracker_records_how_many_entries_it_published(
     _add_second_entry(ds)
     _ = install_fake_trex(monkeypatch)
 
-    _ = trex_runs.run_trex(ds, TrexParams(), execution_id="exec-two")
+    _ = trex_runs.run_trex(
+        ds, TrexParams(detect_type="background_subtraction"), execution_id="exec-two"
+    )
 
     snapshot = _snapshot_for(ds, "exec-two")
     assert snapshot["entries_written"] == 2
@@ -742,7 +766,7 @@ def test_a_republish_rebuilds_the_table_without_running_trex(
     from mosaic.core.pipeline.tracks_index import read_tracks_index
     from mosaic.tracking import register_ops
 
-    run_id = trex_runs.run_trex(ds, TrexParams())
+    run_id = trex_runs.run_trex(ds, TrexParams(detect_type="background_subtraction"))
     table_path = next(ds.get_root("tracks").rglob("*.parquet"))
     assert "tracklet_start" not in pd.read_parquet(table_path).columns
     _add_tracklet_bounds(_entry_dir(ds, run_id) / "data" / "conversion_fish0.npz")
@@ -750,7 +774,11 @@ def test_a_republish_rebuilds_the_table_without_running_trex(
     register_ops()
 
     republished = run_op(
-        ds, "trex", TrexParams(), republish=True, execution_id="exec-republish"
+        ds,
+        "trex",
+        TrexParams(detect_type="background_subtraction"),
+        republish=True,
+        execution_id="exec-republish",
     )
 
     assert republished == run_id
@@ -778,13 +806,16 @@ def test_a_republish_over_a_swept_entry_refuses_and_leaves_nothing(
     from mosaic.core.pipeline.run import AllEntriesFailed
     from mosaic.core.pipeline.run_log import run_log_dir
 
-    run_id = trex_runs.run_trex(ds, TrexParams())
+    run_id = trex_runs.run_trex(ds, TrexParams(detect_type="background_subtraction"))
     shutil.rmtree(_entry_dir(ds, run_id))
     _trex_that_must_not_run(monkeypatch)
 
     with pytest.raises(AllEntriesFailed):
         _ = trex_runs.run_trex(
-            ds, TrexParams(), republish=True, execution_id="exec-swept"
+            ds,
+            TrexParams(detect_type="background_subtraction"),
+            republish=True,
+            execution_id="exec-swept",
         )
 
     assert not _entry_dir(ds, run_id).exists()
@@ -803,19 +834,27 @@ def test_a_republish_whose_export_is_gone_refuses(
     import mosaic.tracking.trex.dataset_runs as trex_runs
     from mosaic.core.pipeline.run import AllEntriesFailed
 
-    run_id = trex_runs.run_trex(ds, TrexParams())
+    run_id = trex_runs.run_trex(ds, TrexParams(detect_type="background_subtraction"))
     shutil.rmtree(_entry_dir(ds, run_id) / "data")
     _trex_that_must_not_run(monkeypatch)
 
     with pytest.raises(AllEntriesFailed):
-        _ = trex_runs.run_trex(ds, TrexParams(), republish=True)
+        _ = trex_runs.run_trex(
+            ds, TrexParams(detect_type="background_subtraction"), republish=True
+        )
 
     assert (_entry_dir(ds, run_id) / ".mosaic-track.json").exists()
 
 
 @pytest.mark.parametrize(
     ("params", "overwrite"),
-    [(TrexParams(), True), (TrexParams(convert_to_tracks=False), False)],
+    [
+        (TrexParams(detect_type="background_subtraction"), True),
+        (
+            TrexParams(detect_type="background_subtraction", convert_to_tracks=False),
+            False,
+        ),
+    ],
     ids=["with-overwrite", "without-tracks"],
 )
 def test_a_republish_refuses_what_contradicts_it(

@@ -18,9 +18,9 @@ body centre in ``X``. A feature reading ``X`` across trackers was comparing a
 head to a centroid.
 
 The factor is read from the file rather than from mosaic's own parameter,
-because they are not the same number: TRex substitutes
-``meta_real_width / video_width`` when the setting is unset, and extra settings
-can override it without reaching mosaic. What TRex writes is what TRex applied.
+because they are not the same number: TRex may apply another value than the one
+it is given, and extra settings can override it without reaching mosaic. What
+TRex writes is what TRex applied.
 """
 
 from __future__ import annotations

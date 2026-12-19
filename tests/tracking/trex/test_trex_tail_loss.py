@@ -131,7 +131,7 @@ def _tracked(
     _index_clip(ds, filename, video_uuid="uid-vid1")
     trex = install_fake_trex(monkeypatch)
     trex.npz_frames, trex.pv_frames = 20, read
-    _ = trex_runs.run_trex(ds, TrexParams())
+    _ = trex_runs.run_trex(ds, TrexParams(detect_type="background_subtraction"))
     return ds
 
 
@@ -362,7 +362,7 @@ def _tracked_clips(
     monkeypatch.setattr(trex_runs, "TREX_TRACK_VERSION", version)
     trex = install_fake_trex(monkeypatch)
     trex.npz_frames, trex.pv_frames = 20, max(clips.values()) * _FRAMES - 2
-    _ = trex_runs.run_trex(ds, TrexParams())
+    _ = trex_runs.run_trex(ds, TrexParams(detect_type="background_subtraction"))
     for pv in ds.get_root("trex-convert").rglob("*.pv"):
         pv.unlink()
     return ds
@@ -528,7 +528,9 @@ def test_a_conversion_short_within_the_declared_tail_is_a_tail_loss(
     trex.npz_frames, trex.pv_frames = 280, 300 - tail
     index_session(ds, "c0.mp4", frame_count=300)
 
-    _ = trex_runs.run_trex(ds, TrexParams(), scope_over(("", "sess")))
+    _ = trex_runs.run_trex(
+        ds, TrexParams(detect_type="background_subtraction"), scope_over(("", "sess"))
+    )
 
     assert ds.frame_axis_mismatches() == ()
     (found,) = ds.frame_tail_shortfalls()
@@ -548,7 +550,9 @@ def test_a_conversion_short_beyond_the_declared_tail_is_a_mismatch(
     trex.npz_frames, trex.pv_frames = 280, 299 - tail
     index_session(ds, "c0.mp4", frame_count=300)
 
-    _ = trex_runs.run_trex(ds, TrexParams(), scope_over(("", "sess")))
+    _ = trex_runs.run_trex(
+        ds, TrexParams(detect_type="background_subtraction"), scope_over(("", "sess"))
+    )
 
     assert ds.frame_tail_shortfalls() == ()
     (found,) = ds.frame_axis_mismatches()

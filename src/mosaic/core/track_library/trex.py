@@ -22,8 +22,8 @@ divides the cm-bearing columns back out.
 **The factor is read from the file, never from mosaic's own settings.** TRex
 writes ``cm_per_pixel`` into every exported ``.npz`` (``Export.cpp``), and what
 it writes is the value it *applied*. mosaic's op parameter is only what mosaic
-*passed*: TRex substitutes ``meta_real_width / video_width`` when the setting is
-zero or unset, and extra settings can override it without reaching mosaic at all.
+*passed*: TRex may apply another value than the one it is given, and extra
+settings can override it without reaching mosaic at all.
 Unscaling by the parameter would be a silent constant-factor error on any video
 carrying a real-world width. Reading it from the file also keeps the conversion
 deterministic in the only sense that matters here -- same bytes, same table --
