@@ -336,6 +336,8 @@ PREPARED_DATASET_FAMILY = register_row_family(
     PreparedDatasetIndexRow,
     dedup_keys=["run_id"],
     adopt=_adopt_prepared_dataset_columns,
+    per_entry=False,
+    per_camera=False,
 )
 
 

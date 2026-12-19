@@ -185,7 +185,7 @@ class TracksRawRow(SchemaRowBase):
     companions: str = ""
 
 
-TRACKS_RAW_FAMILY = register_row_family(TracksRawRow)
+TRACKS_RAW_FAMILY = register_row_family(TracksRawRow, per_entry=False, per_camera=False)
 """The row family of the raw tracks index, which a rows file's digest record names."""
 
 

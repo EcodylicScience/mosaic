@@ -119,7 +119,7 @@ class LitposeIndexRow(TrackerRunRowBase):
     csv_path: str = ""
 
 
-_ = register_tracker_family(LitposeIndexRow)
+_ = register_tracker_family(LitposeIndexRow, per_entry=True)
 
 
 def litpose_index(path: Path) -> IndexCSV[LitposeIndexRow]:

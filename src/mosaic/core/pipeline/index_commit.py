@@ -831,7 +831,7 @@ def _hold_for_job[V](
         )
         raise DirectIndexWriteRefused(msg)
     require_sidecar_records(listed, where=f"the write of {path}")
-    relative = _relative_to(base_dir, path)
+    relative = index_from_root(base_dir, path)
     held.extend(with_index(record, relative) for record in listed)
     return built.value
 
@@ -879,13 +879,16 @@ def _record_attempt_write[V](
             "updating or finishing rows, and the rest is written outside an attempt"
         )
         raise DirectIndexWriteRefused(msg)
-    relative = _relative_to(recorder.base_dir, path)
+    relative = index_from_root(recorder.base_dir, path)
     recorder.record([with_index(record, relative) for record in named])
     return built.value
 
 
-def _relative_to(base_dir: Path, path: Path) -> str:
-    """*path* named from *base_dir* as a POSIX path.
+def index_from_root(base_dir: Path, path: Path) -> str:
+    """The index *path* named from the dataset root *base_dir* as a POSIX path.
+
+    A rows file names an index this way, and the commit judges the pairs a
+    ``run_id`` event declares against those names.
 
     Raises:
         DirectIndexWriteRefused: *path* is not under *base_dir*, resolved or not.

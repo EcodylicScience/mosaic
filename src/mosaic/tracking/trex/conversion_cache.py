@@ -166,7 +166,7 @@ def conversion_index_path(ds: Dataset) -> Path:
     return tracker_index_path(ds, CONVERT_KIND)
 
 
-_ = register_tracker_family(ConversionIndexRow)
+_ = register_tracker_family(ConversionIndexRow, per_entry=False)
 
 
 def conversion_index(path: Path) -> IndexCSV[ConversionIndexRow]:

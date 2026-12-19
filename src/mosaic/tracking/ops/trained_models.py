@@ -132,6 +132,8 @@ TRAINED_MODEL_FAMILY = register_row_family(
     TrainedModelIndexRow,
     dedup_keys=["run_id"],
     adopt=adopt_trained_model_columns,
+    per_entry=False,
+    per_camera=False,
 )
 
 

@@ -109,7 +109,7 @@ class FenceRow(RunIndexRowBase):
     key: str = ""
 
 
-_ = register_row_family(FenceRow, dedup_keys=["key"])
+_ = register_row_family(FenceRow, dedup_keys=["key"], per_entry=False, per_camera=False)
 
 
 @dataclass(frozen=True, slots=True)

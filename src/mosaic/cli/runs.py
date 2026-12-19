@@ -19,10 +19,12 @@ they name, or takes an index that a writer outside the generation fence replaced
 is a write verb: it opens the dataset for writing and holds the shared dataset lock
 through the commit. It exits 0 when the commit finished, with or without dropped
 entries, and when another commit of the batch holds the claim. It exits with the
-refusal code when the commit ended ``failed``, and names the reason. A batch whose
-commit run-log already ended ``finished`` is not committed again: the verb reports it
-finished and writes nothing when every rows file it is asked for is applied, and
-refuses with ``batch_committed``, naming the attempts, when one is not.
+refusal code when the commit ended ``failed``, and names the reason. A batch of several
+attempts, an array of tasks, or a batch named other than its one attempt owes a record
+of its entries, and its commit exits 65 with ``expected_entries_missing`` when it has
+none. A batch whose commit run-log already ended ``finished`` is not committed again:
+the verb reports it finished and writes nothing when every rows file it is asked for is
+applied, and refuses with ``batch_committed``, naming the attempts, when one is not.
 ``--leave-out`` then records such a file as left out of the finished commit, which
 ``reconcile`` skips. It resumes the commit of an attempt that committed its own rows
 when it ended (``mosaic run --rows-batch`` with the attempt's own execution id) and
@@ -280,7 +282,8 @@ def commit_rows(
             "naming the missing tasks and commits nothing. Run a missing task "
             "again under the batch, with MOSAIC_ROWS_BATCH set to the batch and "
             "MOSAIC_ROWS_TASK to the task's index (or mosaic run --rows-batch), "
-            "and run the same command again.",
+            "and run the same command again. A record of the batch's expected "
+            "entries that names a task outside 0 to N-1 fails the commit.",
         ),
     ] = None,
     leave_out: Annotated[
@@ -320,11 +323,15 @@ def commit_rows(
     as failed entries and read ``partial``, or that another commit of the batch
     holds the claim and this call did nothing. A commit that could not finish
     exits 65 with its reason, ``rows_not_visible`` or ``tasks_missing``, and the same
-    command run again continues. A commit that already finished is not run again: it
-    exits 0 when every rows file asked for is applied, and exits 65 with
-    ``batch_committed`` naming the attempts whose rows file it did not apply, whose
-    work is run again under a new batch. ``--leave-out`` records such a rows file as
-    left out of the finished commit, and exits 2 for a file that it cannot leave out.
+    command run again continues. A batch of several attempts, an array of tasks, and
+    a batch named other than its one attempt owe a record of the entries they expect:
+    without one the commit exits 65 with ``expected_entries_missing``, applies
+    nothing, and runs again once ``mosaic runs expect`` has written the record. A
+    commit that already finished is not run again: it exits 0 when every rows file
+    asked for is applied, and exits 65 with ``batch_committed`` naming the attempts
+    whose rows file it did not apply, whose work is run again under a new batch.
+    ``--leave-out`` records such a rows file as left out of the finished commit, and
+    exits 2 for a file that it cannot leave out.
     """
     manifest = _manifest_of(ctx, manifest)
     if leave_out is not None:
@@ -617,7 +624,7 @@ def _commit_batch(
 def _commit_payload(outcome: CommitOutcome) -> dict[str, object]:
     """The JSON object that the verb prints for a commit that did not fail."""
     from mosaic.core.pipeline.commit import entry_label
-    from mosaic.runlog import attempt_outcome
+    from mosaic.runlog import attempt_outcome, dropped_entry_fields
 
     head: dict[str, object] = {
         "batch": outcome.batch,
@@ -632,10 +639,7 @@ def _commit_payload(outcome: CommitOutcome) -> dict[str, object]:
         "attempts": list(outcome.attempts),
         "generations": dict(outcome.generations),
         "failed_entries": labels,
-        "entries_dropped": [
-            {"index": item.index, "run_id": item.run_id, "entry": list(item.entry)}
-            for item in outcome.entries_dropped
-        ],
+        "entries_dropped": dropped_entry_fields(outcome.entries_dropped),
         "files_left_out": list(outcome.files_left_out),
     }
 

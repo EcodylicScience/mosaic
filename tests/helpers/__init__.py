@@ -118,8 +118,9 @@ What lives where:
   file and a run-log, ended by the attempt itself, by a launcher or by nothing) and
   leaves the zero-filled gap of a network mount in one of their lines.
 - ``commits`` runs the commit of a batch, over named attempts or over its tasks, on a
-  stepped clock, kills it at one operation of its view, holds the claim on a batch's
-  commit as another host's process, and writes a commit run-log event by event.
+  stepped clock, writes the batch's expected record from its attempts first, kills the
+  commit at one operation of its view, holds the claim on a batch's commit as another
+  host's process, and writes a commit run-log event by event.
 - ``entry_rows`` holds the row families of an index that names entries (by group and
   sequence, by camera too, and with a key-collision check) and the records that
   append, finish and drop them.
@@ -792,6 +793,10 @@ from tests.helpers.batch_attempts import (
     Ending,
     WrittenAttempt,
     WrittenProcess,
+    entry_end_line,
+    entry_error_line,
+    entry_start_line,
+    run_id_line,
     started_line,
     write_attempt,
     write_process,
@@ -804,6 +809,9 @@ from tests.helpers.commits import (
     commit,
     commit_expecting,
     execution_id,
+    expect_attempted_entries,
+    expect_entries,
+    expected_record_path,
     hold_commit_claim,
     kill_at,
     write_commit_log,
@@ -822,6 +830,7 @@ from tests.helpers.entry_rows import (
     entry_append,
     entry_drop,
     entry_finish,
+    write_cameras,
 )
 from tests.helpers.conversion_races import (
     before_the_move,
@@ -1083,6 +1092,7 @@ from tests.helpers.stand_in_features import (
     FittingFeature,
     FittingRevisionReader,
     HOLD_DIRECTORY_VARIABLE,
+    GlobalFeature,
     HoldsBC,
     HoldsUntilReleased,
     LABELS_CLASSIFIER_STEP,
@@ -1338,6 +1348,13 @@ __all__ = [
     "Ran",
     "commit",
     "commit_expecting",
+    "entry_end_line",
+    "entry_error_line",
+    "entry_start_line",
+    "expect_attempted_entries",
+    "expect_entries",
+    "expected_record_path",
+    "run_id_line",
     "event_set",
     "execution_id",
     "hold_commit_claim",
@@ -1373,6 +1390,7 @@ __all__ = [
     "entry_append",
     "entry_drop",
     "entry_finish",
+    "write_cameras",
     "LONG_AGO",
     "Ending",
     "WrittenAttempt",
@@ -1598,6 +1616,7 @@ __all__ = [
     "LineChildren",
     "PoolCallEnd",
     "LitposeSnippetRun",
+    "GlobalFeature",
     "LossyFeature",
     "MediaDeclarer",
     "MOUSE",

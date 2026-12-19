@@ -198,6 +198,13 @@ class RowFamily(Generic[R_co]):
             imports this module (:func:`post_commit_hook`).
         refuses_key_collision: Whether two entries whose keys name one file may not
             both row the index. A commit applies neither row of such a collision.
+        per_entry: Whether a run writes one row per entry of the dataset, keyed by
+            run, group and sequence, so that a commit owes each expected entry a row
+            in the index. ``False`` for an index of one row per run, one of rows no
+            run owns, and one whose rows do not name an entry.
+        per_camera: Whether those rows are keyed by camera as well, so that a commit
+            owes each camera of an expected entry a row. Only a ``per_entry`` family
+            declares it.
         schema: The ``{column: pandas dtype}`` of the row class.
     """
 
@@ -208,6 +215,8 @@ class RowFamily(Generic[R_co]):
     post_commit: PostCommitHook | None = None
     post_commit_module: str | None = None
     refuses_key_collision: bool = False
+    per_entry: bool = False
+    per_camera: bool = False
     schema: Mapping[str, str] = field(init=False)
     string_dtypes: Mapping[str, type[str]] = field(init=False)
 
@@ -291,12 +300,18 @@ _FAMILIES: dict[str, RowFamily[object]] = {}
 def register_row_family[R](
     row_cls: type[R],
     *,
+    per_entry: bool,
+    per_camera: bool,
     dedup_keys: Sequence[str] | None = None,
     adopt: Callable[[pd.DataFrame], pd.DataFrame] | None = None,
     post_commit_module: str | None = None,
     refuses_key_collision: bool = False,
 ) -> RowFamily[R]:
     """Register the family of *row_cls* under the class's name and return it.
+
+    *per_entry* and *per_camera* say how a commit judges the index's rows
+    (:attr:`RowFamily.per_entry`, :attr:`RowFamily.per_camera`). A family declares
+    both, so that a new one cannot leave the question unasked.
 
     *post_commit_module* names the module that calls :func:`register_post_commit`
     for the family when it is imported. A family whose hook lives in a module that
@@ -328,9 +343,16 @@ def register_row_family[R](
         adopt=adopt,
         post_commit_module=post_commit_module,
         refuses_key_collision=refuses_key_collision,
+        per_entry=per_entry,
+        per_camera=per_camera,
     )
     _FAMILIES[family.name] = family
     return family
+
+
+def registered_families() -> tuple[RowFamily[object], ...]:
+    """Every registered family, in the order of their names."""
+    return tuple(family for _, family in sorted(_FAMILIES.items()))
 
 
 def _registered(row_cls: type[object]) -> RowFamily[object]:
@@ -371,6 +393,8 @@ def family_of[R](row_cls: type[R]) -> RowFamily[R]:
         post_commit=known.post_commit,
         post_commit_module=known.post_commit_module,
         refuses_key_collision=known.refuses_key_collision,
+        per_entry=known.per_entry,
+        per_camera=known.per_camera,
     )
 
 

@@ -302,6 +302,8 @@ LABEL_SERIES_INDEX_COLUMNS: Final[tuple[str, ...]] = (
 LABEL_SERIES_FAMILY = register_row_family(
     LabelSeriesIndexRow,
     dedup_keys=["origin_uuid", "key", "revision"],
+    per_entry=False,
+    per_camera=False,
 )
 
 

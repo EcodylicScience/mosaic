@@ -40,23 +40,35 @@ reports the generation it read, and the build reads the records up to it
 index holds. A commit that crashed after the rename and before its report, a second
 commit that took the claim, and a build that runs again after a lost link all skip them.
 
-**Losses.** An attempt marks each entry whose row it owes as ``rowed`` in its run-log.
-Once every attempt of the batch is committed, a rowed entry that the committed index
-holds no row of, in a run the attempt's records name, is a lost row: a flush that a kill
-discarded, or a record past a torn write. The rows are those the index holds then,
-whoever applied each of them, so an attempt that a later one made good for loses
-nothing, and the last ``committed`` event and the terminal event list the losses. A
-commit that ends ``failed`` judged no attempt and lists none. An attempt that lost every
-record names its runs through the other attempts of the batch that name the same run. An
-attempt that marks entries rowed and names no run's index lists each of them with an
-empty index. A key that two entries of a family that refuses key collisions share
-commits neither row. An entry whose key a committed row of another run holds does not
-commit its own, and one whose key a committed row of its own run holds is lost with that
-row, which the commit removes: that is decided as the rows apply and listed by the
-``committed`` event of the pass. A loss is decided from the marks and the committed
-rows, never from the content of an output. The terminal event lists every one the commit
-found, each as a failed entry, so the commit ends ``finished`` and reads ``partial``
-through ``attempt_outcome``. An entry lost from several indexes is one failed entry.
+**Losses.** A batch records the entries it owes (``expected-entries.json``, read by
+:func:`~mosaic.core.pipeline.expected_entries.read_expected_entries`). Once every
+attempt of the batch is committed, the commit judges each expected entry in every pair
+``(index, run)`` that the batch names: the pairs of the records of every attempt, for
+a row family that writes one row per entry, and the pairs that every ``run_id`` event
+of every attempt declares in ``rows_in``. An entry is accounted for when the final
+index holds its row in a pair, whoever applied it, or when an attempt of the batch
+recorded it as failed (``entry_error``) or as owing no row (``no_row``). The sets are
+unions over every attempt, in any order, so an entry that one attempt failed and a retry
+rowed is rowed. Every other expected entry is listed once for each pair that lacks its
+row, with the reason the batch's run-logs give: ``row_lost`` (an attempt marked it
+``rowed``), ``interrupted`` (the last attempt to start it never ended it),
+``ended_without_row``, ``held`` (an attempt skipped it as held by another execution) or
+``not_reached``. A pair of a family keyed by camera is judged camera by camera: an
+expected entry of two names owes a row at each camera the media index lists for it,
+and is listed at each camera that lacks one, at its three names. An entry of three
+names owes its own camera. A batch that names no pair lists each with an empty index
+and the run that a ``run_id`` event names, and says so on standard error. A record of
+no tasks judges nothing. A key that two entries of a family that refuses key collisions
+share commits neither row. An entry whose key a committed row of another run holds does
+not commit its own, and one whose key a committed row of its own run holds is lost with
+that row, which the commit removes: that is decided as the rows apply, listed by the
+``committed`` event of the pass with the reason ``collision``, and not listed again for
+its missing row. A loss is decided from the record, the marks and the committed rows,
+never from the content of an output. The last ``committed`` event and the terminal event
+list the entries, and the terminal event names the count and the pairs it judged
+(``expected``). Each is a failed entry, so the commit ends ``finished`` and reads
+``partial`` through ``attempt_outcome``. An entry lost from several indexes is one
+failed entry. A commit that ends ``failed`` judged no attempt and lists none.
 
 **Finishing.** A ``finish`` record stamps ``finished_at`` once the committed index rows
 every entry it names, and is kept in the generation record's ``pending_finishes`` until
@@ -72,6 +84,16 @@ registers no hook fails the commit.
 The commit ends ``finished`` when every attempt is committed. When no attempt turned
 ready and no newer generation appeared for the visibility limit it ends ``failed`` with
 the reason ``rows_not_visible``, and a commit placed again continues.
+
+**Without a record.** A batch whose name is its only attempt's execution id is a batch
+of one: its attempt computed nothing before it wrote its rows, and its own outcome
+reports what it lost, so a batch of one without a record is judged over no entries.
+Every other batch owes a record: several attempts, an array of tasks, or one attempt
+under another name. A commit of such a batch waits for the record for the visibility
+limit, as for any other file of the batch, and when none shows refuses with
+:class:`ExpectedEntriesMissing` (``expected_entries_missing``) before it reads an
+attempt, applies nothing and names ``mosaic runs expect``. The commit that follows the
+record continues from there.
 
 **Tasks.** A bare array has no list of attempts. :func:`commit_tasks` reads the rows
 files that the batch's directory holds and groups them by the task their header names,
@@ -91,7 +113,9 @@ of a task apply in the order they started. A task still unresolved once the visi
 limit has passed without another task resolving ends the commit ``failed`` with the
 reason ``tasks_missing``, which names the tasks, and nothing is committed. A task that
 never ends on its own is run again under the same batch, and the same call continues. A
-rows file whose task is not in the array's range is :class:`TaskOutOfRange`.
+rows file whose task is not in the array's range is :class:`TaskOutOfRange`, and so is a
+record that names a task outside the range. A task in range that the record does not
+name has no expected entries.
 
 **Inline.** An attempt whose batch is its own execution id commits its rows itself, at
 its end, through :func:`commit_own_attempt`. Its terminal event is not written yet, so
@@ -138,15 +162,17 @@ import sys
 import time
 from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar, Final, Literal
 
-from mosaic.core.entry import make_entry_key, parse_entry_key
+from mosaic.core.entry import Entry, make_entry_key
+from mosaic.core.narrowing import is_object_list
 from mosaic.runlog import (
     TERMINAL_STATUSES,
     DroppedEntry,
+    Expected,
     JsonlRunLog,
     BatchCommitState,
     batch_commit_state,
@@ -158,8 +184,10 @@ from mosaic.runlog import (
     run_log_path,
 )
 
+from .arena_index import media_cameras
 from .entry_claim import RunRootHeld, claim_run_root, kept_claimed, release_entry
 from .error_kind import ClassifiedError, ErrorKind
+from .expected_entries import ExpectedEntries, read_expected_entries
 from .generations import (
     AppliedRange,
     GenerationBuild,
@@ -183,6 +211,7 @@ from .row_families import (
     apply_records_finishing,
     cell_entry,
     post_commit_hook,
+    row_family,
 )
 from .rows_file import (
     DIRECT_BATCH,
@@ -220,6 +249,7 @@ if TYPE_CHECKING:
 __all__ = [
     "BatchCommitted",
     "CommitOutcome",
+    "ExpectedEntriesMissing",
     "LeaveOutOutcome",
     "LeaveOutRefused",
     "OwnAttempt",
@@ -237,6 +267,9 @@ __all__ = [
     "leave_out_files",
     "refuse_uncommitted_rows",
 ]
+
+COLLISION: Final = "collision"
+"""The reason of an entry whose key another entry of its family shares."""
 
 CLAIM_NAME: Final = ".commit-claim"
 """The directory under a batch's rows directory that holds the commit's claim."""
@@ -311,6 +344,29 @@ class TasksMissing(Refusal, RuntimeError):
         super().__init__(message, reason="tasks_missing", detail=detail)
         self.tasks: tuple[int, ...] = tuple(tasks)
         self.files: tuple[str, ...] = tuple(files)
+
+
+class ExpectedEntriesMissing(Refusal, RuntimeError):
+    """A batch that owes a record of its expected entries holds none.
+
+    A batch of several attempts, an array of tasks, and a batch named other than its one
+    attempt each owe the record. Nothing is applied, and the commit placed again after
+    ``mosaic runs expect`` has written the record continues.
+
+    Attributes:
+        batch: The batch.
+    """
+
+    def __init__(self, batch: str) -> None:
+        super().__init__(
+            f"batch {batch} holds no record of the entries it owes, and a commit of "
+            "several attempts, of an array of tasks, or of a batch named other than "
+            "its one attempt judges its attempts against that record. Write it with "
+            f"mosaic runs expect --batch {batch} --entries FILE, and commit again",
+            reason="expected_entries_missing",
+            detail={"batch": batch},
+        )
+        self.batch: str = batch
 
 
 class RowsUncommitted(Refusal, RuntimeError):
@@ -475,11 +531,12 @@ class CommitOutcome:
         generations: The generation of each index that the batch's records reached,
             by index path from the dataset root.
         pending: The attempts that are not committed.
-        reason: ``commit_held`` for ``held``, ``rows_not_visible``, ``tasks_missing``
-            ``rows_uncommitted`` or ``batch_committed`` for a ``failed`` commit, else
-            ``None``.
-        entries_dropped: The entries that an attempt owed a row for and no committed
-            record rows, sorted, for a ``finished`` commit. A ``failed`` commit
+        reason: ``commit_held`` for ``held``, ``rows_not_visible``, ``tasks_missing``,
+            ``rows_uncommitted``, ``batch_committed`` or ``expected_entries_missing``
+            for a ``failed`` commit, else ``None``.
+        entries_dropped: The entries that the batch owes and no committed row,
+            ``entry_error`` or ``no_row`` accounts for, sorted, for a ``finished``
+            commit. A ``failed`` commit
             judged no attempt, and its run-log's ``committed`` events list only the
             key collisions its passes found.
         attempts: The attempts of a ``finished`` commit, in the order they applied.
@@ -506,6 +563,7 @@ class CommitOutcome:
             "tasks_missing",
             "rows_uncommitted",
             "batch_committed",
+            "expected_entries_missing",
         ]
         | None
     )
@@ -1026,7 +1084,7 @@ def _commit(
             ) as context:
                 try:
                     return _Commit(
-                        ds.base_dir,
+                        ds,
                         batch,
                         names,
                         tasks,
@@ -1050,6 +1108,16 @@ def _commit(
                 refusal.pending,
                 "rows_not_visible",
                 files_left_out=refusal.files_left_out,
+                refusal=refusal,
+            )
+        except ExpectedEntriesMissing as refusal:
+            return CommitOutcome(
+                batch,
+                commit_id,
+                "failed",
+                {},
+                names,
+                "expected_entries_missing",
                 refusal=refusal,
             )
         except TasksMissing as refusal:
@@ -1099,6 +1167,29 @@ class _Process:
     hidden: bool
 
 
+@dataclass(slots=True)
+class _Trail:
+    """What the run-log of one attempt says of one entry, by event.
+
+    Attributes:
+        started: An ``entry_start`` names the entry.
+        unfinished: The last event that names the entry is its ``entry_start``.
+        rowed: An ``entry_end`` marks the entry ``rowed``.
+        no_row: An ``entry_end`` says the attempt owes the entry no row.
+        failed: An ``entry_error`` names the entry.
+        held: An ``entry_end`` says another execution held the entry.
+        ended_bare: An ``entry_end`` carries none of those marks.
+    """
+
+    started: bool = False
+    unfinished: bool = False
+    rowed: bool = False
+    no_row: bool = False
+    failed: bool = False
+    held: bool = False
+    ended_bare: bool = False
+
+
 @dataclass(frozen=True, slots=True)
 class _AttemptRead:
     """What one attempt's run-log says: its processes, whether it ended, its gaps.
@@ -1107,8 +1198,10 @@ class _AttemptRead:
         processes: The processes the run-log names, in the order it names them.
         ended: Whether the attempt's last process has ended.
         skipped: The run-log lines that did not read.
-        run_id: The run the attempt named, empty when it named none.
-        rowed: The entries it ended that wrote rows.
+        run_ids: The runs its ``run_id`` events name, each once, in order.
+        declared: The ``(index, run)`` pairs those events declare in ``rows_in``,
+            each once, in order.
+        trails: What its run-log says of each entry, by the entry's label.
         finished_at: When its last terminal event was written, ``None`` for an
             attempt that wrote none or wrote an unreadable time.
     """
@@ -1116,8 +1209,9 @@ class _AttemptRead:
     processes: tuple[_Process, ...]
     ended: bool
     skipped: int
-    run_id: str
-    rowed: tuple[str, ...]
+    run_ids: tuple[str, ...]
+    declared: tuple[tuple[str, str], ...]
+    trails: Mapping[str, _Trail]
     finished_at: datetime | None = None
 
 
@@ -1145,14 +1239,20 @@ class _Ready:
     Attributes:
         execution_id: The attempt.
         files: Its rows files, in the order they apply.
-        run_id: The run its run-log names, ``""`` for none.
-        rowed: The keys of the entries it marked ``rowed``, each once, in order.
+        run_ids: The runs its run-log names, each once, in order.
+        trails: What its run-log says of each entry, by label.
+        judged: The ``(index, run)`` pairs it names: those of its records that
+            belong to a family of one row per entry, and those it declares.
+        by_camera: The judged pairs whose records belong to a family of one row per
+            camera of an entry.
     """
 
     execution_id: str
     files: tuple[_File, ...]
-    run_id: str = ""
-    rowed: tuple[str, ...] = ()
+    run_ids: tuple[str, ...] = ()
+    trails: Mapping[str, _Trail] = field(default_factory=lambda: dict[str, _Trail]())
+    judged: frozenset[tuple[str, str]] = frozenset()
+    by_camera: frozenset[tuple[str, str]] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
@@ -1301,16 +1401,18 @@ def _read_attempt(
             started.add(name)
     reported: dict[str, int] = {}
     named: list[str] = []
-    run_id = ""
-    rowed: dict[str, None] = {}
+    run_ids: dict[str, None] = {}
+    declared: dict[tuple[str, str], None] = {}
+    trails: dict[str, _Trail] = {}
     finished_at: datetime | None = None
     for record in log.records:
-        event = record.get("ev")
+        event = _text(record, "ev")
         if event == "run_id":
-            run_id = _text(record, "run_id")
-        elif event == "entry_end":
-            if record.get("rowed") is True and _text(record, "key"):
-                rowed[_text(record, "key")] = None
+            if _text(record, "run_id"):
+                run_ids[_text(record, "run_id")] = None
+            declared.update(dict.fromkeys(_declared_pairs(record)))
+        elif event in {"entry_start", "entry_end", "entry_error"}:
+            _note_entry(trails, event, record)
         elif event == "started":
             name = _text(record, "rows_file")
             if name in started and name not in named:
@@ -1342,8 +1444,57 @@ def _read_attempt(
         execution_id, log.records, now=now
     ) in {"ended", "dead"}
     return _AttemptRead(
-        processes, ended, log.skipped, run_id, tuple(rowed), finished_at
+        processes,
+        ended,
+        log.skipped,
+        tuple(run_ids),
+        tuple(declared),
+        trails,
+        finished_at,
     )
+
+
+def _declared_pairs(record: Mapping[str, object]) -> list[tuple[str, str]]:
+    """The ``(index, run)`` pairs that a ``run_id`` event declares in ``rows_in``."""
+    declared = record.get("rows_in")
+    if not is_object_list(declared):
+        return []
+    pairs: list[tuple[str, str]] = []
+    for item in declared:
+        if not is_record(item):
+            continue
+        index = _text(item, "index")
+        run_id = _text(item, "run_id")
+        if index:
+            pairs.append((index, run_id))
+    return pairs
+
+
+def _note_entry(
+    trails: dict[str, _Trail], event: str, record: Mapping[str, object]
+) -> None:
+    """Fold one ``entry_start``, ``entry_end`` or ``entry_error`` into *trails*."""
+    label = _text(record, "key")
+    if not label:
+        return
+    trail = trails.setdefault(label, _Trail())
+    if event == "entry_start":
+        trail.started = True
+        trail.unfinished = True
+        return
+    trail.unfinished = False
+    if event == "entry_error":
+        trail.failed = True
+        return
+    marks = (
+        record.get("rowed") is True,
+        bool(_text(record, "no_row")),
+        bool(_text(record, "held_by")),
+    )
+    trail.rowed = trail.rowed or marks[0]
+    trail.no_row = trail.no_row or marks[1]
+    trail.held = trail.held or marks[2]
+    trail.ended_bare = trail.ended_bare or not any(marks)
 
 
 def _files_of(path: str, taken: Sequence[RowsRecord]) -> _File:
@@ -1595,69 +1746,71 @@ def _rows_by_run(
     }
 
 
-def _widths_of(mutations: Sequence[IndexMutation]) -> dict[str, int]:
-    """The runs that *mutations* name, each with the width of the entries they give it.
+def _judges_per_entry(family: str) -> bool:
+    """Whether the commit judges the rows of the family called *family* per entry."""
+    return row_family(family).per_entry
 
-    The width is 3 when a row or an entry of the run carries a camera, else 2.
+
+def _judged_runs(mutation: IndexMutation) -> tuple[str, ...]:
+    """The runs that *mutation* names rows of one per entry in, none for other rows.
+
+    A record of a run's or a variant's parameters belongs to an index of one row per
+    entry. A record of any other kind names a run only when its family writes one row
+    per entry.
     """
-    widths: dict[str, int] = {}
-
-    def note(run_id: str, width: int) -> None:
-        widths[run_id] = max(widths.get(run_id, 2), width)
-
-    for mutation in mutations:
-        match mutation:
-            case Append(cells=cells):
-                for row in cells:
-                    note(row.get("run_id", ""), len(cell_entry(row)))
-            case Finish(run_id=run_id, entries=entries):
-                note(run_id, max((len(entry) for entry in entries or ()), default=2))
-            case DropEntries(run_id=str() as run_id, entries=entries):
-                note(run_id, max((len(entry) for entry in entries), default=2))
-            case UpdateCells(run_id=run_id):
-                note(run_id, 2)
-            case (
-                FeatureParams(run_id=run_id)
-                | VariantParams(run_id=run_id)
-                | VariantCorrection(run_id=run_id)
-            ):
-                note(run_id, 2)
-            case _:
-                pass
-    return widths
+    match mutation:
+        case Append(family=family, cells=cells) if _judges_per_entry(family):
+            return tuple(sorted({row.get("run_id", "") for row in cells}))
+        case (
+            Finish(family=family, run_id=run_id)
+            | DropEntries(family=family, run_id=str() as run_id)
+            | UpdateCells(family=family, run_id=run_id)
+        ) if _judges_per_entry(family):
+            return (run_id,)
+        case (
+            FeatureParams(run_id=run_id)
+            | VariantParams(run_id=run_id)
+            | VariantCorrection(run_id=run_id)
+        ):
+            return (run_id,)
+        case _:
+            return ()
 
 
-def _pairs_of(item: _Ready) -> dict[tuple[str, str], int]:
-    """The ``(index, run)`` that the records of *item* name, each with its entry width.
-
-    A record of parameters names a pair too, at the width of two, as it holds no row.
-    """
-    pairs: dict[tuple[str, str], int] = {}
-    for file in item.files:
-        for index, mutations in file.mutations.items():
-            for run_id, width in _widths_of(mutations).items():
-                pair = (index, run_id)
-                pairs[pair] = max(pairs.get(pair, 2), width)
-    return pairs
-
-
-def _rowed_without_an_index(batch: str, item: _Ready) -> set[DroppedEntry]:
-    """The entries of an attempt that marked entries rowed and names no index to look in.
-
-    Nothing says which index its rows went to, so each rowed entry is reported as
-    dropped with an empty index and the run the attempt names, or an empty run when it
-    names none. A commit that drops an entry reads ``partial``. The commit also says
-    on standard error that it could not check the rows.
-    """
-    print(
-        f"[commit] batch {batch}: attempt {item.execution_id} marked "
-        f"{len(item.rowed)} entries rowed and names no index, so the commit "
-        "could not check that their rows are in an index.",
-        file=sys.stderr,
-    )
+def _judged_pairs(files: Sequence[_File]) -> set[tuple[str, str]]:
+    """The ``(index, run)`` that the records of *files* name, judged per entry."""
     return {
-        DroppedEntry("", item.run_id, _entry_of_key(key, 3 if "/" in key else 2))
-        for key in item.rowed
+        (index, run_id)
+        for file in files
+        for index, mutations in file.mutations.items()
+        for mutation in mutations
+        for run_id in _judged_runs(mutation)
+    }
+
+
+def _names_cameras(mutation: IndexMutation) -> bool:
+    """Whether *mutation* changes rows of a family that writes one row per camera."""
+    match mutation:
+        case (
+            Append(family=family)
+            | Finish(family=family)
+            | DropEntries(family=family)
+            | UpdateCells(family=family)
+        ):
+            return row_family(family).per_camera
+        case _:
+            return False
+
+
+def _camera_pairs(files: Sequence[_File]) -> set[tuple[str, str]]:
+    """The ``(index, run)`` that the records of *files* name in a per-camera family."""
+    return {
+        (index, run_id)
+        for file in files
+        for index, mutations in file.mutations.items()
+        for mutation in mutations
+        if _names_cameras(mutation)
+        for run_id in _judged_runs(mutation)
     }
 
 
@@ -1667,31 +1820,42 @@ def entry_label(entry: Sequence[str]) -> str:
     return f"{key}/{entry[2]}" if len(entry) > 2 and entry[2] else key
 
 
-def _labels(rows: Collection[EntryCells]) -> frozenset[str]:
-    """The labels a producer gives the entries of *rows* in its run-log.
+def _has_row(
+    rows: Collection[EntryCells], entry: tuple[str, ...], *, by_camera: bool
+) -> bool:
+    """Whether *rows* hold a row of *entry*.
 
-    An entry is labelled by its key, and by its key and camera when it has one. Which
-    of the two a producer uses is its own. A producer that writes all of an entry's
-    rows in one record labels it by the key, and the key matches the row of any
-    camera: ``preprocess`` writes one row per entry, from its first camera, and
-    ``predict_frames`` appends the rows of every camera of an entry in one call. A
-    producer that writes the cameras of an entry one by one labels each by the key
-    and the camera, and only that camera's row holds it: frame extraction does.
+    A camera of a family keyed by camera has its own row. Any other entry has a row
+    when one of its key is held, whatever its camera.
     """
-    labels: set[str] = set()
-    for group, sequence, camera in rows:
-        key = make_entry_key(group, sequence)
-        labels.add(key)
-        if camera:
-            labels.add(f"{key}/{camera}")
-    return frozenset(labels)
+    named = tuple(entry[:2])
+    if by_camera and len(entry) > 2:
+        return (*named, entry[2]) in rows
+    return any((group, sequence) == named for group, sequence, _ in rows)
 
 
-def _entry_of_key(key: str, width: int) -> tuple[str, ...]:
-    """The entry that a run-log label names, at the width of the producer's records."""
-    name, _, camera = key.partition("/")
-    group, sequence = parse_entry_key(name)
-    return (group, sequence, camera) if width == 3 else (group, sequence)
+NOT_REACHED: Final = "not_reached"
+"""The reason of an entry that no attempt started or ended."""
+
+
+def _reason_of(trails: Sequence[_Trail]) -> str:
+    """Why an entry has no row, from what each attempt's run-log says of it.
+
+    *trails* are in the order of the commit. A mark of ``rowed`` names a lost row. An
+    entry that the last attempt to start it never ended was interrupted, one that an
+    attempt ended with no mark ended without a row, and one that an attempt skipped
+    as held by another execution is held. Any other entry was not reached.
+    """
+    if any(trail.rowed for trail in trails):
+        return "row_lost"
+    starters = [trail for trail in trails if trail.started]
+    if starters and starters[-1].unfinished:
+        return "interrupted"
+    if any(trail.ended_bare for trail in trails):
+        return "ended_without_row"
+    if any(trail.held for trail in trails):
+        return "held"
+    return NOT_REACHED
 
 
 def _dropped_order(item: DroppedEntry) -> tuple[str, str, tuple[str, ...]]:
@@ -1723,7 +1887,9 @@ def _touched(files: Sequence[_File]) -> set[tuple[str, str, str]]:
 
 def _dropped(index: str, left_out: Collection[LeftOut]) -> tuple[DroppedEntry, ...]:
     """*left_out* as the entries that *index* did not row, sorted."""
-    found = {DroppedEntry(index, item.run_id, item.entry) for item in left_out}
+    found = {
+        DroppedEntry(index, item.run_id, item.entry, COLLISION) for item in left_out
+    }
     return tuple(sorted(found, key=_dropped_order))
 
 
@@ -1765,12 +1931,17 @@ def _left_out_earlier(
     return tuple(found)
 
 
+def _task_in_range(task: str, count: int) -> bool:
+    """Whether *task* names one of the tasks ``0`` to ``count - 1`` of an array."""
+    return task.isdecimal() and int(task) < count
+
+
 class _Commit:
     """One call of :func:`commit_batch`: the passes and what they remember."""
 
     def __init__(
         self,
-        base_dir: Path,
+        ds: Dataset,
         batch: str,
         attempts: tuple[str, ...],
         tasks: int | None,
@@ -1782,7 +1953,8 @@ class _Commit:
         own: OwnAttempt | None,
     ) -> None:
         self.own = own
-        self.base_dir = base_dir
+        self.ds = ds
+        self.base_dir = ds.base_dir
         self.batch = batch
         self.attempts = attempts
         self.tasks = tasks
@@ -1806,7 +1978,10 @@ class _Commit:
         self.deferred: set[str] = set()
         self.dropped: set[DroppedEntry] = set()
         self.items: dict[str, _Ready] = {}
-        self.known: dict[tuple[str, str], int] = {}
+        self.pairs: set[tuple[str, str]] = set()
+        self.by_camera: set[tuple[str, str]] = set()
+        self.run_ids: dict[str, None] = {}
+        self.record: ExpectedEntries | None = None
 
     def run(self) -> CommitOutcome:
         """Pass until every attempt is committed.
@@ -1817,7 +1992,10 @@ class _Commit:
             TaskOutOfRange: A rows file names a task outside the array.
             RowsNotVisible: No attempt turned ready and no newer generation appeared
                 for the visibility limit.
+            ExpectedEntriesMissing: The batch owes a record of its expected entries
+                and holds none.
         """
+        self._require_record()
         if self.tasks is not None:
             self.attempts, self.left_out = self._attempts_of_tasks(self.tasks)
             if self.left_out and self.context.run_log is not None:
@@ -1875,6 +2053,50 @@ class _Commit:
             self.attempts,
             files_left_out=self.left_out,
         )
+
+    def _require_record(self) -> None:
+        """Read the batch's record, which every batch but a batch of one owes.
+
+        A batch that owes it waits for the record for the visibility limit, as the
+        commit waits for any other file of the batch. An array of tasks names no
+        attempt before its tasks resolve, so it is never a batch of one.
+
+        Raises:
+            ExpectedEntriesMissing: The batch owes a record and holds none.
+            TaskOutOfRange: An array's record names a task that is not an index below
+                the array's count.
+        """
+        owes = self.attempts != (self.batch,)
+
+        def look() -> Observation[ExpectedEntries | None]:
+            found = read_expected_entries(self.base_dir, self.batch, view=self.view)
+            return Observation(found, found is not None or not owes)
+
+        self.record = wait_until(
+            look,
+            what=f"the expected entries of batch {self.batch}",
+            progress=None,
+            directories=(self.base_dir / ".mosaic" / "rows" / self.batch,),
+            view=self.view,
+            clock=self.clock,
+            sleep=self.sleep,
+        ).value
+        if self.record is None:
+            if owes:
+                raise ExpectedEntriesMissing(self.batch)
+            return
+        if self.tasks is None or self.record.tasks is None:
+            return
+        for task in self.record.tasks:
+            if not _task_in_range(task, self.tasks):
+                msg = (
+                    f"the expected entries of batch {self.batch} name the task "
+                    f"{task!r}, and the array has the tasks 0 to {self.tasks - 1}. "
+                    "A record is never rewritten: record the array's entries under "
+                    "another batch with mosaic runs expect, or commit with the "
+                    "--expect-tasks that the record was written for"
+                )
+                raise TaskOutOfRange(msg)
 
     def _pending_attempts(self) -> tuple[str, ...]:
         """The attempts that are not committed, in the order of the commit."""
@@ -1986,7 +2208,7 @@ class _Commit:
             task = self._task_of_file(name)
             if task is None:
                 continue
-            if not task.isdecimal() or int(task) >= count:
+            if not _task_in_range(task, count):
                 msg = (
                     f"the rows file {name} of attempt {attempt} names the task "
                     f"{task!r}, and the array has the tasks 0 to {count - 1}. Run "
@@ -2049,7 +2271,7 @@ class _Commit:
             if found is None:
                 waiting = True
                 continue
-            self._note_runs(found)
+            self._note_pairs(found)
             if not waiting:
                 ready.append(found)
         by_index: dict[str, list[_File]] = {}
@@ -2102,7 +2324,7 @@ class _Commit:
         self.dropped.update(collided)
         reported = set(collided)
         if all(name in self.committed for name in self.attempts):
-            lost = self._losses_of_committed()
+            lost = self._unaccounted()
             self.dropped.update(lost)
             reported |= lost
         if names or reached or reported:
@@ -2112,58 +2334,130 @@ class _Commit:
                 )
         return changed or bool(names)
 
-    def _note_runs(self, item: _Ready) -> None:
-        """Remember the ``(index, run)`` that the records of *item* name."""
-        for pair, width in _pairs_of(item).items():
-            self.known[pair] = max(self.known.get(pair, 2), width)
+    def _note_pairs(self, item: _Ready) -> None:
+        """Remember the pairs and the runs that the run-log and records of *item* name."""
+        self.pairs.update(item.judged)
+        self.by_camera.update(item.by_camera)
+        self.run_ids.update(dict.fromkeys(item.run_ids))
 
-    def _losses_of_committed(self) -> set[DroppedEntry]:
-        """The entries that a committed attempt marked rowed and the final index lacks.
+    def _unaccounted(self) -> set[DroppedEntry]:
+        """The expected entries that no committed row or attempt accounts for.
 
-        Decided once every attempt of the batch is committed, over the rows the
-        indexes hold then, so an attempt that a later one made good for reports
-        nothing. An entry is decided for each ``(index, run)`` that the attempt's own
-        records name, a record of parameters included. An attempt with no record of
-        its own is decided for each one that another attempt of the batch named for
-        its run, and one that none names is reported by :func:`_rowed_without_an_index`.
-        A rowed key is matched by the labels of the committed rows of the run at the
-        producer's own width, so a key that carries a camera needs that camera's row
-        and one that does not is met by any camera of the entry.
+        Decided once every attempt of the batch is committed, over the rows the indexes
+        hold then, whoever applied each of them. A batch of one with no record,
+        and a record of no tasks, judge nothing. An entry that a key collision
+        already dropped from a pair is not listed again for it.
+
+        A pair of a family keyed by camera owes a row for each camera. An expected
+        entry of two names owes one for each camera the media index lists for it, and is
+        listed at each camera that lacks its row. One of three names owes its own. An
+        entry the media index lists no camera for, and any entry of another family, is
+        met by a row of the entry. A camera is accounted for by the failure or the
+        absence of a row of its own label or of its entry's.
         """
+        if self.record is None:
+            return set()
+        entries = sorted(self.record.entries)
+        pairs = sorted(self.pairs) if entries else []
+        self.context.entries_expected(Expected(len(entries), tuple(pairs)))
+        trails = self._trails_by_label()
+        accounted = {
+            label
+            for label, found in trails.items()
+            if any(trail.failed or trail.no_row for trail in found)
+        }
+        if not pairs:
+            return self._without_an_index(
+                [
+                    (entry, _reason_of(self._trails_of(trails, entry)))
+                    for entry in entries
+                    if not self._accounted(accounted, entry)
+                ]
+            )
+        collided = {(item.index, item.run_id, item.entry) for item in self.dropped}
         wanted: dict[str, set[str]] = {}
-        planned: list[tuple[_Ready, dict[tuple[str, str], int]]] = []
-        lost: set[DroppedEntry] = set()
-        for name in self.attempts:
-            item = self.items[name]
-            if not item.rowed:
-                continue
-            pairs = {
-                pair: max(width, self.known.get(pair, 2))
-                for pair, width in _pairs_of(item).items()
-            } or {
-                pair: width
-                for pair, width in self.known.items()
-                if pair[1] == item.run_id
-            }
-            if not pairs:
-                lost.update(_rowed_without_an_index(self.batch, item))
-                continue
-            planned.append((item, pairs))
-            for index, run_id in pairs:
-                wanted.setdefault(index, set()).add(run_id)
+        for index, run_id in pairs:
+            wanted.setdefault(index, set()).add(run_id)
         held = {
             index: _rows_by_run(self._committed_rows(index), runs)
             for index, runs in sorted(wanted.items())
         }
-        for item, pairs in planned:
-            for (index, run_id), width in sorted(pairs.items()):
-                labels = _labels(held[index][run_id])
-                lost.update(
-                    DroppedEntry(index, run_id, _entry_of_key(key, width))
-                    for key in item.rowed
-                    if key not in labels
-                )
+        cameras = media_cameras(self.ds) if self.by_camera else {}
+        lost: set[DroppedEntry] = set()
+        for index, run_id in pairs:
+            rows = held[index][run_id]
+            by_camera = (index, run_id) in self.by_camera
+            for entry in entries:
+                for owed in self._owed(entry, cameras if by_camera else None):
+                    if (
+                        self._accounted(accounted, owed)
+                        or (index, run_id, owed) in collided
+                        or (index, run_id, entry) in collided
+                        or _has_row(rows, owed, by_camera=by_camera)
+                    ):
+                        continue
+                    reason = _reason_of(self._trails_of(trails, owed))
+                    lost.add(DroppedEntry(index, run_id, owed, reason))
         return lost
+
+    @staticmethod
+    def _owed(
+        entry: tuple[str, ...], cameras: Mapping[Entry, set[str]] | None
+    ) -> list[tuple[str, ...]]:
+        """The entries that *entry* owes a row of in a pair.
+
+        With *cameras*, the cameras of the pair's family: an entry of two names is the
+        entry at each camera the media index lists for it, or itself when it lists
+        none. Without, or for an entry that names its camera, the entry itself.
+        """
+        named = tuple(entry[:2])
+        if cameras is None or len(entry) > 2 or len(named) < 2:
+            return [entry]
+        names = sorted(name for name in cameras.get((named[0], named[1]), ()) if name)
+        return [(*entry, name) for name in names] or [entry]
+
+    @staticmethod
+    def _accounted(accounted: Collection[str], entry: tuple[str, ...]) -> bool:
+        """Whether an attempt recorded *entry*, or the entry whose camera it is."""
+        return (
+            entry_label(entry) in accounted
+            or make_entry_key(entry[0], entry[1]) in accounted
+        )
+
+    @staticmethod
+    def _trails_of(
+        trails: Mapping[str, Sequence[_Trail]], entry: tuple[str, ...]
+    ) -> Sequence[_Trail]:
+        """What the run-logs say of *entry*: of its camera, else of its entry."""
+        return trails.get(entry_label(entry)) or trails.get(
+            make_entry_key(entry[0], entry[1]), []
+        )
+
+    def _trails_by_label(self) -> dict[str, list[_Trail]]:
+        """What each attempt's run-log says of each entry, in the order of the commit."""
+        found: dict[str, list[_Trail]] = {}
+        for name in self.attempts:
+            for label, trail in self.items[name].trails.items():
+                found.setdefault(label, []).append(trail)
+        return found
+
+    def _without_an_index(
+        self, pending: Sequence[tuple[tuple[str, ...], str]]
+    ) -> set[DroppedEntry]:
+        """The entries listed when no attempt named an index to look in.
+
+        Each carries the run that the batch's first ``run_id`` event names, or none.
+        The commit says on standard error that it could not look in an index.
+        """
+        if pending:
+            print(
+                f"[commit] batch {self.batch}: no attempt named an index that its "
+                f"entries are rowed in, so the commit could not look in an index for "
+                f"the rows of {len(pending)} expected entries.",
+                file=sys.stderr,
+            )
+        run_id = next(iter(self.run_ids), "")
+        return {DroppedEntry("", run_id, entry, reason) for entry, reason in pending}
 
     def _committed_rows(self, index: str) -> pd.DataFrame:
         """The rows of *index* once it holds the generation this commit reached."""
@@ -2216,7 +2510,15 @@ class _Commit:
             path, records = taken
             if records:
                 files.append(_files_of(path, records))
-        return _Ready(name, tuple(files), read.run_id, read.rowed)
+        judged = _judged_pairs(files) | set(read.declared)
+        return _Ready(
+            name,
+            tuple(files),
+            read.run_ids,
+            read.trails,
+            frozenset(judged),
+            frozenset(_camera_pairs(files)),
+        )
 
     def _taken(
         self, attempt: str, process: _Process, skipped: int, waited: bool, limit: float

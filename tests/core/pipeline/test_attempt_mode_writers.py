@@ -15,7 +15,6 @@ import json
 from collections.abc import Sequence
 from contextlib import AbstractContextManager
 from pathlib import Path
-from typing import ClassVar
 
 import numpy as np
 import pandas as pd
@@ -55,7 +54,6 @@ from mosaic.core.pipeline.tracks_index import (
     tracks_index_path,
     write_tracks_rows,
 )
-from mosaic.core.pipeline.types import InputRequire, Inputs, Result
 from mosaic.core.scope import Scope
 from mosaic.core.track_converter import ensure_track_converters_registered
 from tests.helpers import (
@@ -63,7 +61,7 @@ from tests.helpers import (
     tracks_raw_index_path,
     SLEAP_FORMAT,
     LossyFeature,
-    PlainFeature,
+    GlobalFeature,
     add_media_variant,
     add_track_sequences,
     queued_conversion,
@@ -410,27 +408,13 @@ def test_a_recorded_finish_carries_its_time(tmp_path: Path, batch: str) -> None:
     assert pd.Timestamp(finish.at).year >= 2026
 
 
-class _NoInputs(Inputs[Result]):
-    _require: ClassVar[InputRequire] = "empty"
-
-
-class _GlobalFeature(PlainFeature):
-    """A feature without pipeline inputs: it writes one row for the whole run."""
-
-    name = "prov-global"
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.inputs = _NoInputs(())
-
-
 def test_a_run_of_one_row_per_run_records_a_whole_run_finish(
     tmp_path: Path, batch: str
 ) -> None:
     ds = make_dataset(tmp_path)
     add_track_sequences(ds, ("g", "a"))
 
-    result = ds.run_feature(_GlobalFeature())
+    result = ds.run_feature(GlobalFeature())
 
     (finish,) = _finishes(ds)
     assert finish.run_id == result.run_id

@@ -102,6 +102,7 @@ __all__ = [
     "BatchCommitState",
     "CommitStatus",
     "DroppedEntry",
+    "Expected",
     "NoRowReason",
     "InlineCommit",
     "EntryMeasure",
@@ -133,6 +134,7 @@ __all__ = [
     "changed_at_or_after",
     "commit_execution_id",
     "derived_execution_id",
+    "dropped_entry_fields",
     "error_fields",
     "error_summary",
     "excerpt",
@@ -1357,7 +1359,7 @@ class JsonlRunLog:
             "committed",
             attempts=list(attempts),
             generations=dict(generations),
-            entries_dropped=_dropped_fields(entries_dropped),
+            entries_dropped=dropped_entry_fields(entries_dropped),
             **fields,
         )
 
@@ -1378,6 +1380,7 @@ class JsonlRunLog:
         rows_final: Mapping[str, int] | None = None,
         entries_dropped: Sequence[DroppedEntry] = (),
         commit: InlineCommit | None = None,
+        expected: Expected | None = None,
     ) -> None:
         """Terminal: the attempt completed successfully.
 
@@ -1389,10 +1392,20 @@ class JsonlRunLog:
                 when there are some.
             commit: How the commit of the attempt's own rows ended, for an attempt
                 that is its own batch, written as ``commit`` only when given.
+            expected: What a batch's commit judged against its record, written as
+                ``expected`` only when given.
         """
         fields: dict[str, object] = {**_final_fields(rows_final, commit)}
         if entries_dropped:
-            fields["entries_dropped"] = _dropped_fields(entries_dropped)
+            fields["entries_dropped"] = dropped_entry_fields(entries_dropped)
+        if expected is not None:
+            fields["expected"] = {
+                "count": expected.count,
+                "in": [
+                    {"index": index, "run_id": run_id}
+                    for index, run_id in expected.judged
+                ],
+            }
         _ = self._write("finished", fields, end=True)
 
     def failed(
@@ -1660,7 +1673,9 @@ class JsonlRunLog:
         Args:
             entries_dropped: The entries, each as :meth:`committed` reports it.
         """
-        self._emit("parents_dropped", entries_dropped=_dropped_fields(entries_dropped))
+        self._emit(
+            "parents_dropped", entries_dropped=dropped_entry_fields(entries_dropped)
+        )
 
     def entries_written(self, count: int) -> None:
         """How many entries this attempt leaves holding a valid output row.
@@ -1930,7 +1945,7 @@ class JsonlRunLog:
         self.close()
 
 
-def _dropped_fields(
+def dropped_entry_fields(
     entries_dropped: Sequence[DroppedEntry],
 ) -> list[dict[str, object]]:
     """The ``entries_dropped`` field of an event: one object per entry."""
@@ -2375,6 +2390,20 @@ class DroppedEntry:
     run_id: str
     entry: tuple[str, ...]
     reason: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class Expected:
+    """What a batch's commit judged against the entries the batch owes.
+
+    Attributes:
+        count: The entries the batch's record names, each once.
+        judged: The ``(index, run_id)`` pairs each of them was judged in, sorted. Empty
+            when the record names no entries.
+    """
+
+    count: int
+    judged: tuple[tuple[str, str], ...]
 
 
 @dataclass(frozen=True, slots=True)

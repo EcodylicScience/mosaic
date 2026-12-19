@@ -8,6 +8,11 @@ commit run-log ``failed`` with ``rows_uncommitted``, and ``mosaic runs commit`` 
 same batch and attempt commits the rows later. A commit run-log whose last terminal
 is ``finished`` is never resumed.
 
+A producer-shaped attempt (:func:`produce`) states its entries through
+``JobContext.expect_entries``, so the commit judges them: a cancelled one, which a real
+SIGTERM ends in a child process, and a resumed one are judged against the record
+the first attempt wrote.
+
 Most tests run a real ``job_context`` with the variable naming the attempt's own id.
 The readiness of the committing attempt is tested on a stepped clock beside the
 readiness of an attempt that is not its own.
@@ -16,7 +21,9 @@ readiness of an attempt that is not its own.
 from __future__ import annotations
 
 import json
-from collections.abc import Generator, Mapping, Sequence
+import signal
+import sys
+from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,6 +35,7 @@ from typer.testing import CliRunner
 
 from mosaic.cli import app
 from mosaic.core.dataset import Dataset
+from mosaic.core.entry import make_entry_key
 from mosaic.core.pipeline import commit as commit_module
 from mosaic.core.pipeline.commit import commit_batch, commit_own_attempt
 from mosaic.core.pipeline.dataset_lock import exclusive_dataset_lock
@@ -40,11 +48,13 @@ from mosaic.core.pipeline.index_commit import (
     read_index_frame,
     write_index_file,
 )
+from mosaic.core.pipeline.expected_entries import read_expected_entries
 from mosaic.core.pipeline.index_csv import RunIndexRowBase
 from mosaic.core.pipeline.job import (
     Cancelled,
     CommitOwnAttempt,
     JobContext,
+    install_signal_handler,
     job_context,
 )
 from mosaic.core.pipeline.row_families import (
@@ -55,12 +65,14 @@ from mosaic.core.pipeline.rows_file import Append, IndexMutation, row_cells
 from mosaic.core.pipeline.visibility import OS_VIEW, VISIBILITY_LIMIT_VARIABLE
 from mosaic.runlog import (
     DroppedEntry,
+    Expected,
     InlineCommit,
     JsonlRunLog,
     attempt_outcome,
     batch_commit_state,
     commit_execution_id,
     now_iso,
+    parse_instant,
     read_run,
     run_log_dir,
 )
@@ -71,18 +83,24 @@ from mosaic.tracking.frame_extraction.selection_index import (
     selection_index_path,
     selections_kind_root,
 )
+from mosaic.version import toolkit_label
 from tests.helpers import (
+    CHILD_TIMEOUT_SECONDS,
     ENTRY_INDEX,
     Killed,
     SteppedClock,
     all_logged_events,
     entry_append,
     entry_drop,
+    expect_entries,
     entry_finish,
     execution_id,
+    expected_record_path,
     hold_commit_claim,
     make_dataset,
+    read_mounts_as_local,
     record_entry_selection,
+    signal_group_when,
     wall_clock_of,
     write_attempt,
 )
@@ -196,11 +214,16 @@ def test_the_commit_is_terminal_when_the_attempt_writes_its_terminal_event(
         rows_final: Mapping[str, int] | None = None,
         entries_dropped: Sequence[DroppedEntry] = (),
         commit: InlineCommit | None = None,
+        expected: Expected | None = None,
     ) -> None:
         if self.execution_id == ATTEMPT:
             seen.append(batch_commit_state(ds.base_dir, ATTEMPT).status)
         original(
-            self, rows_final=rows_final, entries_dropped=entries_dropped, commit=commit
+            self,
+            rows_final=rows_final,
+            entries_dropped=entries_dropped,
+            commit=commit,
+            expected=expected,
         )
 
     monkeypatch.setattr(JsonlRunLog, "finished", spy)
@@ -574,6 +597,7 @@ def test_an_attempt_outside_a_batch_writes_no_commit_field(
 def test_an_entry_the_commit_drops_is_reported_by_the_commit_and_not_the_attempt(
     ds: Dataset,
 ) -> None:
+    _ = expect_entries(ds, [("g", "a"), ("g", "b")], batch=ATTEMPT)
     with inline_job(
         ds, kind="feature", target="speed", execution_id=ATTEMPT
     ) as context:
@@ -582,12 +606,17 @@ def test_an_entry_the_commit_drops_is_reported_by_the_commit_and_not_the_attempt
         context.entry_ended(1, 2, "g__a", None, rowed=True)
         context.entry_ended(2, 2, "g__b", None, rowed=True)
 
-    lost = DroppedEntry(ENTRY_INDEX, "r1", ("g", "b"))
+    lost = DroppedEntry(ENTRY_INDEX, "r1", ("g", "b"), "row_lost")
     assert batch_commit_state(ds.base_dir, ATTEMPT).entries_dropped == (lost,)
     commit_terminal = all_logged_events(ds.base_dir, COMMIT)[-1]
     assert commit_terminal["ev"] == "finished"
     assert commit_terminal["entries_dropped"] == [
-        {"index": ENTRY_INDEX, "run_id": "r1", "entry": ["g", "b"]}
+        {
+            "index": ENTRY_INDEX,
+            "run_id": "r1",
+            "entry": ["g", "b"],
+            "reason": "row_lost",
+        }
     ]
     terminal = terminal_of(ds)
     assert terminal["commit"] == "finished"
@@ -680,7 +709,12 @@ class InlineHookedRow(RunIndexRowBase):
 
 
 HOOKED_INDEX: Final = "features/hooked/index.csv"
-_ = register_row_family(InlineHookedRow, dedup_keys=["run_id", "group", "sequence"])
+_ = register_row_family(
+    InlineHookedRow,
+    dedup_keys=["run_id", "group", "sequence"],
+    per_entry=True,
+    per_camera=False,
+)
 HOOK_LOG: list[str] = []
 """What each hook call and each step that follows it appended, in order."""
 
@@ -751,3 +785,274 @@ def test_the_selection_hook_writes_the_params_a_shared_mode_run_writes(
     expected = selections_kind_root(shared) / run_id / EXTRACT_PARAMS_FILE_NAME
     assert json.loads(expected.read_text())
     assert written.read_bytes() == expected.read_bytes()
+
+
+# --- A producer's own record ---------------------------------------------------------
+
+PRODUCED_RUN: Final = "r1"
+"""The run that :func:`produce` names."""
+
+type Scope = Sequence[tuple[str, str]]
+type BeforeEntry = Callable[[JobContext, int], None]
+
+
+def produce(
+    ds: Dataset, scope: Scope, *, before_entry: BeforeEntry | None = None
+) -> list[tuple[str, str]]:
+    """Run a producer-shaped attempt of the batch :data:`ATTEMPT` over *scope*.
+
+    The attempt names its run and the pair it rows in, states the entries *scope*
+    resolves, and computes every entry of *scope*, each with one row. The record in
+    force decides what the commit judges, so an entry the record lacks is computed
+    and judged by no one.
+
+    Args:
+        ds: The dataset.
+        scope: The entries that the attempt's scope resolves.
+        before_entry: Called with the attempt and the number of entries computed so
+            far, before each entry. It may raise to end the attempt there.
+
+    Returns:
+        The entries the attempt computed, in order.
+    """
+    computed: list[tuple[str, str]] = []
+    with inline_job(
+        ds, kind="feature", target="speed", execution_id=ATTEMPT
+    ) as context:
+        context.set_run_id(PRODUCED_RUN)
+        context.declare_rows_in([(ds.base_dir / ENTRY_INDEX, PRODUCED_RUN)])
+        assert context.expect_entries(scope) is not None
+        for entry in scope:
+            if before_entry is not None:
+                before_entry(context, len(computed))
+            record(ds, ENTRY_INDEX, entry_append([entry], run_id=PRODUCED_RUN))
+            computed.append(entry)
+            context.entry_ended(
+                len(computed), len(scope), make_entry_key(*entry), None, rowed=True
+            )
+    return computed
+
+
+def record_bytes(ds: Dataset, batch: str = ATTEMPT) -> bytes:
+    return expected_record_path(ds.base_dir, batch).read_bytes()
+
+
+def test_a_batch_of_one_writes_its_record_before_its_first_entry_and_commits_inline(
+    ds: Dataset,
+) -> None:
+    seen: list[tuple[str, ...]] = []
+
+    def first_entry_sees_the_record(_context: JobContext, computed: int) -> None:
+        found = read_expected_entries(ds.base_dir, ATTEMPT)
+        if computed == 0:
+            assert found is not None
+            seen.extend(sorted(found.entries))
+
+    _ = produce(ds, [("g", "a"), ("g", "b")], before_entry=first_entry_sees_the_record)
+
+    assert seen == [("g", "a"), ("g", "b")]
+    found = read_expected_entries(ds.base_dir, ATTEMPT)
+    assert found is not None
+    assert found.tasks == {"": (("g", "a"), ("g", "b"))}
+    assert found.written_by == toolkit_label()
+    assert terminal_of(ds)["commit"] == "finished"
+    assert sequences_of(ds) == ["a", "b"]
+    state = batch_commit_state(ds.base_dir, ATTEMPT)
+    assert (state.status, state.entries_dropped) == ("committed", ())
+    commit_terminal = all_logged_events(ds.base_dir, COMMIT)[-1]
+    assert commit_terminal["expected"] == {
+        "count": 2,
+        "in": [{"index": ENTRY_INDEX, "run_id": PRODUCED_RUN}],
+    }
+
+
+def test_an_attempt_that_is_not_its_own_batch_states_no_record(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(ROWS_BATCH_VARIABLE, "array-9001")
+
+    with inline_job(
+        ds, kind="feature", target="speed", execution_id=ATTEMPT
+    ) as context:
+        assert context.expect_entries([("g", "a")]) is None
+
+    assert read_expected_entries(ds.base_dir, "array-9001") is None
+    assert read_expected_entries(ds.base_dir, ATTEMPT) is None
+
+
+# --- A cancelled batch of one --------------------------------------------------------
+
+SCOPE_OF_FIVE: Final = (("g", "a"), ("g", "b"), ("g", "c"), ("g", "d"), ("g", "e"))
+COMPUTED_BEFORE_THE_CANCEL: Final = 2
+CANCELLED_EXIT: Final = 3
+"""The exit status of the child whose attempt raised :class:`Cancelled`."""
+CANCELLED_CHILD: Final = """
+import sys
+from tests.core.pipeline.test_inline_commit import run_until_cancelled
+run_until_cancelled(sys.argv[1:])
+"""
+
+
+def run_until_cancelled(arguments: Sequence[str]) -> None:
+    """Run :func:`produce` over :data:`SCOPE_OF_FIVE` in a child that SIGTERM cancels.
+
+    *arguments* are the dataset's manifest and the file the child creates once it
+    has computed :data:`COMPUTED_BEFORE_THE_CANCEL` entries. The child then waits on
+    its cancel token, which the handler of ``mosaic run`` sets when SIGTERM arrives,
+    and exits with :data:`CANCELLED_EXIT` once the attempt has ended as cancelled.
+    """
+    manifest, ready = arguments
+    _ = signal.signal(signal.SIGINT, signal.default_int_handler)
+    patches = pytest.MonkeyPatch()
+    read_mounts_as_local(patches)
+    ds = Dataset(manifest_path=Path(manifest)).load()
+
+    def wait_for_the_cancel(context: JobContext, computed: int) -> None:
+        if computed == COMPUTED_BEFORE_THE_CANCEL:
+            install_signal_handler(context.cancel_token)
+            Path(ready).touch()
+            if not context.cancel_token.wait(CHILD_TIMEOUT_SECONDS):
+                raise AssertionError("the attempt was never cancelled")
+        context.check_cancel()
+
+    try:
+        _ = produce(ds, SCOPE_OF_FIVE, before_entry=wait_for_the_cancel)
+    except Cancelled:
+        sys.exit(CANCELLED_EXIT)
+
+
+def test_a_batch_of_one_cancelled_after_two_of_five_drops_the_other_three(
+    ds: Dataset,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    record_property: Callable[[str, object], None],
+) -> None:
+    ready = tmp_path / "ready"
+
+    child = signal_group_when(
+        [sys.executable, "-c", CANCELLED_CHILD, str(ds.manifest_path), str(ready)],
+        ready.exists,
+        signal.SIGTERM,
+        extra_env={
+            ROWS_BATCH_VARIABLE: ATTEMPT,
+            VISIBILITY_LIMIT_VARIABLE: "0.3",
+        },
+        errors=tmp_path / "child-errors.txt",
+        waiting="the child computed two entries",
+        child_only=True,
+    )
+
+    assert child.status == CANCELLED_EXIT, child.errors
+    terminal = terminal_of(ds)
+    assert terminal["ev"] == "cancelled"
+    assert terminal["commit"] == "finished"
+    ended = parse_instant(str(terminal["t"]))
+    assert ended is not None
+    to_terminal = ended.timestamp() - child.signalled_at
+    record_property("sigterm_to_terminal_seconds", to_terminal)
+    record_property("sigterm_to_exit_seconds", child.seconds)
+    with capsys.disabled():
+        print(
+            f"\nsigterm to terminal event: {to_terminal:.3f} s, "
+            f"to exit: {child.seconds:.3f} s"
+        )
+    snapshot = read_run(run_log_dir(ds.base_dir), ATTEMPT)
+    assert snapshot is not None
+    assert snapshot["status"] == "cancelled"
+    assert sequences_of(ds) == ["a", "b"]
+    state = batch_commit_state(ds.base_dir, ATTEMPT)
+    assert state.status == "committed"
+    assert state.entries_dropped == tuple(
+        DroppedEntry(ENTRY_INDEX, PRODUCED_RUN, entry, "not_reached")
+        for entry in SCOPE_OF_FIVE[COMPUTED_BEFORE_THE_CANCEL:]
+    )
+    commit = read_run(run_log_dir(ds.base_dir), COMMIT)
+    assert commit is not None
+    assert commit["status"] == "finished"
+    assert attempt_outcome("finished", commit["entries_failed"]) == "partial"
+    assert all_logged_events(ds.base_dir, COMMIT)[-1]["expected"] == {
+        "count": 5,
+        "in": [{"index": ENTRY_INDEX, "run_id": PRODUCED_RUN}],
+    }
+
+
+@pytest.mark.parametrize(
+    ("raised", "ended"),
+    [(ValueError("a bad scope"), "failed"), (Cancelled(), "cancelled")],
+)
+def test_an_attempt_that_ends_before_its_first_entry_drops_every_entry_it_stated(
+    ds: Dataset, raised: Exception, ended: str
+) -> None:
+    def end_at_once(_context: JobContext, _computed: int) -> None:
+        raise raised
+
+    with pytest.raises(type(raised)):
+        _ = produce(ds, SCOPE_OF_FIVE[:3], before_entry=end_at_once)
+
+    assert terminal_of(ds)["ev"] == ended
+    assert terminal_of(ds)["commit"] == "finished"
+    state = batch_commit_state(ds.base_dir, ATTEMPT)
+    assert state.status == "committed"
+    assert state.entries_dropped == tuple(
+        DroppedEntry(ENTRY_INDEX, PRODUCED_RUN, entry, "not_reached")
+        for entry in SCOPE_OF_FIVE[:3]
+    )
+
+
+# --- A resumed attempt ----------------------------------------------------------------
+
+
+def test_a_resumed_attempt_adopts_the_record_and_computes_its_whole_scope(
+    ds: Dataset,
+) -> None:
+    def die_before_the_second_entry(_context: JobContext, computed: int) -> None:
+        if computed == 1:
+            raise Killed
+
+    with pytest.raises(Killed):
+        _ = produce(
+            ds,
+            [("g", "a"), ("g", "b"), ("g", "c")],
+            before_entry=die_before_the_second_entry,
+        )
+    forget_pending()
+    held = record_bytes(ds)
+    assert "finished" not in {event["ev"] for event in attempt_events(ds)}
+
+    computed = produce(ds, [("g", "b"), ("g", "d")])
+
+    assert computed == [("g", "b"), ("g", "d")]
+    assert record_bytes(ds) == held
+    found = read_expected_entries(ds.base_dir, ATTEMPT)
+    assert found is not None
+    assert found.entries == {("g", "a"), ("g", "b"), ("g", "c")}
+    assert sequences_of(ds) == ["a", "b", "d"]
+    assert terminal_of(ds)["commit"] == "finished"
+    state = batch_commit_state(ds.base_dir, ATTEMPT)
+    assert state.entries_dropped == (
+        DroppedEntry(ENTRY_INDEX, PRODUCED_RUN, ("g", "c"), "not_reached"),
+    )
+    assert all_logged_events(ds.base_dir, COMMIT)[-1]["expected"] == {
+        "count": 3,
+        "in": [{"index": ENTRY_INDEX, "run_id": PRODUCED_RUN}],
+    }
+    commit = read_run(run_log_dir(ds.base_dir), COMMIT)
+    assert commit is not None
+    assert attempt_outcome("finished", commit["entries_failed"]) == "partial"
+
+
+def test_a_record_the_commit_cannot_read_is_a_failed_inline_commit(
+    ds: Dataset,
+) -> None:
+    def spoil_the_record(_context: JobContext, computed: int) -> None:
+        if computed == 1:
+            _ = expected_record_path(ds.base_dir, ATTEMPT).write_text("{")
+
+    _ = produce(ds, [("g", "a"), ("g", "b")], before_entry=spoil_the_record)
+
+    terminal = terminal_of(ds)
+    assert (terminal["ev"], terminal["commit"]) == ("finished", "failed")
+    commit_events = all_logged_events(ds.base_dir, COMMIT)
+    assert commit_events[-1]["ev"] == "failed"
+    assert reason_of(commit_events[-1]) == "rows_uncommitted"
+    assert not (ds.base_dir / ENTRY_INDEX).exists()

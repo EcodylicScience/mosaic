@@ -37,6 +37,7 @@ from mosaic.version import DISTRIBUTION_NAME, installed_version, toolkit_label
 from tests.helpers import (
     all_logged_events,
     execution_id,
+    expected_record_path,
     logged_events,
     make_dataset,
     write_run_log,
@@ -139,7 +140,11 @@ def test_an_attempt_declares_each_pair_with_the_newest_generation_this_host_list
     with job_context(ds, kind="feature", target="speed", execution_id=ATTEMPT) as ctx:
         ctx.set_run_id("r1")
         ctx.declare_rows_in(
-            [(SECOND_INDEX, "v1"), (INDEX, "r1"), (UNTRACKED_INDEX, "u1")]
+            [
+                (ds.base_dir / SECOND_INDEX, "v1"),
+                (ds.base_dir / INDEX, "r1"),
+                (ds.base_dir / UNTRACKED_INDEX, "u1"),
+            ]
         )
 
     declared = logged_events(ds.base_dir, ATTEMPT, "run_id")[-1]
@@ -158,7 +163,7 @@ def test_a_declaration_reads_no_index_and_leaves_the_fold_of_the_log_as_it_was(
     monkeypatch.delenv(ROWS_BATCH_VARIABLE, raising=False)
     with job_context(ds, kind="feature", target="speed", execution_id=ATTEMPT) as ctx:
         ctx.set_run_id("r1")
-        ctx.declare_rows_in([(INDEX, "r1")])
+        ctx.declare_rows_in([(ds.base_dir / INDEX, "r1")])
 
     snapshot = read_run(run_log_dir(ds.base_dir), ATTEMPT)
 
@@ -173,7 +178,7 @@ def test_an_attempt_that_has_not_named_its_run_cannot_declare_rows(
     monkeypatch.delenv(ROWS_BATCH_VARIABLE, raising=False)
     with job_context(ds, kind="feature", target="speed", execution_id=ATTEMPT) as ctx:
         with pytest.raises(RuntimeError, match="set_run_id"):
-            ctx.declare_rows_in([(INDEX, "r1")])
+            ctx.declare_rows_in([(ds.base_dir / INDEX, "r1")])
 
 
 # --- a drop's reason ---------------------------------------------------------------
@@ -324,9 +329,7 @@ def test_an_older_log_is_read_by_the_current_reader_line_for_line(ds: Dataset) -
 
 
 def expected_text(ds: Dataset, batch: str) -> str:
-    return (
-        ds.base_dir / ".mosaic" / "rows" / batch / "expected-entries.json"
-    ).read_text()
+    return expected_record_path(ds.base_dir, batch).read_text()
 
 
 def test_the_toolkit_label_names_the_distribution_and_the_installed_version() -> None:
@@ -386,9 +389,7 @@ def test_a_batch_of_several_writes_nothing(
         record = ctx.expect_entries(ENTRIES)
 
     assert record is None
-    assert not (
-        ds.base_dir / ".mosaic" / "rows" / OTHER_BATCH / "expected-entries.json"
-    ).exists()
+    assert not expected_record_path(ds.base_dir, OTHER_BATCH).exists()
     assert not (ds.base_dir / ".mosaic" / "rows" / ATTEMPT).exists()
 
 
@@ -417,9 +418,7 @@ def test_an_attempt_that_records_no_rows_writes_nothing(
         record = ctx.expect_entries(ENTRIES)
 
     assert record is None
-    assert not (
-        ds.base_dir / ".mosaic" / "rows" / ATTEMPT / "expected-entries.json"
-    ).exists()
+    assert not expected_record_path(ds.base_dir, ATTEMPT).exists()
 
 
 def test_the_record_a_batch_of_one_wrote_holds_what_json_says(

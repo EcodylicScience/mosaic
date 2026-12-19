@@ -296,6 +296,8 @@ EMBEDDING_DATA_FAMILY = register_row_family(
     EmbeddingDataIndexRow,
     dedup_keys=["run_id"],
     adopt=_adopt_embedding_data_columns,
+    per_entry=False,
+    per_camera=False,
 )
 
 

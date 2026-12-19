@@ -22,12 +22,17 @@ from typing import Final, Literal
 from unittest import mock
 
 from mosaic.core.pipeline.rows_file import IndexMutation, RowsWriter, rows_file_path
+from mosaic.runlog import NoRowReason
 
 __all__ = [
     "LONG_AGO",
     "Ending",
     "WrittenAttempt",
     "WrittenProcess",
+    "entry_end_line",
+    "entry_error_line",
+    "entry_start_line",
+    "run_id_line",
     "started_line",
     "write_attempt",
     "write_process",
@@ -117,6 +122,63 @@ def started_line(
     }
 
 
+def run_id_line(
+    run_id: str,
+    *,
+    rows_in: Sequence[tuple[str, str]] = (),
+    generation: int = -1,
+    at: str = LONG_AGO,
+) -> dict[str, object]:
+    """A ``run_id`` event, with the ``(index, run)`` pairs the attempt owes rows in."""
+    line: dict[str, object] = {"t": at, "ev": "run_id", "run_id": run_id}
+    if rows_in:
+        line["rows_in"] = [
+            {"index": index, "run_id": run, "generation": generation}
+            for index, run in rows_in
+        ]
+    return line
+
+
+def entry_start_line(key: str, *, at: str = LONG_AGO) -> dict[str, object]:
+    """An ``entry_start`` event of the entry labelled *key*."""
+    return {"t": at, "ev": "entry_start", "index": 1, "total": 1, "key": key}
+
+
+def entry_end_line(
+    key: str,
+    *,
+    rowed: bool = False,
+    no_row: NoRowReason | None = None,
+    held_by: str = "",
+    position: int = 1,
+    total: int = 1,
+    at: str = LONG_AGO,
+) -> dict[str, object]:
+    """An ``entry_end`` event of the entry labelled *key*, with the fields it carries.
+
+    *position* and *total* are the entry's place among those the process ends.
+    """
+    line: dict[str, object] = {
+        "t": at,
+        "ev": "entry_end",
+        "index": position,
+        "total": total,
+        "key": key,
+    }
+    if rowed:
+        line["rowed"] = True
+    if no_row is not None:
+        line["no_row"] = no_row
+    if held_by:
+        line["held_by"] = held_by
+    return line
+
+
+def entry_error_line(key: str, *, at: str = LONG_AGO) -> dict[str, object]:
+    """An ``entry_error`` event of the entry labelled *key*."""
+    return {"t": at, "ev": "entry_error", "key": key, "error": "{}"}
+
+
 def write_process(
     base_dir: Path,
     batch: str,
@@ -131,6 +193,7 @@ def write_process(
     entries: Sequence[tuple[str, bool]] = (),
     run_id: str = "",
     task: str | None = None,
+    extra_lines: Sequence[Mapping[str, object]] = (),
 ) -> WrittenProcess:
     """Write the rows file of one process and the run-log lines that describe it.
 
@@ -152,6 +215,8 @@ def write_process(
         run_id: The run the process names in a ``run_id`` event, none when empty.
         task: The task its header records, as ``MOSAIC_ROWS_TASK`` sets it. ``None``
             leaves the environment as it is.
+        extra_lines: Further run-log lines, written after the ``entry_end`` events of
+            *entries* and before the rows events, in the order given.
     """
     path = rows_file_path(base_dir, batch, execution_id, process)
     with _task_named(task):
@@ -170,18 +235,14 @@ def write_process(
         started_line(batch=batch, rows_file=path.name, at=at)
     ]
     if run_id:
-        lines.append({"t": at, "ev": "run_id", "run_id": run_id})
+        lines.append(run_id_line(run_id, at=at))
     for position, (key, rowed) in enumerate(entries, start=1):
-        line: dict[str, object] = {
-            "t": at,
-            "ev": "entry_end",
-            "index": position,
-            "total": len(entries),
-            "key": key,
-        }
-        if rowed:
-            line["rowed"] = True
-        lines.append(line)
+        lines.append(
+            entry_end_line(
+                key, rowed=rowed, position=position, total=len(entries), at=at
+            )
+        )
+    lines.extend(dict(extra) for extra in extra_lines)
     for number, mutation in enumerate(mutations, start=1):
         _ = writer.append([mutation])
         if announce:
@@ -233,6 +294,7 @@ def write_attempt(
     entries: Sequence[tuple[str, bool]] = (),
     run_id: str = "",
     task: str | None = None,
+    extra_lines: Sequence[Mapping[str, object]] = (),
 ) -> WrittenAttempt:
     """Write an attempt of one process: its rows file and its run-log.
 
@@ -252,6 +314,7 @@ def write_attempt(
         entries=entries,
         run_id=run_id,
         task=task,
+        extra_lines=extra_lines,
     )
     _ = write_run_log(base_dir, execution_id, process.lines)
     return WrittenAttempt(execution_id=execution_id, process=process)

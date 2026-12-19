@@ -393,7 +393,10 @@ class EntryRunRow(RunIndexRowBase):
 
 
 ENTRY_RUN_FAMILY = register_row_family(
-    EntryRunRow, dedup_keys=["run_id", "group", "sequence"]
+    EntryRunRow,
+    dedup_keys=["run_id", "group", "sequence"],
+    per_entry=True,
+    per_camera=False,
 )
 
 
@@ -1150,7 +1153,7 @@ class _Plain(SchemaRowBase):
     key: str
 
 
-_ = register_row_family(_Plain)
+_ = register_row_family(_Plain, per_entry=False, per_camera=False)
 
 
 def test_accept_current_does_not_hold_twice_a_row_a_family_without_keys_already_has(

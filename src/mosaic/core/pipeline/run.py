@@ -27,6 +27,7 @@ from pydantic import BaseModel
 
 from mosaic.runlog import (
     EntryMeasure,
+    NoRowReason,
     ProbeRecord,
     ResourceReport,
     labels_left_out_sentence,
@@ -2628,6 +2629,40 @@ def _serve_linked_entries(
     return served
 
 
+def _state_expected_entries(
+    ctx: JobContext,
+    ds: Dataset,
+    storage: str,
+    run_id: str,
+    entries: Sequence[Entry] | None,
+    left_out: Iterable[Entry],
+) -> None:
+    """State the entries a run owes, and end the ones that owe no row of their own.
+
+    A batch of one records *entries*; a split batch's definer wrote its record
+    already, and the run adopts it. A run in a batch declares the feature's index
+    and run as the pair its entries are judged in. An entry of *left_out* has no
+    input row, so it ends at once with that reason. A run outside a batch states
+    nothing and writes no event.
+
+    Args:
+        ctx: The attempt.
+        ds: The dataset.
+        storage: The feature's storage directory name.
+        run_id: The run, which the attempt has named.
+        entries: Every entry the scope resolved, those of *left_out* included, or
+            ``None`` for a feature without inputs, which writes one row per run
+            and judges no entry.
+        left_out: The entries the inputs' intersection left out of the run.
+    """
+    _ = ctx.expect_entries(entries)
+    if not ctx.rows_batch or entries is None:
+        return
+    ctx.declare_rows_in([(feature_index_path(ds, storage), run_id)])
+    for entry in sorted(left_out):
+        ctx.entry_ended(0, ctx.total, make_entry_key(*entry), None, no_row="no_input")
+
+
 def _asked_by_now(
     previous: RunParams | None,
     feature: Feature,
@@ -3864,6 +3899,24 @@ def _run_feature_impl(
             ],
         )
 
+    # What a batch's commit judges, stated before any entry runs: every entry the
+    # scope resolved, those the inputs' intersection left out among them.
+    _state_expected_entries(
+        ctx,
+        ds,
+        storage_feature_name,
+        run_id,
+        None
+        if feature.inputs.is_empty and not manifest
+        else sorted(
+            {
+                *(resolve_sequence_identity(key, entry_map) for key in manifest),
+                *resolved.entries_left_out,
+            }
+        ),
+        resolved.entries_left_out,
+    )
+
     # The losses of each entry from the revisions the run reads, after the attempt's
     # start and before the run root is made or any entry runs.
     _report_labels_left_out(ctx, labels)
@@ -4545,21 +4598,28 @@ def _run_feature_impl(
             worker_builds: dict[str, float] = {}
 
             def _report_done(
-                key: str, measure: EntryMeasure | None, *, rowed: bool
+                key: str,
+                measure: EntryMeasure | None,
+                *,
+                rowed: bool,
+                no_row: NoRowReason | None = None,
             ) -> None:
                 """Report *key* done and refresh the liveness heartbeat.
 
-                *rowed* is whether the run owes an index row for the entry.
+                *rowed* is whether the run owes an index row for the entry, and
+                *no_row* why it owes none.
                 """
                 done = _total_written + len(_pending_idx_rows)
-                ctx.entry_ended(done, ctx.total, key, measure, rowed=rowed)
+                ctx.entry_ended(
+                    done, ctx.total, key, measure, rowed=rowed, no_row=no_row
+                )
                 ctx.heartbeat(done)
 
             def _record_served(entry: Entry) -> None:
                 """Count *entry* done, served by a linked output that writes no row."""
                 nonlocal _total_written
                 _total_written += 1
-                _report_done(make_entry_key(*entry), None, rowed=False)
+                _report_done(make_entry_key(*entry), None, rowed=False, no_row="linked")
 
             def _record_row(row: FeatureIndexRow) -> None:
                 _pending_idx_rows.append(row)

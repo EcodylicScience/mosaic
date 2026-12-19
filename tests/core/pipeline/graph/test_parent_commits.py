@@ -62,6 +62,7 @@ from tests.helpers import (
     commit,
     entry_append,
     execution_id,
+    expect_entries,
     make_dataset,
     tree_snapshot,
     write_attempt,
@@ -129,6 +130,7 @@ def committed_batch(
 ) -> None:
     """Commit *batch*: one attempt that appends *appended* and owes the *rowed* rows."""
     owed = appended if rowed is None else rowed
+    _ = expect_entries(ds, sorted(set(owed)), batch=batch)
     written = write_attempt(
         ds.base_dir,
         batch,
@@ -334,9 +336,9 @@ def test_the_parents_dropped_entries_are_returned_sorted_and_once_each(
     dropped = await_on(ds, clock, BATCH_TWO, BATCH_ONE, BATCH_ONE)
 
     assert dropped == (
-        DroppedEntry(ENTRY_INDEX, "r0", S2),
-        DroppedEntry(ENTRY_INDEX, "r0", S4),
-        DroppedEntry(ENTRY_INDEX, "r1", S2),
+        DroppedEntry(ENTRY_INDEX, "r0", S2, "row_lost"),
+        DroppedEntry(ENTRY_INDEX, "r0", S4, "row_lost"),
+        DroppedEntry(ENTRY_INDEX, "r1", S2, "row_lost"),
     )
     assert clock.sleeps == []
 

@@ -113,6 +113,37 @@ def test_a_tracking_module_registers_the_family_of_each_row_class_it_indexes(
     assert module in REGISTERING_MODULES
 
 
+_TRACKING_JUDGING = [
+    ("TrackerRunRowBase", True, False),
+    ("FramesIndexRow", True, True),
+    ("FrameSelectionRow", True, False),
+    ("FramePredictionsRow", True, True),
+    ("ScoreRunRow", False, False),
+    ("ConvertedDatasetIndexRow", False, False),
+    ("PreparedDatasetIndexRow", False, False),
+    ("EmbeddingDataIndexRow", False, False),
+    ("LmtRebuildIndexRow", True, False),
+    ("TrainedModelIndexRow", False, False),
+    ("TRexIndexRow", True, False),
+    ("ConversionIndexRow", False, False),
+    ("SleapIndexRow", True, False),
+    ("LitposeIndexRow", True, False),
+    ("UltralyticsIndexRow", True, False),
+]
+
+
+@pytest.mark.parametrize(("name", "per_entry", "per_camera"), _TRACKING_JUDGING)
+def test_a_tracking_family_declares_whether_it_owes_a_row_per_entry_and_camera(
+    name: str, per_entry: bool, per_camera: bool
+) -> None:
+    for module in REGISTERING_MODULES:
+        _ = import_module(module)
+
+    family = row_family(name)
+
+    assert (family.per_entry, family.per_camera) == (per_entry, per_camera)
+
+
 def test_the_selection_family_registers_its_rebuild_as_the_hook() -> None:
     _ = import_module("mosaic.tracking.frame_extraction.selection")
 

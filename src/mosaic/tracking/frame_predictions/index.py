@@ -203,6 +203,8 @@ PREDICT_FRAMES_FAMILY = register_row_family(
     FramePredictionsRow,
     dedup_keys=["run_id", *PREDICTION_KEY_COLUMNS],
     adopt=partial(project_to_schema, columns=FRAME_PREDICTIONS_COLUMNS),
+    per_entry=True,
+    per_camera=True,
 )
 
 
@@ -219,6 +221,8 @@ SCORE_PREDICTIONS_FAMILY = register_row_family(
     ScoreRunRow,
     dedup_keys=["run_id"],
     adopt=partial(project_to_schema, columns=SCORE_RUN_COLUMNS),
+    per_entry=False,
+    per_camera=False,
 )
 
 

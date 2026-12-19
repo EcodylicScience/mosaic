@@ -211,7 +211,7 @@ class TRexIndexRow(TrackerRunRowBase):
     n_source_videos: int = 0
 
 
-_ = register_tracker_family(TRexIndexRow)
+_ = register_tracker_family(TRexIndexRow, per_entry=True)
 
 
 def trex_index(path: Path) -> IndexCSV[TRexIndexRow]:

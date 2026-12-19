@@ -146,8 +146,12 @@ def _adopt_for(row_cls: type[RowT]) -> Callable[[pd.DataFrame], pd.DataFrame]:
     return adopt
 
 
-def register_tracker_family(row_cls: type[RowT]) -> RowFamily[RowT]:
+def register_tracker_family(row_cls: type[RowT], *, per_entry: bool) -> RowFamily[RowT]:
     """Register the row family of a tracker's run index and return it.
+
+    *per_entry* is whether the index holds one row per entry of a run. A tracker's
+    run index does. The row of a conversion cache slot names a source uid, not an
+    entry. No tracker index keys on a camera.
 
     A tracker module calls this for its row class when it is imported, so the
     family is known wherever the tracker is. A row class registered again
@@ -157,10 +161,12 @@ def register_tracker_family(row_cls: type[RowT]) -> RowFamily[RowT]:
         row_cls,
         dedup_keys=["run_id", "group", "sequence"],
         adopt=_adopt_for(row_cls),
+        per_entry=per_entry,
+        per_camera=False,
     )
 
 
-_ = register_tracker_family(TrackerRunRowBase)
+_ = register_tracker_family(TrackerRunRowBase, per_entry=True)
 
 
 def tracker_index(path: Path, row_cls: type[RowT]) -> IndexCSV[RowT]:

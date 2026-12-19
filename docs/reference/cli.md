@@ -831,11 +831,15 @@ the commit finished, with or without entries it could not row, which are listed
 as failed entries and read ``partial``, or that another commit of the batch
 holds the claim and this call did nothing. A commit that could not finish
 exits 65 with its reason, ``rows_not_visible`` or ``tasks_missing``, and the same
-command run again continues. A commit that already finished is not run again: it
-exits 0 when every rows file asked for is applied, and exits 65 with
-``batch_committed`` naming the attempts whose rows file it did not apply, whose
-work is run again under a new batch. ``--leave-out`` records such a rows file as
-left out of the finished commit, and exits 2 for a file that it cannot leave out.
+command run again continues. A batch of several attempts, an array of tasks, and
+a batch named other than its one attempt owe a record of the entries they expect:
+without one the commit exits 65 with ``expected_entries_missing``, applies
+nothing, and runs again once ``mosaic runs expect`` has written the record. A
+commit that already finished is not run again: it exits 0 when every rows file
+asked for is applied, and exits 65 with ``batch_committed`` naming the attempts
+whose rows file it did not apply, whose work is run again under a new batch.
+``--leave-out`` records such a rows file as left out of the finished commit, and
+exits 2 for a file that it cannot leave out.
 
 **Usage**:
 
@@ -848,7 +852,7 @@ $ mosaic runs commit [OPTIONS]
 * `-m, --manifest <path>`: Path to the dataset manifest (dataset.yaml). Defaults to the one given before 'commit'.
 * `--batch <str>`: The batch whose rows files to commit: the name of its directory under .mosaic/rows.
 * `--attempt <str>`: An attempt of the batch to commit, by execution id (repeatable). The attempts apply to an index in the order given, and none applies ahead of an attempt that has not ended or whose files are not all visible yet.
-* `--expect-tasks <int range>`: Commit a job array of this many tasks, numbered from 0, without naming its attempts. The commit reads the batch's rows files, groups them by the task of their header, and waits until every task has an attempt that ended on its own. Past the visibility limit it fails naming the missing tasks and commits nothing. Run a missing task again under the batch, with MOSAIC_ROWS_BATCH set to the batch and MOSAIC_ROWS_TASK to the task's index (or mosaic run --rows-batch), and run the same command again.  [x>=1]
+* `--expect-tasks <int range>`: Commit a job array of this many tasks, numbered from 0, without naming its attempts. The commit reads the batch's rows files, groups them by the task of their header, and waits until every task has an attempt that ended on its own. Past the visibility limit it fails naming the missing tasks and commits nothing. Run a missing task again under the batch, with MOSAIC_ROWS_BATCH set to the batch and MOSAIC_ROWS_TASK to the task's index (or mosaic run --rows-batch), and run the same command again. A record of the batch's expected entries that names a task outside 0 to N-1 fails the commit.  [x>=1]
 * `--leave-out <str>`: A rows file of the batch, by path from the dataset root (repeatable), that the batch's finished commit did not apply and no generation record names. It is added to the commit's files left out, so that reconcile skips it. Nothing is applied, no index changes, and the file stays where it is. Run the work of its attempt again under a new batch first. It takes no other option but --batch.
 * `--accept-current <str>`: Take the index at this path (relative to the dataset root, as the error that names this option prints it) as the file is. A writer outside the generation fence replaced it, and every commit to it stops until a person accepts it. The rows that write dropped come back from the retained records, except those a later record removed. A params.json of a run or a variant that was edited by hand, or written by an older release, and no longer matches its record stops every writer in the same way, and is accepted as it is. The sidecars taken up are listed as sidecars.
 * `--json`: Emit as JSON on stdout.

@@ -233,7 +233,10 @@ class LmtRebuildIndexRow(RunIndexRowBase):
 
 
 REBUILD_FAMILY = register_row_family(
-    LmtRebuildIndexRow, dedup_keys=["run_id", "group", "sequence"]
+    LmtRebuildIndexRow,
+    dedup_keys=["run_id", "group", "sequence"],
+    per_entry=True,
+    per_camera=False,
 )
 
 

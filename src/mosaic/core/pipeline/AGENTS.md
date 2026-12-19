@@ -373,19 +373,32 @@ are in `graph/AGENTS.md`.
   one raises `DirectIndexWriteRefused` from `write_index_file`
   (`tests/core/pipeline/test_attempt_mode.py`).
 - **A commit reports what it cannot apply and stamps finished runs** (`commit.py`). Once
-  every attempt of the batch is committed, a rowed entry of an attempt that the final
-  index holds no row of, per `(index, run)` the attempt's records name (a
-  `feature_params` or `variant_params` record names one too), is lost. The last
-  `committed` event and the terminal event report the losses, with the entries of a key
-  collision between new rows, as `entries_dropped`, and the commit ends `finished` with
-  one `entry_error` event per entry label, which reads `partial`. A commit that fails
-  with `rows_not_visible` reports only the collisions its passes found. A rowed key is
-  matched at the producer's own width: the key, which any camera's row holds
-  (`preprocess`, `predict_frames`), or the key and `/camera` (frame extraction). An
-  attempt that marks entries rowed and names no index reports each of them as dropped
-  with an empty `index` and the run its run-log names (empty when none), and says so on
-  standard error (`_rowed_without_an_index`). The commit then reads `partial`, and the
-  step preflight counts such an entry against each parent whose run it names. A key
+  every attempt of the batch is committed, each entry of the batch's expected-entries
+  record that no attempt accounts for is lost: `dropped = expected - rowed in every
+  judged pair - entry_error - no_row + collisions`, the three sets unions over every
+  attempt, in any order. A judged pair `(index, run_id)` comes from the attempts'
+  records, for per-entry row families only (`RowFamily.per_entry`), a params record
+  always, and from `rows_in` on every `run_id` event of every attempt. An entry with no
+  row in a judged pair is listed with a reason: `row_lost` (an attempt marked it
+  `rowed` and the index holds no row), `interrupted` (the last attempt that started it
+  never ended it), `ended_without_row` (it ended with no row and no `entry_error` or
+  `no_row`), `held` or `not_reached`, and `collision` for the entries of a key collision
+  between new rows. A pair of a family keyed by camera (`RowFamily.per_camera`) is
+  judged per camera: an expected entry of two names owes a row at each camera the media
+  index lists for it (`media_cameras`) and is listed at each camera that lacks one, at
+  its three names; one of three names owes its own camera; a camera's `entry_error` or
+  `no_row` (the label `key/camera`) accounts for that camera, and the entry's for all of
+  them.
+  Any other family, and an entry the media index lists no camera for, is met by a row
+  of the entry. A pair that only a `rows_in` declares is judged per entry, because it
+  names no family. A record of no tasks judges nothing. When no pair names an index the
+  entries are listed with an empty `index` and the first run the run-logs name (empty
+  when none), and standard error says so. The commit ends `finished` with one
+  `entry_error` event per entry label, which reads `partial`, and its terminal event
+  carries `expected` (`count` and the judged `in` pairs). The last `committed` event and
+  the terminal event report the losses as `entries_dropped`. A commit that fails with
+  `rows_not_visible` reports only the collisions its passes found. The step preflight
+  counts a loss with an empty index against each parent whose run it names. A key
   collision between a new entry and a held row is decided in one place,
   `colliding_entries` (`row_families.py`): when the held row and the new entry belong to
   the same run both lose, and the held row is removed from the index by a drop that
@@ -441,7 +454,13 @@ are in `graph/AGENTS.md`.
   hook lives in a module that imports the row module names it as `post_commit_module`,
   so a commit process that never imported it still runs the hook (`post_commit_hook`
   imports the module, and a module that registers none raises `RuntimeError`). A family
-  that refuses key collisions sets `refuses_key_collision`. A row module
+  that refuses key collisions sets `refuses_key_collision`. A family declares
+  `per_entry` when a run writes one row per entry keyed by run, group and sequence,
+  and `per_camera` when the key adds the camera and a run owes each camera a row; one
+  row per run, rows no run owns and rows that do not name an entry declare neither
+  (`tests/meta/test_row_family_judging.py`). `MediaVariantRow` keys on camera and
+  declares `per_entry` alone, because `preprocess` writes one row per entry, from the
+  first camera a tracker reads (`NOT_JUDGED_BY_CAMERA` in that test). A row module
   registers each family it indexes when it is imported, and its factory opens the
   index with `family_index`. The appliers of `row_families.py` (`apply_append`,
   `drop_entries`, `apply_update_cells`, `apply_finish`, `apply_records`) and

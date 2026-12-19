@@ -78,6 +78,7 @@ from tests.helpers import (
     ended_held,
     enter_attempt_mode,
     entry_error_lines,
+    expect_attempted_entries,
     holder_on_disk,
     renewed_while_silent,
     index_locked_out,
@@ -1370,6 +1371,7 @@ def test_the_commit_of_an_attempt_writes_the_params_a_shared_run_writes(
     params = _run_root(ds, run_id) / EXTRACT_PARAMS_FILE_NAME
     assert not params.exists()
 
+    expect_attempted_entries(ds, ["exec-commit"], batch=BATCH)
     outcome = commit_batch(ds, BATCH, ["exec-commit"])
 
     assert outcome.status == "finished"
@@ -1387,6 +1389,7 @@ def test_the_commit_of_an_attempt_that_dropped_a_failed_entry_lists_only_the_res
     _ = enter_attempt_mode(monkeypatch, BATCH)
     run_id = _run(ds, execution_id="exec-failed")
 
+    expect_attempted_entries(ds, ["exec-failed"], batch=BATCH)
     outcome = commit_batch(ds, BATCH, ["exec-failed"])
 
     assert outcome.status == "finished"
@@ -1398,6 +1401,7 @@ def test_the_rebuild_reads_the_committed_index_and_refuses_a_stale_view(
 ) -> None:
     _ = enter_attempt_mode(monkeypatch, BATCH)
     run_id = _run(ds, execution_id="exec-stale")
+    expect_attempted_entries(ds, ["exec-stale"], batch=BATCH)
     _ = commit_batch(ds, BATCH, ["exec-stale"])
     index = selection_index_path(ds)
     index.write_bytes(b"run_id\n")

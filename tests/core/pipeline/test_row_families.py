@@ -18,6 +18,7 @@ from mosaic.core.pipeline.media_frame import link_media_cell, merge_media_rows
 from mosaic.core.pipeline.media_index import media_row_cells
 from mosaic.core.pipeline.raw_companions import CompanionRecord, companions_of
 from mosaic.core.pipeline.row_families import (
+    CORE_ROW_MODULES,
     LeftOut,
     RowFamily,
     apply_append,
@@ -33,6 +34,7 @@ from mosaic.core.pipeline.row_families import (
     post_commit_hook,
     register_post_commit,
     register_row_family,
+    registered_families,
     row_family,
     without_collisions,
 )
@@ -76,7 +78,10 @@ class MeasuredRow(RunIndexRowBase):
 
 
 FAMILY = register_row_family(
-    MeasuredRow, dedup_keys=["run_id", "group", "sequence", "camera"]
+    MeasuredRow,
+    dedup_keys=["run_id", "group", "sequence", "camera"],
+    per_entry=True,
+    per_camera=True,
 )
 
 
@@ -132,7 +137,7 @@ class TestRegistry:
             extra: str = ""
 
         with pytest.raises(ValueError, match="MeasuredRow"):
-            _ = register_row_family(MeasuredRow)
+            _ = register_row_family(MeasuredRow, per_entry=False, per_camera=False)
         assert row_family("MeasuredRow") is FAMILY
 
     def test_the_same_class_registered_again_replaces_its_family(self) -> None:
@@ -140,8 +145,10 @@ class TestRegistry:
         class ReplacedRow(RunIndexRowBase):
             pass
 
-        first = register_row_family(ReplacedRow)
-        again = register_row_family(ReplacedRow, dedup_keys=["run_id"])
+        first = register_row_family(ReplacedRow, per_entry=False, per_camera=False)
+        again = register_row_family(
+            ReplacedRow, dedup_keys=["run_id"], per_entry=False, per_camera=False
+        )
         assert again is not first
         assert row_family("ReplacedRow") is again
         assert again.dedup_keys == ("run_id",)
@@ -156,7 +163,7 @@ class TestRegistry:
         class HookedRow(RunIndexRowBase):
             pass
 
-        _ = register_row_family(HookedRow)
+        _ = register_row_family(HookedRow, per_entry=False, per_camera=False)
         register_post_commit(HookedRow, hook)
 
         found = row_family("HookedRow")
@@ -224,6 +231,94 @@ def test_a_row_module_registers_the_family_of_each_row_class_it_indexes(
 
     assert family.name == name
     assert family.dedup_keys
+
+
+_CORE_JUDGING = [
+    ("FeatureIndexRow", True, False),
+    ("TracksIndexRow", True, False),
+    ("LabelsIndexRow", True, False),
+    ("LabelSeriesIndexRow", False, False),
+    ("MediaVariantRow", True, False),
+    ("SequenceIndexRow", False, False),
+    ("SequenceLabelRow", False, False),
+    ("ArenaLayoutRow", False, False),
+    ("TracksRawRow", False, False),
+]
+
+
+@pytest.mark.parametrize(("name", "per_entry", "per_camera"), _CORE_JUDGING)
+def test_a_core_family_declares_whether_it_owes_a_row_per_entry_and_camera(
+    name: str, per_entry: bool, per_camera: bool
+) -> None:
+    for module in CORE_ROW_MODULES:
+        _ = import_module(module)
+
+    family = row_family(name)
+
+    assert (family.per_entry, family.per_camera) == (per_entry, per_camera)
+
+
+class TestJudging:
+    def test_a_family_registers_the_judging_it_declares(self) -> None:
+        @dataclass(frozen=True, slots=True)
+        class JudgedRow(RunIndexRowBase):
+            group: str = ""
+            sequence: str = ""
+            camera: str = ""
+
+        family = register_row_family(
+            JudgedRow,
+            dedup_keys=["run_id", "group", "sequence", "camera"],
+            per_entry=True,
+            per_camera=True,
+        )
+
+        assert (family.per_entry, family.per_camera) == (True, True)
+        assert row_family("JudgedRow") is family
+
+    def test_the_family_of_a_class_keeps_its_judging(self) -> None:
+        @dataclass(frozen=True, slots=True)
+        class KeptJudgingRow(RunIndexRowBase):
+            group: str = ""
+            sequence: str = ""
+
+        _ = register_row_family(
+            KeptJudgingRow,
+            dedup_keys=["run_id", "group", "sequence"],
+            per_entry=True,
+            per_camera=False,
+        )
+
+        family = family_of(KeptJudgingRow)
+
+        assert (family.per_entry, family.per_camera) == (True, False)
+
+    def test_a_hook_registered_for_a_family_keeps_its_judging(self) -> None:
+        @dataclass(frozen=True, slots=True)
+        class HookedJudgingRow(RunIndexRowBase):
+            group: str = ""
+            sequence: str = ""
+
+        _ = register_row_family(
+            HookedJudgingRow,
+            dedup_keys=["run_id", "group", "sequence"],
+            per_entry=True,
+            per_camera=False,
+        )
+        register_post_commit(HookedJudgingRow, lambda _ds, _index, _run: None)
+
+        family = row_family("HookedJudgingRow")
+
+        assert family.post_commit is not None
+        assert (family.per_entry, family.per_camera) == (True, False)
+
+    def test_registered_families_lists_each_family_once_by_name(self) -> None:
+        _ = import_module("mosaic.core.pipeline.index")
+
+        names = [family.name for family in registered_families()]
+
+        assert names == sorted(set(names))
+        assert "FeatureIndexRow" in names
 
 
 class TestAppend:
@@ -360,7 +455,11 @@ class TestAppend:
             return frame
 
         family = register_row_family(
-            GrownRow, dedup_keys=["run_id", "group", "sequence"], adopt=adopt
+            GrownRow,
+            dedup_keys=["run_id", "group", "sequence"],
+            adopt=adopt,
+            per_entry=True,
+            per_camera=False,
         )
         narrow = pd.DataFrame(
             {

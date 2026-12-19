@@ -22,7 +22,7 @@ from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline.expected_entries import read_expected_entries
 from mosaic.core.pipeline.refusal import REFUSED_EXIT_CODE
 from mosaic.version import DISTRIBUTION_NAME, installed_version
-from tests.helpers import make_dataset
+from tests.helpers import expected_record_path, make_dataset
 
 pytestmark = pytest.mark.usefixtures("on_a_local_disk")
 
@@ -63,13 +63,11 @@ def run_expect(ds: Dataset, text: str, *arguments: str) -> Result:
     )
 
 
-def record_path(ds: Dataset) -> Path:
-    return ds.base_dir / ".mosaic" / "rows" / BATCH / "expected-entries.json"
-
-
 def tasks_in_record(ds: Dataset) -> dict[str, list[list[str]]]:
     """The ``tasks`` of the record on disk, as it is written."""
-    on_disk = PAYLOAD.validate_json(record_path(ds).read_bytes())
+    on_disk = PAYLOAD.validate_json(
+        expected_record_path(ds.base_dir, BATCH).read_bytes()
+    )
     return TASKS.validate_python(on_disk["tasks"])
 
 
@@ -160,18 +158,18 @@ def test_a_second_run_with_the_same_entries_exits_zero_and_keeps_the_record(
     ds: Dataset,
 ) -> None:
     first = run_expect(ds, "0\tg:s1\n1\tg:s2\n")
-    kept = record_path(ds).read_bytes()
+    kept = expected_record_path(ds.base_dir, BATCH).read_bytes()
 
     again = run_expect(ds, "1\tg:s2\n0\tg:s1\n")
 
     assert first.exit_code == 0, first.stderr
     assert again.exit_code == 0, again.stderr
-    assert record_path(ds).read_bytes() == kept
+    assert expected_record_path(ds.base_dir, BATCH).read_bytes() == kept
 
 
 def test_other_entries_than_the_record_holds_refuse_with_exit_65(ds: Dataset) -> None:
     run_expect(ds, "0\tg:s1\n")
-    kept = record_path(ds).read_bytes()
+    kept = expected_record_path(ds.base_dir, BATCH).read_bytes()
 
     result = run_expect(ds, "0\tg:s1\n0\tg:s2\n")
 
@@ -180,7 +178,7 @@ def test_other_entries_than_the_record_holds_refuse_with_exit_65(ds: Dataset) ->
     assert payload["status"] == "refused"
     assert payload["reason"] == "expected_entries_differ"
     assert BATCH in result.stderr
-    assert record_path(ds).read_bytes() == kept
+    assert expected_record_path(ds.base_dir, BATCH).read_bytes() == kept
 
 
 def test_the_same_entries_under_other_tasks_refuse(ds: Dataset) -> None:
@@ -213,7 +211,7 @@ def test_a_blank_or_malformed_line_refuses_naming_its_line_number(
     assert result.exit_code == USAGE_EXIT_CODE
     assert f"line {line}" in result.stderr
     assert why in result.stderr
-    assert not record_path(ds).exists()
+    assert not expected_record_path(ds.base_dir, BATCH).exists()
 
 
 @pytest.mark.parametrize(
@@ -234,7 +232,7 @@ def test_a_file_mixing_prefixed_and_unprefixed_lines_refuses_at_the_first_odd_li
     assert result.exit_code == USAGE_EXIT_CODE
     assert f"line {line}" in result.stderr
     assert "task prefix" in result.stderr
-    assert not record_path(ds).exists()
+    assert not expected_record_path(ds.base_dir, BATCH).exists()
 
 
 @pytest.mark.parametrize(
@@ -257,7 +255,7 @@ def test_a_task_or_an_entry_with_spaces_around_it_refuses_naming_its_line(
     assert result.exit_code == USAGE_EXIT_CODE
     assert f"line {line}" in result.stderr
     assert f"the {what} has spaces around it" in result.stderr
-    assert not record_path(ds).exists()
+    assert not expected_record_path(ds.base_dir, BATCH).exists()
 
 
 def test_spaces_inside_a_task_or_an_entry_stay_part_of_it(ds: Dataset) -> None:
@@ -272,7 +270,7 @@ def test_a_file_without_a_line_refuses(ds: Dataset) -> None:
 
     assert result.exit_code == USAGE_EXIT_CODE
     assert "no entries" in result.stderr
-    assert not record_path(ds).exists()
+    assert not expected_record_path(ds.base_dir, BATCH).exists()
 
 
 def test_a_file_that_cannot_be_read_refuses(ds: Dataset) -> None:
@@ -349,7 +347,7 @@ def test_a_mount_that_refuses_hard_links_exits_one_naming_the_cause(
 
     assert result.exit_code == 1
     assert "refuses hard links" in result.stderr
-    assert not record_path(ds).exists()
+    assert not expected_record_path(ds.base_dir, BATCH).exists()
 
 
 def test_the_verb_given_before_it_takes_the_manifest_of_the_group(ds: Dataset) -> None:

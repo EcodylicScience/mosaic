@@ -252,7 +252,7 @@ class KeyRow(RunIndexRowBase):
     key: str = ""
 
 
-_ = register_row_family(KeyRow, dedup_keys=["key"])
+_ = register_row_family(KeyRow, dedup_keys=["key"], per_entry=False, per_camera=False)
 
 
 class Killed(BaseException):

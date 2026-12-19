@@ -171,7 +171,7 @@ class UltralyticsIndexRow(TrackerRunRowBase):
     predictions_path: str = ""
 
 
-_ = register_tracker_family(UltralyticsIndexRow)
+_ = register_tracker_family(UltralyticsIndexRow, per_entry=True)
 
 
 def ultralytics_index(path: Path) -> IndexCSV[UltralyticsIndexRow]:

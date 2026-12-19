@@ -205,7 +205,7 @@ class SleapIndexRow(TrackerRunRowBase):
     gpu_name: str = ""
 
 
-_ = register_tracker_family(SleapIndexRow)
+_ = register_tracker_family(SleapIndexRow, per_entry=True)
 
 
 def sleap_index(path: Path) -> IndexCSV[SleapIndexRow]:

@@ -152,6 +152,8 @@ MEDIA_VARIANT_FAMILY = register_row_family(
     dedup_keys=["run_id", "group", "sequence", "camera"],
     adopt=_adopt,
     refuses_key_collision=True,
+    per_entry=True,
+    per_camera=False,
 )
 
 

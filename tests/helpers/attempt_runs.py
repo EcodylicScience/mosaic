@@ -22,6 +22,7 @@ import pandas as pd
 import pytest
 
 from mosaic.core.dataset import Dataset
+from mosaic.core.entry import parse_entry_key
 from mosaic.core.pipeline.index_commit import (
     ROWS_BATCH_VARIABLE,
     forget_pending,
@@ -33,7 +34,7 @@ from mosaic.core.pipeline.tracks_index import tracks_index_path
 from mosaic.core.pipeline.visibility import VISIBILITY_LIMIT_VARIABLE
 from mosaic.runlog import TERMINAL_STATUSES, DroppedEntry
 from tests.helpers.batch_attempts import LONG_AGO
-from tests.helpers.commits import commit
+from tests.helpers.commits import commit, expect_entries
 from tests.helpers.datasets import copy_dataset, make_dataset
 from tests.helpers.dropped_frames import dropped_frame_tracks
 from tests.helpers.generations import track_index
@@ -153,6 +154,8 @@ def run_killed_after_rowing(
     forget_pending()
     [name] = sorted(_attempt_names(ds) - held)
     rowed = rowed_entries(ds.base_dir, name)
+    owed = [parse_entry_key(label) for label, marked in rowed.items() if marked]
+    _ = expect_entries(ds, owed, batch=BATCH)
     kill_after_rowing(ds.base_dir, name)
     ran = commit(ds, [name], batch=BATCH)
     return KilledRun(rowed, ran.outcome.entries_dropped, ran.outcome.status)

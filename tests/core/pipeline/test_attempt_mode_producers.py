@@ -20,7 +20,7 @@ from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from typing import ClassVar, Final
+from typing import Final
 
 import numpy as np
 import pandas as pd
@@ -51,7 +51,6 @@ from mosaic.core.pipeline.staged_tables import (
     TableCommitter,
 )
 from mosaic.core.pipeline.tracks_index import tracks_index_path
-from mosaic.core.pipeline.types import InputRequire, Inputs, Result
 from mosaic.cli._features import build_feature
 from mosaic.core.scope import Scope
 from mosaic.runlog import (
@@ -77,12 +76,13 @@ from tests.helpers import (
     PRODUCERS,
     STAGED_VARIANT,
     MediaClip,
-    PlainFeature,
     add_track_sequences,
     add_tracks_table,
     calms21_dataset,
     commit,
+    expect_entries,
     FakeTrex,
+    GlobalFeature,
     install_fake_trex,
     make_dataset,
     pose_frame,
@@ -111,20 +111,6 @@ pytestmark = pytest.mark.usefixtures("on_a_local_disk")
 # --- A producer that writes one row at the end of its run -------------------------------
 
 
-class _NoInputs(Inputs[Result]):
-    _require: ClassVar[InputRequire] = "empty"
-
-
-class _OneRowAtTheEndFeature(PlainFeature):
-    """A feature without pipeline inputs: it writes one row for the whole run."""
-
-    name = "prov-one-row"
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.inputs = _NoInputs(())
-
-
 def test_a_run_with_one_row_at_its_end_commits_the_row_a_shared_run_writes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -132,7 +118,7 @@ def test_a_run_with_one_row_at_its_end_commits_the_row_a_shared_run_writes(
     add_track_sequences(base, ("g", "a"))
 
     _ = assert_attempt_matches_shared(
-        tmp_path, monkeypatch, base, lambda ds: ds.run_feature(_OneRowAtTheEndFeature())
+        tmp_path, monkeypatch, base, lambda ds: ds.run_feature(GlobalFeature())
     )
 
 
@@ -366,17 +352,17 @@ class _SpoilsTheExportOfVid2(FakeTrex):
         return result
 
 
-def test_a_tracker_entry_whose_bridge_failed_is_one_loss_in_each_log_it_belongs_to(
+def test_a_tracker_entry_whose_bridge_failed_is_reported_by_its_attempt_and_accounted_for(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The tracker reports it in its attempt, and the commit reports its missing table.
+    """The tracker reports the entry in its attempt, and the commit counts it accounted for.
 
-    The tracker's own row is committed. The commit finds the entry's table row
-    missing from the tracks index and lists it as dropped there. The two reports
-    are in two run-logs, and a child that waits for the batch reads only the
-    commit's.
+    The tracker's own row is committed and the entry's table row is missing from the
+    tracks index. The attempt's ``entry_error`` accounts for the entry, so the commit
+    lists nothing.
     """
     ds = stub_media_dataset(tmp_path / "ds", ["vid1", "vid2"])
+    _ = expect_entries(ds, [("", "vid1"), ("", "vid2")], batch=ATTEMPT)
     _ = install_fake_trex(monkeypatch, _SpoilsTheExportOfVid2())
     monkeypatch.setenv(ROWS_BATCH_VARIABLE, ATTEMPT)
 
@@ -390,9 +376,7 @@ def test_a_tracker_entry_whose_bridge_failed_is_one_loss_in_each_log_it_belongs_
     assert attempt_outcome(attempt["status"], attempt["entries_failed"]) == "partial"
     state = batch_commit_state(ds.base_dir, ATTEMPT)
     assert state.status == "committed"
-    assert len(state.entries_dropped) == 1
-    (dropped,) = state.entries_dropped
-    assert (dropped.index, dropped.entry) == ("tracks/index.csv", ("", "vid2"))
+    assert state.entries_dropped == ()
     tracker_rows = read_index_frame(trex_runs.trex_index_path(ds))
     assert sorted(tracker_rows["sequence"]) == ["vid1", "vid2"]
     assert list(read_index_frame(tracks_index_path(ds))["sequence"]) == ["vid1"]
@@ -654,6 +638,6 @@ def test_two_attempts_that_publish_colliding_entries_commit_neither_row(
     assert ran.outcome.status == "finished"
     assert len(read_index_frame(ds.base_dir / TRACKS)) == 0
     assert ran.outcome.entries_dropped == (
-        DroppedEntry(TRACKS, STAGED_VARIANT, ("", "a__x")),
-        DroppedEntry(TRACKS, STAGED_VARIANT, ("a", "x")),
+        DroppedEntry(TRACKS, STAGED_VARIANT, ("", "a__x"), "collision"),
+        DroppedEntry(TRACKS, STAGED_VARIANT, ("a", "x"), "collision"),
     )

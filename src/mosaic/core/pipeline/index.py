@@ -286,6 +286,8 @@ FEATURE_FAMILY = register_row_family(
     FeatureIndexRow,
     dedup_keys=["run_id", "group", "sequence"],
     adopt=adopt_feature_columns,
+    per_entry=True,
+    per_camera=False,
 )
 
 

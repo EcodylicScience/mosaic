@@ -48,6 +48,8 @@ from tests.helpers import (
     commit,
     entry_append,
     execution_id,
+    expect_attempted_entries,
+    expect_entries,
     foreign_write,
     hold_commit_claim,
     key_append,
@@ -142,6 +144,7 @@ def test_an_attempt_dead_by_its_heartbeat_commits_and_the_verb_exits_zero(
         ending="killed",
     )
 
+    expect_attempted_entries(ds, [written.execution_id])
     result = run_commit(ds, "--batch", BATCH, *attempts_of(written.execution_id))
 
     assert result.exit_code == 0, result.stderr
@@ -167,6 +170,9 @@ def test_the_attempts_apply_in_the_order_the_options_give_them(ds: Dataset) -> N
     second = write_attempt(ds.base_dir, BATCH, execution_id(2), [setting_b])
     third = write_attempt(ds.base_dir, BATCH, execution_id(3), [setting_c])
 
+    expect_attempted_entries(
+        ds, [first.execution_id, third.execution_id, second.execution_id]
+    )
     result = run_commit(
         ds,
         "--batch",
@@ -179,6 +185,7 @@ def test_the_attempts_apply_in_the_order_the_options_give_them(ds: Dataset) -> N
 
 
 def test_a_commit_that_drops_entries_exits_zero_and_reads_partial(ds: Dataset) -> None:
+    _ = expect_entries(ds, [("g", "s1"), ("g", "s2")])
     written = write_attempt(
         ds.base_dir,
         BATCH,
@@ -195,7 +202,12 @@ def test_a_commit_that_drops_entries_exits_zero_and_reads_partial(ds: Dataset) -
     assert payload["status"] == "partial"
     assert payload["failed_entries"] == ["g__s2"]
     assert payload["entries_dropped"] == [
-        {"index": ENTRY_INDEX, "run_id": "r", "entry": ["g", "s2"]}
+        {
+            "index": ENTRY_INDEX,
+            "run_id": "r",
+            "entry": ["g", "s2"],
+            "reason": "row_lost",
+        }
     ]
     errors = logged_events(ds.base_dir, COMMIT, "entry_error")
     assert [event["key"] for event in errors] == ["g__s2"]
@@ -205,6 +217,7 @@ def test_a_commit_that_drops_entries_exits_zero_and_reads_partial(ds: Dataset) -
 def test_a_commit_prints_an_entry_dropped_with_no_index_with_an_empty_index(
     ds: Dataset,
 ) -> None:
+    _ = expect_entries(ds, [("g", "s1")])
     written = write_attempt(
         ds.base_dir,
         BATCH,
@@ -221,7 +234,7 @@ def test_a_commit_prints_an_entry_dropped_with_no_index_with_an_empty_index(
     assert payload["status"] == "partial"
     assert payload["failed_entries"] == ["g__s1"]
     assert payload["entries_dropped"] == [
-        {"index": "", "run_id": "r", "entry": ["g", "s1"]}
+        {"index": "", "run_id": "r", "entry": ["g", "s1"], "reason": "row_lost"}
     ]
 
 
@@ -233,6 +246,7 @@ def test_a_commit_that_another_process_holds_exits_zero_and_writes_nothing(
     )
     _ = hold_commit_claim(ds.base_dir)
 
+    expect_attempted_entries(ds, [written.execution_id])
     result = run_commit(ds, "--batch", BATCH, *attempts_of(written.execution_id))
 
     assert result.exit_code == 0, result.stderr
@@ -251,6 +265,7 @@ def test_an_attempt_that_shows_nothing_fails_the_commit_naming_the_reason(
 ) -> None:
     absent = execution_id(5)
 
+    expect_attempted_entries(ds, [absent])
     result = run_commit(ds, "--batch", BATCH, *attempts_of(absent))
 
     assert result.exit_code == REFUSED_EXIT_CODE
@@ -268,6 +283,7 @@ def test_the_verb_in_text_form_says_what_it_did(ds: Dataset) -> None:
         ds.base_dir, BATCH, execution_id(1), [key_append(INDEX_NAME, "a")]
     )
 
+    expect_attempted_entries(ds, [written.execution_id])
     result = run_commit(
         ds, "--batch", BATCH, *attempts_of(written.execution_id), as_json=False
     )
@@ -294,6 +310,7 @@ def test_expected_tasks_commit_every_attempt_of_a_requeued_task_in_started_order
     )
     other = task_attempt(ds, 3, 1, "t1", at=DAY_3, run_id="s")
 
+    expect_attempted_entries(ds, tasks=2)
     result = run_commit(ds, "--batch", BATCH, "--expect-tasks", "2")
 
     assert result.exit_code == 0, result.stderr
@@ -307,6 +324,7 @@ def test_a_task_that_died_before_its_header_fails_the_commit_until_it_is_rerun(
     _ = task_attempt(ds, 1, 0, "a", run_id="a")
     _ = task_attempt(ds, 3, 2, "c", run_id="c")
 
+    expect_attempted_entries(ds, tasks=3)
     failed = run_commit(ds, "--batch", BATCH, "--expect-tasks", "3")
 
     assert failed.exit_code == REFUSED_EXIT_CODE
@@ -318,6 +336,7 @@ def test_a_task_that_died_before_its_header_fails_the_commit_until_it_is_rerun(
     assert not (ds.base_dir / INDEX_NAME).exists()
 
     rerun = task_attempt(ds, 9, 1, "b", run_id="b")
+    expect_attempted_entries(ds, tasks=3)
     finished = run_commit(ds, "--batch", BATCH, "--expect-tasks", "3")
 
     assert finished.exit_code == 0, finished.stderr
@@ -343,6 +362,7 @@ def test_a_task_that_is_rerun_through_the_environment_names_its_task_in_its_head
     )
     monkeypatch.delenv("MOSAIC_ROWS_TASK")
 
+    expect_attempted_entries(ds, tasks=2)
     result = run_commit(ds, "--batch", BATCH, "--expect-tasks", "2")
 
     assert result.exit_code == 0, result.stderr
@@ -356,11 +376,44 @@ def test_a_rows_file_of_a_task_outside_the_array_fails_the_verb(
     _ = task_attempt(ds, 1, 0, "a", run_id="a")
     _ = task_attempt(ds, 2, task, "b", run_id="b")
 
+    expect_attempted_entries(ds, tasks=2)
     result = run_commit(ds, "--batch", BATCH, "--expect-tasks", "2")
 
     assert result.exit_code == 1
     assert execution_id(2) in result.stderr
     assert not (ds.base_dir / INDEX_NAME).exists()
+
+
+@pytest.mark.parametrize("by_tasks", [False, True], ids=["attempts", "tasks"])
+def test_a_batch_without_a_record_fails_the_verb_naming_mosaic_runs_expect(
+    ds: Dataset, by_tasks: bool
+) -> None:
+    first = task_attempt(ds, 1, 0, "a", run_id="a")
+    second = task_attempt(ds, 2, 1, "b", run_id="b")
+
+    result = (
+        run_commit(ds, "--batch", BATCH, "--expect-tasks", "2")
+        if by_tasks
+        else run_commit(ds, "--batch", BATCH, *attempts_of(first, second))
+    )
+
+    assert result.exit_code == REFUSED_EXIT_CODE
+    payload = payload_of(result)
+    assert payload["status"] == "refused"
+    assert payload["reason"] == "expected_entries_missing"
+    assert payload["detail"] == {"batch": BATCH}
+    assert "mosaic runs expect" in result.stderr
+    assert not (ds.base_dir / INDEX_NAME).exists()
+
+    _ = expect_entries(ds, None)
+    again = (
+        run_commit(ds, "--batch", BATCH, "--expect-tasks", "2")
+        if by_tasks
+        else run_commit(ds, "--batch", BATCH, *attempts_of(first, second))
+    )
+
+    assert again.exit_code == 0, again.stderr
+    assert keys_of(ds) == ["a", "b"]
 
 
 def test_a_rows_file_that_shows_no_started_is_left_out_and_the_verb_names_it(
@@ -377,6 +430,7 @@ def test_a_rows_file_that_shows_no_started_is_left_out_and_the_verb_names_it(
     )
     resolver = task_attempt(ds, 2, 0, "a", run_id="a")
 
+    expect_attempted_entries(ds, tasks=1)
     result = run_commit(ds, "--batch", BATCH, "--expect-tasks", "1")
 
     assert result.exit_code == 0, result.stderr
@@ -399,6 +453,7 @@ def test_a_task_whose_only_attempt_shows_no_started_is_refused_naming_its_file(
         task="0",
     )
 
+    expect_attempted_entries(ds, tasks=1)
     result = run_commit(ds, "--batch", BATCH, "--expect-tasks", "1")
 
     assert result.exit_code == REFUSED_EXIT_CODE
@@ -549,6 +604,7 @@ def test_a_commit_in_a_process_that_names_a_batch_is_not_made_a_recorder(
     )
     monkeypatch.setenv(ROWS_BATCH_VARIABLE, OTHER_BATCH)
 
+    expect_attempted_entries(ds, [written.execution_id])
     result = run_commit(ds, "--batch", BATCH, *attempts_of(written.execution_id))
 
     assert result.exit_code == 0, result.stderr

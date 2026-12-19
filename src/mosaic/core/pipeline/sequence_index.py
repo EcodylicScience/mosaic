@@ -227,6 +227,8 @@ SEQUENCE_FAMILY = register_row_family(
     SequenceIndexRow,
     dedup_keys=["group", "sequence"],
     adopt=adopt_sequence_columns,
+    per_entry=False,
+    per_camera=False,
 )
 
 
@@ -403,6 +405,8 @@ SEQUENCE_LABEL_FAMILY = register_row_family(
     SequenceLabelRow,
     dedup_keys=["group", "sequence"],
     adopt=adopt_label_columns,
+    per_entry=False,
+    per_camera=False,
 )
 
 

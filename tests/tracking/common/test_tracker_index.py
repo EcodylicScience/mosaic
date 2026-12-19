@@ -202,7 +202,7 @@ class NeverRegisteredRow(TrackerRunRowBase):
 def test_opening_an_index_keeps_the_hook_of_its_registered_family(
     tmp_path: Path,
 ) -> None:
-    _ = register_tracker_family(OpenedTwiceRow)
+    _ = register_tracker_family(OpenedTwiceRow, per_entry=True)
     calls: list[str] = []
 
     def hook(dataset_dir: Path, index_path: Path, run_id: str) -> None:

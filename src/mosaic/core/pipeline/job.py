@@ -58,6 +58,7 @@ from .index_commit import (
     ROWS_BATCH_VARIABLE,
     AttemptRecorder,
     attempt_mode_active,
+    index_from_root,
     register_recorder,
     rows_batch_from_environment,
     require_sidecar_records,
@@ -274,6 +275,8 @@ class JobContext:
     closing message by cause. A key recorded twice keeps its latest cause."""
     entries_dropped: list[runlog.DroppedEntry] = field(default_factory=list)
     """The entries a batch's commit could not row, which the terminal event lists."""
+    expected: runlog.Expected | None = None
+    """What a batch's commit judged against its record, which the terminal event names."""
     entry_holders: dict[str, str] = field(default_factory=dict)
     """The execution that held each entry the attempt skipped, by key, until the entry
     ends: :meth:`entry_ended` names it as ``held_by``."""
@@ -300,7 +303,7 @@ class JobContext:
         if self.run_log is not None:
             self.run_log.set_run_id(run_id)
 
-    def declare_rows_in(self, pairs: Iterable[tuple[str, str]]) -> None:
+    def declare_rows_in(self, pairs: Iterable[tuple[Path, str]]) -> None:
         """Declare the indexes and runs the attempt owes per-entry rows in.
 
         The commit judges each entry of the batch's record in every pair. Each pair
@@ -311,10 +314,12 @@ class JobContext:
         second ``run_id`` event for the same run.
 
         Args:
-            pairs: ``(index, run_id)``, the index as a path from the dataset root.
+            pairs: ``(index, run_id)``, the index as the path the attempt writes it
+                at. The event names it from the dataset root, as a rows file does.
 
         Raises:
             RuntimeError: The attempt has not named its run (:meth:`set_run_id`).
+            DirectIndexWriteRefused: An index lies outside the dataset.
         """
         if not self.run_id:
             msg = "rows are declared before the attempt names its run: call set_run_id first"
@@ -322,6 +327,7 @@ class JobContext:
         if self.run_log is None or self.base_dir is None:
             return
         base_dir = self.base_dir
+        named = {(index_from_root(base_dir, index), run_id) for index, run_id in pairs}
         self.run_log.set_run_id(
             self.run_id,
             rows_in=[
@@ -330,12 +336,12 @@ class JobContext:
                     "run_id": run_id,
                     "generation": _listed_generation(base_dir, index),
                 }
-                for index, run_id in sorted(set(pairs))
+                for index, run_id in sorted(named)
             ],
         )
 
     def expect_entries(
-        self, entries: Sequence[Entry | CameraEntry]
+        self, entries: Sequence[Entry | CameraEntry] | None
     ) -> ExpectedEntries | None:
         """Record the entries a batch of one owes, before the attempt computes any.
 
@@ -345,7 +351,9 @@ class JobContext:
 
         Args:
             entries: The entries the attempt's scope resolves, as
-                ``(group, sequence)`` or ``(group, sequence, camera)``.
+                ``(group, sequence)`` or ``(group, sequence, camera)``, or ``None``
+                for a producer that writes one row per run, whose record judges no
+                entry.
 
         Returns:
             The record in force, or ``None`` when the attempt records no rows or
@@ -356,7 +364,7 @@ class JobContext:
         return write_expected_entries(
             self.base_dir,
             self.rows_batch,
-            {"": [list(entry) for entry in entries]},
+            None if entries is None else {"": [list(entry) for entry in entries]},
             written_by=toolkit_label(),
             adopt=True,
         )
@@ -455,6 +463,13 @@ class JobContext:
         if self.run_log is not None:
             error = json.dumps({"type": "EntryDropped", "message": reason})
             self.run_log.entry_failed(key, error)
+
+    def entries_expected(self, expected: runlog.Expected) -> None:
+        """Record what the commit judged against the batch's record.
+
+        The terminal event of the attempt names it as ``expected``.
+        """
+        self.expected = expected
 
     def entry_failed_unless_cancelled(self, key: str, exc: Exception) -> None:
         """Record that one entity failed, or raise :class:`Cancelled` from *exc*.
@@ -1606,6 +1621,7 @@ def _tracked_attempt(
                 rows_final=final,
                 entries_dropped=tuple(ctx.entries_dropped),
                 commit=commit,
+                expected=ctx.expected,
             )
             if interrupt is not None:
                 raise interrupt

@@ -172,6 +172,8 @@ ARENA_FAMILY = register_row_family(
     ArenaLayoutRow,
     dedup_keys=list(_KEY_COLUMNS),
     adopt=partial(project_to_schema, columns=_COLUMNS),
+    per_entry=False,
+    per_camera=False,
 )
 
 

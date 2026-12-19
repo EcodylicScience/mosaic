@@ -55,6 +55,7 @@ from mosaic.core.pipeline._utils import FeatureMeta, atomic_write
 from mosaic.core.pipeline.behavior_reads import BEHAVIOR_ROOT
 from mosaic.core.pipeline.types import (
     DependencyLookup,
+    InputRequire,
     path_lookup,
     GroundTruthLabelsSource,
     Inputs,
@@ -121,6 +122,20 @@ class PlainFeature(CropLike):
 
     name = "prov-plain"
     consumed_roots: tuple[str, ...] = ()
+
+
+class _NoInputs(Inputs[Result]):
+    _require: ClassVar[InputRequire] = "empty"
+
+
+class GlobalFeature(PlainFeature):
+    """A feature without pipeline inputs: it writes one row for the whole run."""
+
+    name = "prov-global"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.inputs = _NoInputs(())
 
 
 class _TagFields(_P):

@@ -112,6 +112,8 @@ CONVERTED_DATASET_FAMILY = register_row_family(
         project_to_schema,
         columns=tuple(field.name for field in fields(ConvertedDatasetIndexRow)),
     ),
+    per_entry=False,
+    per_camera=False,
 )
 
 

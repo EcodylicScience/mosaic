@@ -1,10 +1,12 @@
 """What a commit reports of the rows it cannot apply, and the runs it stamps finished.
 
-An attempt marks each entry whose row it owes as ``rowed`` in its run-log. The commit
-compares those marks with the rows the committed index holds, and lists each rowed
-entry without a row, and each entry of a key collision between attempts, in the
-``committed`` event and the terminal event of its run-log. The commit ends
-``finished`` and reads ``partial`` through ``attempt_outcome``.
+A batch records the entries it owes. The commit compares them with the rows the
+committed indexes hold, and lists each expected entry without a row that no attempt
+recorded as failed or as owing none, and each entry of a key collision between
+attempts, in the ``committed`` event and the terminal event of its run-log. An
+attempt marks each entry whose row it owes as ``rowed``, which names a lost row and
+accounts for nothing. The commit ends ``finished`` and reads ``partial`` through
+``attempt_outcome``.
 
 A ``finish`` record stamps ``finished_at`` once the committed index holds a row for
 every entry it names, and is kept in the generation record until then. Each family's
@@ -89,6 +91,7 @@ from tests.helpers import (
     entry_error_lines,
     entry_finish,
     execution_id,
+    expect_entries,
     kill_at,
     logged_events,
     make_dataset,
@@ -97,6 +100,7 @@ from tests.helpers import (
     recorded_mutations,
     sleap_imports,
     write_attempt,
+    write_cameras,
 )
 
 pytestmark = pytest.mark.usefixtures("on_a_local_disk")
@@ -185,6 +189,7 @@ def pending_finishes(ds: Dataset, index: str = ENTRY_INDEX) -> list[object]:
 
 
 def test_a_rowed_entry_with_no_committed_row_is_dropped(ds: Dataset) -> None:
+    _ = expect_entries(ds, [S1, S2])
     written = attempt(
         ds, 1, [entry_append([S1])], rowed=[key_of(S1), key_of(S2)], run_id="r"
     )
@@ -192,16 +197,22 @@ def test_a_rowed_entry_with_no_committed_row_is_dropped(ds: Dataset) -> None:
     ran = commit(ds, [written])
 
     assert ran.outcome.status == "finished"
-    assert dropped_of(ds) == (DroppedEntry(ENTRY_INDEX, "r", S2),)
+    assert dropped_of(ds) == (DroppedEntry(ENTRY_INDEX, "r", S2, "row_lost"),)
     (event,) = logged_events(ds.base_dir, COMMIT, "committed")
     assert event["entries_dropped"] == [
-        {"index": ENTRY_INDEX, "run_id": "r", "entry": ["g", "s2"]}
+        {
+            "index": ENTRY_INDEX,
+            "run_id": "r",
+            "entry": ["g", "s2"],
+            "reason": "row_lost",
+        }
     ]
 
 
 def test_the_terminal_payload_lists_the_dropped_entries_and_the_commit_reads_partial(
     ds: Dataset,
 ) -> None:
+    _ = expect_entries(ds, [S1, S2])
     written = attempt(
         ds, 1, [entry_append([S1])], rowed=[key_of(S1), key_of(S2)], run_id="r"
     )
@@ -210,7 +221,12 @@ def test_the_terminal_payload_lists_the_dropped_entries_and_the_commit_reads_par
 
     (terminal,) = logged_events(ds.base_dir, COMMIT, "finished")
     assert terminal["entries_dropped"] == [
-        {"index": ENTRY_INDEX, "run_id": "r", "entry": ["g", "s2"]}
+        {
+            "index": ENTRY_INDEX,
+            "run_id": "r",
+            "entry": ["g", "s2"],
+            "reason": "row_lost",
+        }
     ]
     snapshot = read_run(run_log_dir(ds.base_dir), COMMIT)
     assert snapshot is not None
@@ -221,6 +237,7 @@ def test_the_terminal_payload_lists_the_dropped_entries_and_the_commit_reads_par
 
 
 def test_a_commit_that_drops_nothing_reads_finished(ds: Dataset) -> None:
+    _ = expect_entries(ds, [S1, S2])
     written = attempt(
         ds, 1, [entry_append([S1, S2])], rowed=[key_of(S1), key_of(S2)], run_id="r"
     )
@@ -235,9 +252,10 @@ def test_a_commit_that_drops_nothing_reads_finished(ds: Dataset) -> None:
     assert attempt_outcome(snapshot["status"], snapshot["entries_failed"]) == "finished"
 
 
-def test_a_skipped_entry_and_an_attempt_with_no_marks_report_nothing(
+def test_an_entry_outside_the_record_and_an_attempt_with_no_marks_report_nothing(
     ds: Dataset,
 ) -> None:
+    _ = expect_entries(ds, [S1, S3])
     skipping = attempt(
         ds,
         1,
@@ -256,6 +274,7 @@ def test_a_skipped_entry_and_an_attempt_with_no_marks_report_nothing(
 
 
 def test_a_retry_that_rows_the_lost_entry_leaves_nothing_dropped(ds: Dataset) -> None:
+    _ = expect_entries(ds, [S1, S2])
     killed = attempt(
         ds, 1, [entry_append([S1])], rowed=[key_of(S1), key_of(S2)], run_id="r"
     )
@@ -268,6 +287,7 @@ def test_a_retry_that_rows_the_lost_entry_leaves_nothing_dropped(ds: Dataset) ->
 
 
 def test_a_loss_is_decided_per_run(ds: Dataset) -> None:
+    _ = expect_entries(ds, [S1, S2])
     first = attempt(
         ds, 1, [entry_append([S1], run_id="r1")], rowed=[key_of(S1), key_of(S2)]
     )
@@ -275,12 +295,16 @@ def test_a_loss_is_decided_per_run(ds: Dataset) -> None:
 
     _ = commit(ds, [first, other])
 
-    assert dropped_of(ds) == (DroppedEntry(ENTRY_INDEX, "r1", S2),)
+    assert dropped_of(ds) == (
+        DroppedEntry(ENTRY_INDEX, "r1", S2, "row_lost"),
+        DroppedEntry(ENTRY_INDEX, "r2", S1, "row_lost"),
+    )
 
 
 def test_an_entry_of_a_camera_keyed_producer_is_dropped_at_its_own_width(
     ds: Dataset,
 ) -> None:
+    _ = expect_entries(ds, [("g", "s1", "front"), ("g", "s1", "rear")])
     written = attempt(
         ds,
         1,
@@ -291,13 +315,17 @@ def test_an_entry_of_a_camera_keyed_producer_is_dropped_at_its_own_width(
 
     _ = commit(ds, [written])
 
-    assert dropped_of(ds) == (DroppedEntry(CAMERA_INDEX, "r", ("g", "s1", "rear")),)
+    assert dropped_of(ds) == (
+        DroppedEntry(CAMERA_INDEX, "r", ("g", "s1", "rear"), "row_lost"),
+    )
 
 
-def test_an_entry_labelled_by_its_key_is_held_by_its_one_row_of_any_camera(
+def test_an_entry_of_two_names_is_dropped_at_each_camera_that_lacks_its_row(
     ds: Dataset,
 ) -> None:
-    """A producer that writes one row per entry, from one camera, labels the entry."""
+    """A camera family owes a row for each camera the media index lists."""
+    write_cameras(ds, {S1: ["front", "rear"], S2: ["front"]})
+    _ = expect_entries(ds, [S1, S2])
     written = attempt(
         ds,
         1,
@@ -308,13 +336,18 @@ def test_an_entry_labelled_by_its_key_is_held_by_its_one_row_of_any_camera(
 
     _ = commit(ds, [written])
 
-    assert dropped_of(ds) == (DroppedEntry(CAMERA_INDEX, "r", ("g", "s2", "")),)
+    assert dropped_of(ds) == (
+        DroppedEntry(CAMERA_INDEX, "r", ("g", "s1", "rear"), "row_lost"),
+        DroppedEntry(CAMERA_INDEX, "r", ("g", "s2", "front"), "row_lost"),
+    )
 
 
-def test_an_entry_labelled_by_its_key_is_held_by_the_rows_of_all_its_cameras(
+def test_an_entry_of_two_names_is_held_by_the_rows_of_all_its_cameras(
     ds: Dataset,
 ) -> None:
-    """A producer that appends every camera of an entry in one record labels the key."""
+    """A producer that appends every camera of an entry in one record holds it."""
+    write_cameras(ds, {S1: ["front", "rear"], S2: ["front"]})
+    _ = expect_entries(ds, [S1, S2])
     written = attempt(
         ds,
         1,
@@ -325,11 +358,16 @@ def test_an_entry_labelled_by_its_key_is_held_by_the_rows_of_all_its_cameras(
 
     _ = commit(ds, [written])
 
-    assert dropped_of(ds) == (DroppedEntry(CAMERA_INDEX, "r", ("g", "s2", "")),)
+    assert dropped_of(ds) == (
+        DroppedEntry(CAMERA_INDEX, "r", ("g", "s2", "front"), "row_lost"),
+    )
 
 
 def test_a_camera_label_is_held_by_the_row_of_that_camera_alone(ds: Dataset) -> None:
     """A producer that writes the cameras of an entry one by one labels each."""
+    _ = expect_entries(
+        ds, [("g", "s1", "front"), ("g", "s1", "rear"), ("g", "s1", "top")]
+    )
     written = attempt(
         ds,
         1,
@@ -340,10 +378,13 @@ def test_a_camera_label_is_held_by_the_row_of_that_camera_alone(ds: Dataset) -> 
 
     _ = commit(ds, [written])
 
-    assert dropped_of(ds) == (DroppedEntry(CAMERA_INDEX, "r", ("g", "s1", "top")),)
+    assert dropped_of(ds) == (
+        DroppedEntry(CAMERA_INDEX, "r", ("g", "s1", "top"), "row_lost"),
+    )
 
 
 def test_a_camera_label_is_not_held_by_the_row_of_another_camera(ds: Dataset) -> None:
+    _ = expect_entries(ds, [("g", "s1", "rear")])
     written = attempt(
         ds,
         1,
@@ -354,12 +395,15 @@ def test_a_camera_label_is_not_held_by_the_row_of_another_camera(ds: Dataset) ->
 
     _ = commit(ds, [written])
 
-    assert dropped_of(ds) == (DroppedEntry(CAMERA_INDEX, "r", ("g", "s1", "rear")),)
+    assert dropped_of(ds) == (
+        DroppedEntry(CAMERA_INDEX, "r", ("g", "s1", "rear"), "row_lost"),
+    )
 
 
 def test_an_attempt_whose_only_records_are_a_feature_params_document_reports_its_losses(
     ds: Dataset,
 ) -> None:
+    _ = expect_entries(ds, [S1])
     written = attempt(
         ds,
         1,
@@ -370,13 +414,14 @@ def test_an_attempt_whose_only_records_are_a_feature_params_document_reports_its
 
     _ = commit(ds, [written])
 
-    assert dropped_of(ds) == (DroppedEntry(ENTRY_INDEX, "r", S1),)
+    assert dropped_of(ds) == (DroppedEntry(ENTRY_INDEX, "r", S1, "row_lost"),)
 
 
 def test_an_attempt_whose_only_records_are_a_variants_params_reports_its_losses(
     ds: Dataset,
 ) -> None:
     root = "tracks/variant"
+    _ = expect_entries(ds, [S1])
     written = attempt(
         ds,
         1,
@@ -396,7 +441,7 @@ def test_an_attempt_whose_only_records_are_a_variants_params_reports_its_losses(
 
     _ = commit(ds, [written])
 
-    assert dropped_of(ds) == (DroppedEntry(f"{root}/index.csv", "r", S1),)
+    assert dropped_of(ds) == (DroppedEntry(f"{root}/index.csv", "r", S1, "row_lost"),)
 
 
 def test_an_attempt_whose_only_record_is_a_variants_correction_reports_its_losses(
@@ -406,6 +451,7 @@ def test_an_attempt_whose_only_record_is_a_variants_correction_reports_its_losse
     params = ds.base_dir / root / "r" / "params.json"
     params.parent.mkdir(parents=True)
     _ = params.write_text('{"identity_scheme": "2", "params": {}}')
+    _ = expect_entries(ds, [S1])
     written = attempt(
         ds,
         1,
@@ -416,73 +462,82 @@ def test_an_attempt_whose_only_record_is_a_variants_correction_reports_its_losse
 
     _ = commit(ds, [written])
 
-    assert dropped_of(ds) == (DroppedEntry(f"{root}/index.csv", "r", S1),)
+    assert dropped_of(ds) == (DroppedEntry(f"{root}/index.csv", "r", S1, "row_lost"),)
 
 
 def test_an_attempt_that_marked_entries_rowed_and_recorded_nothing_reports_them_with_no_index(
     ds: Dataset, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    _ = expect_entries(ds, [S1, S2])
     written = attempt(ds, 1, [], rowed=[key_of(S1), key_of(S2)], run_id="r")
 
     ran = commit(ds, [written])
 
     assert ran.outcome.status == "finished"
-    listed = (DroppedEntry("", "r", S1), DroppedEntry("", "r", S2))
+    listed = (
+        DroppedEntry("", "r", S1, "row_lost"),
+        DroppedEntry("", "r", S2, "row_lost"),
+    )
     assert ran.outcome.entries_dropped == listed
     assert dropped_of(ds) == listed
     snapshot = read_run(run_log_dir(ds.base_dir), COMMIT)
     assert snapshot is not None
     assert snapshot["entries_failed"] == 2
     assert attempt_outcome(snapshot["status"], snapshot["entries_failed"]) == "partial"
-    assert "names no index" in capsys.readouterr().err
+    assert "could not look in an index" in capsys.readouterr().err
 
 
 def test_an_entry_with_a_camera_is_reported_with_no_index_at_its_own_width(
     ds: Dataset,
 ) -> None:
+    _ = expect_entries(ds, [("g", "s1", "front")])
     written = attempt(ds, 1, [], rowed=["g__s1/front"], run_id="r")
 
     _ = commit(ds, [written])
 
-    assert dropped_of(ds) == (DroppedEntry("", "r", ("g", "s1", "front")),)
+    assert dropped_of(ds) == (DroppedEntry("", "r", ("g", "s1", "front"), "row_lost"),)
 
 
 def test_an_attempt_that_names_no_run_reports_its_entries_with_no_run(
     ds: Dataset,
 ) -> None:
+    _ = expect_entries(ds, [S1])
     written = attempt(ds, 1, [], rowed=[key_of(S1)])
 
     _ = commit(ds, [written])
 
-    assert dropped_of(ds) == (DroppedEntry("", "", S1),)
+    assert dropped_of(ds) == (DroppedEntry("", "", S1, "row_lost"),)
 
 
-def test_an_attempt_that_rowed_nothing_and_names_no_index_reports_nothing(
+def test_a_batch_that_expects_no_entry_and_names_no_index_reports_nothing(
     ds: Dataset, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    _ = expect_entries(ds, [])
     written = attempt(ds, 1, [], skipped=[key_of(S1)], run_id="r")
 
     ran = commit(ds, [written])
 
     assert ran.outcome.status == "finished"
     assert dropped_of(ds) == ()
-    assert "names no index" not in capsys.readouterr().err
+    assert "could not look in an index" not in capsys.readouterr().err
 
 
 def test_an_attempt_that_lost_every_record_reports_its_entries_through_its_run(
     ds: Dataset,
 ) -> None:
+    _ = expect_entries(ds, [S1, S2])
     survivor = attempt(ds, 1, [entry_append([S1])], rowed=[key_of(S1)], run_id="r")
     emptied = attempt(ds, 2, [], rowed=[key_of(S2)], run_id="r")
 
     _ = commit(ds, [survivor, emptied])
 
-    assert dropped_of(ds) == (DroppedEntry(ENTRY_INDEX, "r", S2),)
+    assert dropped_of(ds) == (DroppedEntry(ENTRY_INDEX, "r", S2, "row_lost"),)
 
 
 def test_no_loss_is_reported_for_an_attempt_that_waits_behind_a_pending_one(
     ds: Dataset,
 ) -> None:
+    _ = expect_entries(ds, [S1, S2, S3])
     absent = execution_id(1)
     lost = attempt(
         ds, 2, [entry_append([S1])], rowed=[key_of(S1), key_of(S2)], run_id="r"
@@ -495,12 +550,13 @@ def test_no_loss_is_reported_for_an_attempt_that_waits_behind_a_pending_one(
     _ = attempt(ds, 1, [entry_append([S3])], rowed=[key_of(S3)], run_id="r")
     resumed = commit(ds, [absent, lost])
     assert resumed.outcome.status == "finished"
-    assert dropped_of(ds) == (DroppedEntry(ENTRY_INDEX, "r", S2),)
+    assert dropped_of(ds) == (DroppedEntry(ENTRY_INDEX, "r", S2, "row_lost"),)
 
 
 def test_a_resumed_commit_reports_the_losses_of_the_attempts_an_earlier_one_committed(
     ds: Dataset,
 ) -> None:
+    _ = expect_entries(ds, [S1, S2, S3])
     lost = attempt(
         ds, 1, [entry_append([S1])], rowed=[key_of(S1), key_of(S2)], run_id="r"
     )
@@ -512,7 +568,7 @@ def test_a_resumed_commit_reports_the_losses_of_the_attempts_an_earlier_one_comm
     resumed = commit(ds, [lost, absent])
 
     assert resumed.outcome.status == "finished"
-    assert dropped_of(ds) == (DroppedEntry(ENTRY_INDEX, "r", S2),)
+    assert dropped_of(ds) == (DroppedEntry(ENTRY_INDEX, "r", S2, "row_lost"),)
     snapshot = read_run(run_log_dir(ds.base_dir), COMMIT)
     assert snapshot is not None
     assert snapshot["entries_failed"] == 1
@@ -521,6 +577,7 @@ def test_a_resumed_commit_reports_the_losses_of_the_attempts_an_earlier_one_comm
 def test_a_retry_that_turns_ready_a_pass_after_the_killed_attempt_loses_nothing(
     ds: Dataset,
 ) -> None:
+    _ = expect_entries(ds, [S1, S2])
     killed = attempt(
         ds, 1, [entry_append([S1])], rowed=[key_of(S1), key_of(S2)], run_id="r"
     )
@@ -551,6 +608,7 @@ def test_a_retry_that_turns_ready_a_pass_after_the_killed_attempt_loses_nothing(
 
 
 def test_the_losses_are_reported_by_the_last_committed_event(ds: Dataset) -> None:
+    _ = expect_entries(ds, [S1, S2, S3])
     first = attempt(
         ds, 1, [entry_append([S1])], rowed=[key_of(S1), key_of(S2)], run_id="r"
     )
@@ -562,17 +620,25 @@ def test_the_losses_are_reported_by_the_last_committed_event(ds: Dataset) -> Non
 
     ran = commit(ds, [first, second_id], hook=second_arrives)
 
-    assert ran.outcome.entries_dropped == (DroppedEntry(ENTRY_INDEX, "r", S2),)
+    assert ran.outcome.entries_dropped == (
+        DroppedEntry(ENTRY_INDEX, "r", S2, "row_lost"),
+    )
     events = logged_events(ds.base_dir, COMMIT, "committed")
     assert events[0]["entries_dropped"] == []
     assert events[-1]["entries_dropped"] == [
-        {"index": ENTRY_INDEX, "run_id": "r", "entry": ["g", "s2"]}
+        {
+            "index": ENTRY_INDEX,
+            "run_id": "r",
+            "entry": ["g", "s2"],
+            "reason": "row_lost",
+        }
     ]
 
 
 def test_a_commit_that_stops_for_rows_not_visible_judges_no_attempt(
     ds: Dataset,
 ) -> None:
+    _ = expect_entries(ds, [S1, S2])
     lost = attempt(
         ds, 1, [entry_append([S1])], rowed=[key_of(S1), key_of(S2)], run_id="r"
     )
@@ -596,6 +662,7 @@ OTHER_INDEX: Final = "features/other/index.csv"
 def test_an_entry_dropped_from_two_indexes_counts_as_one_failed_entry(
     ds: Dataset,
 ) -> None:
+    _ = expect_entries(ds, [S1, S2])
     written = attempt(
         ds,
         1,
@@ -607,8 +674,8 @@ def test_an_entry_dropped_from_two_indexes_counts_as_one_failed_entry(
     _ = commit(ds, [written])
 
     assert dropped_of(ds) == (
-        DroppedEntry(OTHER_INDEX, "r", S2),
-        DroppedEntry(ENTRY_INDEX, "r", S2),
+        DroppedEntry(OTHER_INDEX, "r", S2, "row_lost"),
+        DroppedEntry(ENTRY_INDEX, "r", S2, "row_lost"),
     )
     assert len(logged_events(ds.base_dir, COMMIT, "entry_error")) == 1
     snapshot = read_run(run_log_dir(ds.base_dir), COMMIT)
@@ -632,8 +699,8 @@ def test_two_attempts_whose_entries_share_a_key_commit_neither_row(ds: Dataset) 
     assert ran.outcome.status == "finished"
     assert list(read_index_frame(ds.base_dir / CHECKED_INDEX)["sequence"]) == ["y"]
     assert dropped_of(ds) == (
-        DroppedEntry(CHECKED_INDEX, "r", FLAT),
-        DroppedEntry(CHECKED_INDEX, "r", NESTED),
+        DroppedEntry(CHECKED_INDEX, "r", FLAT, "collision"),
+        DroppedEntry(CHECKED_INDEX, "r", NESTED, "collision"),
     )
     snapshot = read_run(run_log_dir(ds.base_dir), COMMIT)
     assert snapshot is not None
@@ -672,8 +739,8 @@ def test_an_entry_whose_key_a_committed_row_of_the_same_run_holds_drops_both(
     assert ran.outcome.status == "finished"
     assert len(read_index_frame(ds.base_dir / CHECKED_INDEX)) == 0
     assert dropped_of(ds, OTHER_BATCH) == (
-        DroppedEntry(CHECKED_INDEX, "r", FLAT),
-        DroppedEntry(CHECKED_INDEX, "r", NESTED),
+        DroppedEntry(CHECKED_INDEX, "r", FLAT, "collision"),
+        DroppedEntry(CHECKED_INDEX, "r", NESTED, "collision"),
     )
     snapshot = read_run(
         run_log_dir(ds.base_dir), derived_execution_id(OTHER_BATCH, "commit", 1)
@@ -699,7 +766,9 @@ def test_an_entry_whose_key_a_committed_row_of_another_run_holds_is_dropped_alon
 
     assert ran.outcome.status == "finished"
     assert list(read_index_frame(ds.base_dir / CHECKED_INDEX)["group"]) == [""]
-    assert dropped_of(ds, OTHER_BATCH) == (DroppedEntry(CHECKED_INDEX, "s", NESTED),)
+    assert dropped_of(ds, OTHER_BATCH) == (
+        DroppedEntry(CHECKED_INDEX, "s", NESTED, "collision"),
+    )
 
 
 def test_a_commit_that_removed_a_held_row_replays_to_the_same_index(
@@ -718,8 +787,8 @@ def test_a_commit_that_removed_a_held_row_replays_to_the_same_index(
     assert resumed.outcome.status == "finished"
     assert list(read_index_frame(index)["sequence"]) == ["y"]
     assert dropped_of(ds, OTHER_BATCH) == (
-        DroppedEntry(CHECKED_INDEX, "r", FLAT),
-        DroppedEntry(CHECKED_INDEX, "r", NESTED),
+        DroppedEntry(CHECKED_INDEX, "r", FLAT, "collision"),
+        DroppedEntry(CHECKED_INDEX, "r", NESTED, "collision"),
     )
 
 
@@ -738,8 +807,8 @@ def test_a_resumed_commit_reports_the_held_row_a_generation_it_finds_applied_rem
 
     assert resumed.outcome.status == "finished"
     assert resumed.outcome.entries_dropped == (
-        DroppedEntry(CHECKED_INDEX, "r", FLAT),
-        DroppedEntry(CHECKED_INDEX, "r", NESTED),
+        DroppedEntry(CHECKED_INDEX, "r", FLAT, "collision"),
+        DroppedEntry(CHECKED_INDEX, "r", NESTED, "collision"),
     )
 
 
@@ -758,8 +827,8 @@ def test_a_generation_that_left_out_colliding_rows_replays_to_the_same_digest(
     assert resumed.outcome.status == "finished"
     assert list(read_index_frame(index)["sequence"]) == ["y"]
     assert dropped_of(ds) == (
-        DroppedEntry(CHECKED_INDEX, "r", FLAT),
-        DroppedEntry(CHECKED_INDEX, "r", NESTED),
+        DroppedEntry(CHECKED_INDEX, "r", FLAT, "collision"),
+        DroppedEntry(CHECKED_INDEX, "r", NESTED, "collision"),
     )
 
 
@@ -777,8 +846,8 @@ def test_a_resumed_commit_reports_the_collisions_of_the_generation_it_finds_appl
 
     assert resumed.outcome.status == "finished"
     assert resumed.outcome.entries_dropped == (
-        DroppedEntry(CHECKED_INDEX, "r", FLAT),
-        DroppedEntry(CHECKED_INDEX, "r", NESTED),
+        DroppedEntry(CHECKED_INDEX, "r", FLAT, "collision"),
+        DroppedEntry(CHECKED_INDEX, "r", NESTED, "collision"),
     )
     assert dropped_of(ds) == resumed.outcome.entries_dropped
     snapshot = read_run(run_log_dir(ds.base_dir), COMMIT)
@@ -881,8 +950,8 @@ def test_two_attempts_that_row_colliding_entries_of_the_tracks_index_commit_neit
     assert ran.outcome.status == "finished"
     assert len(read_index_frame(ds.base_dir / TRACKS_INDEX)) == 0
     assert dropped_of(ds) == (
-        DroppedEntry(TRACKS_INDEX, "r", FLAT),
-        DroppedEntry(TRACKS_INDEX, "r", NESTED),
+        DroppedEntry(TRACKS_INDEX, "r", FLAT, "collision"),
+        DroppedEntry(TRACKS_INDEX, "r", NESTED, "collision"),
     )
 
 
@@ -1168,7 +1237,12 @@ def record_hook(dataset_dir: Path, index: Path, run_id: str) -> None:
     HOOK_CALLS.append((dataset_dir, index, run_id, len(read_index_frame(index))))
 
 
-_ = register_row_family(HookRow, dedup_keys=["run_id", "group", "sequence"])
+_ = register_row_family(
+    HookRow,
+    dedup_keys=["run_id", "group", "sequence"],
+    per_entry=True,
+    per_camera=False,
+)
 register_post_commit(HookRow, record_hook)
 
 
@@ -1189,6 +1263,7 @@ def hook_calls() -> list[HookCall]:
 def test_the_hook_of_a_family_runs_once_for_each_run_a_commit_touches(
     ds: Dataset, hook_calls: list[HookCall]
 ) -> None:
+    _ = expect_entries(ds, None)
     index = ds.base_dir / HOOK_INDEX
     appending = attempt(
         ds, 1, [hook_append([S1], run_id="r2"), hook_append([S2], run_id="r1")]
@@ -1330,6 +1405,8 @@ def late_module(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Pat
         LateRow,
         dedup_keys=["run_id", "group", "sequence"],
         post_commit_module=LATE_MODULE,
+        per_entry=True,
+        per_camera=False,
     )
     yield root
     _ = sys.modules.pop(LATE_MODULE, None)
@@ -1395,11 +1472,14 @@ def test_an_attempt_whose_raw_row_is_removed_before_its_flush_records_no_row_and
 
     monkeypatch.delenv(index_commit.ROWS_BATCH_VARIABLE)
     forget_pending()
+    _ = expect_entries(ds, [("g", "a"), ("g", "b")])
     ran = commit(ds, [attempt_id])
 
     assert ran.outcome.status == "finished"
     assert tracks_sequences(ds) == ["b"]
-    assert dropped_of(ds) == (DroppedEntry(TRACKS_INDEX, variant, ("g", "a")),)
+    assert dropped_of(ds) == (
+        DroppedEntry(TRACKS_INDEX, variant, ("g", "a"), "row_lost"),
+    )
     committed = read_run(run_log_dir(ds.base_dir), COMMIT)
     assert committed is not None
     assert committed["status"] == "finished"

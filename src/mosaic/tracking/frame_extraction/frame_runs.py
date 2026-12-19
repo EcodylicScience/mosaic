@@ -142,6 +142,8 @@ FRAMES_FAMILY = register_row_family(
     FramesIndexRow,
     dedup_keys=["run_id", "group", "sequence", "camera"],
     adopt=adopt_frames_columns,
+    per_entry=True,
+    per_camera=True,
 )
 
 

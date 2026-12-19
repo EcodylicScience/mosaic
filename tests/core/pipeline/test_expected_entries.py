@@ -33,6 +33,7 @@ from tests.helpers import (
     INDEX_NAME,
     commit_expecting,
     execution_id,
+    expected_record_path,
     key_append,
     SimulatedShare,
     make_dataset,
@@ -61,10 +62,6 @@ def a_short_limit(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture
 def ds(tmp_path: Path) -> Dataset:
     return make_dataset(tmp_path)
-
-
-def record_path(base_dir: Path, batch: str = BATCH) -> Path:
-    return base_dir / ".mosaic" / "rows" / batch / "expected-entries.json"
 
 
 @pytest.fixture
@@ -136,7 +133,7 @@ def test_a_record_is_read_back_as_it_was_written(ds: Dataset) -> None:
 def test_the_file_holds_the_documented_json(ds: Dataset) -> None:
     written = write_expected_entries(ds.base_dir, BATCH, TASKS, written_by=WRITER)
 
-    text = record_path(ds.base_dir).read_text(encoding="ascii")
+    text = expected_record_path(ds.base_dir, BATCH).read_text(encoding="ascii")
 
     assert json.loads(text) == {
         "expected_format": 1,
@@ -159,7 +156,9 @@ def test_an_entry_names_a_camera_where_the_writer_knows_it(ds: Dataset) -> None:
     read = read_expected_entries(ds.base_dir, BATCH)
     assert read is not None
     assert read.tasks == {"": (("g", "s1", "left"), ("g", "s2"))}
-    on_disk = json.loads(record_path(ds.base_dir).read_text(encoding="ascii"))
+    on_disk = json.loads(
+        expected_record_path(ds.base_dir, BATCH).read_text(encoding="ascii")
+    )
     assert on_disk["tasks"] == {"": [["g", "s1", "left"], ["g", "s2"]]}
 
 
@@ -172,7 +171,9 @@ def test_an_entry_may_name_the_empty_group(ds: Dataset) -> None:
     assert read == written
     assert read is not None
     assert read.tasks == {"": (("", "s1"), ("", "s1", "cam"))}
-    on_disk = json.loads(record_path(ds.base_dir).read_text(encoding="ascii"))
+    on_disk = json.loads(
+        expected_record_path(ds.base_dir, BATCH).read_text(encoding="ascii")
+    )
     assert on_disk["tasks"] == {"": [["", "s1"], ["", "s1", "cam"]]}
 
 
@@ -181,7 +182,9 @@ def test_a_producer_of_one_row_per_run_writes_no_tasks(ds: Dataset) -> None:
 
     assert written.tasks is None
     assert written.entries == frozenset()
-    on_disk = json.loads(record_path(ds.base_dir).read_text(encoding="ascii"))
+    on_disk = json.loads(
+        expected_record_path(ds.base_dir, BATCH).read_text(encoding="ascii")
+    )
     assert on_disk["tasks"] is None
     read = read_expected_entries(ds.base_dir, BATCH)
     assert read is not None
@@ -192,16 +195,16 @@ def test_a_second_identical_write_returns_the_record_and_changes_nothing(
     ds: Dataset,
 ) -> None:
     first = write_expected_entries(ds.base_dir, BATCH, TASKS, written_by=WRITER)
-    before = record_path(ds.base_dir).read_bytes()
-    inode = record_path(ds.base_dir).stat().st_ino
+    before = expected_record_path(ds.base_dir, BATCH).read_bytes()
+    inode = expected_record_path(ds.base_dir, BATCH).stat().st_ino
 
     second = write_expected_entries(
         ds.base_dir, BATCH, TASKS, written_by="a later writer"
     )
 
     assert second == first
-    assert record_path(ds.base_dir).read_bytes() == before
-    assert record_path(ds.base_dir).stat().st_ino == inode
+    assert expected_record_path(ds.base_dir, BATCH).read_bytes() == before
+    assert expected_record_path(ds.base_dir, BATCH).stat().st_ino == inode
 
 
 def test_the_order_of_the_entries_does_not_make_a_write_differ(ds: Dataset) -> None:
@@ -226,13 +229,13 @@ def test_a_write_of_other_entries_raises_and_leaves_the_record(
     ds: Dataset, other: dict[str, list[tuple[str, ...]]] | None
 ) -> None:
     _ = write_expected_entries(ds.base_dir, BATCH, TASKS, written_by=WRITER)
-    before = record_path(ds.base_dir).read_bytes()
+    before = expected_record_path(ds.base_dir, BATCH).read_bytes()
 
     with pytest.raises(ExpectedEntriesDiffer) as raised:
         _ = write_expected_entries(ds.base_dir, BATCH, other, written_by=WRITER)
 
     assert BATCH in str(raised.value)
-    assert record_path(ds.base_dir).read_bytes() == before
+    assert expected_record_path(ds.base_dir, BATCH).read_bytes() == before
 
 
 def test_a_producer_of_one_row_per_run_differs_from_a_record_of_entries(
@@ -246,7 +249,7 @@ def test_a_producer_of_one_row_per_run_differs_from_a_record_of_entries(
 
 def test_an_adopting_writer_takes_what_it_finds(ds: Dataset) -> None:
     first = write_expected_entries(ds.base_dir, BATCH, TASKS, written_by=WRITER)
-    before = record_path(ds.base_dir).read_bytes()
+    before = expected_record_path(ds.base_dir, BATCH).read_bytes()
 
     adopted = write_expected_entries(
         ds.base_dir,
@@ -257,7 +260,7 @@ def test_an_adopting_writer_takes_what_it_finds(ds: Dataset) -> None:
     )
 
     assert adopted == first
-    assert record_path(ds.base_dir).read_bytes() == before
+    assert expected_record_path(ds.base_dir, BATCH).read_bytes() == before
 
 
 def test_an_adopting_writer_writes_when_nothing_is_there(ds: Dataset) -> None:
@@ -326,7 +329,7 @@ def test_a_torn_temp_file_is_never_visible_under_the_name(ds: Dataset) -> None:
         "1": [["g", "s3"]],
     }
     assert view.named == [False]
-    assert not record_path(ds.base_dir).exists()
+    assert not expected_record_path(ds.base_dir, BATCH).exists()
     assert read_expected_entries(ds.base_dir, BATCH) is None
 
 
@@ -340,10 +343,14 @@ def test_a_mount_that_refuses_hard_links_is_unsupported_and_leaves_nothing_behin
         )
 
     message = str(raised.value)
-    assert str(record_path(ds.base_dir).parent.resolve()) in message
+    assert str(expected_record_path(ds.base_dir, BATCH).parent.resolve()) in message
     assert "hard link" in message
     assert (
-        sorted(entry.name for entry in record_path(ds.base_dir).parent.iterdir()) == []
+        sorted(
+            entry.name
+            for entry in expected_record_path(ds.base_dir, BATCH).parent.iterdir()
+        )
+        == []
     )
     assert read_expected_entries(ds.base_dir, BATCH) is None
 
@@ -352,7 +359,10 @@ def test_a_write_leaves_no_temp_file_beside_the_record(ds: Dataset) -> None:
     _ = write_expected_entries(ds.base_dir, BATCH, TASKS, written_by=WRITER)
     _ = write_expected_entries(ds.base_dir, BATCH, TASKS, written_by=WRITER)
 
-    names = sorted(entry.name for entry in record_path(ds.base_dir).parent.iterdir())
+    names = sorted(
+        entry.name
+        for entry in expected_record_path(ds.base_dir, BATCH).parent.iterdir()
+    )
 
     assert names == ["expected-entries.json"]
 
@@ -369,7 +379,7 @@ def test_the_modes_are_the_open_modes_reduced_by_the_umask(
 
     _ = write_expected_entries(ds.base_dir, BATCH, TASKS, written_by=WRITER)
 
-    path = record_path(ds.base_dir)
+    path = expected_record_path(ds.base_dir, BATCH)
     assert stat.S_IMODE(path.stat().st_mode) == file_mode
     assert stat.S_IMODE(path.parent.stat().st_mode) == directory_mode
 
@@ -380,7 +390,7 @@ def test_a_record_that_a_host_cannot_see_reads_as_absent(tmp_path: Path) -> None
     reader = share.host("reader")
     _ = make_dataset(tmp_path)
     _ = write_expected_entries(tmp_path, BATCH, TASKS, written_by=WRITER, view=writer)
-    reader.faults.read_outcomes[record_path(tmp_path)] = ["enoent"]
+    reader.faults.read_outcomes[expected_record_path(tmp_path, BATCH)] = ["enoent"]
 
     hidden = read_expected_entries(tmp_path, BATCH, view=reader)
     seen = read_expected_entries(tmp_path, BATCH, view=reader)
@@ -395,7 +405,7 @@ def test_a_refused_open_reads_as_absent(tmp_path: Path) -> None:
     reader = share.host("reader")
     _ = make_dataset(tmp_path)
     _ = write_expected_entries(tmp_path, BATCH, TASKS, written_by=WRITER)
-    reader.faults.read_outcomes[record_path(tmp_path)] = ["einval"]
+    reader.faults.read_outcomes[expected_record_path(tmp_path, BATCH)] = ["einval"]
 
     assert read_expected_entries(tmp_path, BATCH, view=reader) is None
 
@@ -418,7 +428,7 @@ def test_a_refused_open_reads_as_absent(tmp_path: Path) -> None:
     ],
 )
 def test_a_record_that_does_not_parse_is_refused(ds: Dataset, text: str) -> None:
-    path = record_path(ds.base_dir)
+    path = expected_record_path(ds.base_dir, BATCH)
     path.parent.mkdir(parents=True)
     _ = path.write_text(text, encoding="ascii")
 
@@ -451,7 +461,7 @@ def test_an_entry_that_is_no_entry_is_refused(
     with pytest.raises(ValueError, match="entr"):
         _ = write_expected_entries(ds.base_dir, BATCH, tasks, written_by=WRITER)
 
-    assert not record_path(ds.base_dir).exists()
+    assert not expected_record_path(ds.base_dir, BATCH).exists()
 
 
 def test_the_record_is_not_a_rows_file_of_the_listing(ds: Dataset) -> None:
@@ -482,8 +492,8 @@ def test_a_commit_of_tasks_ignores_the_record(ds: Dataset) -> None:
 def test_a_record_with_no_rows_file_names_no_attempt_and_no_task(ds: Dataset) -> None:
     _ = write_expected_entries(ds.base_dir, BATCH, TASKS, written_by=WRITER)
 
-    ran = commit_expecting(ds, 1)
+    ran = commit_expecting(ds, 2)
 
     assert ran.outcome.status == "failed"
     assert ran.outcome.reason == "tasks_missing"
-    assert ran.outcome.missing_tasks == (0,)
+    assert ran.outcome.missing_tasks == (0, 1)

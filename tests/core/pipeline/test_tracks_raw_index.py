@@ -2531,7 +2531,12 @@ def _record_hook(dataset_dir: Path, index: Path, run_id: str) -> None:
     HOOK_CALLS.append((dataset_dir, index, run_id))
 
 
-_ = register_row_family(RawHookRow, dedup_keys=["run_id", "group", "sequence"])
+_ = register_row_family(
+    RawHookRow,
+    dedup_keys=["run_id", "group", "sequence"],
+    per_entry=True,
+    per_camera=False,
+)
 register_post_commit(RawHookRow, _record_hook)
 
 

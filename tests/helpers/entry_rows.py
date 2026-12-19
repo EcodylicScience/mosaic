@@ -8,14 +8,16 @@ row family, so a rows file that names it applies as a worker's does.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
+from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline.index_csv import RunIndexRowBase
 from mosaic.core.pipeline.row_families import register_row_family
 from mosaic.core.pipeline.rows_file import Append, DropEntries, Finish, row_cells
+from tests.helpers.media import MediaClip, write_media_index
 
 __all__ = [
     "CAMERA_INDEX",
@@ -31,6 +33,7 @@ __all__ = [
     "entry_append",
     "entry_drop",
     "entry_finish",
+    "write_cameras",
 ]
 
 ENTRY_INDEX: Final = "features/speed/index.csv"
@@ -66,13 +69,23 @@ class CheckedRow(RunIndexRowBase):
 
 
 ENTRY_FAMILY: Final = register_row_family(
-    EntryRow, dedup_keys=["run_id", "group", "sequence"]
+    EntryRow,
+    dedup_keys=["run_id", "group", "sequence"],
+    per_entry=True,
+    per_camera=False,
 )
-_ = register_row_family(CameraRow, dedup_keys=["run_id", "group", "sequence", "camera"])
+_ = register_row_family(
+    CameraRow,
+    dedup_keys=["run_id", "group", "sequence", "camera"],
+    per_entry=True,
+    per_camera=True,
+)
 _ = register_row_family(
     CheckedRow,
     dedup_keys=["run_id", "group", "sequence"],
     refuses_key_collision=True,
+    per_entry=True,
+    per_camera=False,
 )
 
 
@@ -152,4 +165,23 @@ def entry_drop(
     """A drop of *entries* from *run_id*, or from every run for ``None``."""
     return DropEntries(
         index=index, family=family, entries=tuple(entries), run_id=run_id
+    )
+
+
+def write_cameras(
+    ds: Dataset, cameras: Mapping[tuple[str, str], Sequence[str]]
+) -> None:
+    """Index one stub video for each camera of each entry of *cameras*."""
+    write_media_index(
+        ds,
+        [
+            MediaClip(
+                sequence=sequence,
+                group=group,
+                camera=camera,
+                filename=f"{group}_{sequence}_{camera}.mp4",
+            )
+            for (group, sequence), names in cameras.items()
+            for camera in names
+        ],
     )
