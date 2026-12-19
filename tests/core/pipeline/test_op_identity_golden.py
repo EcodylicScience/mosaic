@@ -1219,11 +1219,13 @@ def _labels_raw_two_files() -> str:
 
 
 def _frames_run_id() -> str:
-    return frames_run_id("uniform", ExtractFramesParams(n_frames=100))
+    return frames_run_id("uniform", ExtractFramesParams(method="uniform", n_frames=100))
 
 
 def _frames_run_id_revised() -> str:
-    return frames_run_id("uniform", ExtractFramesParams(n_frames=100, revision=1))
+    return frames_run_id(
+        "uniform", ExtractFramesParams(method="uniform", n_frames=100, revision=1)
+    )
 
 
 def _frames_run_id_list() -> str:

@@ -831,10 +831,15 @@ def test_a_stopped_pool_leaves_no_directory_the_index_does_not_name(
     run_root = frames_run_root(
         dataset,
         "uniform",
-        frames_run_id("uniform", ExtractFramesParams(n_frames=_FRAMES_PER_CAMERA)),
+        frames_run_id(
+            "uniform",
+            ExtractFramesParams(method="uniform", n_frames=_FRAMES_PER_CAMERA),
+        ),
     )
     on_disk = {path.parent for path in run_root.rglob("*.png")}
-    run_id = frames_run_id("uniform", ExtractFramesParams(n_frames=_FRAMES_PER_CAMERA))
+    run_id = frames_run_id(
+        "uniform", ExtractFramesParams(method="uniform", n_frames=_FRAMES_PER_CAMERA)
+    )
     named = set(_indexed_cameras_if_any(dataset, run_id))
     assert {
         _camera_directory(run_root, sequence, camera) for sequence, camera in named
@@ -861,7 +866,9 @@ def test_an_interrupted_inline_run_removes_the_camera_in_progress(
     with pytest.raises(KeyboardInterrupt):
         _ = _run_uniform(dataset, parallel_workers=1)
 
-    run_id = frames_run_id("uniform", ExtractFramesParams(n_frames=_FRAMES_PER_CAMERA))
+    run_id = frames_run_id(
+        "uniform", ExtractFramesParams(method="uniform", n_frames=_FRAMES_PER_CAMERA)
+    )
     run_root = frames_run_root(dataset, "uniform", run_id)
     assert not _camera_directory(run_root, "rig", "right").exists()
     assert not list(run_root.rglob("*.partial"))
@@ -881,7 +888,9 @@ def test_each_camera_is_indexed_as_it_finishes(
 ) -> None:
     """A run that stops after a camera has already recorded that camera."""
     dataset = _rig_dataset(tmp_path)
-    run_id = frames_run_id("uniform", ExtractFramesParams(n_frames=_FRAMES_PER_CAMERA))
+    run_id = frames_run_id(
+        "uniform", ExtractFramesParams(method="uniform", n_frames=_FRAMES_PER_CAMERA)
+    )
     seen: list[int] = []
 
     def count_indexed_rows(_video: Path, _output: Path) -> None:
@@ -899,7 +908,9 @@ def test_directories_a_killed_run_left_without_a_row_are_extracted_again(
 ) -> None:
     """A complete directory, a partly written one and a staging one, none indexed."""
     dataset = _rig_dataset(tmp_path)
-    run_id = frames_run_id("uniform", ExtractFramesParams(n_frames=_FRAMES_PER_CAMERA))
+    run_id = frames_run_id(
+        "uniform", ExtractFramesParams(method="uniform", n_frames=_FRAMES_PER_CAMERA)
+    )
     run_root = frames_run_root(dataset, "uniform", run_id)
     _write_frames(_camera_directory(run_root, "rig", "left"))
     _write_frames(_camera_directory(run_root, "rig", "right"), 1)
@@ -1017,7 +1028,9 @@ def test_a_second_execution_over_a_camera_a_running_one_holds_removes_nothing(
 ) -> None:
     """A resubmission neither refuses nor deletes the frames a running execution writes."""
     dataset = _rig_dataset(tmp_path)
-    run_id = frames_run_id("uniform", ExtractFramesParams(n_frames=_FRAMES_PER_CAMERA))
+    run_id = frames_run_id(
+        "uniform", ExtractFramesParams(method="uniform", n_frames=_FRAMES_PER_CAMERA)
+    )
     run_root = frames_run_root(dataset, "uniform", run_id)
 
     def check(staged: list[Path]) -> None:
@@ -1065,7 +1078,9 @@ def test_two_executions_over_separate_entries_of_one_run_both_index_their_camera
 ) -> None:
     """Executions that share a run and no camera run side by side, as a split run does."""
     dataset = _rig_dataset(tmp_path)
-    run_id = frames_run_id("uniform", ExtractFramesParams(n_frames=_FRAMES_PER_CAMERA))
+    run_id = frames_run_id(
+        "uniform", ExtractFramesParams(method="uniform", n_frames=_FRAMES_PER_CAMERA)
+    )
     run_root = frames_run_root(dataset, "uniform", run_id)
 
     def check(staged: list[Path]) -> None:
@@ -1143,7 +1158,9 @@ def test_a_camera_killed_mid_write_is_extracted_by_the_next_run(
         timeout=CHILD_TIMEOUT_SECONDS,
     )
     assert status != 0, errors.read_text()
-    run_id = frames_run_id("uniform", ExtractFramesParams(n_frames=_FRAMES_PER_CAMERA))
+    run_id = frames_run_id(
+        "uniform", ExtractFramesParams(method="uniform", n_frames=_FRAMES_PER_CAMERA)
+    )
     # A killed run holds its claim on each camera until its run-log ends, which
     # cancelling the exited attempt records.
     run_dir = run_log_dir(dataset.base_dir)
@@ -1351,7 +1368,9 @@ def test_an_attempt_records_the_cameras_it_extracted_and_a_finish_naming_them(
 
 def _right_camera_claim(dataset: Dataset) -> Path:
     """Where an execution claims the right camera of ``rig``, beside its directory."""
-    run_id = frames_run_id("uniform", ExtractFramesParams(n_frames=_FRAMES_PER_CAMERA))
+    run_id = frames_run_id(
+        "uniform", ExtractFramesParams(method="uniform", n_frames=_FRAMES_PER_CAMERA)
+    )
     return frames_run_root(dataset, "uniform", run_id) / "rig" / "right.claim"
 
 
@@ -1405,7 +1424,9 @@ def test_a_silent_extractions_claims_are_refreshed_by_the_timer(
 
 def _solo_claim(dataset: Dataset) -> Path:
     """Where an execution claims the camera of ``solo``, beside its directory."""
-    run_id = frames_run_id("uniform", ExtractFramesParams(n_frames=_FRAMES_PER_CAMERA))
+    run_id = frames_run_id(
+        "uniform", ExtractFramesParams(method="uniform", n_frames=_FRAMES_PER_CAMERA)
+    )
     return frames_run_root(dataset, "uniform", run_id) / "solo.claim"
 
 

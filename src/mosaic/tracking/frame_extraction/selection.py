@@ -91,6 +91,7 @@ from .dataset_runs import (
     normalized_frames,
     without_empty_items,
 )
+from .sampling import DEFAULT_FRAMES_PER_CAMERA
 from .selection_index import (
     SELECTION_FAMILY,
     EXTRACT_PARAMS_FILE_NAME,
@@ -336,7 +337,9 @@ class SelectFramesParams(Params):
     source_tracks_run_id: Annotated[
         str, Field(min_length=1), Declared(_SOURCE_TRACKS_RUN_ID_DESCRIPTION)
     ]
-    n_frames: Annotated[int, Field(ge=1), Declared(_N_FRAMES_DESCRIPTION)] = 20
+    n_frames: Annotated[int, Field(ge=1), Declared(_N_FRAMES_DESCRIPTION)] = (
+        DEFAULT_FRAMES_PER_CAMERA
+    )
     min_separation_frames: Annotated[
         int,
         Field(ge=0),

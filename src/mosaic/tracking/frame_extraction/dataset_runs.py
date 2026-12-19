@@ -60,7 +60,7 @@ from .frame_runs import (
     frames_run_root,
     latest_frame_run_id,
 )
-from .sampling import Exclusion, ExtractionMethod
+from .sampling import DEFAULT_FRAMES_PER_CAMERA, Exclusion, ExtractionMethod
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset, ResolvedScopeEntry
@@ -74,8 +74,9 @@ ParallelMode = Literal["thread", "process"]
 """Which executor runs the per-camera work."""
 
 _N_FRAMES_DESCRIPTION = (
-    "How many frames to write per camera. Required by 'uniform' and 'kmeans', "
-    "and refused by 'list', whose listed frames are what is written."
+    f"How many frames to write per camera. {DEFAULT_FRAMES_PER_CAMERA} when "
+    "unset under 'uniform' and 'kmeans'. Refused by 'list', whose listed frames "
+    "are what is written."
 )
 
 _METHOD_DESCRIPTION = (
@@ -311,7 +312,7 @@ class ExtractFramesParams(Params):
     mosaic-api does for the fields it owns.
     """
 
-    method: Annotated[ExtractionMethod, Declared(_METHOD_DESCRIPTION)] = "uniform"
+    method: Annotated[ExtractionMethod, Declared(_METHOD_DESCRIPTION)] = "kmeans"
     n_frames: Annotated[
         int | None, Field(validate_default=True), Declared(_N_FRAMES_DESCRIPTION)
     ] = None
@@ -362,7 +363,7 @@ class ExtractFramesParams(Params):
     def _n_frames_agrees_with_method(
         cls, value: int | None, info: ValidationInfo
     ) -> int | None:
-        """Required by the sampling methods, refused by ``list``."""
+        """Resolved to the default under a sampling method, refused by ``list``."""
         method = _validated_method(info)
         if method == "list" and value is not None:
             message = (
@@ -371,11 +372,7 @@ class ExtractFramesParams(Params):
             )
             raise ValueError(message)
         if method is not None and method != "list" and value is None:
-            message = (
-                f"method {method!r} needs n_frames, how many frames to write "
-                f"per camera."
-            )
-            raise ValueError(message)
+            return DEFAULT_FRAMES_PER_CAMERA
         return value
 
     @field_validator("frames", check_fields=False)

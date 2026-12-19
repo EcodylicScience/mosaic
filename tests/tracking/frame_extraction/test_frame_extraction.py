@@ -555,7 +555,7 @@ class TestTheRevisionTerm:
             frames_run_id,
         )
 
-        params = ExtractFramesParams(n_frames=100)
+        params = ExtractFramesParams(method="uniform", n_frames=100)
         assert frames_run_id("uniform", params) == (
             f"uniform-{hash_params(params.identity_dump())}"
         )
@@ -566,8 +566,12 @@ class TestTheRevisionTerm:
             frames_run_id,
         )
 
-        base = frames_run_id("uniform", ExtractFramesParams(n_frames=100))
-        bumped = frames_run_id("uniform", ExtractFramesParams(n_frames=100, revision=1))
+        base = frames_run_id(
+            "uniform", ExtractFramesParams(method="uniform", n_frames=100)
+        )
+        bumped = frames_run_id(
+            "uniform", ExtractFramesParams(method="uniform", n_frames=100, revision=1)
+        )
 
         assert bumped != base
         assert bumped.startswith("uniform-")
@@ -578,8 +582,12 @@ class TestTheRevisionTerm:
             frames_run_id,
         )
 
-        first = frames_run_id("uniform", ExtractFramesParams(n_frames=100, revision=1))
-        second = frames_run_id("uniform", ExtractFramesParams(n_frames=100, revision=2))
+        first = frames_run_id(
+            "uniform", ExtractFramesParams(method="uniform", n_frames=100, revision=1)
+        )
+        second = frames_run_id(
+            "uniform", ExtractFramesParams(method="uniform", n_frames=100, revision=2)
+        )
         assert first != second
 
 

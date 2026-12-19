@@ -133,7 +133,9 @@ def test_the_trex_op_and_the_standalone_runner_share_one_version() -> None:
 
 def test_frames_identity_has_no_version_segment() -> None:
     """``<method>-<digest>``, the pre-1.2 shape, preserved deliberately."""
-    minted = frames_run_id("uniform", ExtractFramesParams(n_frames=20))
+    minted = frames_run_id(
+        "uniform", ExtractFramesParams(method="uniform", n_frames=20)
+    )
 
     assert FROZEN_FRAMES.match(minted), minted
     assert not VERSIONED.match(minted)
@@ -152,7 +154,7 @@ def test_frames_identity_ignores_the_op_version(
     only by re-annotating. A future refactor that "harmonizes" frames onto
     ``op_run_id`` fails here rather than in a dataset.
     """
-    params = ExtractFramesParams(n_frames=20)
+    params = ExtractFramesParams(method="uniform", n_frames=20)
     before = frames_run_id("uniform", params)
 
     monkeypatch.setattr(ExtractFramesOp, "version", "9.9")

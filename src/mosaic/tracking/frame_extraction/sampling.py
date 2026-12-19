@@ -6,7 +6,7 @@ import heapq
 import itertools
 import math
 from dataclasses import dataclass
-from typing import Literal, Protocol
+from typing import Final, Literal, Protocol
 
 import numpy as np
 
@@ -17,6 +17,10 @@ SamplingMethod = Literal["uniform", "kmeans"]
 
 ExtractionMethod = Literal[SamplingMethod, "list"]
 """How the frames to keep are chosen: by a sampling method, or named by the caller."""
+
+
+DEFAULT_FRAMES_PER_CAMERA: Final = 20
+"""How many frames a sampling run writes per camera when it names no count."""
 
 
 class CandidateFeatures(Protocol):

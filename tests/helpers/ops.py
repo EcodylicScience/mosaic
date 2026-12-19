@@ -36,7 +36,7 @@ _MINIMAL: dict[str, dict[str, object]] = {
         "input_width": 640,
     },
     "export-store": {},
-    "extract-frames": {"n_frames": 1},
+    "extract-frames": {},
     "infer-localizer": {"model": "models/infer-localizer/run/best.pt"},
     "infer-points": {"model": "models/infer-points/run/best.pt"},
     "infer-pose": {"model": "models/infer-pose/run/best.pt"},

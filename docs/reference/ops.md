@@ -467,8 +467,8 @@ Sample representative video frames as PNGs for annotation.
 
 | Parameter | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- |
-| `method` | `"uniform"` \| `"kmeans"` \| `"list"` | `"uniform"` |  | How the frames are chosen: 'uniform' spaces them evenly over the candidate range, 'kmeans' clusters the candidates by pixel content and keeps one frame per cluster, and 'list' writes exactly the frames listed in frames. |
-| `n_frames` | `integer` \| `None` | `null` |  | How many frames to write per camera. Required by 'uniform' and 'kmeans', and refused by 'list', whose listed frames are what is written. |
+| `method` | `"uniform"` \| `"kmeans"` \| `"list"` | `"kmeans"` |  | How the frames are chosen: 'uniform' spaces them evenly over the candidate range, 'kmeans' clusters the candidates by pixel content and keeps one frame per cluster, and 'list' writes exactly the frames listed in frames. |
+| `n_frames` | `integer` \| `None` | `null` |  | How many frames to write per camera. 20 when unset under 'uniform' and 'kmeans'. Refused by 'list', whose listed frames are what is written. |
 | `frames` | list of `EntryFrames` \| `None` | `null` |  | The frames to write under 'list', one item per entry, and refused by the other methods. The list chooses the entries: a run covers every listed entry, narrowed by its scope. Each item's frames apply to every camera of the entry. |
 | `exclude` | list of `EntryFrames` \| `None` | `null` |  | Frames that 'uniform' and 'kmeans' do not write and sample around, one item per entry, on the axis of frames. Each item's frames apply to every camera of the entry, and an entry the run does not cover is ignored. An item with no frames is dropped. Refused by 'list'. |
 | `exclude_spacing` | `integer` | `0` | >= `0` | The largest distance from an excluded frame at which a candidate is removed too, so 0 removes each excluded frame alone. Refused above 0 when exclude is unset. [frames] |

@@ -68,7 +68,7 @@ MakeMediaDataset = Callable[[Path], Dataset]
 
 _ENTRY: Entry = ("", "sess")
 
-_EXTRACT = {"n_frames": 5}
+_EXTRACT: dict[str, object] = {}
 """The smallest extract-frames params that validate."""
 
 _CODEC_RECIPE = PreprocessParams(steps=[], codec="h264")
@@ -662,8 +662,9 @@ def test_extract_frames_params_that_do_not_validate_are_refused(
     ds = make_dataset(tmp_path / "ds")
     write_media_index(ds, entry_clips())
 
-    with pytest.raises(ValidationError, match="n_frames"):
-        _ = plan_prerequisites(ds, "extract-frames")
+    refused = {"method": "kmeans", "frames": [{"sequence": "a", "indices": [1]}]}
+    with pytest.raises(ValidationError, match="frames is read only under method"):
+        _ = plan_prerequisites(ds, "extract-frames", refused)
 
 
 # --- one entry's failure is that entry's refusal ----------------------------

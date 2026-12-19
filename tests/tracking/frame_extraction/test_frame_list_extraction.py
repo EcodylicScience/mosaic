@@ -44,7 +44,11 @@ from mosaic.tracking.frame_extraction.dataset_runs import (
     listed_entries,
     normalized_frames,
 )
-from mosaic.tracking.frame_extraction.sampling import SamplingMethod
+from mosaic.tracking.frame_extraction.sampling import (
+    DEFAULT_FRAMES_PER_CAMERA,
+    SamplingMethod,
+)
+from mosaic.tracking.frame_extraction.selection import SelectFramesParams
 from tests.helpers import (
     add_media_sequence,
     invoke_json,
@@ -74,8 +78,6 @@ EXCLUDE_A: list[dict[str, object]] = [{"sequence": "a", "indices": [2]}]
         ({**LIST_A, "end_frame": 3}, "end_frame"),
         ({"n_frames": 2, "frames": LIST_A["frames"]}, "frames"),
         ({"method": "kmeans", "n_frames": 2, "frames": LIST_A["frames"]}, "frames"),
-        ({}, "n_frames"),
-        ({"method": "kmeans"}, "n_frames"),
         ({**LIST_A, "exclude": EXCLUDE_A}, "exclude"),
         ({**LIST_A, "exclude": []}, "exclude"),
         ({"n_frames": 2, "exclude_spacing": 5}, "exclude_spacing"),
@@ -91,6 +93,50 @@ def test_a_field_that_disagrees_with_the_method_is_refused_by_name(
     ((location, kind),) = [(e["loc"], e["type"]) for e in excinfo.value.errors()]
     assert location == (field,)
     assert kind == "value_error"
+
+
+def test_no_params_mean_twenty_frames_per_camera_by_kmeans() -> None:
+    params = ExtractFramesParams()
+    assert params.method == "kmeans"
+    assert params.n_frames == DEFAULT_FRAMES_PER_CAMERA == 20
+
+
+@pytest.mark.parametrize("method", ["uniform", "kmeans"])
+def test_an_unset_count_resolves_to_the_default_under_a_sampling_method(
+    method: SamplingMethod,
+) -> None:
+    assert ExtractFramesParams(method=method).n_frames == 20
+
+
+def test_a_given_count_is_kept_under_a_sampling_method() -> None:
+    assert ExtractFramesParams(method="uniform", n_frames=7).n_frames == 7
+
+
+def test_list_without_a_count_validates_and_leaves_it_unset() -> None:
+    params = ExtractFramesParams.model_validate(LIST_A)
+    assert params.method == "list"
+    assert params.n_frames is None
+
+
+def test_the_select_frames_count_defaults_to_the_same_constant() -> None:
+    field = SelectFramesParams.model_fields["n_frames"]
+    assert field.default == DEFAULT_FRAMES_PER_CAMERA
+
+
+@pytest.mark.parametrize("method", ["uniform", "kmeans"])
+def test_an_unset_count_and_an_explicit_twenty_name_one_run(
+    method: SamplingMethod,
+) -> None:
+    unset = ExtractFramesParams(method=method)
+    explicit = ExtractFramesParams(method=method, n_frames=20)
+    assert frames_run_id(method, unset) == frames_run_id(method, explicit)
+
+
+def test_a_subclass_without_a_method_keeps_the_count_it_was_given() -> None:
+    """A consumer that supplies method itself gets the count it passed, unset included."""
+    exposed = narrowed_params(ExtractFramesParams, {"method"})
+    assert exposed.model_validate({"n_frames": 5}).n_frames == 5
+    assert exposed.model_validate({}).n_frames is None
 
 
 def test_an_unknown_method_is_refused_alone() -> None:
@@ -274,7 +320,7 @@ class TestTheListIdentifier:
 
 def _exclude_id(exclude: list[dict[str, object]], **extra: object) -> str:
     params = ExtractFramesParams.model_validate(
-        {"n_frames": 10, "exclude": exclude, **extra}
+        {"method": "uniform", "n_frames": 10, "exclude": exclude, **extra}
     )
     return frames_run_id(params.method, params)
 
@@ -298,7 +344,7 @@ class TestTheExcludeIdentifier:
         assert _exclude_id(EXCLUDE_A) != _exclude_id(EXCLUDE_A, exclude_spacing=2)
 
     def test_an_exclude_names_another_run(self) -> None:
-        unexcluded = ExtractFramesParams(n_frames=10)
+        unexcluded = ExtractFramesParams(method="uniform", n_frames=10)
         assert _exclude_id(EXCLUDE_A) != frames_run_id("uniform", unexcluded)
         assert _exclude_id([{"sequence": "a", "indices": [3]}]) != _exclude_id(
             EXCLUDE_A
@@ -325,7 +371,7 @@ class TestTheExcludeIdentifier:
         params = ExtractFramesParams.model_validate({"n_frames": 10, "exclude": empty})
         assert params.exclude is None
         assert _exclude_id(empty) == frames_run_id(
-            "uniform", ExtractFramesParams(n_frames=10)
+            "uniform", ExtractFramesParams(method="uniform", n_frames=10)
         )
 
     def test_an_empty_entry_is_still_refused_under_frames(self) -> None:
@@ -558,6 +604,7 @@ def test_every_camera_records_the_exclude_entries_the_run_ignores(
     run_id = extract_frames(
         ds,
         ExtractFramesParams(
+            method="uniform",
             n_frames=2,
             exclude=entry_frames_from_mapping(
                 {("", "seq_a"): [3], ("", "seq_b"): [1], ("", "ghost"): [0]}
@@ -595,6 +642,7 @@ def test_a_camera_left_too_few_candidates_writes_the_rest(
     run_id = extract_frames(
         ds,
         ExtractFramesParams(
+            method="uniform",
             n_frames=10,
             exclude=entry_frames_from_mapping({("", "seq_a"): [3, 4, 5, 6]}),
         ),
@@ -674,7 +722,9 @@ def mixed_rate(tmp_path: Path, requires_ffmpeg: None) -> Dataset:
 class TestAMixedRateRecording:
     def test_it_is_refused_until_it_is_joined(self, mixed_rate: Dataset) -> None:
         with pytest.raises(JoinedExportMissingError) as excinfo:
-            _ = extract_frames(mixed_rate, ExtractFramesParams(n_frames=4))
+            _ = extract_frames(
+                mixed_rate, ExtractFramesParams(method="uniform", n_frames=4)
+            )
         message = str(excinfo.value)
         assert "[extract-frames] (, sess)" in message
         assert "--kind export-joined" in message
@@ -703,7 +753,9 @@ class TestAMixedRateRecording:
     ) -> None:
         _ = run_op(mixed_rate, "export-joined", {}, scope=Scope(entries=[("", "sess")]))
 
-        run_id = extract_frames(mixed_rate, ExtractFramesParams(n_frames=4))
+        run_id = extract_frames(
+            mixed_rate, ExtractFramesParams(method="uniform", n_frames=4)
+        )
 
         pngs = list((mixed_rate.get_root("frames") / "uniform" / run_id).rglob("*.png"))
         assert len(pngs) == 4
