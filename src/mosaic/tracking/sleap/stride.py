@@ -14,8 +14,8 @@ configs of a model directory or an export directory.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final, Literal
 
@@ -27,8 +27,10 @@ from mosaic.tracking.common.sleap_export_files import TRAINING_CONFIG_FILENAMES
 from mosaic.tracking.sleap.version import SLEAP_NN_BELOW
 
 __all__ = [
+    "BaseArchitecture",
     "InputKind",
     "ScaledInput",
+    "base_architecture",
     "config_crop_size",
     "require_stride_aligned_inputs",
     "scaled_stage_inputs",
@@ -115,6 +117,61 @@ def require_stride_aligned_inputs(
         'runtime="checkpoint".'
     )
     raise ValueError(msg)
+
+
+@dataclass(frozen=True, slots=True)
+class BaseArchitecture:
+    """What the training configuration of a model states of its network and scale.
+
+    Each is ``None`` or empty where the configuration does not state it.
+
+    Attributes:
+        filters: The UNet's base width.
+        filters_rate: The UNet's width growth per level.
+        max_stride: The UNet's ``max_stride``.
+        output_stride: The UNet's ``output_stride``.
+        section_strides: The ``output_stride`` of each head section that a
+            trained head states, by section name.
+        input_scale: ``data_config.preprocessing.scale``.
+    """
+
+    filters: int | None = None
+    filters_rate: float | None = None
+    max_stride: int | None = None
+    output_stride: int | None = None
+    section_strides: Mapping[str, int] = field(default_factory=dict[str, int])
+    input_scale: float | None = None
+
+
+def base_architecture(config: Path) -> BaseArchitecture:
+    """Return what the training configuration *config* states of its network.
+
+    A configuration without a ``unet`` block states only its scale, and one that
+    does not read states nothing.
+
+    Args:
+        config: A training configuration, as :func:`training_config_in` finds it.
+    """
+    document = _read(config)
+    scale = _scale(document)
+    unet = value_at(document, "model_config", "backbone_config", "unet")
+    if not is_str_mapping(unet):
+        return BaseArchitecture(input_scale=scale)
+    heads = value_at(document, "model_config", "head_configs")
+    sections: dict[str, int] = {}
+    for head in heads.values() if is_str_mapping(heads) else ():
+        for name, section in head.items() if is_str_mapping(head) else ():
+            stride = _positive_integer(value_at(section, "output_stride"))
+            if stride is not None:
+                _ = sections.setdefault(name, stride)
+    return BaseArchitecture(
+        filters=_positive_integer(unet.get("filters")),
+        filters_rate=_positive_number(unet.get("filters_rate")),
+        max_stride=_positive_integer(unet.get("max_stride")),
+        output_stride=_positive_integer(unet.get("output_stride")),
+        section_strides=sections,
+        input_scale=scale,
+    )
 
 
 def training_config_in(directory: Path, label: str = "") -> Path | None:
@@ -205,9 +262,23 @@ def _max_stride(backbones: object) -> int | None:
     if not is_str_mapping(backbones):
         return None
     for backbone in backbones.values():
-        stride = value_at(backbone, "max_stride")
-        if isinstance(stride, int) and not isinstance(stride, bool) and stride > 0:
+        stride = _positive_integer(value_at(backbone, "max_stride"))
+        if stride is not None:
             return stride
+    return None
+
+
+def _positive_integer(value: object) -> int | None:
+    """*value* when it is an integer above zero and not a flag, else ``None``."""
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    return None
+
+
+def _positive_number(value: object) -> float | None:
+    """*value* as a float when it is a number above zero and not a flag."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+        return float(value)
     return None
 
 
@@ -216,9 +287,7 @@ def _scale(document: object) -> float | None:
     scale = value_at(document, "data_config", "preprocessing", "scale")
     if is_object_list(scale):
         scale = scale[0] if scale else None
-    if isinstance(scale, (int, float)) and not isinstance(scale, bool) and scale > 0:
-        return float(scale)
-    return None
+    return _positive_number(scale)
 
 
 def _whole_number(value: object) -> int | None:

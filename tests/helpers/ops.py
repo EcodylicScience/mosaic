@@ -70,7 +70,10 @@ _MINIMAL: dict[str, dict[str, object]] = {
     "train-localizer": {"dataset_dir": "datasets/localizer"},
     "train-points": {"data": "datasets/points/data.yaml"},
     "train-pose": {"data": "datasets/pose/data.yaml"},
-    "train-sleap": {"labels": "labels_raw/sleap/labels.slp"},
+    "train-sleap": {
+        "labels": "labels_raw/sleap/labels.slp",
+        "head": "centered_instance",
+    },
     "transcode": {},
     "trex": {},
     "ultralytics": {"model_path": "models/ultralytics/run/model.pt"},
@@ -96,6 +99,24 @@ _RULE_REACHING: dict[str, dict[str, dict[str, object]]] = {
             "input_scale": 0.5,
             "filters": 16,
             "sleap_overrides": {"trainer_config.profiler": "simple"},
+        },
+        "output_stride_with_max_stride": {"output_stride": 2, "max_stride": 16},
+        "rotation_beside_overrides": {
+            "rotation": 90,
+            "sleap_overrides": {"trainer_config.profiler": "simple"},
+        },
+        "max_stride_override_governs": {
+            "sleap_overrides": {"model_config.backbone_config.unet.max_stride": 32}
+        },
+        "output_stride_override_governs": {
+            "sleap_overrides": {
+                "model_config.head_configs.centered_instance.confmaps.output_stride": 2
+            }
+        },
+        "rotation_override_governs": {
+            "sleap_overrides": {
+                "data_config.augmentation_config.geometric.rotation_min": -45.0
+            },
         },
     },
     "train-litpose": {

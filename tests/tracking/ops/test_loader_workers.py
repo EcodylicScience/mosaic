@@ -51,7 +51,10 @@ register_ops()
 @pytest.mark.parametrize(
     ("params", "with_workers"),
     [
-        (TrainSleapParams(labels="s.slp"), {"num_workers": 8}),
+        (
+            TrainSleapParams(labels="s.slp", head="centered_instance"),
+            {"num_workers": 8},
+        ),
         (TrainLitposeParams(project="p"), {"num_workers": 8}),
         (PoseTrainParams(data="d.yaml"), {"workers": 8}),
         (PointTrainParams(data="d.yaml"), {"workers": 8}),
@@ -87,13 +90,17 @@ def test_the_worker_count_does_not_reach_the_identity(
 def test_sleap_overrides_refuse_the_worker_count(key: str) -> None:
     """However it is spelled: the bag passes a ``+`` or ``++`` through as written."""
     with pytest.raises(ValidationError, match="num_workers instead"):
-        _ = TrainSleapParams(labels="s.slp", sleap_overrides={key: 8})
+        _ = TrainSleapParams(
+            labels="s.slp", head="centered_instance", sleap_overrides={key: 8}
+        )
 
 
 def test_sleap_overrides_still_take_everything_else() -> None:
     """The refusal is one key wide, not a bag that stopped working."""
     params = TrainSleapParams(
-        labels="s.slp", sleap_overrides={"trainer_config.optimizer.lr": 5e-4}
+        labels="s.slp",
+        head="centered_instance",
+        sleap_overrides={"trainer_config.optimizer.lr": 5e-4},
     )
     assert params.sleap_overrides == {"trainer_config.optimizer.lr": 5e-4}
 
@@ -118,7 +125,9 @@ def test_a_negative_worker_count_is_refused_at_submit(value: int) -> None:
     """Refused for its value. Matching the message is what tells that apart from
     the field being refused for not existing, which would also raise."""
     with pytest.raises(ValidationError, match="greater than or equal to 0"):
-        _ = TrainSleapParams(labels="s.slp", num_workers=value)
+        _ = TrainSleapParams(
+            labels="s.slp", head="centered_instance", num_workers=value
+        )
 
 
 # --- SLEAP, end to end -----------------------------------------------------

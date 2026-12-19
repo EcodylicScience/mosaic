@@ -31,14 +31,22 @@ from mosaic.core.pipeline.inventory._read import IndexReader
 from mosaic.core.pipeline.inventory.model import InventoryScope, TrainedModelRef
 from mosaic.core.pipeline.markers import new_inflight, write_inflight
 from mosaic.core.pipeline.models import model_index_path, model_run_root
-from mosaic.core.pipeline.ops import run_op
+from mosaic.core.pipeline.file_digest import file_digest
+from mosaic.core.pipeline.ops import IdentityDeferred, run_op
 from mosaic.core.pipeline._utils import hash_params
+from mosaic.tracking.model_refs import model_id_for_ref_set
 from mosaic.tracking.ops._common import (
     fingerprint_dataset,
     fingerprint_yolo_dataset,
     remove_label_caches,
 )
 from mosaic.tracking.external.runner.ultralytics_protocol import TrainRequestBase
+from mosaic.tracking.ops.train import train_run_id
+from mosaic.tracking.ops.train_sleap import (
+    TrainSleapOp,
+    TrainSleapParams,
+    fingerprint_sleap_labels,
+)
 from mosaic.tracking.ops.trained_models import (
     TrainedModelIndexRow,
     trained_model_index,
@@ -50,6 +58,7 @@ from tests.helpers import (
     make_dataset,
     take_link_offline,
     write_data_yaml,
+    write_sleap_model,
 )
 
 
@@ -859,3 +868,137 @@ def test_an_own_finished_run_is_reused_while_a_models_link_is_offline(
     assert run_op(offline, "train-pose", dict(params)) == run_id
 
     assert trainer.calls == 2
+
+
+_SLEAP_RUN_ID = "train-sleap.0.3-0123456789"
+
+_AUG_VIEW_SCOPE = (
+    "model_config.head_configs.embedding.embedding.objective.positives.scope"
+)
+
+
+def _planned_sleap(
+    ds: Dataset, labels: Path, **fields: object
+) -> tuple[TrainSleapParams, str]:
+    """The params of a ``train-sleap`` request, and the run id its plan names."""
+    params = TrainSleapParams.model_validate(
+        {"labels": str(labels), "head": "centered_instance", **fields}
+    )
+    planned = TrainSleapOp().plan_identity(ds, params, ds.resolve_scope(None))
+    return params, planned.run_id
+
+
+def _sleap_run_id(
+    params: TrainSleapParams, labels: Path, base_run_id: str, **extra: object
+) -> str:
+    return train_run_id(
+        "train-sleap",
+        TrainSleapOp.version,
+        params,
+        fingerprint_sleap_labels(labels),
+        base_run_id,
+        extra=extra or None,
+    )
+
+
+def _planned_base_id(ds: Dataset, base: Path) -> str:
+    return model_id_for_ref_set(ds, [str(base)], "train-sleap")
+
+
+def _sleap_labels(tmp_path: Path) -> Path:
+    return _write(tmp_path / "labels" / "session.slp", b"slp")
+
+
+def test_a_pose_fine_tune_from_a_path_with_a_config_names_its_base_settings_and_config(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "ds", save=False)
+    labels = _sleap_labels(tmp_path)
+    base = write_sleap_model(tmp_path / "base", head="centered_instance")
+    config = base / "training_config.yaml"
+
+    params, run_id = _planned_sleap(ds, labels, base_model=str(base))
+
+    assert run_id == _sleap_run_id(
+        params,
+        labels,
+        _planned_base_id(ds, base),
+        base_settings="from_base",
+        base_config=file_digest(config),
+    )
+
+
+def test_editing_the_config_of_a_path_base_names_a_new_run(tmp_path: Path) -> None:
+    ds = make_dataset(tmp_path / "ds", save=False)
+    labels = _sleap_labels(tmp_path)
+    base = write_sleap_model(tmp_path / "base", head="centered_instance")
+    _, before = _planned_sleap(ds, labels, base_model=str(base))
+
+    _ = (base / "training_config.yaml").write_text(
+        "head_configs:\n  centered_instance: {}\nmodel_config:\n  backbone_config:\n"
+        "    unet:\n      filters: 8\n"
+    )
+
+    _, after = _planned_sleap(ds, labels, base_model=str(base))
+    assert after != before
+
+
+def test_a_path_base_without_a_config_adds_base_settings_alone(tmp_path: Path) -> None:
+    ds = make_dataset(tmp_path / "ds", save=False)
+    labels = _sleap_labels(tmp_path)
+    base = write_sleap_model(tmp_path / "base")
+
+    params, run_id = _planned_sleap(ds, labels, base_model=str(base))
+
+    assert run_id == _sleap_run_id(
+        params, labels, _planned_base_id(ds, base), base_settings="from_base"
+    )
+
+
+def test_a_run_id_base_adds_no_config_and_plans_without_its_model(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "ds", save=False)
+    labels = _sleap_labels(tmp_path)
+
+    params, run_id = _planned_sleap(ds, labels, base_model=_SLEAP_RUN_ID)
+
+    assert run_id == _sleap_run_id(
+        params, labels, _SLEAP_RUN_ID, base_settings="from_base"
+    )
+
+
+def test_a_path_base_that_resolves_to_nothing_defers_the_identity(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "ds", save=False)
+    labels = _sleap_labels(tmp_path)
+    params = TrainSleapParams.model_validate(
+        {
+            "labels": str(labels),
+            "head": "centered_instance",
+            "base_model": str(tmp_path / "absent"),
+        }
+    )
+
+    with pytest.raises(IdentityDeferred, match="not on disk yet"):
+        _ = TrainSleapOp().plan_identity(ds, params, ds.resolve_scope(None))
+
+
+def test_an_embedding_fine_tune_keeps_the_run_id_it_always_named(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "ds", save=False)
+    labels = _sleap_labels(tmp_path)
+    base = write_sleap_model(tmp_path / "base", head="embedding", merged=True)
+    _ = _write(labels.with_name("session.val.slp"), b"validation")
+
+    params, run_id = _planned_sleap(
+        ds,
+        labels,
+        head="embedding",
+        base_model=str(base),
+        sleap_overrides={_AUG_VIEW_SCOPE: "aug_view"},
+    )
+
+    assert run_id == _sleap_run_id(params, labels, _planned_base_id(ds, base))

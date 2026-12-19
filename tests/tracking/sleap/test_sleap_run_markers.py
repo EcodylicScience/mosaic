@@ -379,7 +379,7 @@ def _register_training_run(ds: Dataset, model: Path, run_id: str) -> None:
         TRAIN_SLEAP_KIND,
         run_id,
         model,
-        TrainSleapParams(labels="labels.slp"),
+        TrainSleapParams(labels="labels.slp", head="centered_instance"),
         base_model="",
         base_run_id="",
         base_digest="",

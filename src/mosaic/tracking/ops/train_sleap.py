@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Annotated, ClassVar, Final, Self, override
 from pydantic import Field, field_validator, model_validator
 
 from mosaic.core.pipeline._utils import hash_params
+from mosaic.core.pipeline.file_digest import file_digest
 from mosaic.core.pipeline.entry_claim import claim_run_root, phase_activity
 from mosaic.core.pipeline.error_kind import ClassifiedError, ErrorKind
 from mosaic.core.pipeline.identity_scheme import write_identity_scheme
@@ -31,6 +32,7 @@ from mosaic.core.pipeline.op_identity import OP_IDENTITY_SCHEME, parse_op_run_id
 from mosaic.core.pipeline.ops import IdentityDeferred, Op, OpIdentity, register_op
 from mosaic.core.json_object import JSON_OBJECT
 from mosaic.core.pipeline.types import JsonValue
+from mosaic.core.narrowing import is_str_mapping
 from mosaic.core.params import (
     HASH_EXCLUDE,
     Declared,
@@ -40,6 +42,7 @@ from mosaic.core.params import (
 from mosaic.tracking.common.params import DEVICE_INDEX_NOTE
 from mosaic.tracking.common.training_progress import epoch_reporter
 from mosaic.tracking.model_refs import (
+    LOOKUP_ERRORS,
     observed_model_source,
     resolve_model,
     resolve_model_set,
@@ -79,22 +82,32 @@ from mosaic.tracking.sleap.training import (
     EMBEDDING_SELECT_METRIC,
     EMBEDDING_SELECT_METRIC_MODES,
     PREPARED_EMBEDDING_OBJECTIVE,
+    SLEAP_PROFILE_SETTINGS,
     EmbeddingObjective,
     EmbeddingSettings,
     SleapBackbone,
     SleapBackboneSize,
     SleapHead,
     SleapOptimizer,
+    SleapProfileSettings,
     SleapTrainConfig,
     SleapTrainSettings,
     effective_train_config,
     effective_train_settings,
     embedding_settings,
     loader_worker_keys_in,
+    refuse_overridden_max_stride_below_base_strides,
+    refuse_overridden_strides_above_max_stride,
     sleap_device_overrides,
     sleap_loader_overrides,
     sleap_override_collisions,
+    sleap_override_names_setting,
     sleap_train_config,
+)
+from mosaic.tracking.sleap.stride import (
+    BaseArchitecture,
+    base_architecture,
+    training_config_in,
 )
 from mosaic.tracking.sleap.version import (
     PREPARE_EMBEDDING_DATA_KIND,
@@ -130,21 +143,36 @@ _LABELS_DESCRIPTION = (
 
 _BASE_MODEL_DESCRIPTION = BASE_MODEL_DESCRIPTION + (
     " Both the backbone and the head start from these weights. The base must "
-    "be a training of the same head."
+    "be a training of the same head. On a pose head, a fine-tune takes each "
+    "unset architecture setting and the input scale from the base's training "
+    "configuration, and a base named by path adds that file's content to the "
+    "run's identity."
 )
 
 _HEAD_DESCRIPTION = (
     "Which task the network is trained for. centroid and centered_instance "
     "are the two halves of a top-down model, trained separately and passed "
-    "to inference as a pair. The default, centered_instance, is the second "
-    "half: it needs a centroid training beside it, and a sleap run refuses "
-    "it alone. single_instance, bottomup and multi_class_bottomup are the "
-    "heads that run alone. The multi_class_ heads add identity "
-    "classification, so they need labels that carry it: a .slp whose "
-    "instances have no track trains one of them against no classes at all, "
-    "which succeeds and produces a model that learned nothing. An embedding "
+    "to inference as a pair, the centroid first. A centered_instance model "
+    "needs a centroid training beside it, and a sleap run refuses it alone. "
+    "single_instance, bottomup and multi_class_bottomup are the heads that "
+    "run alone. Choose single_instance when every labeled frame holds at "
+    "most one animal, the centroid and centered_instance pair otherwise, and "
+    "bottomup for one model of many animals. suggested_sleap_heads gives "
+    "that choice from the most animals on one labeled frame. The multi_class_ "
+    "heads add identity classification, so they need labels that carry it: "
+    "a .slp whose instances have no track trains one of them against no "
+    "classes at all, which succeeds and produces a model that learned "
+    "nothing. An embedding "
     "model maps each detection's crop to an appearance vector, predicts no "
     "pose, and runs only as the last model of a sleap op model list."
+)
+
+_HEAD_REQUIRED = (
+    "train-sleap needs a head. Use single_instance when every labeled frame "
+    "holds at most one animal. Otherwise train centroid and centered_instance "
+    "as two runs and give them to sleap as a pair with the centroid run first. "
+    "Use bottomup for one model of many animals. suggested_sleap_heads gives "
+    "the choice from the most animals on one labeled frame."
 )
 
 _BACKBONE_DESCRIPTION = "The feature extractor architecture, independent of the head."
@@ -154,6 +182,11 @@ _SEED_DESCRIPTION = "Seeds sleap-nn's initialization."
 _UNSET_NOTE = (
     " Unset, a pose head keeps sleap-nn's default and an embedding head takes "
     "the value that trained the four-mice embedding model"
+)
+
+_FROM_BASE_NOTE = (
+    " With base_model on a pose head, it takes the value that the base's "
+    "training configuration states, when it states one."
 )
 
 _BATCH_SIZE_DESCRIPTION = (
@@ -187,9 +220,16 @@ _STEM_STRIDE_DESCRIPTION = (
 
 _MAX_STRIDE_DESCRIPTION = (
     "The backbone's max_stride, at which an embedding head pools. On convnext "
-    "and swint it must be 16 times the stem stride, which sleap-nn sets anyway."
-    + _UNSET_NOTE
-    + ": 16 times the stem stride on convnext and swint, 16 on unet."
+    "and swint it must be 16 times the stem stride, which sleap-nn sets anyway. "
+    "Unset on a pose head with a unet backbone and no base_model, it fills from "
+    "the head's profile: 32 for bottomup, 8 for multi_class_bottomup, 16 for "
+    "the others. Unset on a pose head otherwise, it keeps sleap-nn's default."
+    + _FROM_BASE_NOTE
+    + " An embedding head takes the value that trained the four-mice embedding "
+    "model: 16 times the stem stride on convnext and swint, 16 on unet. A "
+    "sleap_overrides key naming max_stride leaves it unset. sleap-nn raises "
+    "max_stride to the largest head stride, so a value below the stride that "
+    "output_stride gives a section is refused."
 )
 
 _OPTIMIZER_DESCRIPTION = "The optimizer." + _UNSET_NOTE + ", AdamW."
@@ -210,18 +250,74 @@ _CACHE_IMAGES_DESCRIPTION = (
 _INPUT_SCALE_DESCRIPTION = (
     "The factor the images are resized by before training, which is the "
     "resolution the model trains at and the one inference reads back for each "
-    "stage. Unset keeps sleap-nn's default of 1. A centroid model trained at a "
-    "lower scale makes top-down inference faster. Written as "
-    "data_config.preprocessing.scale, so it is refused in sleap_overrides."
+    "stage. Unset on a pose head without base_model, it fills from the head's "
+    "profile: 0.5 for centroid, 1 for the others. A centroid model trained at a "
+    "lower scale makes top-down inference faster. With base_model on a pose "
+    "head, a fine-tune takes the scale of its base's training configuration "
+    "when that states one. Otherwise, and on the embedding head, it stays "
+    "unset, and sleap-nn applies its default of 1. A sleap_overrides key "
+    "naming data_config.preprocessing.scale or the section holding it leaves "
+    "it unset. Written as data_config.preprocessing.scale, so it is refused in "
+    "sleap_overrides while set."
 )
 
 _FILTERS_DESCRIPTION = (
     "The base width of a unet backbone, the number of filters of its first "
     "level; the other levels grow from it, and a smaller width is faster and "
-    "less accurate. Unset keeps sleap-nn's default of 32. Refused with convnext "
-    "and swint, whose width is backbone_size, and with base_model, whose width "
-    "a fine-tune keeps. Written as model_config.backbone_config.unet.filters, "
-    "so it is refused in sleap_overrides."
+    "less accurate. Unset on a pose head with a unet backbone and no "
+    "base_model, it fills from the head's profile: 24 for centered_instance, "
+    "16 for the others. Unset otherwise, it keeps sleap-nn's default of 32."
+    + _FROM_BASE_NOTE
+    + " Refused with convnext and swint, whose width is backbone_size, and "
+    "with base_model, whose width a fine-tune keeps. A sleap_overrides key naming "
+    "model_config.backbone_config.unet.filters leaves it unset. Written as "
+    "that key, so it is refused in sleap_overrides while set."
+)
+
+_ROTATION_DESCRIPTION = (
+    "The largest rotation that the training applies to a sample: each one "
+    "turns by an angle drawn from minus this value to plus it. Unset on a "
+    "pose head, it fills 180, with or without base_model. A sleap_overrides key "
+    "naming rotation_min, rotation_max or the section holding them leaves it "
+    "unset, but one naming data_config.use_augmentations_train does not. "
+    "Refused with the embedding head, which keeps its own augmentation. "
+    "Written as "
+    "data_config.augmentation_config.geometric.rotation_min and rotation_max, "
+    "beside data_config.use_augmentations_train: true, so the two rotation "
+    "keys are refused in sleap_overrides while set."
+)
+
+_FILTERS_RATE_DESCRIPTION = (
+    "How fast the width of a unet backbone grows from one level to the next: "
+    "each level multiplies the filters of the one above by this rate. Unset "
+    "on a pose head with a unet backbone and no base_model, it fills from the "
+    "head's profile: 1.5 for the multi_class_ heads, 2 for the others. Unset "
+    "otherwise, it keeps sleap-nn's default."
+    + _FROM_BASE_NOTE
+    + " Refused with convnext and swint, whose width is backbone_size, and "
+    "with base_model, whose width a fine-tune keeps. A sleap_overrides key naming "
+    "model_config.backbone_config.unet.filters_rate leaves it unset. Written "
+    "as that key, so it is refused in sleap_overrides while set."
+)
+
+_OUTPUT_STRIDE_DESCRIPTION = (
+    "The stride of the head's confidence maps, a power of two no larger than "
+    "max_stride: a smaller stride gives finer maps and costs more memory. The "
+    "other sections of the head follow it: pafs and class_maps at twice the "
+    "stride, class_vectors at max_stride. Unset on a pose head with a unet "
+    "backbone and no base_model, it fills from the head's profile: 4 for "
+    "centered_instance and bottomup, 2 for the others. Unset otherwise, it "
+    "keeps sleap-nn's default. With base_model on a pose head, it takes the "
+    "stride of the base's backbone, and each section takes the stride that the "
+    "base's training configuration states for it, when it states them. A "
+    "sleap_overrides key naming the output_stride "
+    "of a section of the head leaves it unset, and one naming the backbone's "
+    "is refused, because sleap-nn replaces it with the smallest section "
+    "stride. Refused when a section's stride is above max_stride, which "
+    "sleap-nn would raise to it, and with the embedding head, which pools at "
+    "max_stride. Written as "
+    "the output_stride of the backbone and of each section of the head, so "
+    "those keys are refused in sleap_overrides while set."
 )
 
 _VALIDATION_FRACTION_DESCRIPTION = (
@@ -374,8 +470,12 @@ def _training_document(
     labels: SleapLabelFiles,
     run_root: Path,
     base_weights: Path | None,
+    base: BaseArchitecture | None = None,
 ) -> tuple[SleapTrainConfig, dict[str, JsonValue]]:
     """The document a run writes and the overrides it hands sleap-nn, in order.
+
+    *base* is what the training configuration of the base model states, which a
+    pose head's document takes for each setting that the params leave unset.
 
     The overrides are *sleap_overrides*, then the device's assignments for keys
     not already set, then the loader worker count. An embedding document keeps
@@ -383,8 +483,11 @@ def _training_document(
     effect, the metric sleap-nn early-stops on.
 
     Raises:
-        TrainSleapInvalid: Hydra would reject an override, or the embedding
-            objective names a positive scope that sleap-nn does not.
+        TrainSleapInvalid: Hydra would reject an override, the embedding
+            objective names a positive scope that sleap-nn does not, the
+            settings filled from *base* are a combination that sleap-nn
+            refuses, such as an ``output_stride`` above the base's
+            ``max_stride``, or an override of a section's stride is above it.
     """
 
     def document(select_metric: str) -> SleapTrainConfig:
@@ -401,9 +504,14 @@ def _training_document(
             objective=embedding_objective(params.labels),
             settings=params.train_settings(),
             select_metric=select_metric,
+            base=base,
         )
 
-    config = document(EMBEDDING_SELECT_METRIC)
+    try:
+        config = document(EMBEDDING_SELECT_METRIC)
+        _refuse_overridden_strides_above_a_base(params, base)
+    except ValueError as exc:
+        raise TrainSleapInvalid(str(exc)) from exc
     overrides: dict[str, JsonValue] = dict(params.sleap_overrides or {})
     for key, value in sleap_device_overrides(params.device).items():
         overrides.setdefault(key, value)
@@ -416,8 +524,97 @@ def _training_document(
         # An unknown metric keeps the default document, and
         # _refuse_a_checkpoint_off_the_selection_metric refuses it.
         if isinstance(select, str) and select in EMBEDDING_SELECT_METRIC_MODES:
-            config = document(select)
+            try:
+                config = document(select)
+            except ValueError as exc:
+                raise TrainSleapInvalid(str(exc)) from exc
     return config, overrides
+
+
+def _refuse_overridden_strides_above_a_base(
+    params: TrainSleapParams, base: BaseArchitecture | None
+) -> None:
+    """Refuse a ``sleap_overrides`` stride that disagrees with the base's.
+
+    The check at validation sees no ``max_stride`` for a fine-tune, which takes
+    it from the base. An override of ``max_stride`` itself governs, as it does
+    there, and it must not fall below a stride that the base states.
+
+    Raises:
+        ValueError: An override names a section's output stride above the
+            base's ``max_stride``, or sets ``max_stride`` below a section or
+            backbone stride of the base.
+    """
+    if (
+        base is None
+        or params.head == "embedding"
+        or params.backbone != "unet"
+        or not params.sleap_overrides
+    ):
+        return
+    refuse_overridden_strides_above_max_stride(
+        params.sleap_overrides,
+        head=params.head,
+        backbone=params.backbone,
+        max_stride=(
+            base.max_stride if params.max_stride is None else params.max_stride
+        ),
+        output_stride=params.output_stride,
+    )
+    if params.output_stride is None:
+        refuse_overridden_max_stride_below_base_strides(
+            params.sleap_overrides,
+            head=params.head,
+            backbone=params.backbone,
+            base=base,
+        )
+
+
+def _base_configuration(
+    ds: Dataset, kind: str, params: TrainSleapParams
+) -> Path | None:
+    """The training configuration of a pose head's base named by a path, or ``None``.
+
+    ``None`` too for a run id, which resolves nothing: the run that it names wrote
+    its configuration, so the id stands for it. The base is resolved as
+    :meth:`TrainSleapOp.run` resolves it.
+
+    Raises:
+        IdentityDeferred: The path names no model of the kind yet.
+    """
+    if (
+        not params.base_model
+        or params.head == "embedding"
+        or parse_op_run_id(params.base_model) is not None
+    ):
+        return None
+    try:
+        base = resolve_model(ds, params.base_model, kind)
+    except LOOKUP_ERRORS as exc:
+        raise IdentityDeferred(
+            kind,
+            f"the base model it reads ({params.base_model}) is not on disk yet, "
+            f"and its identity is the digest of those bytes: {exc}",
+        ) from exc
+    return training_config_in(base.artifacts[0].root)
+
+
+def _base_terms(
+    params: TrainSleapParams, configuration: Path | None
+) -> dict[str, object] | None:
+    """The terms that a pose head's fine-tune adds to its identity, or ``None``.
+
+    ``base_settings`` marks a document that takes its unset settings from the
+    base. ``base_config`` is the content digest of the base's configuration,
+    for a base named by path, whose weights' digest does not change when the
+    file beside them does.
+    """
+    if not params.base_model or params.head == "embedding":
+        return None
+    terms: dict[str, object] = {"base_settings": "from_base"}
+    if configuration is not None and parse_op_run_id(params.base_model) is None:
+        terms["base_config"] = file_digest(configuration)
+    return terms
 
 
 def _effective_settings(
@@ -624,6 +821,12 @@ def _refuse_untrainable_labels(
     return track_by_deferred
 
 
+_FILLED_SETTINGS: Final = tuple(
+    field.name for field in dataclasses.fields(SleapProfileSettings)
+)
+"""The fields of a pose head that its profile fills when they are unset."""
+
+
 class TrainSleapParams(Params):
     """Parameters for the ``train-sleap`` op.
 
@@ -636,7 +839,7 @@ class TrainSleapParams(Params):
 
     labels: Annotated[str, Declared(_LABELS_DESCRIPTION)]
     base_model: Annotated[str, Declared(_BASE_MODEL_DESCRIPTION)] = ""
-    head: Annotated[SleapHead, Declared(_HEAD_DESCRIPTION)] = "centered_instance"
+    head: Annotated[SleapHead, Declared(_HEAD_DESCRIPTION)]
     backbone: Annotated[SleapBackbone, Declared(_BACKBONE_DESCRIPTION)] = "unet"
     max_epochs: Annotated[int, Declared(EPOCHS_DESCRIPTION, unit="epochs")] = 200
     seed: Annotated[int, Declared(_SEED_DESCRIPTION)] = 42
@@ -671,6 +874,19 @@ class TrainSleapParams(Params):
     ] = None
     filters: Annotated[
         int | None, Field(ge=1, examples=[16, 32]), Declared(_FILTERS_DESCRIPTION)
+    ] = None
+    rotation: Annotated[
+        float | None,
+        Field(ge=0, le=180, examples=[180]),
+        Declared(_ROTATION_DESCRIPTION, unit="degrees"),
+    ] = None
+    filters_rate: Annotated[
+        float | None,
+        Field(gt=0, examples=[1.5, 2.0]),
+        Declared(_FILTERS_RATE_DESCRIPTION),
+    ] = None
+    output_stride: Annotated[
+        int | None, Field(ge=1, examples=[2, 4]), Declared(_OUTPUT_STRIDE_DESCRIPTION)
     ] = None
     sleap_overrides: Annotated[
         dict[str, JsonValue] | None, Declared(_SLEAP_OVERRIDES_DESCRIPTION)
@@ -709,17 +925,88 @@ class TrainSleapParams(Params):
             cache_images=self.cache_images,
             input_scale=self.input_scale,
             filters=self.filters,
+            rotation=self.rotation,
+            filters_rate=self.filters_rate,
+            output_stride=self.output_stride,
         )
 
     @override
     def identity_dump(self) -> dict[str, object]:
-        """The fields that define the trained model, less an unset scale and width.
+        """The fields that define the trained model, less each unset later field.
 
-        ``input_scale`` and ``filters`` entered after ``train-sleap.0.3``
-        shipped. A run that leaves them unset trains the model it always did, so
-        the two stay out of the dump at ``None`` and every existing run id holds.
+        ``input_scale``, ``filters``, ``rotation``, ``filters_rate`` and
+        ``output_stride`` entered after ``train-sleap.0.3`` shipped, and stay out
+        of the dump at ``None``. A pose head fills each one from its profile, so
+        one that is still unset is governed by a ``sleap_overrides`` key, belongs
+        to the embedding head, which fills nothing, or belongs to a pose-head
+        fine-tune, which takes it from the base. The first two train the model
+        that they always did, and their run ids hold. The ``base_settings`` term
+        (:func:`_base_terms`) separates a fine-tune from the run that trained
+        before.
         """
-        return self.drop_at_default(super().identity_dump(), ("input_scale", "filters"))
+        return self.drop_at_default(
+            super().identity_dump(),
+            ("input_scale", "filters", "rotation", "filters_rate", "output_stride"),
+        )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _head_is_stated(cls, data: object) -> object:
+        """Refuse a payload that does not state the head, naming the choice.
+
+        A class that declares no ``head``, or declares one with a default,
+        returns without a verdict, and a payload that is not a mapping keeps its
+        input for pydantic to judge.
+        """
+        if (
+            not has_fields(cls, "head")
+            or not cls.model_fields["head"].is_required()
+            or not is_str_mapping(data)
+        ):
+            return data
+        if "head" not in data:
+            raise ValueError(_HEAD_REQUIRED)
+        return data
+
+    @model_validator(mode="after")
+    def _unset_settings_follow_the_head_profile(self) -> Self:
+        """Fill each unset setting of a pose head from the head's profile.
+
+        ``rotation`` fills on every backbone and ``input_scale`` on every
+        backbone without ``base_model``. ``filters``, ``filters_rate``,
+        ``max_stride`` and ``output_stride`` fill on a unet without
+        ``base_model``. A setting that ``sleap_overrides`` names stays unset and
+        the override governs. The embedding head fills nothing. A subclass
+        without ``head``, ``backbone``, ``base_model``, ``sleap_overrides`` or a
+        filled field returns without a verdict.
+        """
+        if not has_fields(
+            self, "head", "backbone", "base_model", "sleap_overrides", *_FILLED_SETTINGS
+        ):
+            return self
+        if self.head == "embedding":
+            return self
+        row = SLEAP_PROFILE_SETTINGS[self.head]
+        overrides = self.sleap_overrides or {}
+
+        def governed(name: str) -> bool:
+            return sleap_override_names_setting(
+                overrides, name, head=self.head, backbone=self.backbone
+            )
+
+        def fill(name: str) -> None:
+            if getattr(self, name) is None and not governed(name):
+                setattr(self, name, getattr(row, name))
+
+        fill("rotation")
+        if self.base_model:
+            return self
+        fill("input_scale")
+        if self.backbone != "unet":
+            return self
+        for name in ("filters", "filters_rate", "max_stride", "output_stride"):
+            fill(name)
+        return self
 
     @model_validator(mode="after")
     def _settings_are_buildable(self) -> Self:
@@ -741,19 +1028,28 @@ class TrainSleapParams(Params):
         A fine-tune loads the base's backbone and head tensors with
         ``strict=False``, which skips missing keys and still raises on a tensor
         of another shape, so a width other than the base's fails at the first
-        layer. A subclass without ``filters`` or ``base_model`` returns without
-        a verdict.
+        layer, and so does another growth rate. A subclass without ``filters``,
+        ``filters_rate`` or ``base_model`` returns without a verdict on the
+        field it lacks.
         """
-        if not has_fields(self, "filters", "base_model"):
-            return self
-        if self.filters is not None and self.base_model:
-            msg = (
-                f"filters={self.filters} cannot be set with base_model "
-                f"{self.base_model!r}: a fine-tune keeps the width of its base's "
-                "weights, and another width fails to load them. Unset filters, "
-                "or train without base_model."
-            )
-            raise ValueError(msg)
+        if has_fields(self, "filters", "base_model"):
+            if self.filters is not None and self.base_model:
+                msg = (
+                    f"filters={self.filters} cannot be set with base_model "
+                    f"{self.base_model!r}: a fine-tune keeps the width of its "
+                    "base's weights, and another width fails to load them. Unset "
+                    "filters, or train without base_model."
+                )
+                raise ValueError(msg)
+        if has_fields(self, "filters_rate", "base_model"):
+            if self.filters_rate is not None and self.base_model:
+                msg = (
+                    f"filters_rate={self.filters_rate} cannot be set with "
+                    f"base_model {self.base_model!r}: a fine-tune keeps the width "
+                    "of its base's weights, and another rate fails to load them. "
+                    "Unset filters_rate, or train without base_model."
+                )
+                raise ValueError(msg)
         return self
 
     @model_validator(mode="after")
@@ -783,6 +1079,34 @@ class TrainSleapParams(Params):
             set_settings=set_settings,
         )
         refuse_colliding_overrides("sleap_overrides", collisions)
+        return self
+
+    @model_validator(mode="after")
+    def _overridden_strides_agree_with_the_filled_ones(self) -> Self:
+        """Refuse a ``sleap_overrides`` stride that sleap-nn answers by raising
+        ``max_stride``.
+
+        An override of ``max_stride`` below the head sections that
+        ``output_stride`` gives, or of a section's output stride above
+        ``max_stride``, trains at a stride that the run identifier does not
+        name. An override of the backbone's ``output_stride`` is discarded. The embedding
+        head is not judged. A subclass without ``head``, ``backbone``,
+        ``max_stride``, ``output_stride`` or ``sleap_overrides`` returns without
+        a verdict.
+        """
+        if not has_fields(
+            self, "head", "backbone", "max_stride", "output_stride", "sleap_overrides"
+        ):
+            return self
+        if self.head == "embedding" or not self.sleap_overrides:
+            return self
+        refuse_overridden_strides_above_max_stride(
+            self.sleap_overrides,
+            head=self.head,
+            backbone=self.backbone,
+            max_stride=self.max_stride,
+            output_stride=self.output_stride,
+        )
         return self
 
     # A consumer that sets the device itself narrows the field out of the model it
@@ -879,13 +1203,20 @@ class TrainSleapOp(Op[TrainSleapParams]):
                 f"the preparation {params.labels} has not recorded its track_by "
                 "yet, and positive scope 'global_id' needs it to be alias",
             )
-        return self._identity(ds, params, labels_path, require_data=require_data)
+        return self._identity(
+            ds,
+            params,
+            labels_path,
+            _base_configuration(ds, self.kind, params),
+            require_data=require_data,
+        )
 
     def _identity(
         self,
         ds: Dataset,
         params: TrainSleapParams,
         labels_path: Path,
+        base_configuration: Path | None,
         *,
         require_data: bool,
     ) -> OpIdentity:
@@ -899,6 +1230,7 @@ class TrainSleapOp(Op[TrainSleapParams]):
             data_path=labels_path,
             fingerprint=fingerprint_sleap_labels,
             base_model=params.base_model,
+            extra=_base_terms(params, base_configuration),
             require_data=require_data,
         )
 
@@ -920,15 +1252,20 @@ class TrainSleapOp(Op[TrainSleapParams]):
         base_origin = ""
         base_head = ""
         base_weights: Path | None = None
+        base_configuration: Path | None = None
         if params.base_model:
             base = resolve_model(ds, params.base_model, self.kind)
+            if params.head != "embedding":
+                base_configuration = training_config_in(base.artifacts[0].root)
             base_run_id = base.model_id
             base_digest = base.digest
             base_origin = observed_model_source(base).get("model_source", "")
             base_head = base.model_type
             base_weights = base.artifacts[0].file_for("weights")
 
-        run_id = self._identity(ds, params, labels_path, require_data=False).run_id
+        run_id = self._identity(
+            ds, params, labels_path, base_configuration, require_data=False
+        ).run_id
         ctx.set_run_id(run_id)
         if not overwrite and linked_training_complete(ds, self.kind, run_id):
             print(f"[{self.kind}] {run_id} already trained; reusing it.")
@@ -944,7 +1281,14 @@ class TrainSleapOp(Op[TrainSleapParams]):
         # importing anything the SLEAP environment owns.
         run_root = model_run_root(ds, self.kind, run_id)
         files = sleap_label_files(labels_path)
-        config, overrides = _training_document(params, files, run_root, base_weights)
+        base_states = (
+            None
+            if base_configuration is None
+            else base_architecture(base_configuration)
+        )
+        config, overrides = _training_document(
+            params, files, run_root, base_weights, base_states
+        )
         settings = _refuse_untrainable_settings(params, config, overrides)
         if settings is not None:
             _ = _refuse_untrainable_labels(ds, params, settings, labels_path)

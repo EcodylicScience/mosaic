@@ -33,7 +33,7 @@ import copy
 import logging
 import re
 from collections.abc import Callable, Collection, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Final, Literal, NotRequired, TypedDict, get_args
 
@@ -64,6 +64,7 @@ from mosaic.tracking.common.override_keys import (
 from mosaic.tracking.common.training_progress import lightning_epoch
 from mosaic.tracking.sleap.labels import SleapLabelFiles
 from mosaic.tracking.sleap.run import SLEAP_ENV, SleapError
+from mosaic.tracking.sleap.stride import BaseArchitecture
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +74,7 @@ __all__ = [
     "PREPARED_EMBEDDING_OBJECTIVE",
     "SLEAP_LOADER_WORKER_KEYS",
     "SLEAP_NN_EXECUTABLE",
+    "SLEAP_PROFILE_SETTINGS",
     "EmbeddingObjective",
     "EmbeddingPositiveScope",
     "EmbeddingSettings",
@@ -80,16 +82,22 @@ __all__ = [
     "SleapBackboneSize",
     "SleapHead",
     "SleapOptimizer",
+    "SleapProfileSettings",
     "SleapTrainConfig",
     "SleapTrainSettings",
     "effective_train_config",
     "effective_train_settings",
     "embedding_settings",
+    "largest_head_section",
     "loader_worker_keys_in",
+    "refuse_overridden_max_stride_below_base_strides",
+    "refuse_overridden_strides_above_max_stride",
     "sleap_device_overrides",
     "sleap_loader_overrides",
     "sleap_override_collisions",
+    "sleap_override_names_setting",
     "sleap_train_config",
+    "suggested_sleap_heads",
     "train_sleap",
 ]
 
@@ -124,6 +132,69 @@ order. A ``centered_instance`` or ``multi_class_topdown`` model needs a
 alone. The ``multi_class_`` heads add identity classification. ``embedding`` maps
 each detection's crop to an appearance vector and predicts no pose.
 """
+
+
+def suggested_sleap_heads(max_instances_per_frame: int) -> tuple[SleapHead, ...]:
+    """Return the heads to train for labels with this many animals on one frame.
+
+    One head when every labeled frame holds at most one animal, and the
+    top-down pair, in the order inference takes it, otherwise. ``bottomup`` is
+    the alternative for many animals and is a choice, not a suggestion.
+
+    Args:
+        max_instances_per_frame: The most animals on any one labeled frame.
+
+    Raises:
+        ValueError: *max_instances_per_frame* is negative.
+    """
+    if max_instances_per_frame < 0:
+        msg = f"max_instances_per_frame={max_instances_per_frame} is negative."
+        raise ValueError(msg)
+    if max_instances_per_frame <= 1:
+        return ("single_instance",)
+    return ("centroid", "centered_instance")
+
+
+@dataclass(frozen=True, slots=True)
+class SleapProfileSettings:
+    """The model settings of one pose head's SLEAP profile.
+
+    Attributes:
+        input_scale: ``data_config.preprocessing.scale``.
+        filters: The UNet's base width.
+        filters_rate: The UNet's width growth per level.
+        max_stride: The backbone's ``max_stride``.
+        output_stride: The stride of the head's confidence maps.
+        rotation: The rotation bound of the augmentation, in degrees.
+    """
+
+    input_scale: float
+    filters: int
+    filters_rate: float
+    max_stride: int
+    output_stride: int
+    rotation: float
+
+
+_ROTATION_DEGREES: Final = 180.0
+
+SLEAP_PROFILE_SETTINGS: Final[Mapping[SleapHead, SleapProfileSettings]] = {
+    "centroid": SleapProfileSettings(0.5, 16, 2.0, 16, 2, _ROTATION_DEGREES),
+    "centered_instance": SleapProfileSettings(1.0, 24, 2.0, 16, 4, _ROTATION_DEGREES),
+    "single_instance": SleapProfileSettings(1.0, 16, 2.0, 16, 2, _ROTATION_DEGREES),
+    "bottomup": SleapProfileSettings(1.0, 16, 2.0, 32, 4, _ROTATION_DEGREES),
+    "multi_class_bottomup": SleapProfileSettings(1.0, 16, 1.5, 8, 2, _ROTATION_DEGREES),
+    "multi_class_topdown": SleapProfileSettings(1.0, 16, 1.5, 16, 2, _ROTATION_DEGREES),
+}
+"""The settings that each pose head's unset fields take on a unet backbone.
+
+The rows copy the profiles that SLEAP ships: ``baseline.centroid``,
+``baseline_medium_rf.topdown`` (``centered_instance``),
+``baseline_medium_rf.single``, ``baseline_medium_rf.bottomup``,
+``baseline.multi_class_bottomup`` and ``baseline.multi_class_topdown``. Each
+sets ``rotation_min`` to -180 and ``rotation_max`` to 180.
+"""
+
 
 SleapBackbone = Literal["unet", "convnext", "swint"]
 """The feature extractor. Orthogonal to the head, which is why it is its own
@@ -265,6 +336,11 @@ class SleapTrainSettings:
         input_scale: ``data_config.preprocessing.scale``, the resolution the
             model trains at and ``predict`` reads back per stage.
         filters: The UNet's base width, ``unet.filters``.
+        rotation: The augmentation's rotation bound in degrees. Each sample
+            turns by an angle from ``-rotation`` to ``rotation``.
+        filters_rate: The UNet's width growth per level, ``unet.filters_rate``.
+        output_stride: The stride of the confidence maps, written to the
+            backbone and to each head section.
     """
 
     batch_size: int | None = None
@@ -278,6 +354,9 @@ class SleapTrainSettings:
     cache_images: bool | None = None
     input_scale: float | None = None
     filters: int | None = None
+    rotation: float | None = None
+    filters_rate: float | None = None
+    output_stride: int | None = None
 
 
 _UNSET_TRAIN_SETTINGS: Final = SleapTrainSettings()
@@ -317,9 +396,11 @@ def effective_train_settings(
             ``stem_stride`` with ``unet``, ``backbone_size`` ``large`` with
             ``swint``, ``filters`` with convnext or swint, whose width is
             ``backbone_size``, a convnext or swint ``max_stride`` other than 16
-            times the stem stride, or ``ensure_grayscale`` with ``pretrained_backbone``
-            on a pose head, which sleap-nn trains on RGB. The message names the
-            fields.
+            times the stem stride, ``ensure_grayscale`` with ``pretrained_backbone``
+            on a pose head, which sleap-nn trains on RGB, ``filters_rate`` with
+            convnext or swint, ``rotation`` or ``output_stride`` on the
+            embedding head, or an ``output_stride`` that is not a power of two
+            or exceeds ``max_stride``. The message names the fields.
     """
     hierarchical = _hierarchical(backbone)
     if hierarchical is not None and settings.filters is not None:
@@ -328,6 +409,13 @@ def effective_train_settings(
             "width is set by backbone_size."
         )
         raise ValueError(msg)
+    if hierarchical is not None and settings.filters_rate is not None:
+        msg = (
+            f"filters_rate applies to a unet backbone, not to {hierarchical}. "
+            "Its width is set by backbone_size."
+        )
+        raise ValueError(msg)
+    _refuse_stride_and_rotation(head, backbone, settings)
     if hierarchical is None:
         for name, refused in (
             ("backbone_size", settings.backbone_size is not None),
@@ -375,10 +463,180 @@ def effective_train_settings(
             cache_images=_or(settings.cache_images, False),
             input_scale=settings.input_scale,
             filters=settings.filters,
+            rotation=settings.rotation,
+            filters_rate=settings.filters_rate,
+            output_stride=settings.output_stride,
         )
     if hierarchical is not None:
         _refuse_hierarchical_settings(hierarchical, settings)
     return settings
+
+
+def _following_base(
+    backbone: SleapBackbone,
+    settings: SleapTrainSettings,
+    base: BaseArchitecture | None,
+) -> SleapTrainSettings:
+    """*settings*, each unset one that *base* states set to the base's value."""
+    if base is None:
+        return settings
+    settings = replace(
+        settings, input_scale=_or(settings.input_scale, base.input_scale)
+    )
+    if backbone != "unet":
+        return settings
+    return replace(
+        settings,
+        filters=_or(settings.filters, base.filters),
+        filters_rate=_or(settings.filters_rate, base.filters_rate),
+        max_stride=_or(settings.max_stride, base.max_stride),
+        output_stride=_or(settings.output_stride, base.output_stride),
+    )
+
+
+def _base_stride_above(
+    head: SleapHead, max_stride: int, base: BaseArchitecture
+) -> tuple[str, int] | None:
+    """The largest stride that *base* states above *max_stride*, with what holds it.
+
+    The name is ``"<section> section"`` or ``"backbone"``. ``None`` when *base*
+    states no stride above *max_stride*.
+    """
+    strides = {
+        f"{section} section": base.section_strides[section]
+        for section in _HEAD_SECTIONS[head]
+        if section in base.section_strides
+    }
+    if base.output_stride is not None:
+        strides["backbone"] = base.output_stride
+    if not strides:
+        return None
+    name, stride = max(strides.items(), key=lambda named: named[1])
+    return (name, stride) if stride > max_stride else None
+
+
+def _refuse_max_stride_below_base_strides(
+    head: SleapHead,
+    backbone: SleapBackbone,
+    settings: SleapTrainSettings,
+    base: BaseArchitecture,
+) -> None:
+    """Refuse a stated ``max_stride`` below a stride that *base* states.
+
+    sleap-nn raises ``max_stride`` to the largest stride of the document without
+    a message, so the run would train at a stride that its identifier does not
+    name.
+    """
+    max_stride = settings.max_stride
+    if max_stride is None or backbone != "unet":
+        return
+    above = _base_stride_above(head, max_stride, base)
+    if above is not None:
+        name, stride = above
+        msg = (
+            f"base_model gives the {name} a stride of {stride}, above "
+            f"max_stride={max_stride}, and sleap-nn would raise max_stride to "
+            "it. Unset max_stride, or raise it."
+        )
+        raise ValueError(msg)
+
+
+def refuse_overridden_max_stride_below_base_strides(
+    overrides: Mapping[str, JsonValue],
+    *,
+    head: SleapHead,
+    backbone: SleapBackbone,
+    base: BaseArchitecture,
+) -> None:
+    """Refuse an overridden ``max_stride`` below a stride that *base* states.
+
+    The override counterpart of the check that
+    :func:`sleap_train_config` makes of a stated ``max_stride``. Only an
+    integer override of a unet's ``max_stride`` is judged.
+
+    Args:
+        overrides: The ``sleap_overrides`` bag.
+        head: The typed head, a pose head.
+        backbone: The typed backbone.
+        base: What the training configuration of the fine-tune's base states.
+
+    Raises:
+        ValueError: An override of ``max_stride`` is below a section stride or
+            the backbone stride of *base*.
+    """
+    if backbone != "unet":
+        return
+    given = _overridden_integers(
+        overrides, _setting_paths("max_stride", head, backbone)
+    )
+    overridden = next(iter(given.values()), None)
+    if overridden is None:
+        return
+    above = _base_stride_above(head, overridden, base)
+    if above is not None:
+        name, stride = above
+        msg = (
+            f"base_model gives the {name} a stride of {stride}, above the "
+            f"max_stride={overridden} that sleap_overrides sets, and sleap-nn "
+            "would raise max_stride to it. Raise max_stride in sleap_overrides, "
+            "or drop it."
+        )
+        raise ValueError(msg)
+
+
+def _refuse_stride_and_rotation(
+    head: SleapHead, backbone: SleapBackbone, settings: SleapTrainSettings
+) -> None:
+    """Refuse a ``rotation`` or ``output_stride`` that the *head* cannot take.
+
+    A convnext or swint ``max_stride`` is always known, 16 times the stem
+    stride, so the ``output_stride`` bound holds there with ``max_stride`` unset.
+    """
+    if head == "embedding":
+        if settings.rotation is not None:
+            msg = (
+                "rotation does not apply to the embedding head, which keeps its "
+                "own appearance-preserving augmentation. Set "
+                "data_config.augmentation_config.geometric.rotation_min and "
+                "rotation_max in sleap_overrides to change it."
+            )
+            raise ValueError(msg)
+        if settings.output_stride is not None:
+            msg = (
+                "output_stride does not apply to the embedding head, which "
+                "pools at max_stride. Set max_stride instead."
+            )
+            raise ValueError(msg)
+        return
+    stride = settings.output_stride
+    if stride is None:
+        return
+    if stride & (stride - 1):
+        msg = (
+            f"output_stride={stride} is not a power of two, which the "
+            "network's upsampling levels need."
+        )
+        raise ValueError(msg)
+    max_stride = settings.max_stride
+    if max_stride is None and _hierarchical(backbone) is not None:
+        stem_stride = _or(settings.stem_stride, _SLEAP_NN_STEM_STRIDE)
+        max_stride = _STRIDE_PER_STEM_STRIDE * stem_stride
+    if max_stride is None:
+        return
+    if stride > max_stride:
+        msg = (
+            f"output_stride={stride} exceeds max_stride={max_stride}. "
+            "Lower output_stride or raise max_stride."
+        )
+        raise ValueError(msg)
+    section, section_stride = largest_head_section(head, stride)
+    if section_stride > max_stride:
+        msg = (
+            f"output_stride={stride} gives the {section} section a stride of "
+            f"{section_stride}, above max_stride={max_stride}, and sleap-nn would "
+            "raise max_stride to it. Lower output_stride or raise max_stride."
+        )
+        raise ValueError(msg)
 
 
 def _refuse_hierarchical_settings(
@@ -418,11 +676,74 @@ def _backbone_block(
             block["stem_patch_stride"] = settings.stem_stride
     if settings.filters is not None:
         block["filters"] = settings.filters
+    if settings.filters_rate is not None:
+        block["filters_rate"] = settings.filters_rate
+    if settings.output_stride is not None:
+        block["output_stride"] = settings.output_stride
     if settings.max_stride is not None:
         block["max_stride"] = settings.max_stride
         if head == "embedding":
             block["output_stride"] = settings.max_stride
     return block
+
+
+_SECTION_STRIDE_RATIO: Final[Mapping[str, int]] = {
+    "confmaps": 1,
+    "pafs": 2,
+    "class_maps": 2,
+}
+"""Each section's output stride as a multiple of the confidence maps' stride.
+
+``class_vectors`` is absent: it pools at the backbone's ``max_stride``.
+"""
+
+
+def _head_block(
+    head: SleapHead,
+    settings: SleapTrainSettings,
+    base_sections: Mapping[str, int],
+) -> dict[str, object]:
+    """The head's block, naming each section and holding its stride when set.
+
+    A section that *base_sections* states takes that stride. Another follows the
+    confidence maps' stride by its ratio. ``class_vectors`` pools at
+    ``max_stride``. Without one it takes the confidence maps' stride, the
+    smallest of the section strides, so the backbone's stride that sleap-nn
+    derives from the sections stays the smallest and a ``max_stride`` in
+    ``sleap_overrides`` still governs.
+    """
+    block: dict[str, object] = {section: {} for section in _HEAD_SECTIONS[head]}
+    stride = settings.output_stride
+    for section in block:
+        if section in base_sections:
+            block[section] = {"output_stride": base_sections[section]}
+    if stride is None:
+        return block
+    for section, ratio in _SECTION_STRIDE_RATIO.items():
+        if section in block and section not in base_sections:
+            block[section] = {"output_stride": stride * ratio}
+    if "class_vectors" in block and "class_vectors" not in base_sections:
+        block["class_vectors"] = {"output_stride": _or(settings.max_stride, stride)}
+    return block
+
+
+def largest_head_section(head: SleapHead, output_stride: int) -> tuple[str, int]:
+    """The section of *head* with the largest stride, and that stride.
+
+    *output_stride* is the stride of the confidence maps and the other sections
+    follow it. ``class_vectors`` pools at ``max_stride`` and is not counted.
+    sleap-nn raises the backbone's ``max_stride`` to the largest section stride,
+    so a document whose ``max_stride`` is below this trains at another stride
+    than it states.
+    """
+    return max(
+        (
+            (section, output_stride * ratio)
+            for section, ratio in _SECTION_STRIDE_RATIO.items()
+            if section in _HEAD_SECTIONS[head]
+        ),
+        key=lambda section_stride: section_stride[1],
+    )
 
 
 EmbeddingPositiveScope = Literal["global_id", "tracklet", "aug_view"]
@@ -562,6 +883,7 @@ class _DataConfig(TypedDict):
     data_pipeline_fw: NotRequired[str]
     # Written for the embedding head only.
     identity: NotRequired[_IdentityConfig]
+    # Written for the embedding head, and beside a set rotation.
     use_augmentations_train: NotRequired[bool]
     augmentation_config: NotRequired[dict[str, JsonValue]]
 
@@ -638,6 +960,7 @@ def sleap_train_config(
     objective: EmbeddingObjective = DEFAULT_EMBEDDING_OBJECTIVE,
     settings: SleapTrainSettings = _UNSET_TRAIN_SETTINGS,
     select_metric: str = EMBEDDING_SELECT_METRIC,
+    base: BaseArchitecture | None = None,
 ) -> SleapTrainConfig:
     """The training configuration, as the mapping that is written to YAML.
 
@@ -663,12 +986,39 @@ def sleap_train_config(
     Each of *settings* is written at its sleap-nn key, as
     :func:`effective_train_settings` fills it for *head*.
 
+    *base* is what the training configuration of a pose head's *base_weights*
+    states. Each of ``filters``, ``filters_rate``, ``max_stride``,
+    ``output_stride`` and ``input_scale`` that *settings* leaves unset and *base*
+    states is written with the base's value, and so is the ``output_stride`` of
+    each head section that *base* states while *settings* states no
+    ``output_stride``. The strides of *base* are not judged against each other,
+    since sleap-nn made them consistent when it saved the base, but a stated
+    ``max_stride`` is judged against them. A base states no architecture to a
+    convnext or swint backbone, which takes only its scale. An embedding head
+    ignores *base*.
+
     Raises:
         ValueError: *settings* holds a combination that :func:`effective_train_settings`
-            refuses, or an embedding *select_metric* is not one of
-            :data:`EMBEDDING_SELECT_METRIC_MODES`.
+            refuses, an embedding *select_metric* is not one of
+            :data:`EMBEDDING_SELECT_METRIC_MODES`, or a stated ``max_stride`` is
+            below a stride of *base*.
     """
-    effective = effective_train_settings(head, backbone, settings)
+    if head == "embedding":
+        base = None
+    following = _following_base(backbone, settings, base)
+    if base is not None and settings.output_stride is None:
+        _refuse_max_stride_below_base_strides(head, backbone, settings, base)
+        # The base's strides were made consistent when sleap-nn saved it, and
+        # its head sections need not follow the ratio that a stated
+        # output_stride gives them.
+        effective = replace(
+            effective_train_settings(
+                head, backbone, replace(following, output_stride=None)
+            ),
+            output_stride=following.output_stride,
+        )
+    else:
+        effective = effective_train_settings(head, backbone, following)
     data_config: _DataConfig = {
         "train_labels_path": [str(path) for path in labels.train],
         "provider": "LabelsReader",
@@ -697,13 +1047,27 @@ def sleap_train_config(
         data_config["val_labels_path"] = [str(path) for path in labels.validation]
     else:
         data_config["validation_fraction"] = validation_fraction
+    base_sections: Mapping[str, int] = (
+        base.section_strides
+        if base is not None and settings.output_stride is None
+        else {}
+    )
     model_config: _ModelConfig = {
         # The backbone takes an empty block: its fields carry real defaults, so
         # merging one over sleap-nn's structured config yields those. A head
         # does not -- see ``_HEAD_SECTIONS``.
         "backbone_config": {backbone: _backbone_block(head, backbone, effective)},
-        "head_configs": {head: {section: {} for section in _HEAD_SECTIONS[head]}},
+        "head_configs": {head: _head_block(head, effective, base_sections)},
     }
+    if effective.rotation is not None:
+        data_config["use_augmentations_train"] = True
+        augmentation: dict[str, JsonValue] = {
+            "geometric": {
+                "rotation_min": -effective.rotation,
+                "rotation_max": effective.rotation,
+            }
+        }
+        data_config["augmentation_config"] = augmentation
     if base_weights is not None:
         model_config["pretrained_backbone_weights"] = str(base_weights)
         model_config["pretrained_head_weights"] = str(base_weights)
@@ -1293,6 +1657,12 @@ _SETTING_PATHS: Final[Mapping[str, tuple[str, ...]]] = {
     "cache_images": ("data_config.data_pipeline_fw",),
     "input_scale": ("data_config.preprocessing.scale",),
     "filters": (f"{_BACKBONE_BLOCK}.filters",),
+    "rotation": (
+        "data_config.augmentation_config.geometric.rotation_min",
+        "data_config.augmentation_config.geometric.rotation_max",
+    ),
+    "filters_rate": (f"{_BACKBONE_BLOCK}.filters_rate",),
+    "output_stride": (f"{_BACKBONE_BLOCK}.output_stride",),
 }
 """The paths that each :class:`SleapTrainSettings` field writes when it is set.
 
@@ -1318,6 +1688,10 @@ def _setting_paths(
     templates = list(_SETTING_PATHS[name])
     if name == "max_stride" and head == "embedding":
         templates.extend(_EMBEDDING_STRIDE_PATHS)
+    if name == "output_stride" and head is not None:
+        templates.extend(
+            f"{_HEAD_BLOCK}.{section}.output_stride" for section in _HEAD_SECTIONS[head]
+        )
     paths: list[str] = []
     for template in templates:
         if "{backbone}" in template and backbone is None:
@@ -1392,6 +1766,140 @@ def sleap_override_collisions(
         if key not in held and reason is not None:
             collisions.append(OverrideCollision(key, path, path, reason))
     return collisions
+
+
+def sleap_override_names_setting(
+    overrides: Mapping[str, JsonValue],
+    name: str,
+    *,
+    head: SleapHead | None,
+    backbone: SleapBackbone | None,
+) -> bool:
+    """Whether a key of *overrides* names a path of the setting *name*.
+
+    A key names a path under the collision rule of
+    :func:`sleap_override_collisions`, restricted to the paths of *name*: the key
+    is one of them, or a section that holds one.
+
+    Args:
+        overrides: The ``sleap_overrides`` bag.
+        name: A field of :class:`SleapTrainSettings`.
+        head: The typed head, ``None`` where the caller does not decide it.
+        backbone: The typed backbone, ``None`` where the caller does not decide it.
+    """
+    written = {path: name for path in _setting_paths(name, head, backbone)}
+    return bool(colliding_overrides(overrides, written, path_of=hydra_config_path))
+
+
+_ABSENT: Final = object()
+
+
+def _override_value_at(key: str, value: JsonValue, path: str) -> object:
+    """What the override *key*=*value* gives *path*, or ``_ABSENT``.
+
+    A key naming *path* gives its value. A key naming a section above *path*
+    gives what its mapping value holds there.
+    """
+    prefix = hydra_config_path(key)
+    if prefix == path:
+        return value
+    if not path.startswith(prefix + "."):
+        return _ABSENT
+    found: object = value
+    for name in path.removeprefix(prefix + ".").split("."):
+        if not isinstance(found, dict) or name not in found:
+            return _ABSENT
+        found = found[name]
+    return found
+
+
+def _overridden_integers(
+    overrides: Mapping[str, JsonValue], paths: Collection[str]
+) -> dict[str, int]:
+    """The integer that *overrides* give each of *paths*, the last key winning.
+
+    A path whose last value is not an integer is absent from the result.
+    """
+    found: dict[str, int] = {}
+    for key, value in overrides.items():
+        for path in paths:
+            given = _override_value_at(key, value, path)
+            if given is _ABSENT:
+                continue
+            if isinstance(given, int) and not isinstance(given, bool):
+                found[path] = given
+            else:
+                _ = found.pop(path, None)
+    return found
+
+
+def refuse_overridden_strides_above_max_stride(
+    overrides: Mapping[str, JsonValue],
+    *,
+    head: SleapHead,
+    backbone: SleapBackbone,
+    max_stride: int | None,
+    output_stride: int | None,
+) -> None:
+    """Refuse an override whose stride sleap-nn would answer by raising ``max_stride``.
+
+    sleap-nn raises the backbone's ``max_stride`` to the largest head section
+    stride without a message, so the document would train at a stride that the
+    run identifier does not name. Only an integer value is judged.
+
+    Args:
+        overrides: The ``sleap_overrides`` bag.
+        head: The typed head, a pose head.
+        backbone: The typed backbone.
+        max_stride: The ``max_stride`` field after the fill, ``None`` when unset.
+        output_stride: The ``output_stride`` field after the fill, ``None`` when
+            unset.
+
+    Raises:
+        ValueError: An override names the backbone's ``output_stride``, which
+            sleap-nn replaces. An override of ``max_stride`` is below the largest
+            section stride of *output_stride*, or an override of a section's
+            output stride is above *max_stride*.
+    """
+    backbone_path = _BACKBONE_BLOCK.format(backbone=backbone) + ".output_stride"
+    if any(
+        _override_value_at(key, value, backbone_path) is not _ABSENT
+        for key, value in overrides.items()
+    ):
+        msg = (
+            f"sleap_overrides sets {backbone_path}, which sleap-nn replaces with "
+            "the smallest head-section stride, so it is ignored. Set "
+            "output_stride instead."
+        )
+        raise ValueError(msg)
+    given_max = _overridden_integers(
+        overrides, _setting_paths("max_stride", head, backbone)
+    )
+    overridden = next(iter(given_max.values()), None)
+    effective_max = max_stride if overridden is None else overridden
+    if overridden is not None and output_stride is not None:
+        section, section_stride = largest_head_section(head, output_stride)
+        if section_stride > overridden:
+            msg = (
+                f"output_stride={output_stride} gives the {section} section a "
+                f"stride of {section_stride}, above the max_stride={overridden} "
+                "that sleap_overrides sets, and sleap-nn would raise max_stride "
+                "to it. State a lower output_stride, or raise max_stride in "
+                "sleap_overrides."
+            )
+            raise ValueError(msg)
+    if effective_max is None:
+        return
+    for path, stride in _overridden_integers(
+        overrides, _setting_paths("output_stride", head, backbone)
+    ).items():
+        if stride > effective_max:
+            msg = (
+                f"sleap_overrides sets {path} to {stride}, above "
+                f"max_stride={effective_max}, and sleap-nn would raise "
+                "max_stride to it. Lower it, or state a higher max_stride."
+            )
+            raise ValueError(msg)
 
 
 _TRAIN_CONSUMER: Final = "train-sleap"

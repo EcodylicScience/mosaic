@@ -7,9 +7,16 @@ shifts the keypoints.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
-from mosaic.tracking.sleap.stride import ScaledInput, require_stride_aligned_inputs
+from mosaic.tracking.sleap.stride import (
+    BaseArchitecture,
+    ScaledInput,
+    base_architecture,
+    require_stride_aligned_inputs,
+)
 
 
 def _frame(height: int, *, scale: float = 0.5, stride: int = 16) -> ScaledInput:
@@ -84,3 +91,78 @@ def test_the_advice_follows_the_kind_of_each_problem() -> None:
     assert "Train the centered_instance model" in str(both.value)
     for caught in (only_frame, only_crop, both):
         assert 'runtime="checkpoint"' in str(caught.value)
+
+
+_ARCHITECTURE = """\
+data_config:
+  preprocessing:
+    scale: 0.5
+model_config:
+  backbone_config:
+    unet:
+      filters: 24
+      filters_rate: 1.5
+      max_stride: 32
+      output_stride: 2
+    convnext: null
+    swint: null
+  head_configs:
+    bottomup:
+      confmaps:
+        output_stride: 2
+      pafs:
+        output_stride: 8
+    centroid: null
+"""
+
+
+def _config(tmp_path: Path, text: str) -> Path:
+    config = tmp_path / "training_config.yaml"
+    _ = config.write_text(text)
+    return config
+
+
+def test_a_training_config_gives_its_architecture_and_scale(tmp_path: Path) -> None:
+    assert base_architecture(_config(tmp_path, _ARCHITECTURE)) == BaseArchitecture(
+        filters=24,
+        filters_rate=1.5,
+        max_stride=32,
+        output_stride=2,
+        section_strides={"confmaps": 2, "pafs": 8},
+        input_scale=0.5,
+    )
+
+
+def test_a_config_without_a_unet_block_gives_only_its_scale(tmp_path: Path) -> None:
+    text = _ARCHITECTURE.replace("    unet:\n", "    unet: null\n").replace(
+        "      filters: 24\n      filters_rate: 1.5\n      max_stride: 32\n"
+        "      output_stride: 2\n",
+        "",
+    )
+
+    assert base_architecture(_config(tmp_path, text)) == BaseArchitecture(
+        input_scale=0.5
+    )
+
+
+def test_a_config_that_states_nothing_gives_nothing(tmp_path: Path) -> None:
+    assert base_architecture(_config(tmp_path, "head_configs:\n  centroid: {}\n")) == (
+        BaseArchitecture()
+    )
+
+
+def test_a_config_that_does_not_read_gives_nothing(tmp_path: Path) -> None:
+    assert base_architecture(_config(tmp_path, ": [")) == BaseArchitecture()
+    assert base_architecture(tmp_path / "absent.yaml") == BaseArchitecture()
+
+
+def test_a_value_that_is_not_a_positive_number_is_not_stated(tmp_path: Path) -> None:
+    text = _ARCHITECTURE.replace("filters: 24", "filters: true").replace(
+        "filters_rate: 1.5", "filters_rate: 0"
+    )
+
+    found = base_architecture(_config(tmp_path, text))
+
+    assert found.filters is None
+    assert found.filters_rate is None
+    assert found.max_stride == 32

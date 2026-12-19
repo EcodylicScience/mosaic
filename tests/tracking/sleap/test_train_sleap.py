@@ -9,7 +9,9 @@ have is a row that lies about what was trained.
 
 from __future__ import annotations
 
+import dataclasses
 import json
+import re
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path, PurePosixPath
@@ -21,6 +23,7 @@ import yaml
 from pydantic import ValidationError
 
 from mosaic.core.dataset import Dataset
+from mosaic.core.json_object import JSON_OBJECT
 from mosaic.core.json_value import JsonValue
 from mosaic.core.narrowing import is_str_mapping
 from mosaic.core.pipeline._utils import hash_params
@@ -74,14 +77,19 @@ from mosaic.tracking.sleap.training import (
     SleapBackboneSize,
     SleapHead,
     SleapTrainConfig,
+    SLEAP_PROFILE_SETTINGS,
     SleapTrainSettings,
+    effective_train_config,
+    sleap_override_names_setting,
     sleap_device_overrides,
     sleap_train_config,
+    suggested_sleap_heads,
     train_sleap,
 )
 from mosaic.tracking.sleap.version import PREPARE_EMBEDDING_DATA_KIND
 
 from tests.helpers import (
+    ModelSizes,
     dotted_values,
     install_sleap_probe_subprocess,
     make_dataset,
@@ -358,7 +366,11 @@ def _pose_documents() -> dict[str, str]:
 def _op_config_text(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
     """The ``config.yaml`` that a default train-sleap run writes, paths masked."""
     ds, labels, seen = _labels_and_fake_trainer(tmp_path, monkeypatch)
-    run_id = run_op(ds, "train-sleap", {"labels": str(labels), "max_epochs": 1})
+    run_id = run_op(
+        ds,
+        "train-sleap",
+        {"labels": str(labels), "max_epochs": 1, "head": "centered_instance"},
+    )
     config_dir = Path(seen[0][seen[0].index("--config-dir") + 1])
     text = (config_dir / "config.yaml").read_text()
     return text.replace(run_id, "<run_id>").replace(str(tmp_path), "<tmp>")
@@ -897,7 +909,9 @@ def test_an_out_of_range_setting_is_refused_at_submit(
     fields: dict[str, object], named: str
 ) -> None:
     with pytest.raises(ValidationError, match=named):
-        _ = TrainSleapParams.model_validate({"labels": "labels.slp", **fields})
+        _ = TrainSleapParams.model_validate(
+            {"labels": "labels.slp", "head": "centered_instance", **fields}
+        )
 
 
 def test_a_settings_combination_is_refused_by_the_document_builder() -> None:
@@ -930,7 +944,12 @@ def test_filters_with_a_hierarchical_backbone_is_refused_naming_backbone_size(
         ValidationError, match=f"filters.*not to {backbone}.*backbone_size"
     ):
         _ = TrainSleapParams.model_validate(
-            {"labels": "labels.slp", "backbone": backbone, "filters": 16}
+            {
+                "labels": "labels.slp",
+                "head": "centered_instance",
+                "backbone": backbone,
+                "filters": 16,
+            }
         )
     with pytest.raises(ValueError, match="backbone_size"):
         _ = _settings_document("centroid", backbone, SleapTrainSettings(filters=16))
@@ -942,10 +961,353 @@ def test_filters_with_a_base_model_is_refused_naming_the_base_width() -> None:
         _ = TrainSleapParams.model_validate(
             {
                 "labels": "labels.slp",
+                "head": "centered_instance",
                 "base_model": "train-sleap.0.3-0123456789",
                 "filters": 16,
             }
         )
+
+
+def test_filters_rate_with_a_base_model_is_refused_naming_the_base_width() -> None:
+    with pytest.raises(ValidationError, match=r"filters_rate=1\.5.*base_model.*width"):
+        _ = TrainSleapParams.model_validate(
+            {
+                "labels": "labels.slp",
+                "head": "centered_instance",
+                "base_model": "train-sleap.0.3-0123456789",
+                "filters_rate": 1.5,
+            }
+        )
+
+
+@pytest.mark.parametrize("backbone", ["convnext", "swint"])
+def test_filters_rate_with_a_hierarchical_backbone_is_refused_naming_backbone_size(
+    backbone: SleapBackbone,
+) -> None:
+    match = f"filters_rate applies to a unet backbone, not to {backbone}.*backbone_size"
+    with pytest.raises(ValidationError, match=match):
+        _ = TrainSleapParams.model_validate(
+            {
+                "labels": "labels.slp",
+                "head": "centered_instance",
+                "backbone": backbone,
+                "filters_rate": 1.5,
+            }
+        )
+    with pytest.raises(ValueError, match=match):
+        _ = _settings_document(
+            "centroid", backbone, SleapTrainSettings(filters_rate=1.5)
+        )
+
+
+def test_rotation_on_the_embedding_head_is_refused_pointing_at_the_overrides() -> None:
+    match = (
+        "rotation does not apply to the embedding head.*"
+        "data_config.augmentation_config.geometric.rotation_min.*sleap_overrides"
+    )
+    with pytest.raises(ValidationError, match=match):
+        _ = TrainSleapParams.model_validate(
+            {"labels": "labels.slp", "head": "embedding", "rotation": 90}
+        )
+    with pytest.raises(ValueError, match=match):
+        _ = _settings_document("embedding", "unet", SleapTrainSettings(rotation=90))
+
+
+def test_output_stride_on_the_embedding_head_is_refused_pointing_at_max_stride() -> (
+    None
+):
+    match = "output_stride does not apply to the embedding head.*Set max_stride"
+    with pytest.raises(ValidationError, match=match):
+        _ = TrainSleapParams.model_validate(
+            {"labels": "labels.slp", "head": "embedding", "output_stride": 2}
+        )
+    with pytest.raises(ValueError, match=match):
+        _ = _settings_document("embedding", "unet", SleapTrainSettings(output_stride=2))
+
+
+@pytest.mark.parametrize("value", [3, 6, 12])
+def test_an_output_stride_that_is_not_a_power_of_two_is_refused(value: int) -> None:
+    match = f"output_stride={value} is not a power of two"
+    with pytest.raises(ValidationError, match=match):
+        _ = TrainSleapParams.model_validate(
+            {"labels": "labels.slp", "head": "centroid", "output_stride": value}
+        )
+    with pytest.raises(ValueError, match=match):
+        _ = _settings_document(
+            "centroid", "unet", SleapTrainSettings(output_stride=value)
+        )
+
+
+def test_an_output_stride_above_the_max_stride_is_refused() -> None:
+    match = r"output_stride=8 exceeds max_stride=4\. Lower output_stride or raise"
+    with pytest.raises(ValidationError, match=match):
+        _ = TrainSleapParams.model_validate(
+            {
+                "labels": "labels.slp",
+                "head": "centroid",
+                "output_stride": 8,
+                "max_stride": 4,
+            }
+        )
+    with pytest.raises(ValueError, match=match):
+        _ = _settings_document(
+            "centroid", "unet", SleapTrainSettings(output_stride=8, max_stride=4)
+        )
+
+
+def test_an_output_stride_equal_to_the_max_stride_validates() -> None:
+    params = TrainSleapParams.model_validate(
+        {
+            "labels": "labels.slp",
+            "head": "centroid",
+            "output_stride": 4,
+            "max_stride": 4,
+        }
+    )
+
+    assert params.output_stride == 4
+
+
+_AUGMENTATION: Final = "data_config.augmentation_config.geometric"
+
+
+@pytest.mark.parametrize("head", ["centroid", "bottomup", "multi_class_topdown"])
+def test_a_stated_rotation_writes_both_bounds_and_turns_augmentation_on(
+    head: SleapHead,
+) -> None:
+    values = _settings_document(head, "unet", SleapTrainSettings(rotation=90))
+
+    assert values[f"{_AUGMENTATION}.rotation_min"] == -90
+    assert values[f"{_AUGMENTATION}.rotation_max"] == 90
+    assert values["data_config.use_augmentations_train"] is True
+
+
+@pytest.mark.parametrize("head", ["centroid", "bottomup", "embedding"])
+def test_a_document_without_a_rotation_writes_no_pose_augmentation(
+    head: SleapHead,
+) -> None:
+    values = _settings_document(head, "unet", SleapTrainSettings())
+
+    assert (head == "embedding") == ("data_config.augmentation_config" in values)
+    assert (head == "embedding") == ("data_config.use_augmentations_train" in values)
+
+
+def test_an_override_of_use_augmentations_train_reaches_the_document() -> None:
+    document = sleap_train_config(
+        SleapLabelFiles(train=(Path("labels.slp"),), validation=()),
+        Path("/runs/r1"),
+        head="centroid",
+        backbone="unet",
+        max_epochs=30,
+        seed=7,
+        validation_fraction=0.25,
+        base_weights=None,
+        run_name="model",
+        settings=SleapTrainSettings(rotation=90),
+    )
+    params = TrainSleapParams.model_validate(
+        {
+            "labels": "labels.slp",
+            "head": "centroid",
+            "rotation": 90,
+            "sleap_overrides": {"data_config.use_augmentations_train": False},
+        }
+    )
+
+    assert params.sleap_overrides == {"data_config.use_augmentations_train": False}
+    effective = effective_train_config(
+        JSON_OBJECT.validate_python(document), params.sleap_overrides or {}
+    )
+    assert dotted_values(effective)["data_config.use_augmentations_train"] is False
+    assert dotted_values(effective)[f"{_AUGMENTATION}.rotation_max"] == 90
+
+
+_STRIDE_KEYS: Final = "model_config.head_configs.{head}.{section}.output_stride"
+
+
+@pytest.mark.parametrize(
+    ("head", "output_stride", "max_stride", "strides"),
+    [
+        ("centroid", 2, None, {"confmaps": 2}),
+        ("centered_instance", 4, None, {"confmaps": 4}),
+        ("single_instance", 2, None, {"confmaps": 2}),
+        ("bottomup", 4, None, {"confmaps": 4, "pafs": 8}),
+        ("multi_class_bottomup", 2, 8, {"confmaps": 2, "class_maps": 4}),
+        ("multi_class_topdown", 2, 16, {"confmaps": 2, "class_vectors": 16}),
+        ("multi_class_topdown", 2, 32, {"confmaps": 2, "class_vectors": 32}),
+        ("multi_class_topdown", 2, None, {"confmaps": 2, "class_vectors": 2}),
+    ],
+)
+def test_a_stated_output_stride_writes_the_backbone_and_each_head_section(
+    head: SleapHead,
+    output_stride: int,
+    max_stride: int | None,
+    strides: dict[str, int],
+) -> None:
+    values = _settings_document(
+        head,
+        "unet",
+        SleapTrainSettings(output_stride=output_stride, max_stride=max_stride),
+    )
+
+    assert values[f"{_UNET}.output_stride"] == output_stride
+    for section, stride in strides.items():
+        key = _STRIDE_KEYS.format(head=head, section=section)
+        assert values[key] == stride
+    written = {key for key in values if key.endswith(".output_stride")}
+    assert len(written) == len(strides) + 1
+
+
+def test_a_max_stride_override_below_the_default_governs_the_class_vectors() -> None:
+    """sleap-nn raises the backbone's max_stride to the largest head stride."""
+    document = sleap_train_config(
+        SleapLabelFiles(train=(Path("labels.slp"),), validation=()),
+        Path("/runs/r1"),
+        head="multi_class_topdown",
+        backbone="unet",
+        max_epochs=30,
+        seed=7,
+        validation_fraction=0.25,
+        base_weights=None,
+        run_name="model",
+        settings=SleapTrainSettings(output_stride=2),
+    )
+
+    effective = dotted_values(
+        effective_train_config(
+            JSON_OBJECT.validate_python(document), {f"{_UNET}.max_stride": 8}
+        )
+    )
+
+    assert effective[f"{_UNET}.max_stride"] == 8
+    class_vectors = effective[
+        "model_config.head_configs.multi_class_topdown.class_vectors.output_stride"
+    ]
+    assert isinstance(class_vectors, int)
+    assert class_vectors <= 8
+
+
+def test_an_output_stride_above_the_derived_max_stride_of_convnext_is_refused() -> None:
+    match = r"output_stride=64 exceeds max_stride=32\."
+    with pytest.raises(ValidationError, match=match):
+        _ = TrainSleapParams.model_validate(
+            {
+                "labels": "labels.slp",
+                "head": "centroid",
+                "backbone": "convnext",
+                "output_stride": 64,
+            }
+        )
+    with pytest.raises(ValueError, match=match):
+        _ = _settings_document(
+            "centroid", "convnext", SleapTrainSettings(output_stride=64)
+        )
+
+
+def test_an_unset_output_stride_and_filters_rate_write_no_key() -> None:
+    values = _settings_document("bottomup", "unet", SleapTrainSettings())
+
+    assert not [key for key in values if key.endswith(".output_stride")]
+    assert f"{_UNET}.filters_rate" not in values
+
+
+def test_a_stated_filters_rate_writes_the_backbone_key() -> None:
+    values = _settings_document(
+        "centroid", "unet", SleapTrainSettings(filters_rate=1.5)
+    )
+
+    assert values[f"{_UNET}.filters_rate"] == 1.5
+
+
+def test_an_embedding_document_writes_the_filters_rate_it_is_given() -> None:
+    values = _settings_document(
+        "embedding", "unet", SleapTrainSettings(filters_rate=1.5)
+    )
+
+    assert values[f"{_UNET}.filters_rate"] == 1.5
+    assert values[f"{_UNET}.output_stride"] == 16
+
+
+@pytest.mark.parametrize(
+    "fields", [{"rotation": -1.0}, {"rotation": 181.0}, {"filters_rate": 0.0}]
+)
+def test_an_out_of_range_rotation_or_filters_rate_is_refused_at_submit(
+    fields: dict[str, object],
+) -> None:
+    with pytest.raises(ValidationError, match=next(iter(fields))):
+        _ = TrainSleapParams.model_validate(
+            {"labels": "labels.slp", "head": "centered_instance", **fields}
+        )
+
+
+def test_an_output_stride_below_one_is_refused_at_submit() -> None:
+    with pytest.raises(ValidationError, match="output_stride"):
+        _ = TrainSleapParams.model_validate(
+            {"labels": "labels.slp", "head": "centroid", "output_stride": 0}
+        )
+
+
+def test_a_request_without_a_head_is_refused_naming_the_choice() -> None:
+    with pytest.raises(ValidationError) as refused:
+        _ = TrainSleapParams.model_validate({"labels": "labels.slp"})
+
+    message = str(refused.value)
+    for named in (
+        "single_instance",
+        "centroid",
+        "centered_instance",
+        "bottomup",
+        "suggested_sleap_heads",
+    ):
+        assert named in message
+    assert "Field required" not in message
+
+
+def test_a_stated_head_validates() -> None:
+    params = TrainSleapParams.model_validate(
+        {"labels": "labels.slp", "head": "centroid"}
+    )
+
+    assert params.head == "centroid"
+
+
+@pytest.mark.parametrize(
+    ("count", "heads"),
+    [
+        (0, ("single_instance",)),
+        (1, ("single_instance",)),
+        (2, ("centroid", "centered_instance")),
+        (9, ("centroid", "centered_instance")),
+    ],
+)
+def test_the_suggested_heads_follow_the_most_animals_on_one_frame(
+    count: int, heads: tuple[SleapHead, ...]
+) -> None:
+    assert suggested_sleap_heads(count) == heads
+
+
+def test_a_negative_animal_count_has_no_suggested_heads() -> None:
+    with pytest.raises(ValueError, match="-1"):
+        _ = suggested_sleap_heads(-1)
+
+
+def test_a_narrowed_model_without_a_head_validates() -> None:
+    narrowed = narrowed_params(TrainSleapParams, {"head"})
+
+    params = narrowed.model_validate({"labels": "labels.slp"})
+
+    assert not hasattr(params, "head")
+
+
+def test_a_subclass_that_defaults_the_head_validates_without_one() -> None:
+    class DefaultedHead(TrainSleapParams):
+        head: SleapHead = "centroid"
+
+    params = DefaultedHead.model_validate({"labels": "labels.slp"})
+
+    assert params.head == "centroid"
+    with pytest.raises(ValidationError, match="train-sleap needs a head"):
+        _ = TrainSleapParams.model_validate({"labels": "labels.slp"})
 
 
 _UNET: Final = "model_config.backbone_config.unet"
@@ -983,6 +1345,23 @@ _CONVNEXT: Final = "model_config.backbone_config.convnext"
             f"{_CONVNEXT}.stem_patch_stride",
         ),
         ({"max_stride": 32}, "max_stride", f"{_UNET}.max_stride"),
+        ({"filters_rate": 1.5}, "filters_rate", f"{_UNET}.filters_rate"),
+        (
+            {"rotation": 90},
+            "rotation",
+            "data_config.augmentation_config.geometric.rotation_min",
+        ),
+        (
+            {"rotation": 90},
+            "rotation",
+            "data_config.augmentation_config.geometric.rotation_max",
+        ),
+        ({"output_stride": 4}, "output_stride", f"{_UNET}.output_stride"),
+        (
+            {"output_stride": 4},
+            "output_stride",
+            "model_config.head_configs.centered_instance.confmaps.output_stride",
+        ),
         (
             {"head": "embedding", "max_stride": 16},
             "max_stride",
@@ -1011,6 +1390,7 @@ def test_an_override_of_a_key_a_set_field_writes_is_refused_naming_the_field(
         _ = TrainSleapParams.model_validate(
             {
                 "labels": "labels.slp",
+                "head": "centered_instance",
                 **fields,
                 "sleap_overrides": {f"{form}{key}": 1},
             }
@@ -1018,10 +1398,54 @@ def test_an_override_of_a_key_a_set_field_writes_is_refused_naming_the_field(
 
 
 @pytest.mark.parametrize(
+    ("fields", "field", "key"),
+    [
+        ({"rotation": 90}, "rotation", _AUGMENTATION),
+        ({"rotation": 90}, "rotation", "data_config.augmentation_config"),
+        (
+            {"output_stride": 4},
+            "output_stride",
+            "model_config.head_configs.centered_instance.confmaps",
+        ),
+    ],
+)
+def test_an_override_of_a_section_holding_a_set_field_is_refused(
+    fields: dict[str, object], field: str, key: str
+) -> None:
+    with pytest.raises(ValidationError, match=f"sleap_overrides.*{key}.*{field}"):
+        _ = TrainSleapParams.model_validate(
+            {
+                "labels": "labels.slp",
+                "head": "centered_instance",
+                **fields,
+                "sleap_overrides": {key: {}},
+            }
+        )
+
+
+def test_an_override_of_use_augmentations_train_beside_a_rotation_is_accepted() -> None:
+    params = TrainSleapParams.model_validate(
+        {
+            "labels": "labels.slp",
+            "head": "centered_instance",
+            "rotation": 90,
+            "sleap_overrides": {"data_config.use_augmentations_train": False},
+        }
+    )
+
+    assert params.rotation == 90
+
+
+@pytest.mark.parametrize(
     ("overrides", "unset_field"),
     [
         ({"data_config.preprocessing.scale": 0.25}, "input_scale"),
         ({f"{_UNET}.filters": 24}, "filters"),
+        ({f"{_UNET}.filters_rate": 1.5}, "filters_rate"),
+        (
+            {f"{_AUGMENTATION}.rotation_max": 45.0},
+            "rotation",
+        ),
         ({"trainer_config.optimizer.lr": 5e-4}, "learning_rate"),
         ({"trainer_config.train_data_loader.batch_size": 8}, "batch_size"),
         ({"data_config.preprocessing.ensure_grayscale": True}, "ensure_grayscale"),
@@ -1031,11 +1455,445 @@ def test_an_override_of_a_key_whose_field_is_unset_is_accepted(
     overrides: dict[str, JsonValue], unset_field: str
 ) -> None:
     params = TrainSleapParams.model_validate(
-        {"labels": "labels.slp", "sleap_overrides": overrides}
+        {
+            "labels": "labels.slp",
+            "head": "centered_instance",
+            "sleap_overrides": overrides,
+        }
     )
 
     assert getattr(params, unset_field) is None
     assert params.sleap_overrides == overrides
+
+
+_PROFILE_ROWS: Final[dict[SleapHead, dict[str, float]]] = {
+    "centroid": {
+        "input_scale": 0.5,
+        "filters": 16,
+        "filters_rate": 2.0,
+        "max_stride": 16,
+        "output_stride": 2,
+    },
+    "centered_instance": {
+        "input_scale": 1.0,
+        "filters": 24,
+        "filters_rate": 2.0,
+        "max_stride": 16,
+        "output_stride": 4,
+    },
+    "single_instance": {
+        "input_scale": 1.0,
+        "filters": 16,
+        "filters_rate": 2.0,
+        "max_stride": 16,
+        "output_stride": 2,
+    },
+    "bottomup": {
+        "input_scale": 1.0,
+        "filters": 16,
+        "filters_rate": 2.0,
+        "max_stride": 32,
+        "output_stride": 4,
+    },
+    "multi_class_bottomup": {
+        "input_scale": 1.0,
+        "filters": 16,
+        "filters_rate": 1.5,
+        "max_stride": 8,
+        "output_stride": 2,
+    },
+    "multi_class_topdown": {
+        "input_scale": 1.0,
+        "filters": 16,
+        "filters_rate": 1.5,
+        "max_stride": 16,
+        "output_stride": 2,
+    },
+}
+"""SLEAP's shipped profile of each pose head, field by field."""
+
+_FILLED_FIELDS: Final = (
+    "input_scale",
+    "filters",
+    "filters_rate",
+    "max_stride",
+    "output_stride",
+    "rotation",
+)
+
+
+def _validated(head: SleapHead, **fields: object) -> TrainSleapParams:
+    return TrainSleapParams.model_validate(
+        {"labels": "labels.slp", "head": head, **fields}
+    )
+
+
+def _filled(params: TrainSleapParams) -> dict[str, object]:
+    return {name: getattr(params, name) for name in _FILLED_FIELDS}
+
+
+@pytest.mark.parametrize("head", _POSE_HEADS)
+def test_a_pose_head_on_unet_fills_its_profile_row(head: SleapHead) -> None:
+    assert _filled(_validated(head)) == {**_PROFILE_ROWS[head], "rotation": 180}
+
+
+def test_the_profile_table_holds_one_row_per_pose_head() -> None:
+    table = SLEAP_PROFILE_SETTINGS
+    assert set(table) == set(_POSE_HEADS)
+    for head, row in _PROFILE_ROWS.items():
+        assert dataclasses.asdict(table[head]) == {**row, "rotation": 180}
+
+
+def test_a_stated_field_is_kept_and_the_others_still_fill() -> None:
+    params = _validated("centered_instance", filters=32, rotation=45)
+
+    assert params.filters == 32
+    assert params.rotation == 45
+    assert params.max_stride == 16
+    assert params.output_stride == 4
+    assert params.input_scale == 1.0
+
+
+@pytest.mark.parametrize(
+    ("key", "field"),
+    [
+        (f"{_AUGMENTATION}.rotation_min", "rotation"),
+        (f"{_AUGMENTATION}.rotation_max", "rotation"),
+        (_AUGMENTATION, "rotation"),
+        ("data_config.augmentation_config", "rotation"),
+        ("data_config.preprocessing.scale", "input_scale"),
+        ("data_config.preprocessing", "input_scale"),
+        (f"{_UNET}.filters", "filters"),
+        (f"{_UNET}.filters_rate", "filters_rate"),
+        (f"{_UNET}.max_stride", "max_stride"),
+        ("model_config.head_configs.centered_instance.confmaps", "output_stride"),
+    ],
+)
+def test_an_override_naming_a_field_leaves_it_unset(key: str, field: str) -> None:
+    overrides: dict[str, JsonValue] = {key: 8 if field == "max_stride" else 1}
+    params = _validated("centered_instance", sleap_overrides=overrides)
+
+    assert getattr(params, field) is None
+    assert params.sleap_overrides == overrides
+
+
+@pytest.mark.parametrize(
+    ("overrides", "assignment"),
+    [
+        (
+            {f"{_AUGMENTATION}.rotation_max": 45.0},
+            f"+{_AUGMENTATION}.rotation_max=45.0",
+        ),
+        (
+            {"data_config.preprocessing.scale": 0.25},
+            "+data_config.preprocessing.scale=0.25",
+        ),
+    ],
+)
+def test_an_override_naming_a_field_reaches_the_document(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    overrides: dict[str, JsonValue],
+    assignment: str,
+) -> None:
+    argv = _run_and_capture(tmp_path, monkeypatch, {"sleap_overrides": overrides})
+
+    assert assignment in _assignments(argv)
+    values = dotted_values(_written_config(argv))
+    assert not set(overrides) & set(values)
+    assert values[f"{_UNET}.filters"] == 24
+
+
+def test_an_override_of_use_augmentations_train_reaches_the_document_and_rotation_fills(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    argv = _run_and_capture(
+        tmp_path,
+        monkeypatch,
+        {"sleap_overrides": {"data_config.use_augmentations_train": False}},
+    )
+
+    assert "data_config.use_augmentations_train=false" in _assignments(argv)
+    values = dotted_values(_written_config(argv))
+    assert values[f"{_AUGMENTATION}.rotation_min"] == -180
+    assert values[f"{_AUGMENTATION}.rotation_max"] == 180
+
+
+@pytest.mark.parametrize("backbone", ["convnext", "swint"])
+def test_a_hierarchical_backbone_fills_only_rotation_and_input_scale(
+    backbone: SleapBackbone,
+) -> None:
+    params = TrainSleapParams.model_validate(
+        {"labels": "labels.slp", "head": "centroid", "backbone": backbone}
+    )
+
+    assert _filled(params) == {
+        "input_scale": 0.5,
+        "filters": None,
+        "filters_rate": None,
+        "max_stride": None,
+        "output_stride": None,
+        "rotation": 180,
+    }
+
+
+def test_a_fine_tune_fills_only_its_rotation_and_keeps_the_rest_unset() -> None:
+    params = _validated("bottomup", base_model="train-sleap.0.3-0123456789")
+
+    assert _filled(params) == {
+        "input_scale": None,
+        "filters": None,
+        "filters_rate": None,
+        "max_stride": None,
+        "output_stride": None,
+        "rotation": 180,
+    }
+
+
+@pytest.mark.parametrize("head", _POSE_HEADS)
+def test_the_document_of_each_pose_head_writes_its_rotation_and_strides(
+    head: SleapHead,
+) -> None:
+    params = _validated(head)
+    values = _settings_document(head, "unet", params.train_settings())
+
+    assert values[f"{_AUGMENTATION}.rotation_min"] == -180
+    assert values[f"{_AUGMENTATION}.rotation_max"] == 180
+    assert values["data_config.use_augmentations_train"] is True
+    stride = _PROFILE_ROWS[head]["output_stride"]
+    assert values[f"{_UNET}.output_stride"] == stride
+    assert values[_STRIDE_KEYS.format(head=head, section="confmaps")] == stride
+    assert values[f"{_UNET}.max_stride"] == _PROFILE_ROWS[head]["max_stride"]
+    others = {
+        "bottomup": ("pafs", 2 * stride),
+        "multi_class_bottomup": ("class_maps", 2 * stride),
+        "multi_class_topdown": ("class_vectors", 16),
+    }
+    if head in others:
+        section, expected = others[head]
+        assert values[_STRIDE_KEYS.format(head=head, section=section)] == expected
+
+
+def test_the_embedding_head_fills_nothing_and_keeps_its_augmentation() -> None:
+    params = _validated("embedding")
+
+    assert set(_filled(params).values()) == {None}
+    values = _settings_document("embedding", "unet", params.train_settings())
+    assert values[f"{_AUGMENTATION}.rotation_min"] == -10
+    assert values[f"{_AUGMENTATION}.rotation_max"] == 10
+    assert values[f"{_UNET}.output_stride"] == 16
+    assert "input_scale" not in params.identity_dump()
+    assert "rotation" not in params.identity_dump()
+
+
+@pytest.mark.parametrize("head", _POSE_HEADS)
+def test_a_request_equal_to_its_row_and_one_leaving_it_unset_name_one_run(
+    head: SleapHead,
+) -> None:
+    unset = _validated(head)
+    stated = _validated(head, **{**_PROFILE_ROWS[head], "rotation": 180})
+
+    assert stated.identity_dump() == unset.identity_dump()
+    assert train_run_id(
+        "train-sleap", "0.3", stated, "fingerprint", "base"
+    ) == train_run_id("train-sleap", "0.3", unset, "fingerprint", "base")
+
+
+@pytest.mark.parametrize("head", ["centroid", "bottomup", "multi_class_topdown"])
+def test_an_override_of_max_stride_leaves_only_it_unset_and_the_strides_fit(
+    head: SleapHead,
+) -> None:
+    """sleap-nn raises ``max_stride`` to the largest head stride, so the
+    document's section strides must stay within the override's."""
+    params = _validated(head, sleap_overrides={f"{_UNET}.max_stride": 32})
+    document = sleap_train_config(
+        SleapLabelFiles(train=(Path("labels.slp"),), validation=()),
+        Path("/runs/r1"),
+        head=head,
+        backbone="unet",
+        max_epochs=30,
+        seed=7,
+        validation_fraction=0.25,
+        base_weights=None,
+        run_name="model",
+        settings=params.train_settings(),
+    )
+
+    effective = dotted_values(
+        effective_train_config(
+            JSON_OBJECT.validate_python(document), params.sleap_overrides or {}
+        )
+    )
+
+    assert params.max_stride is None
+    assert params.output_stride == _PROFILE_ROWS[head]["output_stride"]
+    assert effective[f"{_UNET}.max_stride"] == 32
+    strides = [
+        value for key, value in effective.items() if key.endswith(".output_stride")
+    ]
+    assert strides
+    assert all(isinstance(value, int) and value <= 32 for value in strides)
+
+
+@pytest.mark.parametrize(
+    ("head", "max_stride", "section", "stride"),
+    [("bottomup", 4, "pafs", 8), ("multi_class_bottomup", 1, "class_maps", 4)],
+)
+def test_an_override_of_max_stride_below_the_filled_sections_is_refused(
+    head: SleapHead, max_stride: int, section: str, stride: int
+) -> None:
+    output_stride = stride // 2
+    match = (
+        f"output_stride={output_stride} gives the {section} section a stride of "
+        f"{stride}, above the max_stride={max_stride} that sleap_overrides sets, "
+        "and sleap-nn would raise max_stride to it. State a lower output_stride, "
+        "or raise max_stride in sleap_overrides."
+    )
+    with pytest.raises(ValidationError, match=re.escape(match)):
+        _ = _validated(head, sleap_overrides={f"+{_UNET}.max_stride": max_stride})
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "model_config.head_configs.bottomup.confmaps.output_stride",
+        "model_config.head_configs.bottomup.pafs.output_stride",
+    ],
+)
+def test_an_override_of_an_output_stride_leaves_only_it_unset(key: str) -> None:
+    params = _validated("bottomup", sleap_overrides={key: 8})
+
+    assert params.output_stride is None
+    assert params.max_stride == 32
+
+
+@pytest.mark.parametrize(
+    ("overrides", "path"),
+    [
+        (
+            {"model_config.head_configs.bottomup.pafs.output_stride": 64},
+            "model_config.head_configs.bottomup.pafs.output_stride",
+        ),
+        (
+            {"model_config.head_configs.bottomup.pafs": {"output_stride": 64}},
+            "model_config.head_configs.bottomup.pafs.output_stride",
+        ),
+    ],
+)
+def test_an_override_of_an_output_stride_above_the_max_stride_is_refused(
+    overrides: dict[str, JsonValue], path: str
+) -> None:
+    match = (
+        f"sleap_overrides sets {path} to 64, above max_stride=32, and sleap-nn "
+        "would raise max_stride to it. Lower it, or state a higher max_stride."
+    )
+    with pytest.raises(ValidationError, match=re.escape(match)):
+        _ = _validated("bottomup", sleap_overrides=overrides)
+
+
+@pytest.mark.parametrize("value", [2, 64, "${x}"])
+@pytest.mark.parametrize("form", ["", "+"])
+def test_an_override_of_the_backbone_output_stride_is_refused_whatever_its_value(
+    form: str, value: JsonValue
+) -> None:
+    path = f"{_UNET}.output_stride"
+    match = (
+        f"sleap_overrides sets {path}, which sleap-nn replaces with the smallest "
+        "head-section stride, so it is ignored. Set output_stride instead."
+    )
+    with pytest.raises(ValidationError, match=re.escape(match)):
+        _ = _validated("bottomup", sleap_overrides={f"{form}{path}": value})
+
+
+def test_an_override_of_a_stride_that_is_not_an_integer_gives_no_verdict() -> None:
+    params = _validated("bottomup", sleap_overrides={f"{_UNET}.max_stride": "${x}"})
+
+    assert params.max_stride is None
+    assert params.output_stride == 4
+
+
+@pytest.mark.parametrize(
+    ("fields", "match"),
+    [
+        (
+            {"head": "bottomup", "max_stride": 4},
+            "output_stride=4 gives the pafs section a stride of 8, above "
+            "max_stride=4, and sleap-nn would raise max_stride to it. Lower "
+            "output_stride or raise max_stride.",
+        ),
+        (
+            {"head": "bottomup", "output_stride": 32},
+            "output_stride=32 gives the pafs section a stride of 64, above "
+            "max_stride=32, and sleap-nn would raise max_stride to it. Lower "
+            "output_stride or raise max_stride.",
+        ),
+        (
+            {"head": "bottomup", "max_stride": 4, "output_stride": 4},
+            "output_stride=4 gives the pafs section a stride of 8, above "
+            "max_stride=4, and sleap-nn would raise max_stride to it.",
+        ),
+        (
+            {"head": "multi_class_bottomup", "max_stride": 2, "output_stride": 2},
+            "output_stride=2 gives the class_maps section a stride of 4, above "
+            "max_stride=2, and sleap-nn would raise max_stride to it.",
+        ),
+        (
+            {
+                "head": "bottomup",
+                "backbone": "convnext",
+                "stem_stride": 2,
+                "output_stride": 32,
+            },
+            "output_stride=32 gives the pafs section a stride of 64, above "
+            "max_stride=32, and sleap-nn would raise max_stride to it.",
+        ),
+    ],
+)
+def test_a_head_section_above_the_max_stride_is_refused_naming_it(
+    fields: dict[str, object], match: str
+) -> None:
+    with pytest.raises(ValidationError, match=re.escape(match)):
+        _ = TrainSleapParams.model_validate({"labels": "labels.slp", **fields})
+
+
+def test_a_head_section_at_the_max_stride_validates() -> None:
+    params = _validated("bottomup", max_stride=8, output_stride=4)
+
+    assert (params.max_stride, params.output_stride) == (8, 4)
+
+
+def test_a_document_builder_refuses_a_head_section_above_the_max_stride() -> None:
+    with pytest.raises(ValueError, match="gives the pafs section a stride of 8"):
+        _ = _settings_document(
+            "bottomup", "unet", SleapTrainSettings(max_stride=4, output_stride=4)
+        )
+
+
+@pytest.mark.parametrize(
+    ("name", "key", "expected"),
+    [
+        ("rotation", f"{_AUGMENTATION}.rotation_min", True),
+        ("rotation", f"+{_AUGMENTATION}.rotation_max", True),
+        ("rotation", _AUGMENTATION, True),
+        ("rotation", "data_config", True),
+        ("rotation", "data_config.use_augmentations_train", False),
+        ("rotation", "data_config.preprocessing.scale", False),
+        ("input_scale", "data_config.preprocessing", True),
+        ("input_scale", "data_config.preprocessing.crop_size", False),
+        ("max_stride", f"{_UNET}.max_stride", True),
+        ("max_stride", f"{_UNET}.output_stride", False),
+        ("output_stride", "model_config.head_configs.bottomup.pafs", True),
+        ("output_stride", "model_config.head_configs.centroid.confmaps", False),
+    ],
+)
+def test_the_collision_rule_restricted_to_one_setting_decides_what_an_override_names(
+    name: str, key: str, expected: bool
+) -> None:
+    named = sleap_override_names_setting(
+        {key: 1}, name, head="bottomup", backbone="unet"
+    )
+
+    assert named is expected
 
 
 @pytest.mark.parametrize(
@@ -1066,7 +1924,11 @@ def test_an_override_of_a_path_the_op_always_sets_is_refused(
 ) -> None:
     with pytest.raises(ValidationError) as caught:
         _ = TrainSleapParams.model_validate(
-            {"labels": "labels.slp", "sleap_overrides": {f"{form}{key}": 1}}
+            {
+                "labels": "labels.slp",
+                "head": "centered_instance",
+                "sleap_overrides": {f"{form}{key}": 1},
+            }
         )
 
     assert f"sleap_overrides may not set {form}{key}" in str(caught.value)
@@ -1086,7 +1948,11 @@ def test_an_override_of_epochs_labels_or_a_whole_section_is_refused(
 ) -> None:
     with pytest.raises(ValidationError, match="sleap_overrides may not set"):
         _ = TrainSleapParams.model_validate(
-            {"labels": "labels.slp", "sleap_overrides": overrides}
+            {
+                "labels": "labels.slp",
+                "head": "centered_instance",
+                "sleap_overrides": overrides,
+            }
         )
 
 
@@ -1108,7 +1974,12 @@ def test_an_override_the_op_leaves_to_the_bag_is_accepted(
     overrides: dict[str, JsonValue],
 ) -> None:
     params = TrainSleapParams.model_validate(
-        {"labels": "labels.slp", "backbone": "unet", "sleap_overrides": overrides}
+        {
+            "labels": "labels.slp",
+            "head": "centered_instance",
+            "backbone": "unet",
+            "sleap_overrides": overrides,
+        }
     )
 
     assert params.sleap_overrides == overrides
@@ -1118,7 +1989,12 @@ def test_a_key_inside_the_typed_backbone_section_is_accepted() -> None:
     overrides: dict[str, JsonValue] = {f"{_CONVNEXT}.depths": [3, 3, 9, 3]}
 
     params = TrainSleapParams.model_validate(
-        {"labels": "labels.slp", "backbone": "convnext", "sleap_overrides": overrides}
+        {
+            "labels": "labels.slp",
+            "head": "centered_instance",
+            "backbone": "convnext",
+            "sleap_overrides": overrides,
+        }
     )
 
     assert params.sleap_overrides == overrides
@@ -1129,6 +2005,7 @@ def test_a_key_naming_another_backbone_than_the_typed_one_is_refused() -> None:
         _ = TrainSleapParams.model_validate(
             {
                 "labels": "labels.slp",
+                "head": "centered_instance",
                 "backbone": "unet",
                 "sleap_overrides": {f"{_CONVNEXT}.depths": [3, 3, 9, 3]},
             }
@@ -1151,7 +2028,10 @@ def test_a_narrowed_model_still_refuses_the_paths_it_does_not_decide() -> None:
 
     with pytest.raises(ValidationError, match="may not set"):
         _ = narrowed.model_validate(
-            {"labels": "labels.slp", "sleap_overrides": {"trainer_config.seed": 1}}
+            {
+                "labels": "labels.slp",
+                "sleap_overrides": {"trainer_config.seed": 1},
+            }
         )
     params = narrowed.model_validate(
         {
@@ -1169,7 +2049,9 @@ def test_a_non_positive_resolution_or_width_is_refused_at_submit(
     fields: dict[str, object],
 ) -> None:
     with pytest.raises(ValidationError, match=next(iter(fields))):
-        _ = TrainSleapParams.model_validate({"labels": "labels.slp", **fields})
+        _ = TrainSleapParams.model_validate(
+            {"labels": "labels.slp", "head": "centered_instance", **fields}
+        )
 
 
 def test_resolution_and_width_enter_the_run_id_only_when_set(tmp_path: Path) -> None:
@@ -1179,7 +2061,9 @@ def test_resolution_and_width_enter_the_run_id_only_when_set(tmp_path: Path) -> 
     op = TrainSleapOp()
 
     def run_id(**fields: object) -> str:
-        params = TrainSleapParams.model_validate({"labels": str(labels), **fields})
+        params = TrainSleapParams.model_validate(
+            {"labels": str(labels), "head": "centered_instance", **fields}
+        )
         return op.plan_identity(ds, params, ds.resolve_scope(None)).run_id
 
     assert run_id(input_scale=0.5) != run_id()
@@ -1189,18 +2073,24 @@ def test_resolution_and_width_enter_the_run_id_only_when_set(tmp_path: Path) -> 
     assert run_id(input_scale=0.5, filters=16) != run_id(filters=16)
 
 
-def test_a_run_that_sets_neither_keeps_the_run_id_it_had_before_the_fields() -> None:
-    """``train-sleap.0.3-b5a7f6e429`` was minted before the two fields existed."""
+def test_a_pose_run_that_sets_no_profile_field_names_the_run_of_its_row() -> None:
+    """The run id of ``centered_instance`` at its profile settings, pinned."""
     params = TrainSleapParams.model_validate(
-        {"labels": "labels/session.slp", "max_epochs": 10, "batch_size": 8}
+        {
+            "labels": "labels/session.slp",
+            "head": "centered_instance",
+            "max_epochs": 10,
+            "batch_size": 8,
+        }
     )
 
     dumped = params.identity_dump()
-    assert "input_scale" not in dumped
-    assert "filters" not in dumped
+    assert dumped["input_scale"] == 1.0
+    assert dumped["filters"] == 24
+    assert dumped["rotation"] == 180
     assert (
         train_run_id("train-sleap", "0.3", params, "fingerprint", "base")
-        == "train-sleap.0.3-b5a7f6e429"
+        == "train-sleap.0.3-bdfb7ce498"
     )
 
 
@@ -1257,7 +2147,9 @@ def test_the_settings_enter_the_run_id(tmp_path: Path) -> None:
     op = TrainSleapOp()
 
     def run_id(**fields: object) -> str:
-        params = TrainSleapParams.model_validate({"labels": str(labels), **fields})
+        params = TrainSleapParams.model_validate(
+            {"labels": str(labels), "head": "centered_instance", **fields}
+        )
         return op.plan_identity(ds, params, ds.resolve_scope(None)).run_id
 
     assert run_id() != run_id(batch_size=8)
@@ -1390,7 +2282,11 @@ def test_a_pose_run_takes_no_release_floor(
 ) -> None:
     ds, labels, seen = _labels_and_fake_trainer(tmp_path, monkeypatch)
     _ = install_sleap_probe_subprocess(monkeypatch, sleap_nn_version="0.3.1")
-    _ = run_op(ds, "train-sleap", {"labels": str(labels), "max_epochs": 1})
+    _ = run_op(
+        ds,
+        "train-sleap",
+        {"labels": str(labels), "max_epochs": 1, "head": "centered_instance"},
+    )
     assert len(seen) == 1
 
 
@@ -1400,7 +2296,11 @@ def test_sleap_nn_0_4_is_refused_before_the_root_is_claimed(
 ) -> None:
     ds, labels, seen = _labels_and_fake_trainer(tmp_path, monkeypatch)
     _ = install_sleap_probe_subprocess(monkeypatch, sleap_nn_version=version)
-    params: dict[str, object] = {"labels": str(labels), "max_epochs": 1}
+    params: dict[str, object] = {
+        "labels": str(labels),
+        "max_epochs": 1,
+        "head": "centered_instance",
+    }
 
     _assert_refused(ds, params, seen, rf"'{version}'.*0\.4\.0", by_plan=False)
 
@@ -1734,6 +2634,7 @@ def test_a_pose_run_refuses_an_override_that_hydra_rejects(
     ds, labels, seen = _labels_and_fake_trainer(tmp_path, monkeypatch)
     params: dict[str, object] = {
         "labels": str(labels),
+        "head": "centered_instance",
         "max_epochs": 1,
         "sleap_overrides": {"+data_config.provider": "LabelsReader"},
     }
@@ -1747,7 +2648,11 @@ def test_a_finished_run_records_the_sleap_nn_version(
     ds, labels, _ = _labels_and_fake_trainer(tmp_path, monkeypatch)
     _ = install_sleap_probe_subprocess(monkeypatch, sleap_nn_version="0.3.7")
 
-    run_id = run_op(ds, "train-sleap", {"labels": str(labels), "max_epochs": 1})
+    run_id = run_op(
+        ds,
+        "train-sleap",
+        {"labels": str(labels), "max_epochs": 1, "head": "centered_instance"},
+    )
 
     document: object = json.loads(
         (
@@ -1817,7 +2722,11 @@ def test_the_trained_model_resolves_back_as_a_sleap_model(
     labels = tmp_path / "session.slp"
     _ = labels.write_bytes(b"slp")
 
-    run_id = run_op(ds, "train-sleap", {"labels": str(labels), "max_epochs": 1})
+    run_id = run_op(
+        ds,
+        "train-sleap",
+        {"labels": str(labels), "max_epochs": 1, "head": "centered_instance"},
+    )
     resolved = resolve_model(ds, run_id, "train-sleap")
 
     assert resolved.model_id == run_id, "named by its run, not a digest"
@@ -1836,8 +2745,16 @@ def test_different_labels_are_a_different_run(
     second = tmp_path / "b.slp"
     _ = second.write_bytes(b"two different bytes")
 
-    a = run_op(ds, "train-sleap", {"labels": str(first), "max_epochs": 1})
-    b = run_op(ds, "train-sleap", {"labels": str(second), "max_epochs": 1})
+    a = run_op(
+        ds,
+        "train-sleap",
+        {"labels": str(first), "head": "centered_instance", "max_epochs": 1},
+    )
+    b = run_op(
+        ds,
+        "train-sleap",
+        {"labels": str(second), "head": "centered_instance", "max_epochs": 1},
+    )
     assert a != b
 
 
@@ -1850,7 +2767,14 @@ def test_absent_labels_abort_before_anything_is_written(
     _ = _fake_trainer(monkeypatch)
 
     with pytest.raises(FileNotFoundError, match="No SLEAP labels exist at"):
-        _ = run_op(ds, "train-sleap", {"labels": str(tmp_path / "nope.slp")})
+        _ = run_op(
+            ds,
+            "train-sleap",
+            {
+                "labels": str(tmp_path / "nope.slp"),
+                "head": "centered_instance",
+            },
+        )
 
 
 def test_a_finished_run_is_reused_unless_overwrite_says_otherwise(
@@ -1869,7 +2793,7 @@ def test_a_finished_run_is_reused_unless_overwrite_says_otherwise(
     # run's output used to move the second run's identity.
     labels = ds.base_dir / "session.slp"
     _ = labels.write_bytes(b"slp")
-    params = {"labels": str(labels), "max_epochs": 1}
+    params = {"labels": str(labels), "max_epochs": 1, "head": "centered_instance"}
 
     first = run_op(ds, "train-sleap", dict(params))
     assert len(seen) == 1
@@ -1897,7 +2821,7 @@ def test_overwrite_trains_into_a_fresh_model_directory(
     would then register the old directory.
     """
     ds, labels, seen = _labels_and_fake_trainer(tmp_path, monkeypatch)
-    params = {"labels": str(labels), "max_epochs": 1}
+    params = {"labels": str(labels), "max_epochs": 1, "head": "centered_instance"}
     run_id = run_op(ds, "train-sleap", dict(params))
     model = _registered_model_directory(ds, run_id)
     _ = (model / "from-the-first-run.txt").write_text("stale")
@@ -1925,7 +2849,7 @@ def test_a_retry_after_a_failed_run_trains_into_a_fresh_model_directory(
         return ("", "out of memory", 1)
 
     monkeypatch.setattr(training_module, "run_supervised", dies_midway)
-    params = {"labels": str(labels), "max_epochs": 1}
+    params = {"labels": str(labels), "max_epochs": 1, "head": "centered_instance"}
     with pytest.raises(SleapError):
         _ = run_op(ds, "train-sleap", dict(params))
 
@@ -1956,7 +2880,11 @@ def test_a_run_that_writes_two_model_directories_is_refused(
     monkeypatch.setattr(training_module, "run_supervised", writes_two)
 
     with pytest.raises(RuntimeError, match="ambiguous"):
-        _ = run_op(ds, "train-sleap", {"labels": str(labels), "max_epochs": 1})
+        _ = run_op(
+            ds,
+            "train-sleap",
+            {"labels": str(labels), "max_epochs": 1, "head": "centered_instance"},
+        )
 
 
 def test_a_killed_trainer_is_recorded_as_cancelled(
@@ -1974,7 +2902,11 @@ def test_a_killed_trainer_is_recorded_as_cancelled(
     _ = labels.write_bytes(b"slp")
 
     with pytest.raises(Cancelled):
-        _ = run_op(ds, "train-sleap", {"labels": str(labels), "max_epochs": 1})
+        _ = run_op(
+            ds,
+            "train-sleap",
+            {"labels": str(labels), "max_epochs": 1, "head": "centered_instance"},
+        )
 
     (run,) = read_runs(run_log_dir(ds.base_dir), kind="train-sleap")
     assert run["status"] == "cancelled"
@@ -2033,7 +2965,11 @@ def _run_and_capture(
 ) -> list[str]:
     """Run ``train-sleap`` once and return the argv the trainer was given."""
     ds, labels, seen = _labels_and_fake_trainer(tmp_path, monkeypatch)
-    _ = run_op(ds, "train-sleap", {"labels": str(labels), "max_epochs": 1, **params})
+    _ = run_op(
+        ds,
+        "train-sleap",
+        {"labels": str(labels), "head": "centered_instance", "max_epochs": 1, **params},
+    )
     return seen[0]
 
 
@@ -2163,6 +3099,7 @@ def test_every_injected_override_composes_against_the_config(
         "train-sleap",
         {
             "labels": str(labels),
+            "head": "centered_instance",
             "max_epochs": 1,
             "base_model": base,
             "device": "0",
@@ -2189,7 +3126,14 @@ def test_a_base_model_initializes_the_backbone_and_the_head(
     """
     ds, labels, base, seen = _train_base(tmp_path, monkeypatch)
     _ = run_op(
-        ds, "train-sleap", {"labels": str(labels), "max_epochs": 1, "base_model": base}
+        ds,
+        "train-sleap",
+        {
+            "labels": str(labels),
+            "head": "centered_instance",
+            "max_epochs": 1,
+            "base_model": base,
+        },
     )
 
     checkpoint = str(
@@ -2336,6 +3280,7 @@ def test_an_override_of_the_pretrained_head_weights_beats_the_base_model(
         "train-sleap",
         {
             "labels": str(labels),
+            "head": "centered_instance",
             "max_epochs": 1,
             "base_model": base,
             "sleap_overrides": {
@@ -2351,6 +3296,376 @@ def test_an_override_of_the_pretrained_head_weights_beats_the_base_model(
     )
     model_config = _written_section(seen[0], "model_config")
     assert model_config["pretrained_backbone_weights"] == checkpoint
+
+
+_BASE_ARCHITECTURE: Final = """\
+data_config:
+  preprocessing:
+    scale: 0.5
+model_config:
+  backbone_config:
+    unet:
+      filters: 24
+      filters_rate: 1.5
+      max_stride: 32
+      output_stride: 2
+    convnext: null
+    swint: null
+  head_configs:
+    bottomup:
+      confmaps:
+        output_stride: 2
+      pafs:
+        output_stride: 8
+    centroid: null
+"""
+"""A base's training config that states its architecture and scale.
+
+The ``pafs`` stride is 8, where the ratio of the head to its confidence maps would
+give 4.
+"""
+
+
+def _write_base(directory: Path, config: str | None) -> Path:
+    """A model directory holding weights and, when *config* is given, that config."""
+    directory.mkdir(parents=True)
+    _ = (directory / "best.ckpt").write_bytes(b"weights")
+    if config is not None:
+        _ = (directory / "training_config.yaml").write_text(config)
+    return directory
+
+
+def _fine_tune(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    config: str | None,
+    head: str = "bottomup",
+    **fields: object,
+) -> dict[str, object]:
+    """Fine-tune *head* from a base holding *config*, and return the document's values."""
+    ds, labels, seen = _labels_and_fake_trainer(tmp_path, monkeypatch, head=head)
+    base = _write_base(tmp_path / "base", config)
+    _ = run_op(
+        ds,
+        "train-sleap",
+        {
+            "labels": str(labels),
+            "head": head,
+            "max_epochs": 1,
+            "base_model": str(base),
+            **fields,
+        },
+    )
+    return dotted_values(_written_config(seen[0]))
+
+
+def test_a_base_that_states_its_architecture_gives_the_document_that_architecture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    values = _fine_tune(tmp_path, monkeypatch, _BASE_ARCHITECTURE)
+
+    assert values[f"{_UNET}.filters"] == 24
+    assert values[f"{_UNET}.filters_rate"] == 1.5
+    assert values[f"{_UNET}.max_stride"] == 32
+    assert values[f"{_UNET}.output_stride"] == 2
+    assert values[_STRIDE_KEYS.format(head="bottomup", section="confmaps")] == 2
+    assert values[_STRIDE_KEYS.format(head="bottomup", section="pafs")] == 8
+    assert values["data_config.preprocessing.scale"] == 0.5
+    assert values[f"{_AUGMENTATION}.rotation_min"] == -180
+    assert values[f"{_AUGMENTATION}.rotation_max"] == 180
+
+
+@pytest.mark.parametrize(
+    "config", [None, "head_configs:\n  bottomup: {}\n"], ids=["no-config", "no-keys"]
+)
+def test_a_base_that_states_nothing_gives_the_document_none_of_the_architecture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, config: str | None
+) -> None:
+    values = _fine_tune(tmp_path, monkeypatch, config)
+
+    unwritten = (
+        f"{_UNET}.filters",
+        f"{_UNET}.filters_rate",
+        f"{_UNET}.max_stride",
+        f"{_UNET}.output_stride",
+        _STRIDE_KEYS.format(head="bottomup", section="confmaps"),
+        _STRIDE_KEYS.format(head="bottomup", section="pafs"),
+        "data_config.preprocessing.scale",
+    )
+    assert not [key for key in unwritten if key in values]
+    assert values[f"{_AUGMENTATION}.rotation_min"] == -180
+    assert values[f"{_AUGMENTATION}.rotation_max"] == 180
+
+
+def test_a_stated_output_stride_gives_the_sections_the_ratio_of_the_head(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    values = _fine_tune(tmp_path, monkeypatch, _BASE_ARCHITECTURE, output_stride=4)
+
+    assert values[f"{_UNET}.output_stride"] == 4
+    assert values[_STRIDE_KEYS.format(head="bottomup", section="confmaps")] == 4
+    assert values[_STRIDE_KEYS.format(head="bottomup", section="pafs")] == 8
+    assert values[f"{_UNET}.max_stride"] == 32
+
+
+def test_a_stated_input_scale_beats_the_scale_of_the_base(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    values = _fine_tune(tmp_path, monkeypatch, _BASE_ARCHITECTURE, input_scale=0.25)
+
+    assert values["data_config.preprocessing.scale"] == 0.25
+
+
+def test_an_output_stride_above_the_max_stride_of_the_base_is_refused_at_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = _BASE_ARCHITECTURE.replace("max_stride: 32", "max_stride: 4")
+    ds, labels, seen = _labels_and_fake_trainer(tmp_path, monkeypatch, head="bottomup")
+    base = _write_base(tmp_path / "base", config)
+    params: dict[str, object] = {
+        "labels": str(labels),
+        "head": "bottomup",
+        "max_epochs": 1,
+        "base_model": str(base),
+        "output_stride": 8,
+    }
+    _ = TrainSleapParams.model_validate(params)
+
+    with pytest.raises(
+        TrainSleapInvalid, match=r"output_stride=8 exceeds max_stride=4"
+    ):
+        _ = run_op(ds, "train-sleap", params)
+
+    assert seen == [], "the trainer must not run"
+
+
+def _off_ratio_base(head: str, section: str) -> str:
+    """A base of *head* trained at max_stride 8 with both sections at stride 8."""
+    return (
+        "model_config:\n  backbone_config:\n    unet:\n      max_stride: 8\n"
+        "      output_stride: 8\n  head_configs:\n"
+        f"    {head}:\n      confmaps:\n        output_stride: 8\n"
+        f"      {section}:\n        output_stride: 8\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("head", "section"),
+    [("bottomup", "pafs"), ("multi_class_bottomup", "class_maps")],
+)
+def test_a_base_whose_sections_do_not_follow_the_ratio_is_not_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, head: str, section: str
+) -> None:
+    values = _fine_tune(
+        tmp_path, monkeypatch, _off_ratio_base(head, section), head=head
+    )
+
+    assert values[f"{_UNET}.max_stride"] == 8
+    assert values[f"{_UNET}.output_stride"] == 8
+    assert values[_STRIDE_KEYS.format(head=head, section="confmaps")] == 8
+    assert values[_STRIDE_KEYS.format(head=head, section=section)] == 8
+
+
+_WIDE_BASE: Final = """\
+model_config:
+  backbone_config:
+    unet:
+      max_stride: 16
+      output_stride: 4
+  head_configs:
+    bottomup:
+      confmaps:
+        output_stride: 4
+      pafs:
+        output_stride: 16
+"""
+
+
+def test_a_max_stride_below_a_section_stride_of_the_base_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds, labels, seen = _labels_and_fake_trainer(tmp_path, monkeypatch, head="bottomup")
+    base = _write_base(tmp_path / "base", _WIDE_BASE)
+
+    with pytest.raises(TrainSleapInvalid) as refused:
+        _ = run_op(
+            ds,
+            "train-sleap",
+            {
+                "labels": str(labels),
+                "head": "bottomup",
+                "max_epochs": 1,
+                "base_model": str(base),
+                "max_stride": 8,
+            },
+        )
+
+    assert str(refused.value) == (
+        "base_model gives the pafs section a stride of 16, above max_stride=8, and "
+        "sleap-nn would raise max_stride to it. Unset max_stride, or raise it."
+    )
+    assert seen == [], "the trainer must not run"
+
+
+def test_a_max_stride_at_the_largest_section_stride_of_the_base_is_accepted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    values = _fine_tune(tmp_path, monkeypatch, _WIDE_BASE, max_stride=16)
+
+    assert values[f"{_UNET}.max_stride"] == 16
+    assert values[_STRIDE_KEYS.format(head="bottomup", section="pafs")] == 16
+
+
+_UNET_MAX_STRIDE: Final = f"{_UNET}.max_stride"
+
+
+def test_a_max_stride_override_below_a_section_stride_of_the_base_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds, labels, seen = _labels_and_fake_trainer(tmp_path, monkeypatch, head="bottomup")
+    base = _write_base(tmp_path / "base", _WIDE_BASE)
+
+    with pytest.raises(TrainSleapInvalid) as refused:
+        _ = run_op(
+            ds,
+            "train-sleap",
+            {
+                "labels": str(labels),
+                "head": "bottomup",
+                "max_epochs": 1,
+                "base_model": str(base),
+                "sleap_overrides": {_UNET_MAX_STRIDE: 8},
+            },
+        )
+
+    assert str(refused.value) == (
+        "base_model gives the pafs section a stride of 16, above the max_stride=8 "
+        "that sleap_overrides sets, and sleap-nn would raise max_stride to it. "
+        "Raise max_stride in sleap_overrides, or drop it."
+    )
+    assert seen == [], "the trainer must not run"
+
+
+def test_a_max_stride_override_below_the_backbone_stride_of_the_base_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = _BASE_ARCHITECTURE.replace(
+        "max_stride: 32\n      output_stride: 2",
+        "max_stride: 32\n      output_stride: 16",
+    )
+    ds, labels, seen = _labels_and_fake_trainer(tmp_path, monkeypatch, head="bottomup")
+    base = _write_base(tmp_path / "base", config)
+
+    with pytest.raises(
+        TrainSleapInvalid, match=r"the backbone a stride of 16.*max_stride=8"
+    ):
+        _ = run_op(
+            ds,
+            "train-sleap",
+            {
+                "labels": str(labels),
+                "head": "bottomup",
+                "max_epochs": 1,
+                "base_model": str(base),
+                "sleap_overrides": {_UNET_MAX_STRIDE: 8},
+            },
+        )
+
+    assert seen == [], "the trainer must not run"
+
+
+@pytest.mark.parametrize("stride", [16, 32])
+def test_a_max_stride_override_at_or_above_the_largest_base_stride_is_accepted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stride: int
+) -> None:
+    values = _fine_tune(
+        tmp_path,
+        monkeypatch,
+        _WIDE_BASE,
+        sleap_overrides={_UNET_MAX_STRIDE: stride},
+    )
+
+    assert values[_UNET_MAX_STRIDE] == 16
+
+
+_PAFS_STRIDE: Final = "model_config.head_configs.bottomup.pafs.output_stride"
+
+
+def test_a_section_stride_override_above_the_max_stride_of_the_base_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = _BASE_ARCHITECTURE.replace("max_stride: 32", "max_stride: 4")
+    ds, labels, seen = _labels_and_fake_trainer(tmp_path, monkeypatch, head="bottomup")
+    base = _write_base(tmp_path / "base", config)
+
+    with pytest.raises(TrainSleapInvalid, match=rf"{_PAFS_STRIDE} to 16.*max_stride=4"):
+        _ = run_op(
+            ds,
+            "train-sleap",
+            {
+                "labels": str(labels),
+                "head": "bottomup",
+                "max_epochs": 1,
+                "base_model": str(base),
+                "sleap_overrides": {_PAFS_STRIDE: 16},
+            },
+        )
+
+    assert seen == [], "the trainer must not run"
+
+
+def test_a_section_stride_override_beside_a_max_stride_override_is_not_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = _BASE_ARCHITECTURE.replace("max_stride: 32", "max_stride: 4")
+
+    values = _fine_tune(
+        tmp_path,
+        monkeypatch,
+        config,
+        sleap_overrides={_PAFS_STRIDE: 16, f"{_UNET}.max_stride": 16},
+    )
+
+    assert values[f"{_UNET}.max_stride"] == 4
+
+
+def test_a_fine_tune_of_the_base_run_names_the_run_the_plan_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds, labels, seen = _labels_and_fake_trainer(tmp_path, monkeypatch, head="bottomup")
+    base = _write_base(tmp_path / "base", _BASE_ARCHITECTURE)
+    params: dict[str, object] = {
+        "labels": str(labels),
+        "head": "bottomup",
+        "max_epochs": 1,
+        "base_model": str(base),
+    }
+    validated = TrainSleapParams.model_validate(params)
+    planned = TrainSleapOp().plan_identity(ds, validated, ds.resolve_scope(None))
+
+    assert run_op(ds, "train-sleap", params) == planned.run_id
+    assert len(seen) == 1
+
+
+def test_an_embedding_fine_tune_reads_nothing_from_its_base(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds, labels, seen = _embedding_setup(tmp_path, monkeypatch)
+    base = write_sleap_model(
+        tmp_path / "base",
+        head="embedding",
+        merged=True,
+        sizes=ModelSizes(max_stride=32, scale=0.5),
+    )
+
+    _ = run_op(
+        ds, "train-sleap", {**_embedding_params(labels), "base_model": str(base)}
+    )
+
+    values = dotted_values(_written_config(seen[0]))
+    assert "data_config.preprocessing.scale" not in values
+    assert f"{_UNET}.filters" not in values
+    assert f"{_UNET}.filters_rate" not in values
 
 
 @pytest.mark.parametrize(
@@ -2390,7 +3705,9 @@ def test_the_device_translation(device: str, expected: dict[str, object]) -> Non
 def test_an_unusable_device_is_refused_at_submit(device: str) -> None:
     """A 422 the caller can act on, rather than a Hydra error on a GPU node."""
     with pytest.raises(ValidationError, match="unusable device"):
-        _ = TrainSleapParams(labels="session.slp", device=device)
+        _ = TrainSleapParams(
+            labels="session.slp", head="centered_instance", device=device
+        )
 
 
 def test_an_auto_device_injects_nothing(
@@ -2525,6 +3842,7 @@ def test_a_refused_retrain_keeps_the_model_it_would_have_replaced(
     ds, labels, seen = _labels_and_fake_trainer(tmp_path, monkeypatch)
     params = {
         "labels": str(labels),
+        "head": "centered_instance",
         "max_epochs": 1,
         "backbone": "convnext",
         "backbone_size": "tiny",
@@ -2789,7 +4107,7 @@ def test_a_finished_run_pays_for_no_probe(
     """Probed after the reuse gate, so a cache hit costs no cold import."""
     ds, labels, _ = _labels_and_fake_trainer(tmp_path, monkeypatch)
     probed = install_sleap_probe_subprocess(monkeypatch)
-    params = {"labels": str(labels), "max_epochs": 1}
+    params = {"labels": str(labels), "max_epochs": 1, "head": "centered_instance"}
 
     first = run_op(ds, "train-sleap", dict(params))
     assert len(probed) == 1
@@ -2805,7 +4123,11 @@ def test_the_probe_is_handed_the_labels_it_reports_on(
     ds, labels, _ = _labels_and_fake_trainer(tmp_path, monkeypatch)
     probed = install_sleap_probe_subprocess(monkeypatch)
 
-    _ = run_op(ds, "train-sleap", {"labels": str(labels), "max_epochs": 1})
+    _ = run_op(
+        ds,
+        "train-sleap",
+        {"labels": str(labels), "max_epochs": 1, "head": "centered_instance"},
+    )
     assert str(labels) in probed[0]
 
 
@@ -2821,7 +4143,11 @@ def test_the_recorded_metrics_path_holds_metrics(
         tmp_path, monkeypatch, writes_training_log=True
     )
 
-    _ = run_op(ds, "train-sleap", {"labels": str(labels), "max_epochs": 1})
+    _ = run_op(
+        ds,
+        "train-sleap",
+        {"labels": str(labels), "max_epochs": 1, "head": "centered_instance"},
+    )
     row = trained_model_index(model_index_path(ds, "train-sleap")).read().iloc[0]
     assert str(row["metrics_path"]).endswith("training_log.csv")
 
@@ -2834,7 +4160,11 @@ def test_the_recorded_epochs_are_those_the_training_log_holds(
         tmp_path, monkeypatch, writes_training_log=True
     )
 
-    _ = run_op(ds, "train-sleap", {"labels": str(labels), "max_epochs": 5})
+    _ = run_op(
+        ds,
+        "train-sleap",
+        {"labels": str(labels), "max_epochs": 5, "head": "centered_instance"},
+    )
     row = trained_model_index(model_index_path(ds, "train-sleap")).read().iloc[0]
     assert int(row["n_epochs"]) == 1, "one epoch logged under a cap of five"
 
@@ -2844,7 +4174,11 @@ def test_a_run_that_logged_no_epoch_records_none(
 ) -> None:
     ds, labels, _ = _labels_and_fake_trainer(tmp_path, monkeypatch)
 
-    _ = run_op(ds, "train-sleap", {"labels": str(labels), "max_epochs": 5})
+    _ = run_op(
+        ds,
+        "train-sleap",
+        {"labels": str(labels), "max_epochs": 5, "head": "centered_instance"},
+    )
     row = trained_model_index(model_index_path(ds, "train-sleap")).read().iloc[0]
     assert int(row["n_epochs"]) == 0
 
@@ -2855,7 +4189,11 @@ def test_a_run_that_logged_no_metrics_records_no_path(
     """The empty cell is a real state, and the only honest one here."""
     ds, labels, _ = _labels_and_fake_trainer(tmp_path, monkeypatch)
 
-    _ = run_op(ds, "train-sleap", {"labels": str(labels), "max_epochs": 1})
+    _ = run_op(
+        ds,
+        "train-sleap",
+        {"labels": str(labels), "max_epochs": 1, "head": "centered_instance"},
+    )
     row = trained_model_index(model_index_path(ds, "train-sleap")).read().iloc[0]
     assert row["metrics_path"] == ""
 
@@ -2880,7 +4218,11 @@ def test_a_validation_file_beside_the_labels_reaches_the_config(
     seen = _fake_trainer(monkeypatch)
     labels = _labels_with_validation(tmp_path)
 
-    _ = run_op(ds, "train-sleap", {"labels": str(labels), "max_epochs": 1})
+    _ = run_op(
+        ds,
+        "train-sleap",
+        {"labels": str(labels), "max_epochs": 1, "head": "centered_instance"},
+    )
 
     data_config = _written_section(seen[0], "data_config")
     assert data_config["val_labels_path"] == [str(labels.parent / "labels.val.slp")]
@@ -2932,12 +4274,18 @@ def test_the_recorded_data_fingerprint_is_the_one_in_the_identity(
     _ = _fake_trainer(monkeypatch)
     labels = _labels_with_validation(tmp_path)
 
-    run_id = run_op(ds, "train-sleap", {"labels": str(labels), "max_epochs": 1})
+    run_id = run_op(
+        ds,
+        "train-sleap",
+        {"labels": str(labels), "max_epochs": 1, "head": "centered_instance"},
+    )
 
     row = trained_model_index(model_index_path(ds, "train-sleap")).read().iloc[0]
     recorded = str(row["data_fingerprint"])
     assert recorded == fingerprint_sleap_labels(labels)
-    params = TrainSleapParams(labels=str(labels), max_epochs=1)
+    params = TrainSleapParams(
+        labels=str(labels), head="centered_instance", max_epochs=1
+    )
     assert run_id == train_run_id(
         "train-sleap", OPS["train-sleap"].version, params, recorded, ""
     )
@@ -2974,7 +4322,11 @@ def test_a_shard_directory_reaches_the_config_shard_by_shard(
     seen = _fake_trainer(monkeypatch)
     labels, train, validation = _shard_directory(tmp_path)
 
-    _ = run_op(ds, "train-sleap", {"labels": str(labels), "max_epochs": 1})
+    _ = run_op(
+        ds,
+        "train-sleap",
+        {"labels": str(labels), "max_epochs": 1, "head": "centered_instance"},
+    )
 
     data_config = _written_section(seen[0], "data_config")
     assert data_config["train_labels_path"] == [str(p) for p in train]
@@ -2991,7 +4343,11 @@ def test_the_probe_is_handed_the_first_training_shard(
     probed = install_sleap_probe_subprocess(monkeypatch)
     labels, train, _ = _shard_directory(tmp_path)
 
-    _ = run_op(ds, "train-sleap", {"labels": str(labels), "max_epochs": 1})
+    _ = run_op(
+        ds,
+        "train-sleap",
+        {"labels": str(labels), "max_epochs": 1, "head": "centered_instance"},
+    )
 
     assert str(train[0]) in probed[0]
     assert str(labels) not in probed[0]
@@ -3260,7 +4616,12 @@ def test_an_idle_kill_after_the_final_epoch_of_the_op_names_the_evaluation(
         _ = run_op(
             ds,
             "train-sleap",
-            {"labels": str(labels), "max_epochs": 1, "idle_timeout": 1.0},
+            {
+                "labels": str(labels),
+                "head": "centered_instance",
+                "max_epochs": 1,
+                "idle_timeout": 1.0,
+            },
         )
 
     (run,) = read_runs(run_log_dir(ds.base_dir), kind="train-sleap")

@@ -963,7 +963,12 @@ def _train_sleap_run_id() -> str:
     return train_run_id(
         "train-sleap",
         OPS["train-sleap"].version,
-        _op_params("train-sleap", labels="labels/session.slp", max_epochs=10),
+        _op_params(
+            "train-sleap",
+            labels="labels/session.slp",
+            head="centered_instance",
+            max_epochs=10,
+        ),
         "deadbeefcafe",
         "",
     )
