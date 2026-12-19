@@ -148,6 +148,7 @@ def test_json_stream_separation(dataset: tuple[Path, Dataset]) -> None:
         "entries_written",
         "entries_rows_unmatched",
         "entries_unmatched",
+        "parents_dropped",
     }
     # A run whose merge dropped no row and left no entry out reports 0 of each.
     assert obj["entries_rows_unmatched"] == 0

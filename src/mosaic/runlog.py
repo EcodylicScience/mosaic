@@ -143,6 +143,8 @@ __all__ = [
     "error_summary",
     "excerpt",
     "fold_run_records",
+    "is_probe_batch_of",
+    "is_work_round_of",
     "last_attempt_records",
     "list_runs",
     "names_a_process",
@@ -151,7 +153,9 @@ __all__ = [
     "new_execution_id",
     "now_iso",
     "parse_instant",
+    "parse_run_records",
     "pid_namespaces_agree",
+    "probe_batch",
     "read_entry_error_keys",
     "read_entry_errors",
     "read_labels_left_out",
@@ -181,6 +185,7 @@ __all__ = [
     "run_log_path",
     "sweep_levels",
     "tool_log_path",
+    "work_round_batch",
     "written_since",
 ]
 
@@ -1054,6 +1059,44 @@ def derived_execution_id(base: str, purpose: str, number: int) -> str:
 def commit_execution_id(batch: str) -> str:
     """Return the execution id of the commit run-log of *batch*."""
     return derived_execution_id(batch, "commit", 1)
+
+
+_PROBE_NUMBERS: Final = (1, 2)
+"""The numbers of a sized step's probe (1) and its re-probe (2)."""
+
+
+def work_round_batch(step_execution_id: str, round_number: int) -> str:
+    """Return the batch that the work attempts of round *round_number* of a step record into.
+
+    A sized step plans its work in rounds. The name starts with the step's execution
+    id, so the commit of the round carries the step's time.
+    """
+    return f"{step_execution_id}.w{round_number}"
+
+
+def is_work_round_of(batch: str, step_execution_id: str) -> bool:
+    """Whether *batch* names a work round of the step that *step_execution_id* runs."""
+    number = batch.removeprefix(f"{step_execution_id}.w")
+    return (
+        number != batch
+        and number.isascii()
+        and number.isdigit()
+        and batch == work_round_batch(step_execution_id, int(number))
+    )
+
+
+def probe_batch(step_execution_id: str, number: int) -> str:
+    """Return the batch that the *number*-th probe attempt of a step records into.
+
+    A probe records into the batch of its own execution id, which derives from the
+    step's, so a step finds its probes' batches without listing them.
+    """
+    return derived_execution_id(step_execution_id, "probe", number)
+
+
+def is_probe_batch_of(batch: str, step_execution_id: str) -> bool:
+    """Whether *batch* is the batch of the probe or re-probe of the given step."""
+    return any(batch == probe_batch(step_execution_id, n) for n in _PROBE_NUMBERS)
 
 
 # ---------------------------------------------------------------------------
@@ -2127,6 +2170,21 @@ def read_run_log(run_dir: Path | str, execution_id: str) -> RunRecordsRead:
         data = path.read_bytes()
     except OSError:
         return RunRecordsRead(records=[], skipped_lines=0)
+    return parse_run_records(data)
+
+
+def parse_run_records(data: bytes) -> RunRecordsRead:
+    """Parse the bytes of one run-log, counting the lines it cannot read.
+
+    The lines are read as :func:`read_run_log` reads them, for a caller that reads the
+    file through its own view of the mount.
+
+    Args:
+        data: The content of a run-log file.
+
+    Returns:
+        The records in file order and the count of skipped lines.
+    """
     lines, skipped = run_log_lines(data)
     records: list[Mapping[str, object]] = []
     for line in lines:
@@ -2456,12 +2514,18 @@ class BatchCommitState:
         entries_dropped: The entries those events report as dropped, each once.
         files_left_out: The rows files those events report as left out, each once, in
             the order reported.
+        attempts: The attempts those events report as committed, each once, in the
+            order reported.
+        expected: What the commit's terminal event reports it judged, ``None`` for a
+            commit that reports none or has not ended ``finished``.
     """
 
     status: CommitStatus
     generations: dict[str, int]
     entries_dropped: tuple[DroppedEntry, ...]
     files_left_out: tuple[str, ...] = ()
+    attempts: tuple[str, ...] = ()
+    expected: Expected | None = None
 
 
 def batch_commit_state(base_dir: Path | str, batch: str) -> BatchCommitState:
@@ -2488,9 +2552,15 @@ def batch_commit_state(base_dir: Path | str, batch: str) -> BatchCommitState:
     generations: dict[str, int] = {}
     dropped: list[DroppedEntry] = []
     left_out: list[str] = []
+    attempts: list[str] = []
     for rec in events:
         if rec.get("ev") != "committed":
             continue
+        named = rec.get("attempts")
+        if _is_list(named):
+            attempts.extend(
+                name for name in named if isinstance(name, str) and name not in attempts
+            )
         files = rec.get("files_left_out")
         if _is_list(files):
             left_out.extend(
@@ -2517,7 +2587,34 @@ def batch_commit_state(base_dir: Path | str, batch: str) -> BatchCommitState:
         status = "failed"
     else:
         status = "pending"
-    return BatchCommitState(status, generations, tuple(dropped), tuple(left_out))
+    expected = None
+    if status == "committed":
+        finished = [rec for rec in events if rec.get("ev") == "finished"]
+        expected = _expected(finished[-1].get("expected"))
+    return BatchCommitState(
+        status, generations, tuple(dropped), tuple(left_out), tuple(attempts), expected
+    )
+
+
+def _expected(value: object) -> Expected | None:
+    """The :class:`Expected` that a terminal event's ``expected`` field names."""
+    if not is_record(value):
+        return None
+    count = value.get("count")
+    judged = value.get("in")
+    if not (isinstance(count, int) and not isinstance(count, bool)):
+        return None
+    if not _is_list(judged):
+        return None
+    pairs: list[tuple[str, str]] = []
+    for item in judged:
+        if not is_record(item):
+            return None
+        index, run_id = item.get("index"), item.get("run_id")
+        if not (isinstance(index, str) and isinstance(run_id, str)):
+            return None
+        pairs.append((index, run_id))
+    return Expected(count, tuple(sorted(pairs)))
 
 
 def _is_list(value: object) -> TypeIs[list[object]]:

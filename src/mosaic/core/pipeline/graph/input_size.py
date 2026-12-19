@@ -223,7 +223,9 @@ def step_input_size(ds: Dataset, request: Request, step_id: str) -> StepInputSiz
         FeatureDefinitionsNotAllowed: The definition scope in force is disabled
             and the request names a feature definition.
     """
-    _ = await_parent_batches(ds, after_batches_from_environment(), step_id=step_id)
+    _ = await_parent_batches(
+        ds, after_batches_from_environment(), step_id=step_id, accounting=False
+    )
     with definition_scope(ds, load=False, pins=request.definitions):
         return _step_input_size(ds, request, step_id)
 

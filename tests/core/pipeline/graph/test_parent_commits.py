@@ -16,6 +16,7 @@ into one look, or with a timer that makes a file visible while the wait runs.
 
 from __future__ import annotations
 
+import json
 import threading
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -42,7 +43,9 @@ from mosaic.core.pipeline.parent_commits import (
     await_parent_batches,
 )
 from mosaic.core.pipeline.refusal import REFUSED_EXIT_CODE, StepRefused
+from mosaic.core.scope import Scope
 from mosaic.core.pipeline.visibility import (
+    OS_VIEW,
     VISIBILITY_LIMIT_VARIABLE,
     visibility_limit,
 )
@@ -55,16 +58,23 @@ from mosaic.runlog import (
 )
 from tests.helpers import (
     ENTRY_INDEX,
+    RecordingView,
     SteppedClock,
     add_tracks_variant,
     assert_tree_unchanged,
     chain_recipe,
     commit,
     entry_append,
+    entry_end_line,
+    entry_error_line,
     execution_id,
     expect_entries,
+    expected_record_path,
     make_dataset,
+    run_id_line,
+    VARIANT_INDEX,
     tree_snapshot,
+    variant_append,
     write_attempt,
     write_commit_log,
 )
@@ -362,6 +372,258 @@ def test_the_entries_of_a_failed_commit_are_not_read_as_dropped(ds: Dataset) -> 
     refusal = refused(ds, SteppedClock(), BATCH_ONE)
 
     assert refusal.reason == "parent_uncommitted"
+
+
+# --- What a commit did not account for ---------------------------------------------------
+
+
+def omit_dropped_from_commit_log(ds: Dataset, batch: str) -> None:
+    """Rewrite the commit run-log of *batch* as one that lists no dropped entry."""
+    log = commit_log(ds, batch)
+    lines: list[str] = []
+    for line in log.read_text().splitlines():
+        event = json.loads(line)
+        if "entries_dropped" in event:
+            event["entries_dropped"] = []
+        lines.append(json.dumps(event))
+    log.write_text("\n".join(lines) + "\n")
+
+
+def committed_with_lines(
+    ds: Dataset,
+    batch: str,
+    extra_lines: list[dict[str, object]],
+    *,
+    owed: list[Entry],
+    appended: list[Entry],
+) -> None:
+    """Commit *batch*, whose attempt appends *appended* and writes *extra_lines*."""
+    _ = expect_entries(ds, sorted(owed), batch=batch)
+    written = write_attempt(
+        ds.base_dir,
+        batch,
+        execution_id(1),
+        [entry_append(appended)],
+        entries=[(key_of(entry), True) for entry in appended],
+        run_id="r",
+        extra_lines=extra_lines,
+    )
+    assert commit(ds, [written], batch=batch).outcome.status == "finished"
+
+
+def test_an_entry_a_commit_run_log_omits_reads_unaccounted(
+    ds: Dataset, capsys: pytest.CaptureFixture[str]
+) -> None:
+    committed_batch(ds, BATCH_ONE, 1, [S1], rowed=[S1, S2])
+    assert await_on(ds, SteppedClock(), BATCH_ONE) == (
+        DroppedEntry(ENTRY_INDEX, "r", S2, "row_lost"),
+    )
+    omit_dropped_from_commit_log(ds, BATCH_ONE)
+
+    dropped = await_on(ds, SteppedClock(), BATCH_ONE)
+
+    assert dropped == (DroppedEntry(ENTRY_INDEX, "r", S2, "unaccounted"),)
+    error = capsys.readouterr().err
+    assert "g__s2" in error
+    assert "unaccounted" in error
+    assert BATCH_ONE in error
+
+
+def test_an_entry_a_commit_lists_is_not_read_again_as_unaccounted(ds: Dataset) -> None:
+    committed_batch(ds, BATCH_ONE, 1, [S1], rowed=[S1, S2])
+
+    dropped = await_on(ds, SteppedClock(), BATCH_ONE)
+
+    assert [item.reason for item in dropped] == ["row_lost"]
+
+
+def test_an_entry_an_attempt_recorded_failed_is_accounted_for(ds: Dataset) -> None:
+    committed_with_lines(
+        ds,
+        BATCH_ONE,
+        [entry_error_line(key_of(S2))],
+        owed=[S1, S2],
+        appended=[S1],
+    )
+
+    assert await_on(ds, SteppedClock(), BATCH_ONE) == ()
+
+
+def test_an_entry_an_attempt_owed_no_row_is_accounted_for(ds: Dataset) -> None:
+    committed_with_lines(
+        ds,
+        BATCH_ONE,
+        [entry_end_line(key_of(S2), no_row="linked")],
+        owed=[S1, S2],
+        appended=[S1],
+    )
+
+    assert await_on(ds, SteppedClock(), BATCH_ONE) == ()
+
+
+def test_an_entry_a_pair_is_not_owed_for_is_not_read_as_unaccounted(
+    ds: Dataset,
+) -> None:
+    """A pair that an attempt declared for some entries is owed by those alone."""
+    committed_with_lines(
+        ds,
+        BATCH_ONE,
+        [
+            run_id_line(
+                "r", rows_in=[(ENTRY_INDEX, "r")], owed={(ENTRY_INDEX, "r"): [S1]}
+            )
+        ],
+        owed=[S1, S2],
+        appended=[S1],
+    )
+
+    assert await_on(ds, SteppedClock(), BATCH_ONE) == ()
+
+
+def test_an_entry_with_a_row_in_the_verified_generation_is_accounted_for(
+    ds: Dataset,
+) -> None:
+    committed_batch(ds, BATCH_ONE, 1, [S1, S2])
+    omit_dropped_from_commit_log(ds, BATCH_ONE)
+
+    assert await_on(ds, SteppedClock(), BATCH_ONE) == ()
+
+
+def test_the_check_reads_only_the_entries_of_the_childs_scope(ds: Dataset) -> None:
+    committed_batch(ds, BATCH_ONE, 1, [S1], rowed=[S1, S2, S3])
+    omit_dropped_from_commit_log(ds, BATCH_ONE)
+
+    clock = SteppedClock()
+
+    dropped = await_parent_batches(
+        ds, [BATCH_ONE], scope=Scope(entries=[S2]), clock=clock, sleep=clock.sleep
+    )
+
+    assert [item.entry for item in dropped] == [S2]
+
+
+def test_a_commit_whose_terminal_has_no_expected_field_is_not_checked(
+    ds: Dataset,
+) -> None:
+    committed_batch(ds, BATCH_ONE, 1, [S1], rowed=[S1, S2])
+    log = commit_log(ds, BATCH_ONE)
+    lines = [json.loads(line) for line in log.read_text().splitlines()]
+    for event in lines:
+        event.pop("expected", None)
+        if "entries_dropped" in event:
+            event["entries_dropped"] = []
+    log.write_text("".join(json.dumps(event) + "\n" for event in lines))
+
+    assert await_on(ds, SteppedClock(), BATCH_ONE) == ()
+
+
+def test_a_batch_with_no_record_is_not_checked(ds: Dataset) -> None:
+    committed_batch(ds, BATCH_ONE, 1, [S1], rowed=[S1, S2])
+    omit_dropped_from_commit_log(ds, BATCH_ONE)
+    expected_record_path(ds.base_dir, BATCH_ONE).unlink()
+
+    assert await_on(ds, SteppedClock(), BATCH_ONE) == ()
+
+
+def test_the_check_writes_nothing(ds: Dataset) -> None:
+    committed_batch(ds, BATCH_ONE, 1, [S1], rowed=[S1, S2])
+    omit_dropped_from_commit_log(ds, BATCH_ONE)
+    before = tree_snapshot(ds.base_dir)
+
+    _ = await_on(ds, SteppedClock(), BATCH_ONE)
+
+    assert_tree_unchanged(ds.base_dir, before)
+
+
+def test_an_entry_a_commit_lists_with_no_index_is_reported_once(ds: Dataset) -> None:
+    """A batch that judged no index lists its entries under its first run, with no index."""
+    _ = expect_entries(ds, [S1, S2], batch=BATCH_ONE)
+    written = write_attempt(ds.base_dir, BATCH_ONE, execution_id(1), [], run_id="r")
+    assert commit(ds, [written], batch=BATCH_ONE).outcome.status == "finished"
+
+    dropped = await_on(ds, SteppedClock(), BATCH_ONE)
+
+    assert [(item.index, item.run_id, item.entry) for item in dropped] == [
+        ("", "r", S1),
+        ("", "r", S2),
+    ]
+    assert {item.reason for item in dropped} == {"not_reached"}
+
+
+def test_a_variant_row_of_one_camera_meets_every_camera_the_batch_expects(
+    ds: Dataset, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A variant is judged per entry, whatever camera its row names."""
+    cameras = [("g", "s1", "front"), ("g", "s1", "rear")]
+    _ = expect_entries(ds, cameras, batch=BATCH_ONE)
+    written = write_attempt(
+        ds.base_dir,
+        BATCH_ONE,
+        execution_id(1),
+        [variant_append([cameras[0]])],
+        run_id="r",
+        extra_lines=[
+            run_id_line(
+                "r",
+                rows_in=[(VARIANT_INDEX, "r")],
+                families={(VARIANT_INDEX, "r"): "MediaVariantRow"},
+            )
+        ],
+    )
+    assert commit(ds, [written], batch=BATCH_ONE).outcome.status == "finished"
+
+    dropped = await_on(ds, SteppedClock(), BATCH_ONE)
+
+    assert dropped == ()
+    assert "unaccounted" not in capsys.readouterr().err
+
+
+def test_an_attempts_run_log_is_read_through_the_view(ds: Dataset) -> None:
+    committed_with_lines(
+        ds,
+        BATCH_ONE,
+        [entry_error_line(key_of(S2))],
+        owed=[S1, S2],
+        appended=[S1],
+    )
+    view = RecordingView(OS_VIEW)
+    clock = SteppedClock()
+    attempt_log = run_log_path(ds.base_dir, execution_id(1))
+
+    assert (
+        await_parent_batches(ds, [BATCH_ONE], view=view, clock=clock, sleep=clock.sleep)
+        == ()
+    )
+
+    assert view.count("read_bytes", under=attempt_log) == 1
+    assert view.count("refresh_directory", under=attempt_log.parent) >= 1
+
+
+def test_a_batch_whose_attempt_run_log_cannot_be_read_is_not_checked(
+    ds: Dataset, capsys: pytest.CaptureFixture[str]
+) -> None:
+    committed_with_lines(
+        ds,
+        BATCH_ONE,
+        [entry_error_line(key_of(S2))],
+        owed=[S1, S2],
+        appended=[S1],
+    )
+    view = RecordingView(OS_VIEW)
+    attempt_log = run_log_path(ds.base_dir, execution_id(1))
+    view.invisible.add(attempt_log)
+    clock = SteppedClock()
+
+    dropped = await_parent_batches(
+        ds, [BATCH_ONE], view=view, clock=clock, sleep=clock.sleep
+    )
+
+    assert dropped == ()
+    error = capsys.readouterr().err
+    assert "unaccounted" not in error
+    assert BATCH_ONE in error
+    assert "not checked" in error
+    assert execution_id(1) in error
 
 
 # --- The verified generation --------------------------------------------------------------

@@ -15,6 +15,7 @@ from typing import Final
 
 from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline.index_csv import RunIndexRowBase
+from mosaic.core.pipeline.preprocess_index import MediaVariantRow
 from mosaic.core.pipeline.row_families import register_row_family
 from mosaic.core.pipeline.rows_file import Append, DropEntries, Finish, row_cells
 from tests.helpers.media import MediaClip, write_media_index
@@ -22,6 +23,7 @@ from tests.helpers.media import MediaClip, write_media_index
 __all__ = [
     "CAMERA_INDEX",
     "CHECKED_INDEX",
+    "VARIANT_INDEX",
     "ENTRY_FAMILY",
     "ENTRY_INDEX",
     "FINISHED_AT",
@@ -33,12 +35,14 @@ __all__ = [
     "entry_append",
     "entry_drop",
     "entry_finish",
+    "variant_append",
     "write_cameras",
 ]
 
 ENTRY_INDEX: Final = "features/speed/index.csv"
 CAMERA_INDEX: Final = "frames/index.csv"
 CHECKED_INDEX: Final = "tracks/index.csv"
+VARIANT_INDEX: Final = "media/preprocess/index.csv"
 FINISHED_AT: Final = "2026-12-10T14:03:11Z"
 """The time a finish record of a test stamps."""
 
@@ -135,6 +139,45 @@ def camera_append(
         for group, seq, camera in entries
     ]
     return Append(index=index, family="CameraRow", cells=tuple(row_cells(rows)))
+
+
+def variant_append(
+    entries: Sequence[tuple[str, str, str]], *, run_id: str = "r"
+) -> Append:
+    """An append of one :class:`MediaVariantRow` per ``(group, sequence, camera)``."""
+    rows = [
+        MediaVariantRow(
+            abs_path=Path("v.mp4"),
+            run_id=run_id,
+            group=group,
+            sequence=seq,
+            camera=camera,
+            upstream="",
+            upstream_video_uuid="",
+            placement="",
+            width=0,
+            height=0,
+            fps=0.0,
+            codec="",
+            frame_count=0,
+            analysis_transcode="",
+            stream_transcode="",
+            analysis_derivative_path="",
+            playback_derivative_path="",
+            source_path="",
+            video_uuid="",
+            content_digest="",
+            source_video_uuid="",
+            recipe_hash="",
+            encoder="",
+            media_facts="",
+            consumed_media_composition="",
+        )
+        for group, seq, camera in entries
+    ]
+    return Append(
+        index=VARIANT_INDEX, family="MediaVariantRow", cells=tuple(row_cells(rows))
+    )
 
 
 def entry_finish(

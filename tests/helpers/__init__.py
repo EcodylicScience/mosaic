@@ -826,6 +826,7 @@ from tests.helpers.entry_rows import (
     ENTRY_FAMILY,
     ENTRY_INDEX,
     FINISHED_AT,
+    VARIANT_INDEX,
     CameraRow,
     CheckedRow,
     EntryRow,
@@ -834,6 +835,7 @@ from tests.helpers.entry_rows import (
     entry_append,
     entry_drop,
     entry_finish,
+    variant_append,
     write_cameras,
 )
 from tests.helpers.conversion_races import (
@@ -1410,6 +1412,7 @@ __all__ = [
     "ENTRY_FAMILY",
     "ENTRY_INDEX",
     "FINISHED_AT",
+    "VARIANT_INDEX",
     "FIRST_VARIANT",
     "CameraRow",
     "CheckedRow",
@@ -1419,6 +1422,7 @@ __all__ = [
     "entry_append",
     "entry_drop",
     "entry_finish",
+    "variant_append",
     "write_cameras",
     "LONG_AGO",
     "Ending",

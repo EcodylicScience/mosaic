@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Annotated, Final, cast
 
 import typer
@@ -66,7 +66,7 @@ from mosaic.cli._render import render_kv
 from mosaic.core.pipeline.definitions.scope import definition_scope
 from mosaic.core.pipeline.definitions.store import is_definition_slug
 from mosaic.core.strict_model import terse
-from mosaic.runlog import attempt_outcome, read_run
+from mosaic.runlog import attempt_outcome, dropped_entry_fields, read_run
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
@@ -356,7 +356,8 @@ def run_command(
             # feature or an op run reads the indexes the batches wrote, so it
             # waits first, reports the dropped entries of its scope and goes on.
             parents_dropped = dropped_in_scope(
-                await_parent_batches(ds, after_batches_from_environment()), scope
+                await_parent_batches(ds, after_batches_from_environment(), scope=scope),
+                scope,
             )
             _report_parents_dropped(parents_dropped)
         if graph_request is not None:
@@ -454,11 +455,14 @@ def run_command(
                 "execution_id": result.execution_id,
                 "feature": result.feature,
                 "run_id": result.run_id,
-                "status": attempt_outcome("finished", len(result.failed_entries)),
+                "status": attempt_outcome(
+                    "finished", len(result.failed_entries) + len(parents_dropped)
+                ),
                 "cache_hit": result.cache_hit,
                 "failed_entries": list(result.failed_entries),
                 "entries_written": result.entries_written,
                 **_unmatched_counts(ds, exec_id),
+                **_parents_dropped_fields(parents_dropped),
             }
         else:
             if inputs is not None:
@@ -489,11 +493,13 @@ def run_command(
                     cancel_token=token,
                     parallel=parallel,
                 )
+            facts = attempt_facts(ds, exec_id)
             payload = {
                 "execution_id": exec_id,
                 "kind": op_kind,
                 "run_id": run_id,
-                **attempt_facts(ds, exec_id),
+                **facts,
+                **_parents_dropped_fields(parents_dropped, facts),
             }
     except Cancelled:
         if as_json:
@@ -623,6 +629,29 @@ def _report_parents_dropped(dropped: Sequence[DroppedEntry]) -> None:
         log(f"[mosaic]   {entry_label(item.entry)}: run {item.run_id}{where}")
     if count > _DROPPED_LISTED:
         log(f"[mosaic]   and {count - _DROPPED_LISTED} more, listed in the run-log")
+
+
+def _parents_dropped_fields(
+    dropped: Sequence[DroppedEntry], facts: Mapping[str, object] | None = None
+) -> dict[str, object]:
+    """The payload fields for the entries the parents' commits dropped from the scope.
+
+    ``parents_dropped`` is always present, empty when the parents dropped none, so a
+    reader need not tell an absent key from an empty one. A run that lost entries
+    reads ``partial`` and lists them, so the loss shows in the run's own outcome and
+    not only in its event log. A run with none keeps its own status.
+
+    Args:
+        dropped: The entries of the run's scope that the parents' commits dropped.
+        facts: What the attempt's run-log says of it, when the payload carries a
+            status of its own that the loss may change.
+    """
+    fields: dict[str, object] = {"parents_dropped": dropped_entry_fields(dropped)}
+    if dropped and facts is not None:
+        fields["status"] = (
+            "partial" if facts["status"] == "finished" else facts["status"]
+        )
+    return fields
 
 
 def _unmatched_counts(ds: Dataset, execution_id: str) -> dict[str, int]:

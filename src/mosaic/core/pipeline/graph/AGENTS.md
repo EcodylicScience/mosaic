@@ -608,17 +608,36 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   --after-batch`) waits for it first (`await_parent_batches`, `parent_commits.py`):
   `_before_run`, `step_input_size` and so `settle_step` call it before they plan or
   measure. It reads the commit run-logs until each is visible and ended, gives a commit
-  that read `failed` the visibility limit to show a newer `started`, verifies the highest
-  generation of each index the commits reached and returns their `entries_dropped`. A
+  that read `failed` the visibility limit to show a newer `started`, verifies the
+  highest generation of each index the commits reached and returns their
+  `entries_dropped`. It then checks each commit's accounting (`_unaccounted`): an entry
+  of the batch's expected record in the step's scope that the verified generation of
+  each judged index holds no row of (for the entries the pair is owed for, as the
+  attempts' `rows_in` declare), that the commit does not list, and that no attempt of
+  the batch recorded `entry_error` or `no_row` is read as dropped with the reason
+  `unaccounted` and named on standard error. The check is skipped for a batch with no
+  record visible here, for a batch with an attempt whose run-log cannot be read here
+  (named on standard error), and for a commit whose terminal event has no `expected`;
+  `input-size` alone skips it, because it discards the entries, and `settle` runs it. A
   commit that did not finish, or a generation not visible within the limit, refuses
-  `parent_uncommitted` under `allow_partial` too, since that flag answers a shortfall the
-  parents reported. `preflight` reads the returned entries of a parent's own index and
-  run as that parent's failed entries in `refuse_shortfall`, so a `scope_dependent` step
-  refuses them unless it allows partial input
-  (`tests/core/pipeline/graph/test_parent_commits.py`). A plain `mosaic run --feature` or
-  `--kind` makes the same wait in `cli/run.py` and does not refuse: it prints the entries
-  its scope selects (`dropped_in_scope`) and records them in a `parents_dropped` event
-  through `parents_dropped_for_job` (`tests/cli/test_cli_run_rows_batch.py`).
+  `parent_uncommitted` under `allow_partial` too, since that flag answers a shortfall
+  the parents reported. `preflight` reads the returned entries of a parent's own index
+  and run as that parent's failed entries in `refuse_shortfall` (an entry with no index
+  belongs to every parent whose run it names, and one with no run to every parent): a
+  `scope_dependent` step refuses them unless it allows partial input, and a step
+  computed per entry refuses the ones in its target by the same rule, whatever its
+  parents' coverage says. Under `allow_partial` a step that runs records them in a
+  `parents_dropped` event (`parents_dropped_in_scope`, `parents_dropped_for_job`). A
+  sized step's own attempt also waits for the batches of its work rounds and of its
+  probes (`work_round_batch`, `probe_batch` and their recognizers in `runlog.py`) and
+  verifies their generations, and neither refuses nor records their dropped entries
+  (`_await_parents`, `tests/core/pipeline/graph/test_parent_commits.py`,
+  `test_child_drops.py`). A plain `mosaic run --feature` or `--kind` makes the same wait
+  in `cli/run.py` and does not refuse: it prints the entries its scope selects
+  (`dropped_in_scope`), records them in a `parents_dropped` event through
+  `parents_dropped_for_job`, and lists them as `parents_dropped` in its payload (always
+  present, empty for none), which reads `"status": "partial"` when any is listed
+  (`tests/cli/test_cli_run_rows_batch.py`).
 - An entry inside its backoff only narrows this attempt. An entry with `QUARANTINE_AFTER`
   failed attempts (`failures.py`) is quarantined and keeps the step back until
   `allow_partial` excludes it. Waiting does not exclude an entry

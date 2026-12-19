@@ -2045,7 +2045,8 @@ project directory, or `mosaic agent install --desktop` for Claude Desktop
   appears with its first committed rows. Read the commit's refusals (`tasks_missing`,
   `rows_not_visible`), the following job's `parent_uncommitted`, and the commit's
   dropped entries before the next step (a plain `mosaic run` after `--after-batch`
-  prints those in its scope on standard error and goes on)
+  prints those in its scope on standard error, lists them as `parents_dropped`, reads
+  `partial`, and goes on)
   (https://ecodylicscience.github.io/mosaic/dataset/#writers-on-several-machines).
   Attempt mode is experimental and its losses go unreported: a commit misses the
   entries a killed or cancelled job was computing or never started, and an entry a

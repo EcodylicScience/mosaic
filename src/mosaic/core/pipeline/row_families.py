@@ -484,6 +484,49 @@ def apply_append(
     return family.merged(base, family.rows_from_cells(cells))
 
 
+type EntryRowCells = tuple[str, str, str]
+"""A row's ``(group, sequence, camera)``, the camera ``""`` when it has none."""
+
+
+def entry_cells_of(rows: pd.DataFrame) -> frozenset[EntryRowCells]:
+    """The ``(group, sequence, camera)`` of each row of *rows*, as text."""
+    if rows.empty:
+        return frozenset()
+    columns = [
+        [str(cell) for cell in rows[name]] if name in rows.columns else [""] * len(rows)
+        for name in ENTRY_COLUMNS
+    ]
+    return frozenset(zip(*columns, strict=True))
+
+
+def entry_cells_by_run(
+    frame: pd.DataFrame, runs: Collection[str]
+) -> dict[str, frozenset[EntryRowCells]]:
+    """The entries of the rows of each run of *runs* in *frame*.
+
+    A run named ``""`` and an index with no ``run_id`` column give every row.
+    """
+    has_run = "run_id" in frame.columns
+    return {
+        run: entry_cells_of(frame[frame["run_id"] == run] if has_run and run else frame)
+        for run in runs
+    }
+
+
+def holds_entry_row(
+    rows: Collection[EntryRowCells], entry: tuple[str, ...], *, by_camera: bool
+) -> bool:
+    """Whether *rows* hold a row of *entry*.
+
+    A camera of a family keyed by camera has its own row. Any other entry has a row
+    when one of its key is held, whatever its camera.
+    """
+    named = tuple(entry[:2])
+    if by_camera and len(entry) > 2:
+        return (*named, entry[2]) in rows
+    return any((group, sequence) == named for group, sequence, _ in rows)
+
+
 def _entry_keys(frame: pd.DataFrame, width: int) -> list[tuple[str, ...]]:
     """The first *width* entry columns of each row of *frame*, as text."""
     columns = [frame[column] for column in ENTRY_COLUMNS[:width]]

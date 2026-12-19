@@ -81,6 +81,7 @@ __all__ = [
     "CoverageShortfall",
     "RecipeRefusedAtStep",
     "labels_variant_refusal",
+    "parents_dropped_in_scope",
     "preflight",
     "recipe_invalid_refusal",
     "refuse_mixed_reads",
@@ -99,15 +100,29 @@ class CoverageShortfall(StepRefused):
     ``allow_partial`` is where that decision is recorded.
     """
 
-    def __init__(self, step_id: str, covered: int, target: int, detail: str) -> None:
+    def __init__(
+        self,
+        step_id: str,
+        covered: int,
+        target: int,
+        detail: str,
+        *,
+        entry_scoped: bool = False,
+    ) -> None:
         self.covered: int = covered
         self.target: int = target
+        consequence = (
+            "A later run of the step computes them under the same run id once its "
+            "parents hold them"
+            if entry_scoped
+            else "Its identity covers the set it was fitted on, so this is a "
+            "different run from the one planned"
+        )
         super().__init__(
             "coverage_shortfall",
             step_id,
             f"step {step_id!r} would run over {covered} of {target} entries: "
-            f"{detail}. Its identity covers the set it was fitted on, so this is "
-            f"a different run from the one planned. Pass allow_partial to proceed "
+            f"{detail}. {consequence}. Pass allow_partial to proceed "
             f"deliberately, or complete the steps above it first.",
             {"covered": covered, "target": target, "detail": detail},
         )
@@ -542,12 +557,15 @@ def refuse_shortfall(
 ) -> None:
     """Refuse a step whose inputs do not cover what it was planned over.
 
-    Only for a ``scope_dependent`` step, and the asymmetry is the point: a
-    scope-free step running over 89 of 90 entries produces 89 correct outputs
-    under the identifier they belong to, and the ninetieth arrives later under
-    the same one. A scope-dependent step running over 89 produces *one*
-    artifact that is not the artifact anyone asked for, under a name saying it
-    is.
+    A ``scope_dependent`` step is measured against its inputs' coverage, and the
+    asymmetry with a step computed per entry is the point: a scope-free step running
+    over 89 of 90 entries produces 89 correct outputs under the identifier they
+    belong to, and the ninetieth arrives later under the same one. A scope-dependent
+    step running over 89 produces *one* artifact that is not the artifact anyone
+    asked for, under a name saying it is. A step computed per entry is refused only
+    for the entries of its target that its parents' commits report as dropped
+    (*failed*), whatever the coverage of its parents says: it never reads the entry
+    its parent lost, and a loss reported to the run must not pass unread.
 
     Measured against the step's own target (:func:`~.plan.step_target`) and the
     entries that a conversion it reads has yet to convert
@@ -571,9 +589,11 @@ def refuse_shortfall(
     entries of its target that are not listed, so the count in the refusal
     agrees with the list.
     """
-    if planned.kind != "feature":
-        return
-    if not build_step_feature(planned.spec).scope_dependent:
+    if (
+        planned.kind != "feature"
+        or not build_step_feature(planned.spec).scope_dependent
+    ):
+        _refuse_parents_dropped(plan, planned, failed or {})
         return
     target = step_target(planned, plan) | _awaiting_conversion(plan, planned)
     by_status = frozenset(planned.status_parents)
@@ -611,6 +631,41 @@ def refuse_shortfall(
     raise CoverageShortfall(planned.step_id, len(target - missing), len(target), detail)
 
 
+def _parents_dropped_in_target(
+    plan: Plan, planned: PlannedStep, failed: Mapping[str, frozenset[Entry]]
+) -> frozenset[Entry]:
+    """The entries of *planned*'s target that the parents it reads entry by entry lost.
+
+    *failed* names, by parent, the entries that parent's commit reports as dropped.
+    A parent read otherwise (a params reference, ``after``) is no entry's input.
+    """
+    by_status = frozenset(planned.status_parents)
+    lost = frozenset(
+        entry
+        for parent, entries in failed.items()
+        if parent not in by_status
+        for entry in entries
+    )
+    return lost & step_target(planned, plan)
+
+
+def _refuse_parents_dropped(
+    plan: Plan, planned: PlannedStep, failed: Mapping[str, frozenset[Entry]]
+) -> None:
+    """Refuse a step computed per entry whose target holds an entry its parents lost."""
+    lost = _parents_dropped_in_target(plan, planned, failed)
+    if not lost:
+        return
+    target = step_target(planned, plan)
+    raise CoverageShortfall(
+        planned.step_id,
+        len(target - lost),
+        len(target),
+        f"the commits of its parents report {_sampled(lost)} as dropped",
+        entry_scoped=True,
+    )
+
+
 def _awaiting_conversion(plan: Plan, planned: PlannedStep) -> frozenset[Entry]:
     """The entries that a conversion above *planned* has yet to convert.
 
@@ -646,23 +701,24 @@ def _awaiting_conversion(plan: Plan, planned: PlannedStep) -> frozenset[Entry]:
     return found.union(*(unnamed.selected(narrowed) for unnamed in files))
 
 
-def _failed_by_parent(
+def _dropped_by_parent(
     ds: Dataset,
     plan: Plan,
     planned: PlannedStep,
     dropped: Collection[DroppedEntry],
-) -> dict[str, frozenset[Entry]]:
+) -> dict[str, tuple[DroppedEntry, ...]]:
     """The entries of *dropped* that each parent of *planned* wrote its rows for.
 
     A dropped entry belongs to a parent when it names the parent's own run, in the
     parent's own index where the parent's rows live in one the plan can name (a feature
     run), and by the run alone for a tracks variant. An entry that names no index (an
     attempt that marked it rowed and recorded no index) belongs by its run alone to
-    every parent whose run it names.
+    every parent whose run it names, and one that names no run belongs to every
+    parent.
     """
     if not dropped:
         return {}
-    failed: dict[str, frozenset[Entry]] = {}
+    found: dict[str, tuple[DroppedEntry, ...]] = {}
     for parent in planned.parents:
         step = plan.step(parent)
         wanted: set[tuple[str | None, str]] = set()
@@ -673,17 +729,58 @@ def _failed_by_parent(
             wanted.add((index, step.run_id))
         if step.tracks_variant:
             wanted.add((None, step.tracks_variant))
-        entries = frozenset(
-            (item.entry[0], item.entry[1])
+        items = tuple(
+            item
             for item in dropped
             if any(
-                item.run_id == run and (index is None or item.index in ("", index))
+                item.run_id in ("", run)
+                and (index is None or item.index in ("", index))
                 for index, run in wanted
             )
         )
-        if entries:
-            failed[parent] = entries
-    return failed
+        if items:
+            found[parent] = items
+    return found
+
+
+def _failed_by_parent(
+    ds: Dataset,
+    plan: Plan,
+    planned: PlannedStep,
+    dropped: Collection[DroppedEntry],
+) -> dict[str, frozenset[Entry]]:
+    """The entries of *dropped* that each parent of *planned* wrote its rows for."""
+    return {
+        parent: frozenset((item.entry[0], item.entry[1]) for item in items)
+        for parent, items in _dropped_by_parent(ds, plan, planned, dropped).items()
+    }
+
+
+def parents_dropped_in_scope(
+    ds: Dataset, plan: Plan, step_id: str, dropped: Collection[DroppedEntry]
+) -> tuple[DroppedEntry, ...]:
+    """The entries of *dropped* that *step_id*'s parents lost from its target.
+
+    These are the entries a step that runs anyway records in a ``parents_dropped``
+    event. Sorted as *dropped* is not, by index, run and entry.
+
+    Args:
+        ds: The dataset.
+        plan: The step's graph.
+        step_id: The step.
+        dropped: The entries that the commits of the parents' batches report.
+    """
+    planned = plan.step(step_id)
+    target = step_target(planned, plan)
+    by_status = frozenset(planned.status_parents)
+    found = {
+        item
+        for parent, items in _dropped_by_parent(ds, plan, planned, dropped).items()
+        if parent not in by_status
+        for item in items
+        if (item.entry[0], item.entry[1]) in target
+    }
+    return tuple(sorted(found, key=lambda item: (item.index, item.run_id, item.entry)))
 
 
 def _relative_posix(base_dir: Path, path: Path) -> str | None:

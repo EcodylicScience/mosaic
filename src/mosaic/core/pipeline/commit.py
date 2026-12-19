@@ -183,7 +183,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar, Final, Literal
 
 from mosaic.core.entry import Entry, entry_label, make_entry_key
-from mosaic.core.narrowing import is_object_list
 from mosaic.runlog import (
     TERMINAL_STATUSES,
     DroppedEntry,
@@ -227,11 +226,20 @@ from .process_liveness import (
     writer_last_line_at,
 )
 from .refusal import Refusal
+from .entry_accounts import (
+    ACCOUNT_EVENTS,
+    EntryAccounts,
+    Owed,
+    Trail,
+    accounted_for,
+    widen_owed,
+)
 from .row_families import (
-    ENTRY_COLUMNS,
     LeftOut,
     apply_records_finishing,
     cell_entry,
+    entry_cells_by_run,
+    holds_entry_row,
     post_commit_hook,
     row_family,
 )
@@ -311,9 +319,6 @@ liveness interval that a late commit adds. A commit adds the constant to the wri
 last line, a liveness interval and the visibility limit when it counts a late wait
 from the writer's own clock.
 """
-
-type Owed = frozenset[tuple[str, ...]] | None
-"""The entries a pair owes rows for, ``None`` when every expected entry owes one."""
 
 
 class RowsNotVisible(Refusal, RuntimeError):
@@ -1207,29 +1212,6 @@ class _Process:
     gone_here: bool = False
 
 
-@dataclass(slots=True)
-class _Trail:
-    """What the run-log of one attempt says of one entry, by event.
-
-    Attributes:
-        started: An ``entry_start`` names the entry.
-        unfinished: The last event that names the entry is its ``entry_start``.
-        rowed: An ``entry_end`` marks the entry ``rowed``.
-        no_row: An ``entry_end`` says the attempt owes the entry no row.
-        failed: An ``entry_error`` names the entry.
-        held: An ``entry_end`` says another execution held the entry.
-        ended_bare: An ``entry_end`` carries none of those marks.
-    """
-
-    started: bool = False
-    unfinished: bool = False
-    rowed: bool = False
-    no_row: bool = False
-    failed: bool = False
-    held: bool = False
-    ended_bare: bool = False
-
-
 @dataclass(frozen=True, slots=True)
 class _AttemptRead:
     """What one attempt's run-log says: its processes, whether it ended, its gaps.
@@ -1259,7 +1241,7 @@ class _AttemptRead:
     skipped: int
     run_ids: tuple[str, ...]
     declared: Mapping[tuple[str, str], Owed]
-    trails: Mapping[str, _Trail]
+    trails: Mapping[str, Trail]
     finished_at: datetime | None = None
     declared_by_camera: frozenset[tuple[str, str]] = frozenset()
     alive: bool = False
@@ -1319,7 +1301,7 @@ class _Ready:
     execution_id: str
     files: tuple[_File, ...]
     run_ids: tuple[str, ...] = ()
-    trails: Mapping[str, _Trail] = field(default_factory=lambda: dict[str, _Trail]())
+    trails: Mapping[str, Trail] = field(default_factory=lambda: dict[str, Trail]())
     judged: frozenset[tuple[str, str]] = frozenset()
     by_camera: frozenset[tuple[str, str]] = frozenset()
     owed: Mapping[tuple[str, str], Owed] = field(
@@ -1473,22 +1455,12 @@ def _read_attempt(
             started[name] = record
     reported: dict[str, int] = {}
     named: list[str] = []
-    run_ids: dict[str, None] = {}
-    declared: dict[tuple[str, str], Owed] = {}
-    declared_by_camera: set[tuple[str, str]] = set()
-    trails: dict[str, _Trail] = {}
+    accounts = EntryAccounts()
     finished_at: datetime | None = None
     for record in log.records:
         event = _text(record, "ev")
-        if event == "run_id":
-            if _text(record, "run_id"):
-                run_ids[_text(record, "run_id")] = None
-            for declaration in _declared_pairs(record):
-                _widen(declared, declaration.pair, declaration.owed)
-                if declaration.by_camera:
-                    declared_by_camera.add(declaration.pair)
-        elif event in {"entry_start", "entry_end", "entry_error"}:
-            _note_entry(trails, event, record)
+        if event in ACCOUNT_EVENTS:
+            accounts.note(event, record)
         elif event == "started":
             name = _text(record, "rows_file")
             if name in started and name not in named:
@@ -1528,11 +1500,11 @@ def _read_attempt(
         processes,
         ended,
         log.skipped,
-        tuple(run_ids),
-        declared,
-        trails,
+        tuple(accounts.run_ids),
+        accounts.declared,
+        accounts.trails,
         finished_at,
-        frozenset(declared_by_camera),
+        frozenset(accounts.by_camera),
         alive=own is None and liveness == "alive",
         interval=record_seconds(log.records[starts[-1]], "liveness_interval")
         if starts
@@ -1567,106 +1539,6 @@ def _is_gone_here(execution_id: str, started: Mapping[str, object]) -> bool:
         )
         == "dead"
     )
-
-
-@dataclass(frozen=True, slots=True)
-class _Declaration:
-    """One pair of a ``rows_in`` declaration.
-
-    Attributes:
-        pair: The ``(index, run)``.
-        owed: The entries it owes rows for, ``None`` for every expected entry.
-        by_camera: Whether the declaration names a row family of one row per camera
-            of an entry. A declaration that names no family, as an older run-log's,
-            is judged per entry.
-    """
-
-    pair: tuple[str, str]
-    owed: Owed
-    by_camera: bool
-
-
-def _declared_pairs(record: Mapping[str, object]) -> list[_Declaration]:
-    """The pairs that a ``run_id`` event declares in ``rows_in``.
-
-    Each comes with the entries it owes rows for, or ``None`` when the declaration
-    names none and the pair is owed by every expected entry, and with whether its
-    row family is keyed by camera.
-    """
-    declared = record.get("rows_in")
-    if not is_object_list(declared):
-        return []
-    pairs: list[_Declaration] = []
-    for item in declared:
-        if not is_record(item):
-            continue
-        index = _text(item, "index")
-        run_id = _text(item, "run_id")
-        if index:
-            family = _text(item, "family")
-            pairs.append(
-                _Declaration(
-                    (index, run_id),
-                    _owed_entries(item.get("entries")),
-                    bool(family) and row_family(family).per_camera,
-                )
-            )
-    return pairs
-
-
-def _owed_entries(named: object) -> Owed:
-    """The entries a ``rows_in`` pair owes rows for, ``None`` when it names none."""
-    if not is_object_list(named):
-        return None
-    entries: set[tuple[str, ...]] = set()
-    for item in named:
-        if not is_object_list(item) or not all(isinstance(name, str) for name in item):
-            return None
-        entries.add(tuple(str(name) for name in item))
-    return frozenset(entries)
-
-
-def _widen(
-    known: dict[tuple[str, str], Owed], pair: tuple[str, str], owed: Owed
-) -> None:
-    """Add what *owed* says of *pair* to *known*.
-
-    A pair is owed by the union of the entries its declarations name, and by every
-    expected entry once any declaration of it, or any attempt that only records it,
-    names none.
-    """
-    if pair not in known:
-        known[pair] = owed
-        return
-    held = known[pair]
-    known[pair] = None if held is None or owed is None else held | owed
-
-
-def _note_entry(
-    trails: dict[str, _Trail], event: str, record: Mapping[str, object]
-) -> None:
-    """Fold one ``entry_start``, ``entry_end`` or ``entry_error`` into *trails*."""
-    label = _text(record, "key")
-    if not label:
-        return
-    trail = trails.setdefault(label, _Trail())
-    if event == "entry_start":
-        trail.started = True
-        trail.unfinished = True
-        return
-    trail.unfinished = False
-    if event == "entry_error":
-        trail.failed = True
-        return
-    marks = (
-        record.get("rowed") is True,
-        bool(_text(record, "no_row")),
-        bool(_text(record, "held_by")),
-    )
-    trail.rowed = trail.rowed or marks[0]
-    trail.no_row = trail.no_row or marks[1]
-    trail.held = trail.held or marks[2]
-    trail.ended_bare = trail.ended_bare or not any(marks)
 
 
 def _files_of(path: str, taken: Sequence[RowsRecord]) -> _File:
@@ -1889,35 +1761,6 @@ def _uncommitted_in(
     )
 
 
-type EntryCells = tuple[str, str, str]
-"""A row's ``(group, sequence, camera)``, the camera ``""`` when it has none."""
-
-
-def _entry_cells(rows: pd.DataFrame) -> frozenset[EntryCells]:
-    """The ``(group, sequence, camera)`` of each row of *rows*, as text."""
-    if rows.empty:
-        return frozenset()
-    columns = [
-        [str(cell) for cell in rows[name]] if name in rows.columns else [""] * len(rows)
-        for name in ENTRY_COLUMNS
-    ]
-    return frozenset(zip(*columns, strict=True))
-
-
-def _rows_by_run(
-    frame: pd.DataFrame, runs: Collection[str]
-) -> dict[str, frozenset[EntryCells]]:
-    """The entries of the rows of each run of *runs* in *frame*.
-
-    A run named ``""`` and an index with no ``run_id`` column give every row.
-    """
-    has_run = "run_id" in frame.columns
-    return {
-        run: _entry_cells(frame[frame["run_id"] == run] if has_run and run else frame)
-        for run in runs
-    }
-
-
 def _judges_per_entry(family: str) -> bool:
     """Whether the commit judges the rows of the family called *family* per entry."""
     return row_family(family).per_entry
@@ -1986,25 +1829,11 @@ def _camera_pairs(files: Sequence[_File]) -> set[tuple[str, str]]:
     }
 
 
-def _has_row(
-    rows: Collection[EntryCells], entry: tuple[str, ...], *, by_camera: bool
-) -> bool:
-    """Whether *rows* hold a row of *entry*.
-
-    A camera of a family keyed by camera has its own row. Any other entry has a row
-    when one of its key is held, whatever its camera.
-    """
-    named = tuple(entry[:2])
-    if by_camera and len(entry) > 2:
-        return (*named, entry[2]) in rows
-    return any((group, sequence) == named for group, sequence, _ in rows)
-
-
 NOT_REACHED: Final = "not_reached"
 """The reason of an entry that no attempt started or ended."""
 
 
-def _reason_of(trails: Sequence[_Trail]) -> str:
+def _reason_of(trails: Sequence[Trail]) -> str:
     """Why an entry has no row, from what each attempt's run-log says of it.
 
     *trails* are in the order of the commit. A mark of ``rowed`` names a lost row. An
@@ -2509,7 +2338,7 @@ class _Commit:
         """Remember the pairs and the runs that the run-log and records of *item* name."""
         self.pairs.update(item.judged)
         for pair in item.judged:
-            _widen(self.owed, pair, item.owed.get(pair))
+            widen_owed(self.owed, pair, item.owed.get(pair))
         self.by_camera.update(item.by_camera)
         self.run_ids.update(dict.fromkeys(item.run_ids))
 
@@ -2537,14 +2366,14 @@ class _Commit:
         accounted = {
             label
             for label, found in trails.items()
-            if any(trail.failed or trail.no_row for trail in found)
+            if any(trail.accounts for trail in found)
         }
         if not pairs:
             return self._without_an_index(
                 [
                     (entry, _reason_of(self._trails_of(trails, entry)))
                     for entry in entries
-                    if not self._accounted(accounted, entry)
+                    if not accounted_for(accounted, entry)
                 ]
             )
         collided = {(item.index, item.run_id, item.entry) for item in self.dropped}
@@ -2552,7 +2381,7 @@ class _Commit:
         for index, run_id in pairs:
             wanted.setdefault(index, set()).add(run_id)
         held = {
-            index: _rows_by_run(self._committed_rows(index), runs)
+            index: entry_cells_by_run(self._committed_rows(index), runs)
             for index, runs in sorted(wanted.items())
         }
         cameras = media_cameras(self.ds) if self.by_camera else {}
@@ -2566,10 +2395,10 @@ class _Commit:
                     continue
                 for owed in self._owed(entry, cameras if by_camera else None):
                     if (
-                        self._accounted(accounted, owed)
+                        accounted_for(accounted, owed)
                         or (index, run_id, owed) in collided
                         or (index, run_id, entry) in collided
-                        or _has_row(rows, owed, by_camera=by_camera)
+                        or holds_entry_row(rows, owed, by_camera=by_camera)
                     ):
                         continue
                     reason = _reason_of(self._trails_of(trails, owed))
@@ -2593,25 +2422,17 @@ class _Commit:
         return [(*entry, name) for name in names] or [entry]
 
     @staticmethod
-    def _accounted(accounted: Collection[str], entry: tuple[str, ...]) -> bool:
-        """Whether an attempt recorded *entry*, or the entry whose camera it is."""
-        return (
-            entry_label(entry) in accounted
-            or make_entry_key(entry[0], entry[1]) in accounted
-        )
-
-    @staticmethod
     def _trails_of(
-        trails: Mapping[str, Sequence[_Trail]], entry: tuple[str, ...]
-    ) -> Sequence[_Trail]:
+        trails: Mapping[str, Sequence[Trail]], entry: tuple[str, ...]
+    ) -> Sequence[Trail]:
         """What the run-logs say of *entry*: of its camera, else of its entry."""
         return trails.get(entry_label(entry)) or trails.get(
             make_entry_key(entry[0], entry[1]), []
         )
 
-    def _trails_by_label(self) -> dict[str, list[_Trail]]:
+    def _trails_by_label(self) -> dict[str, list[Trail]]:
         """What each attempt's run-log says of each entry, in the order of the commit."""
-        found: dict[str, list[_Trail]] = {}
+        found: dict[str, list[Trail]] = {}
         for name in self.attempts:
             for label, trail in self.items[name].trails.items():
                 found.setdefault(label, []).append(trail)

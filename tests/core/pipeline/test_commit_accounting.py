@@ -24,7 +24,6 @@ from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline.index_commit import forget_pending
 from mosaic.core.pipeline.row_families import register_row_family
 from mosaic.core.pipeline.index_csv import RunIndexRowBase
-from mosaic.core.pipeline.preprocess_index import MediaVariantRow
 from mosaic.core.pipeline.rows_file import Append, row_cells
 from mosaic.core.pipeline.visibility import VISIBILITY_LIMIT_VARIABLE
 from mosaic.runlog import (
@@ -57,6 +56,7 @@ from tests.helpers import (
     make_dataset,
     run_id_line,
     started_line,
+    variant_append,
     write_attempt,
     write_cameras,
     write_run_log,
@@ -1171,45 +1171,7 @@ def test_a_variant_row_of_the_first_camera_meets_an_entry_of_several_cameras(
     """A variant is written for the first camera a tracker reads, and owes no other."""
     write_cameras(ds, {S1: ["front", "rear"]})
     _ = expect_entries(ds, [S1])
-    variant = MediaVariantRow(
-        abs_path=Path("v.mp4"),
-        run_id="r",
-        group="g",
-        sequence="s1",
-        camera="front",
-        upstream="",
-        upstream_video_uuid="",
-        placement="",
-        width=0,
-        height=0,
-        fps=0.0,
-        codec="",
-        frame_count=0,
-        analysis_transcode="",
-        stream_transcode="",
-        analysis_derivative_path="",
-        playback_derivative_path="",
-        source_path="",
-        video_uuid="",
-        content_digest="",
-        source_video_uuid="",
-        recipe_hash="",
-        encoder="",
-        media_facts="",
-        consumed_media_composition="",
-    )
-    written = attempt(
-        ds,
-        1,
-        [
-            Append(
-                index="media/preprocess/index.csv",
-                family="MediaVariantRow",
-                cells=tuple(row_cells([variant])),
-            )
-        ],
-        lines=rowed(S1),
-    )
+    written = attempt(ds, 1, [variant_append([("g", "s1", "front")])], lines=rowed(S1))
 
     _ = commit(ds, [written])
 

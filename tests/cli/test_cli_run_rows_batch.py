@@ -457,10 +457,10 @@ def test_the_report_follows_the_start_of_the_attempt_and_precedes_its_end(
     assert kinds.index("parents_dropped") < kinds.index("finished")
 
 
-def test_a_run_over_dropped_entries_ends_as_a_run_over_none(
+def test_a_run_over_dropped_entries_reads_partial_and_lists_them(
     dataset: tuple[Path, Dataset],
 ) -> None:
-    """The report changes neither the run's id, its status, nor its failed entries."""
+    """The loss shows in the run's own outcome, and nothing else of the run moves."""
     manifest, ds = dataset
     _, plain, _ = run_feature(manifest)
     after_a_commit_that_dropped(ds, FIRST, SECOND)
@@ -469,9 +469,27 @@ def test_a_run_over_dropped_entries_ends_as_a_run_over_none(
 
     assert code == 0
     ran, reported = PAYLOAD.validate_json(plain), PAYLOAD.validate_json(after)
-    for field in ("run_id", "status", "failed_entries"):
+    assert ran["status"] == "finished"
+    assert reported["status"] == "partial"
+    assert reported["parents_dropped"] == [record_of(FIRST), record_of(SECOND)]
+    for field in ("run_id", "failed_entries"):
         assert reported[field] == ran[field]
+
+
+def test_a_run_whose_scope_holds_no_dropped_entry_reads_finished(
+    dataset: tuple[Path, Dataset],
+) -> None:
+    manifest, ds = dataset
+    after_a_commit_that_dropped(ds, SECOND)
+
+    code, out, _ = run_feature(
+        manifest, "--after-batch", "array-1", "--entries", "g:s1"
+    )
+
+    assert code == 0
+    reported = PAYLOAD.validate_json(out)
     assert reported["status"] == "finished"
+    assert reported["parents_dropped"] == []
 
 
 def test_an_entry_that_two_commits_dropped_is_reported_once(
@@ -513,3 +531,53 @@ def test_an_op_run_prints_the_dropped_entries_in_its_scope(
 
     assert "g__s2" in result.output
     assert "g__s1" not in result.output
+
+
+def run_op(manifest: Path, *arguments: str) -> tuple[int, str, str]:
+    """``mosaic run --kind resample-tracks --json`` with *arguments*."""
+    result = RUNNER.invoke(
+        app,
+        [
+            "run",
+            "-m",
+            str(manifest),
+            "--kind",
+            "resample-tracks",
+            "--params",
+            '{"target_fps": 30.0}',
+            "--json",
+            *arguments,
+        ],
+    )
+    return result.exit_code, result.stdout, result.output
+
+
+def test_an_op_run_over_dropped_entries_reads_partial_and_lists_them(
+    dataset: tuple[Path, Dataset],
+) -> None:
+    manifest, ds = dataset
+    after_a_commit_that_dropped(ds, FIRST, SECOND)
+
+    code, out, output = run_op(
+        manifest, "--after-batch", "array-1", "--entries", "g:s1"
+    )
+
+    assert code == 0, output
+    reported = PAYLOAD.validate_json(out)
+    assert reported["status"] == "partial"
+    assert reported["parents_dropped"] == [record_of(FIRST)]
+    assert reported_in(ds, out) == [[record_of(FIRST)]]
+
+
+def test_an_op_run_with_nothing_dropped_reads_finished_with_an_empty_list(
+    dataset: tuple[Path, Dataset],
+) -> None:
+    manifest, ds = dataset
+    after_a_commit_that_dropped(ds)
+
+    code, out, output = run_op(manifest, "--after-batch", "array-1")
+
+    assert code == 0, output
+    reported = PAYLOAD.validate_json(out)
+    assert reported["status"] == "finished"
+    assert reported["parents_dropped"] == []

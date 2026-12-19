@@ -39,8 +39,11 @@ from mosaic.core.entry import entry_token
 from mosaic.core.helpers import make_entry_key
 from mosaic.core.scope import Scope
 from mosaic.runlog import (
+    DroppedEntry,
     JsonlRunLog,
     ProbeRecord,
+    is_probe_batch_of,
+    is_work_round_of,
     read_run,
     record_exited_attempt,
     run_log_dir,
@@ -52,7 +55,7 @@ from ..input_size import by_rows
 from ..inventory.cache import InventoryCache
 from ..convert_ops import ConvertTracksOp
 from ..inventory.model import ArtifactRef, FeatureRunRef
-from ..job import Cancelled
+from ..job import Cancelled, parents_dropped_for_job
 from ..ops import run_op
 from ..parent_commits import after_batches_from_environment, await_parent_batches
 from ..parallelism import (
@@ -82,6 +85,7 @@ from .plan import (
 from .step_preflight import (
     RecipeRefusedAtStep,
     labels_variant_refusal,
+    parents_dropped_in_scope,
     preflight,
     recipe_invalid_refusal,
     refuse_mixed_reads,
@@ -108,7 +112,7 @@ from .subset import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Iterable, Mapping
+    from collections.abc import Collection, Iterable, Mapping, Sequence
 
     from mosaic.core.dataset import Dataset
     from mosaic.core.entry import Entry
@@ -514,6 +518,7 @@ def _execute(
         process_pair=(
             is_probe and ready.process_capable and len(ready.asked) == MAX_PROBE_ENTRIES
         ),
+        parents_dropped=ready.parents_dropped,
     )
     outcome = replace(
         outcome,
@@ -553,6 +558,9 @@ class _Ready:
         probe: The record of a subset attempt, ``None`` for the step's own.
         process_capable: Whether a probe's feature may compute in worker
             processes. ``False`` for any other attempt.
+        parents_dropped: The entries of the step's target that its parents' commits
+            report as dropped and that the request lets the step run without. The
+            attempt records them.
     """
 
     plan: Plan
@@ -561,6 +569,34 @@ class _Ready:
     held: InventoryCache
     probe: ProbeRecord | None = None
     process_capable: bool = False
+    parents_dropped: tuple[DroppedEntry, ...] = ()
+
+
+def _await_parents(
+    ds: Dataset, step_id: str, attempt: str, scope: Scope
+) -> tuple[DroppedEntry, ...]:
+    """Wait for the commits *attempt* follows, and return what its parents dropped.
+
+    A sized step's own attempt follows the batches of its probes and its work rounds
+    (:func:`~mosaic.runlog.probe_batch`, :func:`~mosaic.runlog.work_round_batch`) as
+    well as its parents'. It waits for those commits and verifies their generations,
+    and leaves their entries out of what it returns: they are its own work, which the
+    rounds' recount already planned again.
+    """
+    batches = after_batches_from_environment()
+    own = tuple(name for name in batches if _is_own_work(name, attempt))
+    _ = await_parent_batches(ds, own, step_id=step_id, accounting=False)
+    return await_parent_batches(
+        ds,
+        tuple(name for name in batches if name not in own),
+        step_id=step_id,
+        scope=scope,
+    )
+
+
+def _is_own_work(batch: str, attempt: str) -> bool:
+    """Whether *batch* is a probe or a work round of the step that *attempt* runs."""
+    return is_work_round_of(batch, attempt) or is_probe_batch_of(batch, attempt)
 
 
 def _before_run(
@@ -606,9 +642,7 @@ def _before_run(
         StepRefused: ``parent_uncommitted``, for a parent's commit that did not
             finish or whose generation is not visible here.
     """
-    parents_failed = await_parent_batches(
-        ds, after_batches_from_environment(), step_id=step_id
-    )
+    parents_failed = _await_parents(ds, step_id, attempt, request.scope)
     recipe = load_recipe_for_request(ds.base_dir, request)
     unread = unread_steps(recipe, request.bind)
     if not settle_only and step_id not in unread:
@@ -682,6 +716,7 @@ def _before_run(
         allow_partial=request.allow_partial,
         parents_failed=parents_failed,
     )
+    lost = parents_dropped_in_scope(ds, plan, step_id, parents_failed)
 
     def exclude_and_plan(quarantined: frozenset[Entry]) -> Plan:
         # Recorded before re-planning, because an exclusion narrows the scope and
@@ -730,7 +765,7 @@ def _before_run(
             return _stalled(ds, planned, attempt=attempt, owner=owner, probe=marker)
 
     if subset is None:
-        return _Ready(plan, planned, asked, held)
+        return _Ready(plan, planned, asked, held, parents_dropped=lost)
     capable = False
     if isinstance(subset, ProbeSubset):
         # The step's own definition loads here, as it does where the step runs.
@@ -754,6 +789,7 @@ def _before_run(
         held,
         _probe_record(request, step_id, subset, asked),
         capable,
+        lost,
     )
 
 
@@ -1109,6 +1145,7 @@ def _run(
     measure_worker_base: bool = False,
     probe: ProbeRecord | None = None,
     process_pair: bool = False,
+    parents_dropped: Sequence[DroppedEntry] = (),
 ) -> StepOutcome:
     """Do the work, and record what it lost.
 
@@ -1125,22 +1162,23 @@ def _run(
     identity covers is on disk and it names itself.
     """
     if planned.kind == "op":
-        run_id = run_op(
-            ds,
-            planned.spec.op_kind,
-            build_step_op_params(planned.spec),
-            # The selector the plan gave this step, rather than the entry tuple
-            # *asked* enumerates from it. The planner resolved this same
-            # selector for plan_identity, and a step cannot cover more than the
-            # identifier it was minted for.
-            scope=planned.spec.entries,
-            overwrite=overwrite,
-            execution_id=attempt,
-            owner=owner,
-            cancel_token=cancel_token,
-            step_id=planned.step_id,
-            parallel=parallel,
-        )
+        with parents_dropped_for_job(parents_dropped):
+            run_id = run_op(
+                ds,
+                planned.spec.op_kind,
+                build_step_op_params(planned.spec),
+                # The selector the plan gave this step, rather than the entry tuple
+                # *asked* enumerates from it. The planner resolved this same
+                # selector for plan_identity, and a step cannot cover more than the
+                # identifier it was minted for.
+                scope=planned.spec.entries,
+                overwrite=overwrite,
+                execution_id=attempt,
+                owner=owner,
+                cancel_token=cancel_token,
+                step_id=planned.step_id,
+                parallel=parallel,
+            )
         return StepOutcome(
             step_id=planned.step_id,
             kind="op",
@@ -1169,36 +1207,37 @@ def _run(
             if process_pair
             else None
         )
-        result = run_feature(
-            ds,
-            feature,
-            parallel_workers=chosen.workers if several else None,
-            parallel_mode=chosen.mode,
-            min_free_memory_fraction=(
-                chosen.min_free_memory_fraction if several else 0.0
-            ),
-            admission_margin=chosen.admission_margin if several else 0.0,
-            measure_worker_base=measure_worker_base,
-            probe=probe,
-            phases=phases,
-            scope=Scope(entries=sorted(asked)) if asked else None,
-            asks_every_entry=asks_every_entry,
-            overwrite=overwrite,
-            refit=refit,
-            tracks_run_id=spec.tracks_run_id,
-            tag_revision=tag_revision,
-            scoring_revisions=scoring_revisions,
-            labels_run_id=spec.labels_run_id,
-            overlap_frames=spec.overlap_frames,
-            join=spec.join,
-            filter_start_frame=spec.filter_start_frame,
-            filter_end_frame=spec.filter_end_frame,
-            filter_start_time=spec.filter_start_time,
-            filter_end_time=spec.filter_end_time,
-            execution_id=attempt,
-            owner=owner,
-            cancel_token=cancel_token,
-        )
+        with parents_dropped_for_job(parents_dropped):
+            result = run_feature(
+                ds,
+                feature,
+                parallel_workers=chosen.workers if several else None,
+                parallel_mode=chosen.mode,
+                min_free_memory_fraction=(
+                    chosen.min_free_memory_fraction if several else 0.0
+                ),
+                admission_margin=chosen.admission_margin if several else 0.0,
+                measure_worker_base=measure_worker_base,
+                probe=probe,
+                phases=phases,
+                scope=Scope(entries=sorted(asked)) if asked else None,
+                asks_every_entry=asks_every_entry,
+                overwrite=overwrite,
+                refit=refit,
+                tracks_run_id=spec.tracks_run_id,
+                tag_revision=tag_revision,
+                scoring_revisions=scoring_revisions,
+                labels_run_id=spec.labels_run_id,
+                overlap_frames=spec.overlap_frames,
+                join=spec.join,
+                filter_start_frame=spec.filter_start_frame,
+                filter_end_frame=spec.filter_end_frame,
+                filter_start_time=spec.filter_start_time,
+                filter_end_time=spec.filter_end_time,
+                execution_id=attempt,
+                owner=owner,
+                cancel_token=cancel_token,
+            )
     except Cancelled:
         # A cancel is not counted as a failure, because backoff and quarantine
         # read the failure count.
