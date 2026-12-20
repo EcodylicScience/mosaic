@@ -226,6 +226,7 @@ def await_parent_batches(
                 "state": "regressed" if error.regressed else "not_visible",
                 "index": index,
                 "generation": number,
+                "digest": error.digest,
             }
             raise _refused(step_id, message, detail) from error
 

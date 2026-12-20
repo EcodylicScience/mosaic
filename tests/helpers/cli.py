@@ -27,6 +27,19 @@ def invoke_ok(args: Sequence[str]) -> Result:
     return result
 
 
+def exited_with(result: Result, code: int) -> dict[str, object]:
+    """Assert that *result* exited with *code*, and return its JSON object.
+
+    A failure names the exit code, both streams and the exception, because a sizing
+    verb that did not exit is one that raised.
+    """
+    assert result.exit_code == code, (
+        f"exit={result.exit_code}\nstdout={result.stdout}\nstderr={result.stderr}\n"
+        f"exception={result.exception!r}"
+    )
+    return _PAYLOAD.validate_json(result.stdout)
+
+
 def invoke_json(args: Sequence[str]) -> dict[str, object]:
     """Run ``mosaic`` with *args*, assert it exited 0, and return its JSON object."""
     return _PAYLOAD.validate_json(invoke_ok(args).stdout)

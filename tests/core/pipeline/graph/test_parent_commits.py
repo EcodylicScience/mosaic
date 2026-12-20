@@ -18,12 +18,13 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Final
 
 import pytest
-from typer.testing import CliRunner
+from typer.testing import CliRunner, Result
 
 from mosaic.cli import app
 from mosaic.core.dataset import Dataset
@@ -36,7 +37,12 @@ from mosaic.core.pipeline.graph import (
 from mosaic.core.pipeline.graph import input_size as input_size_module
 from mosaic.core.pipeline.graph.input_size import step_input_size
 from mosaic.core.pipeline.graph.settle import settle_step
-from mosaic.core.pipeline.generations import generation_directory
+from mosaic.core.pipeline import verified_view
+from mosaic.core.pipeline.generations import (
+    boot_seconds,
+    content_digest,
+    generation_directory,
+)
 from mosaic.core.pipeline.index_commit import forget_pending, read_index_frame
 from mosaic.core.pipeline.parent_commits import (
     AFTER_BATCHES_VARIABLE,
@@ -44,7 +50,8 @@ from mosaic.core.pipeline.parent_commits import (
     await_parent_batches,
 )
 from mosaic.core.pipeline.refusal import REFUSED_EXIT_CODE, StepRefused
-from mosaic.core.pipeline.verified_view import process_view
+from mosaic.core.pipeline.markers import current_boot_id
+from mosaic.core.pipeline.verified_view import VerifiedView, process_view
 from mosaic.core.scope import Scope
 from mosaic.core.pipeline.visibility import (
     OS_VIEW,
@@ -72,6 +79,7 @@ from tests.helpers import (
     entry_end_line,
     entry_error_line,
     execution_id,
+    exited_with,
     expect_entries,
     expected_record_path,
     make_dataset,
@@ -1180,3 +1188,153 @@ def test_a_variable_that_names_no_batch_exits_two_and_writes_nothing(
     assert AFTER_BATCHES_VARIABLE in result.output
     assert result.exception is None or isinstance(result.exception, SystemExit)
     assert_tree_unchanged(tracked.base_dir, before)
+
+
+# --- The sizing verbs' bounded wait for a parent's generation -------------------------
+
+
+SIZING_VERBS: Final = ("input-size", "settle")
+DEADLINE: Final = 0.5
+
+
+def sized_in_a_fresh_view(
+    monkeypatch: pytest.MonkeyPatch,
+    verb: str,
+    dataset: Dataset,
+    request: Request,
+    *flags: str,
+) -> Result:
+    """Run *verb* on the step ``speed`` in a fresh view, as a new process would."""
+    monkeypatch.setattr(verified_view, "_PROCESS", VerifiedView())
+    return RUNNER.invoke(
+        app,
+        [
+            "pipeline",
+            verb,
+            "-m",
+            str(dataset.manifest_path),
+            "--request",
+            request.request_id,
+            "--step",
+            "speed",
+            "--json",
+            *flags,
+        ],
+    )
+
+
+def a_child_of_a_lagging_generation(
+    tracked: Dataset, monkeypatch: pytest.MonkeyPatch, *, listed: bool
+) -> tuple[Request, str]:
+    """A step after the second batch, on a host whose file holds generation 1.
+
+    With *listed*, this host lists generation 2, so the file reads as regressed;
+    without it, the record of generation 2 is not visible here.
+
+    Returns:
+        The request, and the digest of the bytes the file holds.
+    """
+    request = submit_request(tracked, chain_recipe()).request
+    index, _, first = a_host_reading_generation_one(tracked)
+    if not listed:
+        (generation_directory(tracked.base_dir, index) / "2.json").unlink()
+    a_step_after(monkeypatch, BATCH_TWO)
+    return request, content_digest(first)
+
+
+def parent_refusal(result: Result, state: str, digest: str) -> dict[str, object]:
+    payload = exited_with(result, REFUSED_EXIT_CODE)
+    assert payload["status"] == "refused"
+    assert payload["reason"] == "parent_uncommitted"
+    detail = payload["detail"]
+    assert isinstance(detail, dict)
+    assert detail["state"] == state
+    assert detail["index"] == ENTRY_INDEX
+    assert detail["generation"] == 2
+    assert detail["digest"] == digest
+    return payload
+
+
+@pytest.mark.parametrize("listed", [True, False], ids=["regressed", "not-listed"])
+@pytest.mark.parametrize("verb", SIZING_VERBS)
+def test_a_parents_generation_still_waited_for_exits_at_the_deadline(
+    tracked: Dataset, monkeypatch: pytest.MonkeyPatch, verb: str, listed: bool
+) -> None:
+    request, digest = a_child_of_a_lagging_generation(
+        tracked, monkeypatch, listed=listed
+    )
+    before = boot_seconds()
+
+    result = sized_in_a_fresh_view(
+        monkeypatch, verb, tracked, request, "--deadline", str(DEADLINE)
+    )
+
+    payload = exited_with(result, 75)
+    assert boot_seconds() - before < LIMIT / 2
+    assert payload["status"] == "not_yet_verified"
+    assert payload["index"] == ENTRY_INDEX
+    assert payload["digest"] == digest
+    assert payload["boot_id"] == current_boot_id()
+
+
+@pytest.mark.parametrize(
+    ("listed", "state"),
+    [(True, "regressed"), (False, "not_visible")],
+    ids=["regressed", "not-listed"],
+)
+@pytest.mark.parametrize("verb", SIZING_VERBS)
+def test_a_parents_generation_is_refused_once_the_limit_passed_across_runs(
+    tracked: Dataset,
+    monkeypatch: pytest.MonkeyPatch,
+    verb: str,
+    listed: bool,
+    state: str,
+) -> None:
+    short = 2.0
+    monkeypatch.setenv(VISIBILITY_LIMIT_VARIABLE, str(short))
+    request, digest = a_child_of_a_lagging_generation(
+        tracked, monkeypatch, listed=listed
+    )
+    first = exited_with(
+        sized_in_a_fresh_view(
+            monkeypatch, verb, tracked, request, "--deadline", str(DEADLINE)
+        ),
+        75,
+    )
+    since = first["unverified_since"]
+    assert isinstance(since, float)
+    while boot_seconds() <= since + short:
+        time.sleep(0.1)
+
+    result = sized_in_a_fresh_view(
+        monkeypatch,
+        verb,
+        tracked,
+        request,
+        "--deadline",
+        str(DEADLINE),
+        "--unverified-since",
+        str(since),
+        "--unverified-digest",
+        str(first["digest"]),
+        "--boot-id",
+        str(first["boot_id"]),
+    )
+
+    payload = parent_refusal(result, state, digest)
+    if listed:
+        assert f"--repair {ENTRY_INDEX}" in str(payload["message"])
+
+
+@pytest.mark.parametrize("verb", SIZING_VERBS)
+def test_a_regressed_parent_generation_reaches_its_refusal_within_one_run(
+    tracked: Dataset, monkeypatch: pytest.MonkeyPatch, verb: str
+) -> None:
+    monkeypatch.setenv(VISIBILITY_LIMIT_VARIABLE, "1.0")
+    request, digest = a_child_of_a_lagging_generation(tracked, monkeypatch, listed=True)
+
+    result = sized_in_a_fresh_view(
+        monkeypatch, verb, tracked, request, "--deadline", str(LIMIT)
+    )
+
+    _ = parent_refusal(result, "regressed", digest)

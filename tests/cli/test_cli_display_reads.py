@@ -32,6 +32,7 @@ from mosaic.core.pipeline.index import feature_index_path, feature_run_root
 from mosaic.core.pipeline.label_series import TAGS_SERIES
 from mosaic.core.pipeline.label_series_index import series_index_path
 from mosaic.core.pipeline.models import model_index_path, model_run_root
+from mosaic.core.pipeline.refusal import REFUSED_EXIT_CODE
 from mosaic.core.pipeline.tracks_index import tracks_index_path
 from mosaic.core.pipeline.visibility import OS_VIEW, VISIBILITY_LIMIT_VARIABLE
 from tests.helpers import (
@@ -288,7 +289,10 @@ def test_a_measuring_verb_refuses_the_same_index_after_the_wait(
         ],
     )
 
-    assert isinstance(result.exception, IndexGenerationStale)
+    assert result.exit_code == REFUSED_EXIT_CODE, result.output
+    refusal = json.loads(result.stdout)
+    assert refusal["reason"] == "index_unverified"
+    assert "--accept-current" in refusal["message"]
 
 
 def _registered_model(ds: Dataset) -> None:

@@ -39,9 +39,12 @@ JSON option on this CLI takes, so a recipe can be piped in with ``@-``.
 from __future__ import annotations
 
 import json
+import math
 import shlex
+from collections.abc import Generator
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Literal, NoReturn
+from typing import TYPE_CHECKING, Annotated, Final, Literal, NoReturn
 
 import typer
 from typer.models import OptionInfo
@@ -102,7 +105,10 @@ if TYPE_CHECKING:
         RequestSummaryWire,
         RetirableRecipeWire,
     )
+    from mosaic.core.pipeline.generations import IndexGenerationStale
     from mosaic.core.pipeline.graph.input_size import StepInputSizeWire
+    from mosaic.core.pipeline.refusal import StepRefused
+    from mosaic.core.pipeline.verified_view import ReadNotYetVerified
     from mosaic.core.pipeline.verify import VerifyReport
 
 pipeline_app = typer.Typer(
@@ -130,6 +136,56 @@ ManifestOption = Annotated[
     ),
 ]
 JsonOption = Annotated[bool, typer.Option("--json", help="Emit as a JSON object.")]
+
+DeadlineOption = Annotated[
+    float | None,
+    typer.Option(
+        "--deadline",
+        min=0.0,
+        help=(
+            "Seconds from the start after which a read that still waits for a "
+            "generation record, of its index or of a parent's commit, exits 75 "
+            "with status not_yet_verified."
+        ),
+    ),
+]
+UnverifiedSinceOption = Annotated[
+    float | None,
+    typer.Option(
+        "--unverified-since",
+        min=0.0,
+        help=(
+            "When an earlier run first saw the bytes of --unverified-digest, on this "
+            "host's boot clock, as its not_yet_verified report gave it. Requires "
+            "--unverified-digest and --boot-id."
+        ),
+    ),
+]
+UnverifiedDigestOption = Annotated[
+    str | None,
+    typer.Option(
+        "--unverified-digest",
+        help=(
+            "The digest the --unverified-since time belongs to, as the "
+            "not_yet_verified report gave it. The time counts only for a file that "
+            "holds these bytes, and other bytes start their own count. Requires "
+            "--unverified-since."
+        ),
+    ),
+]
+BootIdOption = Annotated[
+    str | None,
+    typer.Option(
+        "--boot-id",
+        help=(
+            "The boot the --unverified-since time was read on. A time from another "
+            "boot is ignored, and the wait counts from this run's first sight."
+        ),
+    ),
+]
+
+_NOT_YET_VERIFIED_EXIT_CODE: Final = 75
+"""The exit status of a sizing verb whose read still waited at its deadline."""
 
 CleanupChoice = Literal["none", "superseded"]
 
@@ -1580,6 +1636,10 @@ def input_size_command(
     ],
     step: Annotated[str, typer.Option("--step", help="Which step of its recipe.")],
     as_json: JsonOption = False,
+    deadline: DeadlineOption = None,
+    unverified_since: UnverifiedSinceOption = None,
+    unverified_digest: UnverifiedDigestOption = None,
+    boot_id: BootIdOption = None,
 ) -> None:
     """Say how much one step of a submission reads, and which entries it would compute.
 
@@ -1611,10 +1671,25 @@ def input_size_command(
     visibility limit, for each batch's commit to finish and for this host to see
     its rows, and refuses with ``parent_uncommitted`` when the commit failed or
     stays invisible. A name in it that is no batch exits 2.
+
+    An index whose file matches no visible generation record is waited for until the
+    visibility limit has passed since its first sight, and then refused with
+    ``index_unverified`` and exit 65, naming ``mosaic runs commit --accept-current``,
+    or ``--repair`` for a file that holds an older generation. ``--deadline`` ends
+    that wait, and the wait for a parent's generation, sooner: the command exits 75
+    with status ``not_yet_verified``, naming the index, the digest of the bytes its
+    file holds and their first sight on this host's boot clock with the boot's id. A
+    caller that runs the command again passes these as ``--unverified-since``,
+    ``--unverified-digest`` and ``--boot-id``, and the limit of a wait on those bytes
+    counts from that first sight; other bytes start their own count. Once it has
+    passed, a parent's generation is refused with ``parent_uncommitted``. A first
+    sight of another boot is ignored.
     """
     from mosaic.core.pipeline.graph import load_recipe_for_request, load_request
     from mosaic.core.pipeline.graph.input_size import step_input_size
 
+    started = _boot_seconds()
+    _require_first_sight(unverified_since, unverified_digest, boot_id)
     _ = after_batches_or_exit()
     ds = load_dataset(manifest, read_only=True)
     try:
@@ -1624,7 +1699,19 @@ def input_size_command(
     if step not in load_recipe_for_request(ds.base_dir, request).ids:
         fail(f"request {request_id!r} has no step {step!r}")
     try:
-        with stdout_to_stderr():
+        with (
+            _bounded_sizing(
+                started,
+                deadline,
+                unverified_since,
+                unverified_digest,
+                boot_id,
+                base_dir=ds.base_dir,
+                step=step,
+                as_json=as_json,
+            ),
+            stdout_to_stderr(),
+        ):
             report = step_input_size(ds, request, step)
     except Refusal as refusal:
         exit_refused("", refusal, step_id=step, as_json=as_json)
@@ -1644,6 +1731,10 @@ def settle_command(
         str, typer.Option("--owner", help="Recorded on the attempt.")
     ] = "",
     as_json: JsonOption = False,
+    deadline: DeadlineOption = None,
+    unverified_since: UnverifiedSinceOption = None,
+    unverified_digest: UnverifiedDigestOption = None,
+    boot_id: BootIdOption = None,
 ) -> None:
     """Record a step that needs no work, after sizing it as ``input-size`` does.
 
@@ -1667,14 +1758,23 @@ def settle_command(
     its rows, and refuses with ``parent_uncommitted`` when the commit failed or
     stays invisible. A name in it that is no batch exits 2.
 
+    ``--deadline``, ``--unverified-since``, ``--unverified-digest`` and ``--boot-id``
+    bound the wait for an index that matches no visible generation record and the
+    wait for a parent's generation, as for ``input-size``, and a wait that reaches the
+    deadline settles nothing. A wait that reaches the visibility limit refuses with
+    ``index_unverified``, or ``parent_uncommitted`` for a parent's generation.
+
     Exit status is 0 whenever the report is printed, 65 when the size read
-    refuses, 130 when a signal cancels it, 2 for a name in ``MOSAIC_AFTER_BATCHES``
-    that is no batch and 1 for an unknown request or step.
+    refuses, 75 when a read still waits at the deadline, 130 when a signal cancels
+    it, 2 for a name in ``MOSAIC_AFTER_BATCHES`` that is no batch or a first sight
+    without its digest or boot, and 1 for an unknown request or step.
     """
     from mosaic.core.pipeline.graph import load_recipe_for_request, load_request
     from mosaic.core.pipeline.graph.settle import settle_step
     from mosaic.core.pipeline.job import Cancelled, CancelToken, install_signal_handler
 
+    started = _boot_seconds()
+    _require_first_sight(unverified_since, unverified_digest, boot_id)
     _ = after_batches_or_exit()
     ds = load_dataset(manifest, ensure_roots=False)
     try:
@@ -1686,7 +1786,19 @@ def settle_command(
     token = CancelToken()
     install_signal_handler(token)
     try:
-        with stdout_to_stderr():
+        with (
+            _bounded_sizing(
+                started,
+                deadline,
+                unverified_since,
+                unverified_digest,
+                boot_id,
+                base_dir=ds.base_dir,
+                step=step,
+                as_json=as_json,
+            ),
+            stdout_to_stderr(),
+        ):
             report = settle_step(ds, request, step, owner=owner, cancel_token=token)
     except Refusal as refusal:
         exit_refused("", refusal, step_id=step, as_json=as_json)
@@ -1701,6 +1813,148 @@ def settle_command(
     if settle.outcome == "settled":
         line += f" as {settle.state}, run {settle.run_id}"
     typer.echo(line)
+
+
+def _boot_seconds() -> float:
+    """Seconds on this host's boot clock, which the verified reads wait on."""
+    from mosaic.core.pipeline.generations import boot_seconds
+
+    return boot_seconds()
+
+
+def _require_first_sight(
+    unverified_since: float | None,
+    unverified_digest: str | None,
+    boot_id: str | None,
+) -> None:
+    """Exit 2 for a first sight given without its digest or its boot, or the reverse."""
+    if (unverified_since is None) != (unverified_digest is None):
+        fail("--unverified-since and --unverified-digest go together", code=2)
+    if unverified_since is not None and boot_id is None:
+        fail("--unverified-since needs --boot-id, the boot it was read on", code=2)
+
+
+def _first_sight_of_this_boot(
+    unverified_since: float | None, boot_id: str | None
+) -> float | None:
+    """*unverified_since* when *boot_id* names this host's current boot, else ``None``.
+
+    A time of another boot, of a boot named another way, or read where this host
+    names no boot proves nothing on this boot clock, and the count starts again.
+    """
+    if unverified_since is None or boot_id is None:
+        return None
+    from mosaic.core.pipeline.markers import boots_differ, current_boot_id
+
+    current = current_boot_id()
+    same_kind = boot_id.partition(":")[0] == current.partition(":")[0]
+    if not current or not same_kind or boots_differ(boot_id, current):
+        return None
+    return unverified_since
+
+
+def _from_root(path: Path | None, base_dir: Path) -> str:
+    """*path* from the dataset root, as written when it lies outside, ``""`` for none."""
+    if path is None:
+        return ""
+    try:
+        return path.relative_to(base_dir).as_posix()
+    except ValueError:
+        return path.as_posix()
+
+
+@contextmanager
+def _bounded_sizing(
+    started: float,
+    deadline: float | None,
+    unverified_since: float | None,
+    unverified_digest: str | None,
+    boot_id: str | None,
+    *,
+    base_dir: Path,
+    step: str,
+    as_json: bool,
+) -> Generator[None]:
+    """Bound the verified waits of a sizing verb, and report how one ended.
+
+    A wait still open at *started* plus *deadline* exits 75 with status
+    ``not_yet_verified``. A wait that reached the visibility limit, counted from the
+    first sight given here when its digest is the one given, refuses with
+    ``index_unverified`` and exit 65, unless the wait was for a parent's commit,
+    which refuses ``parent_uncommitted`` on its own. Without a deadline or a first
+    sight the waits are those of any verified read. Under ``--json`` each report is
+    also the one JSON value on stdout.
+
+    Raises:
+        typer.Exit: With code 75 for a wait open at the deadline, and with
+            ``REFUSED_EXIT_CODE`` for a wait that reached the limit.
+    """
+    from mosaic.core.pipeline.generations import IndexGenerationStale
+    from mosaic.core.pipeline.verified_view import ReadNotYetVerified, bounded_reads
+
+    block: AbstractContextManager[None]
+    if deadline is None and unverified_since is None:
+        block = nullcontext()
+    else:
+        block = bounded_reads(
+            math.inf if deadline is None else started + deadline,
+            unverified_since=_first_sight_of_this_boot(unverified_since, boot_id),
+            unverified_digest=unverified_digest,
+        )
+    try:
+        with block:
+            yield
+    except IndexGenerationStale as stale:
+        refusal = _unverified_refusal(stale, base_dir, step)
+        exit_refused("", refusal, step_id=step, as_json=as_json)
+    except ReadNotYetVerified as waiting:
+        _exit_not_yet_verified(waiting, base_dir, step=step, as_json=as_json)
+
+
+def _unverified_refusal(
+    stale: "IndexGenerationStale", base_dir: Path, step: str
+) -> "StepRefused":
+    """The refusal ``index_unverified`` of a sizing verb whose read reached the limit."""
+    from mosaic.core.pipeline.refusal import StepRefused
+
+    return StepRefused(
+        "index_unverified",
+        step,
+        str(stale),
+        {
+            "index": _from_root(stale.path, base_dir),
+            "digest": stale.digest,
+            "state": "regressed" if stale.regressed else "unmatched",
+            "command": stale.command,
+        },
+    )
+
+
+def _exit_not_yet_verified(
+    waiting: "ReadNotYetVerified", base_dir: Path, *, step: str, as_json: bool
+) -> NoReturn:
+    """Report a read still waiting at the deadline, and exit 75."""
+    from mosaic.core.pipeline.markers import current_boot_id
+
+    index = _from_root(waiting.path, base_dir)
+    message = (
+        f"{index} shows no verified generation yet; run the step again with "
+        "--unverified-since, --unverified-digest and --boot-id as reported"
+    )
+    log(f"[mosaic] not yet verified: {message}")
+    if as_json:
+        emit_json(
+            {
+                "status": "not_yet_verified",
+                "step": step,
+                "index": index,
+                "digest": waiting.digest,
+                "unverified_since": waiting.unverified_since,
+                "boot_id": current_boot_id(),
+                "message": message,
+            }
+        )
+    raise typer.Exit(code=_NOT_YET_VERIFIED_EXIT_CODE) from None
 
 
 def _render_input_size(report: "StepInputSizeWire") -> None:

@@ -23,6 +23,11 @@ has verified, the frame, the generation and the digest, and reads that index thr
   :class:`~mosaic.core.pipeline.generations.IndexGenerationStale`, naming
   ``mosaic runs commit --accept-current``.
 
+- Inside :func:`bounded_reads`, such a wait, and the wait of a verification, also
+  ends at a deadline on the boot clock, raising :class:`ReadNotYetVerified` while the
+  visibility limit has not passed. The first sight of one digest may be given from an
+  earlier process of this boot.
+
 - Inside :func:`display_reads`, a file that matches no listed record is returned as
   one plain read at once, in place of the wait and the refusal, and in place of an
   older frame the view holds. The frame is not kept and no first sight is recorded.
@@ -59,12 +64,16 @@ from .generations import (
     GenerationRecord,
     IndexGenerationStale,
     ShownSidecar,
+    UnverifiedLook,
+    VerifiedFrame,
     boot_seconds,
     content_digest,
+    generation_directory,
     shown_generation,
     shown_sidecar,
     tracked_dataset_dir,
     unmatched_index_error,
+    verified_index_look,
     verified_index_snapshot,
 )
 from .rows_file import csv_text, index_frame_from_bytes
@@ -82,7 +91,14 @@ from .visibility import (
 if TYPE_CHECKING:
     import pandas as pd
 
-__all__ = ["VerifiedView", "ViewShipment", "display_reads", "process_view"]
+__all__ = [
+    "ReadNotYetVerified",
+    "VerifiedView",
+    "ViewShipment",
+    "bounded_reads",
+    "display_reads",
+    "process_view",
+]
 
 _DISPLAY: Final = ContextVar("verified_view_display", default=False)
 """Whether the current context reads for display. A context variable, because a server
@@ -106,6 +122,92 @@ def display_reads() -> Generator[None]:
         yield
     finally:
         _DISPLAY.reset(token)
+
+
+class ReadNotYetVerified(RuntimeError):
+    """A verified read still waited at the deadline of its :func:`bounded_reads` block.
+
+    The visibility limit had not passed, so the file may yet show a record that is
+    not visible here, or the generation asked for. Nothing was written.
+
+    Attributes:
+        path: The file read, an index or a sidecar.
+        digest: The digest of the bytes the file held.
+        unverified_since: When this boot first saw those bytes, on the boot clock.
+    """
+
+    def __init__(self, path: Path, digest: str, unverified_since: float) -> None:
+        super().__init__(
+            f"{path} holds bytes ({digest}) that no visible generation record vouches "
+            f"for yet, seen since {unverified_since:.3f} s on the boot clock"
+        )
+        self.path = path
+        self.digest = digest
+        self.unverified_since = unverified_since
+
+
+@dataclass(frozen=True, slots=True)
+class _Bound:
+    """The deadline of the waits in a :func:`bounded_reads` block.
+
+    Attributes:
+        deadline: When a wait ends, on the clock of the read.
+        unverified_since: The first sight that an earlier process of this boot made
+            of the bytes *unverified_digest*, or ``None``.
+        unverified_digest: The digest that *unverified_since* belongs to, or
+            ``None``.
+    """
+
+    deadline: float
+    unverified_since: float | None
+    unverified_digest: str | None
+
+    def first_sight(self, digest: str, now: float) -> float:
+        """The first sight of the bytes *digest*, seen now at *now* in this process."""
+        since = self.unverified_since
+        if since is None or digest != self.unverified_digest:
+            return now
+        return min(now, since)
+
+
+_BOUND: Final = ContextVar[_Bound | None]("verified_view_bound", default=None)
+
+
+@contextmanager
+def bounded_reads(
+    deadline: float,
+    *,
+    unverified_since: float | None = None,
+    unverified_digest: str | None = None,
+) -> Generator[None]:
+    """End every verified wait in the block at *deadline*.
+
+    A read whose file matches no visible record, and a verification of an index at a
+    generation the file does not show yet, wait as outside the block until the
+    visibility limit has passed since the first sight of the bytes the file holds,
+    and then refuse with :class:`~mosaic.core.pipeline.generations.IndexGenerationStale`.
+    Inside the block a wait still open at *deadline* raises :class:`ReadNotYetVerified`
+    instead, so a caller that kills the process at a timeout of its own gets an
+    answer first. A process that runs the read again passes the first sight on as
+    *unverified_since* with the digest it saw as *unverified_digest*, and the limit
+    then counts from it for those bytes alone: other bytes start their own count. A
+    verification counts from that first sight, not from each newer record it sees,
+    so its limit passes across processes. A read that matches, and a display read,
+    behave as outside the block.
+
+    Args:
+        deadline: The end of every wait, on the boot clock.
+        unverified_since: A first sight of the bytes *unverified_digest* made before
+            this process, on the boot clock of this boot, or ``None``. A later sight
+            of those bytes in this process counts from it, an earlier one from
+            itself.
+        unverified_digest: The digest *unverified_since* belongs to, or ``None``.
+    """
+    token = _BOUND.set(_Bound(deadline, unverified_since, unverified_digest))
+    try:
+        yield
+    finally:
+        _BOUND.reset(token)
 
 
 @dataclass(frozen=True, slots=True)
@@ -263,6 +365,8 @@ class VerifiedView:
         Raises:
             IndexGenerationStale: The file matched no acceptable record within the
                 visibility limit.
+            ReadNotYetVerified: Inside :func:`bounded_reads`, the deadline came before
+                an acceptable record or the limit.
             ValueError: *base_dir* is ``None`` and *path* lies under no dataset with
                 generation records.
         """
@@ -270,15 +374,63 @@ class VerifiedView:
         if root is None:
             msg = f"the index {path} lies under no dataset with generation records"
             raise ValueError(msg)
-        snapshot = verified_index_snapshot(
-            view, root, path, at_least=generation, clock=clock, sleep=sleep
-        )
+        if _BOUND.get() is None:
+            snapshot = verified_index_snapshot(
+                view, root, path, at_least=generation, clock=clock, sleep=sleep
+            )
+        else:
+            snapshot = self._bounded_snapshot(
+                view, root, path, generation=generation, clock=clock, sleep=sleep
+            )
         if snapshot.generation < 0:
             return snapshot.frame
         kept = self._keep(
             path, _Held(root, snapshot.generation, snapshot.digest, snapshot.frame)
         )
         return kept.frame.copy()
+
+    def _bounded_snapshot(
+        self,
+        view: SharedView,
+        root: Path,
+        path: Path,
+        *,
+        generation: int,
+        clock: Callable[[], float],
+        sleep: Callable[[float], None],
+    ) -> VerifiedFrame:
+        """The verification of :meth:`verify` inside :func:`bounded_reads`.
+
+        The wait counts from the first sight of the bytes the file holds, as a read
+        of an unmatched file does, and not from each newer record that appears.
+        """
+        look = verified_index_look(view, root, path, at_least=generation, clock=clock)
+        view.refresh_directory(generation_directory(root, path))
+        view.refresh_directory(path.parent)
+
+        def digest_of(seen: VerifiedFrame | UnverifiedLook) -> str:
+            assert isinstance(seen, UnverifiedLook)
+            return seen.digest
+
+        def refuse(seen: VerifiedFrame | UnverifiedLook) -> IndexGenerationStale:
+            assert isinstance(seen, UnverifiedLook)
+            return seen.error
+
+        outcome = self._await_match(
+            look(),
+            look,
+            path=path,
+            directories=(generation_directory(root, path), path.parent),
+            what=f"generation {generation} of the index {path}",
+            digest_of=digest_of,
+            refuse=refuse,
+            view=view,
+            clock=clock,
+            sleep=sleep,
+        )
+        found = outcome.value
+        assert isinstance(found, VerifiedFrame)
+        return found
 
     def read(
         self,
@@ -307,6 +459,8 @@ class VerifiedView:
             IndexGenerationStale: The file matches no listed record, the view holds no
                 frame of the index, and no matching record became visible within the
                 visibility limit.
+            ReadNotYetVerified: Inside :func:`bounded_reads`, the deadline came before
+                a matching record or the limit.
         """
         pinned = _pinned_frame(path)
         if pinned is not None:
@@ -333,6 +487,7 @@ class VerifiedView:
             look(),
             look,
             path=path,
+            directories=(path.parent,),
             what=f"a record that matches the index {path}",
             digest_of=unmatched_digest,
             refuse=refuse,
@@ -380,6 +535,8 @@ class VerifiedView:
                 is a display read.
             IndexGenerationStale: The file matched no record that names it within
                 the visibility limit. The message names the record's generation.
+            ReadNotYetVerified: Inside :func:`bounded_reads`, the deadline came before
+                a matching record or the limit.
         """
         root = base_dir if base_dir is not None else self._root_of(view, index)
         if root is None:
@@ -394,6 +551,7 @@ class VerifiedView:
             look(),
             look,
             path=path,
+            directories=(path.parent,),
             what=f"a record that matches the sidecar {path}",
             digest_of=lambda shown: content_digest(shown.data or b""),
             refuse=lambda shown: shown.refusal(root, index),
@@ -409,6 +567,7 @@ class VerifiedView:
         look: Callable[[], Observation[V]],
         *,
         path: Path,
+        directories: tuple[Path, ...],
         what: str,
         digest_of: Callable[[V], str],
         refuse: Callable[[V], IndexGenerationStale],
@@ -421,11 +580,14 @@ class VerifiedView:
         The limit counts on *clock* from this process's first sight of the digest the
         unmatched look shows, so a process pays one window for each distinct content.
         A wait that ends on other bytes than it began with starts a window for them.
+        Inside :func:`bounded_reads` the first sight of the digest the block names is
+        no later than the one it names, and the wait ends at the block's deadline.
 
         Args:
             first_look: The look that found no match.
             look: One look at the file.
-            path: The file, whose directory the wait refreshes.
+            path: The file.
+            directories: The directories the wait refreshes before each look.
             what: The thing waited for, named in the debug log.
             digest_of: The digest of the content an unmatched look shows.
             refuse: The error for an unmatched look.
@@ -439,27 +601,40 @@ class VerifiedView:
         Raises:
             IndexGenerationStale: The error *refuse* gives, once the limit has passed
                 on one content.
+            ReadNotYetVerified: The deadline of :func:`bounded_reads` came first.
         """
         outcome = first_look
+        bound = _BOUND.get()
         while not outcome.done:
             missing = outcome.value
-            sight = (resolved_path(path), digest_of(missing))
+            digest = digest_of(missing)
+            sight = (resolved_path(path), digest)
+            now = clock()
+            seen = now if bound is None else bound.first_sight(digest, now)
             with self._lock:
-                first = self._first_sight.setdefault(sight, clock())
-            remaining = visibility_limit_seconds() - (clock() - first)
+                first = self._first_sight.setdefault(sight, seen)
+            remaining = visibility_limit_seconds() - (now - first)
             if remaining <= 0.0:
                 raise refuse(missing)
-            with visibility_limit(remaining):
+            until_deadline = None if bound is None else bound.deadline - now
+            if until_deadline is not None and until_deadline <= 0.0:
+                raise ReadNotYetVerified(path, digest, first)
+            window = (
+                remaining if until_deadline is None else min(remaining, until_deadline)
+            )
+            with visibility_limit(window):
                 outcome = wait_until(
                     look,
                     what=what,
                     progress=None,
-                    directories=(path.parent,),
+                    directories=directories,
                     view=view,
                     clock=clock,
                     sleep=sleep,
                 )
-            if not outcome.done and digest_of(outcome.value) == digest_of(missing):
+            if not outcome.done and digest_of(outcome.value) == digest:
+                if window < remaining:
+                    raise ReadNotYetVerified(path, digest, first)
                 raise refuse(outcome.value)
         return outcome
 

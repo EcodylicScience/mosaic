@@ -167,6 +167,7 @@ __all__ = [
     "tracked_dataset_dir",
     "EPISODES_PER_DAMAGE",
     "RETENTION_DAYS",
+    "UnverifiedLook",
     "VerifiedFrame",
     "ShownGeneration",
     "ShownSidecar",
@@ -174,6 +175,7 @@ __all__ = [
     "shown_generation",
     "shown_sidecar",
     "unmatched_index_error",
+    "verified_index_look",
     "verified_index_read",
     "verified_index_snapshot",
 ]
@@ -216,11 +218,28 @@ class IndexGenerationStale(RuntimeError):
             record's at the last look: the latest record's base, or an older
             record's digest. ``mosaic runs commit --repair`` publishes the latest
             generation over such a file.
+        path: The file a read waited on, an index or a sidecar, or ``None`` for an
+            error that no single read raised.
+        digest: The digest of the bytes the file held at the last look, or ``None``
+            when the look did not read them.
+        command: The ``mosaic runs commit`` command that takes the index up, as the
+            message names it, or ``None`` for an error that names none.
     """
 
-    def __init__(self, message: str, *, regressed: bool = False) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        regressed: bool = False,
+        path: Path | None = None,
+        digest: str | None = None,
+        command: str | None = None,
+    ) -> None:
         super().__init__(message)
         self.regressed = regressed
+        self.path = path
+        self.digest = digest
+        self.command = command
 
 
 class IndexFenceUnsupported(RuntimeError):
@@ -803,7 +822,8 @@ class ShownSidecar:
             raise ValueError(msg)
         relative = index.relative_to(base_dir).as_posix()
         behind = _SidecarBehind(self.name, record.generation)
-        return IndexGenerationStale(_describe(behind, index, relative))
+        digest = None if self.data is None else content_digest(self.data)
+        return _stale(behind, index, relative, digest, path=base_dir / self.name)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1245,8 +1265,11 @@ class GenerationLedger:
         return written is not None and written < cutoff
 
 
-def _describe(last: object, index: Path, relative: str) -> str:
-    """The cause of a wait that ran out of its limit at the look *last*."""
+def _describe(last: object, index: Path, command: str) -> str:
+    """The cause of a wait that ran out of its limit at the look *last*.
+
+    *command* is the remedy :func:`_remedy_command` gives for the look.
+    """
     match last:
         case _Behind(digest=digest, latest=latest, readable=True, data=data):
             held = "is absent or empty" if not data else f"has the digest {digest}"
@@ -1256,7 +1279,7 @@ def _describe(last: object, index: Path, relative: str) -> str:
                 "fence may have written it: a writer of an older release, a "
                 "hand edit, or a call the generation records do not cover. "
                 "Every commit to the index stops until a person runs "
-                f"`mosaic runs commit -m dataset.yaml --accept-current {relative}`, "
+                f"`{command}`, "
                 "which restores the rows the retained records appended"
             )
         case _Behind(digest=digest, latest=latest):
@@ -1274,7 +1297,8 @@ def _describe(last: object, index: Path, relative: str) -> str:
                 f"generation {latest} was recorded for it and its rename over "
                 "the index has not reached this host. A writer that stopped before "
                 "its rename, or a client's stale cache, leaves it so, and "
-                f"{_repair_command(relative, latest)}"
+                f"`{command}` publishes generation {latest} once its writer is not "
+                "live"
             )
         case _Damaged(kind="regressed", latest=latest, matched=matched):
             held = (
@@ -1283,7 +1307,8 @@ def _describe(last: object, index: Path, relative: str) -> str:
             detail = (
                 f"it holds generation {held} while {latest} is the latest. A late "
                 "rename or a client's stale cache leaves it so, and "
-                f"{_repair_command(relative, latest)}"
+                f"`{command}` publishes generation {latest} once its writer is not "
+                "live"
             )
         case _Damaged(sidecars=names, latest=latest):
             detail = (
@@ -1299,8 +1324,7 @@ def _describe(last: object, index: Path, relative: str) -> str:
             detail = (
                 f"the sidecar {name} does not match the digest that generation "
                 f"{number} records. A hand edit, or a writer of an older release, "
-                "leaves it so, and `mosaic runs commit -m dataset.yaml "
-                f"--accept-current {relative}` records its current digest"
+                f"leaves it so, and `{command}` records its current digest"
             )
         case _:
             detail = "other writers kept taking the next generation number"
@@ -1311,23 +1335,43 @@ def _describe(last: object, index: Path, relative: str) -> str:
     return msg
 
 
-def _repair_command(relative: str, latest: int) -> str:
-    """The repair verb for the index at *relative*, as a refusal names it."""
-    return (
-        f"`mosaic runs commit -m dataset.yaml --repair {relative}` publishes "
-        f"generation {latest} once its writer is not live"
-    )
+def _remedy_command(relative: str, *, regressed: bool) -> str:
+    """The command that takes up the index at *relative*, as a refusal names it.
+
+    ``--repair`` publishes the latest generation over a regressed file, and
+    ``--accept-current`` records any other file as it is.
+    """
+    flag = "--repair" if regressed else "--accept-current"
+    return f"mosaic runs commit -m dataset.yaml {flag} {relative}"
 
 
-def _stale(last: object, index: Path, relative: str) -> IndexGenerationStale:
+def _stale(
+    last: object,
+    index: Path,
+    relative: str,
+    digest: str | None = None,
+    *,
+    path: Path | None = None,
+) -> IndexGenerationStale:
     """The error of a wait that ran out of its limit at the look *last*.
 
     A file that holds an older generation than the latest record's, whether a late
     rename put it back or the latest rename never reached it, is a regression: the
-    repair verb publishes the latest generation over either.
+    repair verb publishes the latest generation over either. *digest* is the digest
+    the file held, when *last* does not carry it, and *path* the file waited on, the
+    index when ``None``.
     """
     regressed = isinstance(last, _Damaged) and last.kind != "sidecars"
-    return IndexGenerationStale(_describe(last, index, relative), regressed=regressed)
+    if isinstance(last, (_Behind, _Damaged)):
+        digest = last.digest
+    command = _remedy_command(relative, regressed=regressed)
+    return IndexGenerationStale(
+        _describe(last, index, command),
+        regressed=regressed,
+        path=index if path is None else path,
+        digest=digest,
+        command=command,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -1862,10 +1906,11 @@ class _Fence[V](_Observer):
 
     def _unreproduced(self, name: str, detail: str) -> IndexGenerationStale:
         """The refusal of a writer whose repair cannot give *name* its recorded digest."""
+        command = _remedy_command(self.relative, regressed=False)
         return IndexGenerationStale(
             f"{detail}. Nothing was written. A hand edit, or a writer of an older "
-            f"release, leaves {name} so, and `mosaic runs commit -m dataset.yaml "
-            f"--accept-current {self.relative}` records its current digest"
+            f"release, leaves {name} so, and `{command}` records its current digest",
+            command=command,
         )
 
     def _write_sidecar(self, name: str, body: bytes) -> bool:
@@ -2272,12 +2317,14 @@ class _Reader(_Observer):
             path.relative_to(base_dir).as_posix() for path in sidecars
         )
         self.clock = clock
+        self.digest: str | None = None
 
     def progress(self) -> int:
         return self.seen
 
     def look(self) -> Observation[_Reading]:
         seen = self.observe(check_sidecars=False, clock=self.clock)
+        self.digest = seen.digest
         if isinstance(seen, _Behind):
             return Observation(seen, False)
         wanted = self.at_least
@@ -2699,7 +2746,57 @@ def verified_index_snapshot(
     last = observed.value
     if isinstance(last, VerifiedFrame):
         return last
-    raise _stale(last, index, reader.relative)
+    raise _stale(last, index, reader.relative, reader.digest)
+
+
+@dataclass(frozen=True, slots=True)
+class UnverifiedLook:
+    """A look of :func:`verified_index_look` that found no acceptable record.
+
+    Attributes:
+        digest: The digest of the bytes the file held.
+        error: The refusal, for a wait that ends at this look past the visibility
+            limit.
+    """
+
+    digest: str
+    error: IndexGenerationStale
+
+
+def verified_index_look(
+    view: SharedView,
+    base_dir: Path,
+    index: Path,
+    *,
+    at_least: int | None = None,
+    clock: Callable[[], float] = boot_seconds,
+) -> Callable[[], Observation[VerifiedFrame | UnverifiedLook]]:
+    """One look of :func:`verified_index_snapshot` at a time, for a caller's own wait.
+
+    Each call looks once, with no wait and no refresh of a directory, and is done
+    when the file holds the digest of a record numbered at least *at_least*, or of
+    the latest record when *at_least* is ``None``. A caller that counts the wait
+    itself refreshes :func:`generation_directory` and the index's directory before
+    each look, and raises the look's ``error`` once its limit has passed. Writes
+    nothing.
+
+    Raises:
+        ValueError: *index* is outside *base_dir*.
+    """
+    reader = _Reader(view, base_dir, index, at_least, (), clock)
+
+    def look() -> Observation[VerifiedFrame | UnverifiedLook]:
+        seen = reader.look()
+        last = seen.value
+        if isinstance(last, VerifiedFrame):
+            return Observation(last, True)
+        digest = reader.digest or content_digest(b"")
+        return Observation(
+            UnverifiedLook(digest, _stale(last, index, reader.relative, digest)),
+            False,
+        )
+
+    return look
 
 
 def verified_index_read(
@@ -2821,4 +2918,4 @@ def unmatched_index_error(
     """
     relative = index.relative_to(base_dir).as_posix()
     behind = _Behind(content_digest(data), latest, readable=True, data=data)
-    return IndexGenerationStale(_describe(behind, index, relative))
+    return _stale(behind, index, relative)

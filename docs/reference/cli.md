@@ -1665,6 +1665,19 @@ visibility limit, for each batch's commit to finish and for this host to see
 its rows, and refuses with ``parent_uncommitted`` when the commit failed or
 stays invisible. A name in it that is no batch exits 2.
 
+An index whose file matches no visible generation record is waited for until the
+visibility limit has passed since its first sight, and then refused with
+``index_unverified`` and exit 65, naming ``mosaic runs commit --accept-current``,
+or ``--repair`` for a file that holds an older generation. ``--deadline`` ends
+that wait, and the wait for a parent's generation, sooner: the command exits 75
+with status ``not_yet_verified``, naming the index, the digest of the bytes its
+file holds and their first sight on this host's boot clock with the boot's id. A
+caller that runs the command again passes these as ``--unverified-since``,
+``--unverified-digest`` and ``--boot-id``, and the limit of a wait on those bytes
+counts from that first sight; other bytes start their own count. Once it has
+passed, a parent's generation is refused with ``parent_uncommitted``. A first
+sight of another boot is ignored.
+
 **Usage**:
 
 ```console
@@ -1677,6 +1690,10 @@ $ mosaic pipeline input-size [OPTIONS]
 * `--request <str>`: Which submission the step belongs to.  [required]
 * `--step <str>`: Which step of its recipe.  [required]
 * `--json`: Emit as a JSON object.
+* `--deadline <float range>`: Seconds from the start after which a read that still waits for a generation record, of its index or of a parent's commit, exits 75 with status not_yet_verified.  [x>=0.0]
+* `--unverified-since <float range>`: When an earlier run first saw the bytes of --unverified-digest, on this host's boot clock, as its not_yet_verified report gave it. Requires --unverified-digest and --boot-id.  [x>=0.0]
+* `--unverified-digest <str>`: The digest the --unverified-since time belongs to, as the not_yet_verified report gave it. The time counts only for a file that holds these bytes, and other bytes start their own count. Requires --unverified-since.
+* `--boot-id <str>`: The boot the --unverified-since time was read on. A time from another boot is ignored, and the wait counts from this run's first sight.
 * `--help`: Show this message and exit.
 
 ### `mosaic pipeline settle`
@@ -1703,9 +1720,16 @@ visibility limit, for each batch's commit to finish and for this host to see
 its rows, and refuses with ``parent_uncommitted`` when the commit failed or
 stays invisible. A name in it that is no batch exits 2.
 
+``--deadline``, ``--unverified-since``, ``--unverified-digest`` and ``--boot-id``
+bound the wait for an index that matches no visible generation record and the
+wait for a parent's generation, as for ``input-size``, and a wait that reaches the
+deadline settles nothing. A wait that reaches the visibility limit refuses with
+``index_unverified``, or ``parent_uncommitted`` for a parent's generation.
+
 Exit status is 0 whenever the report is printed, 65 when the size read
-refuses, 130 when a signal cancels it, 2 for a name in ``MOSAIC_AFTER_BATCHES``
-that is no batch and 1 for an unknown request or step.
+refuses, 75 when a read still waits at the deadline, 130 when a signal cancels
+it, 2 for a name in ``MOSAIC_AFTER_BATCHES`` that is no batch or a first sight
+without its digest or boot, and 1 for an unknown request or step.
 
 **Usage**:
 
@@ -1720,6 +1744,10 @@ $ mosaic pipeline settle [OPTIONS]
 * `--step <str>`: Which step of its recipe.  [required]
 * `--owner <str>`: Recorded on the attempt.
 * `--json`: Emit as a JSON object.
+* `--deadline <float range>`: Seconds from the start after which a read that still waits for a generation record, of its index or of a parent's commit, exits 75 with status not_yet_verified.  [x>=0.0]
+* `--unverified-since <float range>`: When an earlier run first saw the bytes of --unverified-digest, on this host's boot clock, as its not_yet_verified report gave it. Requires --unverified-digest and --boot-id.  [x>=0.0]
+* `--unverified-digest <str>`: The digest the --unverified-since time belongs to, as the not_yet_verified report gave it. The time counts only for a file that holds these bytes, and other bytes start their own count. Requires --unverified-since.
+* `--boot-id <str>`: The boot the --unverified-since time was read on. A time from another boot is ignored, and the wait counts from this run's first sight.
 * `--help`: Show this message and exit.
 
 ### `mosaic pipeline score`
