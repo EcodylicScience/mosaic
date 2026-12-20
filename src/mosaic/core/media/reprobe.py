@@ -37,7 +37,6 @@ recorded when it was written.
 
 from __future__ import annotations
 
-import csv
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -46,7 +45,7 @@ from typing import TYPE_CHECKING
 from mosaic_media import MediaProbeError
 
 from mosaic.core.helpers import to_safe_name
-from mosaic.core.pipeline.index_commit import IndexBuild
+from mosaic.core.pipeline.index_commit import IndexBuild, read_index_frame
 from mosaic.core.pipeline.index_csv import index_records
 from mosaic.core.pipeline.media_index import (
     frame_from_rows,
@@ -411,10 +410,8 @@ def _rebuilds_facts(row: Mapping[str, object], change: IdentityChange) -> bool:
 
 
 def _header_columns(index_path: Path) -> list[str]:
-    """The file's real header line, before any widening."""
-    no_header: list[str] = []
-    with index_path.open(newline="") as handle:
-        return next(csv.reader(handle), no_header)
+    """The index's real header, before any widening, as the verified view reads it."""
+    return [str(column) for column in read_index_frame(index_path).columns]
 
 
 def _read_widened_media_index(index_path: Path) -> MediaIndex:

@@ -134,5 +134,10 @@ CONTRIBUTING.md gives the conditions of `test_suite_layout.py` and
   `core/pipeline/generations.py`, that its allow-list does not list by module,
   function, callee and target with its count, or a listed call that is gone or occurs
   a different number of times.
+- `test_index_reads_through_view.py`: a call outside `core/pipeline/verified_view.py`
+  that reads a file whose path derives from an index name (a pandas, polars or
+  pyarrow reader, `open`, `Path.read_text`, `Path.read_bytes`, `csv.reader` over an
+  opened index, or a read through a shared-file view) that its allow-list does not
+  list by module, function, kind and target, or a listed read that is gone.
 - `test_storage_name_marker.py`: a feature slug or a literal input name that contains
   `~`, the shortened storage-name marker.

@@ -18,6 +18,7 @@ import pytest
 from mosaic.core.dataset import Dataset
 from mosaic.core.entry import Entry
 from mosaic.core.label_converter import LABEL_CONVERTERS
+from mosaic.core.media.reprobe import ReprobeReport, reprobe_media
 from mosaic.core.pipeline.entry_keys import index_entries
 from mosaic.core.pipeline.generations import GenerationBuild
 from mosaic.core.pipeline.index import feature_index, feature_rows
@@ -145,6 +146,23 @@ def _routed_sequences(ds: Dataset) -> list[str]:
     return sequences_of(derivatives)
 
 
+def _reprobed(ds: Dataset) -> ReprobeReport:
+    """A dry-run re-probe of the originals index, leaving the rows of missing media alone."""
+    index = _originals(ds)
+    return reprobe_media(
+        index,
+        derivative_index_path=None,
+        media_raw_root=index.parent,
+        base_directory=ds.base_dir,
+        apply=False,
+        skip_unreadable=True,
+    )
+
+
+def _reprobed_sequences(ds: Dataset) -> list[str]:
+    return sorted(Path(missing).stem for missing in _reprobed(ds).missing)
+
+
 def _entries(ds: Dataset, path: Path) -> list[str]:
     return sorted(sequence for _group, sequence in index_entries(path))
 
@@ -217,6 +235,11 @@ READERS: Final = (
         lambda ds: _routed_sequences(ds),
     ),
     Reader(
+        "reprobe-media",
+        _originals,
+        _reprobed_sequences,
+    ),
+    Reader(
         "entry-keys",
         _media,
         lambda ds: _entries(ds, _media(ds)),
@@ -236,6 +259,22 @@ def test_a_regressed_index_reads_the_verified_frame(
     regress(ds, reader.index(ds))
 
     assert reader.read(ds) == list(NEWER)
+
+
+def test_a_regressed_media_index_gives_a_reprobe_the_verified_header(
+    ds: Dataset,
+) -> None:
+    older = {"group": "", "sequence": "a", "abs_path": "gone/a.mp4"}
+    newer = {**older, "sequence": "b", "abs_path": "gone/b.mp4", "video_uuid": "u"}
+    regress_cells(ds.base_dir, _originals(ds), [older], [newer])
+    assert (
+        "video_uuid" not in _originals(ds).read_text(encoding="utf-8").splitlines()[0]
+    )
+
+    report = _reprobed(ds)
+
+    assert report.rows_total == len(NEWER)
+    assert "video_uuid" not in report.schema_columns_added
 
 
 def test_a_regressed_tracks_index_gives_the_verified_entry_universe(
