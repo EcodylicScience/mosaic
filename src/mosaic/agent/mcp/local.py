@@ -193,8 +193,10 @@ class _Served:
         uuid: The manifest's ``uuid``.
         manifest: The manifest file.
         dataset: The dataset, opened once.
-        lock: Held while an inventory cache is read or refreshed. A cache is
-            not thread-safe.
+        cache_lock: Held while *cache* is read or refreshed. A cache is not
+            thread-safe.
+        shown_lock: Held while *shown* is read or refreshed, so a tool showing
+            the dataset never waits on a plan's verified reads.
         cache: The dataset's inventory that a tool planning work reads, built on
             first use from verified reads.
         shown: The dataset's inventory that the tools showing it read, built on
@@ -205,7 +207,8 @@ class _Served:
     uuid: str
     manifest: Path
     dataset: Dataset
-    lock: threading.Lock = field(default_factory=threading.Lock)
+    cache_lock: threading.Lock = field(default_factory=threading.Lock)
+    shown_lock: threading.Lock = field(default_factory=threading.Lock)
     cache: InventoryCache | None = None
     shown: InventoryCache | None = None
 
@@ -564,7 +567,7 @@ class LocalBackend:
         from mosaic.core.dataset_summary import dataset_summary
 
         held = self._dataset(args.dataset)
-        with held.lock:
+        with held.shown_lock:
             found = self._inventory(held, shown=True).get()
         # Opened again so that the manifest fields are those on disk now.
         return dataset_summary(
@@ -661,7 +664,7 @@ class LocalBackend:
         detailed = whole or args.ref is not None
 
         held = self._dataset(args.dataset)
-        with held.lock:
+        with held.shown_lock:
             found = self._inventory(held, shown=True).get()
         return inventory_wire(
             held.dataset,
@@ -1001,7 +1004,7 @@ class LocalBackend:
         tags = _tag_table(dataset, args.entries, args.step_entries)
         scope = _scope(dataset, args.entries, tags)
         step_scopes = _step_scopes(dataset, args.step_entries, tags)
-        with held.lock:
+        with held.cache_lock:
             # A read, so it needs no --allow-cleanup. Planned with the binds, as
             # the submission plans, so its fingerprint is the submission's.
             plan = plan_with_cleanup(
@@ -1081,7 +1084,7 @@ class LocalBackend:
         tag_revision = None if tags is None else tags.ref
         narrowing = _scope(dataset, args.entries, tags) or Scope()
         step_scopes = _step_scopes(dataset, args.step_entries, tags)
-        with held.lock:
+        with held.cache_lock:
             cache = self._inventory(held)
             # Planned with the submission's binds, as submit_request plans.
             plan = plan_with_cleanup(
@@ -1654,7 +1657,7 @@ class LocalBackend:
         from mosaic.core.dataset import open_dataset
 
         dataset = open_dataset(held.manifest, ensure_roots=False)
-        with held.lock:
+        with held.cache_lock, held.shown_lock:
             held.dataset = dataset
             held.cache = None
             held.shown = None
@@ -1687,7 +1690,7 @@ class LocalBackend:
         return dataset
 
     def _inventory(self, held: _Served, *, shown: bool = False) -> InventoryCache:
-        """Return *held*'s inventory cache, refreshed. Call with ``held.lock`` held.
+        """Return *held*'s inventory cache, refreshed. Hold that cache's lock.
 
         A tool that plans work reads the cache of verified reads. A tool that only
         shows the dataset passes ``shown=True`` and reads a cache of its own, so

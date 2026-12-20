@@ -33,6 +33,7 @@ from mosaic.core.entry import validate_entry_name
 from mosaic.core.json_value import JsonValue
 from mosaic.core.pipeline._utils import atomic_write
 from mosaic.core.pipeline.index_stamp import FileStamp, file_stamp
+from mosaic.core.pipeline.verified_view import ReadMode, read_mode
 from mosaic.core.pipeline.file_digest import MODEL_DIGEST_HEX, file_digest
 from mosaic.core.pipeline.index_commit import (
     IndexBuild,
@@ -1182,7 +1183,7 @@ type _RevisionKey = tuple[str, tuple[Path, ...], tuple[str, str, int | None]]
 
 @dataclass(frozen=True, slots=True)
 class _CachedRevision:
-    index_stamps: tuple[FileStamp, ...]
+    index_stamps: tuple[tuple[FileStamp, ReadMode], ...]
     payload: Path | None
     payload_stamp: FileStamp
     value: object | None
@@ -1203,8 +1204,9 @@ def cached_series_revision[T](
 
     The value is held per process, keyed by the series, the revision named and the
     stamps (modification time, size and inode) of the series index of *ds* and of
-    each dataset it links, and of the payload read. A read writes nothing and takes
-    no lock of the dataset.
+    each dataset it links, with the mode the context reads each in
+    (:func:`~mosaic.core.pipeline.verified_view.read_mode`), and of the payload
+    read. A read writes nothing and takes no lock of the dataset.
 
     Args:
         ds: The dataset whose *series* is read.
@@ -1235,7 +1237,7 @@ def cached_series_revision[T](
     )
     key: _RevisionKey = (series, indexes, named)
     with _REVISION_CACHE_LOCK:
-        stamps = tuple(file_stamp(path) for path in indexes)
+        stamps = tuple((file_stamp(path), read_mode(path)) for path in indexes)
         cached = _REVISION_CACHE.get(key)
         if (
             cached is not None

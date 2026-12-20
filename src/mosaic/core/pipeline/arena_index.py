@@ -46,6 +46,7 @@ from mosaic.core.pipeline.index_csv import (
 from mosaic.core.pipeline.row_families import register_row_family
 from mosaic.core.pipeline.index_lock import index_lock
 from mosaic.core.pipeline.index_stamp import FileStamp, file_stamp
+from mosaic.core.pipeline.verified_view import ReadMode, read_mode
 from mosaic.core.pipeline.sequence_index import (
     compositions_within,
     read_entry_compositions,
@@ -490,7 +491,7 @@ def read_arena_lookup(ds: Dataset) -> ArenaLookup:
 
 @dataclass(frozen=True, slots=True)
 class _CachedLookup:
-    stamps: tuple[FileStamp, FileStamp]
+    stamps: tuple[FileStamp, FileStamp, ReadMode, ReadMode]
     lookup: ArenaLookup
 
 
@@ -505,7 +506,9 @@ def cached_arena_lookup(ds: Dataset) -> ArenaLookup:
 
     The lookup is held per process, keyed by the arenas index and the media
     index (:meth:`Dataset.read_media_index`), beside each file's modification
-    time, size and inode. A dataset without an arenas root reads nothing.
+    time, size and inode and the mode the context reads it in
+    (:func:`~mosaic.core.pipeline.verified_view.read_mode`). A dataset without an
+    arenas root reads nothing.
     """
     if not ds.has_root(ARENAS_ROOT):
         return ArenaLookup(rows={}, cameras={})
@@ -513,7 +516,12 @@ def cached_arena_lookup(ds: Dataset) -> ArenaLookup:
     media = ds.get_root(media_root) / "index.csv" if ds.has_root(media_root) else None
     key = (arena_index_path(ds), media)
     with _CACHE_LOCK:
-        stamps = (file_stamp(key[0]), file_stamp(media))
+        stamps = (
+            file_stamp(key[0]),
+            file_stamp(media),
+            read_mode(key[0]),
+            read_mode(media),
+        )
         cached = ARENA_LOOKUP_CACHE.get(key)
         if cached is not None and cached.stamps == stamps:
             return cached.lookup

@@ -9,10 +9,11 @@ refuses with ``IndexGenerationStale`` once the visibility limit passes.
 from __future__ import annotations
 
 import json
+import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Final
+from typing import Final, NoReturn
 
 import pytest
 from typer.testing import CliRunner
@@ -21,8 +22,11 @@ from mosaic.agent.mcp.local import LocalBackend
 from mosaic.agent.mcp.resources import RESOURCES
 from mosaic.agent.mcp.spec import call_tool
 from mosaic.cli import app
+from mosaic.core.arenas import Arena, ArenaLayout, Rect
 from mosaic.core.dataset import Dataset
-from mosaic.core.pipeline.graph import run_pipeline
+from mosaic.core.pipeline.arena_index import arena_index_path
+from mosaic.core.pipeline import graph
+from mosaic.core.pipeline.graph import Recipe, run_pipeline
 from mosaic.core.pipeline.generations import (
     GenerationBuild,
     IndexGenerationStale,
@@ -35,6 +39,7 @@ from mosaic.core.pipeline.models import model_index_path, model_run_root
 from mosaic.core.pipeline.refusal import REFUSED_EXIT_CODE
 from mosaic.core.pipeline.tracks_index import tracks_index_path
 from mosaic.core.pipeline.visibility import OS_VIEW, VISIBILITY_LIMIT_VARIABLE
+from mosaic.core.regions import CircleShape, Roi
 from tests.helpers import (
     MediaClip,
     RecordingStarter,
@@ -344,3 +349,112 @@ def test_the_params_resource_reads_a_sidecar_that_its_record_does_not_match_at_o
     )
 
     assert json.loads(read.text)["state"] == "present"
+
+
+ROI_RECIPE: Final = Recipe.model_validate(
+    {
+        "schema_version": 1,
+        "name": "roi",
+        "steps": [
+            {
+                "id": "roi",
+                "type": "feature",
+                "feature": "roi-occupancy",
+                "inputs": ["tracks"],
+                "params": {
+                    "rois": [
+                        Roi(
+                            name="center",
+                            shape=CircleShape(cx=0.0, cy=0.0, r=0.5),
+                            placement="arena",
+                        ).model_dump(mode="json")
+                    ],
+                    "center_distance": True,
+                },
+            }
+        ],
+    }
+)
+"""One step that reads the arena layouts."""
+
+
+def test_a_planning_tool_after_a_display_tool_refuses_a_changed_arenas_index(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    add_tracks_variant(ds, VARIANT, "seq_a", "seq_b", std_format="mosaic_v1")
+    tank = ArenaLayout(
+        width=400,
+        height=300,
+        arenas=(
+            Arena(
+                name="tank",
+                region=Rect(x0=0, y0=0, x1=400, y1=300),
+                boundary=CircleShape(cx=200.0, cy=150.0, r=100.0),
+            ),
+        ),
+    )
+    for sequence in ("seq_a", "seq_b"):
+        _ = ds.set_arena_layout(tank, group="", sequence=sequence)
+    _ = run_pipeline(ds, ROI_RECIPE)
+    _commit_and_change(ds, arena_index_path(ds))
+    uuid = _uuid(ds)
+    backend = _backend(ds)
+    shown = call_tool(
+        backend,
+        "get_inventory",
+        {"dataset": uuid, "kinds": ["feature"], "status_not": []},
+    )
+    monkeypatch.setenv(VISIBILITY_LIMIT_VARIABLE, str(SHORT_LIMIT))
+
+    assert "roi-occupancy" in json.dumps(shown.model_dump(mode="json"))
+    with pytest.raises(IndexGenerationStale):
+        _ = call_tool(
+            backend,
+            "plan_recipe",
+            {"dataset": uuid, "recipe": ROI_RECIPE.model_dump(mode="json")},
+        )
+
+
+def test_a_display_tool_does_not_wait_on_a_planning_tool(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    add_tracks_variant(ds, VARIANT, "seq_a", std_format="mosaic_v1")
+    uuid = _uuid(ds)
+    backend = _backend(ds)
+    planning = threading.Event()
+    release = threading.Event()
+
+    def blocked(*args: object, **kwargs: object) -> NoReturn:
+        planning.set()
+        _ = release.wait(FAST)
+        raise RuntimeError("released")
+
+    def plan() -> None:
+        try:
+            _ = call_tool(
+                backend,
+                "plan_recipe",
+                {"dataset": uuid, "recipe": speed_recipe().model_dump(mode="json")},
+            )
+        except RuntimeError:
+            pass
+
+    monkeypatch.setattr(graph, "plan_with_cleanup", blocked)
+    planner = threading.Thread(target=plan, daemon=True)
+    planner.start()
+    try:
+        assert planning.wait(FAST)
+        started = time.monotonic()
+        _ = call_tool(
+            backend,
+            "get_inventory",
+            {"dataset": uuid, "kinds": ["tracks-variant"], "status_not": []},
+        )
+        waited = time.monotonic() - started
+    finally:
+        release.set()
+        planner.join(FAST)
+
+    assert waited < FAST / 2

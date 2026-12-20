@@ -383,8 +383,8 @@ def scratch_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return scratch
 
 
-def copy_directory_of(pool: EntryPool[str, list[str]], scratch: Path) -> Path:
-    """The one directory that *pool* has made under *scratch* after a submit."""
+def copy_directory_of(scratch: Path) -> Path:
+    """The one directory that a pool has made under *scratch* after a submit."""
     (directory,) = scratch.iterdir()
     return directory
 
@@ -396,7 +396,7 @@ def test_a_process_pool_keeps_its_private_copies_in_a_directory_only_its_owner_e
     pool = pool_of(Heard(), 2, "process")
 
     pool.submit("only", read_sequences, dataset_ref(parent.ds, "process"))
-    directory = copy_directory_of(pool, scratch)
+    directory = copy_directory_of(scratch)
     mode = stat.S_IMODE(directory.stat().st_mode)
     pool.finish()
     pool.close()
@@ -413,7 +413,7 @@ def test_pools_of_one_host_and_namespace_name_their_directories_by_one_token(
     for _ in range(2):
         pool = pool_of(Heard(), 2, "process")
         pool.submit("only", read_sequences, dataset_ref(parent.ds, "process"))
-        tokens.append(copy_directory_of(pool, scratch).name.split("-")[2])
+        tokens.append(copy_directory_of(scratch).name.split("-")[2])
         pool.finish()
         pool.close()
 
@@ -426,7 +426,7 @@ def test_a_new_process_pool_removes_the_directories_of_processes_that_ended(
     scratch = scratch_directory(tmp_path, monkeypatch)
     first = pool_of(Heard(), 2, "process")
     first.submit("only", read_sequences, dataset_ref(parent.ds, "process"))
-    token = copy_directory_of(first, scratch).name.split("-")[2]
+    token = copy_directory_of(scratch).name.split("-")[2]
     first.finish()
     first.close()
     ended = subprocess.run(

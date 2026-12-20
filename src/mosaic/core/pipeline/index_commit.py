@@ -128,7 +128,7 @@ from .rows_file import (
     with_index,
 )
 from .sidecar_rules import SIDECAR_RULES
-from .verified_view import process_view
+from .verified_view import ReadMode, process_view, read_mode
 from .visibility import OS_VIEW, resolved_path
 
 ROWS_BATCH_VARIABLE: Final = "MOSAIC_ROWS_BATCH"
@@ -500,7 +500,9 @@ class _Merged:
     over, and is reused while the file is as it was. A merge over a verified read
     is kept with that ``committed`` frame, and is reused only for a verified read of
     the same rows. A record written since is applied to the kept rows alone, so a
-    process that records many changes applies each of them once.
+    process that records many changes applies each of them once. A merge is kept
+    apart for each mode of reading the index
+    (:func:`~mosaic.core.pipeline.verified_view.read_mode`).
     """
 
     stamp: FileStamp
@@ -509,7 +511,7 @@ class _Merged:
     frame: pd.DataFrame
 
 
-_merged: dict[tuple[Path, bool], _Merged] = {}
+_merged: dict[tuple[Path, bool, ReadMode], _Merged] = {}
 
 
 def hold_pending(
@@ -631,7 +633,7 @@ def overlaid_index(path: Path, *, verified: bool = False) -> pd.DataFrame | None
     records = pending_records(path)
     if not records:
         return None
-    key = (resolved_path(path), verified)
+    key = (resolved_path(path), verified, read_mode(path))
     stamp = None if verified else file_stamp(path)
     committed = read_committed_index(path) if verified else None
     held = _merged.get(key)

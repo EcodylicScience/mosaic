@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING
 from mosaic.core.entry import Entry
 from mosaic.core.helpers import make_entry_key
 from mosaic.core.pipeline.dataset_indexes import feature_storages, label_kinds
+from mosaic.core.pipeline.generations import IndexGenerationStale
 from mosaic.core.pipeline.identity_scheme import (
     read_identity_scheme,
     summary_join_pending,
@@ -39,6 +40,7 @@ from mosaic.core.pipeline.index import (
 from mosaic.core.pipeline.labels_index import labels_index_path, read_labels_index
 from mosaic.core.pipeline.index_csv import index_records
 from mosaic.core.pipeline.parquet_reader import ParquetFooterMemo
+from mosaic.core.pipeline.verified_view import ReadNotYetVerified
 from mosaic.core.pipeline.tracks_index import (
     frame_axis_findings,
     media_drift,
@@ -900,10 +902,18 @@ def _held_records(
     costs its kind, never the whole answer, because an inventory that raises on
     one malformed tracker root tells a user nothing about the rest of their
     dataset, and a library's series index reaches into other datasets. A linked
-    dataset's failure costs its records alone.
+    dataset's failure costs its records alone. A read of an index that waits for its
+    record and refuses, or reaches the deadline of a bounded read, raises from every
+    builder: an inventory without that kind would decide as if it had no outputs.
 
     Returns:
         The records, or ``None`` when the own dataset's builder failed.
+
+    Raises:
+        IndexGenerationStale: An index read matched no record within the visibility
+            limit.
+        ReadNotYetVerified: Inside a bounded read, an index read still waited at the
+            deadline.
     """
     guarded = kind not in _CORE_BUILDERS
     held: list[tuple[str, Sequence[AnyRecord]]] = []
@@ -913,6 +923,8 @@ def _held_records(
             continue
         try:
             held.append((link_id, build(dataset, asked, reader)))
+        except (IndexGenerationStale, ReadNotYetVerified):
+            raise
         except Exception as exc:
             if not link_id:
                 errors.append(f"{kind}: {exc}")

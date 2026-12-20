@@ -45,6 +45,10 @@ has verified, the frame, the generation and the digest, and reads that index thr
   frame, whatever the file shows and however new a retained record is, so a worker
   and the process that verified the frame read one generation.
 
+- :func:`read_mode` names how the current context reads an index. A process cache
+  of index reads keys on it beside the file's stamp, so a frame read for display or
+  inside a pin is never served to a read in another mode.
+
 A read writes nothing and never repairs an index.
 """
 
@@ -69,6 +73,7 @@ from .generations import (
     boot_seconds,
     content_digest,
     generation_directory,
+    record_present,
     shown_generation,
     shown_sidecar,
     tracked_dataset_dir,
@@ -98,6 +103,7 @@ __all__ = [
     "bounded_reads",
     "display_reads",
     "process_view",
+    "read_mode",
 ]
 
 _DISPLAY: Final = ContextVar("verified_view_display", default=False)
@@ -691,7 +697,13 @@ class VerifiedView:
         shown = shown_generation(view, root, path, digest, records=records)
         if shown.latest < 0:
             return Observation(index_frame_from_bytes(data), True)
-        if held is not None and shown.latest < held.generation:
+        if (
+            held is not None
+            and shown.latest < held.generation
+            and not record_present(view, root, path, held.generation)
+        ):
+            # Records are written once, so a held generation whose record is gone
+            # belongs to a dataset made again. A listing behind it only lags.
             self._forget(path)
             held = None
         record = shown.record
@@ -749,6 +761,28 @@ def _pinned_frame(path: Path) -> _Held | None:
     pinned = _PINNED.get()
     shipped = None if pinned is None else pinned.get(resolved_path(path))
     return None if shipped is None else _loaded(shipped)
+
+
+type ReadMode = tuple[bool, str | None]
+"""Whether the context reads for display, and the digest of the frame it pins."""
+
+
+def read_mode(path: Path | None) -> ReadMode:
+    """How the current context reads the index at *path*, for the key of a cache.
+
+    A read for display, and a read inside :meth:`ViewShipment.pinned`, can return
+    other rows than a verified read of a file with the same stamp. A cache of what
+    was read from the file keys on this beside the stamp.
+
+    Returns:
+        Whether the context is inside :func:`display_reads`, and the digest of the
+        frame the context pins for *path*, or ``None`` when it pins none.
+    """
+    pinned = _PINNED.get()
+    shipped = (
+        None if pinned is None or path is None else pinned.get(resolved_path(path))
+    )
+    return (_DISPLAY.get(), None if shipped is None else shipped.digest)
 
 
 def _shipped(path: Path, held: _Held, copies: Callable[[], Path] | None) -> _Shipped:

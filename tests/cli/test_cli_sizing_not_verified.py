@@ -37,7 +37,10 @@ from mosaic.core.pipeline.refusal import REFUSED_EXIT_CODE
 from mosaic.core.pipeline.tracks_index import tracks_index_path
 from mosaic.core.pipeline.verified_view import VerifiedView
 from mosaic.core.pipeline.visibility import OS_VIEW, VISIBILITY_LIMIT_VARIABLE
+from mosaic.tracking.common.index import tracker_index_path
+from mosaic.tracking.inventory import register_inventory_contributors
 from tests.helpers import (
+    AddingCells,
     SteppedClock,
     add_tracks_variant,
     chain_recipe,
@@ -55,6 +58,7 @@ LIMIT: Final = 20.0
 DEADLINE: Final = 0.5
 NOT_YET_VERIFIED_EXIT_CODE: Final = 75
 VERBS: Final = ("input-size", "settle")
+TRACKER_RUN: Final = "trex.0.1-aaaaaaaaaa"
 
 runner = CliRunner()
 
@@ -367,3 +371,23 @@ def test_without_the_options_a_verified_read_reports_as_before(
 
     assert plain == bounded
     assert plain["entries"] == 2
+
+
+@pytest.mark.parametrize("verb", VERBS)
+def test_an_unmatched_tracker_run_index_exits_not_yet_verified(
+    verb: str, tracked: Dataset, request_of: Request, invoke: Invoke
+) -> None:
+    register_inventory_contributors()
+    index = tracker_index_path(tracked, "trex")
+    row = {"run_id": TRACKER_RUN, "group": "", "sequence": "seq_a"}
+    _ = commit_over(
+        OS_VIEW, tracked.base_dir, index, AddingCells([row]), SteppedClock()
+    )
+    data = index.read_bytes() + b"\n"
+    replace_file(index, data)
+
+    result = invoke(verb, tracked, request_of, "--deadline", str(DEADLINE))
+
+    payload = _not_yet_verified(result)
+    assert payload["index"] == index.relative_to(tracked.base_dir).as_posix()
+    assert payload["digest"] == content_digest(data)

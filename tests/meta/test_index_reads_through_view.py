@@ -71,6 +71,10 @@ ROOT: Final = Path(mosaic.__file__).parent
 
 VIEW_MODULE: Final = "core/pipeline/verified_view.py"
 """The module that holds the view, which reads the file itself."""
+VIEW_NAMES: Final = frozenset({"view", "verified_view"})
+"""The names that hold a verified view, or the view's module, at a call of it."""
+VIEW_ATTRIBUTES: Final = frozenset({"view", "_view"})
+"""The attributes that hold a verified view at a call of it."""
 
 INDEX_LITERAL: Final = re.compile(r"index[^/\\]*\.csv\Z", re.IGNORECASE)
 INDEX_NAME: Final = re.compile(r"\w*index\w*_(path|csv|file|filename)\Z", re.IGNORECASE)
@@ -464,8 +468,7 @@ def _helpers_of(
     """The functions that read a parameter, by bare name, one level deep.
 
     A parameter counts when treating it as an index path adds a read to the body of its
-    function. A call of a name that the view's own module defines is no read of its
-    argument, whichever function bears the name, as it is the way to read an index.
+    function.
     """
     found: dict[str, list[Helper]] = {}
     for tree in trees.values():
@@ -521,16 +524,39 @@ def _functions_named_in(tree: ast.AST | None) -> frozenset[str]:
     return frozenset(function.name for function, _owner in _methods_of(tree))
 
 
+def _is_the_view(node: ast.expr) -> bool:
+    """Whether *node* is a verified view or the view's module.
+
+    A view is ``process_view()``, a name ``view``, an attribute ``view`` or ``_view``,
+    or a choice between two views. The module is the name ``verified_view``.
+    """
+    if isinstance(node, ast.Call):
+        return _name_of(node.func) == "process_view"
+    if isinstance(node, ast.Name):
+        return node.id in VIEW_NAMES
+    if isinstance(node, ast.Attribute):
+        return node.attr in VIEW_ATTRIBUTES
+    if isinstance(node, ast.IfExp):
+        return _is_the_view(node.body) and _is_the_view(node.orelse)
+    return False
+
+
 def _helper_read(
     node: ast.Call, facts: Facts, local: frozenset[str]
 ) -> tuple[str, ast.expr] | None:
     """The kind and index path of a call that hands an index to a function that reads it.
 
-    A name that the view's module defines is no helper, whoever else defines it: a call
-    of it is the way to read an index.
+    A call of a name that the view's module defines, made on a verified view or through
+    the view's module, is no helper: it is the way to read an index. A call of the same
+    name on another receiver, or a bare one, is a helper like any other.
     """
     name = _name_of(node.func)
-    if name in facts.view_functions:
+    function = node.func
+    if (
+        name in facts.view_functions
+        and isinstance(function, ast.Attribute)
+        and _is_the_view(function.value)
+    ):
         return None
     for helper in facts.helpers.get(name or "", ()):
         argument = _keyword(node, helper.parameter)
@@ -913,7 +939,7 @@ def test_a_function_of_the_view_module_is_no_helper() -> None:
     assert found == []
 
 
-def test_a_name_the_view_module_defines_is_no_helper_whoever_else_defines_it() -> None:
+def test_a_call_on_a_view_is_no_helper_whoever_else_defines_its_name() -> None:
     view = "def read(view, path):\n    return read_visible(view, path)\n"
     other = "def read(name):\n    return (base_dir / name).read_bytes()\n"
     found = reads_in(
@@ -926,6 +952,45 @@ def test_a_name_the_view_module_defines_is_no_helper_whoever_else_defines_it() -
         }
     )
     assert found == []
+
+
+def test_a_call_through_the_view_module_is_no_helper() -> None:
+    view = "def read(view, path):\n    return read_visible(view, path)\n"
+    found = reads_in(
+        {
+            VIEW_MODULE: view,
+            "scratch/planted.py": (
+                "from mosaic.core.pipeline import verified_view\n"
+                "def load(root):\n"
+                '    return verified_view.read(None, root / "index.csv")\n'
+                "def through(root):\n"
+                '    return process_view().read(root / "index.csv")\n'
+            ),
+        }
+    )
+    assert found == []
+
+
+def test_a_bare_call_of_a_name_the_view_module_defines_is_a_helper_elsewhere() -> None:
+    view = "def read(view, path):\n    return read_visible(view, path)\n"
+    other = "def read(path):\n    return path.read_bytes()\n"
+    found = reads_in(
+        {
+            VIEW_MODULE: view,
+            "scratch/other.py": other,
+            "scratch/planted.py": (
+                "from other import read\n"
+                "def load(root):\n"
+                '    return read(root / "index.csv")\n'
+                "def held(store, root):\n"
+                '    return store.read(root / "index.csv")\n'
+            ),
+        }
+    )
+    assert [(read.module, read.function) for read in found] == [
+        ("scratch/planted.py", "load"),
+        ("scratch/planted.py", "held"),
+    ]
 
 
 def test_a_parameter_named_index_is_an_index_when_annotated_as_a_path() -> None:

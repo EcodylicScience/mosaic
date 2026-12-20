@@ -371,5 +371,6 @@ def show_arenas(
             names = ", ".join(roi.name for roi in arena.rois)
             regions = f", rois {names}" if names else ""
             typer.echo(
-                f"  {ordinal:>3} {arena.name:<12} {rect}{limit}{excluded}{wall}{regions}"
+                f"  {ordinal:>3} {arena.name:<12} {rect}"
+                f"{limit}{excluded}{wall}{regions}"
             )

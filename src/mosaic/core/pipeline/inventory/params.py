@@ -694,7 +694,7 @@ def read_run_report(run_root: Path, file_name: str) -> JsonValue | None:
 def read_run_params(
     run_root: Path, *, view: VerifiedView | None = None
 ) -> RunParamsRead:
-    """Read ``<run_root>/params.json``. Never raises.
+    """Read ``<run_root>/params.json``.
 
     A block the model cannot read is dropped and the rest is returned, because
     the two provenance walks this reader replaced only ever looked at
@@ -718,6 +718,12 @@ def read_run_params(
         read, one that was never written, and one that could not be parsed at
         all -- which now means only a document that is not a mapping, or one
         that differs from its generation record.
+
+    Raises:
+        ReadNotYetVerified: Inside
+            :func:`~mosaic.core.pipeline.verified_view.bounded_reads`, the sidecar
+            still differed from its record at the deadline, before the visibility
+            limit passed. Nothing else raises.
     """
     path = run_root / RUN_PARAMS_NAME
     index = feature_index_path(features_roots(run_root), run_root.parent.name)

@@ -25,12 +25,15 @@ from mosaic.core.pipeline.models import (
     model_run_root,
 )
 from mosaic.core.pipeline.ops import run_op
+from mosaic.core.pipeline.generations import IndexGenerationStale
+from mosaic.core.pipeline.graph import plan_pipeline
 from mosaic.core.pipeline.visibility import OS_VIEW, VISIBILITY_LIMIT_VARIABLE
 from mosaic.tracking.common.index import (
     TrackerRunRowBase,
     list_tracker_runs,
     tracker_index_path,
 )
+from mosaic.tracking.inventory import register_inventory_contributors
 from mosaic.tracking.litpose.dataset_runs import LitposeIndexRow
 from mosaic.tracking.model_refs import (
     ModelNotFoundError,
@@ -44,9 +47,12 @@ from mosaic.tracking.ultralytics_track.dataset_runs import UltralyticsIndexRow
 from tests.helpers import (
     AddingCells,
     SteppedClock,
+    add_tracks_variant,
+    chain_recipe,
     commit_over,
     make_dataset,
     regress_cells,
+    replace_file,
 )
 
 type Cells = Sequence[Mapping[str, str]]
@@ -229,3 +235,39 @@ def test_a_run_id_registered_twice_resolves_to_its_last_row(ds: Dataset) -> None
     resolved = resolve_model(ds, "r2", MODEL_KIND)
 
     assert [artifact.root.name for artifact in resolved.artifacts] == ["second.pt"]
+
+
+def _trex_index(ds: Dataset) -> Path:
+    return tracker_index_path(ds, "trex")
+
+
+def _model_index(ds: Dataset) -> Path:
+    return model_index_path(ds, MODEL_KIND)
+
+
+UNMATCHED: Final[tuple[tuple[Callable[[Dataset], Path], Cells], ...]] = (
+    (_trex_index, _tracker_rows("seq_a")),
+    (_model_index, _run_rows("r1")),
+)
+
+
+@pytest.mark.parametrize(
+    ("index", "rows"), UNMATCHED, ids=["tracker-run", "trained-model"]
+)
+def test_planning_over_an_index_that_matches_no_record_refuses(
+    ds: Dataset,
+    index: Callable[[Dataset], Path],
+    rows: Cells,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(VISIBILITY_LIMIT_VARIABLE, "0.5")
+    register_inventory_contributors()
+    add_tracks_variant(
+        ds, "convert-trex.0.2-1111111111", "seq_a", n_rows=12, std_format="mosaic_v1"
+    )
+    path = index(ds)
+    commit_over(OS_VIEW, ds.base_dir, path, AddingCells(rows), SteppedClock())
+    replace_file(path, path.read_bytes() + b"\n")
+
+    with pytest.raises(IndexGenerationStale, match="--accept-current"):
+        _ = plan_pipeline(ds, chain_recipe())

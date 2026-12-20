@@ -21,6 +21,7 @@ import pytest
 from mosaic.core.pipeline.generations import (
     IndexGenerationStale,
     content_digest,
+    generation_directory,
     verified_index_read,
 )
 from mosaic.core.pipeline.index_commit import (
@@ -31,7 +32,11 @@ from mosaic.core.pipeline.index_commit import (
     read_index_frame,
 )
 from mosaic.core.pipeline.verified_view import VerifiedView, process_view
-from mosaic.core.pipeline.visibility import OS_VIEW, VISIBILITY_LIMIT_VARIABLE
+from mosaic.core.pipeline.visibility import (
+    OS_VIEW,
+    VISIBILITY_LIMIT_VARIABLE,
+    SharedView,
+)
 from tests.helpers import (
     INDEX_NAME,
     Appending,
@@ -377,3 +382,58 @@ def test_a_verify_waits_for_the_generation_it_is_given(
     assert keys_of(frame) == ["a", "b"]
     assert view.held_generation(index) == wanted
     assert keys_of(verified_index_read(OS_VIEW, tmp_path, index)) == ["a", "b"]
+
+
+class LaggingListing(RecordingView):
+    """A view whose listing of *directory* leaves out *names*, which still stat.
+
+    A path in :attr:`invisible` neither lists nor stats, as a record does that this
+    host looked up before it was written.
+    """
+
+    def __init__(self, inner: SharedView, directory: Path, *names: str) -> None:
+        super().__init__(inner)
+        self.directory = directory
+        self.unlisted = frozenset(names)
+
+    def list_directory(self, path: Path) -> tuple[str, ...]:
+        listed = super().list_directory(path)
+        if path != self.directory:
+            return listed
+        return tuple(name for name in listed if name not in self.unlisted)
+
+
+def test_a_listing_behind_the_held_generation_keeps_the_frame(
+    tmp_path: Path, index: Path
+) -> None:
+    older = commit_keys(tmp_path, index, "a")
+    _ = commit_keys(tmp_path, index, "b")
+    _ = commit_keys(tmp_path, index, "c")
+    held = newest(tmp_path, index)
+    view = process_view()
+    _ = view.verify(index, generation=held)
+    replace_file(index, older)
+    directory = generation_directory(tmp_path, index)
+    lagging = LaggingListing(OS_VIEW, directory, f"{held}.json")
+    lagging.invisible.add(directory / f"{held - 1}.json")
+
+    frame = view.read(index, view=lagging)
+
+    assert keys_of(frame) == ["a", "b", "c"]
+    assert view.held_generation(index) == held
+
+
+def test_a_held_frame_whose_record_is_gone_is_forgotten(
+    tmp_path: Path, index: Path
+) -> None:
+    for key in ("a", "b", "c"):
+        _ = commit_keys(tmp_path, index, key)
+    view = process_view()
+    _ = view.verify(index, generation=newest(tmp_path, index))
+    shutil.rmtree(generation_directory(tmp_path, index))
+    index.unlink()
+    _ = commit_keys(tmp_path, index, "x")
+    assert newest(tmp_path, index) < 3
+
+    assert keys_of(view.read(index)) == ["x"]
+    assert view.held_generation(index) == newest(tmp_path, index)

@@ -172,6 +172,7 @@ __all__ = [
     "ShownGeneration",
     "ShownSidecar",
     "listed_generation",
+    "record_present",
     "shown_generation",
     "shown_sidecar",
     "unmatched_index_error",
@@ -992,7 +993,7 @@ class _Observer:
             if number < self.lowest:
                 _ = self._records.pop(number, None)
         latest = max(listed[-1] if listed else -1, self.seen)
-        while self._exists(latest + 1):
+        while self.exists(latest + 1):
             latest += 1
         self.seen = latest
         return latest
@@ -1037,7 +1038,8 @@ class _Observer:
             return _Damaged("regressed", latest, record, older, data, digest, ())
         return _Behind(digest, latest, readable=True, data=data)
 
-    def _exists(self, number: int) -> bool:
+    def exists(self, number: int) -> bool:
+        """Whether record *number* exists, by a lookup of its path."""
         try:
             _ = stat_visible(self.view, self.directory / f"{number}.json")
         except FileNotFoundError:
@@ -2825,6 +2827,19 @@ def verified_index_read(
         clock=clock,
         sleep=sleep,
     ).frame
+
+
+def record_present(
+    view: SharedView, base_dir: Path, index: Path, generation: int
+) -> bool:
+    """Whether the record *generation* of *index* exists, by a lookup of its path.
+
+    A listing can lag behind a record, so this looks the record up by name.
+
+    Raises:
+        ValueError: *index* is outside *base_dir*.
+    """
+    return _Observer(view, base_dir, index).exists(generation)
 
 
 def listed_generation(view: SharedView, base_dir: Path, index: Path) -> int:
