@@ -826,20 +826,20 @@ $ mosaic runs errors [OPTIONS] {execution_id}
 Commit the rows files of a batch into the indexes they name, or accept an index.
 
 ``--batch`` with ``--attempt`` or ``--expect-tasks`` commits a batch.
-``--accept-current`` is the other form and takes no other option. Exit 0 means
-the commit finished, with or without entries it could not row, which are listed
-as failed entries and read ``partial``, or that another commit of the batch
-holds the claim and this call did nothing. A commit that could not finish
+``--accept-current`` and ``--repair`` are the other forms, and each takes no other
+option. Exit 0 means the commit finished, with or without entries it could not row,
+which are listed as failed entries and read ``partial``, or that another commit of
+the batch holds the claim and this call did nothing. A commit that could not finish
 exits 65 with its reason, ``rows_not_visible`` or ``tasks_missing``, and the same
-command run again continues. A batch of several attempts, an array of tasks, and
-a batch named other than its one attempt owe a record of the entries they expect:
-without one the commit exits 65 with ``expected_entries_missing``, applies
-nothing, and runs again once ``mosaic runs expect`` has written the record. A
-commit that already finished is not run again: it exits 0 when every rows file
-asked for is applied, and exits 65 with ``batch_committed`` naming the attempts
-whose rows file it did not apply, whose work is run again under a new batch.
-``--leave-out`` records such a rows file as left out of the finished commit, and
-exits 2 for a file that it cannot leave out.
+command run again continues. A batch of several attempts, an array of tasks, and a
+batch named other than its one attempt owe a record of the entries they expect:
+without one the commit exits 65 with ``expected_entries_missing``, applies nothing,
+and runs again once ``mosaic runs expect`` has written the record. A commit that
+already finished is not run again: it exits 0 when every rows file asked for is
+applied, and exits 65 with ``batch_committed`` naming the attempts whose rows file
+it did not apply, whose work is run again under a new batch. ``--leave-out`` records
+such a rows file as left out of the finished commit, and exits 2 for a file that it
+cannot leave out.
 
 **Usage**:
 
@@ -855,6 +855,7 @@ $ mosaic runs commit [OPTIONS]
 * `--expect-tasks <int range>`: Commit a job array of this many tasks, numbered from 0, without naming its attempts. The commit reads the batch's rows files, groups them by the task of their header, and waits until every task has an attempt that ended on its own. Past the visibility limit it fails naming the missing tasks and commits nothing. Run a missing task again under the batch, with MOSAIC_ROWS_BATCH set to the batch and MOSAIC_ROWS_TASK to the task's index (or mosaic run --rows-batch), and run the same command again. A record of the batch's expected entries that names a task outside 0 to N-1 fails the commit.  [x>=1]
 * `--leave-out <str>`: A rows file of the batch, by path from the dataset root (repeatable), that the batch's finished commit did not apply and no generation record names. It is added to the commit's files left out, so that reconcile skips it. Nothing is applied, no index changes, and the file stays where it is. Run the work of its attempt again under a new batch first. It takes no other option but --batch.
 * `--accept-current <str>`: Take the index at this path (relative to the dataset root, as the error that names this option prints it) as the file is. A writer outside the generation fence replaced it, and every commit to it stops until a person accepts it. The rows that write dropped come back from the retained records, except those a later record removed. A params.json of a run or a variant that was edited by hand, or written by an older release, and no longer matches its record stops every writer in the same way, and is accepted as it is. The sidecars taken up are listed as sidecars.
+* `--repair <str>`: Publish the latest generation of the index at this path (relative to the dataset root, as the error that names this option prints it) again. A late rename or a stale client cache can leave the file holding an older generation, and a verified read waits for the newer one and then refuses. The repair replays the latest record once it has seen the same file for the visibility limit and the record's writer is no longer live, and exits 1 otherwise. Status repaired, or current when the file already matched. It takes no other option.
 * `--json`: Emit as JSON on stdout.
 * `--help`: Show this message and exit.
 

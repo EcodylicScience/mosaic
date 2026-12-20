@@ -14,21 +14,22 @@ each with its failure record. ``--json`` prints the
 :class:`~mosaic.core.pipeline.graph.EntryErrorsWire` that
 :func:`~mosaic.core.pipeline.graph.entry_errors_wire` returns.
 
-``mosaic runs commit`` applies the rows files of a batch's attempts to the indexes
-they name, or takes an index that a writer outside the generation fence replaced. It
-is a write verb: it opens the dataset for writing and holds the shared dataset lock
-through the commit. It exits 0 when the commit finished, with or without dropped
-entries, and when another commit of the batch holds the claim. It exits with the
-refusal code when the commit ended ``failed``, and names the reason. A batch of several
-attempts, an array of tasks, or a batch named other than its one attempt owes a record
-of its entries, and its commit exits 65 with ``expected_entries_missing`` when it has
-none. A batch whose commit run-log already ended ``finished`` is not committed again:
-the verb reports it finished and writes nothing when every rows file it is asked for is
-applied, and refuses with ``batch_committed``, naming the attempts, when one is not.
-``--leave-out`` then records such a file as left out of the finished commit, which
-``reconcile`` skips. It resumes the commit of an attempt that committed its own rows
-when it ended (``mosaic run --rows-batch`` with the attempt's own execution id) and
-failed.
+``mosaic runs commit`` applies the rows files of a batch's attempts to the indexes they
+name, takes an index that a writer outside the generation fence replaced
+(``--accept-current``), or publishes the latest generation of an index again over a file
+that went back to an older one (``--repair``). It is a write verb: it opens the dataset
+for writing and holds the shared dataset lock through the commit. It exits 0 when the
+commit finished, with or without dropped entries, and when another commit of the batch
+holds the claim. It exits with the refusal code when the commit ended ``failed``, and
+names the reason. A batch of several attempts, an array of tasks, or a batch named other
+than its one attempt owes a record of its entries, and its commit exits 65 with
+``expected_entries_missing`` when it has none. A batch whose commit run-log already
+ended ``finished`` is not committed again: the verb reports it finished and writes
+nothing when every rows file it is asked for is applied, and refuses with
+``batch_committed``, naming the attempts, when one is not. ``--leave-out`` then records
+such a file as left out of the finished commit, which ``reconcile`` skips. It resumes
+the commit of an attempt that committed its own rows when it ended (``mosaic run
+--rows-batch`` with the attempt's own execution id) and failed.
 
 ``mosaic runs expect`` records the entries that a batch defined outside a queue owes: a
 bare Slurm array, or several ``mosaic run --rows-batch`` calls. It reads one entry per
@@ -50,6 +51,8 @@ from mosaic.cli._io import emit_json, exit_refused, fail, log, stdout_to_stderr
 from mosaic.cli._render import recorded_error_text, render_kv, render_table
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from mosaic.core.entry import CameraEntry, Entry
     from mosaic.core.pipeline.commit import CommitOutcome
     from mosaic.core.pipeline.graph import EntryErrorsWire
@@ -313,25 +316,39 @@ def commit_rows(
             "is. The sidecars taken up are listed as sidecars.",
         ),
     ] = None,
+    repair: Annotated[
+        str | None,
+        typer.Option(
+            "--repair",
+            help="Publish the latest generation of the index at this path "
+            "(relative to the dataset root, as the error that names this option "
+            "prints it) again. A late rename or a stale client cache can leave the "
+            "file holding an older generation, and a verified read waits for the "
+            "newer one and then refuses. The repair replays the latest record once "
+            "it has seen the same file for the visibility limit and the record's "
+            "writer is no longer live, and exits 1 otherwise. Status repaired, or "
+            "current when the file already matched. It takes no other option.",
+        ),
+    ] = None,
     as_json: JsonOption = False,
 ) -> None:
     """Commit the rows files of a batch into the indexes they name, or accept an index.
 
     ``--batch`` with ``--attempt`` or ``--expect-tasks`` commits a batch.
-    ``--accept-current`` is the other form and takes no other option. Exit 0 means
-    the commit finished, with or without entries it could not row, which are listed
-    as failed entries and read ``partial``, or that another commit of the batch
-    holds the claim and this call did nothing. A commit that could not finish
+    ``--accept-current`` and ``--repair`` are the other forms, and each takes no other
+    option. Exit 0 means the commit finished, with or without entries it could not row,
+    which are listed as failed entries and read ``partial``, or that another commit of
+    the batch holds the claim and this call did nothing. A commit that could not finish
     exits 65 with its reason, ``rows_not_visible`` or ``tasks_missing``, and the same
-    command run again continues. A batch of several attempts, an array of tasks, and
-    a batch named other than its one attempt owe a record of the entries they expect:
-    without one the commit exits 65 with ``expected_entries_missing``, applies
-    nothing, and runs again once ``mosaic runs expect`` has written the record. A
-    commit that already finished is not run again: it exits 0 when every rows file
-    asked for is applied, and exits 65 with ``batch_committed`` naming the attempts
-    whose rows file it did not apply, whose work is run again under a new batch.
-    ``--leave-out`` records such a rows file as left out of the finished commit, and
-    exits 2 for a file that it cannot leave out.
+    command run again continues. A batch of several attempts, an array of tasks, and a
+    batch named other than its one attempt owe a record of the entries they expect:
+    without one the commit exits 65 with ``expected_entries_missing``, applies nothing,
+    and runs again once ``mosaic runs expect`` has written the record. A commit that
+    already finished is not run again: it exits 0 when every rows file asked for is
+    applied, and exits 65 with ``batch_committed`` naming the attempts whose rows file
+    it did not apply, whose work is run again under a new batch. ``--leave-out`` records
+    such a rows file as left out of the finished commit, and exits 2 for a file that it
+    cannot leave out.
     """
     manifest = _manifest_of(ctx, manifest)
     if leave_out is not None:
@@ -339,6 +356,7 @@ def commit_rows(
             "--attempt": attempts,
             "--expect-tasks": expect_tasks,
             "--accept-current": accept_current,
+            "--repair": repair,
         }
         named = [name for name, value in given.items() if value is not None]
         if named:
@@ -347,19 +365,31 @@ def commit_rows(
             fail("Name the batch with --batch.", code=2)
         _leave_out(manifest, batch, leave_out, as_json=as_json)
         return
-    if accept_current is not None:
+    if accept_current is not None or repair is not None:
         given = {
             "--batch": batch,
             "--attempt": attempts,
             "--expect-tasks": expect_tasks,
+            "--accept-current": accept_current,
+            "--repair": repair,
         }
-        named = [name for name, value in given.items() if value is not None]
+        form = "--accept-current" if accept_current is not None else "--repair"
+        named = [
+            name for name, value in given.items() if value is not None and name != form
+        ]
         if named:
-            fail(f"--accept-current takes no {', '.join(named)}.", code=2)
-        _accept_current(manifest, accept_current, as_json=as_json)
+            fail(f"{form} takes no {', '.join(named)}.", code=2)
+        if accept_current is not None:
+            _accept_current(manifest, accept_current, as_json=as_json)
+        elif repair is not None:
+            _repair(manifest, repair, as_json=as_json)
         return
     if batch is None:
-        fail("Name the batch with --batch, or an index with --accept-current.", code=2)
+        fail(
+            "Name the batch with --batch, or an index with --accept-current or "
+            "--repair.",
+            code=2,
+        )
     if (attempts is None) == (expect_tasks is None):
         fail("Give --batch exactly one of --attempt and --expect-tasks.", code=2)
     from mosaic.core.pipeline.rows_file import check_batch_name, is_valid_name
@@ -655,15 +685,13 @@ def _report_commit(outcome: CommitOutcome, *, as_json: bool) -> None:
         render_kv(payload)
 
 
-def _accept_current(manifest: Path, index: str, *, as_json: bool) -> None:
-    """Accept the index at *index* from the dataset root as it is, and report it."""
-    from mosaic.core.pipeline.generations import (
-        IndexFenceUnsupported,
-        IndexGenerationStale,
-        is_tracked,
-    )
-    from mosaic.core.pipeline.index_commit import accept_current
-    from mosaic.core.pipeline.rows_file import RowsFileCorrupt
+def _tracked_index(manifest: Path, index: str) -> tuple[Path, Path]:
+    """The dataset root and the tracked index at *index* from it, for a writer.
+
+    Opens the dataset for writing and imports the row modules of the tracking
+    indexes, and exits 2 for an index outside the dataset or with no record.
+    """
+    from mosaic.core.pipeline.generations import is_tracked
     from mosaic.core.pipeline.visibility import OS_VIEW
     from mosaic.tracking import register_ops
 
@@ -678,18 +706,71 @@ def _accept_current(manifest: Path, index: str, *, as_json: bool) -> None:
             f"under {ds.base_dir}.",
             code=2,
         )
+    return ds.base_dir, path
+
+
+def _write_index(
+    manifest: Path,
+    index: str,
+    verb: str,
+    write: Callable[[Path, Path], tuple[str, dict[str, object]]],
+    *,
+    as_json: bool,
+) -> None:
+    """Run *write* over the tracked index at *index*, and report its status.
+
+    Args:
+        manifest: The dataset manifest.
+        index: The index's path from the dataset root, as the user gave it.
+        verb: What *write* does, as the failure names it, such as ``repairing``.
+        write: Takes the dataset root and the index, and returns the status and the
+            fields that follow the index in the report.
+        as_json: Whether to print the report as JSON.
+    """
+    from mosaic.core.pipeline.generations import (
+        IndexFenceUnsupported,
+        IndexGenerationStale,
+    )
+    from mosaic.core.pipeline.rows_file import RowsFileCorrupt
+
+    base_dir, path = _tracked_index(manifest, index)
     try:
         with stdout_to_stderr():
-            accepted = accept_current(ds.base_dir, path)
+            status, fields = write(base_dir, path)
     except (RowsFileCorrupt, IndexGenerationStale, IndexFenceUnsupported) as exc:
-        fail(f"accepting {index} failed: {exc}")
+        fail(f"{verb} {index} failed: {exc}")
     payload: dict[str, object] = {
-        "status": "current" if accepted is None else "accepted",
-        "index": path.relative_to(ds.base_dir).as_posix(),
-        "restored": 0 if accepted is None else accepted.restored,
-        "sidecars": [] if accepted is None else list(accepted.sidecars),
+        "status": status,
+        "index": path.relative_to(base_dir).as_posix(),
+        **fields,
     }
     if as_json:
         emit_json(payload)
     else:
         render_kv(payload)
+
+
+def _repair(manifest: Path, index: str, *, as_json: bool) -> None:
+    """Publish the latest generation of the index at *index* again, and report it."""
+    from mosaic.core.pipeline.index_commit import repair_index
+
+    def write(base_dir: Path, path: Path) -> tuple[str, dict[str, object]]:
+        return ("repaired" if repair_index(base_dir, path) else "current"), {}
+
+    _write_index(manifest, index, "repairing", write, as_json=as_json)
+
+
+def _accept_current(manifest: Path, index: str, *, as_json: bool) -> None:
+    """Accept the index at *index* from the dataset root as it is, and report it."""
+    from mosaic.core.pipeline.index_commit import accept_current
+
+    def write(base_dir: Path, path: Path) -> tuple[str, dict[str, object]]:
+        accepted = accept_current(base_dir, path)
+        if accepted is None:
+            return "current", {"restored": 0, "sidecars": []}
+        return "accepted", {
+            "restored": accepted.restored,
+            "sidecars": list(accepted.sidecars),
+        }
+
+    _write_index(manifest, index, "accepting", write, as_json=as_json)

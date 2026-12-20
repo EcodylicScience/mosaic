@@ -94,7 +94,7 @@ from mosaic.core.pipeline.tracks_index import (
     tracks_index_path,
     write_tracks_row,
 )
-from mosaic.core.pipeline.visibility import OsView
+from mosaic.core.pipeline.visibility import VISIBILITY_LIMIT_VARIABLE, OsView
 from mosaic.core.pipeline.tracks_raw_index import (
     load_tracks_raw_index_frame,
 )
@@ -116,8 +116,13 @@ from tests.helpers import (
     Killed,
     RecordingView,
     SteppedClock,
+    age_records,
     commit_over,
+    key_append,
     records_of,
+    replace_file,
+    rows_build,
+    write_rows_file,
     write_tracks_raw_rows,
     CANARY_NAME,
     AcmeEntryPoint,
@@ -1770,3 +1775,46 @@ def test_a_library_read_over_an_incomplete_generation_writes_nothing(
     LIBRARY_READS[read](incomplete)
 
     assert_tree_unchanged(incomplete.root, before)
+
+
+def _leave_regressed(root: Path, index: Path, name: str) -> None:
+    """Commit a generation of *index* from rows file *name*, then restore its bytes.
+
+    The newest generation replays from a rows file and its record is aged, so its
+    writer is not live and nothing but the read's own refusal to repair keeps the
+    file as it is.
+    """
+    earlier = index.read_bytes()
+    relative = index.relative_to(root).as_posix()
+    rows = write_rows_file(root, name, [key_append(relative, "late")])
+    build = rows_build(root, rows, 1, 1, relative)
+    _ = commit_over(OsView(), root, index, build, SteppedClock())
+    newest = records_of(root, index)[-1]
+    age_records(root, index, int(str(newest["generation"])))
+    replace_file(index, earlier)
+    assert content_digest(index.read_bytes()) != newest["digest"]
+
+
+@pytest.fixture
+def regressed(populated: ReadDataset, monkeypatch: pytest.MonkeyPatch) -> ReadDataset:
+    """``populated``, with a feature index and the tracks index regressed a generation.
+
+    A visibility limit of zero ends every wait at its first look.
+    """
+    dataset = populated.dataset
+    _leave_regressed(populated.root, feature_index_path(dataset, SPEED_STORAGE), "1")
+    _leave_regressed(populated.root, tracks_index_path(dataset), "2")
+    _strip_to_content(populated.root)
+    monkeypatch.setenv(VISIBILITY_LIMIT_VARIABLE, "0")
+    return populated
+
+
+@pytest.mark.parametrize("verb", sorted(CLI_READS))
+def test_a_cli_read_over_a_regressed_index_leaves_it_as_it_is(
+    regressed: ReadDataset, verb: str
+) -> None:
+    before = tree_snapshot(regressed.root)
+
+    _invoke_read(regressed, verb)
+
+    assert_tree_unchanged(regressed.root, before)

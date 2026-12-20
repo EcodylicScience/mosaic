@@ -27,7 +27,9 @@ a batch with an attempt whose run-log cannot be read here (named on standard err
 and for a commit whose terminal event reports no ``expected``.
 
 A commit that did not finish refuses the child with ``parent_uncommitted``, and so
-does a generation that stays invisible past the visibility limit. A child never plans
+does a generation that stays invisible past the visibility limit: with the state
+``regressed`` when the file holds an older generation, which ``mosaic runs commit
+--repair`` puts right, and ``not_visible`` otherwise. A child never plans
 over the rows its host happens to see, ``allow_partial`` included: that flag answers
 a shortfall the parents reported, and a rows file that is not visible yet reports
 nothing. The wait writes nothing and takes no lock, so a read-only verb may make it.
@@ -210,13 +212,18 @@ def await_parent_batches(
                 if number is not None
                 else f"judged {index}"
             )
+            then = (
+                "once the index is repaired"
+                if error.regressed
+                else "once the index is visible"
+            )
             message = (
                 f"{error} The commit of batch {batch!r} {reading}, and this host "
-                f"reads an older one. Run the step again once the index is visible."
+                f"reads an older one. Run the step again {then}."
             )
             detail: dict[str, JsonValue] = {
                 "batch": batch,
-                "state": "not_visible",
+                "state": "regressed" if error.regressed else "not_visible",
                 "index": index,
                 "generation": number,
             }

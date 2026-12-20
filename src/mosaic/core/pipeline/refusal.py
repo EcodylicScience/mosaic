@@ -160,20 +160,22 @@ commit --leave-out`` records their files as left out. ``parent_uncommitted`` is 
 that runs after a batch of attempts (``MOSAIC_AFTER_BATCHES``, ``mosaic run
 --after-batch``) whose commit did not finish or whose generation of an index this host
 does not see within the visibility limit: its ``batch`` detail names the batch and its
-``state`` detail is ``pending``, ``failed``, ``given_up`` or ``not_visible``, the last
-with the ``index`` and the ``generation``. The step computed nothing, and runs again
-once the commit has finished. ``execution_running`` is an attempt of an execution id
-whose process claim another live process holds, after the attempt waited the liveness
-window for it: its ``execution_id`` detail names the id and its ``holder_host`` and
-``holder_pid`` details the process. The attempt wrote nothing, not even a run-log line,
-so the run-log of the id stays the live process's. ``expected_entries_differ`` is a
-writer of a batch's definition (``mosaic runs expect``) whose batch already holds a
-record of other entries: its ``batch`` detail names the batch. The record stays as it
-was, and the writer's entries are not recorded. ``expected_entries_missing`` is the
-commit of a batch that owes a record of its expected entries and holds none, which is
-every batch but one named for its only attempt: its ``batch`` detail names the batch.
-Nothing was applied, and the commit runs again once ``mosaic runs expect`` has written
-the record.
+``state`` detail is ``pending``, ``failed``, ``given_up``, ``not_visible`` or
+``regressed``, the last two with the ``index`` and the ``generation``. ``regressed`` is
+an index that held an older generation for the limit, which ``mosaic runs commit
+--repair INDEX`` publishes again. The step computed nothing, and runs again once the
+commit has finished and the index shows it. ``execution_running`` is an attempt of an
+execution id whose process claim another live process holds, after the attempt waited
+the liveness window for it: its ``execution_id`` detail names the id and its
+``holder_host`` and ``holder_pid`` details the process. The attempt wrote nothing, not
+even a run-log line, so the run-log of the id stays the live process's.
+``expected_entries_differ`` is a writer of a batch's definition (``mosaic runs expect``)
+whose batch already holds a record of other entries: its ``batch`` detail names the
+batch. The record stays as it was, and the writer's entries are not recorded.
+``expected_entries_missing`` is the commit of a batch that owes a record of its expected
+entries and holds none, which is every batch but one named for its only attempt: its
+``batch`` detail names the batch. Nothing was applied, and the commit runs again once
+``mosaic runs expect`` has written the record.
 
 Not every error that declines work is a :class:`Refusal`. The rest exit 1 and
 name no reason: among them a tracker's refusal of an entry's media before its

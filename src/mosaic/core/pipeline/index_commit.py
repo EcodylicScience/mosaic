@@ -26,7 +26,8 @@ names that range, so any later writer can replay the generation. The changes are
 the ``mutations`` of the caller's :class:`IndexBuild`, and the whole result as one
 :class:`~mosaic.core.pipeline.rows_file.Replace` record where the caller names no
 change to the rows. :func:`accept_current` takes up an index that a writer outside
-the fence changed.
+the fence changed, and :func:`repair_index` publishes the latest generation again over
+a file that went back to an older one.
 
 In **attempt mode** (``MOSAIC_ROWS_BATCH`` names a batch) the function applies nothing.
 The attempt's :class:`AttemptRecorder`, which the job registers in the context it runs
@@ -84,6 +85,7 @@ from .generations import (
     index_is_foreign,
     sidecars_differ,
     remove_empty_index,
+    repair_generation,
     retained_generations,
     sidecars_over,
     tracked_dataset_dir,
@@ -1201,6 +1203,38 @@ def accept_current(base_dir: Path, index: Path) -> Accepted | None:
         if restored is None and not taken:
             return None
         return Accepted(restored or 0, tuple(taken))
+
+
+def repair_index(base_dir: Path, index: Path) -> bool:
+    """Publish the latest generation of *index* again, as a writer under the fence.
+
+    A file that holds an older generation's digest, which a late rename or a client's
+    stale cache leaves, is replayed to the latest record once this process has seen
+    the same regression for the visibility limit and that record's writer is not
+    live. An incomplete generation and sidecars that lag their record are repaired by
+    the same rule. No generation is created, and a file that matches its latest
+    record is left as it is.
+
+    The caller imports the row modules of the families it expects, as for
+    :func:`accept_current`.
+
+    Args:
+        base_dir: The dataset root.
+        index: The index file, under *base_dir*.
+
+    Returns:
+        Whether a repair was published.
+
+    Raises:
+        DatasetLockHeld: A pass holds the dataset lock exclusive.
+        IndexGenerationStale: The file matched no record, its state outlasted the
+            limit with its writer live, or the replay did not reproduce the record.
+        ValueError: *index* is outside *base_dir*.
+    """
+    with _dataset_hold(base_dir, index):
+        return repair_generation(
+            OS_VIEW, base_dir, index, direct_writer(), rules=SIDECAR_RULES
+        )
 
 
 MEDIA_KEYS: Final = ("abs_path",)

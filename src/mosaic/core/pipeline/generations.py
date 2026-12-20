@@ -42,7 +42,10 @@ repairs the index: it replays the record's ranges over the rows files they name,
 writes each sidecar through the rule given for it, and publishes the file the
 record's digest names. A repair checks that digest, writes nothing when it does not
 reproduce, and creates no run folder that is absent. Only a writer repairs. A
-reader waits.
+reader waits, and refuses a file that stays regressed past the limit, naming
+``mosaic runs commit --repair``. :func:`repair_generation`, the writer that verb
+runs, writes no generation of its own and repairs a regressed file only once the
+latest record's writer is not live either.
 
 A sidecar that a repair does not reproduce, such as a ``params.json`` edited by hand
 or written by an older release, stops every writer of the index. The commit that
@@ -158,6 +161,7 @@ __all__ = [
     "parse_generation_record",
     "record_number",
     "remove_empty_index",
+    "repair_generation",
     "retained_generations",
     "sidecars_over",
     "tracked_dataset_dir",
@@ -206,7 +210,17 @@ class IndexGenerationStale(RuntimeError):
     The file's digest equals no record, or the latest record is not readable, or the
     writer kept losing the link to a number that other writers took. Nothing was
     written.
+
+    Attributes:
+        regressed: Whether the file held an older generation than the latest
+            record's at the last look: the latest record's base, or an older
+            record's digest. ``mosaic runs commit --repair`` publishes the latest
+            generation over such a file.
     """
+
+    def __init__(self, message: str, *, regressed: bool = False) -> None:
+        super().__init__(message)
+        self.regressed = regressed
 
 
 class IndexFenceUnsupported(RuntimeError):
@@ -1258,13 +1272,19 @@ def _describe(last: object, index: Path, relative: str) -> str:
         case _Damaged(kind="incomplete", latest=latest):
             detail = (
                 f"generation {latest} was recorded for it and its rename over "
-                "the index has not reached this host"
+                "the index has not reached this host. A writer that stopped before "
+                "its rename, or a client's stale cache, leaves it so, and "
+                f"{_repair_command(relative, latest)}"
             )
         case _Damaged(kind="regressed", latest=latest, matched=matched):
             held = (
                 "an earlier generation" if matched is None else str(matched.generation)
             )
-            detail = f"it holds generation {held} while {latest} is the latest"
+            detail = (
+                f"it holds generation {held} while {latest} is the latest. A late "
+                "rename or a client's stale cache leaves it so, and "
+                f"{_repair_command(relative, latest)}"
+            )
         case _Damaged(sidecars=names, latest=latest):
             detail = (
                 f"the sidecar {', '.join(names)} does not match the digest that "
@@ -1289,6 +1309,25 @@ def _describe(last: object, index: Path, relative: str) -> str:
         f"the visibility limit: {detail}. Nothing was written."
     )
     return msg
+
+
+def _repair_command(relative: str, latest: int) -> str:
+    """The repair verb for the index at *relative*, as a refusal names it."""
+    return (
+        f"`mosaic runs commit -m dataset.yaml --repair {relative}` publishes "
+        f"generation {latest} once its writer is not live"
+    )
+
+
+def _stale(last: object, index: Path, relative: str) -> IndexGenerationStale:
+    """The error of a wait that ran out of its limit at the look *last*.
+
+    A file that holds an older generation than the latest record's, whether a late
+    rename put it back or the latest rename never reached it, is a regression: the
+    repair verb publishes the latest generation over either.
+    """
+    regressed = isinstance(last, _Damaged) and last.kind != "sidecars"
+    return IndexGenerationStale(_describe(last, index, relative), regressed=regressed)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1357,8 +1396,12 @@ class _Fence[V](_Observer):
         on_base: Callable[[int], None] | None,
         on_sidecars: Callable[[], V] | None,
         on_adopted: Callable[[tuple[str, ...]], None] | None,
+        *,
+        regression_waits_writer: bool = False,
     ) -> None:
         super().__init__(view, base_dir, index)
+        self.regression_waits_writer = regression_waits_writer
+        self.repaired = False
         self.build = build
         self.on_base = on_base
         self.on_sidecars = on_sidecars
@@ -1596,7 +1639,8 @@ class _Fence[V](_Observer):
         A writer repairs after it has seen the same damage for the visibility
         limit by its own boot clock, and, unless the file holds an older
         generation, when the record's writer is not live. A replay of an older
-        generation has no writer to wait for: whoever renamed it late is done.
+        generation has no writer to wait for: whoever renamed it late is done. A
+        fence made with ``regression_waits_writer`` waits for it there too.
         """
         now = self.clock()
         signature = (seen.kind, seen.latest, seen.digest, seen.sidecars)
@@ -1608,13 +1652,15 @@ class _Fence[V](_Observer):
                 self.episodes += 1
         if now - self.since[1] < visibility_limit_seconds():
             return Observation(seen, False)
-        if seen.kind != "regressed" and self._writer_is_live(seen.record):
+        waits_writer = seen.kind != "regressed" or self.regression_waits_writer
+        if waits_writer and self._writer_is_live(seen.record):
             return Observation(seen, False)
         if not self._repair(seen):
             if not self.rows_wait_extended:
                 self.rows_wait_extended = True
                 self.episodes += 1
             return Observation(seen, False)
+        self.repaired = True
         self.since = None
         return self._pass()
 
@@ -2205,7 +2251,7 @@ class _Fence[V](_Observer):
 
     def stale(self, last: _Look[V]) -> IndexGenerationStale:
         """The error for a commit that ran out of its limit at the look *last*."""
-        return IndexGenerationStale(_describe(last, self.index, self.relative))
+        return _stale(last, self.index, self.relative)
 
 
 class _Reader(_Observer):
@@ -2368,12 +2414,26 @@ def commit_generation[V](
         on_sidecars,
         on_adopted,
     )
+    return _settled(fence, view, clock, sleep)
+
+
+def _settled[V](
+    fence: _Fence[V],
+    view: SharedView,
+    clock: Callable[[], float],
+    sleep: Callable[[float], None],
+) -> V:
+    """Run the looks of *fence* until one commits, and return its value.
+
+    Raises:
+        IndexGenerationStale: No look committed within the visibility limit.
+    """
     try:
         observed = wait_until(
             fence.look,
-            what=f"a generation of {index}",
+            what=f"a generation of {fence.index}",
             progress=fence.progress,
-            directories=(fence.directory, index.parent),
+            directories=(fence.directory, fence.index.parent),
             view=view,
             clock=clock,
             sleep=sleep,
@@ -2384,6 +2444,70 @@ def commit_generation[V](
     if isinstance(last, _Committed):
         return last.value
     raise fence.stale(last)
+
+
+def repair_generation(
+    view: SharedView,
+    base_dir: Path,
+    index: Path,
+    writer: GenerationWriter,
+    *,
+    rules: SidecarRules,
+    clock: Callable[[], float] = boot_seconds,
+    sleep: Callable[[float], None] = time.sleep,
+    wall_clock: Callable[[], datetime] = _utc_now,
+) -> bool:
+    """Repair *index* under the fence, and create no generation of its own.
+
+    The repair of :func:`commit_generation` with a build that changes nothing: a
+    file that is incomplete, regressed or beside sidecars that lag the latest record
+    is repaired once this writer has seen the same state for the visibility limit
+    and the latest record's writer is not live, a regressed file included. A file
+    that matches the latest record is left as it is at once.
+
+    Args:
+        view: The file operations of this host's view of the mount.
+        base_dir: The dataset root.
+        index: The index file, under *base_dir*.
+        writer: The process that repairs.
+        rules: How the records of a rows file name and rebuild a sidecar.
+        clock: The boot clock, in seconds.
+        sleep: The pause between looks, in seconds.
+        wall_clock: The time that dates a record's age, for liveness.
+
+    Returns:
+        Whether this call published a repair.
+
+    Raises:
+        IndexGenerationStale: The file matched no record, a record did not read, the
+            state stayed within the limit or its writer stayed live, or the replay
+            did not give the digest its record holds. Its ``regressed`` is set when
+            the file still held an older generation.
+        IndexFenceUnsupported: The mount refuses hard links.
+        ValueError: *index* is outside *base_dir*.
+    """
+
+    def unchanged(_base: pd.DataFrame) -> GenerationBuild[None]:
+        return GenerationBuild(None, None)
+
+    fence = _Fence(
+        view,
+        base_dir,
+        index,
+        unchanged,
+        writer,
+        clock,
+        rules,
+        wall_clock,
+        None,
+        None,
+        None,
+        None,
+        None,
+        regression_waits_writer=True,
+    )
+    _ = _settled(fence, view, clock, sleep)
+    return fence.repaired
 
 
 def _direct_writer_ended(header: RowsHeader | None) -> bool:
@@ -2575,7 +2699,7 @@ def verified_index_snapshot(
     last = observed.value
     if isinstance(last, VerifiedFrame):
         return last
-    raise IndexGenerationStale(_describe(last, index, reader.relative))
+    raise _stale(last, index, reader.relative)
 
 
 def verified_index_read(

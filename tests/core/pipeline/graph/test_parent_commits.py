@@ -36,6 +36,7 @@ from mosaic.core.pipeline.graph import (
 from mosaic.core.pipeline.graph import input_size as input_size_module
 from mosaic.core.pipeline.graph.input_size import step_input_size
 from mosaic.core.pipeline.graph.settle import settle_step
+from mosaic.core.pipeline.generations import generation_directory
 from mosaic.core.pipeline.index_commit import forget_pending, read_index_frame
 from mosaic.core.pipeline.parent_commits import (
     AFTER_BATCHES_VARIABLE,
@@ -765,7 +766,7 @@ def test_the_highest_generation_of_all_the_batches_decides_the_wait(
     assert len(clock.sleeps) == 2
 
 
-def test_a_generation_that_stays_invisible_is_refused_and_never_repaired(
+def test_a_generation_that_stays_regressed_is_refused_naming_the_repair(
     ds: Dataset,
 ) -> None:
     index, _, first = a_host_reading_generation_one(ds)
@@ -777,8 +778,27 @@ def test_a_generation_that_stays_invisible_is_refused_and_never_repaired(
     assert refusal.detail["batch"] == BATCH_TWO
     assert refusal.detail["index"] == ENTRY_INDEX
     assert refusal.detail["generation"] == 2
-    assert refusal.detail["state"] == "not_visible"
+    assert refusal.detail["state"] == "regressed"
+    assert f"--repair {ENTRY_INDEX}" in str(refusal)
     assert clock.now >= LIMIT
+    assert index.read_bytes() == first
+
+
+def test_a_generation_not_listed_on_this_host_is_refused_as_not_visible(
+    ds: Dataset,
+) -> None:
+    index, _, first = a_host_reading_generation_one(ds)
+    view = RecordingView(OS_VIEW)
+    view.invisible.add(generation_directory(ds.base_dir, index) / "2.json")
+    clock = SteppedClock()
+
+    with pytest.raises(StepRefused) as raised:
+        _ = await_parent_batches(
+            ds, [BATCH_TWO], view=view, clock=clock, sleep=clock.sleep
+        )
+
+    assert raised.value.detail["state"] == "not_visible"
+    assert "--repair" not in str(raised.value)
     assert index.read_bytes() == first
 
 
@@ -870,7 +890,7 @@ def test_a_child_that_cannot_see_its_parents_generation_is_refused_under_allow_p
         _ = execute_step(tracked, request, "speed")
 
     assert raised.value.reason == "parent_uncommitted"
-    assert raised.value.detail["state"] == "not_visible"
+    assert raised.value.detail["state"] == "regressed"
     assert not (tracked.base_dir / "features" / "speed-angvel__from__tracks").exists()
 
 
