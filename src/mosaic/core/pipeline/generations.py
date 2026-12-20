@@ -76,7 +76,7 @@ import os
 import secrets
 import sys
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping, MutableMapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -163,7 +163,13 @@ __all__ = [
     "tracked_dataset_dir",
     "EPISODES_PER_DAMAGE",
     "RETENTION_DAYS",
+    "VerifiedFrame",
+    "ShownGeneration",
+    "listed_generation",
+    "shown_generation",
+    "unmatched_index_error",
     "verified_index_read",
+    "verified_index_snapshot",
 ]
 
 RENEWAL_SECONDS: Final = 600.0
@@ -709,10 +715,33 @@ type _Look[V] = _Committed[V] | _Behind | _Damaged | _Lost | _Pending
 
 
 @dataclass(frozen=True, slots=True)
-class _Read:
-    """A verified read: the rows of the index."""
+class VerifiedFrame:
+    """The rows of an index that a verified read returned, and what vouched for them.
+
+    Attributes:
+        frame: The rows as text cells.
+        generation: The generation of the record whose digest the file held, -1 for
+            an index with no record.
+        digest: The digest of the bytes read.
+    """
 
     frame: pd.DataFrame
+    generation: int
+    digest: str
+
+
+@dataclass(frozen=True, slots=True)
+class ShownGeneration:
+    """The newest listed record whose digest a file shows.
+
+    Attributes:
+        latest: The newest generation this host lists, -1 when it lists none.
+        record: The newest record, at or below *latest*, whose digest the file shows,
+            or ``None`` when it shows none.
+    """
+
+    latest: int
+    record: GenerationRecord | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -731,7 +760,7 @@ class _SidecarBehind:
     number: int
 
 
-type _Reading = _Read | _Behind | _Damaged | _TooOld | _SidecarBehind
+type _Reading = VerifiedFrame | _Behind | _Damaged | _TooOld | _SidecarBehind
 
 
 @dataclass(slots=True)
@@ -859,19 +888,13 @@ class _Observer:
         self.relative = index.relative_to(base_dir).as_posix()
         self.seen = -1
         self.lowest = 0
-        self._records: dict[int, GenerationRecord] = {}
+        self._records: MutableMapping[int, GenerationRecord] = {}
 
-    def observe(
-        self, *, check_sidecars: bool, clock: Callable[[], float]
-    ) -> _Observed | _Behind | _Damaged:
-        """Step 1: the latest record, the file's digest, and how they relate.
+    def latest_record(self) -> int:
+        """The newest record number this host lists, -1 when it lists none.
 
-        Args:
-            check_sidecars: Whether a sidecar that the latest record names and
-                that does not match makes the look damaged. A writer checks each
-                sidecar of the latest record once; a reader checks the sidecars
-                it reads on its own.
-            clock: The boot clock, which stamps the look.
+        Records the lowest number listed, and probes the number after the newest by
+        path, so a record that a lagging listing misses still counts.
         """
         try:
             names = self.view.list_directory(self.directory)
@@ -885,6 +908,21 @@ class _Observer:
         while self._exists(latest + 1):
             latest += 1
         self.seen = latest
+        return latest
+
+    def observe(
+        self, *, check_sidecars: bool, clock: Callable[[], float]
+    ) -> _Observed | _Behind | _Damaged:
+        """Step 1: the latest record, the file's digest, and how they relate.
+
+        Args:
+            check_sidecars: Whether a sidecar that the latest record names and
+                that does not match makes the look damaged. A writer checks each
+                sidecar of the latest record once; a reader checks the sidecars
+                it reads on its own.
+            clock: The boot clock, which stamps the look.
+        """
+        latest = self.latest_record()
         try:
             data = read_visible(self.view, self.index)
         except FileNotFoundError:
@@ -935,6 +973,14 @@ class _Observer:
         if record is not None:
             self._records[number] = record
         return record
+
+    def keep_records_in(self, records: MutableMapping[int, GenerationRecord]) -> None:
+        """Read and keep the records in *records*, which other looks share."""
+        self._records = records
+
+    def newest_with_digest(self, latest: int, digest: str) -> GenerationRecord | None:
+        """The newest record numbered *latest* or less whose digest is *digest*."""
+        return self._older_match(latest, digest)
 
     def _older_match(self, below: int, digest: str) -> GenerationRecord | None:
         """The newest record numbered *below* or less whose digest is *digest*."""
@@ -2132,7 +2178,13 @@ class _Reader(_Observer):
             behind = self._sidecar_behind(name, seen.latest)
             if behind is not None:
                 return Observation(behind, False)
-        return Observation(_Read(index_frame_from_bytes(seen.data)), True)
+        generation = (
+            seen.matched.generation
+            if isinstance(seen, _Damaged) and seen.matched is not None
+            else seen.latest
+        )
+        frame = index_frame_from_bytes(seen.data)
+        return Observation(VerifiedFrame(frame, generation, seen.digest), True)
 
     def _sidecar_behind(self, name: str, latest: int) -> _SidecarBehind | None:
         """The check of a sidecar against the newest retained record that names it."""
@@ -2412,7 +2464,7 @@ def retained_generations(
     return found
 
 
-def verified_index_read(
+def verified_index_snapshot(
     view: SharedView,
     base_dir: Path,
     index: Path,
@@ -2421,7 +2473,7 @@ def verified_index_read(
     sidecars: Sequence[Path] = (),
     clock: Callable[[], float] = boot_seconds,
     sleep: Callable[[float], None] = time.sleep,
-) -> pd.DataFrame:
+) -> VerifiedFrame:
     """Read *index* once it matches a generation record, and write nothing.
 
     The read waits, with the backoff of :func:`commit_generation`, until the file
@@ -2444,7 +2496,8 @@ def verified_index_read(
         sleep: The pause between looks, in seconds.
 
     Returns:
-        The rows of the index as text cells.
+        The rows of the index as text cells, with the generation of the record whose
+        digest the file held and that digest.
 
     Raises:
         IndexGenerationStale: The index or a sidecar matched no acceptable record
@@ -2462,6 +2515,93 @@ def verified_index_read(
         sleep=sleep,
     )
     last = observed.value
-    if isinstance(last, _Read):
-        return last.frame
+    if isinstance(last, VerifiedFrame):
+        return last
     raise IndexGenerationStale(_describe(last, index, reader.relative))
+
+
+def verified_index_read(
+    view: SharedView,
+    base_dir: Path,
+    index: Path,
+    *,
+    at_least: int | None = None,
+    sidecars: Sequence[Path] = (),
+    clock: Callable[[], float] = boot_seconds,
+    sleep: Callable[[float], None] = time.sleep,
+) -> pd.DataFrame:
+    """The rows of *index* as :func:`verified_index_snapshot` reads them.
+
+    Raises:
+        IndexGenerationStale: The index or a sidecar matched no acceptable record
+            within the visibility limit.
+        ValueError: *index* or a sidecar is outside *base_dir*.
+    """
+    return verified_index_snapshot(
+        view,
+        base_dir,
+        index,
+        at_least=at_least,
+        sidecars=sidecars,
+        clock=clock,
+        sleep=sleep,
+    ).frame
+
+
+def listed_generation(view: SharedView, base_dir: Path, index: Path) -> int:
+    """The newest generation of *index* that this host lists, -1 when it lists none.
+
+    Nothing but the record names is read, never the index.
+
+    Raises:
+        ValueError: *index* is outside *base_dir*.
+    """
+    observer = _Observer(view, base_dir, index)
+    view.refresh_directory(observer.directory)
+    return observer.latest_record()
+
+
+def shown_generation(
+    view: SharedView,
+    base_dir: Path,
+    index: Path,
+    digest: str,
+    *,
+    records: MutableMapping[int, GenerationRecord] | None = None,
+) -> ShownGeneration:
+    """The newest listed record whose digest is *digest*, and the newest one listed.
+
+    One look, with no wait. A record that does not read yet is passed over.
+
+    Args:
+        view: The file operations of this host's view of the mount.
+        base_dir: The dataset root.
+        index: The index file, under *base_dir*.
+        digest: The digest of the bytes the file holds.
+        records: The records read so far, which this call adds to. A record is
+            written once, so a caller that looks again passes the same mapping.
+
+    Raises:
+        ValueError: *index* is outside *base_dir*.
+    """
+    observer = _Observer(view, base_dir, index)
+    if records is not None:
+        observer.keep_records_in(records)
+    view.refresh_directory(observer.directory)
+    latest = observer.latest_record()
+    return ShownGeneration(latest, observer.newest_with_digest(latest, digest))
+
+
+def unmatched_index_error(
+    base_dir: Path, index: Path, data: bytes, latest: int
+) -> IndexGenerationStale:
+    """The error for an index whose bytes *data* match no record, with *latest* the newest.
+
+    It names ``mosaic runs commit --accept-current`` for the index.
+
+    Raises:
+        ValueError: *index* is outside *base_dir*.
+    """
+    relative = index.relative_to(base_dir).as_posix()
+    behind = _Behind(content_digest(data), latest, readable=True, data=data)
+    return IndexGenerationStale(_describe(behind, index, relative))

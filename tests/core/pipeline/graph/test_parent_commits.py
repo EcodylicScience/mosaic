@@ -36,13 +36,14 @@ from mosaic.core.pipeline.graph import (
 from mosaic.core.pipeline.graph import input_size as input_size_module
 from mosaic.core.pipeline.graph.input_size import step_input_size
 from mosaic.core.pipeline.graph.settle import settle_step
-from mosaic.core.pipeline.index_commit import forget_pending
+from mosaic.core.pipeline.index_commit import forget_pending, read_index_frame
 from mosaic.core.pipeline.parent_commits import (
     AFTER_BATCHES_VARIABLE,
     after_batches_from_environment,
     await_parent_batches,
 )
 from mosaic.core.pipeline.refusal import REFUSED_EXIT_CODE, StepRefused
+from mosaic.core.pipeline.verified_view import process_view
 from mosaic.core.scope import Scope
 from mosaic.core.pipeline.visibility import (
     OS_VIEW,
@@ -636,6 +637,35 @@ def test_an_attempts_run_log_is_read_through_the_view(ds: Dataset) -> None:
     assert view.count("refresh_directory", under=attempt_log.parent) >= 1
 
 
+def test_a_commits_run_log_is_read_through_the_view(ds: Dataset) -> None:
+    committed_batch(ds, BATCH_ONE, 1, [S1])
+    view = RecordingView(OS_VIEW)
+    clock = SteppedClock()
+    log = commit_log(ds, BATCH_ONE)
+
+    _ = await_parent_batches(ds, [BATCH_ONE], view=view, clock=clock, sleep=clock.sleep)
+
+    assert view.count("read_bytes", under=log) >= 1
+    assert view.count("refresh_directory", under=log.parent) >= 1
+
+
+def test_a_commit_run_log_the_view_cannot_see_is_not_found_by_a_plain_read(
+    ds: Dataset,
+) -> None:
+    committed_batch(ds, BATCH_ONE, 1, [S1])
+    view = RecordingView(OS_VIEW)
+    view.invisible.add(commit_log(ds, BATCH_ONE))
+    clock = SteppedClock()
+
+    with pytest.raises(StepRefused) as raised:
+        _ = await_parent_batches(
+            ds, [BATCH_ONE], view=view, clock=clock, sleep=clock.sleep
+        )
+
+    assert raised.value.detail["state"] == "pending"
+    assert clock.now >= LIMIT
+
+
 def test_a_batch_whose_attempt_run_log_cannot_be_read_is_not_checked(
     ds: Dataset, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -698,6 +728,25 @@ def test_a_child_whose_host_reads_the_older_generation_waits_for_the_newer(
 
     assert dropped == ()
     assert len(clock.sleeps) == 3
+
+
+def test_a_child_reads_the_generation_it_verified_after_the_file_regresses(
+    ds: Dataset,
+) -> None:
+    index, second, first = a_host_reading_generation_one(ds)
+    clock = SteppedClock()
+
+    def sleep(seconds: float) -> None:
+        clock.sleep(seconds)
+        if len(clock.sleeps) == 3:
+            index.write_bytes(second)
+
+    _ = await_parent_batches(ds, [BATCH_TWO], clock=clock, sleep=sleep)
+    index.write_bytes(first)
+
+    assert process_view().held_generation(index) == 2
+    assert sorted(read_index_frame(index)["sequence"]) == ["s1", "s2"]
+    assert index.read_bytes() == first
 
 
 def test_the_highest_generation_of_all_the_batches_decides_the_wait(

@@ -10,8 +10,10 @@ names of its parents' batches (``MOSAIC_AFTER_BATCHES``, or ``mosaic run
    ended, giving a commit that read ``failed`` the visibility limit to show a newer
    ``started``, since a commit that failed is placed again and resumes its run-log;
 2. verifies the highest generation of each index that the commits reached
-   (:func:`~mosaic.core.pipeline.generations.verified_index_read`), so a host that
-   still reads an older version of an index waits for the newer one;
+   (:meth:`~mosaic.core.pipeline.verified_view.VerifiedView.verify`), so a host that
+   still reads an older version of an index waits for the newer one. The process's
+   verified view keeps each frame, and every later read of the index in the process
+   goes through it;
 3. checks each commit's accounting against the batch's expected entries
    (:func:`_unaccounted`): an expected entry in the child's scope that the commit
    neither rowed in a judged index, nor listed as dropped, nor left to an attempt's
@@ -30,8 +32,9 @@ over the rows its host happens to see, ``allow_partial`` included: that flag ans
 a shortfall the parents reported, and a rows file that is not visible yet reports
 nothing. The wait writes nothing and takes no lock, so a read-only verb may make it.
 
-This module reads :mod:`mosaic.core.pipeline.commit`'s run-log through
-:func:`mosaic.runlog.batch_commit_state` and imports no commit code.
+This module reads :mod:`mosaic.core.pipeline.commit`'s run-log through its host's
+view of the mount and folds it with :func:`mosaic.runlog.commit_state_of_records`,
+and imports no commit code.
 """
 
 from __future__ import annotations
@@ -47,11 +50,10 @@ from typing import TYPE_CHECKING, Final
 from mosaic.core.entry import entry_label
 from mosaic.runlog import (
     DroppedEntry,
-    batch_commit_state,
     commit_execution_id,
+    commit_state_of_records,
     dropped_entry_order,
     parse_run_records,
-    read_run_records,
     run_log_dir,
 )
 
@@ -65,11 +67,12 @@ from .entry_accounts import (
     widen_owed,
 )
 from .expected_entries import read_expected_entries
-from .generations import IndexGenerationStale, boot_seconds, verified_index_read
+from .generations import IndexGenerationStale, boot_seconds
 from .refusal import StepRefused
 from .row_families import entry_cells_by_run
 from .rows_file import check_batch_name
-from .visibility import OS_VIEW, Observation, SharedView, wait_until
+from .verified_view import process_view
+from .visibility import OS_VIEW, Observation, SharedView, read_visible, wait_until
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -186,13 +189,18 @@ def await_parent_batches(
             if index not in reached or number > reached[index][0]:
                 reached[index] = (number, batch)
 
+    verified = process_view()
+
     def read_index(index: str, number: int | None, batch: str) -> pd.DataFrame:
+        path = base_dir / index
         try:
-            return verified_index_read(
-                view,
-                base_dir,
-                base_dir / index,
-                at_least=number,
+            if number is None:
+                return verified.read(path, view=view, clock=clock, sleep=sleep)
+            return verified.verify(
+                path,
+                generation=number,
+                base_dir=base_dir,
+                view=view,
                 clock=clock,
                 sleep=sleep,
             )
@@ -431,12 +439,20 @@ def _ended_commit(
     directory = run_log_dir(base_dir)
     execution_id = commit_execution_id(batch)
 
+    log = directory / f"{execution_id}.jsonl"
+
+    def records() -> list[Mapping[str, object]]:
+        try:
+            return parse_run_records(read_visible(view, log)).records
+        except OSError:
+            return []
+
     def look() -> Observation[BatchCommitState]:
-        state = batch_commit_state(base_dir, batch)
+        state = commit_state_of_records(records())
         return Observation(state, state.status in ("committed", "given_up"))
 
     def progress() -> int:
-        return len(read_run_records(directory, execution_id))
+        return len(records())
 
     observed = wait_until(
         look,

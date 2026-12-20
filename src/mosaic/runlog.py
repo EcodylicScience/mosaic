@@ -138,6 +138,7 @@ __all__ = [
     "attempt_commit_state",
     "attempt_outcome",
     "batch_commit_state",
+    "commit_state_of_records",
     "changed_at_or_after",
     "commit_execution_id",
     "derived_execution_id",
@@ -2558,6 +2559,21 @@ def batch_commit_state(base_dir: Path | str, batch: str) -> BatchCommitState:
         batch: The batch.
     """
     records = read_run_records(run_log_dir(base_dir), commit_execution_id(batch))
+    return commit_state_of_records(records)
+
+
+def commit_state_of_records(
+    records: Sequence[Mapping[str, object]],
+) -> BatchCommitState:
+    """Fold the records of a commit run-log into its :class:`BatchCommitState`.
+
+    For a caller that reads the run-log through its own view of the mount. The rules
+    are those of :func:`batch_commit_state`, which reads the log from disk.
+
+    Args:
+        records: The records of the commit's run-log in file order, as
+            :func:`read_run_records` returns them.
+    """
     last_start = max(
         (number for number, rec in enumerate(records) if rec.get("ev") == "started"),
         default=-1,

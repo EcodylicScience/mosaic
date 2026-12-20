@@ -126,7 +126,8 @@ from .rows_file import (
     with_index,
 )
 from .sidecar_rules import SIDECAR_RULES
-from .visibility import OS_VIEW
+from .verified_view import process_view
+from .visibility import OS_VIEW, resolved_path
 
 ROWS_BATCH_VARIABLE: Final = "MOSAIC_ROWS_BATCH"
 """The environment variable that puts a process in attempt mode, naming its batch."""
@@ -406,11 +407,13 @@ def read_index_frame(path: Path) -> pd.DataFrame:
     reads as the empty frame, which has no columns. ``index_lock`` creates the
     zero-byte file when it locks an absent index, and a truncated write leaves a
     file with no header, so the three say the same thing.
+
+    A tracked index is read through the process's verified view
+    (:func:`~mosaic.core.pipeline.verified_view.process_view`), so the frame is never
+    older than one this process verified, and may wait for a generation record that
+    matches the file. An untracked index is read as the file holds it.
     """
-    try:
-        return index_frame_from_bytes(path.read_bytes())
-    except FileNotFoundError:
-        return pd.DataFrame()
+    return process_view().read(path)
 
 
 def read_committed_index(path: Path) -> pd.DataFrame:
@@ -507,14 +510,6 @@ class _Merged:
 _merged: dict[tuple[Path, bool], _Merged] = {}
 
 
-def _resolved(path: Path) -> Path:
-    """*path* resolved, so two spellings of one index share their records."""
-    try:
-        return path.resolve()
-    except OSError:
-        return path
-
-
 def hold_pending(
     base_dir: Path, mutations: Sequence[IndexMutation], *, file: Path | None = None
 ) -> None:
@@ -530,11 +525,11 @@ def hold_pending(
             matches. A record held with no file is dropped only by
             :func:`forget_pending`.
     """
-    held_file = None if file is None else _resolved(file)
+    held_file = None if file is None else resolved_path(file)
     for mutation in mutations:
         index = mutation_index(mutation) if changes_rows(mutation) else None
         if index is not None:
-            _pending.setdefault(_resolved(base_dir / index), []).append(
+            _pending.setdefault(resolved_path(base_dir / index), []).append(
                 _Held(mutation, held_file)
             )
 
@@ -547,7 +542,7 @@ def pending_records(path: Path) -> list[IndexMutation]:
     """
     if not _pending or not attempt_mode_active():
         return []
-    return [held.mutation for held in _pending.get(_resolved(path), ())]
+    return [held.mutation for held in _pending.get(resolved_path(path), ())]
 
 
 def forget_pending(path: Path | None = None) -> None:
@@ -560,7 +555,7 @@ def forget_pending(path: Path | None = None) -> None:
         _pending.clear()
         _merged.clear()
         return
-    key = _resolved(path)
+    key = resolved_path(path)
     _ = _pending.pop(key, None)
     for held in [held for held in _merged if held[0] == key]:
         del _merged[held]
@@ -578,11 +573,11 @@ def forget_applied_pending(path: Path, files: Iterable[Path]) -> None:
         path: The index file.
         files: Rows files that the index holds.
     """
-    key = _resolved(path)
+    key = resolved_path(path)
     held = _pending.get(key)
     if not held:
         return
-    applied = {_resolved(file) for file in files}
+    applied = {resolved_path(file) for file in files}
     kept = [record for record in held if record.file not in applied]
     if len(kept) == len(held):
         return
@@ -634,7 +629,7 @@ def overlaid_index(path: Path, *, verified: bool = False) -> pd.DataFrame | None
     records = pending_records(path)
     if not records:
         return None
-    key = (_resolved(path), verified)
+    key = (resolved_path(path), verified)
     stamp = None if verified else file_stamp(path)
     committed = read_committed_index(path) if verified else None
     held = _merged.get(key)

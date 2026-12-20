@@ -223,6 +223,17 @@ OS_VIEW: Final = OsView()
 """The view that reads and writes through this host's operating system."""
 
 
+def resolved_path(path: Path) -> Path:
+    """*path* resolved, so two spellings of one file share what is kept for it.
+
+    A path that cannot be resolved is returned as it is.
+    """
+    try:
+        return path.resolve()
+    except OSError:
+        return path
+
+
 def _refused_as_absent(path: Path, error: OSError) -> OSError:
     """The error that a file absent from this host's view raises, for ``EINVAL``.
 

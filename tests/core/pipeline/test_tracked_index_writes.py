@@ -65,6 +65,7 @@ from mosaic.core.pipeline.rows_file import (
     RowsRead,
     UpdateCells,
     csv_text,
+    index_frame_from_bytes,
     parse_rows_file,
     row_cells,
     rows_frame,
@@ -191,6 +192,11 @@ def _rows_index(path: Path) -> IndexCSV[KeyRow]:
 
 def _keys(index: Path) -> list[str]:
     return read_index_frame(index)["key"].tolist()
+
+
+def _file_keys(index: Path) -> list[str]:
+    """The keys the file holds right now, whatever the process verified of it."""
+    return index_frame_from_bytes(index.read_bytes())["key"].tolist()
 
 
 def _tracked_rows(tmp_path: Path, index: Path, *keys: str) -> IndexCSV[KeyRow]:
@@ -1109,7 +1115,7 @@ def test_the_generation_that_accepts_a_foreign_file_replays(
         _ = _Kill(patched, index)
         with pytest.raises(Killed):
             _ = accept_current(tmp_path, index)
-    assert _keys(index) == ["a", "m"]
+    assert _file_keys(index) == ["a", "m"]
 
     _repair(tmp_path, index)
 

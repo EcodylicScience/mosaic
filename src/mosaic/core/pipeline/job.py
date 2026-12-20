@@ -64,7 +64,7 @@ from .dataset_lock import shared_dataset_lock
 from .entry_claim import ENTRY_WAIT_POLL_SECONDS, kept_claimed, take_claim
 from .entry_accounts import Declaration, rows_lacking
 from .expected_entries import ExpectedEntries, write_expected_entries
-from .generations import IndexGenerationStale, generation_directory, record_number
+from .generations import IndexGenerationStale, listed_generation
 from .gpu_lease import leased_card
 from .index_commit import (
     ROWS_BATCH_VARIABLE,
@@ -103,6 +103,7 @@ from .row_families import EntryRowCells, entry_cells_by_run, family_of
 from .rows_file import IndexMutation
 from .run_log import JsonlRunLog, run_log_path
 from .toolenv import failed_tool_streams
+from .verified_view import process_view
 from .visibility import OS_VIEW
 
 if TYPE_CHECKING:
@@ -349,11 +350,12 @@ class JobContext:
 
         The commit judges each entry of the batch's record in every pair, except that
         a pair named in *owed* is judged over those entries only. Each pair
-        carries the newest generation of its index that this host lists, without
-        reading the index. An attempt neither waits nor refuses for an index it
-        does not need. The generation is -1 when this host lists no record of the
-        index. Every committed generation is later than it. The declaration is a
-        second ``run_id`` event for the same run.
+        carries the generation of the frame the process's verified view holds of its
+        index, or, for an index the view holds no frame of, the newest generation
+        this host lists, without reading the index. An attempt neither waits nor
+        refuses for an index it does not need. The generation is -1 when this host
+        lists no record of the index. Every committed generation is later than it.
+        The declaration is a second ``run_id`` event for the same run.
 
         Args:
             pairs: ``(index, run_id)``, the index as the path the attempt writes it
@@ -396,7 +398,7 @@ class JobContext:
                 {
                     "index": index,
                     "run_id": run_id,
-                    "generation": _listed_generation(base_dir, index),
+                    "generation": _judged_generation(base_dir, index),
                     **(
                         {"entries": entries[index, run_id]}
                         if (index, run_id) in entries
@@ -899,18 +901,16 @@ class JobContext:
         self.cancel_token.raise_if_cancelled()
 
 
-def _listed_generation(base_dir: Path, index: str) -> int:
-    """The newest generation of *index* this host lists, -1 when it lists none."""
-    directory = generation_directory(base_dir, base_dir / index)
-    OS_VIEW.refresh_directory(directory)
-    try:
-        names = OS_VIEW.list_directory(directory)
-    except FileNotFoundError:
-        return -1
-    return max(
-        (number for name in names if (number := record_number(name)) is not None),
-        default=-1,
-    )
+def _judged_generation(base_dir: Path, index: str) -> int:
+    """The generation this attempt read of *index*, -1 when this host lists none.
+
+    The generation of the frame the process's verified view holds of the index. An
+    index the view holds no frame of is not read: the newest generation this host
+    lists stands for it.
+    """
+    path = base_dir / index
+    held = process_view().held_generation(path)
+    return held if held is not None else listed_generation(OS_VIEW, base_dir, path)
 
 
 def _rows_final(recorder: AttemptRecorder | None) -> dict[str, int] | None:

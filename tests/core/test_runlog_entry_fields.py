@@ -21,9 +21,11 @@ from mosaic.core.pipeline.expected_entries import (
     read_expected_entries,
     write_expected_entries,
 )
-from mosaic.core.pipeline.generations import generation_directory
+from mosaic.core.pipeline.generations import content_digest, generation_directory
 from mosaic.core.pipeline.index_commit import ROWS_BATCH_VARIABLE, forget_pending
 from mosaic.core.pipeline.job import job_context
+from mosaic.core.pipeline.verified_view import process_view
+from mosaic.core.pipeline.visibility import OS_VIEW
 from mosaic.runlog import (
     DroppedEntry,
     JsonlRunLog,
@@ -35,12 +37,18 @@ from mosaic.runlog import (
 )
 from mosaic.version import DISTRIBUTION_NAME, installed_version, toolkit_label
 from tests.helpers import (
+    Appending,
     CameraRow,
+    SteppedClock,
     all_logged_events,
+    commit_over,
     execution_id,
     expected_record_path,
+    index_text,
+    link_record,
     logged_events,
     make_dataset,
+    record_numbers,
     write_run_log,
 )
 
@@ -156,6 +164,52 @@ def test_an_attempt_declares_each_pair_with_the_newest_generation_this_host_list
         {"index": UNTRACKED_INDEX, "run_id": "u1", "generation": -1},
         {"index": SECOND_INDEX, "run_id": "v1", "generation": -1},
     ]
+
+
+def test_an_attempt_declares_the_generation_its_view_holds_of_a_judged_index(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv(ROWS_BATCH_VARIABLE, raising=False)
+    index = ds.base_dir / INDEX
+    for key in ("a", "b"):
+        _ = commit_over(OS_VIEW, ds.base_dir, index, Appending(key), SteppedClock())
+    held = record_numbers(ds.base_dir, index)[-1]
+    _ = process_view().verify(index, generation=held)
+    link_record(
+        ds.base_dir,
+        index,
+        held + 1,
+        base=content_digest(index.read_bytes()),
+        digest=content_digest(index_text("a", "b", "c")),
+    )
+    with job_context(ds, kind="feature", target="speed", execution_id=ATTEMPT) as ctx:
+        ctx.set_run_id("r1")
+        ctx.declare_rows_in([(index, "r1")])
+
+    declared = logged_events(ds.base_dir, ATTEMPT, "run_id")[-1]
+
+    assert declared["rows_in"] == [{"index": INDEX, "run_id": "r1", "generation": held}]
+
+
+def test_an_attempt_whose_view_holds_no_frame_declares_the_listed_generation_unread(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv(ROWS_BATCH_VARIABLE, raising=False)
+    index = ds.base_dir / INDEX
+    for key in ("a", "b"):
+        _ = commit_over(OS_VIEW, ds.base_dir, index, Appending(key), SteppedClock())
+    listed = record_numbers(ds.base_dir, index)[-1]
+    index.write_bytes(b"\0 not an index")
+    with job_context(ds, kind="feature", target="speed", execution_id=ATTEMPT) as ctx:
+        ctx.set_run_id("r1")
+        ctx.declare_rows_in([(index, "r1")])
+
+    declared = logged_events(ds.base_dir, ATTEMPT, "run_id")[-1]
+
+    assert declared["rows_in"] == [
+        {"index": INDEX, "run_id": "r1", "generation": listed}
+    ]
+    assert process_view().held_generation(index) is None
 
 
 def test_a_declaration_names_the_family_of_a_pair_keyed_by_camera(
