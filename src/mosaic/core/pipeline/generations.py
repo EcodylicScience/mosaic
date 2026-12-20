@@ -165,8 +165,10 @@ __all__ = [
     "RETENTION_DAYS",
     "VerifiedFrame",
     "ShownGeneration",
+    "ShownSidecar",
     "listed_generation",
     "shown_generation",
+    "shown_sidecar",
     "unmatched_index_error",
     "verified_index_read",
     "verified_index_snapshot",
@@ -745,6 +747,52 @@ class ShownGeneration:
 
 
 @dataclass(frozen=True, slots=True)
+class ShownSidecar:
+    """A sidecar and the newest retained record that names it.
+
+    Attributes:
+        name: The sidecar's path from the dataset root.
+        record: The newest retained record that names it, ``None`` when none does.
+        data: The bytes of the file, ``None`` when it is gone or its folder is not
+            visible on this host.
+        folder_visible: Whether this host sees the sidecar's folder. A run root that
+            a cleanup removed, or that this host does not see yet, has none.
+    """
+
+    name: str
+    record: GenerationRecord | None
+    data: bytes | None
+    folder_visible: bool = True
+
+    @property
+    def agrees(self) -> bool:
+        """Whether the file is as the record says, or no record can say."""
+        record = self.record
+        if record is None or not self.folder_visible:
+            return True
+        return self.data is not None and (
+            content_digest(self.data) == record.sidecars[self.name]
+        )
+
+    def refusal(self, base_dir: Path, index: Path) -> IndexGenerationStale:
+        """The error for a sidecar of *index* that does not agree with its record.
+
+        It names the record's generation and, as the index refusals do, the commit
+        that records the file's current digest.
+
+        Raises:
+            ValueError: *index* is outside *base_dir*, or no record names the sidecar.
+        """
+        record = self.record
+        if record is None:
+            msg = f"no record names the sidecar {self.name}"
+            raise ValueError(msg)
+        relative = index.relative_to(base_dir).as_posix()
+        behind = _SidecarBehind(self.name, record.generation)
+        return IndexGenerationStale(_describe(behind, index, relative))
+
+
+@dataclass(frozen=True, slots=True)
 class _TooOld:
     """The newest record visible is older than the generation asked for."""
 
@@ -904,6 +952,11 @@ class _Observer:
             number for name in names if (number := record_number(name)) is not None
         )
         self.lowest = listed[0] if listed else 0
+        # A mapping shared with other threads: take a snapshot of the numbers, and
+        # let a record that another thread already removed be gone.
+        for number in tuple(self._records):
+            if number < self.lowest:
+                _ = self._records.pop(number, None)
         latest = max(listed[-1] if listed else -1, self.seen)
         while self._exists(latest + 1):
             latest += 1
@@ -1050,6 +1103,22 @@ class _Observer:
             if data is None or content_digest(data) != record.sidecars[name]:
                 found[name] = (record, data)
         return found
+
+    def shown_sidecar(self, name: str, latest: int) -> ShownSidecar:
+        """The sidecar *name* and the newest record numbered *latest* or less naming it."""
+        for number in range(latest, self.lowest - 1, -1):
+            record = self.read_record(number)
+            if record is None or name not in record.sidecars:
+                continue
+            path = self.base_dir / name
+            if not self.folder_visible(path.parent):
+                return ShownSidecar(name, record, None, folder_visible=False)
+            try:
+                data: bytes | None = read_visible(self.view, path)
+            except FileNotFoundError:
+                data = None
+            return ShownSidecar(name, record, data)
+        return ShownSidecar(name, None, None)
 
     def _unwritten_sidecars(self, record: GenerationRecord) -> tuple[str, ...]:
         """The sidecars of *record* whose bytes do not match, one read of each.
@@ -2188,21 +2257,10 @@ class _Reader(_Observer):
 
     def _sidecar_behind(self, name: str, latest: int) -> _SidecarBehind | None:
         """The check of a sidecar against the newest retained record that names it."""
-        for number in range(latest, self.lowest - 1, -1):
-            record = self.read_record(number)
-            if record is None or name not in record.sidecars:
-                continue
-            path = self.base_dir / name
-            if not self.folder_visible(path.parent):
-                return None
-            try:
-                data = read_visible(self.view, path)
-            except FileNotFoundError:
-                return _SidecarBehind(name, number)
-            if content_digest(data) != record.sidecars[name]:
-                return _SidecarBehind(name, number)
+        shown = self.shown_sidecar(name, latest)
+        if shown.agrees or shown.record is None:
             return None
-        return None
+        return _SidecarBehind(name, shown.record.generation)
 
 
 def _now() -> str:
@@ -2578,8 +2636,9 @@ def shown_generation(
         base_dir: The dataset root.
         index: The index file, under *base_dir*.
         digest: The digest of the bytes the file holds.
-        records: The records read so far, which this call adds to. A record is
-            written once, so a caller that looks again passes the same mapping.
+        records: The records read so far, which this call adds to and takes the
+            records below the oldest one listed out of. A record is written once, so
+            a caller that looks again passes the same mapping.
 
     Raises:
         ValueError: *index* is outside *base_dir*.
@@ -2590,6 +2649,40 @@ def shown_generation(
     view.refresh_directory(observer.directory)
     latest = observer.latest_record()
     return ShownGeneration(latest, observer.newest_with_digest(latest, digest))
+
+
+def shown_sidecar(
+    view: SharedView,
+    base_dir: Path,
+    index: Path,
+    sidecar: Path,
+    *,
+    records: MutableMapping[int, GenerationRecord] | None = None,
+) -> ShownSidecar:
+    """The newest listed record of *index* that names *sidecar*, and the file as it is.
+
+    One look, with no wait. A sidecar that no listed record names comes back with no
+    record, and so does one of an index that lists no record.
+
+    Args:
+        view: The file operations of this host's view of the mount.
+        base_dir: The dataset root.
+        index: The index file, under *base_dir*.
+        sidecar: The sidecar, under *base_dir*.
+        records: The records read so far, which this call adds to and takes the
+            records below the oldest one listed out of. A record is written once, so
+            a caller that looks again passes the same mapping.
+
+    Raises:
+        ValueError: *index* or *sidecar* is outside *base_dir*.
+    """
+    observer = _Observer(view, base_dir, index)
+    if records is not None:
+        observer.keep_records_in(records)
+    view.refresh_directory(observer.directory)
+    latest = observer.latest_record()
+    relative = sidecar.relative_to(base_dir).as_posix()
+    return observer.shown_sidecar(relative, latest)
 
 
 def unmatched_index_error(

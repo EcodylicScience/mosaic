@@ -312,6 +312,7 @@ def _bounded_int(
 
 def _read_params(backend: LocalBackend, variables: UriVariables) -> ResourceText:
     from mosaic.core.pipeline.inventory.params import read_linked_run_params
+    from mosaic.core.pipeline.verified_view import display_reads
 
     dataset = backend.dataset(_variable(variables, "id"))
     kind = _variable(variables, "kind")
@@ -330,7 +331,10 @@ def _read_params(backend: LocalBackend, variables: UriVariables) -> ResourceText
         )
     name = _variable(variables, "name")
     run_id = _variable(variables, "run_id")
-    read = read_linked_run_params(dataset, name, run_id)
+    # The resource shows the file, so a sidecar that its generation record does
+    # not match is returned as it is, at once.
+    with display_reads():
+        read = read_linked_run_params(dataset, name, run_id)
     params = (
         None
         if read.params is None

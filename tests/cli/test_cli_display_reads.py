@@ -28,7 +28,7 @@ from mosaic.core.pipeline.generations import (
     IndexGenerationStale,
     generation_directory,
 )
-from mosaic.core.pipeline.index import feature_index_path
+from mosaic.core.pipeline.index import feature_index_path, feature_run_root
 from mosaic.core.pipeline.label_series import TAGS_SERIES
 from mosaic.core.pipeline.label_series_index import series_index_path
 from mosaic.core.pipeline.models import model_index_path, model_run_root
@@ -314,3 +314,29 @@ def test_the_model_provenance_reads_the_changed_model_index_at_once(
     assert result.exit_code == 0, result.output
     assert MODEL_RUN_ID in result.stdout
     assert time.monotonic() - started < FAST
+
+
+def test_the_params_resource_reads_a_sidecar_that_its_record_does_not_match_at_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds, ref = scored_study(tmp_path / "ds")
+    sidecar = feature_run_root(ds, ref.name, ref.run_id) / "params.json"
+    recorded = sidecar.read_bytes()
+    relative = sidecar.relative_to(ds.base_dir).as_posix()
+    commit_over(
+        OS_VIEW,
+        ds.base_dir,
+        feature_index_path(ds, ref.name),
+        lambda base: GenerationBuild(base.copy(), None, sidecars={relative: recorded}),
+        SteppedClock(),
+    )
+    replace_file(sidecar, recorded + b"\n")
+    monkeypatch.setenv(VISIBILITY_LIMIT_VARIABLE, str(SHORT_LIMIT))
+    (spec,) = [spec for spec in RESOURCES if spec.name == "params"]
+
+    read = spec.read(
+        _backend(ds),
+        {"id": _uuid(ds), "kind": "feature", "name": ref.name, "run_id": ref.run_id},
+    )
+
+    assert json.loads(read.text)["state"] == "present"

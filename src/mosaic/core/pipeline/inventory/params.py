@@ -63,9 +63,12 @@ from mosaic.core.spaces import TrackSpace, is_track_space
 from mosaic.core.pipeline.index import (
     DatasetRoots,
     FitReference,
+    feature_index_path,
     feature_run_file,
     feature_run_root,
 )
+from mosaic.core.pipeline.generations import IndexGenerationStale
+from mosaic.core.pipeline.verified_view import VerifiedView, process_view
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
@@ -688,7 +691,9 @@ def read_run_report(run_root: Path, file_name: str) -> JsonValue | None:
     return report
 
 
-def read_run_params(run_root: Path) -> RunParamsRead:
+def read_run_params(
+    run_root: Path, *, view: VerifiedView | None = None
+) -> RunParamsRead:
     """Read ``<run_root>/params.json``. Never raises.
 
     A block the model cannot read is dropped and the rest is returned, because
@@ -696,20 +701,36 @@ def read_run_params(run_root: Path) -> RunParamsRead:
     ``_resolved`` and so tolerated junk elsewhere in the document. Validating
     strictly would have silently emptied both on such a file.
 
+    A run of a tracked feature index has its sidecar checked against the newest
+    retained generation record of the index that names it. A file that differs
+    from it, or is gone while the record names it, is read as ``unreadable``
+    once the visibility limit has passed, and the error names the record's
+    generation. A sidecar no record names reads as it is, and so does any read
+    inside :func:`~mosaic.core.pipeline.verified_view.display_reads`.
+
     Args:
         run_root: A run directory, which need not exist.
+        view: The verified view that holds the records read of the index, the
+            view of this process when ``None``.
 
     Returns:
         A :class:`RunParamsRead` whose ``state`` distinguishes a sidecar that was
         read, one that was never written, and one that could not be parsed at
-        all -- which now means only a document that is not a mapping.
+        all -- which now means only a document that is not a mapping, or one
+        that differs from its generation record.
     """
     path = run_root / RUN_PARAMS_NAME
+    index = feature_index_path(features_roots(run_root), run_root.parent.name)
     try:
-        text = path.read_text()
+        body = (process_view() if view is None else view).read_sidecar(
+            path, index=index
+        )
+        text = body.decode("utf-8")
     except FileNotFoundError:
         return RunParamsRead("absent", None)
-    except OSError as exc:
+    except IndexGenerationStale as exc:
+        return RunParamsRead("unreadable", None, str(exc))
+    except (OSError, UnicodeDecodeError) as exc:
         return RunParamsRead("unreadable", None, str(exc))
     return parse_run_params(text)
 
