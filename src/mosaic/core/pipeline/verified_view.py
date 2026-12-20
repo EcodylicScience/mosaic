@@ -35,6 +35,11 @@ has verified, the frame, the generation and the digest, and reads that index thr
   names, or whose index has none, reads plainly. Inside :func:`display_reads` a
   sidecar that its record does not match is returned as it is, at once.
 
+- :meth:`VerifiedView.ship` hands the frames of the view to the workers of a pool.
+  Inside :meth:`ViewShipment.pinned` an index the shipment holds reads as the shipped
+  frame, whatever the file shows and however new a retained record is, so a worker
+  and the process that verified the frame read one generation.
+
 A read writes nothing and never repairs an index.
 """
 
@@ -49,6 +54,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
+from ._utils import atomic_write
 from .generations import (
     GenerationRecord,
     IndexGenerationStale,
@@ -61,7 +67,7 @@ from .generations import (
     unmatched_index_error,
     verified_index_snapshot,
 )
-from .rows_file import index_frame_from_bytes
+from .rows_file import csv_text, index_frame_from_bytes
 from .visibility import (
     OS_VIEW,
     Observation,
@@ -76,7 +82,7 @@ from .visibility import (
 if TYPE_CHECKING:
     import pandas as pd
 
-__all__ = ["VerifiedView", "display_reads", "process_view"]
+__all__ = ["VerifiedView", "ViewShipment", "display_reads", "process_view"]
 
 _DISPLAY: Final = ContextVar("verified_view_display", default=False)
 """Whether the current context reads for display. A context variable, because a server
@@ -117,6 +123,91 @@ class _Held:
     generation: int
     digest: str
     frame: pd.DataFrame
+
+
+@dataclass(frozen=True, slots=True)
+class _Shipped:
+    """One frame of a shipment: the identity of a held frame and where its rows are.
+
+    Attributes:
+        path: The resolved index path.
+        base_dir: The dataset root the index lies under.
+        generation: The generation of the record whose digest the frame has.
+        digest: The digest of the bytes the frame was read from.
+        frame: The rows, for a shipment that stays in the process.
+        copy: A private copy of the rows, for a shipment that crosses a process.
+    """
+
+    path: Path
+    base_dir: Path
+    generation: int
+    digest: str
+    frame: pd.DataFrame | None
+    copy: Path | None
+
+
+_PINNED: Final = ContextVar[dict[Path, _Shipped] | None](
+    "verified_view_pinned", default=None
+)
+"""The shipped frames the current context reads in place of its view's, by resolved
+path. A frame loads on its first read."""
+
+_LOADED: Final[dict[Path, _Held]] = {}
+"""The frame this process last loaded from a private copy of each index."""
+
+_LOADED_LOCK: Final = threading.Lock()
+
+
+def _loaded(shipped: _Shipped) -> _Held:
+    """The frame of *shipped*, read from its private copy once for each digest."""
+    if shipped.frame is not None:
+        return _Held(
+            shipped.base_dir, shipped.generation, shipped.digest, shipped.frame
+        )
+    assert shipped.copy is not None
+    with _LOADED_LOCK:
+        kept = _LOADED.get(shipped.path)
+        if kept is not None and kept.digest == shipped.digest:
+            return kept
+        loaded = _Held(
+            shipped.base_dir,
+            shipped.generation,
+            shipped.digest,
+            index_frame_from_bytes(shipped.copy.read_bytes()),
+        )
+        _LOADED[shipped.path] = loaded
+        return loaded
+
+
+class ViewShipment:
+    """The frames of a view as a pool's call was submitted, for the worker that runs it.
+
+    A shipment pickles. One made with a directory of private copies holds each frame's
+    path, generation and digest and no rows, so a call carries a few paths. A worker
+    reads a copy when it first reads that index, and once for each digest.
+    """
+
+    __slots__ = ("_frames",)
+
+    def __init__(self, frames: tuple[_Shipped, ...]) -> None:
+        self._frames: tuple[_Shipped, ...] = frames
+
+    @contextmanager
+    def pinned(self) -> Generator[None]:
+        """Read each index of the shipment as its shipped frame in the block.
+
+        The read returns the frame whatever the file shows, so it never takes a newer
+        retained record or an older file. An index the shipment does not hold reads as
+        it would without the block. A frame kept in a private copy is loaded when the
+        index is first read, so a call that reads no index loads none. The pin belongs
+        to the calling thread or task, and a call of a pool applies it where the call
+        runs.
+        """
+        token = _PINNED.set({shipped.path: shipped for shipped in self._frames})
+        try:
+            yield
+        finally:
+            _PINNED.reset(token)
 
 
 @dataclass(frozen=True, slots=True)
@@ -217,6 +308,9 @@ class VerifiedView:
                 frame of the index, and no matching record became visible within the
                 visibility limit.
         """
+        pinned = _pinned_frame(path)
+        if pinned is not None:
+            return pinned.frame.copy()
         held = self._held_frame(path)
         root = held.base_dir if held is not None else self._root_of(view, path)
         if root is None:
@@ -370,9 +464,38 @@ class VerifiedView:
         return outcome
 
     def held_generation(self, path: Path) -> int | None:
-        """The generation of the frame this process verified of *path*, or ``None``."""
-        held = self._held_frame(path)
+        """The generation of the frame this process verified of *path*, or ``None``.
+
+        Inside :meth:`ViewShipment.pinned`, the generation of the shipped frame.
+        """
+        held = _pinned_frame(path) or self._held_frame(path)
         return None if held is None else held.generation
+
+    def ship(self, copies: Callable[[], Path] | None = None) -> ViewShipment:
+        """The frames this view holds, for the workers of a pool.
+
+        Inside :meth:`ViewShipment.pinned` the shipment holds the pinned frames over
+        the view's own, so a pool made by a worker hands its workers what the worker
+        reads.
+
+        Args:
+            copies: Makes the directory for private copies of the frames, for workers
+                that are processes. Called when a frame needs it, and each frame is
+                written once, under its digest. ``None`` keeps the rows in the
+                shipment, for workers that share this process.
+
+        Returns:
+            The shipment, empty when the view holds no frame.
+        """
+        with self._lock:
+            held = dict(self._held)
+        shipped = {path: _shipped(path, frame, copies) for path, frame in held.items()}
+        pinned = _PINNED.get()
+        if pinned is not None:
+            shipped.update(
+                {path: _reshipped(frame, copies) for path, frame in pinned.items()}
+            )
+        return ViewShipment(tuple(shipped[path] for path in sorted(shipped, key=str)))
 
     def _look(
         self,
@@ -444,6 +567,37 @@ class VerifiedView:
     def _forget(self, path: Path) -> None:
         with self._lock:
             _ = self._held.pop(resolved_path(path), None)
+
+
+def _pinned_frame(path: Path) -> _Held | None:
+    """The frame the current context pins for *path*, loaded now, or ``None``."""
+    pinned = _PINNED.get()
+    shipped = None if pinned is None else pinned.get(resolved_path(path))
+    return None if shipped is None else _loaded(shipped)
+
+
+def _shipped(path: Path, held: _Held, copies: Callable[[], Path] | None) -> _Shipped:
+    """*held* as a frame of a shipment, written once under *copies* when it is given."""
+    if copies is None:
+        return _Shipped(
+            path, held.base_dir, held.generation, held.digest, held.frame, None
+        )
+    copy = copies() / f"{held.digest}.csv"
+    if not copy.exists():
+        text = "" if held.frame.columns.empty else csv_text(held.frame)
+        atomic_write(copy, lambda staged: staged.write_bytes(text.encode("utf-8")))
+    return _Shipped(path, held.base_dir, held.generation, held.digest, None, copy)
+
+
+def _reshipped(shipped: _Shipped, copies: Callable[[], Path] | None) -> _Shipped:
+    """A frame that a pin holds, as a frame of a shipment made inside the pin.
+
+    A frame already in the form the shipment needs is handed on as it is. Otherwise it
+    is loaded and shipped as a held frame is.
+    """
+    if (shipped.copy is not None) == (copies is not None):
+        return shipped
+    return _shipped(shipped.path, _loaded(shipped), copies)
 
 
 def _plain_read(view: SharedView, path: Path) -> pd.DataFrame:

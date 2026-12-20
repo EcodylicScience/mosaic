@@ -14,8 +14,12 @@ submits, and records what a result reports. The pool does none of that.
 from __future__ import annotations
 
 import gc
+import hashlib
 import multiprocessing as mp
+import os
 import pickle
+import shutil
+import tempfile
 import time
 import traceback
 from collections.abc import Callable
@@ -27,12 +31,14 @@ from concurrent.futures import (
 )
 from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import TYPE_CHECKING, Final, Literal, NoReturn, overload
 
 from mosaic.runlog import ResourceReport
 
 from .atomic_temps import adopt_attempt, current_attempt, writing_attempt
 from .memory_watch import MemoryWatch
+from .markers import current_boot_id, current_pid_namespace, process_running
 from .parallelism import (
     MemoryFloorReached,
     ParallelMode,
@@ -41,6 +47,7 @@ from .parallelism import (
     memory_use_text,
 )
 from .process_pool import CallerGuardedPool, caller_guarded_process_pool
+from .verified_view import ViewShipment, process_view
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
@@ -66,6 +73,10 @@ worker the host killed.
 
 _CANCEL_POLL_SECONDS: Final = 0.05
 
+_COPY_PREFIX: Final = "mosaic-view-"
+"""The start of the name of a process pool's private directory of frame copies, which
+continues with the host token and the pid of the process that made it."""
+
 type ResourceReporter = Callable[[ResourceReport], None]
 """Where a pool records its workers and the memory measured so far.
 
@@ -78,6 +89,57 @@ def _call_in_attempt[*Args, T](
 ) -> T:
     """Call ``fn(*args)`` in a pool thread, whose writes name *attempt*."""
     with writing_attempt(attempt):
+        return fn(*args)
+
+
+def _host_token() -> str:
+    """A short name for this host's boot and pid namespace, ``""`` when neither is known.
+
+    It is the identity that the claim markers compare before they trust a pid
+    (:func:`~mosaic.core.pipeline.markers.current_boot_id` and
+    :func:`~mosaic.core.pipeline.markers.current_pid_namespace`), hashed to eight
+    characters for a directory name.
+    """
+    boot, namespace = current_boot_id(), current_pid_namespace()
+    if not boot and not namespace:
+        return ""
+    return hashlib.sha256(f"{boot}\n{namespace}".encode()).hexdigest()[:8]
+
+
+def _remove_stale_copy_directories(token: str) -> None:
+    """Remove the copy directories of pools of this host whose process has ended.
+
+    A pool removes its directory when it ends, so one is left only by a process that was
+    killed. A directory is named ``mosaic-view-<token>-<pid>-<random>``, and only one
+    with *token*, this host's boot and pid namespace, is judged: a pid means nothing
+    where the temporary directory is shared with another host or container, so any other
+    token is left alone. Of those, a live pid keeps its directory, this process included.
+    So does a name without a pid, a directory of another user, and a pid that a later
+    process reuses, which is the safe direction. An empty *token* sweeps nothing.
+    """
+    if not token:
+        return
+    for directory in sorted(
+        Path(tempfile.gettempdir()).glob(f"{_COPY_PREFIX}{token}-*")
+    ):
+        pid_text = directory.name.removeprefix(f"{_COPY_PREFIX}{token}-").partition(
+            "-"
+        )[0]
+        if not pid_text.isdecimal() or int(pid_text) == os.getpid():
+            continue
+        try:
+            owned = directory.is_dir() and directory.stat().st_uid == os.getuid()
+        except OSError:
+            continue
+        if owned and not process_running(int(pid_text)):
+            shutil.rmtree(directory, ignore_errors=True)
+
+
+def _call_pinned[*Args, T](
+    shipment: ViewShipment, fn: Callable[[*Args], T], *args: *Args
+) -> T:
+    """Call ``fn(*args)`` reading each index of *shipment* as its shipped frame."""
+    with shipment.pinned():
         return fn(*args)
 
 
@@ -114,6 +176,14 @@ class EntryPool[Tag, Result]:
     one worker do. A worker thread or process does not inherit the caller's
     context, and without the attempt a killed worker's temporary files would name a
     process that another host cannot check.
+
+    Each call reads the indexes the caller's verified view held when the call was
+    submitted as the frames the view held, never a newer retained record or the
+    file as it has become, so the call and the caller read one generation. A thread
+    reads the frames of the shared process view, and a process worker, whose view is
+    its own and empty, is handed them: each frame is written once to a private
+    directory of the pool, which :meth:`finish` and :meth:`close` remove, and the
+    call carries its paths. A pool whose caller's view holds no frame writes none.
 
     A process pool's watcher kills its live workers on every break, a break that no
     call of this pool sees included, such as the death of an idle worker. The sites
@@ -196,6 +266,7 @@ class EntryPool[Tag, Result]:
         self._pending: dict[Future[Result], Tag] = {}
         self._attempt: str | None = current_attempt()
         self._executor: CallerGuardedPool | ThreadPoolExecutor | None = None
+        self._copies: Path | None = None
         self._walks_at_start: int | None = None
         if self.workers > 1:
             if mode == "process":
@@ -255,7 +326,7 @@ class EntryPool[Tag, Result]:
             if self._on_dispatch is not None:
                 self._on_dispatch(tag)
             try:
-                result = fn(*args)
+                result = _call_pinned(self._shipment(), fn, *args)
             except Exception as exc:
                 self._on_error(tag, exc)
                 return
@@ -272,11 +343,14 @@ class EntryPool[Tag, Result]:
         if self._on_dispatch is not None:
             self._on_dispatch(tag)
         not_done = sum(1 for pending in self._pending if not pending.done())
+        shipment = self._shipment()
         try:
             if self._attempt is not None and self.mode == "thread":
-                future = executor.submit(_call_in_attempt, self._attempt, fn, *args)
+                future = executor.submit(
+                    _call_in_attempt, self._attempt, _call_pinned, shipment, fn, *args
+                )
             else:
-                future = executor.submit(fn, *args)
+                future = executor.submit(_call_pinned, shipment, fn, *args)
             self._pending[future] = tag
             if self._on_computed is not None:
                 future.add_done_callback(self._stamp(tag))
@@ -290,6 +364,33 @@ class EntryPool[Tag, Result]:
         if self._walks_at_start is not None:
             self.watch.sight_workers(since=self._walks_at_start, running=not_done + 1)
         self.report()
+
+    def _shipment(self) -> ViewShipment:
+        """The frames of the caller's verified view, as a call submitted now reads them."""
+        if self._executor is None or self.mode != "process":
+            return process_view().ship()
+        return process_view().ship(self._copy_directory)
+
+    def _copy_directory(self) -> Path:
+        """The pool's private directory for frame copies, made on first use.
+
+        The directory is owner-only and named for this host and process, so a later pool
+        of the same host can tell that its owner has ended.
+        """
+        if self._copies is None:
+            token = _host_token()
+            _remove_stale_copy_directories(token)
+            self._copies = Path(
+                tempfile.mkdtemp(
+                    prefix=f"{_COPY_PREFIX}{token or 'unknown'}-{os.getpid()}-"
+                )
+            )
+        return self._copies
+
+    def _remove_copies(self) -> None:
+        """Remove the private copies of frames that the workers read."""
+        if self._copies is not None:
+            shutil.rmtree(self._copies, ignore_errors=True)
 
     def wait_for_worker(self) -> None:
         """Return once a worker is free, handing back the outcomes that arrive meanwhile.
@@ -317,6 +418,7 @@ class EntryPool[Tag, Result]:
             self.drain_one()
         if self._executor is not None:
             self._executor.shutdown(wait=True)
+        self._remove_copies()
 
     @overload
     def settle(self, *, results_only: Literal[False] = False) -> None: ...
@@ -450,6 +552,7 @@ class EntryPool[Tag, Result]:
         """
         if self._executor is not None:
             self._executor.shutdown(wait=False, cancel_futures=True)
+        self._remove_copies()
         self.report(final=True)
 
     def report(self, *, final: bool = False) -> None:
