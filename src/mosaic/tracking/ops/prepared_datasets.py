@@ -14,8 +14,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-import pandas as pd
-
+from mosaic.core.pipeline.index_commit import read_index_frame
 from mosaic.core.pipeline.inventory._read import IndexReader
 from mosaic.core.pipeline.inventory.model import ArtifactRecord, InventoryScope
 from mosaic.core.pipeline.models import (
@@ -27,18 +26,9 @@ from mosaic.core.pipeline.models import (
 )
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from mosaic.core.dataset import Dataset
 
 __all__ = ["prepared_dataset_is_complete", "prepared_dataset_records"]
-
-
-def _read(path: Path) -> pd.DataFrame:
-    """The index at *path* as text cells, or an empty frame when it is absent."""
-    if not path.exists():
-        return pd.DataFrame()
-    return pd.read_csv(path, dtype="string", keep_default_na=False)
 
 
 def prepared_dataset_is_complete(ds: Dataset, row: dict[str, str]) -> bool:
@@ -73,7 +63,7 @@ def prepared_dataset_records(
     for kind in (name for name in present if name in PREPARED_DATA_KINDS):
         index_path = model_index_path(ds, kind)
         reader.note(index_path)
-        frame = reader.frame(index_path, lambda p=index_path: _read(p))
+        frame = reader.frame(index_path, lambda p=index_path: read_index_frame(p))
         if frame.empty or "run_id" not in frame.columns:
             continue
         seen: dict[str, dict[str, str]] = {}

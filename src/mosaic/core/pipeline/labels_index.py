@@ -51,7 +51,7 @@ from mosaic.core.pipeline.dataset_indexes import (
     label_kinds,
     register_reconcilable_index,
 )
-from mosaic.core.pipeline.index_commit import overlaid_index
+from mosaic.core.pipeline.index_commit import overlaid_index, read_index_frame
 from mosaic.core.pipeline.index_csv import (
     family_index,
     IndexCSV,
@@ -272,18 +272,17 @@ def read_labels_index(ds: Dataset, kind: str) -> pd.DataFrame:
     The single reader. An absent index -- or an unset ``labels`` root -- reads as
     an empty one, so listing a kind with no conversions yet does not raise and a
     read-only mount works. A process in attempt mode reads the rows with its own
-    uncommitted changes applied. Never writes.
+    uncommitted changes applied. The file is read through the process's verified view
+    (:func:`~mosaic.core.pipeline.index_commit.read_index_frame`). Never writes.
     """
     try:
         path = labels_index_path(ds, kind)
     except KeyError:
         return empty_labels_frame()
     overlaid = overlaid_index(path)
-    if overlaid is not None:
-        return adopt_legacy_label_columns(overlaid)
-    if not path.exists():
+    raw = read_index_frame(path) if overlaid is None else overlaid
+    if raw.columns.empty:
         return empty_labels_frame()
-    raw = pd.read_csv(path, keep_default_na=False, dtype=str)
     return adopt_legacy_label_columns(raw)
 
 

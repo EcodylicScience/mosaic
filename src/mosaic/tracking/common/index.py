@@ -189,7 +189,8 @@ def list_tracker_runs(ds: Dataset, kind: str, row_cls: type[RowT]) -> pd.DataFra
 
     Read through the typed index rather than ``pd.read_csv`` so a caller sees the
     current columns whatever the file on disk still spells them, which is what
-    makes the count rename invisible to anything downstream.
+    makes the count rename invisible to anything downstream. The typed index reads
+    the file through the process's verified view.
     """
     columns: pd.Index = pd.Index([f.name for f in dataclasses.fields(row_cls)])
     if not ds.has_root(kind):
@@ -197,7 +198,7 @@ def list_tracker_runs(ds: Dataset, kind: str, row_cls: type[RowT]) -> pd.DataFra
     path = tracker_index_path(ds, kind)
     if not path.exists():
         return pd.DataFrame(columns=columns)
-    return _adopt_for(row_cls)(pd.read_csv(path))
+    return _adopt_for(row_cls)(tracker_index(path, row_cls).read())
 
 
 # --- What the inventory says about tracker runs -----------------------------

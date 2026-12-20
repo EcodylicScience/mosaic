@@ -237,7 +237,7 @@ from .pipeline.staged_tables import (
     sweep_staged,
 )
 from .pipeline.models import MODEL_INDEX_PATH_COLUMNS
-from .pipeline.media_frame import MEDIA_NUMERIC_COLUMNS, media_index_frame
+from .pipeline.media_frame import media_index_frame
 from .pipeline.media_index import (
     MediaIndexScope as MediaIndexScope,  # re-exported for API/tests
     RowStat,
@@ -247,6 +247,7 @@ from .pipeline.media_index import (
     media_members_from_rows,
     densify_video_order,
     frame_from_rows,
+    load_media_index_frame,
     mtime_iso,
     read_media_index as _read_media_index,
     refuse_merged_store_recordings,
@@ -10367,38 +10368,15 @@ class Dataset:
             raise FileNotFoundError(
                 f"{media_key}/{index_filename} not found; run index_media() first."
             )
-        # Read the non-numeric schema columns as text rather than coercing after
-        # the fact. A sequence named "0066" is inferred as int64 by a bare
-        # read_csv, and the .astype(str) below then yields "66" -- the padding is
-        # already gone by the time it runs. That renames the entry for every
-        # caller of this method (frame extraction, transcode, tracker scope), so
-        # the run lands under a key that matches neither the media index it came
-        # from nor the tracks index beside it. dtype keys naming a column the
-        # file does not carry are ignored, so this stays schema-driven.
-        df = pd.read_csv(
-            idx_path,
-            dtype={
-                column: str
-                for column in MEDIA_INDEX_COLUMNS
-                if column not in MEDIA_NUMERIC_COLUMNS
-            },
+        # The non-numeric schema columns are read as text, filled to "" and created
+        # empty when absent, by the one loader of the media index. A sequence named
+        # "0066" would otherwise be inferred as int64 and lose its padding, which
+        # renames the entry for every caller of this method (frame extraction,
+        # transcode, tracker scope). video_order is numeric and coerced here.
+        df = load_media_index_frame(idx_path)
+        df["video_order"] = (
+            pd.to_numeric(df["video_order"], errors="coerce").fillna(0).astype(int)
         )
-        # Back-fill every non-numeric schema column by schema, not by a fixed
-        # list: an index written before a column existed must read it back as an
-        # empty string rather than KeyError or a float NaN, and a future column
-        # addition should not need to touch this method. video_order is numeric
-        # and coerced separately below.
-        for column in MEDIA_INDEX_COLUMNS:
-            if column in MEDIA_NUMERIC_COLUMNS:
-                continue
-            if column in df.columns:
-                df[column] = df[column].fillna("").astype(str)
-            else:
-                df[column] = ""
-        if "video_order" not in df.columns:
-            df["video_order"] = 0
-        else:
-            df["video_order"] = df["video_order"].fillna(0).astype(int)
         return df
 
     def match_media_rows(
@@ -10679,7 +10657,7 @@ class Dataset:
         if route_derivatives:
             derivative_idx = self.get_root("media") / index_filename
             if derivative_idx.exists():
-                derivative_df = pd.read_csv(derivative_idx)
+                derivative_df = load_media_index_frame(derivative_idx)
         return route_derivatives, derivative_df
 
     def route_media_row(
@@ -14713,9 +14691,9 @@ class Dataset:
             raise FileNotFoundError(
                 "labels_raw/index.csv not found; run index_labels_raw first."
             )
-        # keep_default_na=False so an empty group cell stays "" rather than
-        # becoming a float NaN that stringifies to "nan" and reaches an entry key.
-        df_raw = pd.read_csv(raw_idx, keep_default_na=False, dtype=str)
+        # The view reads every cell as text, so an empty group cell stays "" rather
+        # than becoming a float NaN that stringifies to "nan" and reaches an entry key.
+        df_raw = read_index_frame(raw_idx)
         if "src_format" not in df_raw.columns:
             raise ValueError("labels_raw/index.csv missing 'src_format' column.")
         return df_raw[df_raw["src_format"].astype(str) == str(source_format)]

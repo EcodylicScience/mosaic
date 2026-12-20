@@ -50,6 +50,7 @@ from mosaic.byte_sizes import format_size
 from mosaic.cli._context import (
     after_batches_or_exit,
     definitions_of,
+    displayed_reads,
     load_dataset,
 )
 from mosaic.cli._io import (
@@ -1556,19 +1557,20 @@ def status_command(
     """
     from mosaic.core.pipeline.graph import load_request, request_status_wire
 
-    ds = load_dataset(manifest, read_only=True)
-    try:
-        request = load_request(ds.base_dir, request_id)
-    except FileNotFoundError as exc:
-        fail(str(exc))
-    with definition_scope(ds, load=False, pins=request.definitions):
-        report = request_status_wire(
-            ds.base_dir, request, brief=brief, wait_seconds=wait_seconds
-        )
-    if as_json:
-        emit_json(report.model_dump(mode="json"))
-        return
-    _render_request_status(report)
+    with displayed_reads():
+        ds = load_dataset(manifest, read_only=True)
+        try:
+            request = load_request(ds.base_dir, request_id)
+        except FileNotFoundError as exc:
+            fail(str(exc))
+        with definition_scope(ds, load=False, pins=request.definitions):
+            report = request_status_wire(
+                ds.base_dir, request, brief=brief, wait_seconds=wait_seconds
+            )
+        if as_json:
+            emit_json(report.model_dump(mode="json"))
+            return
+        _render_request_status(report)
 
 
 def input_size_command(
@@ -1841,32 +1843,33 @@ def list_command(
     """
     from mosaic.core.pipeline.graph import list_requests
 
-    ds = load_dataset(manifest, read_only=True)
-    try:
-        page = list_requests(ds.base_dir, limit=limit, after=after)
-    except ValueError as exc:
-        fail(str(exc))
-    if as_json:
-        emit_json(page.model_dump(mode="json"))
-        return
-    if not page.items:
-        typer.echo("No pipeline requests recorded in this dataset.")
-    else:
-        render_table(
-            [
-                {
-                    "request_id": item.request_id,
-                    "created_at": item.created_at or "-",
-                    "recipe": item.recipe_digest,
-                    "steps": item.step_count,
-                    "verdict": item.verdict,
-                }
-                for item in page.items
-            ],
-            ["request_id", "created_at", "recipe", "steps", "verdict"],
-        )
-    if page.next_after is not None:
-        log(f"note: --after {page.next_after} lists the next page")
+    with displayed_reads():
+        ds = load_dataset(manifest, read_only=True)
+        try:
+            page = list_requests(ds.base_dir, limit=limit, after=after)
+        except ValueError as exc:
+            fail(str(exc))
+        if as_json:
+            emit_json(page.model_dump(mode="json"))
+            return
+        if not page.items:
+            typer.echo("No pipeline requests recorded in this dataset.")
+        else:
+            render_table(
+                [
+                    {
+                        "request_id": item.request_id,
+                        "created_at": item.created_at or "-",
+                        "recipe": item.recipe_digest,
+                        "steps": item.step_count,
+                        "verdict": item.verdict,
+                    }
+                    for item in page.items
+                ],
+                ["request_id", "created_at", "recipe", "steps", "verdict"],
+            )
+        if page.next_after is not None:
+            log(f"note: --after {page.next_after} lists the next page")
 
 
 def _runs(step: object) -> str:

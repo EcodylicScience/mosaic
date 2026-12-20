@@ -42,6 +42,7 @@ from mosaic.core.entry import (
 )
 from mosaic.core.helpers import entry_directory, make_entry_key
 from mosaic.core.pipeline.entry_keys import key_collision_at_write
+from mosaic.core.pipeline.index_commit import read_index_frame
 from mosaic.core.pipeline.index_csv import index_records
 from mosaic.core.pipeline.op_identity import parse_op_run_id
 from mosaic.core.pipeline.provenance import reached_by
@@ -346,10 +347,8 @@ def _media_variant_read(ds: Dataset, run_id: str) -> str:
     if not ds.has_root(parsed.kind):
         return ""
     try:
-        frame = pd.read_csv(
-            ds.get_root(parsed.kind) / "index.csv", dtype=str, keep_default_na=False
-        )
-    except (OSError, pd.errors.ParserError, pd.errors.EmptyDataError):
+        frame = read_index_frame(ds.get_root(parsed.kind) / "index.csv")
+    except (OSError, pd.errors.ParserError):
         return ""
     for record in index_records(frame):
         if record.get("run_id", "") == run_id and record.get("media", ""):

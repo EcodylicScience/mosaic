@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Annotated
 
 import typer
 
-from mosaic.cli._context import load_dataset
+from mosaic.cli._context import displayed_reads, load_dataset
 from mosaic.cli._io import (
     EntriesOption,
     emit_json,
@@ -229,24 +229,25 @@ def _read(
     from mosaic.core.pipeline.inventory import inventory_wire
     from mosaic.tracking import dataset_inventory
 
-    ds = load_dataset(manifest, read_only=True)
-    found = dataset_inventory(ds, kinds=kinds)
-    try:
-        return inventory_wire(
-            ds,
-            found,
-            kinds=kinds,
-            scope=resolve_choices(
-                ds, entries_scope(entry), None, as_json=as_json
-            ).scope,
-            tracks_run_id=tracks_run_id,
-            status_not=status_not,
-            limit=limit,
-            cursor=cursor,
-            ref=ref,
-        )
-    except ClassifiedError as error:
-        fail_classified(error, as_json=as_json)
+    with displayed_reads():
+        ds = load_dataset(manifest, read_only=True)
+        found = dataset_inventory(ds, kinds=kinds)
+        try:
+            return inventory_wire(
+                ds,
+                found,
+                kinds=kinds,
+                scope=resolve_choices(
+                    ds, entries_scope(entry), None, as_json=as_json
+                ).scope,
+                tracks_run_id=tracks_run_id,
+                status_not=status_not,
+                limit=limit,
+                cursor=cursor,
+                ref=ref,
+            )
+        except ClassifiedError as error:
+            fail_classified(error, as_json=as_json)
 
 
 def _kinds(names: list[str] | None) -> list[ArtifactKind] | None:

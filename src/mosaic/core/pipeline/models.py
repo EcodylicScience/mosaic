@@ -183,16 +183,17 @@ def model_index_row(ds: Dataset, model_name: str, run_id: str) -> dict[str, str]
     """The last row of *run_id* in this dataset's own index of *model_name*, as strings.
 
     ``None`` when the dataset has no index of that kind, the index has no
-    ``run_id`` column, or no row names the run.
+    ``run_id`` column, or no row names the run. The index is read through the
+    process's verified view, so the row is never older than a generation that
+    this process verified.
     """
-    import pandas as pd
-
+    from mosaic.core.pipeline.index_commit import read_index_frame
     from mosaic.core.pipeline.index_csv import index_records
 
     index_path = model_index_path(ds, model_name)
     if not index_path.exists():
         return None
-    frame = pd.read_csv(index_path, dtype="string", keep_default_na=False)
+    frame = read_index_frame(index_path)
     if "run_id" not in frame.columns:
         return None
     matching = [r for r in index_records(frame) if r.get("run_id", "") == run_id]

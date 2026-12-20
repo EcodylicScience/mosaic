@@ -3,8 +3,7 @@
 A write refuses a new entry whose key names a different entry already in its
 own index or in the media index, or that takes a continuous group's name
 (``Dataset.refuse_entry_key_collision``).
-The two columns are read as text with the standard ``csv`` module, which keeps
-a zero-padded name as written and costs one pass over the file.
+The two columns are read as text, which keeps a zero-padded name as written.
 
 :func:`append_refusing_key_collision` checks the target index as the decision of
 its write, which runs under the index's lock, so two writers of one index cannot
@@ -14,7 +13,6 @@ index write can still pass both checks.
 
 from __future__ import annotations
 
-import csv
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -26,6 +24,7 @@ from mosaic.core.helpers import text_cell
 from mosaic.core.pipeline.index_commit import (
     IndexBuild,
     overlaid_index,
+    read_index_frame,
     write_index_file,
 )
 from mosaic.core.pipeline.index_csv import IndexCSV, SchemaRowBase, index_records
@@ -76,20 +75,14 @@ def index_entries(path: Path) -> set[Entry]:
     """Return every entry the ``index.csv`` at *path* names, empty when absent.
 
     A process in attempt mode also reads the entries of its own uncommitted rows, and
-    none that its own uncommitted drops remove.
+    none that its own uncommitted drops remove. The file is read through the process's
+    verified view (:func:`~mosaic.core.pipeline.index_commit.read_index_frame`).
     """
     overlaid = overlaid_index(path)
-    if overlaid is not None:
-        if "sequence" not in overlaid.columns:
-            return set()
-        return entries_of_rows(index_records(overlaid))
-    if not path.is_file():
+    rows = read_index_frame(path) if overlaid is None else overlaid
+    if "sequence" not in rows.columns:
         return set()
-    with path.open(newline="", encoding="utf-8") as handle:
-        reader = csv.DictReader(handle)
-        if reader.fieldnames is None or "sequence" not in reader.fieldnames:
-            return set()
-        return entries_of_rows(reader)
+    return entries_of_rows(index_records(rows))
 
 
 def root_index_entries(ds: Dataset, root_key: str) -> set[Entry]:

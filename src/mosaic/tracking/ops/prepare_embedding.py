@@ -37,6 +37,7 @@ from mosaic.core.pipeline.entry_claim import (
 )
 from mosaic.core.pipeline.error_kind import ClassifiedError, ErrorKind
 from mosaic.core.pipeline.file_digest import file_digest
+from mosaic.core.pipeline.index_commit import read_index_frame
 from mosaic.core.pipeline.index_csv import (
     family_index,
     IndexCSV,
@@ -737,12 +738,10 @@ class _SourceEntry:
 
 def _sleap_run_rows(ds: Dataset, run_id: str) -> list[dict[str, str]]:
     """Every index row of sleap run *run_id*, or none without an index."""
-    import pandas as pd
-
     index_path = sleap_index_path(ds)
     if not index_path.exists():
         return []
-    frame = pd.read_csv(index_path, dtype="string", keep_default_na=False)
+    frame = read_index_frame(index_path)
     return [row for row in index_records(frame) if row.get("run_id") == run_id]
 
 

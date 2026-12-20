@@ -394,6 +394,7 @@ def _read_run_table(backend: LocalBackend, variables: UriVariables) -> ResourceT
     from mosaic.core.pipeline.inventory.model import FeatureRunRef
     from mosaic.core.pipeline.preview import preview_run_table
     from mosaic.core.pipeline.run_tables import declared_tables_of_run
+    from mosaic.core.pipeline.verified_view import display_reads
 
     dataset = backend.dataset(_variable(variables, "id"))
     name = _variable(variables, "name")
@@ -405,7 +406,8 @@ def _read_run_table(backend: LocalBackend, variables: UriVariables) -> ResourceT
     # A definition's declaration comes from the sidecar of the version that wrote
     # the run, in the dataset's scope, which refuses it when the server does not
     # allow feature definitions.
-    with backend.definitions(dataset):
+    # The run's rows come from its index, read for display like any listing.
+    with display_reads(), backend.definitions(dataset):
         declared = declared_tables_of_run(dataset, name, run_id)
         if table not in declared:
             raise _not_found(

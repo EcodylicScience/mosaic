@@ -3730,17 +3730,20 @@ def _label_selection_problems(ds: Dataset, step: OpStepSpec) -> list[Problem]:
 
 
 def _raw_formats(ds: Dataset, root: str) -> set[str]:
-    """The ``src_format`` values that a raw index records, empty when it is absent."""
-    import csv
+    """The ``src_format`` values that a raw index records, empty when it is absent.
+
+    The index is read through the process's verified view, as a plan reads every index.
+    """
+    from mosaic.core.pipeline.index_commit import read_index_frame
 
     try:
         path = ds.get_root(root) / "index.csv"
     except KeyError:
         return set()
-    if not path.is_file():
+    frame = read_index_frame(path)
+    if "src_format" not in frame.columns:
         return set()
-    with path.open(newline="") as handle:
-        return {(row.get("src_format") or "").strip() for row in csv.DictReader(handle)}
+    return {str(cell).strip() for cell in frame["src_format"]}
 
 
 _ANALYSIS_DERIVATIVES: Final = MediaDerivativeRef(target="analysis")

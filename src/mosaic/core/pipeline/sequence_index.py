@@ -60,7 +60,11 @@ from mosaic.core.pipeline.composition import (
     TRACKS_RAW_COMPOSITION_SCHEME,
     SequenceComposition,
 )
-from mosaic.core.pipeline.index_commit import IndexBuild, write_index_file
+from mosaic.core.pipeline.index_commit import (
+    IndexBuild,
+    read_index_frame,
+    write_index_file,
+)
 from mosaic.core.pipeline.index_csv import IndexCSV, SchemaRowBase, family_index
 from mosaic.core.pipeline.row_families import register_row_family
 from mosaic.core.pipeline.rows_file import rows_frame
@@ -242,13 +246,14 @@ def read_sequence_index(ds: Dataset, root: SourceRoot) -> pd.DataFrame:
     with four policies across six callers.
 
     Never writes, so reading a legacy dataset from a read-only mount works and
-    merely looking at it does not rewrite it.
+    merely looking at it does not rewrite it. A tracked file is read through the
+    process's verified view, so the rows are never older than a generation this
+    process verified.
     """
     path = _root_or_none(ds, root)
     if path is None or not path.exists():
         return empty_sequence_frame()
-    raw = pd.read_csv(path, keep_default_na=False, dtype=str)
-    return adopt_sequence_columns(raw)
+    return adopt_sequence_columns(read_index_frame(path))
 
 
 def _composition_rows(

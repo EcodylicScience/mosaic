@@ -55,7 +55,6 @@ schema, so nothing here needs a redesign when they arrive.
 
 from __future__ import annotations
 
-import csv
 import fnmatch
 import os
 import re
@@ -78,6 +77,7 @@ from mosaic.core.helpers import make_entry_key
 from mosaic.core.pipeline.index_commit import (
     overlaid_index,
     read_committed_index,
+    read_index_frame,
     write_untracked_projection,
 )
 from mosaic.core.pipeline.index_csv import SchemaRowBase
@@ -245,17 +245,15 @@ def read_tracks_raw_index(index_path: Path) -> list[dict[str, str]]:
     A process in attempt mode reads the rows with its own uncommitted changes applied
     (:func:`~mosaic.core.pipeline.index_commit.overlaid_index`), as the readers of an
     :class:`~mosaic.core.pipeline.index_csv.IndexCSV` do. No other process sees them.
+    The file is read through the process's verified view
+    (:func:`~mosaic.core.pipeline.index_commit.read_index_frame`).
     """
     overlaid = overlaid_index(index_path)
-    if overlaid is not None:
-        return [
-            {str(column): str(cell) for column, cell in row.items()}
-            for row in overlaid.to_dict("records")
-        ]
-    if not index_path.exists():
-        return []
-    with index_path.open(newline="") as handle:
-        return list(csv.DictReader(handle))
+    rows = read_index_frame(index_path) if overlaid is None else overlaid
+    return [
+        {str(column): str(cell) for column, cell in row.items()}
+        for row in rows.to_dict("records")
+    ]
 
 
 def load_tracks_raw_index_frame(index_path: Path) -> pd.DataFrame:
@@ -280,23 +278,18 @@ def load_tracks_raw_index_frame(index_path: Path) -> pd.DataFrame:
 
     A process in attempt mode reads the rows with its own uncommitted changes applied
     (:func:`~mosaic.core.pipeline.index_commit.overlaid_index`), typed as the file's
-    rows are.
+    rows are. The file is read through the process's verified view
+    (:func:`~mosaic.core.pipeline.index_commit.read_index_frame`).
     """
-    df = pd.DataFrame(columns=TRACKS_RAW_INDEX_COLUMNS)
+    # A file holding no header at all -- a truncated write, an interrupted scan, a
+    # sync that landed the inode and not the bytes -- reads as the empty index a
+    # missing file reads as, rather than raising a pandas message that names no path:
+    # this reader sits under `reindex` and `make_portable`, where one such file took
+    # down the whole pass over every other root.
     overlaid = overlaid_index(index_path)
-    if overlaid is not None:
-        df = overlaid
-    elif index_path.exists():
-        try:
-            df = pd.read_csv(index_path, keep_default_na=False, dtype=str)
-        except pd.errors.EmptyDataError:
-            # A file holding no header at all -- a truncated write, an
-            # interrupted scan, a sync that landed the inode and not the bytes.
-            # Read as the empty index a missing file reads as, rather than
-            # raising a pandas message that names no path: this reader sits
-            # under `reindex` and `make_portable`, where one such file took down
-            # the whole pass over every other root.
-            pass
+    df = read_index_frame(index_path) if overlaid is None else overlaid
+    if df.columns.empty:
+        df = pd.DataFrame(columns=TRACKS_RAW_INDEX_COLUMNS)
     for column in TRACKS_RAW_INDEX_COLUMNS:
         if column not in df.columns:
             df[column] = ""

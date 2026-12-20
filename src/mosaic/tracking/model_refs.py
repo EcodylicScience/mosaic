@@ -28,7 +28,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar, Final, Literal
 
-import pandas as pd
 import yaml
 
 from mosaic.core.json_value import JsonValue
@@ -37,7 +36,11 @@ from mosaic.core.pipeline._utils import hash_params
 from mosaic.core.pipeline.error_kind import ClassifiedError, ErrorKind
 from mosaic.user_paths import user_path
 from mosaic.core.pipeline.file_digest import file_digest
-from mosaic.core.pipeline.models import model_index_path, model_run_root
+from mosaic.core.pipeline.models import (
+    model_index_path,
+    model_index_row,
+    model_run_root,
+)
 from mosaic.core.pipeline.op_identity import parse_op_run_id
 from mosaic.core.pipeline.ops import registered_op
 from mosaic.tracking.common.sleap_export_files import (
@@ -793,29 +796,23 @@ def _artifact_path_in(ds: Dataset, ref: str, kind: str) -> Path | None:
     rows written before a model could be a directory name only the single file,
     and they must keep resolving.
 
-    Read with ``keep_default_na=False`` so an empty cell arrives as ``""``. Left
-    to its defaults, pandas turns it into ``NaN``, which is *truthy*, so an
-    absent ``artifact_path`` resolved to the literal path ``nan`` instead of
-    falling back.
+    The index is read through the process's verified view as text cells
+    (:func:`~mosaic.core.pipeline.models.model_index_row`), so an empty cell is
+    ``""`` and falls back, and an index with no ``run_id`` column, such as a
+    zero-byte one, registers nothing. A run id registered twice resolves to its
+    last row, as the index writers' dedup keeps it.
 
     The cell is resolved against *ds*, the dataset that wrote it. A model index
     stores its paths relative to its own root, so a row found in a linked
     dataset and resolved against the dataset that followed the link would name
     a path under the wrong tree.
     """
-    idx_path = model_index_path(ds, kind)
-    if not idx_path.exists():
+    row = model_index_row(ds, kind, ref)
+    if row is None:
         return None
-    df = pd.read_csv(idx_path, keep_default_na=False)
-    match = df[df["run_id"].astype(str) == ref]
-    if match.empty:
-        return None
-    row = match.iloc[0]
-    stored = ""
-    if "artifact_path" in match.columns:
-        stored = str(row["artifact_path"]).strip()
+    stored = row.get("artifact_path", "").strip()
     if not stored:
-        stored = str(row["best_model_path"]).strip()
+        stored = row["best_model_path"].strip()
     return ds.resolve_path(stored)
 
 

@@ -17,7 +17,6 @@ resolver callable :meth:`IndexCSV.prune_missing` takes.
 
 from __future__ import annotations
 
-import csv
 import os
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -36,11 +35,14 @@ from mosaic.core.media.facts_columns import (
     media_row_uuid,
 )
 from mosaic.core.pipeline.composition import MediaMember
-from mosaic.core.pipeline.index_commit import IndexBuild, write_index_file
+from mosaic.core.pipeline.index_commit import (
+    IndexBuild,
+    read_index_frame,
+    write_index_file,
+)
 from mosaic.core.pipeline.media_frame import (
-    MEDIA_TEXT_DTYPES,
+    media_frame_from_text,
     media_index_frame,
-    widened_media_frame,
 )
 from mosaic.core.pipeline.rows_file import csv_text, frame_cells
 
@@ -210,12 +212,12 @@ def read_media_index(index_path: Path) -> list[dict[str, str]]:
     """Read a media index CSV as string-cell records (empty list if absent).
 
     The record form (string cells, not pandas) is what order-reading callers
-    want: they read ``video_order`` as ``str`` and strip/int it themselves.
+    want: they read ``video_order`` as ``str`` and strip/int it themselves. The
+    file is read through the process's verified view
+    (:func:`~mosaic.core.pipeline.index_commit.read_index_frame`).
     """
-    if not index_path.exists():
-        return []
-    with index_path.open(newline="") as handle:
-        return list(csv.DictReader(handle))
+    frame = read_index_frame(index_path)
+    return [] if frame.columns.empty else frame_cells(frame)
 
 
 def load_media_index_frame(index_path: Path) -> pd.DataFrame:
@@ -233,12 +235,11 @@ def load_media_index_frame(index_path: Path) -> pd.DataFrame:
     finds a zero-byte file where it expected none. Nothing else produces one:
     ``atomic_write`` renames a fully-written temp into place, so a zero-byte
     index is always a freshly-locked absent one rather than a truncated one.
+
+    The file is read through the process's verified view
+    (:func:`~mosaic.core.pipeline.index_commit.read_index_frame`).
     """
-    if index_path.exists() and index_path.stat().st_size > 0:
-        df = pd.read_csv(index_path, dtype=MEDIA_TEXT_DTYPES)
-    else:
-        df = pd.DataFrame(columns=MEDIA_INDEX_COLUMNS)
-    return widened_media_frame(df)
+    return media_frame_from_text(read_index_frame(index_path))
 
 
 def frame_from_rows(rows: list[dict[str, object]]) -> pd.DataFrame:

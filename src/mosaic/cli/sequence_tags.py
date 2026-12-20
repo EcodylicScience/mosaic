@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Annotated
 
 import typer
 
-from mosaic.cli._context import load_dataset
+from mosaic.cli._context import displayed_reads, load_dataset
 from mosaic.cli._io import emit_json, fail
 from mosaic.core.strict_model import terse
 from mosaic.user_paths import user_path
@@ -193,11 +193,12 @@ def list_command(
     """Show each sequence tag of the latest revision with its values and counts."""
     from mosaic.core.annotations.sequence_tags import list_sequence_tags
 
-    dataset = load_dataset(manifest, read_only=True)
-    try:
-        listing = list_sequence_tags(dataset)
-    except ValueError as exc:
-        fail(f"sequence-tags list failed: {terse(exc)}")
+    with displayed_reads():
+        dataset = load_dataset(manifest, read_only=True)
+        try:
+            listing = list_sequence_tags(dataset)
+        except ValueError as exc:
+            fail(f"sequence-tags list failed: {terse(exc)}")
     if as_json:
         emit_json(listing.model_dump(mode="json"))
     else:

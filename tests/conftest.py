@@ -370,10 +370,16 @@ def fast_claim_timer(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
-def an_empty_verified_view(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Start each test with a process that has verified no index."""
+def an_empty_verified_view() -> Iterator[None]:
+    """Start each test with a process that has verified no index.
+
+    The fixture patches through a monkeypatch of its own, for the reason
+    ``isolated_card_leases`` gives.
+    """
     view_module = importlib.import_module("mosaic.core.pipeline.verified_view")
-    monkeypatch.setattr(view_module, "_PROCESS", view_module.VerifiedView())
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(view_module, "_PROCESS", view_module.VerifiedView())
+        yield
 
 
 @pytest.fixture(autouse=True)

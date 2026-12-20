@@ -193,9 +193,13 @@ class _Served:
         uuid: The manifest's ``uuid``.
         manifest: The manifest file.
         dataset: The dataset, opened once.
-        lock: Held while the inventory cache is read or refreshed. The cache is
+        lock: Held while an inventory cache is read or refreshed. A cache is
             not thread-safe.
-        cache: The dataset's inventory, built on first use.
+        cache: The dataset's inventory that a tool planning work reads, built on
+            first use from verified reads.
+        shown: The dataset's inventory that the tools showing it read, built on
+            first use from display reads. Planning never reads it, because its
+            frames are not verified.
     """
 
     uuid: str
@@ -203,6 +207,7 @@ class _Served:
     dataset: Dataset
     lock: threading.Lock = field(default_factory=threading.Lock)
     cache: InventoryCache | None = None
+    shown: InventoryCache | None = None
 
 
 class LocalBackend:
@@ -382,21 +387,21 @@ class LocalBackend:
 
     def list_datasets(self, args: ListDatasetsInput) -> ToolResult[DatasetList]:
         """Answer ``list_datasets``."""
-        return answer(lambda: self._list_datasets(args))
+        return answer(lambda: self._displayed(lambda: self._list_datasets(args)))
 
     def describe_dataset(
         self, args: DescribeDatasetInput
     ) -> ToolResult[DatasetSummary]:
         """Answer ``describe_dataset``."""
-        return answer(lambda: self._describe_dataset(args))
+        return answer(lambda: self._displayed(lambda: self._describe_dataset(args)))
 
     def list_sequences(self, args: ListSequencesInput) -> ToolResult[SequencePage]:
         """Answer ``list_sequences``."""
-        return answer(lambda: self._list_sequences(args))
+        return answer(lambda: self._displayed(lambda: self._list_sequences(args)))
 
     def get_inventory(self, args: GetInventoryInput) -> ToolResult[InventoryWire]:
         """Answer ``get_inventory``."""
-        return answer(lambda: self._get_inventory(args))
+        return answer(lambda: self._displayed(lambda: self._get_inventory(args)))
 
     def describe_step_types(
         self, args: DescribeStepTypesInput
@@ -478,7 +483,7 @@ class LocalBackend:
         self, args: PreviewOutputInput
     ) -> ToolResult[ArtifactPreview | RunSummaryWire]:
         """Answer ``preview_output``."""
-        return answer(lambda: self._preview_output(args))
+        return answer(lambda: self._displayed(lambda: self._preview_output(args)))
 
     def manage_dataset(self, args: ManageDatasetInput) -> ToolResult[DatasetChange]:
         """Answer ``manage_dataset``."""
@@ -487,6 +492,19 @@ class LocalBackend:
                 "manage_dataset", args.dataset, lambda: self._manage_dataset(args)
             )
         )
+
+    @staticmethod
+    def _displayed[T](compute: Callable[[], T]) -> T:
+        """Return *compute*'s result, read for display.
+
+        An index changed outside the generation fence is read as the file holds it, at
+        once, in place of a wait and a refusal. The tools that only show the dataset
+        call it, and a tool that plans work does not.
+        """
+        from mosaic.core.pipeline.verified_view import display_reads
+
+        with display_reads():
+            return compute()
 
     def _scoped[T](
         self, tool: ToolName, dataset: str | None, compute: Callable[[], T]
@@ -547,7 +565,7 @@ class LocalBackend:
 
         held = self._dataset(args.dataset)
         with held.lock:
-            found = self._inventory(held).get()
+            found = self._inventory(held, shown=True).get()
         # Opened again so that the manifest fields are those on disk now.
         return dataset_summary(
             open_dataset(held.manifest, ensure_roots=False), found=found, raw=args.raw
@@ -633,7 +651,7 @@ class LocalBackend:
         listing leaves to a ``ref``: the recorded params and the default sample
         of missing keys.
         """
-        return self._get_inventory(args, whole=True)
+        return self._displayed(lambda: self._get_inventory(args, whole=True))
 
     def _get_inventory(
         self, args: GetInventoryInput, *, whole: bool = False
@@ -644,7 +662,7 @@ class LocalBackend:
 
         held = self._dataset(args.dataset)
         with held.lock:
-            found = self._inventory(held).get()
+            found = self._inventory(held, shown=True).get()
         return inventory_wire(
             held.dataset,
             found,
@@ -1639,6 +1657,7 @@ class LocalBackend:
         with held.lock:
             held.dataset = dataset
             held.cache = None
+            held.shown = None
 
     def _cleanup(self, mode: str) -> CleanupPolicy | None:
         """The operator's cleanup policy when *mode* asks for one, else ``None``."""
@@ -1667,16 +1686,26 @@ class LocalBackend:
             )
         return dataset
 
-    def _inventory(self, held: _Served) -> InventoryCache:
-        """Return *held*'s inventory cache, refreshed. Call with ``held.lock`` held."""
+    def _inventory(self, held: _Served, *, shown: bool = False) -> InventoryCache:
+        """Return *held*'s inventory cache, refreshed. Call with ``held.lock`` held.
+
+        A tool that plans work reads the cache of verified reads. A tool that only
+        shows the dataset passes ``shown=True`` and reads a cache of its own, so
+        that frames read for display never reach a plan.
+        """
         from mosaic.core.pipeline.inventory import InventoryCache
 
-        if held.cache is None:
+        cache = held.shown if shown else held.cache
+        if cache is None:
             self._register_contributors()
-            held.cache = InventoryCache(held.dataset)
+            cache = InventoryCache(held.dataset)
+            if shown:
+                held.shown = cache
+            else:
+                held.cache = cache
         else:
-            _ = held.cache.revalidate()
-        return held.cache
+            _ = cache.revalidate()
+        return cache
 
     def _register_contributors(self) -> None:
         """Register the tracking kinds of the inventory, once."""

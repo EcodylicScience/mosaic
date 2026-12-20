@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Annotated
 
 import typer
 
-from mosaic.cli._context import load_dataset
+from mosaic.cli._context import displayed_reads, load_dataset
 from mosaic.cli._io import emit_json
 from mosaic.cli._render import render_kv, render_table
 from mosaic.cli.selection import render_selections
@@ -58,14 +58,15 @@ def describe_command(
     from mosaic.core.dataset_summary import SUMMARY_KINDS, dataset_summary
     from mosaic.tracking import dataset_inventory
 
-    ds = load_dataset(manifest, read_only=True)
-    summary = dataset_summary(
-        ds, found=dataset_inventory(ds, kinds=SUMMARY_KINDS), raw=raw
-    )
-    if as_json:
-        emit_json(summary.model_dump(mode="json"))
-        return
-    _render(summary)
+    with displayed_reads():
+        ds = load_dataset(manifest, read_only=True)
+        summary = dataset_summary(
+            ds, found=dataset_inventory(ds, kinds=SUMMARY_KINDS), raw=raw
+        )
+        if as_json:
+            emit_json(summary.model_dump(mode="json"))
+            return
+        _render(summary)
 
 
 def _render(summary: DatasetSummary) -> None:

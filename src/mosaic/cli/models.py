@@ -7,7 +7,7 @@ from typing import Annotated
 
 import typer
 
-from mosaic.cli._context import load_dataset
+from mosaic.cli._context import displayed_reads, load_dataset
 from mosaic.cli._io import emit_json, fail
 
 models_app = typer.Typer(
@@ -48,7 +48,8 @@ def provenance(
     if resolved_kind is None:
         fail(f"{run_id!r} does not name its op; pass --kind, e.g. --kind train-pose")
     try:
-        found = training_provenance(dataset, resolved_kind, run_id)
+        with displayed_reads():
+            found = training_provenance(dataset, resolved_kind, run_id)
     except KeyError as exc:
         fail(str(exc.args[0]))
 

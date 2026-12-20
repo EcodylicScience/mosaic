@@ -23,6 +23,12 @@ has verified, the frame, the generation and the digest, and reads that index thr
   :class:`~mosaic.core.pipeline.generations.IndexGenerationStale`, naming
   ``mosaic runs commit --accept-current``.
 
+- Inside :func:`display_reads`, a file that matches no listed record is returned as
+  one plain read at once, in place of the wait and the refusal, and in place of an
+  older frame the view holds. The frame is not kept and no first sight is recorded.
+  A command that shows the dataset decides nothing a later step relies on, and its
+  next read is newer.
+
 A read writes nothing and never repairs an index.
 """
 
@@ -30,7 +36,9 @@ from __future__ import annotations
 
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
@@ -59,7 +67,30 @@ from .visibility import (
 if TYPE_CHECKING:
     import pandas as pd
 
-__all__ = ["VerifiedView", "process_view"]
+__all__ = ["VerifiedView", "display_reads", "process_view"]
+
+_DISPLAY: Final = ContextVar("verified_view_display", default=False)
+"""Whether the current context reads for display. A context variable, because a server
+answers several tool calls at once and a call in another thread keeps the verified
+read."""
+
+
+@contextmanager
+def display_reads() -> Generator[None]:
+    """Read every index in the block for display, which neither waits nor refuses.
+
+    A read of a file that matches no listed record returns the file as it is, at once.
+    The frame is not kept, no first sight is recorded, and the file is preferred to an
+    older frame the view holds. A read whose digest matches a listed record behaves
+    as it does outside the block. Use it for a command that shows the dataset and
+    decides nothing a later step relies on. A thread or task that started outside the
+    block keeps the verified read.
+    """
+    token = _DISPLAY.set(True)
+    try:
+        yield
+    finally:
+        _DISPLAY.reset(token)
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,7 +190,8 @@ class VerifiedView:
         """The index at *path* as a frame of text cells, no older than what was verified.
 
         An index that is absent, zero bytes or without a header reads as the empty
-        frame, which has no columns. An untracked index reads plainly.
+        frame, which has no columns. An untracked index reads plainly. Inside
+        :func:`display_reads` a file that matches no listed record is returned as it is.
 
         Args:
             path: The index file.
@@ -247,6 +279,8 @@ class VerifiedView:
                 _Held(root, record.generation, digest, index_frame_from_bytes(data)),
             )
             return Observation(adopted, True)
+        if _DISPLAY.get():
+            return Observation(index_frame_from_bytes(data), True)
         if held is not None:
             return Observation(held, True)
         return Observation(_Unmatched(data, digest, shown.latest), False)

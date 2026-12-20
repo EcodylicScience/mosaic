@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Annotated, Literal
 
 import typer
 
-from mosaic.cli._context import load_dataset
+from mosaic.cli._context import displayed_reads, load_dataset
 from mosaic.cli._io import emit_json, fail_classified
 from mosaic.cli._render import render_kv, render_table
 
@@ -125,37 +125,38 @@ def preview_command(
     )
 
     preview: ArtifactPreview | RunTablePreview
-    try:
-        address = preview_ref(ref)
-        rows = DEFAULT_PREVIEW_ROWS if limit is None else limit
-        if entry is not None and table is None:
-            preview = preview_artifact(
-                load_dataset(manifest, read_only=True),
-                address,
-                parse_entry_tokens([entry])[0],
-                columns=column,
-                limit=rows,
-                max_columns=max_columns,
-                listed=listed,
-            )
-        elif table is not None and entry is None:
-            if not isinstance(address, FeatureRunRef):
-                msg = f"--table reads a feature run's table, and {ref!r} is not a feature run"
+    with displayed_reads():
+        try:
+            address = preview_ref(ref)
+            rows = DEFAULT_PREVIEW_ROWS if limit is None else limit
+            if entry is not None and table is None:
+                preview = preview_artifact(
+                    load_dataset(manifest, read_only=True),
+                    address,
+                    parse_entry_tokens([entry])[0],
+                    columns=column,
+                    limit=rows,
+                    max_columns=max_columns,
+                    listed=listed,
+                )
+            elif table is not None and entry is None:
+                if not isinstance(address, FeatureRunRef):
+                    msg = f"--table reads a feature run's table, and {ref!r} is not a feature run"
+                    raise PreviewInvalid(msg, field="table")
+                preview = preview_run_table(
+                    load_dataset(manifest, read_only=True),
+                    address,
+                    table,
+                    columns=column,
+                    limit=rows,
+                    max_columns=max_columns,
+                    listed=listed,
+                )
+            else:
+                msg = "give exactly one of --entry and --table"
                 raise PreviewInvalid(msg, field="table")
-            preview = preview_run_table(
-                load_dataset(manifest, read_only=True),
-                address,
-                table,
-                columns=column,
-                limit=rows,
-                max_columns=max_columns,
-                listed=listed,
-            )
-        else:
-            msg = "give exactly one of --entry and --table"
-            raise PreviewInvalid(msg, field="table")
-    except ClassifiedError as error:
-        fail_classified(error, as_json=as_json)
+        except ClassifiedError as error:
+            fail_classified(error, as_json=as_json)
     if as_json:
         emit_json(preview.model_dump(mode="json"))
         return

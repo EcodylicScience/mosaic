@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Annotated
 
 import typer
 
-from mosaic.cli._context import load_dataset
+from mosaic.cli._context import displayed_reads, load_dataset
 from mosaic.cli._io import (
     TagOption,
     command_line_scope,
@@ -193,22 +193,23 @@ def list_command(manifest: ManifestOption, as_json: JsonOption = False) -> None:
     """List the saved selections, and the files that hold none."""
     from mosaic.core.dataset_summary import selection_summaries
 
-    dataset = load_dataset(manifest, read_only=True)
-    saved, unreadable = selection_summaries(dataset)
-    if as_json:
-        emit_json(
-            {
-                "selections": [item.model_dump(mode="json") for item in saved],
-                "unreadable": [item.model_dump(mode="json") for item in unreadable],
-            }
-        )
-        return
-    if saved:
-        render_selections(saved)
-    elif not unreadable:
-        typer.echo("No selection is saved. Save one with 'mosaic selection save'.")
-    for item in unreadable:
-        typer.echo(_unreadable_line(dataset, item))
+    with displayed_reads():
+        dataset = load_dataset(manifest, read_only=True)
+        saved, unreadable = selection_summaries(dataset)
+        if as_json:
+            emit_json(
+                {
+                    "selections": [item.model_dump(mode="json") for item in saved],
+                    "unreadable": [item.model_dump(mode="json") for item in unreadable],
+                }
+            )
+            return
+        if saved:
+            render_selections(saved)
+        elif not unreadable:
+            typer.echo("No selection is saved. Save one with 'mosaic selection save'.")
+        for item in unreadable:
+            typer.echo(_unreadable_line(dataset, item))
 
 
 def render_selections(items: Sequence[SelectionSummary]) -> None:
@@ -254,26 +255,27 @@ def show_command(
     from mosaic.core.pipeline.error_kind import ClassifiedError
     from mosaic.core.selections import read_selection
 
-    dataset = load_dataset(manifest, read_only=True)
-    try:
-        saved = read_selection(dataset, name)
-    except ClassifiedError as error:
-        fail_classified(error, as_json=as_json)
-    if as_json:
-        emit_json(saved.model_dump(mode="json"))
-        return
-    render_kv(
-        {
-            "name": saved.name,
-            "format": saved.format,
-            "created_at": saved.created_at,
-            "note": saved.note,
-            "digest": saved.digest,
-            "entries": len(saved.entries),
-        }
-    )
-    for group_name, sequence in saved.entries:
-        typer.echo(entry_token(group_name, sequence))
+    with displayed_reads():
+        dataset = load_dataset(manifest, read_only=True)
+        try:
+            saved = read_selection(dataset, name)
+        except ClassifiedError as error:
+            fail_classified(error, as_json=as_json)
+        if as_json:
+            emit_json(saved.model_dump(mode="json"))
+            return
+        render_kv(
+            {
+                "name": saved.name,
+                "format": saved.format,
+                "created_at": saved.created_at,
+                "note": saved.note,
+                "digest": saved.digest,
+                "entries": len(saved.entries),
+            }
+        )
+        for group_name, sequence in saved.entries:
+            typer.echo(entry_token(group_name, sequence))
 
 
 @selection_app.command("delete")

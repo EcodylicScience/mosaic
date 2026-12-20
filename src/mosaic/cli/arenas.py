@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Annotated
 import typer
 from pydantic import TypeAdapter
 
-from mosaic.cli._context import load_dataset
+from mosaic.cli._context import displayed_reads, load_dataset
 from mosaic.cli._io import (
     TAG_GRAMMAR,
     emit_json,
@@ -322,53 +322,54 @@ def show_arenas(
     from mosaic.core.dataset_summary import arena_layout_summaries
     from mosaic.core.strict_model import terse
 
-    dataset = load_dataset(manifest, read_only=True)
-    try:
-        if recording is None:
-            listed = arena_layout_summaries(dataset)
-            if as_json:
-                emit_json({"arena_layouts": [item.model_dump() for item in listed]})
+    with displayed_reads():
+        dataset = load_dataset(manifest, read_only=True)
+        try:
+            if recording is None:
+                listed = arena_layout_summaries(dataset)
+                if as_json:
+                    emit_json({"arena_layouts": [item.model_dump() for item in listed]})
+                    return
+                if not listed:
+                    typer.echo(
+                        "No arena layout is declared. Set one with 'mosaic arenas set'."
+                    )
+                    return
+                for item in listed:
+                    where = (
+                        f"{item.recording} [{item.camera}]"
+                        if item.camera
+                        else item.recording
+                    )
+                    typer.echo(
+                        f"{where:<32} {len(item.arenas):>3} arenas  {item.digest[:12]}"
+                    )
                 return
-            if not listed:
-                typer.echo(
-                    "No arena layout is declared. Set one with 'mosaic arenas set'."
-                )
-                return
-            for item in listed:
-                where = (
-                    f"{item.recording} [{item.camera}]"
-                    if item.camera
-                    else item.recording
-                )
-                typer.echo(
-                    f"{where:<32} {len(item.arenas):>3} arenas  {item.digest[:12]}"
-                )
+            key = dataset.recording_named(recording)
+            found = dataset.arena_layout(key.group, key.sequence, camera)
+        except ValueError as exc:
+            fail(f"arenas show failed: {terse(exc)}")
+        if found is None:
+            fail(f"no arena layout applies to {recording!r}.")
+        if as_json:
+            emit_json(
+                {
+                    "recording": recording,
+                    "camera": found.key.camera,
+                    "digest": found.digest,
+                    "layout": found.layout.model_dump(mode="json"),
+                }
+            )
             return
-        key = dataset.recording_named(recording)
-        found = dataset.arena_layout(key.group, key.sequence, camera)
-    except ValueError as exc:
-        fail(f"arenas show failed: {terse(exc)}")
-    if found is None:
-        fail(f"no arena layout applies to {recording!r}.")
-    if as_json:
-        emit_json(
-            {
-                "recording": recording,
-                "camera": found.key.camera,
-                "digest": found.digest,
-                "layout": found.layout.model_dump(mode="json"),
-            }
-        )
-        return
-    typer.echo(f"{recording} ({found.layout.width}x{found.layout.height} px)")
-    for ordinal, arena in enumerate(found.layout.arenas):
-        region = arena.region
-        rect = f"x {region.x0}-{region.x1}, y {region.y0}-{region.y1}"
-        limit = "" if arena.capacity is None else f", capacity {arena.capacity}"
-        excluded = f", {len(arena.exclude)} excluded" if arena.exclude else ""
-        wall = f", boundary {(arena.boundary or region_boundary(region)).kind}"
-        names = ", ".join(roi.name for roi in arena.rois)
-        regions = f", rois {names}" if names else ""
-        typer.echo(
-            f"  {ordinal:>3} {arena.name:<12} {rect}{limit}{excluded}{wall}{regions}"
-        )
+        typer.echo(f"{recording} ({found.layout.width}x{found.layout.height} px)")
+        for ordinal, arena in enumerate(found.layout.arenas):
+            region = arena.region
+            rect = f"x {region.x0}-{region.x1}, y {region.y0}-{region.y1}"
+            limit = "" if arena.capacity is None else f", capacity {arena.capacity}"
+            excluded = f", {len(arena.exclude)} excluded" if arena.exclude else ""
+            wall = f", boundary {(arena.boundary or region_boundary(region)).kind}"
+            names = ", ".join(roi.name for roi in arena.rois)
+            regions = f", rois {names}" if names else ""
+            typer.echo(
+                f"  {ordinal:>3} {arena.name:<12} {rect}{limit}{excluded}{wall}{regions}"
+            )

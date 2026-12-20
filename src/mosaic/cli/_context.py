@@ -53,6 +53,22 @@ def load_dataset(
         fail(f"Failed to load dataset from {manifest}: {exc}")
 
 
+@contextmanager
+def displayed_reads() -> Generator[None]:
+    """Hold display reads for the block, in a verb that shows the dataset.
+
+    Inside it an index changed outside the generation fence is read as the file holds
+    it, at once, where a verb that plans work waits for a record and refuses. Only a
+    verb that decides nothing a later step relies on enters it: the inventory, the
+    description, a summary, a status and the listings. A verb that opens the dataset
+    read-only to plan, verify or measure does not.
+    """
+    from mosaic.core.pipeline.verified_view import display_reads
+
+    with display_reads():
+        yield
+
+
 def after_batches_or_exit() -> tuple[str, ...]:
     """The batches ``MOSAIC_AFTER_BATCHES`` names, or exit 2 on a name that is no batch.
 

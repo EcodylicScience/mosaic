@@ -67,6 +67,7 @@ from mosaic.core.pipeline.index_commit import (
     IndexBuild,
     overlaid_index,
     read_committed_index,
+    read_index_frame,
     write_index_file,
 )
 from mosaic.core.pipeline.index_csv import (
@@ -1094,7 +1095,9 @@ def read_tracks_index(ds: Dataset) -> pd.DataFrame:
     same for both spellings.
 
     A process in attempt mode reads the rows with its own uncommitted changes applied
-    (:func:`~mosaic.core.pipeline.index_commit.overlaid_index`).
+    (:func:`~mosaic.core.pipeline.index_commit.overlaid_index`). The file is read
+    through the process's verified view
+    (:func:`~mosaic.core.pipeline.index_commit.read_index_frame`).
 
     Never writes. Adoption on disk happens only when something appends, so
     reading a legacy dataset from a read-only mount works and merely listing its
@@ -1106,12 +1109,9 @@ def read_tracks_index(ds: Dataset) -> pd.DataFrame:
     """
     path = tracks_index_path(ds)
     overlaid = overlaid_index(path)
-    if overlaid is not None:
-        return _tracks_frame_of_text(overlaid)
-    if not path.exists() or path.stat().st_size == 0:
-        return empty_tracks_frame()
-    raw = pd.read_csv(path, keep_default_na=False, dtype=str)
-    return adopt_legacy_columns(raw)
+    return _tracks_frame_of_text(
+        read_index_frame(path) if overlaid is None else overlaid
+    )
 
 
 def _tracks_frame_of_text(base: pd.DataFrame) -> pd.DataFrame:

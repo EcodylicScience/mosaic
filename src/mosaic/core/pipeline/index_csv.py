@@ -16,6 +16,7 @@ from .index_commit import (
     IndexBuild,
     attempt_mode_active,
     overlaid_index,
+    read_index_frame,
     write_index_file,
 )
 from .row_families import (
@@ -242,9 +243,11 @@ class IndexCSV(Generic[RowT]):
         ``"0123456789"`` as ``123456789``, while the ``run_id`` that contains both
         keeps the original spelling.
 
-        A write does not read through here. It reads the file as the text it holds
-        (:func:`~mosaic.core.pipeline.index_commit.read_index_frame`), so a row that
-        a pass leaves alone is written back as it was read.
+        The file is read through the process's verified view
+        (:func:`~mosaic.core.pipeline.index_commit.read_index_frame`), so the rows are
+        never older than a generation this process verified. A write reads the file as
+        the text it holds, so a row that a pass leaves alone is written back as it was
+        read.
 
         Only ``string`` columns are pinned. The Int64/float ones are already read
         correctly by inference, and a nullable cast would fail on the blank cell a
@@ -262,14 +265,7 @@ class IndexCSV(Generic[RowT]):
         took down a whole ``reconcile`` pass over every other root, with a pandas
         message that named no path.
         """
-        try:
-            return pd.read_csv(
-                self.path,
-                keep_default_na=False,
-                dtype=self.family.string_dtypes,
-            )
-        except pd.errors.EmptyDataError:
-            return self.family.empty_frame()
+        return self.family.typed(read_index_frame(self.path))
 
     def _has_header(self) -> bool:
         """Whether the index file has content: a header, and possibly rows.

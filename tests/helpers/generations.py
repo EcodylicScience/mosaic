@@ -49,6 +49,7 @@ from mosaic.core.pipeline.rows_file import (
     row_cells,
     rows_file_path,
 )
+from mosaic.core.pipeline.verified_view import process_view
 from mosaic.core.pipeline.visibility import OS_VIEW, SharedView
 from mosaic.runlog import is_record
 from tests.helpers.shared_fs import SteppedClock
@@ -58,6 +59,7 @@ __all__ = [
     "INDEX_NAME",
     "WRITER",
     "Appending",
+    "AddingCells",
     "Killed",
     "KeyRow",
     "age_records",
@@ -73,6 +75,7 @@ __all__ = [
     "params_record",
     "record_numbers",
     "records_of",
+    "regress_cells",
     "replace_file",
     "rows_build",
     "track_index",
@@ -243,6 +246,35 @@ def replace_file(path: Path, data: bytes) -> None:
     staged = path.with_name(".replacement.tmp")
     _ = staged.write_bytes(data)
     staged.replace(path)
+
+
+@dataclass(frozen=True, slots=True)
+class AddingCells:
+    """A ``build`` that appends the rows of *cells* to the base."""
+
+    cells: Sequence[Mapping[str, str]]
+
+    def __call__(self, base: pd.DataFrame) -> GenerationBuild[None]:
+        added = pd.DataFrame(list(self.cells), dtype=str)
+        return GenerationBuild(pd.concat([base, added], ignore_index=True), None)
+
+
+def regress_cells(
+    base_dir: Path,
+    index: Path,
+    older: Sequence[Mapping[str, str]],
+    newer: Sequence[Mapping[str, str]],
+) -> None:
+    """Commit *older* and then *newer* to *index*, verify both, and put *older* back.
+
+    The process's verified view then holds the rows of both while the file holds
+    only *older*, as after a stalled writer's late rename.
+    """
+    commit_over(OS_VIEW, base_dir, index, AddingCells(older), SteppedClock())
+    first = index.read_bytes()
+    commit_over(OS_VIEW, base_dir, index, AddingCells(newer), SteppedClock())
+    _ = process_view().verify(index, generation=record_numbers(base_dir, index)[-1])
+    replace_file(index, first)
 
 
 @dataclass(frozen=True, slots=True)

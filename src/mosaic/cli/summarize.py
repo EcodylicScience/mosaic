@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Annotated
 
 import typer
 
-from mosaic.cli._context import load_dataset
+from mosaic.cli._context import displayed_reads, load_dataset
 from mosaic.cli._io import (
     EntriesOption,
     GroupOption,
@@ -128,36 +128,37 @@ def summarize_command(
     from mosaic.core.pipeline.error_kind import ClassifiedError
     from mosaic.core.pipeline.run_summary import summarize_ref
 
-    ds = load_dataset(manifest, read_only=True)
-    chosen = resolve_choices(
-        ds,
-        entries_scope(entry, group, tags=tag),
-        None,
-        as_json=as_json,
-        revision=tag_revision,
-    )
-    if chosen.tags is not None:
-        tag_revision = None
-    try:
-        tests = _tests(test or [])
-        wire = summarize_ref(
+    with displayed_reads():
+        ds = load_dataset(manifest, read_only=True)
+        chosen = resolve_choices(
             ds,
-            ref,
-            by=by or (),
-            columns=column,
-            tests=tests,
-            where=_where(where or []),
-            scope=chosen.scope,
-            allow_partial=allow_partial,
-            tag_revision=tag_revision,
-            tag_table=chosen.tags,
+            entries_scope(entry, group, tags=tag),
+            None,
+            as_json=as_json,
+            revision=tag_revision,
         )
-    except ClassifiedError as error:
-        fail_classified(error, as_json=as_json)
-    if as_json:
-        emit_json(wire.model_dump(mode="json"))
-        return
-    _render(wire, tests)
+        if chosen.tags is not None:
+            tag_revision = None
+        try:
+            tests = _tests(test or [])
+            wire = summarize_ref(
+                ds,
+                ref,
+                by=by or (),
+                columns=column,
+                tests=tests,
+                where=_where(where or []),
+                scope=chosen.scope,
+                allow_partial=allow_partial,
+                tag_revision=tag_revision,
+                tag_table=chosen.tags,
+            )
+        except ClassifiedError as error:
+            fail_classified(error, as_json=as_json)
+        if as_json:
+            emit_json(wire.model_dump(mode="json"))
+            return
+        _render(wire, tests)
 
 
 def _tests(names: list[str]) -> tuple[SummaryTest, ...]:
