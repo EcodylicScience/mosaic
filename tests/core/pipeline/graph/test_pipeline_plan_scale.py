@@ -6,9 +6,9 @@ The bounds are far above what a plan costs on a quiet machine and far below
 what a quadratic pass costs at this size, so only a return of one fails them.
 
 A recipe of many cached steps planned slowly too, because each step read the
-tracks index and each root's ``sequences.csv`` again, and the scan passed over
-a feature storage's whole index once for each run it holds. Those are counted
-rather than timed.
+tracks index and each source root's index again, and the scan passed over a feature
+storage's whole index once for each run it holds. Those are counted rather than
+timed.
 """
 
 from __future__ import annotations
@@ -23,7 +23,6 @@ import pytest
 
 from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline.arena_index import ARENA_LOOKUP_CACHE
-from mosaic.core.pipeline.composition import SequenceComposition
 from mosaic.core.pipeline.graph import (
     CleanupPolicy,
     DeclarationCatalog,
@@ -36,9 +35,18 @@ from mosaic.core.pipeline.graph import (
 from mosaic.core.pipeline.graph import read_recipe
 from mosaic.core.pipeline.inventory import InventoryCache
 from mosaic.core.pipeline.inventory.scan import inventory as scan_inventory
-from mosaic.core.pipeline.sequence_index import write_sequence_compositions
 from mosaic.core.pipeline.tracks_raw_index import TRACKS_RAW_INDEX_COLUMNS
-from tests.helpers import add_tracks_variant_in_bulk, make_dataset, speed_recipe
+from mosaic.core.pipeline.generations import boot_seconds
+from mosaic.core.pipeline.verified_view import VerifiedView
+from mosaic.core.pipeline.visibility import OS_VIEW, SharedView
+from tests.helpers import (
+    MediaClip,
+    add_tracks_variant_in_bulk,
+    make_dataset,
+    record_raw_row,
+    speed_recipe,
+    write_media_index,
+)
 
 ENTRIES = 2000
 SMALL_ENTRIES = 500
@@ -189,6 +197,7 @@ def test_a_conversion_step_over_two_thousand_raw_files_plans_its_remainder(
     assert seconds < COLD_SECONDS
 
 
+RAW_INDEXES = ("media_raw/index.csv", "tracks_raw/index.csv", "labels_raw/index.csv")
 FEW_STEPS = 5
 MANY_STEPS = 50
 CACHED_ENTRIES = 3
@@ -230,20 +239,29 @@ def _stepping_recipe(steps: int, first: int = 0) -> Recipe:
 def _cached_dataset(root: Path, steps: int) -> Dataset:
     """A dataset that caches the runs of :func:`_stepping_recipe` of *steps*.
 
-    Each source root records a composition for every entry, so a plan finds a
-    ``sequences.csv`` to read for each. The steps run one at a time, so that
-    building the dataset does not plan the whole recipe before each step.
+    Each source root indexes a file for every entry, so a plan composes each root
+    from an index it reads. The steps run one at a time, so that building the dataset
+    does not plan the whole recipe before each step.
     """
     dataset = make_dataset(root, name=f"cached{steps}")
     sequences = [f"seq_{index:02d}" for index in range(CACHED_ENTRIES)]
     add_tracks_variant_in_bulk(dataset, VARIANT, sequences)
-    compositions = {
-        ("", sequence): SequenceComposition(digest=f"{number:016x}", member_count=1)
-        for number, sequence in enumerate(sequences)
-    }
-    for source_root in ("tracks_raw", "media_raw", "labels_raw"):
-        dataset.get_root(source_root).mkdir(parents=True, exist_ok=True)
-        _ = write_sequence_compositions(dataset, source_root, compositions=compositions)
+    write_media_index(
+        dataset,
+        [
+            MediaClip(sequence=sequence, video_uuid=f"uid-{sequence}")
+            for sequence in sequences
+        ],
+    )
+    for number, sequence in enumerate(sequences):
+        for source_root in ("tracks_raw", "labels_raw"):
+            record_raw_row(
+                dataset,
+                source_root,
+                ("", sequence),
+                f"{sequence}.raw",
+                f"{number:016x}",
+            )
     catalog = declaration_catalog()
     for index in range(steps):
         _ = run_pipeline(dataset, _stepping_recipe(index + 1, index), catalog=catalog)
@@ -261,33 +279,31 @@ def many_runs(tmp_path_factory: pytest.TempPathFactory) -> Dataset:
 
 
 def _count_index_reads(patch: pytest.MonkeyPatch, dataset: Dataset) -> Counter[str]:
-    """Count each read of a file of *dataset*, by its path.
+    """Count each read of an index of *dataset* through the verified view, by its path.
 
-    Every index reader parses its file with ``pd.read_csv``: ``IndexCSV`` and
-    the tracks, sequence and raw tracks readers alike. A read is counted by
-    path, whichever function asked for it.
+    Every index reader parses the bytes that the process's view hands it: ``IndexCSV``
+    and the tracks, raw tracks and source-root composition readers alike. A read is
+    counted by path, whichever function asked for it.
     """
     root = Path(dataset.base_dir).resolve()
     counts: Counter[str] = Counter()
+    read = VerifiedView.read
 
-    def record(path: object) -> None:
-        if not isinstance(path, (str, Path)):
-            return
+    def counted_read(
+        verified: VerifiedView,
+        path: Path,
+        *,
+        view: SharedView = OS_VIEW,
+        clock: Callable[[], float] = boot_seconds,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> pd.DataFrame:
         try:
-            relative = Path(path).resolve().relative_to(root)
+            counts[Path(path).resolve().relative_to(root).as_posix()] += 1
         except ValueError:
-            return
-        counts[relative.as_posix()] += 1
+            pass
+        return read(verified, path, view=view, clock=clock, sleep=sleep)
 
-    # Held under a declared type: the call forwards whatever arguments it was
-    # given, which no single overload of ``read_csv`` names.
-    originals: dict[str, Callable[..., pd.DataFrame]] = {"read_csv": pd.read_csv}
-
-    def counted_read_csv(path: object, *args: object, **kwargs: object) -> pd.DataFrame:
-        record(path)
-        return originals["read_csv"](path, *args, **kwargs)
-
-    patch.setattr(pd, "read_csv", counted_read_csv)
+    patch.setattr(VerifiedView, "read", counted_read)
     return counts
 
 
@@ -316,8 +332,7 @@ def test_a_plan_reads_each_index_as_often_for_fifty_cached_steps_as_for_five(
         assert [step.status for step in plan.steps] == ["complete"] * steps
         reads[steps] = counts
 
-    assert "tracks/index.csv" in reads[MANY_STEPS]
-    assert "tracks_raw/sequences.csv" in reads[MANY_STEPS]
+    assert {"tracks/index.csv", *RAW_INDEXES} <= reads[MANY_STEPS].keys()
     assert reads[FEW_STEPS] == reads[MANY_STEPS]
 
 
@@ -358,7 +373,7 @@ def test_a_scan_walks_rows_in_proportion_to_the_runs_it_holds(
 
 
 @pytest.mark.slow
-def test_a_scan_reads_each_sequence_index_as_often_for_fifty_runs_as_for_five(
+def test_a_scan_reads_each_raw_index_as_often_for_fifty_runs_as_for_five(
     few_runs: Dataset, many_runs: Dataset, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     reads: dict[int, dict[str, int]] = {}
@@ -368,10 +383,8 @@ def test_a_scan_reads_each_sequence_index_as_often_for_fifty_runs_as_for_five(
             found = scan_inventory(dataset, kinds=("feature",))
         assert len(found.records) == steps
         reads[steps] = {
-            path: count
-            for path, count in counts.items()
-            if path.endswith("sequences.csv")
+            path: count for path, count in counts.items() if path in RAW_INDEXES
         }
 
-    assert "tracks_raw/sequences.csv" in reads[MANY_STEPS]
+    assert set(reads[MANY_STEPS]) == set(RAW_INDEXES)
     assert reads[FEW_STEPS] == reads[MANY_STEPS]

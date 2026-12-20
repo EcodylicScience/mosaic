@@ -1086,11 +1086,11 @@ def test_an_absent_group_still_finds_its_composition(tmp_path: Path) -> None:
     an unestablished composition is a legitimate state.
     """
     from mosaic.core.pipeline.composition import SourceMember, tracks_raw_composition
-    from mosaic.core.pipeline.sequence_index import write_sequence_compositions
+    from tests.helpers import record_raw_row
 
     ds = _dataset(tmp_path)
     comp = tracks_raw_composition([SourceMember(name="s.npz", digest="d", algo="md5")])
-    _ = write_sequence_compositions(ds, "tracks_raw", compositions={("", "s"): comp})
+    record_raw_row(ds, "tracks_raw", ("", "s"), "s.npz", "d")
 
     write_tracks_row(
         ds,

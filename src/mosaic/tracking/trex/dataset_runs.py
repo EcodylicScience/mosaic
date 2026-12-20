@@ -192,7 +192,7 @@ class TRexIndexRow(TrackerRunRowBase):
 
     **Not to be confused with ``consumed_media_composition`` on the base row**,
     which every tracker carries. That one is the per-entry ``media_raw``
-    composition from ``sequences.csv``, what the *sources* were, and answers
+    composition of the media index, what the *sources* were, and answers
     "did the media move under this run". This one is the digest of the clips the
     run read as one join, computed from the work item. The reuse gate compares
     the work item's ``source_uid`` through the entry's marker and does not read

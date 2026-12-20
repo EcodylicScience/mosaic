@@ -807,7 +807,7 @@ class DriftReads:
 
     An inventory scan builds one and passes it to the call for every run: each feature
     storage's index is read once and divided by run once, the tracks cells of each set
-    of variants are computed once, each root's ``sequences.csv`` is read once, each
+    of variants are computed once, each root's compositions are composed once, each
     fit's ``fit_scope.json`` is read once, and the arenas lookup is taken once. A
     call given none builds one for itself.
 
@@ -1121,7 +1121,8 @@ def drifted_entries(
     those a run would recompute:
 
     - its declared roots: the row's ``consumed_composition`` against the
-      entry's composition under those roots in ``<root>/sequences.csv``, and
+      entry's composition under those roots, composed from each root's
+      ``index.csv`` through the verified view, and
       its layout digest when a row or the run declares ``arenas``
       (:func:`~.arena_index.entry_compositions`);
     - its tracks: the row's ``consumed_tracks_composition`` against the tracks

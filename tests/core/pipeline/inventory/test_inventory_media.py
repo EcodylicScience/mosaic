@@ -17,7 +17,6 @@ from pathlib import Path
 import pytest
 
 from mosaic.core.dataset import Dataset
-from mosaic.core.pipeline.composition import MediaMember, media_composition
 from mosaic.core.pipeline.inventory import (
     MediaDerivativeRef,
     MediaVariantRef,
@@ -32,7 +31,6 @@ from mosaic.core.pipeline.preprocess_layout import (
 )
 from mosaic.core.pipeline.sequence_index import (
     media_compositions_for,
-    write_sequence_compositions,
 )
 from mosaic.core.scope import Scope
 
@@ -271,15 +269,12 @@ def _variant(ds: Dataset, run_id: str = _VARIANT, scope: Scope | None = None):
 
 def _set_media_composition(ds: Dataset, *sequences: str) -> None:
     """Record a current media composition for each of *sequences*."""
-    _ = write_sequence_compositions(
+    write_media_index(
         ds,
-        "media_raw",
-        compositions={
-            ("", sequence): media_composition(
-                [MediaMember(camera="", video_order=0, uid=f"uid-{sequence}")]
-            )
+        [
+            MediaClip(sequence=sequence, video_uuid=f"uid-{sequence}")
             for sequence in sequences
-        },
+        ],
     )
 
 

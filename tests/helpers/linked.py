@@ -35,6 +35,7 @@ __all__ = [
     "SOURCE_ENTRIES",
     "SUPERSEDED_RECIPE",
     "add_feature_run",
+    "add_tracks_raw_file",
     "converted_source",
     "copy_of",
     "feature_edge",
@@ -136,6 +137,26 @@ def raw_source(base: Path) -> Dataset:
         tag_table({SOURCE_ENTRIES[0]: {"site": "a"}}, {"site": "text"}),
     )
     return source
+
+
+def add_tracks_raw_file(
+    source: Dataset, entry: tuple[str, str], name: str, src_format: str, pattern: str
+) -> None:
+    """Index the file *name* in *entry*'s directory of *source* as *src_format*."""
+    group, sequence = entry
+    directory = source.get_root("tracks_raw") / group / sequence
+    _ = (directory / name).write_bytes(name.encode())
+    _ = source.write_tracks_raw_index(
+        [
+            TracksRawIndexScope(
+                directory=directory,
+                group=group,
+                sequence=sequence,
+                src_format=src_format,
+            )
+        ],
+        patterns=pattern,
+    )
 
 
 def labelled_source(base: Path) -> Dataset:

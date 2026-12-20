@@ -7,15 +7,9 @@ from pathlib import Path
 import numpy as np
 
 from mosaic.core.dataset import Dataset
-from mosaic.core.pipeline.composition import (
-    SequenceComposition,
-    SourceMember,
-    labels_raw_composition,
-)
 from mosaic.core.pipeline.delete_set import delete_set
 from mosaic.core.pipeline.labels_index import write_labels_row
 from mosaic.core.pipeline.provenance import reached_by
-from mosaic.core.pipeline.sequence_index import write_sequence_compositions
 from mosaic.core.scope import Scope
 from tests.helpers import (
     SOURCE_ENTRIES,
@@ -23,16 +17,15 @@ from tests.helpers import (
     copy_of,
     labelled_source,
     make_dataset,
+    move_raw_composition,
+    record_raw_row,
     tree_snapshot,
 )
 
 
 def _scored_label_row(ds: Dataset, digest: str) -> None:
     """A labels_raw composition for ("", "s") and a scored label row consuming it."""
-    comp = labels_raw_composition(
-        [SourceMember(name="s.csv", digest=digest, algo="md5")]
-    )
-    _ = write_sequence_compositions(ds, "labels_raw", compositions={("", "s"): comp})
+    record_raw_row(ds, "labels_raw", ("", "s"), "s.csv", digest)
     out_path = ds.get_root("labels") / "behavior" / "v1" / "s.npz"
     out_path.parent.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(out_path, labels=np.array([0, 1]))
@@ -70,14 +63,9 @@ def test_scored_label_drifts_when_labels_raw_composition_changes(
 ) -> None:
     ds = make_dataset(tmp_path / "ds", save=False, ensure_roots=False)
     _scored_label_row(ds, "deadbeef")
-    # The source file's checksum changes (a re-score / re-upload): re-project the
-    # labels_raw composition, leaving the recorded row as it was.
-    new_comp = labels_raw_composition(
-        [SourceMember(name="s.csv", digest="feedface", algo="md5")]
-    )
-    _ = write_sequence_compositions(
-        ds, "labels_raw", compositions={("", "s"): new_comp}
-    )
+    # The source file's checksum changes (a re-score / re-upload): the labels_raw
+    # index composes another digest, and the recorded row stays as it was.
+    record_raw_row(ds, "labels_raw", ("", "s"), "s.csv", "feedface")
 
     reached = reached_by(ds, [("", "s")], "labels_raw")
     label_rows = reached[reached["kind"] == "labels"]
@@ -101,11 +89,7 @@ def test_a_linked_labels_row_names_its_link_and_is_declined_by_a_delete(
     copy = copy_of(source, tmp_path / "copy")
     link_id = f"source-{source.uuid}"
     entry = SOURCE_ENTRIES[0]
-    _ = write_sequence_compositions(
-        copy,
-        "labels_raw",
-        compositions={entry: SequenceComposition(digest="moved", member_count=1)},
-    )
+    move_raw_composition(copy, "labels_raw", [entry])
     before = tree_snapshot(source.base_dir)
 
     reached = reached_by(copy, [entry], "labels_raw")

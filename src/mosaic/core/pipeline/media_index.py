@@ -34,7 +34,11 @@ from mosaic.core.media.facts_columns import (
     AssignmentSource,
     media_row_uuid,
 )
-from mosaic.core.pipeline.composition import MediaMember
+from mosaic.core.pipeline.composition import (
+    MediaMember,
+    SequenceComposition,
+    media_composition,
+)
 from mosaic.core.pipeline.index_commit import (
     IndexBuild,
     read_index_frame,
@@ -559,3 +563,18 @@ def media_members_from_rows(
             )
         )
     return members
+
+
+def media_raw_compositions(
+    rows: Iterable[Mapping[str, object]],
+) -> dict[tuple[str, str], SequenceComposition]:
+    """The ``media_raw`` composition of each sequence that *rows* name.
+
+    Each key is a ``(group, sequence)``, a row that names no sequence under
+    ``(group, "")``. The members of a sequence are those of
+    :func:`media_members_from_rows`. A sequence whose composition cannot be
+    established, with a video that has no identity, keeps its entry with a blank
+    digest.
+    """
+    members = media_members_from_rows(rows)
+    return {key: media_composition(group) for key, group in members.items()}

@@ -5,13 +5,15 @@ The row that has been missing. Every index in a dataset is per *file*
 ``tracks``), and neither can hold a fact about a sequence. This one can, and it
 sits beside its root's ``index.csv``, one per source root.
 
-**Why a stored row rather than a computed answer.** A composition could be
-recomputed from ``index.csv`` on demand, and for a single lookup that would be
-cheaper. It cannot serve the two things a composition is for: the drift check
-needs a *baseline* to compare the present against, and a value recomputed from
-the present agrees with itself by construction; and the delete-set block check
-needs one value per sequence without walking the whole root. Storage is what
-makes both of those a read.
+**What the file is for, and what decides.** A composition is a function of its
+root's ``index.csv``: the members of a sequence, grouped and digested, give it.
+A reader that decides takes it from that index, read through the verified view,
+by :func:`composed_compositions`, because the file records no generation: a
+post-commit hook or a coordinator writes it after its index, and a host can read
+the index of one generation and the file of another. The answer then follows the
+index the process verified, whatever the file holds. The file stays written,
+beside the index it projects, for a person to read and for ``if_changed``, which
+compares it with what the rows compose to skip a write.
 
 **And why not on the per-file rows.** A composition is a property of the
 sequence, so putting it on every member row means rewriting every row to record
@@ -29,6 +31,7 @@ A queued conversion records the digests it fills and writes no projection. The
 commit that applies them rebuilds ``tracks_raw/sequences.csv`` afterwards, from the
 committed rows, through :func:`sequence_composition_frame`
 (:func:`~mosaic.core.pipeline.tracks_raw_index.rebuild_tracks_raw_compositions`).
+A reader that decides never waits for that rebuild.
 
 Two files, two locks, and still never nested -- no longer for safety, since
 ``index_lock`` holds a sidecar the atomic rename never touches (see
@@ -62,17 +65,20 @@ from mosaic.core.pipeline.composition import (
 )
 from mosaic.core.pipeline.index_commit import (
     IndexBuild,
+    overlaid_index,
     read_index_frame,
     write_index_file,
 )
 from mosaic.core.pipeline.index_csv import IndexCSV, SchemaRowBase, family_index
 from mosaic.core.pipeline.row_families import register_row_family
-from mosaic.core.pipeline.rows_file import rows_frame
+from mosaic.core.pipeline.media_index import media_raw_compositions
+from mosaic.core.pipeline.rows_file import frame_cells, rows_frame
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
 
 __all__ = [
+    "composed_compositions",
     "compositions_within",
     "media_compositions_for",
     "SEQUENCE_INDEX_COLUMNS",
@@ -246,9 +252,10 @@ def read_sequence_index(ds: Dataset, root: SourceRoot) -> pd.DataFrame:
     with four policies across six callers.
 
     Never writes, so reading a legacy dataset from a read-only mount works and
-    merely looking at it does not rewrite it. A tracked file is read through the
-    process's verified view, so the rows are never older than a generation this
-    process verified.
+    merely looking at it does not rewrite it. The file has no generation record, so
+    what it holds can be older or newer than the root's index: a reader that
+    decides takes a root's compositions from :func:`composed_compositions`.
+    This reader serves display and the ``if_changed`` comparison.
     """
     path = _root_or_none(ds, root)
     if path is None or not path.exists():
@@ -530,43 +537,97 @@ def encode_entry_composition(recorded: Mapping[str, str], roots: Iterable[str]) 
 def read_entry_compositions(
     ds: Dataset,
     entries: Iterable[tuple[str, str]],
+    roots: Iterable[str] | None = None,
 ) -> dict[tuple[str, str], dict[str, str]]:
-    """Every source root's recorded composition, for each of *entries*.
+    """Every source root's composition, for each of *entries*.
 
     Two levels -- entry, then root -- rather than one flattened value per
     entry. A track-only sequence gaining its first video would move a
     tracks-only identifier under a flattened value, and one combined hash cannot
     tell that apart from a change that mattered.
 
-    Reads at most one ``sequences.csv`` per declared source root, once, rather
-    than once per entry. A root with no index, an entry with no row in it, and
-    an unestablishable composition all contribute **nothing** -- not an empty
+    Composes each source root once, rather than once per entry, from its index
+    (:func:`composed_compositions`). A root with no index, an entry with no row in
+    it, and an unestablishable composition all contribute **nothing** -- not an empty
     string. That distinction is the mechanism the omission rule rests on: an
     absent key digests differently from a key whose value is empty, which is
     what keeps an identifier still on a dataset that has recorded no
     compositions yet.
+
+    Args:
+        ds: The dataset.
+        entries: The entries to read.
+        roots: The roots to compose, or ``None`` for every source root.
     """
     wanted = set(entries)
     if not wanted:
         return {}
-    return compositions_within(recorded_compositions(ds), wanted)
+    return compositions_within(recorded_compositions(ds, roots), wanted)
 
 
-def recorded_compositions(ds: Dataset) -> dict[tuple[str, str], dict[str, str]]:
-    """Every source root's recorded composition, for every entry that has one.
+def composed_compositions(
+    ds: Dataset, root: SourceRoot
+) -> dict[tuple[str, str], SequenceComposition]:
+    """What *root*'s ``index.csv`` composes, for each sequence that has a digest.
+
+    The rows are read through the verified view
+    (:func:`~mosaic.core.pipeline.index_commit.read_index_frame`) and composed as the
+    root's writer composes them: the members of each sequence give its digest, and a
+    sequence whose composition cannot be established, with a member that has no digest,
+    is left out, as a blank cell of the per-sequence file is. A ``media_raw`` row that
+    names no sequence composes under ``(group, "")``, a ``tracks_raw`` or ``labels_raw``
+    row that names none under no key. A root that is unset, which is how a legacy
+    dataset holds its media, and an index that is absent compose nothing. A process in
+    attempt mode composes the rows with its own pending changes applied
+    (:func:`~mosaic.core.pipeline.index_commit.overlaid_index`), as the readers of the
+    raw index do, so a later step sees the digests and rows its earlier steps recorded.
+    Writes nothing.
+
+    Returns:
+        The compositions in ``(group, sequence)`` order, with their member counts.
+    """
+    from mosaic.core.pipeline.tracks_raw_index import (
+        labels_raw_compositions,
+        tracks_raw_compositions,
+    )
+
+    try:
+        index = ds.get_root(root) / "index.csv"
+    except KeyError:
+        return {}
+    overlaid = overlaid_index(index)
+    rows = frame_cells(read_index_frame(index) if overlaid is None else overlaid)
+    compose = {
+        "media_raw": media_raw_compositions,
+        "tracks_raw": tracks_raw_compositions,
+        "labels_raw": labels_raw_compositions,
+    }[root]
+    composed = compose(rows)
+    return {key: found for key, found in sorted(composed.items()) if found.digest}
+
+
+def recorded_compositions(
+    ds: Dataset, roots: Iterable[str] | None = None
+) -> dict[tuple[str, str], dict[str, str]]:
+    """Every source root's composition, for every entry that has one.
 
     What :func:`read_entry_compositions` returns for all the entries at once:
-    one read of each root's ``sequences.csv``. A caller that asks for several sets of
-    entries reads it once and narrows it with :func:`compositions_within`.
+    each root composed once through :func:`composed_compositions`, from its index
+    as the process verified it. A caller that asks for several sets of entries reads
+    it once and narrows it with :func:`compositions_within`.
+
+    Args:
+        ds: The dataset.
+        roots: The roots to compose, or ``None`` for every source root. A caller that
+            reads one root composes no other.
     """
     found: dict[tuple[str, str], dict[str, str]] = {}
+    named = None if roots is None else set(roots)
     for root in get_args(SourceRoot):
-        frame = read_sequence_index(ds, root)
-        named = frame.loc[:, ["group", "sequence", "composition"]]
-        for group, sequence, composition in named.itertuples(index=False, name=None):
-            digest = str(composition)
-            if digest:
-                found.setdefault((str(group), str(sequence)), {})[root] = digest
+        if named is not None and root not in named:
+            continue
+        for entry, composition in composed_compositions(ds, root).items():
+            found.setdefault(entry, {})[root] = composition.digest
     return found
 
 
@@ -606,14 +667,14 @@ def media_compositions_for(
 
     Returns:
         One cell per requested entry. Empty means *not establishable* -- a
-        dataset with no ``media_raw``, or an entry whose projection is
-        unwritten -- and never "no media", exactly as it does for every other
+        dataset with no ``media_raw``, or an entry whose rows compose no digest --
+        and never "no media", exactly as it does for every other
         composition cell.
     """
     wanted = set(entries)
     if not wanted or ds.resolve_media_root() != "media_raw":
         return {}
-    recorded = read_entry_compositions(ds, wanted)
+    recorded = read_entry_compositions(ds, wanted, ["media_raw"])
     return {
         entry: encode_entry_composition(recorded.get(entry, {}), ["media_raw"])
         for entry in wanted

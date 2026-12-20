@@ -30,7 +30,13 @@ from mosaic.core.pipeline.appearance import (
     appearance_path,
     write_appearance,
 )
+from mosaic.core.pipeline.index_commit import (
+    IndexBuild,
+    read_index_frame,
+    write_index_file,
+)
 from mosaic.core.pipeline.raw_companions import CompanionRecord, companions_cell
+from mosaic.core.pipeline.rows_file import frame_cells
 from mosaic.core.pipeline.tracks_identity import (
     convert_variant_payload,
     converter_op,
@@ -2302,3 +2308,65 @@ def raw_row_cells(
 def raw_frame(*rows: Mapping[str, str]) -> pd.DataFrame:
     """The rows of a raw tracks index as text cells, in the schema's column order."""
     return pd.DataFrame(list(rows), columns=TRACKS_RAW_INDEX_COLUMNS, dtype=object)
+
+
+def record_raw_row(
+    ds: Dataset,
+    root: Literal["tracks_raw", "labels_raw"],
+    entry: tuple[str, str],
+    name: str,
+    digest: str,
+) -> None:
+    """Index one file *name* with checksum *digest* as all that *root* holds of *entry*.
+
+    The root then composes a digest for the entry that depends on *name* and *digest*
+    alone. The rows of every other entry stay.
+    """
+    group, sequence = entry
+    index = ds.get_root(root) / "index.csv"
+    kept = [
+        row
+        for row in frame_cells(read_index_frame(index))
+        if (row["group"], row["sequence"]) != entry
+    ]
+    row = raw_row_cells(
+        f"{root}/{group}/{sequence}/{name}",
+        group=group,
+        sequence=sequence,
+        md5=digest,
+    )
+    write_index_file(
+        index,
+        lambda _base: IndexBuild(raw_frame(*kept, row), None),
+        dataset_dir=ds.base_dir,
+    )
+
+
+def move_raw_composition(
+    ds: Dataset,
+    root: Literal["media_raw", "tracks_raw", "labels_raw"],
+    entries: Iterable[tuple[str, str]] | None = None,
+    *,
+    value: str = "moved",
+) -> None:
+    """Set the identity of every indexed file of *entries* in *root* to *value*.
+
+    A checksum for a raw root and a video uuid for ``media_raw``, so the root composes
+    another digest for each of *entries*, or for every entry when there are none given.
+    The root's ``sequences.csv`` is not written.
+    """
+    index = ds.get_root(root) / "index.csv"
+    frame = read_index_frame(index)
+    column = "video_uuid" if root == "media_raw" else "md5"
+    wanted = None if entries is None else set(entries)
+    hit = [
+        wanted is None or (str(group), str(sequence)) in wanted
+        for group, sequence in zip(frame["group"], frame["sequence"], strict=True)
+    ]
+    assert any(hit), f"no row of {index} for {entries}"
+    frame.loc[hit, column] = value
+    write_index_file(
+        index,
+        lambda _base: IndexBuild(frame, None),
+        dataset_dir=ds.base_dir,
+    )

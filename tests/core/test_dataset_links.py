@@ -64,6 +64,7 @@ from tests.helpers import (
     CONVERTED_ENTRIES,
     SUPERSEDED_RECIPE,
     MediaClip,
+    add_tracks_raw_file,
     assert_tree_unchanged,
     converted_source,
     copy_of,
@@ -1380,26 +1381,6 @@ def test_a_dataset_whose_media_root_is_not_media_raw_is_refused(
     _refuses_without_writing(copy, source, "media_raw")
 
 
-def _add_tracks_raw_file(
-    source: Dataset, entry: tuple[str, str], name: str, src_format: str, pattern: str
-) -> None:
-    """Index the file *name* in *entry*'s directory of *source* as *src_format*."""
-    group, sequence = entry
-    directory = source.get_root("tracks_raw") / group / sequence
-    _ = (directory / name).write_bytes(name.encode())
-    _ = source.write_tracks_raw_index(
-        [
-            TracksRawIndexScope(
-                directory=directory,
-                group=group,
-                sequence=sequence,
-                src_format=src_format,
-            )
-        ],
-        patterns=pattern,
-    )
-
-
 def _tracks_rows(ds: Dataset) -> dict[tuple[str, str, str], dict[str, str]]:
     """The raw tracks rows of *ds*, keyed by group, sequence and file name."""
     return {
@@ -1455,8 +1436,8 @@ def test_adopting_tracks_rows_again_names_only_the_dropped_format(
 ) -> None:
     source = raw_source(tmp_path / "source")
     entry = ("g", "s1")
-    _add_tracks_raw_file(source, entry, "s1.h5", "sleap_h5", "*.h5")
-    _add_tracks_raw_file(
+    add_tracks_raw_file(source, entry, "s1.h5", "sleap_h5", "*.h5")
+    add_tracks_raw_file(
         source, entry, "corrected.rev1.npy", "trex_npz", "corrected.rev*"
     )
     copy = copy_of(source, tmp_path / "copy")

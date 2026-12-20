@@ -1,17 +1,17 @@
 """Which derived artifacts a source change reaches.
 
 Every column this needs is recorded: a tracks table and a feature entry each
-carry the composition they were built from, and ``<root>/sequences.csv``
-carries what that sequence is made of now. What was missing is the join, and
-this is it. ``drifted_entries`` answers the same question for one feature run;
+carry the composition they were built from, and each source root's
+``index.csv`` composes what that sequence is made of now
+(:func:`~.sequence_index.recorded_compositions`). What was missing is the join,
+and this is it. ``drifted_entries`` answers the same question for one feature run;
 this answers it across the dataset and follows the edge that run cannot see.
 
 **A query, never a stored index.** The walk builds and stores no derived index,
 because an edge list is a *join over the present* rather than a baseline: a
 value recomputed from the present agrees with itself by construction, which is
-the argument ``sequence_index`` makes for storing compositions and the same
-argument against storing this. Freezing it would add a staleness class -- index
-newer than projection -- with no reader able to tolerate it.
+why it is not a baseline. Freezing it would add a staleness class -- index newer
+than projection -- with no reader able to tolerate it.
 
 **Four arms, and frames are deliberately absent.** Tracks and features are
 reached directly, by the composition each recorded. Feature runs are reached
@@ -47,8 +47,12 @@ from .index_csv import index_records
 from .index import feature_rows, readable_feature_storages
 from .inventory.params import read_linked_run_params
 from .labels_index import labels_rows, readable_label_kinds
-from .sequence_index import decode_consumed_roots, encode_entry_composition
-from .tracks_index import consumed_composition_for, tracks_rows
+from .sequence_index import (
+    decode_consumed_roots,
+    encode_entry_composition,
+    recorded_compositions,
+)
+from .tracks_index import consumed_compositions_for, tracks_rows
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
@@ -141,7 +145,10 @@ def _row(
 
 
 def _tracks_rows(
-    ds: Dataset, wanted: set[tuple[str, str]], root: str
+    ds: Dataset,
+    wanted: set[tuple[str, str]],
+    root: str,
+    recorded: Mapping[tuple[str, str], Mapping[str, str]],
 ) -> list[dict[str, object]]:
     """Tracks tables for *wanted* whose producer read *root*.
 
@@ -169,7 +176,9 @@ def _tracks_rows(
                 abs_path=str(record.get("abs_path", "")),
                 consumed_roots=declared,
                 recorded=str(record.get("consumed_composition", "")),
-                current=consumed_composition_for(ds, entry[0], entry[1], declared),
+                current=consumed_compositions_for(
+                    ds, [(entry, declared)], recorded=recorded
+                )[0],
                 via="direct",
                 link_id=str(record.get("link_id", "")),
             )
@@ -178,7 +187,10 @@ def _tracks_rows(
 
 
 def _labels_rows(
-    ds: Dataset, wanted: set[tuple[str, str]], root: str
+    ds: Dataset,
+    wanted: set[tuple[str, str]],
+    root: str,
+    recorded: Mapping[tuple[str, str], Mapping[str, str]],
 ) -> list[dict[str, object]]:
     """Converted-label tables for *wanted* whose producer read *root*.
 
@@ -210,7 +222,9 @@ def _labels_rows(
                     abs_path=str(record.get("abs_path", "")),
                     consumed_roots=declared,
                     recorded=str(record.get("consumed_composition", "")),
-                    current=consumed_composition_for(ds, entry[0], entry[1], declared),
+                    current=consumed_compositions_for(
+                        ds, [(entry, declared)], recorded=recorded
+                    )[0],
                     via="direct",
                     link_id=str(record.get("link_id", "")),
                 )
@@ -219,7 +233,10 @@ def _labels_rows(
 
 
 def _feature_rows(
-    ds: Dataset, wanted: set[tuple[str, str]], root: str
+    ds: Dataset,
+    wanted: set[tuple[str, str]],
+    root: str,
+    recorded: Mapping[tuple[str, str], Mapping[str, str]],
 ) -> list[dict[str, object]]:
     """Feature entries that declared *root* and recorded a composition under it.
 
@@ -260,7 +277,8 @@ def _feature_rows(
                     )
                 behavior = behavior_by_run[(storage, run_id)]
             current = encode_entry_composition(
-                _current_compositions(ds, entry, declared, tags, behavior), declared
+                _current_compositions(ds, entry, declared, tags, behavior, recorded),
+                declared,
             )
             rows.append(
                 _feature_row(
@@ -280,6 +298,7 @@ def _current_compositions(
     declared: tuple[str, ...],
     tags: TagCompositionRead | None,
     behavior: BehaviorCompositionRead | None,
+    recorded: Mapping[tuple[str, str], Mapping[str, str]],
 ) -> dict[str, str]:
     """What every source root records for *entry* now.
 
@@ -289,9 +308,9 @@ def _current_compositions(
     """
     from .arena_index import entry_compositions
 
-    return entry_compositions(ds, [entry], declared, tags=tags, behavior=behavior).get(
-        entry, {}
-    )
+    return entry_compositions(
+        ds, [entry], declared, recorded=recorded, tags=tags, behavior=behavior
+    ).get(entry, {})
 
 
 def _consumed_variants(
@@ -551,9 +570,10 @@ def reached_by(
     if not wanted:
         return pd.DataFrame(columns=pd.Index(PROVENANCE_COLUMNS))
 
-    tracks = _tracks_rows(ds, wanted, root)
-    labels = _labels_rows(ds, wanted, root)
-    features = _feature_rows(ds, wanted, root)
+    recorded = recorded_compositions(ds)
+    tracks = _tracks_rows(ds, wanted, root, recorded)
+    labels = _labels_rows(ds, wanted, root, recorded)
+    features = _feature_rows(ds, wanted, root, recorded)
 
     # Only a variant that actually moved propagates. A table whose composition
     # still matches is not an edge to follow, and one whose verdict is `unknown`

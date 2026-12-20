@@ -181,10 +181,12 @@ def count_index_reads(monkeypatch: pytest.MonkeyPatch) -> IndexReads:
         return read_variants(ds)
 
     def compositions(
-        ds: Dataset, entries: Iterable[tuple[str, str]]
+        ds: Dataset,
+        entries: Iterable[tuple[str, str]],
+        roots: Iterable[str] | None = None,
     ) -> dict[tuple[str, str], dict[str, str]]:
         reads.compositions += 1
-        return read_compositions(ds, entries)
+        return read_compositions(ds, entries, roots)
 
     monkeypatch.setattr(Dataset, "resolve_media_scope", scope)
     monkeypatch.setattr(Dataset, "read_media_rows", rows)

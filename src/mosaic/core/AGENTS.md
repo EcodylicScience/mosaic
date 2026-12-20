@@ -157,7 +157,8 @@ importing `mosaic.tracking` registers neither.
   `tracks_raw` rows of the named entries and one format to an index that holds rows. It
   skips a promoted correction's row and writes no media or labels row. The link to
   `source` comes first for both, and the call raises `ValueError` without it. Both share
-  `_link_to_adopt_from`, `_AdoptedCells` and `_adopt_compositions`. The stored form
+  `_link_to_adopt_from` and `_AdoptedCells`, and write each root's `sequences.csv` with
+  its own composition writer. The stored form
   follows the link's path. Under a relative link, a cell is relative when its file lies
   inside the directory that the link's `..` steps lead to (`link_tree`) and neither the
   link's path nor the file's passes through a symlink (`tree_relative_cell`,

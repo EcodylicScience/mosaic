@@ -69,6 +69,7 @@ import pandas as pd
 from mosaic.core.pipeline.composition import (
     SequenceComposition,
     SourceMember,
+    labels_raw_composition,
     tracks_raw_composition,
 )
 
@@ -950,6 +951,19 @@ def tracks_raw_compositions(
     """
     members = source_members_from_rows(rows)
     return {key: tracks_raw_composition(group) for key, group in members.items()}
+
+
+def labels_raw_compositions(
+    rows: Iterable[Mapping[str, object]],
+) -> dict[tuple[str, str], SequenceComposition]:
+    """The ``labels_raw`` composition of each sequence that *rows* name.
+
+    The sibling of :func:`tracks_raw_compositions` over the same schema: the members
+    of a sequence are those of :func:`source_members_from_rows`, and a sequence whose
+    composition cannot be established keeps its entry with a blank digest.
+    """
+    members = source_members_from_rows(rows)
+    return {key: labels_raw_composition(group) for key, group in members.items()}
 
 
 def rebuild_tracks_raw_compositions(

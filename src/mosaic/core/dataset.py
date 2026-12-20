@@ -244,7 +244,7 @@ from .pipeline.media_index import (
     StoreGroupingError,
     build_media_index_row,
     build_prior_order,
-    media_members_from_rows,
+    media_raw_compositions,
     densify_video_order,
     frame_from_rows,
     load_media_index_frame,
@@ -272,11 +272,6 @@ from .pipeline.labels_identity import (
     write_empty_label_sources,
     write_labels_variant,
 )
-from .pipeline.composition import (
-    SequenceComposition,
-    labels_raw_composition,
-    media_composition,
-)
 from .pipeline.index_commit import (
     IndexBuild,
     attempt_mode_active,
@@ -302,7 +297,6 @@ from .pipeline.sequence_index import (
     SourceRoot,
     amend_sequence_labels,
     media_compositions_for,
-    read_sequence_index,
     read_sequence_labels,
     sequence_index_path,
     sequence_compositions_current,
@@ -401,8 +395,8 @@ from .pipeline.tracks_raw_index import (
     SourceFileFilter,
     source_file_filter,
     source_label,
-    source_members_from_rows,
     TRACKS_RAW_FAMILY,
+    labels_raw_compositions,
     tracks_raw_compositions,
     tracks_raw_index_frame,
     walked_files,
@@ -4550,18 +4544,16 @@ class Dataset:
     ) -> dict[str, int]:
         """Write this dataset's raw index rows to name *source*'s raw files.
 
-        Establishes a new dataset's raw state from a dataset it links. The rows
-        of *source*'s ``media_raw``, ``tracks_raw`` and ``labels_raw`` indexes
-        are written into this dataset's, each index atomically under the dataset
-        lock held shared and the index's own lock, and followed by that root's
-        ``sequences.csv`` with *source*'s recorded compositions. For
-        ``tracks_raw``, a sequence that *source* recorded no composition for gets
-        the composition its rows compose. The derivative rows of *source*'s
-        ``media/index.csv`` that an adopted ``analysis_derivative_path`` or
-        ``playback_derivative_path`` cell names follow, so an analysis read finds
-        the derivative's facts here, and then the dataset-level ``sequences.csv``
-        with *source*'s labels. Label series stay a linked kind and are not
-        written.
+        Establishes a new dataset's raw state from a dataset it links. The rows of
+        *source*'s ``media_raw``, ``tracks_raw`` and ``labels_raw`` indexes are written
+        into this dataset's, each index atomically under the dataset lock held shared
+        and the index's own lock, and followed by that root's ``sequences.csv`` with the
+        compositions that the adopted rows compose. A sequence of which only some rows
+        are adopted takes the composition of those rows. The derivative rows of
+        *source*'s ``media/index.csv`` that an adopted ``analysis_derivative_path`` or
+        ``playback_derivative_path`` cell names follow, so an analysis read finds the
+        derivative's facts here, and then the dataset-level ``sequences.csv`` with
+        *source*'s labels. Label series stay a linked kind and are not written.
 
         Each cell names *source*'s file in the form of this dataset's link to
         it. Under a relative link, a file inside the directory that the link's
@@ -4666,7 +4658,7 @@ class Dataset:
                 ),
                 dataset_dir=self.base_dir,
             )
-            self._adopt_compositions(source, "media_raw", media_rows)
+            self._write_media_compositions(media_rows)
         for root, rows in raw_rows.items():
             if not rows:
                 continue
@@ -4677,7 +4669,10 @@ class Dataset:
                 ),
                 dataset_dir=self.base_dir,
             )
-            self._adopt_compositions(source, root, rows)
+            if root == "tracks_raw":
+                self._write_tracks_raw_compositions(rows)
+            else:
+                self._write_labels_raw_compositions(rows)
         if derivative_rows:
             write_index_file(
                 indexes["media"],
@@ -4709,9 +4704,8 @@ class Dataset:
         into a dataset whose ``tracks_raw`` index already holds rows. The rows take
         the stored form that :meth:`adopt_raw_rows` writes, and are appended to the
         index in one write, under the dataset lock held shared and the index's own
-        lock. ``tracks_raw/sequences.csv`` is then written with the composition
-        that *source* recorded for each adopted entry and what the other rows of
-        the index compose for every other entry. No media or labels row is
+        lock. ``tracks_raw/sequences.csv`` is then written with what the rows of
+        the index compose, the adopted ones and the others. No media or labels row is
         written, and no ``media_raw`` root is needed.
 
         A row of another format is not adopted, and neither is a promoted
@@ -4767,7 +4761,7 @@ class Dataset:
             build,
             dataset_dir=self.base_dir,
         )
-        self._adopt_compositions(source, "tracks_raw", rows, held=held)
+        self._write_tracks_raw_compositions([*held, *rows])
         return len(rows)
 
     def _refuse_indexed_files(
@@ -4849,44 +4843,6 @@ class Dataset:
             for record in _read_tracks_raw_index(source.get_root(root) / "index.csv")
             if adopted(record)
         ]
-
-    def _adopt_compositions(
-        self,
-        source: Dataset,
-        root: SourceRoot,
-        adopted: Sequence[Mapping[str, object]],
-        *,
-        held: Sequence[Mapping[str, object]] = (),
-    ) -> None:
-        """Write *root*'s ``sequences.csv`` with *source*'s recorded compositions.
-
-        The sequences of the *adopted* rows take the composition that *source*
-        recorded. For ``tracks_raw``, the sequences of the rows *held* beside them
-        keep what those rows compose, so the file names every sequence of the index.
-        Another root holds no row beside an adoption, and its file names the
-        adopted sequences alone.
-
-        Called after the index write and outside its lock, the order
-        :mod:`mosaic.core.pipeline.sequence_index` requires.
-        """
-        sequences = {
-            (str(row.get("group", "")), str(row.get("sequence", ""))) for row in adopted
-        }
-        recorded = read_sequence_index(source, root)
-        compositions = {
-            (str(row["group"]), str(row["sequence"])): SequenceComposition(
-                digest=str(row["composition"]),
-                member_count=int(str(row["member_count"]) or 0),
-            )
-            for _, row in recorded.iterrows()
-            if (str(row["group"]), str(row["sequence"])) in sequences
-        }
-        if root == "tracks_raw":
-            self._write_tracks_raw_compositions(
-                [*held, *adopted], recorded=compositions
-            )
-        else:
-            _ = write_sequence_compositions(self, root, compositions=compositions)
 
     def _adopt_sequence_labels(
         self, source: Dataset, adopted: Callable[[Mapping[str, object]], bool]
@@ -6354,9 +6310,11 @@ class Dataset:
 
         Answers **True when it cannot tell** whether a described table is stale, so
         the recorded composition is used as evidence of staleness and never as
-        evidence of currency: a legacy row that predates the projection, or a
-        dataset whose ``sequences.csv`` has not been written, keeps skipping exactly
-        as before rather than recomputing every entry on every call.
+        evidence of currency: a row whose composition is blank, or whose raw rows
+        compose none because a member has no digest, keeps skipping rather than
+        recomputing every entry on every call. What the raw rows compose is read
+        from ``tracks_raw/index.csv`` through the verified view, so a
+        ``sequences.csv`` that is stale or absent changes no answer.
 
         **A table whose entry's media moved is not current**: a re-probe changes the
         rate that timed it and the bounds that it was checked against, so the
@@ -6365,8 +6323,8 @@ class Dataset:
         (:func:`~mosaic.core.pipeline.tracks_index.media_drift`).
 
         *facts*, read once by the run that makes the call, answer for the variants
-        they cover. Without them the index and the source compositions are read for
-        this entry alone.
+        they cover. Without them the index and the source compositions, composed
+        from the raw index, are read for this entry alone.
         """
         if facts is not None and run_id in facts.variants:
             return facts.is_current(run_id, group, sequence)
@@ -8734,8 +8692,7 @@ class Dataset:
         """
         if self.resolve_media_root() != "media_raw":
             return
-        members = media_members_from_rows(rows)
-        compositions = {key: media_composition(group) for key, group in members.items()}
+        compositions = media_raw_compositions(rows)
         _ = write_sequence_compositions(self, "media_raw", compositions=compositions)
 
     def _write_tracks_raw_compositions(
@@ -8743,7 +8700,6 @@ class Dataset:
         rows: Sequence[Mapping[str, object]],
         *,
         if_changed: bool = False,
-        recorded: Mapping[tuple[str, str], SequenceComposition] | None = None,
     ) -> None:
         """Project the raw-track rows just committed into ``tracks_raw/sequences.csv``.
 
@@ -8751,11 +8707,8 @@ class Dataset:
             rows: The rows of ``tracks_raw/index.csv``.
             if_changed: Write only when the projection differs from what *rows*
                 compose, so a call that finds it current writes nothing.
-            recorded: Compositions that take the place of those *rows* compose
-                for the sequences they name, as a dataset's adopted rows take
-                the composition of the source that holds their files.
         """
-        compositions = {**tracks_raw_compositions(rows), **(recorded or {})}
+        compositions = tracks_raw_compositions(rows)
         if if_changed and sequence_compositions_current(
             self, "tracks_raw", compositions
         ):
@@ -8767,12 +8720,9 @@ class Dataset:
 
         The ``tracks_raw`` sibling, differing only in which composition function
         stamps the members: the raw-source index schema and its member grouping
-        are shared, so ``source_members_from_rows`` serves both roots.
+        are shared, so both roots group their rows alike.
         """
-        members = source_members_from_rows(rows)
-        compositions = {
-            key: labels_raw_composition(group) for key, group in members.items()
-        }
+        compositions = labels_raw_compositions(rows)
         _ = write_sequence_compositions(self, "labels_raw", compositions=compositions)
 
     def display_names(self) -> dict[tuple[str, str], str]:
@@ -13742,9 +13692,9 @@ class Dataset:
 
         *compositions* is what the raw source of each entry holds now, as a
         conversion composed it from the digests it filled. It stands for every
-        entry it names. Without it the facts read ``tracks_raw/sequences.csv``, for
-        the entries that have a row, which is all a caller that fills no digest
-        can know.
+        entry it names. Without it the facts compose what ``tracks_raw/index.csv``
+        holds, read through the verified view, for the entries that have a row,
+        which is all a caller that fills no digest can know.
 
         *bounded_entries* are entries whose indexed media the facts read, for the
         bounds of their tables (:meth:`_media_extents`), and *bounded_listed* adds

@@ -507,9 +507,10 @@ are in `graph/AGENTS.md`.
   `tracks_raw_index.py` (`tests/core/pipeline/test_rows_file.py`,
   `test_row_families.py`, `test_tracks_raw_index.py`). The readers of the raw
   index apply the process's pending records (`overlaid_index`).
-- **A commit that applies digests rebuilds `tracks_raw/sequences.csv`.** The family's
-  hook, `rebuild_tracks_raw_compositions` (`tracks_raw_index.py`), reads the committed
-  raw index through `read_committed_index`, composes each sequence and writes the
+- **A commit that applies digests rebuilds `tracks_raw/sequences.csv`**, which a reader
+  that decides does not read (see Compositions). The family's hook,
+  `rebuild_tracks_raw_compositions` (`tracks_raw_index.py`), reads the committed raw
+  index through `read_committed_index`, composes each sequence and writes the
   projection through `write_untracked_projection` (`index_commit.py`) under a fenced
   lock, so it runs on a caching mount and inside an attempt's own commit, where
   `write_sequence_compositions` would be refused. The projection never has generation
@@ -747,6 +748,23 @@ are in `graph/AGENTS.md`.
 
 - A run identity is params-only. What a run consumed is recorded on its row and
   compared, and `run_id` leaves it out.
+- **A reader that decides takes a root's composition from the root's index.**
+  `<root>/sequences.csv` of `tracks_raw`, `media_raw` and `labels_raw` has no
+  generation record: a hook or a coordinator writes it after its index.
+  `composed_compositions` (`sequence_index.py`) composes a root from its `index.csv`
+  read through the verified view, with the process's pending records applied in attempt
+  mode (`overlaid_index`), through the functions the root's writer composes with
+  (`media_raw_compositions`, `tracks_raw_compositions`, `labels_raw_compositions`), and
+  `recorded_compositions` calls it for every root. The planner's `conversion_facts`,
+  `_conversion_is_current`, the `consumed_composition` cells, provenance and the
+  delete set, the scope term of a feature's identity, `media_compositions_for` and
+  `drifted_entries` read through it, so a file that is stale or absent changes no
+  answer. The files are still written, for display and for `if_changed`
+  (`sequence_compositions_current`), and `read_sequence_index` reads them. An adoption
+  records the composition of the rows it copies, and a sequence of which only some
+  rows are adopted composes those. A caller that composes for many entries one at a
+  time composes once and passes the result (`reached_by`)
+  (`tests/core/pipeline/test_view_compositions.py`).
 - `run_feature` compares each cached entry's `consumed_tracks_composition`
   (`recorded_tracks_reads`, `index.py`) with the tracks row's current composition
   through `cached_entry_disposition` (`cache_disposition.py`). A difference, or one

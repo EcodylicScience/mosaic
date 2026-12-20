@@ -1217,9 +1217,14 @@ def consumed_composition_for(
     against "has a ``sequences.csv``" keeps the answer the same on a dataset whose
     projection has not been written yet -- absent, not wrong.
 
+    The composition is that of the root's ``index.csv`` as the verified view reads
+    it, composed by :func:`~mosaic.core.pipeline.sequence_index.composed_compositions`.
+    The root's ``sequences.csv`` is not read, so a file that is stale or absent
+    changes no answer.
+
     Read per entry rather than per variant, deliberately. One variant covers many
     sequences and their compositions differ, so there is no per-variant answer to
-    cache. The two small reads this costs sit beside a parquet write and a locked
+    cache. The reads this costs sit beside a parquet write and a locked
     whole-file index append, which dominate them. A writer of many rows asks
     :func:`consumed_compositions_for` once instead.
     """
@@ -1227,11 +1232,22 @@ def consumed_composition_for(
 
 
 def consumed_compositions_for(
-    ds: Dataset, wanted: Sequence[tuple[Entry, Iterable[str]]]
+    ds: Dataset,
+    wanted: Sequence[tuple[Entry, Iterable[str]]],
+    *,
+    recorded: Mapping[Entry, Mapping[str, str]] | None = None,
 ) -> list[str]:
     """What each entry's roots recorded, as :func:`consumed_composition_for` gives it.
 
-    Reads each source root's per-sequence index once for all of *wanted*.
+    Composes each source root that *wanted* names once for all of it, from its index.
+
+    Args:
+        ds: The dataset.
+        wanted: Each entry with the roots it consumed.
+        recorded: Every entry's source root compositions, already composed with
+            :func:`~mosaic.core.pipeline.sequence_index.recorded_compositions`, or
+            ``None`` to compose them for this call. A caller that asks for many
+            entries one at a time composes once and passes it.
 
     Returns:
         One cell for each element of *wanted*, in its order.
@@ -1241,7 +1257,9 @@ def consumed_compositions_for(
         for entry, roots in wanted
     ]
     entries = [entry for entry, source_roots in asked if source_roots]
-    recorded = read_entry_compositions(ds, entries) if entries else {}
+    if recorded is None:
+        named = sorted({root for _, source_roots in asked for root in source_roots})
+        recorded = read_entry_compositions(ds, entries, named) if entries else {}
     return [
         encode_entry_composition(recorded.get(entry, {}), source_roots)
         if source_roots
@@ -2998,10 +3016,10 @@ register_reconcilable_index("tracks", tracks_index)
 def media_composition_for(ds: Dataset, group: str, sequence: str) -> str:
     """What one entry's media was, as one cell. Empty when not establishable.
 
-    Reads the per-sequence projection rather than the media index, so it answers
-    for the entry whatever file the routing verdict sent a producer to -- which
-    is the point: a producer reading a transcode derivative reads under a
-    *derived* root, and every root-filtered composition records nothing for it.
+    Composes the ``media_raw`` index, the originals, so it answers for the entry
+    whatever file the routing verdict sent a producer to -- which is the point: a
+    producer reading a transcode derivative reads under a *derived* root, and every
+    root-filtered composition records nothing for it.
     """
     from mosaic.core.pipeline.sequence_index import media_compositions_for
 

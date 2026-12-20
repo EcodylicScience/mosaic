@@ -27,11 +27,6 @@ from mosaic.core.pipeline.index import (
     feature_run_root,
 )
 from mosaic.core.pipeline.media_index import MediaIndexScope
-from mosaic.core.pipeline.composition import SequenceComposition
-from mosaic.core.pipeline.sequence_index import (
-    read_sequence_index,
-    write_sequence_compositions,
-)
 from mosaic.core.pipeline.tracks_index import read_tracks_index
 from mosaic.core.pipeline.run import run_feature
 from mosaic.core.pipeline.types import Feature, Inputs
@@ -45,6 +40,7 @@ from tests.helpers import (
     MediaDeclarer,
     TagReader,
     add_feature_run,
+    move_raw_composition,
     CropLike,
     assert_tree_unchanged,
     convert_tracks_from_raw,
@@ -310,17 +306,7 @@ class TestUnknownIsNeverDeleted:
 
 def _drift_tracks_raw(ds: Dataset) -> None:
     """Record another composition for every sequence of ``tracks_raw`` in *ds*."""
-    frame = read_sequence_index(ds, "tracks_raw")
-    _ = write_sequence_compositions(
-        ds,
-        "tracks_raw",
-        compositions={
-            (str(row["group"]), str(row["sequence"])): SequenceComposition(
-                digest="moved", member_count=int(row["member_count"])
-            )
-            for _, row in frame.iterrows()
-        },
-    )
+    move_raw_composition(ds, "tracks_raw")
 
 
 @pytest.mark.parametrize("apply", [False, True], ids=["dry-run", "applied"])

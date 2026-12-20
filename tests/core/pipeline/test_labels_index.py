@@ -46,7 +46,6 @@ from mosaic.core.pipeline.labels_index import (
     write_labels_row,
     write_labels_rows,
 )
-from mosaic.core.pipeline.sequence_index import write_sequence_compositions
 from mosaic.core.pipeline.types import (
     GroundTruthLabelsSource,
     LabelsSourceSpec,
@@ -67,6 +66,7 @@ from tests.helpers import (
     add_track_sequences,
     add_tracks_table,
     assert_tree_unchanged,
+    record_raw_row,
     calms21_dataset,
     copy_of,
     dropped_frame_tracks,
@@ -334,10 +334,10 @@ def test_the_dataset_label_readers_of_a_copy_read_its_sources_labels(
 
 def test_write_labels_row_records_labels_raw_composition(tmp_path: Path) -> None:
     ds = make_dataset(tmp_path / "ds", save=False, ensure_roots=False)
-    # A labels_raw composition for the entry, as index_labels_raw would project.
+    # A labels_raw index that composes for the entry, as index_labels_raw would write.
     members = [SourceMember(name="s.csv", digest="deadbeef", algo="md5")]
     comp = labels_raw_composition(members)
-    _ = write_sequence_compositions(ds, "labels_raw", compositions={("", "s"): comp})
+    record_raw_row(ds, "labels_raw", ("", "s"), "s.csv", "deadbeef")
     # A label table for the same entry, converted from labels_raw.
     out_path = ds.get_root("labels") / "behavior" / "v1" / "s.npz"
     out_path.parent.mkdir(parents=True, exist_ok=True)

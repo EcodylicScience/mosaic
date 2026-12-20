@@ -29,7 +29,7 @@ from mosaic.core.dataset import Dataset
 from mosaic.core.entry import parse_entry_tokens
 from mosaic.core.media.facts_columns import facts_to_row, store_facts
 from mosaic.core.pipeline.composition import MediaMember, media_composition
-from mosaic.core.pipeline.media_index import media_members_from_rows, read_media_index
+from mosaic.core.pipeline.media_index import media_raw_compositions, read_media_index
 from mosaic.core.pipeline.joined_export import (
     JoinedExportParams,
     joined_export_path,
@@ -583,22 +583,18 @@ def write_media_index(
 
 
 def project_media_compositions(dataset: Dataset) -> None:
-    """Record the compositions of the media that *dataset*'s index lists.
+    """Write ``media_raw/sequences.csv`` for the media that *dataset*'s index lists.
 
     ``write_media_index`` writes the index alone. A media write of the dataset
-    also projects each entry's composition into ``media_raw/sequences.csv``,
-    which a producer that records its entry's media reads. Call this after
-    ``write_media_index`` to give a test that projection, and again after a
-    second ``write_media_index`` to move it as a re-probe does.
+    also writes the display file, ``media_raw/sequences.csv``, with each entry's
+    composition. Call this after ``write_media_index`` to give a test that file, and
+    again after a second ``write_media_index`` to bring it up to date. A reader that
+    decides composes the index and does not read the file.
     """
-    members = media_members_from_rows(
+    compositions = media_raw_compositions(
         read_media_index(dataset.get_root("media_raw") / "index.csv")
     )
-    _ = write_sequence_compositions(
-        dataset,
-        "media_raw",
-        compositions={key: media_composition(m) for key, m in members.items()},
-    )
+    _ = write_sequence_compositions(dataset, "media_raw", compositions=compositions)
 
 
 def stub_media_dataset(base: Path, sequences: Sequence[str]) -> Dataset:

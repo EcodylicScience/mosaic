@@ -1,11 +1,11 @@
 """The index reads that every step of one plan shares.
 
-A plan resolves each feature step's identity and checks the tracks rows of each
-step that follows ids. Both read indexes whose content does not depend on the
-step: each root's ``sequences.csv``, and the tracks index. Read once for each
+A plan resolves each feature step's identity and checks the tracks rows of each step
+that follows ids. Both read indexes whose content does not depend on the step: each
+root's compositions, composed from its index, and the tracks index. Read once for each
 step, a recipe of many steps reads each file as many times. A plan builds one
-:class:`PlanReads` and hands it to every step, so each file is read at most once
-for all of them.
+:class:`PlanReads` and hands it to every step, so each file is read at most once for all
+of them.
 """
 
 from __future__ import annotations
