@@ -36,7 +36,11 @@ jobs:
           path: mosaic-media
 
       - name: Install ffmpeg
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+        # The runner image lists Microsoft's package source, which can refuse
+        # the update; ffmpeg comes from Ubuntu's, so that source is dropped.
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft*
+          sudo apt-get update && sudo apt-get install -y ffmpeg
 
       - uses: astral-sh/setup-uv@v5
         with:

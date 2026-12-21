@@ -39,13 +39,14 @@ jobs:
   # so the shards are disjoint, together run the whole selection, and do not
   # depend on `-m`, `-k` or the xdist workers. A change of the shard count is a
   # change of the matrix and of the `--shard` denominator together;
-  # `tests/meta/test_pytest_config.py` checks that they agree. The slowest shard
-  # took 18.5 minutes on run 47955058681, so 30 minutes leaves room for growth.
+  # `tests/meta/test_pytest_config.py` checks that they agree. The slowest shard's
+  # tests took 26 minutes on run 50804285840 and another passed 30 minutes, so 45
+  # minutes leaves room for growth.
   test:
     name: test (shard ${{ matrix.shard }}/3)
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       # A failing shard must not cancel the others: each reports its own failures.
       fail-fast: false
@@ -76,7 +77,11 @@ jobs:
       # the damage surfaces far downstream as KeyError, `assert 0 == 1` and
       # StopIteration in tests that never mention ffprobe.
       - name: Install ffmpeg
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+        # The runner image lists Microsoft's package source, which can refuse
+        # the update; ffmpeg comes from Ubuntu's, so that source is dropped.
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft*
+          sudo apt-get update && sudo apt-get install -y ffmpeg
 
       - uses: astral-sh/setup-uv@v5
         with:
@@ -159,7 +164,11 @@ jobs:
       # conftest's CI guard covers the whole suite's required modules and
       # binaries, so this job matches `test`'s environment and adds to it.
       - name: Install ffmpeg
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+        # The runner image lists Microsoft's package source, which can refuse
+        # the update; ffmpeg comes from Ubuntu's, so that source is dropped.
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft*
+          sudo apt-get update && sudo apt-get install -y ffmpeg
 
       - uses: astral-sh/setup-uv@v5
         with:
@@ -213,7 +222,11 @@ jobs:
           path: mosaic-media
 
       - name: Install ffmpeg
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+        # The runner image lists Microsoft's package source, which can refuse
+        # the update; ffmpeg comes from Ubuntu's, so that source is dropped.
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft*
+          sudo apt-get update && sudo apt-get install -y ffmpeg
 
       - uses: astral-sh/setup-uv@v5
         with:
@@ -295,7 +308,11 @@ jobs:
           path: mosaic-media
 
       - name: Install ffmpeg
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+        # The runner image lists Microsoft's package source, which can refuse
+        # the update; ffmpeg comes from Ubuntu's, so that source is dropped.
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft*
+          sudo apt-get update && sudo apt-get install -y ffmpeg
 
       - uses: astral-sh/setup-uv@v5
         with:
@@ -349,7 +366,11 @@ jobs:
           path: mosaic-media
 
       - name: Install ffmpeg
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+        # The runner image lists Microsoft's package source, which can refuse
+        # the update; ffmpeg comes from Ubuntu's, so that source is dropped.
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft*
+          sudo apt-get update && sudo apt-get install -y ffmpeg
 
       - uses: astral-sh/setup-uv@v5
         with:
@@ -394,7 +415,11 @@ jobs:
           path: mosaic-media
 
       - name: Install ffmpeg
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+        # The runner image lists Microsoft's package source, which can refuse
+        # the update; ffmpeg comes from Ubuntu's, so that source is dropped.
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft*
+          sudo apt-get update && sudo apt-get install -y ffmpeg
 
       - uses: astral-sh/setup-uv@v5
         with:
