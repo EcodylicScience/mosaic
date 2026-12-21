@@ -9,6 +9,7 @@ before each retry, and the operating system view of the files.
 from __future__ import annotations
 
 import threading
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -16,10 +17,12 @@ import pytest
 from mosaic.core.pipeline.visibility import (
     VISIBILITY_LIMIT_VARIABLE,
     FileStat,
+    Judgement,
     Observation,
     OsView,
     SharedView,
     backoff_seconds,
+    settled_outcomes,
     visibility_limit,
     visibility_limit_seconds,
     wait_until,
@@ -490,3 +493,99 @@ def test_the_os_view_refreshes_a_directory_that_is_absent(tmp_path: Path) -> Non
 
     view.refresh_directory(tmp_path)
     view.refresh_directory(tmp_path / "not yet")
+
+
+# --- The outcomes of things another host may still be changing ---------------------
+
+
+def always(outcome: str, *, at_once: bool) -> Callable[[str], Judgement[str]]:
+    """A judge that decides *outcome* at every look, of the same thing."""
+
+    def judge(_key: str) -> Judgement[str]:
+        return Judgement(outcome, at_once, "the same thing")
+
+    return judge
+
+
+def test_an_outcome_that_is_final_at_once_settles_without_a_pause(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(VISIBILITY_LIMIT_VARIABLE, str(LIMIT))
+    clock = SteppedClock()
+
+    found = settled_outcomes(
+        ["a"],
+        always("match", at_once=True),
+        at_bound="bound",
+        what="a thing",
+        directories=[],
+        clock=clock,
+        sleep=clock.sleep,
+    )
+
+    assert found == {"a": "match"}
+    assert clock.sleeps == []
+
+
+def test_an_outcome_that_is_not_final_settles_once_it_has_held_for_the_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(VISIBILITY_LIMIT_VARIABLE, str(LIMIT))
+    clock = SteppedClock()
+
+    found = settled_outcomes(
+        ["a"],
+        always("stale", at_once=False),
+        at_bound="bound",
+        what="a thing",
+        directories=[],
+        clock=clock,
+        sleep=clock.sleep,
+    )
+
+    assert found == {"a": "stale"}
+    assert clock.now == LIMIT
+
+
+def test_a_thing_that_changes_restarts_the_limit_and_ends_at_twice_the_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(VISIBILITY_LIMIT_VARIABLE, str(LIMIT))
+    clock = SteppedClock()
+    number = iter(range(1000))
+
+    def judge(_key: str) -> Judgement[str]:
+        return Judgement("stale", False, next(number))
+
+    found = settled_outcomes(
+        ["a"],
+        judge,
+        at_bound="bound",
+        what="a thing",
+        directories=[],
+        clock=clock,
+        sleep=clock.sleep,
+    )
+
+    assert found == {"a": "bound"}
+    assert 2 * LIMIT <= clock.now <= 3 * LIMIT
+
+
+def test_each_key_settles_on_its_own_outcome(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(VISIBILITY_LIMIT_VARIABLE, str(LIMIT))
+    clock = SteppedClock()
+
+    def judge(key: str) -> Judgement[str]:
+        return Judgement(key.upper(), key == "a", "x")
+
+    found = settled_outcomes(
+        ["a", "b"],
+        judge,
+        at_bound="bound",
+        what="two things",
+        directories=[],
+        clock=clock,
+        sleep=clock.sleep,
+    )
+
+    assert found == {"a": "A", "b": "B"}

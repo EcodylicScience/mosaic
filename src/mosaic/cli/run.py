@@ -333,8 +333,13 @@ def run_command(
         dropped_in_scope,
     )
     from mosaic.core.pipeline.refusal import Refusal
+    from mosaic.tracking import register_ops
 
     ds = load_dataset(manifest)
+    # The wait for the parents' commits reads their indexes, and finds the row family of
+    # each by its columns. The families of tracking register here, for the feature, the
+    # op and the graph arm alike.
+    register_ops()
 
     params_dict = command_line_params(params)
     # The --feature arm and the --kind arm read one selector. A tag selection is
@@ -476,9 +481,7 @@ def run_command(
                 )
             op_kind = cast("str", kind)
             from mosaic.core.pipeline.ops import run_op
-            from mosaic.tracking import register_ops
 
-            register_ops()
             log(f"[mosaic] execution_id={exec_id} running {op_kind}")
             with stdout_to_stderr(), parents_dropped_for_job(parents_dropped):
                 run_id = run_op(

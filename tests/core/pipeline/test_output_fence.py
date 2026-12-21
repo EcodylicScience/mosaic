@@ -15,9 +15,8 @@ clock, so a wait of the visibility limit costs no time.
 
 from __future__ import annotations
 
-import io
 import json
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
@@ -26,7 +25,7 @@ import pandas as pd
 import pytest
 
 from mosaic.core.dataset import Dataset
-from mosaic.core.pipeline.file_digest import handle_digest, output_digest
+from mosaic.core.pipeline.file_digest import output_digest
 from mosaic.core.pipeline.generations import (
     GenerationWriter,
     generation_directory,
@@ -35,7 +34,6 @@ from mosaic.core.pipeline.generations import (
 )
 from mosaic.core.pipeline.index_commit import forget_pending
 from mosaic.core.pipeline.index_csv import RunIndexRowBase
-from mosaic.core.pipeline.markers import new_inflight
 from mosaic.core.pipeline.row_families import (
     register_post_commit,
     register_row_family,
@@ -58,8 +56,23 @@ from mosaic.runlog import (
 )
 from tests.helpers import (
     BATCH,
+    S1,
+    S2,
+    Changing,
+    Entry,
+    FencedRow,
+    Fresh,
+    FENCED_INDEX as INDEX,
     SteppedClock,
     WrittenAttempt,
+    attempt,
+    bytes_digest,
+    fenced_append,
+    key_of,
+    put,
+    put_directory,
+    row_of,
+    take_over_token,
     commit,
     entry_end_line,
     entry_start_line,
@@ -75,34 +88,9 @@ from tests.helpers import (
 pytestmark = pytest.mark.usefixtures("on_a_local_disk")
 
 OTHER_BATCH: Final = "array-9002"
-INDEX: Final = "fenced/index.csv"
 CLAIMED_INDEX: Final = "fenced/claimed.csv"
 LIMIT: Final = 30.0
 LONG_AGO: Final = "2026-01-01T00:00:00+00:00"
-
-type Entry = tuple[str, str]
-
-S1: Final[Entry] = ("g", "s1")
-S2: Final[Entry] = ("g", "s2")
-
-
-@dataclass(frozen=True, slots=True)
-class FencedRow(RunIndexRowBase):
-    """A row of an entry whose output is a file or a directory."""
-
-    group: str = ""
-    sequence: str = ""
-    output_digest: str = ""
-    note: str = ""
-
-
-_ = register_row_family(
-    FencedRow,
-    dedup_keys=["run_id", "group", "sequence"],
-    per_entry=True,
-    per_camera=False,
-    output_column="abs_path",
-)
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,92 +132,6 @@ def ds(tmp_path: Path) -> Dataset:
     return make_dataset(tmp_path)
 
 
-def key_of(entry: Entry) -> str:
-    return f"{entry[0]}__{entry[1]}"
-
-
-def bytes_digest(content: bytes) -> str:
-    """The digest a row records for a file that holds *content*."""
-    return handle_digest(io.BytesIO(content))
-
-
-def output_path(ds: Dataset, entry: Entry) -> Path:
-    return ds.base_dir / "out" / f"{key_of(entry)}.bin"
-
-
-def put(ds: Dataset, entry: Entry, content: bytes) -> Path:
-    """Write the file output of *entry*, replacing what it holds."""
-    path = output_path(ds, entry)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(content)
-    return path
-
-
-def put_directory(ds: Dataset, entry: Entry, files: Mapping[str, bytes]) -> Path:
-    """Write the directory output of *entry*."""
-    directory = ds.base_dir / "out" / key_of(entry)
-    directory.mkdir(parents=True, exist_ok=True)
-    for name, content in files.items():
-        (directory / name).write_bytes(content)
-    return directory
-
-
-def row_of(
-    entry: Entry, digest: str, *, run_id: str = "r", name: str | None = None
-) -> FencedRow:
-    stored = f"out/{name or key_of(entry)}" + ("" if name else ".bin")
-    return FencedRow(
-        abs_path=Path(stored),
-        run_id=run_id,
-        group=entry[0],
-        sequence=entry[1],
-        output_digest=digest,
-    )
-
-
-def fenced_append(
-    rows: Sequence[FencedRow],
-    *,
-    index: str = INDEX,
-    family: str = "FencedRow",
-    started_at: str | None = None,
-) -> Append:
-    cells = row_cells(list(rows))
-    if started_at is not None:
-        cells = [{**row, "started_at": started_at} for row in cells]
-    return Append(index=index, family=family, cells=tuple(cells))
-
-
-def attempt(
-    ds: Dataset,
-    number: int,
-    rows: Sequence[FencedRow],
-    *,
-    entries: Sequence[Entry] = (S1,),
-    generation: int = -1,
-    batch: str = BATCH,
-    index: str = INDEX,
-    family: str = "FencedRow",
-    started_at: str | None = None,
-) -> WrittenAttempt:
-    """Write attempt *number*, which rowed *entries* and recorded *rows*."""
-    lines: list[Mapping[str, object]] = [
-        run_id_line("r", rows_in=[(index, "r")], generation=generation)
-    ]
-    for entry in entries:
-        lines.append(entry_start_line(key_of(entry)))
-        lines.append(entry_end_line(key_of(entry), rowed=True))
-    return write_attempt(
-        ds.base_dir,
-        batch,
-        execution_id(number),
-        [fenced_append(rows, index=index, family=family, started_at=started_at)]
-        if rows
-        else [],
-        extra_lines=lines,
-    )
-
-
 def index_rows(ds: Dataset, index: str = INDEX) -> pd.DataFrame:
     return pd.read_csv(ds.base_dir / index, dtype=str, keep_default_na=False)
 
@@ -264,48 +166,6 @@ def lost(entry: Entry, reason: str = "output_replaced") -> DroppedEntry:
 
 def fenced_entry(entry: Entry, *, index: str = INDEX) -> dict[str, object]:
     return {"index": index, "run_id": "r", "entry": list(entry)}
-
-
-def take_over_token(
-    directory: Path, creator: str, *, content: str | None = None
-) -> Path:
-    """A takeover token in *directory* that the attempt *creator* created."""
-    marker = new_inflight(
-        execution_id=creator, host="worker-host", pid=4242, phase=None, idle_seconds=0
-    )
-    path = directory / f".mosaic-inflight.taken-{execution_id(900)}.abcdef123456"
-    path.write_text(marker.model_dump_json() if content is None else content)
-    return path
-
-
-class Changing(SteppedClock):
-    """A clock that runs each action of *steps* once its sleeps carry it past its time."""
-
-    def __init__(self, steps: Sequence[tuple[float, Callable[[], None]]]) -> None:
-        super().__init__()
-        self.steps = list(steps)
-
-    def sleep(self, seconds: float) -> None:
-        super().sleep(seconds)
-        while self.steps and self.now >= self.steps[0][0]:
-            _, action = self.steps.pop(0)
-            action()
-
-
-class Fresh(SteppedClock):
-    """A clock that runs *action* once its sleeps carry it to *at* seconds."""
-
-    def __init__(self, at: float, action: Callable[[], None]) -> None:
-        super().__init__()
-        self.at = at
-        self.action = action
-        self.done = False
-
-    def sleep(self, seconds: float) -> None:
-        super().sleep(seconds)
-        if not self.done and self.now >= self.at:
-            self.done = True
-            self.action()
 
 
 # --- A takeover token ---------------------------------------------------------------
@@ -704,6 +564,22 @@ def test_an_overwrite_redo_killed_after_publishing_is_fenced_and_dropped(
     assert digests_of(ds)[S1] == [held]
     assert ran.clock.now >= LIMIT
     assert fenced_of(ds) == [fenced_entry(S1)]
+
+
+def test_an_overwrite_redo_that_wrote_no_row_is_fenced_by_the_columns_of_its_index(
+    ds: Dataset,
+) -> None:
+    held = commit_other_batchs_row(ds, b"the output before the redo")
+    _ = put(ds, S1, b"the output the redo published")
+    _ = expect_entries(ds, [S1])
+    written = attempt(ds, 1, [], entries=(S1,))
+
+    ran = commit(ds, [written])
+
+    assert dropped_of(ds) == (lost(S1),)
+    assert digests_of(ds)[S1] == [held]
+    assert fenced_of(ds) == [fenced_entry(S1)]
+    assert ran.clock.now >= LIMIT
 
 
 def test_another_batchs_committed_row_that_matches_accounts_for_a_rowed_entry(

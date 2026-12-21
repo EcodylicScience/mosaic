@@ -25,7 +25,7 @@ import logging
 import math
 import os
 import time
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Callable, Generator, Hashable, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -361,3 +361,98 @@ def wait_until[T](
         _LOGGER.debug("waiting %.1f s for %s", pause, what)
         sleep(pause)
         retries += 1
+
+
+@dataclass(frozen=True, slots=True)
+class Judgement[V]:
+    """What one look at a thing that another host may still be changing decided.
+
+    Attributes:
+        outcome: The outcome the look decided for the thing.
+        at_once: Whether the outcome is final at once, as a match with what is known
+            to be current is. Any other outcome is final once it has held for the
+            visibility limit.
+        seen: What the look saw, which restarts the limit whenever it differs from
+            what the previous look saw.
+    """
+
+    outcome: V
+    at_once: bool
+    seen: Hashable
+
+
+def settled_outcomes[K: Hashable, V](
+    keys: Sequence[K],
+    judge: Callable[[K], Judgement[V]],
+    *,
+    at_bound: V,
+    what: str,
+    directories: Sequence[Path],
+    view: SharedView = OS_VIEW,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> dict[K, V]:
+    """The outcome of each of *keys*, once each is settled.
+
+    Each look judges the keys not yet settled. An outcome that is final at once settles
+    its key. Any other outcome settles once the same thing has been seen for the
+    visibility limit, so a file that reads stale on this host is waited on and a fresh
+    one is taken up. A thing that keeps changing restarts that limit at each change,
+    and at twice the limit from the first look a key that has not settled gets
+    *at_bound*. The wait goes through :func:`wait_until`, which does not end before the
+    time the earliest outcome could settle.
+
+    Args:
+        keys: The things to judge. None is judged again once it is settled.
+        judge: One look at a key.
+        at_bound: The outcome of a key that has not settled at twice the limit.
+        what: The thing waited for, named in the debug log.
+        directories: The directories that hold the files *judge* opens by path,
+            refreshed before every look.
+        view: The view the directories are refreshed through.
+        clock: A monotonic clock, in seconds.
+        sleep: The pause, in seconds.
+    """
+    limit = visibility_limit_seconds()
+    outcomes: dict[K, V] = {}
+    since: dict[K, tuple[Hashable, float]] = {}
+    first_look: list[float] = []
+
+    def look() -> Observation[None]:
+        now = clock()
+        if not first_look:
+            first_look.append(now)
+        bound_reached = now >= first_look[0] + 2 * limit
+        for key in keys:
+            if key in outcomes:
+                continue
+            judgement = judge(key)
+            if judgement.at_once:
+                outcomes[key] = judgement.outcome
+                continue
+            if key not in since or since[key][0] != judgement.seen:
+                since[key] = (judgement.seen, now)
+            if now - since[key][1] >= limit:
+                outcomes[key] = judgement.outcome
+            elif bound_reached:
+                outcomes[key] = at_bound
+        return Observation(None, len(outcomes) == len(keys))
+
+    def settles_at() -> float | None:
+        pending = [since[key][1] + limit for key in keys if key not in outcomes]
+        if not pending:
+            return None
+        return min(max(pending), first_look[0] + 2 * limit)
+
+    while len(outcomes) < len(keys):
+        _ = wait_until(
+            look,
+            what=what,
+            progress=None,
+            directories=directories,
+            not_before=settles_at,
+            view=view,
+            clock=clock,
+            sleep=sleep,
+        )
+    return outcomes

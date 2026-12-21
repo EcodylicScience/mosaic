@@ -19,12 +19,23 @@ names of its parents' batches (``MOSAIC_AFTER_BATCHES``, or ``mosaic run
    neither rowed in a judged index, nor listed as dropped, nor left to an attempt's
    own failure or ``no_row`` is read as dropped with the reason ``unaccounted``, and
    named on standard error;
-4. returns the entries the commits dropped and the ones it found unaccounted, which
-   its preflight reads as its parents' failed entries.
+4. reads each entry a commit lists as ``fenced`` once, whole, and compares its output
+   with the ``output_digest`` of its row (:func:`_replaced_outputs`). A match is
+   accepted at once. A mismatch, or an output that is absent, is read as dropped with
+   the reason ``output_replaced`` once it has held for the visibility limit, because a
+   freshly renamed output can read stale here, and it is named on standard error;
+5. returns the entries the commits dropped and the ones it found unaccounted or
+   replaced, which its preflight reads as its parents' failed entries.
 
 The check of step 3 is skipped for a batch with no expected record visible here, for
 a batch with an attempt whose run-log cannot be read here (named on standard error),
-and for a commit whose terminal event reports no ``expected``.
+and for a commit whose terminal event reports no ``expected``. The check of step 4 is
+skipped for a row that records no digest, which is read unchecked, and for an entry
+outside the child's scope. An entry of an index that no registered family with an
+output matches is not checked and standard error names it, so a process that reads
+the indexes of tracking registers its families first
+(``mosaic.tracking.register_ops``). A late rename after the check, and a reader that
+does not check, are not caught.
 
 A commit that did not finish refuses the child with ``parent_uncommitted``, and so
 does a generation that stays invisible past the visibility limit: with the state
@@ -50,12 +61,15 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 from mosaic.core.entry import entry_label
+from mosaic.core.narrowing import is_object_list
 from mosaic.runlog import (
     DroppedEntry,
     commit_execution_id,
     commit_state_of_records,
     dropped_entry_order,
+    is_record,
     parse_run_records,
+    record_text,
     run_log_dir,
 )
 
@@ -69,12 +83,21 @@ from .entry_accounts import (
     widen_owed,
 )
 from .expected_entries import read_expected_entries
+from .file_digest import output_digest_or_blank
 from .generations import IndexGenerationStale, boot_seconds
 from .refusal import StepRefused
-from .row_families import entry_cells_by_run
+from .row_families import cell_text, entry_cells_by_run, entry_rows, output_family
 from .rows_file import check_batch_name
 from .verified_view import process_view
-from .visibility import OS_VIEW, Observation, SharedView, read_visible, wait_until
+from .visibility import (
+    OS_VIEW,
+    Judgement,
+    Observation,
+    SharedView,
+    read_visible,
+    settled_outcomes,
+    wait_until,
+)
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -98,8 +121,44 @@ AFTER_BATCHES_VARIABLE: Final = "MOSAIC_AFTER_BATCHES"
 UNACCOUNTED: Final = "unaccounted"
 """The reason of an expected entry that its parent's commit did not account for."""
 
+_OUTPUT_REPLACED: Final = "output_replaced"
+"""The reason of a fenced entry whose output matches the digest of none of its rows."""
+
 _LISTED: Final = 20
 """How many unaccounted entries a child names on standard error."""
+
+
+type _Fenced = tuple[str, str, tuple[str, ...]]
+"""The ``(index, run_id, entry)`` of an entry that a commit lists as fenced."""
+
+
+@dataclass(frozen=True, slots=True)
+class _EndedCommit:
+    """A finished commit as its run-log reports it.
+
+    Attributes:
+        state: How the commit stands.
+        fenced: The entries its terminal event lists as ``fenced``, empty for a commit
+            that did not finish or lists none.
+    """
+
+    state: BatchCommitState
+    fenced: tuple[_Fenced, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _OutputCheck:
+    """One output a fenced entry's row names, and the digest the row records for it.
+
+    Attributes:
+        report: The entry as the child reads it when the output no longer matches.
+        path: The output, as this host resolves the row's stored path.
+        digest: The ``output_digest`` of the row.
+    """
+
+    report: DroppedEntry
+    path: Path
+    digest: str
 
 
 def after_batches_from_environment() -> tuple[str, ...]:
@@ -163,16 +222,17 @@ def await_parent_batches(
         step_id: The step that waits, named in a refusal.
         scope: What the child covers. The check of each commit's accounting reads the
             expected entries it selects, and every one when ``None``.
-        accounting: Whether to check each commit's accounting. A caller that discards
-            the entries, as the sizing verbs do, passes ``False``.
+        accounting: Whether to check each commit's accounting and the outputs of its
+            fenced entries. A caller that discards the entries, as the sizing verbs
+            do, passes ``False``.
         view: The file operations of this host's view of the mount.
         clock: The clock of the waits, in seconds.
         sleep: The pause between looks, in seconds.
 
     Returns:
-        The entries the commits report as dropped, and those the check finds
-        unaccounted, each once, sorted by index, run and entry. Empty when *batches*
-        is empty.
+        The entries the commits report as dropped, those the check finds unaccounted
+        and those whose fenced output no longer matches its row, each once, sorted by
+        index, run and entry. Empty when *batches* is empty.
 
     Raises:
         StepRefused: ``parent_uncommitted``. A commit ended ``failed`` or was given up,
@@ -182,10 +242,13 @@ def await_parent_batches(
     base_dir = ds.base_dir
     reached: dict[str, tuple[int, str]] = {}
     states: dict[str, BatchCommitState] = {}
+    fenced: dict[str, tuple[_Fenced, ...]] = {}
     dropped: set[DroppedEntry] = set()
     for batch in sorted(set(batches)):
-        state = _ended_commit(ds, batch, step_id, view, clock, sleep)
+        ended = _ended_commit(ds, batch, step_id, view, clock, sleep)
+        state = ended.state
         states[batch] = state
+        fenced[batch] = ended.fenced
         dropped.update(state.entries_dropped)
         for index, number in state.generations.items():
             if index not in reached or number > reached[index][0]:
@@ -242,6 +305,7 @@ def await_parent_batches(
                 cameras = media_cameras(ds)
             return cameras
 
+        checks: list[_OutputCheck] = []
         for batch, state in sorted(states.items()):
 
             def frame_of(index: str, batch: str = batch) -> pd.DataFrame:
@@ -254,6 +318,10 @@ def await_parent_batches(
             )
             _report_unaccounted(batch, lost)
             dropped.update(lost)
+            checks.extend(_output_checks(ds, fenced[batch], scope, frame_of))
+        replaced = _replaced_outputs(checks, view, clock, sleep)
+        _report_replaced(replaced)
+        dropped.update(replaced)
     return tuple(sorted(dropped, key=dropped_entry_order))
 
 
@@ -430,6 +498,139 @@ def _report_unaccounted(batch: str, lost: Sequence[DroppedEntry]) -> None:
     )
 
 
+def _fenced_of_records(records: Sequence[Mapping[str, object]]) -> tuple[_Fenced, ...]:
+    """The entries that the last terminal event of a commit lists as ``fenced``.
+
+    Only the events after the log's last ``started`` count, as
+    :func:`~mosaic.runlog.commit_state_of_records` counts them, and an item that does
+    not name an index, a run and an entry is left out.
+    """
+    last_start = max(
+        (number for number, rec in enumerate(records) if rec.get("ev") == "started"),
+        default=-1,
+    )
+    finished = [rec for rec in records[last_start + 1 :] if rec.get("ev") == "finished"]
+    listed = finished[-1].get("fenced") if finished else None
+    if not is_object_list(listed):
+        return ()
+    found: list[_Fenced] = []
+    for item in listed:
+        if not is_record(item):
+            continue
+        named = item.get("entry")
+        if not is_object_list(named):
+            continue
+        entry = tuple(name for name in named if isinstance(name, str))
+        if len(entry) != len(named):
+            continue
+        found.append((record_text(item, "index"), record_text(item, "run_id"), entry))
+    return tuple(found)
+
+
+def _output_checks(
+    ds: Dataset,
+    fenced: Iterable[_Fenced],
+    scope: Scope | None,
+    frame_of: Callable[[str], pd.DataFrame],
+) -> list[_OutputCheck]:
+    """The outputs to read for the fenced entries of a commit that *scope* selects.
+
+    Each row of the verified index that holds the entry is one check. A row that
+    records no digest, as one written before digests were recorded, is left unchecked,
+    and so is an entry that no row of the index holds. An entry of an index that
+    matches no registered family with an output cannot be checked, and standard error
+    names it.
+    """
+    selected = None if scope is None else scope.selecting()
+    checks: list[_OutputCheck] = []
+    unchecked: dict[str, list[str]] = {}
+    for index, run_id, entry in sorted(set(fenced)):
+        if len(entry) < 2 or (
+            selected is not None and not selected((entry[0], entry[1]))
+        ):
+            continue
+        frame = frame_of(index)
+        family = output_family(frame)
+        if family is None or family.output_column is None:
+            unchecked.setdefault(index, []).append(entry_label(entry))
+            continue
+        report = DroppedEntry(index, run_id, entry, _OUTPUT_REPLACED)
+        rows = entry_rows(frame, run_id, entry)
+        for stored, digest in zip(
+            rows[family.output_column], rows["output_digest"], strict=True
+        ):
+            if cell_text(digest):
+                path = ds.resolve_path(cell_text(stored))
+                checks.append(_OutputCheck(report, path, cell_text(digest)))
+    _report_unchecked(unchecked)
+    return checks
+
+
+def _replaced_outputs(
+    checks: Sequence[_OutputCheck],
+    view: SharedView,
+    clock: Callable[[], float],
+    sleep: Callable[[float], None],
+) -> list[DroppedEntry]:
+    """The entries whose output no longer matches the digest of its row, each once.
+
+    Each output is read whole at each look, and
+    :func:`~mosaic.core.pipeline.visibility.settled_outcomes` settles it. A match is
+    accepted at once. An output that differs, or that is absent, is final once the same
+    bytes have been seen for the visibility limit, and at twice the limit from the
+    first look an output that has not held is final too.
+    """
+
+    def judge(number: int) -> Judgement[bool]:
+        check = checks[number]
+        current = output_digest_or_blank(check.path)
+        matches = current == check.digest
+        return Judgement(matches, matches, current)
+
+    accepted = settled_outcomes(
+        range(len(checks)),
+        judge,
+        at_bound=False,
+        what="the outputs of the fenced entries",
+        directories=sorted({check.path.parent for check in checks}),
+        view=view,
+        clock=clock,
+        sleep=sleep,
+    )
+    return sorted(
+        {checks[number].report for number, matches in accepted.items() if not matches},
+        key=dropped_entry_order,
+    )
+
+
+def _report_unchecked(unchecked: Mapping[str, Sequence[str]]) -> None:
+    """Say on standard error which fenced entries sit in an index that has no output family."""
+    for index, labels in sorted(unchecked.items()):
+        shown = ", ".join(labels[:_LISTED])
+        more = f" and {len(labels) - _LISTED} more" if len(labels) > _LISTED else ""
+        print(
+            f"[mosaic] {len(labels)} fenced entries of {index} are not checked: the "
+            f"columns of the index match no row family with an output, so its row "
+            f"digests cannot be compared with the outputs ({shown}{more}).",
+            file=sys.stderr,
+        )
+
+
+def _report_replaced(replaced: Sequence[DroppedEntry]) -> None:
+    """Say on standard error which fenced entries no longer hold the output of their row."""
+    if not replaced:
+        return
+    labels = sorted({entry_label(item.entry) for item in replaced})
+    shown = ", ".join(labels[:_LISTED])
+    more = f" and {len(labels) - _LISTED} more" if len(labels) > _LISTED else ""
+    print(
+        f"[mosaic] the output of {len(labels)} fenced entries no longer matches the "
+        f"digest its row records ({_OUTPUT_REPLACED}): another writer replaced it "
+        f"after the commit. They are read as dropped: {shown}{more}.",
+        file=sys.stderr,
+    )
+
+
 def _ended_commit(
     ds: Dataset,
     batch: str,
@@ -437,8 +638,8 @@ def _ended_commit(
     view: SharedView,
     clock: Callable[[], float],
     sleep: Callable[[float], None],
-) -> BatchCommitState:
-    """The state of *batch*'s finished commit, once its run-log shows one.
+) -> _EndedCommit:
+    """The state of *batch*'s finished commit and the entries it fenced, once its run-log shows one.
 
     Raises:
         StepRefused: ``parent_uncommitted``, with the state the run-log read last.
@@ -455,9 +656,13 @@ def _ended_commit(
         except OSError:
             return []
 
-    def look() -> Observation[BatchCommitState]:
-        state = commit_state_of_records(records())
-        return Observation(state, state.status in ("committed", "given_up"))
+    def look() -> Observation[_EndedCommit]:
+        found = records()
+        state = commit_state_of_records(found)
+        fenced = _fenced_of_records(found) if state.status == "committed" else ()
+        return Observation(
+            _EndedCommit(state, fenced), state.status in ("committed", "given_up")
+        )
 
     def progress() -> int:
         return len(records())
@@ -471,9 +676,9 @@ def _ended_commit(
         clock=clock,
         sleep=sleep,
     )
-    state = observed.value
+    state = observed.value.state
     if state.status == "committed":
-        return state
+        return observed.value
     reading = {
         "pending": "has not ended, or its run-log is not visible here",
         "failed": "ended failed",

@@ -28,9 +28,12 @@ from mosaic.core.pipeline.row_families import (
     apply_records,
     apply_records_finishing,
     apply_update_cells,
+    cell_text,
     colliding_entries,
     drop_entries,
+    entry_rows,
     family_of,
+    output_family,
     post_commit_hook,
     register_post_commit,
     register_row_family,
@@ -55,6 +58,7 @@ from mosaic.core.pipeline.rows_file import (
     csv_text,
     row_cells,
 )
+from mosaic.core.pipeline.tracks_index import TRACKS_FAMILY
 from mosaic.core.pipeline.tracks_raw_index import TRACKS_RAW_FAMILY
 from mosaic.core.scope import Scope
 from tests.helpers import (
@@ -1559,3 +1563,60 @@ class TestApplyRawDigests:
         applied = apply_records(frame, [_digests(), later])
 
         assert list(applied["md5"]) == [DIGEST]
+
+
+class TestEntryRows:
+    """The rows that hold an entry, and the text a cell reads as."""
+
+    @staticmethod
+    def frame() -> pd.DataFrame:
+        return pd.DataFrame(
+            {
+                "run_id": ["r", "r", "q"],
+                "group": ["g", "g", "g"],
+                "sequence": ["s", "s", "s"],
+                "camera": ["front", "rear", "front"],
+                "output_digest": ["a", "b", "c"],
+            }
+        )
+
+    @pytest.mark.parametrize(
+        ("cell", "text"),
+        [(None, ""), (float("nan"), ""), ("", ""), ("a", "a"), (3, "3")],
+    )
+    def test_a_null_or_empty_cell_reads_as_empty_text(
+        self, cell: object, text: str
+    ) -> None:
+        assert cell_text(cell) == text
+
+    def test_the_rows_of_an_entry_name_its_run_group_sequence_and_camera(self) -> None:
+        rows = entry_rows(self.frame(), "r", ("g", "s", "front"))
+
+        assert list(rows["output_digest"]) == ["a"]
+
+    def test_an_entry_of_two_names_holds_every_camera_of_its_run(self) -> None:
+        rows = entry_rows(self.frame(), "r", ("g", "s"))
+
+        assert list(rows["output_digest"]) == ["a", "b"]
+
+    def test_a_column_the_frame_lacks_matches_an_empty_value_only(self) -> None:
+        frame = self.frame().drop(columns=["camera"])
+
+        assert list(entry_rows(frame, "r", ("g", "s"))["output_digest"]) == ["a", "b"]
+        assert entry_rows(frame, "r", ("g", "s", "front")).empty
+
+    def test_an_empty_frame_holds_no_row(self) -> None:
+        assert entry_rows(pd.DataFrame(), "r", ("g", "s")).empty
+
+
+class TestOutputFamily:
+    """The family of a frame is found by its columns."""
+
+    def test_a_frame_of_a_family_with_an_output_gives_that_family(self) -> None:
+        assert output_family(TRACKS_FAMILY.empty_frame()) is TRACKS_FAMILY
+
+    def test_a_frame_of_a_family_without_an_output_gives_none(self) -> None:
+        assert output_family(FAMILY.empty_frame()) is None
+
+    def test_a_frame_of_other_columns_gives_none(self) -> None:
+        assert output_family(pd.DataFrame({"x": [1]})) is None

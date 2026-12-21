@@ -287,9 +287,11 @@ from .row_families import (
     apply_records_finishing,
     RowFamily,
     cell_entry,
+    cell_text,
     entry_cells_by_run,
+    entry_rows,
+    output_family,
     post_commit_hook,
-    registered_families,
     row_family,
 )
 from .rows_file import (
@@ -313,8 +315,10 @@ from .rows_file import (
 from .sidecar_rules import SIDECAR_RULES
 from .visibility import (
     OS_VIEW,
+    Judgement,
     Observation,
     SharedView,
+    settled_outcomes,
     visibility_limit_seconds,
     wait_until,
 )
@@ -3167,11 +3171,7 @@ class _Commit:
         if name is not None:
             family = row_family(name)
             return family if family.output_column is not None else None
-        columns = set(frame.columns)
-        for family in registered_families():
-            if family.output_column is not None and set(family.schema) == columns:
-                return family
-        return None
+        return output_family(frame)
 
     def _rowed_elsewhere(self) -> set[_Key]:
         """The entries an attempt ended ``rowed`` that no row of the batch records.
@@ -3293,7 +3293,7 @@ class _Commit:
             if family is None or family.output_column is None
             else family.output_column
         )
-        selected = _rows_of(frame, key)
+        selected = entry_rows(frame, key[1], key[2])
         if column and not selected.empty and column in selected.columns:
             return str(selected[column].iloc[0])
         return ""
@@ -3362,10 +3362,6 @@ class _Commit:
         and at twice the limit from the first look an entry whose outcome has not
         held is dropped as replaced.
         """
-        limit = visibility_limit_seconds()
-        verdicts: dict[_Key, _Verdict] = {}
-        since: dict[_Key, tuple[object, float]] = {}
-        first_look: list[float] = []
         parents = sorted(
             {
                 self.ds.resolve_path(
@@ -3375,51 +3371,23 @@ class _Commit:
             }
         )
 
-        def look() -> Observation[None]:
-            now = self.clock()
-            if not first_look:
-                first_look.append(now)
-            bound_reached = now >= first_look[0] + 2 * limit
-            for key in keys:
-                if key in verdicts:
-                    continue
-                frame = self._committed_rows(key[0])
-                current = self._output_digest(self._output_of(key, frame))
-                verdict, at_once = self._judge(key, current, frame)
-                if at_once:
-                    verdicts[key] = verdict
-                    continue
-                seen = (
-                    verdict.kind,
-                    None if verdict.row is None else verdict.row.order,
-                    current,
-                )
-                if key not in since or since[key][0] != seen:
-                    since[key] = (seen, now)
-                if now - since[key][1] >= limit:
-                    verdicts[key] = verdict
-                elif bound_reached:
-                    verdicts[key] = _Verdict("drop")
-            return Observation(None, len(verdicts) == len(keys))
+        def judge(key: _Key) -> Judgement[_Verdict]:
+            frame = self._committed_rows(key[0])
+            current = self._output_digest(self._output_of(key, frame))
+            verdict, at_once = self._judge(key, current, frame)
+            row = None if verdict.row is None else verdict.row.order
+            return Judgement(verdict, at_once, (verdict.kind, row, current))
 
-        def settles_at() -> float | None:
-            pending = [since[key][1] + limit for key in keys if key not in verdicts]
-            if not pending:
-                return None
-            return min(max(pending), first_look[0] + 2 * limit)
-
-        while len(verdicts) < len(keys):
-            _ = wait_until(
-                look,
-                what="the outputs of the fenced entries",
-                progress=None,
-                directories=parents,
-                not_before=settles_at,
-                view=self.view,
-                clock=self.clock,
-                sleep=self.sleep,
-            )
-        return verdicts
+        return settled_outcomes(
+            keys,
+            judge,
+            at_bound=_Verdict("drop"),
+            what="the outputs of the fenced entries",
+            directories=parents,
+            view=self.view,
+            clock=self.clock,
+            sleep=self.sleep,
+        )
 
     def _settle_index(self, index: str, verdicts: Mapping[_Key, _Verdict]) -> _Settled:
         """Write the one generation that applies *verdicts* to *index*, if any change."""
@@ -3532,38 +3500,12 @@ def _family_name(mutation: IndexMutation) -> str | None:
             return None
 
 
-def _cell_text(cell: object) -> str:
-    """The text of a cell of an index read as text, ``""`` for an empty one."""
-    if cell is None or (isinstance(cell, float) and cell != cell):
-        return ""
-    return str(cell)
-
-
-def _rows_of(frame: pd.DataFrame, key: _Key) -> pd.DataFrame:
-    """The rows of *frame* that hold the entry *key*, as text."""
-    _, run_id, entry = key
-    wanted = {"run_id": run_id, "group": entry[0], "sequence": entry[1]}
-    if len(entry) > 2:
-        wanted["camera"] = entry[2]
-    if frame.empty:
-        return frame
-    keep = [True] * len(frame)
-    for column, value in wanted.items():
-        if column not in frame.columns:
-            if value:
-                return frame.iloc[0:0]
-            continue
-        cells = [_cell_text(cell) for cell in frame[column]]
-        keep = [held and cell == value for held, cell in zip(keep, cells, strict=True)]
-    return frame[keep]
-
-
 def _rows_text(frame: pd.DataFrame, key: _Key) -> list[Mapping[str, str]]:
     """The rows of *frame* for the entry *key*, each as its cells' text."""
-    rows = _rows_of(frame, key)
+    rows = entry_rows(frame, key[1], key[2])
     columns = [str(column) for column in rows.columns]
     return [
-        {column: _cell_text(cell) for column, cell in zip(columns, values, strict=True)}
+        {column: cell_text(cell) for column, cell in zip(columns, values, strict=True)}
         for values in rows.itertuples(index=False, name=None)
     ]
 
@@ -3592,9 +3534,9 @@ def _is_recorded(
 
 def _row_digests(frame: pd.DataFrame, key: _Key) -> list[str]:
     """The output digest each row of *frame* for the entry *key* records, in file order."""
-    rows = _rows_of(frame, key)
+    rows = entry_rows(frame, key[1], key[2])
     if rows.empty:
         return []
     if "output_digest" not in rows.columns:
         return [""] * len(rows)
-    return [_cell_text(cell) for cell in rows["output_digest"]]
+    return [cell_text(cell) for cell in rows["output_digest"]]

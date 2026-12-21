@@ -1772,6 +1772,7 @@ def settle_command(
     from mosaic.core.pipeline.graph import load_recipe_for_request, load_request
     from mosaic.core.pipeline.graph.settle import settle_step
     from mosaic.core.pipeline.job import Cancelled, CancelToken, install_signal_handler
+    from mosaic.tracking import register_ops
 
     started = _boot_seconds()
     _require_first_sight(unverified_since, unverified_digest, boot_id)
@@ -1783,6 +1784,9 @@ def settle_command(
         fail(str(exc))
     if step not in load_recipe_for_request(ds.base_dir, request).ids:
         fail(f"request {request_id!r} has no step {step!r}")
+    # The wait for the parents' commits reads their indexes, and finds the row family of
+    # each by its columns, so the families of tracking register first.
+    register_ops()
     token = CancelToken()
     install_signal_handler(token)
     try:

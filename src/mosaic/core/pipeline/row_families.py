@@ -407,6 +407,59 @@ def registered_families() -> tuple[RowFamily[object], ...]:
     return tuple(family for _, family in sorted(_FAMILIES.items()))
 
 
+def output_family(frame: pd.DataFrame) -> RowFamily[object] | None:
+    """The registered family with an output whose columns *frame* holds, ``None`` for none.
+
+    A frame of rows that describe outputs holds exactly the columns of one family. A
+    frame of an index whose family has no output, or that matches no registered
+    family, gives ``None``. Only the families registered so far count, so a caller that
+    reads an index of the tracking families has called
+    ``mosaic.tracking.register_ops`` first.
+    """
+    columns = set(frame.columns)
+    for family in registered_families():
+        if family.output_column is not None and set(family.schema) == columns:
+            return family
+    return None
+
+
+def cell_text(cell: object) -> str:
+    """The text of a cell of an index read as text, ``""`` for an empty or a null one."""
+    if cell is None or (isinstance(cell, float) and cell != cell):
+        return ""
+    return str(cell)
+
+
+def entry_rows(
+    frame: pd.DataFrame, run_id: str, entry: tuple[str, ...]
+) -> pd.DataFrame:
+    """The rows of *frame* that hold *entry* in the run *run_id*, as the frame holds them.
+
+    A row holds the entry when its run, group, sequence and, for an entry of three
+    names, camera cells read as the text given. A column the frame lacks holds an empty
+    cell, so it matches an empty value and nothing else.
+
+    Args:
+        frame: The rows of an index as text cells.
+        run_id: The run.
+        entry: ``(group, sequence)`` or ``(group, sequence, camera)``.
+    """
+    wanted = {"run_id": run_id, "group": entry[0], "sequence": entry[1]}
+    if len(entry) > 2:
+        wanted["camera"] = entry[2]
+    if frame.empty:
+        return frame
+    keep = [True] * len(frame)
+    for column, value in wanted.items():
+        if column not in frame.columns:
+            if value:
+                return frame.iloc[0:0]
+            continue
+        cells = [cell_text(cell) for cell in frame[column]]
+        keep = [held and cell == value for held, cell in zip(keep, cells, strict=True)]
+    return frame[keep]
+
+
 def _registered(row_cls: type[object]) -> RowFamily[object]:
     """The family registered for *row_cls* itself.
 

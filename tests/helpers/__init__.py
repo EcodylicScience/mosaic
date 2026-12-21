@@ -59,6 +59,10 @@ What lives where:
   a backing-up write.
 - ``late_rename`` -- a writer whose rename lands after another writer's, reporting the
   digest of the bytes it staged.
+- ``fenced_outputs`` -- the row family of an entry whose output a row records by
+  digest, the file or directory of such an entry, the attempt that rowed it, a
+  takeover token in its claim directory, and the clocks that change an output while a
+  wait runs.
 - ``failures`` -- failure records written into a dataset, a quarantined entry of
   a step, and the per-fact and single files the store reads, written by hand.
 - ``extracted_frames`` writes an entry camera of a frames run: its PNGs, its
@@ -350,6 +354,24 @@ from tests.helpers.clocks import NoonClock
 from tests.helpers.dataset_locks import reconcile_holds_the_dataset_lock
 from tests.helpers.index_races import row_lands_inside_the_lock
 from tests.helpers.late_rename import rename_over_late
+from tests.helpers.fenced_outputs import (
+    INDEX as FENCED_INDEX,
+    S1,
+    S2,
+    Changing,
+    Entry,
+    FencedRow,
+    Fresh,
+    attempt,
+    bytes_digest,
+    fenced_append,
+    key_of,
+    output_path,
+    put,
+    put_directory,
+    row_of,
+    take_over_token,
+)
 from tests.helpers.cleanup import (
     HEADING_STORAGE,
     LOOSE,
@@ -1846,6 +1868,22 @@ __all__ = [
     "reconcile_holds_the_dataset_lock",
     "row_lands_inside_the_lock",
     "rename_over_late",
+    "FENCED_INDEX",
+    "S1",
+    "S2",
+    "Changing",
+    "Entry",
+    "FencedRow",
+    "Fresh",
+    "attempt",
+    "bytes_digest",
+    "fenced_append",
+    "key_of",
+    "output_path",
+    "put",
+    "put_directory",
+    "row_of",
+    "take_over_token",
     "report_of",
     "written_by_worker",
     "WriteOutput",
