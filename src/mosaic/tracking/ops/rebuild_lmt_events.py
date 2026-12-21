@@ -70,6 +70,7 @@ from mosaic.core.entry import Entry
 from mosaic.core.helpers import make_entry_key
 from mosaic.core.params import Declared, Params
 from mosaic.core.pipeline.dataset_indexes import register_reconcilable_index
+from mosaic.core.pipeline.file_digest import output_digest
 from mosaic.core.pipeline.entry_claim import (
     ClaimLost,
     EntryHold,
@@ -230,6 +231,11 @@ class LmtRebuildIndexRow(RunIndexRowBase):
     group: str
     sequence: str
     source_md5: str
+    output_digest: str = ""
+    """The listing digest of the entry directory, each file's relative path and size.
+
+    Blank for a row written before the column existed, which is read unchecked.
+    """
 
 
 REBUILD_FAMILY = register_row_family(
@@ -237,6 +243,7 @@ REBUILD_FAMILY = register_row_family(
     dedup_keys=["run_id", "group", "sequence"],
     per_entry=True,
     per_camera=False,
+    output_column="abs_path",
 )
 
 
@@ -433,7 +440,10 @@ def _has_index_row(ds: Dataset, run_id: str, source: _Source) -> bool:
 def _append_index_row(
     ds: Dataset, run_id: str, source: _Source, entry_dir: Path
 ) -> None:
-    """Append the row that names the finished *entry_dir*, under the index's lock."""
+    """Append the row that names the finished *entry_dir*, under the index's lock.
+
+    The row records the listing digest of the directory as the entry leaves it.
+    """
     rebuild_index(ds.get_root(REBUILD_KIND) / "index.csv").append(
         [
             LmtRebuildIndexRow(
@@ -442,6 +452,7 @@ def _append_index_row(
                 group=source.group,
                 sequence=source.sequence,
                 source_md5=source.md5,
+                output_digest=output_digest(entry_dir),
             )
         ]
     )

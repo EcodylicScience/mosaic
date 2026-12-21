@@ -29,6 +29,7 @@ from mosaic.core.pipeline.sequence_index import (
 )
 from mosaic.core.pipeline.index_csv import index_records
 from mosaic.core.pipeline.entry_claim import ClaimLost, held_entries, require_claim
+from mosaic.core.pipeline.file_digest import output_digest
 from mosaic.core.pipeline.job import CancelToken, Cancelled, JobContext
 from mosaic.core.pipeline.markers import InflightMarker
 from mosaic.core.pipeline.joined_export import (
@@ -1376,12 +1377,16 @@ def _run_extract_frames(
             # resolving, because ``Dataset.resolve_path`` reads both forms and no
             # stored row is rewritten.
             _rewrite_manifest(ds, row.abs_path)
+            # The listing the camera's directory holds once the manifest names
+            # dataset-relative paths, which reads no frame.
+            listing_digest = output_digest(row.abs_path)
             # The row lands as the camera finishes, so a run that stops or dies
             # later keeps this camera.
             idx.append(
                 [
                     dataclasses.replace(
                         row,
+                        output_digest=listing_digest,
                         abs_path=Path(ds.relative_to_root(row.abs_path)),
                         video_abs_path=_relative_video_paths(ds, row.video_abs_path),
                     )

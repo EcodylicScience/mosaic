@@ -467,12 +467,12 @@ def test_a_publication_interrupted_after_the_appearance_write_records_no_row(
     """A row never names a missing appearance table, which is written first."""
     ds = make_dataset(tmp_path)
 
-    def interrupted(df: pd.DataFrame, path: Path) -> int:
+    def interrupted(df: pd.DataFrame, path: Path) -> str:
         del df
         msg = f"killed before writing {path}"
         raise RuntimeError(msg)
 
-    monkeypatch.setattr(bridge, "write_parquet_atomic", interrupted)
+    monkeypatch.setattr(bridge, "write_parquet_digested", interrupted)
     with pytest.raises(RuntimeError, match="killed"):
         _ = _publish(
             ds,

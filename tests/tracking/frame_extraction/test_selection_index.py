@@ -94,6 +94,7 @@ def test_a_selection_row_has_the_documented_columns() -> None:
         "skipped_criteria",
         "body_length_px",
         "params_hash",
+        "output_digest",
     )
 
 

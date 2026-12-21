@@ -289,6 +289,8 @@ class EntryReport:
             each side ended, ``None`` for an entry that read none.
         without_state: The rows of the entry's own table that the output holds
             no state for, which only the run walk counts.
+        output_digest: The digest of the output's bytes, taken from the staged
+            file before its rename, ``""`` for a task that wrote none.
     """
 
     written: bool
@@ -302,6 +304,7 @@ class EntryReport:
     unmatched: tuple[UnmatchedRows, ...] = ()
     reach: SeriesReach | None = None
     without_state: int = 0
+    output_digest: str = ""
 
 
 def _nearest_neighbor_filters(
@@ -582,14 +585,15 @@ def _write_entry_output(
     meta: FeatureMeta,
     output: FeatureOutput,
     selector: CoreSelector | None,
-) -> tuple[int, int]:
+) -> tuple[int, int, str]:
     """Trim an entry's output to its frames, check it, and write it.
 
     The output is written without creating its directory. Both the entry's task
     and the run walk write an entry through this function.
 
     Returns:
-        The rows written and the memory of the output frame.
+        The rows written, the memory of the output frame and the digest of the
+        written file's bytes, taken before its rename.
 
     Raises:
         Exception: The entry's own error in its output: a trim's refusal, a
@@ -603,8 +607,8 @@ def _write_entry_output(
     refuse_complex_columns(
         output, feature=feature.name, entry=make_entry_key(meta.group, meta.sequence)
     )
-    _ = write_output(meta, output, create_parent=False)
-    return rows, output_bytes
+    written_digest = write_output(meta, output, create_parent=False)
+    return rows, output_bytes, written_digest
 
 
 def run_streamed_entry(
@@ -628,7 +632,7 @@ def run_streamed_entry(
     key = make_entry_key(meta.group, meta.sequence)
     output = streamed.output
     try:
-        rows, output_bytes = _write_entry_output(
+        rows, output_bytes, written_digest = _write_entry_output(
             feature, meta, output, streamed.selector
         )
     except Exception as error:
@@ -648,6 +652,7 @@ def run_streamed_entry(
         unmatched=streamed.unmatched,
         reach=streamed.reach,
         without_state=max(0, streamed.rows - rows),
+        output_digest=written_digest,
     )
 
 
@@ -809,7 +814,9 @@ def run_entry(
     # after the output is written.
     _ = pickle.dumps(notices)
     try:
-        rows, output_bytes = _write_entry_output(feature, task.meta, output, selector)
+        rows, output_bytes, written_digest = _write_entry_output(
+            feature, task.meta, output, selector
+        )
     except Exception as error:
         if is_entry_output_error(error):
             raise
@@ -826,6 +833,7 @@ def run_entry(
         seconds_after_apply=time.monotonic() - applied,
         unmatched=tuple(unmatched),
         reach=reach,
+        output_digest=written_digest,
     )
 
 

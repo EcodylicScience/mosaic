@@ -7,6 +7,7 @@ import pandas as pd
 import pytest
 
 from mosaic.core.pipeline._utils import FeatureMeta
+from mosaic.core.pipeline.file_digest import file_digest
 from mosaic.core.pipeline.loading import CoreSelector
 from mosaic.core.pipeline.run import build_feature_meta, build_output_path
 from mosaic.core.pipeline.error_kind import ClassifiedError
@@ -15,6 +16,8 @@ from mosaic.core.pipeline.writers import (
     refuse_complex_columns,
     trim_feature_output,
     write_output,
+    write_parquet_atomic,
+    write_parquet_digested,
 )
 
 
@@ -83,20 +86,20 @@ class TestTrimFeatureOutput:
 
 
 class TestWriteOutput:
-    def test_write_dataframe(self, meta):
+    def test_write_dataframe(self, meta: FeatureMeta) -> None:
         df = pd.DataFrame(
             {"frame": [0, 1], "val": [1.0, 2.0], "sequence": ["s1", "s1"]}
         )
-        n_rows = write_output(meta, df)
+        digest = write_output(meta, df)
         assert meta.out_path.exists()
-        assert n_rows == 2
+        assert digest == file_digest(meta.out_path)
         result = pd.read_parquet(meta.out_path)
         assert len(result) == 2
 
-    def test_write_none_creates_empty(self, meta):
-        n_rows = write_output(meta, None)
+    def test_write_none_creates_empty(self, meta: FeatureMeta) -> None:
+        _ = write_output(meta, None)
         assert meta.out_path.exists()
-        assert n_rows == 0
+        assert len(pd.read_parquet(meta.out_path)) == 0
 
     def test_failed_write_leaves_no_partial_or_temp(self, meta, monkeypatch):
         """A write that raises mid-way leaves no output and no temp residue."""
@@ -143,7 +146,7 @@ class TestWriteOutput:
             group="g1", sequence="s1", out_path=tmp_path / "made" / "g1__s1.parquet"
         )
 
-        assert write_output(meta, pd.DataFrame({"a": [1]})) == 1
+        _ = write_output(meta, pd.DataFrame({"a": [1]}))
         assert meta.out_path.exists()
 
     def test_output_permissions_respect_umask(self, meta):
@@ -153,6 +156,61 @@ class TestWriteOutput:
         write_output(meta, pd.DataFrame({"a": [1]}))
         mode = meta.out_path.stat().st_mode & 0o777
         assert mode == (0o666 & ~_UMASK)  # umask-respecting, not 0o600
+
+
+class TestTheParquetWriters:
+    def test_the_digested_writer_returns_the_digest_of_the_file_it_wrote(
+        self, tmp_path: Path
+    ) -> None:
+        path = tmp_path / "made" / "t.parquet"
+
+        written = write_parquet_digested(pd.DataFrame({"a": [1, 2]}), path)
+
+        assert written == file_digest(path)
+        assert len(pd.read_parquet(path)) == 2
+
+    def test_the_two_writers_write_the_same_bytes(self, tmp_path: Path) -> None:
+        df = pd.DataFrame({"a": [1, 2], "b": [0.5, 1.5]})
+
+        _ = write_parquet_atomic(df, tmp_path / "plain.parquet")
+        _ = write_parquet_digested(df, tmp_path / "digested.parquet")
+
+        assert file_digest(tmp_path / "plain.parquet") == file_digest(
+            tmp_path / "digested.parquet"
+        )
+
+    def test_neither_writer_creates_a_directory_it_is_told_not_to(
+        self, tmp_path: Path
+    ) -> None:
+        df = pd.DataFrame({"a": [1]})
+
+        with pytest.raises(FileNotFoundError):
+            _ = write_parquet_atomic(
+                df, tmp_path / "a" / "t.parquet", create_parent=False
+            )
+        with pytest.raises(FileNotFoundError):
+            _ = write_parquet_digested(
+                df, tmp_path / "b" / "t.parquet", create_parent=False
+            )
+
+        assert list(tmp_path.iterdir()) == []
+
+    def test_a_failed_digested_write_leaves_the_old_file_and_no_temp(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        path = tmp_path / "t.parquet"
+        _ = write_parquet_digested(pd.DataFrame({"a": [1, 2, 3]}), path)
+        before = file_digest(path)
+
+        def boom(self: pd.DataFrame, *args: object, **kwargs: object) -> None:
+            raise RuntimeError("disk full")
+
+        monkeypatch.setattr(pd.DataFrame, "to_parquet", boom)
+        with pytest.raises(RuntimeError):
+            _ = write_parquet_digested(pd.DataFrame({"a": [9]}), path)
+
+        assert file_digest(path) == before
+        assert list(tmp_path.glob("*.tmp")) == []
 
 
 class TestBuildFeatureMeta:

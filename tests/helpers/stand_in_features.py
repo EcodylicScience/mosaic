@@ -424,18 +424,19 @@ def _install_fault(
 
         entry_task.trim_feature_output = trim_feature_output
     else:
-        real_atomic_write = writers.atomic_write
+        real_atomic_write = writers.atomic_write_digested
         in_write = fault == "kill-in-write"
 
-        def atomic_write(
+        def atomic_write_digested(
             final_path: Path,
             write_fn: Callable[[Path], object],
             *,
             create_parent: bool = True,
-        ) -> None:
+        ) -> str:
             if parse_entry_key(final_path.stem)[1] not in sequences:
-                real_atomic_write(final_path, write_fn, create_parent=create_parent)
-                return
+                return real_atomic_write(
+                    final_path, write_fn, create_parent=create_parent
+                )
             marks = Path(os.environ[HOLD_DIRECTORY_VARIABLE])
             computed = [marks / f"computed-{name}" for name in once_computed]
             _await_files(computed, f"the run never computed {', '.join(once_computed)}")
@@ -445,14 +446,16 @@ def _install_fault(
                 _kill_this_worker(marks)
 
             if in_write:
-                real_atomic_write(
+                return real_atomic_write(
                     final_path, write_then_die, create_parent=create_parent
                 )
-            else:
-                real_atomic_write(final_path, write_fn, create_parent=create_parent)
-                _kill_this_worker(marks)
+            written = real_atomic_write(
+                final_path, write_fn, create_parent=create_parent
+            )
+            _kill_this_worker(marks)
+            return written
 
-        writers.atomic_write = atomic_write
+        writers.atomic_write_digested = atomic_write_digested
 
 
 class HoldsUntilReleased(ParallelFeature):

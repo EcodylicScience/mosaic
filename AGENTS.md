@@ -90,9 +90,11 @@ every registered step (`tests/core/media/preprocess/test_media_steps.py`).
 
 ## Cross-cutting invariants
 
-- **One parquet writer.** Outputs go through `write_parquet_atomic`
-  (`core/pipeline/writers.py`) or `atomic_savez`. A `to_parquet` call on a final path
-  fails `tests/core/pipeline/test_tracks_table_atomicity.py`.
+- **One parquet writer.** Outputs go through `write_parquet_atomic` or
+  `write_parquet_digested`, which returns the digest of the staged bytes
+  (`core/pipeline/writers.py`), or through `atomic_savez` or `atomic_savez_digested`.
+  A `to_parquet` call on a final path fails
+  `tests/core/pipeline/test_tracks_table_atomicity.py`.
 - **Feature output goes through `run_feature()`** (`core/pipeline/run.py`), which owns
   the index, the `run_id` and the layout.
 - **Params are Pydantic** (`core/params.py`). Add a param as a typed field with a

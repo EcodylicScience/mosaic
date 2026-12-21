@@ -79,7 +79,7 @@ from mosaic.core.pipeline.tracks_index import (
 from mosaic.core.pipeline.writers import (
     read_parquet_table,
     read_parquet_table_columns,
-    write_parquet_atomic,
+    write_parquet_digested,
 )
 from mosaic.core.schema import ensure_track_schema
 from mosaic.tracking.common.entry_ref import EntryRef
@@ -889,7 +889,7 @@ class AssignIdentitiesOp(Op[AssignIdentitiesParams]):
         refuse_repeated_rows(relabeled, who)
         std_format = text_cell(each.row.get("std_format")) or "trex_v1"
         _ = ensure_track_schema(relabeled, std_format, strict=False, source=who)
-        _ = write_parquet_atomic(relabeled, out_path)
+        written_digest = write_parquet_digested(relabeled, out_path)
         on_entry_rowed(make_entry_key(group, sequence))
         write_tracks_row(
             ds,
@@ -910,4 +910,5 @@ class AssignIdentitiesOp(Op[AssignIdentitiesParams]):
             first_frame=built_from.first_frame,
             consumed_composition=built_from.consumed_composition,
             carries_tracklets=True,
+            output_digest=written_digest,
         )

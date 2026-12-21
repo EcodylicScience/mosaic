@@ -44,6 +44,7 @@ from mosaic.core.scope import Scope
 from mosaic.tracking.ops.resample import ResampleTracksOp, ResampleTracksParams
 
 from tests.helpers import (
+    rename_over_late,
     ANGULAR_VELOCITY,
     GAP_SECONDS,
     VELOCITY,
@@ -697,6 +698,24 @@ def test_the_op_writes_a_second_variant_and_leaves_the_first_alone(
         assert _rate(pd.read_parquet(ds.resolve_path(str(path)))) == (
             pytest.approx(30.0)
         )
+
+
+def test_each_resampled_row_records_the_digest_of_the_bytes_its_worker_staged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    _seed_variant(ds, ("s1", "s2"), 34.679)
+    staged = rename_over_late(monkeypatch, {".parquet"})
+
+    _ = run_op(ds, "resample-tracks", {"target_fps": 30.0}, track=False)
+
+    index = read_tracks_index(ds)
+    rows = index[index["run_id"] != SOURCE_VARIANT]
+    assert sorted(rows["sequence"]) == ["s1", "s2"]
+    for _, row in rows.iterrows():
+        path = ds.resolve_path(str(row["abs_path"]))
+        assert file_digest(path) != staged[path]
+        assert row["output_digest"] == staged[path]
 
 
 def test_a_run_removes_the_orphan_temporary_files_of_its_variant(

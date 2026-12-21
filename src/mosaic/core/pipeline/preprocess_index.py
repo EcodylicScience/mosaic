@@ -136,6 +136,11 @@ class MediaVariantRow(RunIndexRowBase):
     encoder: str
     media_facts: str
     consumed_media_composition: str
+    output_digest: str = ""
+    """The digest of the variant file's bytes, taken before the file's rename.
+
+    Blank for a row written before the column existed, which is read unchecked.
+    """
 
 
 _COLUMNS: Final = tuple(field.name for field in dataclasses.fields(MediaVariantRow))
@@ -154,6 +159,7 @@ MEDIA_VARIANT_FAMILY = register_row_family(
     refuses_key_collision=True,
     per_entry=True,
     per_camera=False,
+    output_column="abs_path",
 )
 
 
@@ -176,13 +182,15 @@ def build_media_variant_row(
     facts: MediaFacts,
     encoder: str,
     consumed_media_composition: str,
+    output_digest: str,
 ) -> MediaVariantRow:
     """Return the row that records variant file *path*, built from its *facts*.
 
     The facts columns come from the builder that the media index uses. A consumer
     rebuilds *facts* from the row with :func:`media_variant_facts`.
     Every argument is keyword-only, because several are strings, and a type check
-    does not catch two transposed strings.
+    does not catch two transposed strings. *output_digest* is the digest of the
+    file's bytes, which the writer takes from the staged file before its rename.
     """
     probe = row_from_facts(facts)
     return MediaVariantRow(
@@ -211,6 +219,7 @@ def build_media_variant_row(
         encoder=encoder,
         media_facts=probe["media_facts"],
         consumed_media_composition=consumed_media_composition,
+        output_digest=output_digest,
     )
 
 

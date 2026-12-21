@@ -23,7 +23,13 @@ import hashlib
 from pathlib import Path
 from typing import BinaryIO, Final
 
-__all__ = ["MODEL_DIGEST_HEX", "file_digest", "handle_digest"]
+__all__ = [
+    "MODEL_DIGEST_HEX",
+    "file_digest",
+    "handle_digest",
+    "output_digest",
+    "output_digest_or_blank",
+]
 
 MODEL_DIGEST_HEX: Final = 16
 """Hex characters kept from the digest -- 64 bits.
@@ -74,3 +80,43 @@ def handle_digest(handle: BinaryIO, *, chunk: int = 1 << 20) -> str:
             break
         digest.update(block)
     return digest.hexdigest()
+
+
+def output_digest(path: Path) -> str:
+    """The digest an index row records for the output at *path*.
+
+    A file is digested by its bytes (:func:`file_digest`). A directory, such as a
+    frame run or a tracker's working directory, is digested by its listing: the
+    relative path and the size of each file under it, in sorted order, so the digest
+    costs no read of a file's content and is the same wherever the directory is. An
+    entry whose name begins with ``.``, and everything under such a directory, is
+    left out: a claim marker, a takeover token or a temporary file of a writer that
+    is still running is no part of what the directory holds.
+
+    Raises:
+        FileNotFoundError: *path* does not exist.
+    """
+    if not path.is_dir():
+        return file_digest(path)
+    listing: list[tuple[str, int]] = []
+    for member in path.rglob("*"):
+        relative = member.relative_to(path)
+        if any(part.startswith(".") for part in relative.parts) or not member.is_file():
+            continue
+        listing.append((relative.as_posix(), member.stat().st_size))
+    digest = hashlib.blake2b(digest_size=MODEL_DIGEST_HEX // 2)
+    for name, size in sorted(listing):
+        digest.update(f"{name}\0{size}\n".encode())
+    return digest.hexdigest()
+
+
+def output_digest_or_blank(path: Path) -> str:
+    """:func:`output_digest` of *path*, or ``""`` when it cannot be read.
+
+    A row that records an output its writer did not stage measures it here. A blank
+    digest is a row read unchecked.
+    """
+    try:
+        return output_digest(path)
+    except OSError:
+        return ""

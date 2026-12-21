@@ -248,6 +248,13 @@ class FeatureIndexRow(RunIndexRowBase):
     # A run that reads this row as a feature input takes the cell into its part of
     # ``consumed_input_composition`` (``input_part``), so it recomputes with this row.
     consumed_media_scale: str = ""
+    # The digest of the output file's bytes, taken by the publisher from the staged
+    # file before its rename (``write_parquet_digested``), or from the file for an
+    # output the publisher did not write. Blank on a row written before the column
+    # existed, which is read unchecked, and on the marker row of a run with no
+    # per-entry output. A text cell and not a path, so ``merge_linked_rows`` leaves it
+    # as stored. Recorded, never hashed.
+    output_digest: str = ""
 
 
 LEGACY_SUMMARY_JOIN: Final = "legacy:"
@@ -288,6 +295,7 @@ FEATURE_FAMILY = register_row_family(
     adopt=adopt_feature_columns,
     per_entry=True,
     per_camera=False,
+    output_column="abs_path",
 )
 
 
@@ -630,6 +638,8 @@ class RecordedTracksReads:
             scale.
         inputs: Its ``consumed_input_composition``, empty without a feature
             input whose upstream records a declared root.
+        output_digest: Its ``output_digest``, empty for a row written before the
+            column existed.
     """
 
     composition: str = ""
@@ -638,6 +648,7 @@ class RecordedTracksReads:
     summary_join: str = ""
     media_scale: str = ""
     inputs: str = ""
+    output_digest: str = ""
 
 
 def recorded_tracks_reads(
@@ -667,6 +678,7 @@ def _tracks_reads_of(rows: pd.DataFrame) -> dict[Entry, RecordedTracksReads]:
             summary_join=str(row.get("consumed_summary_join", "")),
             media_scale=str(row.get("consumed_media_scale", "")),
             inputs=str(row.get("consumed_input_composition", "")),
+            output_digest=str(row.get("output_digest", "")),
         )
         for _, row in rows.iterrows()
     }

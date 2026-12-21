@@ -34,6 +34,7 @@ from mosaic.core.dataset import Dataset
 from mosaic.core.entry import Entry, make_entry_key
 from mosaic.core.manifest import DatasetLink
 from mosaic.core.pipeline.expected_entries import read_expected_entries
+from mosaic.core.pipeline.file_digest import file_digest
 from mosaic.core.pipeline.graph import Recipe, plan_pipeline
 from mosaic.core.pipeline.identity_scheme import MARKER_NAME, read_identity_scheme
 from mosaic.core.pipeline.index_commit import index_from_root
@@ -102,6 +103,7 @@ from mosaic.tracking.ops.predict_frames import pose_after_return
 from mosaic.tracking.sleap.frames import SleapInstanceReadback
 from mosaic.tracking.sleap.run import SleapNotFoundError
 from tests.helpers import (
+    rename_over_late,
     assert_attempt_matches_shared,
     FakeLitposeFrames,
     FakeSleapFrames,
@@ -666,6 +668,22 @@ def test_a_recorded_pose_is_written_with_its_names_and_id(
     run_id = _run(dataset)
 
     assert _predictions(dataset, run_id, S1).pose == EARED
+    assert len(fake_pose.calls) == 1
+
+
+def test_each_row_records_the_digest_of_the_predictions_it_staged(
+    ds: Dataset, fake_pose: FakeAdapter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    staged = rename_over_late(monkeypatch, {"predictions.json"})
+
+    run_id = _run(ds)
+
+    rows = _rows(ds, run_id)
+    assert [row["sequence"] for row in rows] == ["s1", "s2"]
+    for row in rows:
+        path = ds.resolve_path(row["abs_path"])
+        assert file_digest(path) != staged[path]
+        assert row["output_digest"] == staged[path]
     assert len(fake_pose.calls) == 1
 
 
@@ -1984,14 +2002,15 @@ def test_an_entry_taken_after_its_file_was_written_records_no_row(
     """A holder that resumes between its file and its row records nothing."""
     import mosaic.tracking.ops.predict_frames as predict_op
 
-    original = predict_op.atomic_write
+    original = predict_op.atomic_write_digested
 
-    def write_then_lose_s2(path: Path, write: Callable[[Path], object]) -> None:
-        original(path, write)
+    def write_then_lose_s2(path: Path, write: Callable[[Path], object]) -> str:
+        digest = original(path, write)
         if path.parent.name == "s2":
             _ = taken_by_another_process(path.parent, _claim_of(path.parent))
+        return digest
 
-    monkeypatch.setattr(predict_op, "atomic_write", write_then_lose_s2)
+    monkeypatch.setattr(predict_op, "atomic_write_digested", write_then_lose_s2)
 
     run_id = _run(ds, execution_id="exec-late")
 

@@ -26,6 +26,7 @@ from pydantic import ValidationError
 
 import mosaic.tracking.ops.rebuild_lmt_events as rebuild_module
 from mosaic.core.dataset import Dataset
+from mosaic.core.pipeline.file_digest import output_digest
 from mosaic.core.pipeline.identity_scheme import read_identity_scheme
 from mosaic.core.pipeline.job import Cancelled, CancelToken
 from mosaic.core.pipeline.markers import (
@@ -311,6 +312,22 @@ def test_a_run_writes_the_layout_of_each_entry(
     assert sorted(index["source_md5"]) == sorted(
         _md5(ds.base_dir / "raw" / f"{name}.sqlite") for name in ("first", "second")
     )
+
+
+def test_each_row_records_the_listing_of_its_entry_directory(
+    tmp_path: Path, install_lmt: LmtAnalysisInstaller
+) -> None:
+    checkout = install_lmt()
+    ds = _two_entries(tmp_path)
+
+    run_id = run_op(ds, REBUILD_KIND, _params(checkout.commit))
+
+    index = rebuild_index(ds.get_root(REBUILD_KIND) / "index.csv").read()
+    assert sorted(index["sequence"]) == ["first", "second"]
+    for _, row in index.iterrows():
+        entry_dir = _run_root(ds, run_id) / str(row["sequence"])
+        assert row["output_digest"] == output_digest(entry_dir)
+    assert len(set(index["output_digest"])) == 2
 
 
 def test_a_run_records_its_phases_progress_and_entries(

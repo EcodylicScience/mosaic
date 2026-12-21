@@ -131,6 +131,11 @@ class FramePredictionsRow(RunIndexRowBase):
     consumed_frames_composition: str
     tool_version: str
     params_hash: str
+    output_digest: str = ""
+    """The digest of the predictions file's bytes, taken before the file's rename.
+
+    Blank for a row written before the column existed, which is read unchecked.
+    """
 
 
 FRAME_PREDICTIONS_COLUMNS: Final = tuple(
@@ -205,6 +210,7 @@ PREDICT_FRAMES_FAMILY = register_row_family(
     adopt=partial(project_to_schema, columns=FRAME_PREDICTIONS_COLUMNS),
     per_entry=True,
     per_camera=True,
+    output_column="abs_path",
 )
 
 

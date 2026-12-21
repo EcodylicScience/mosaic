@@ -41,7 +41,7 @@ from mosaic.core.pipeline.appearance import (
     write_appearance,
 )
 from mosaic.core.pipeline.placement import EntryAxis
-from mosaic.core.pipeline.writers import write_parquet_atomic
+from mosaic.core.pipeline.writers import write_parquet_digested
 from mosaic.core.pipeline.tracks_identity import tracks_variant_root
 from mosaic.core.pipeline.tracks_index import (
     FrameAxisVerdict,
@@ -288,7 +288,7 @@ def publish_tracks_table(
         _ = validate_appearance(vectors, df, source=str(vectors_path))
         write_appearance(vectors_path, vectors)
 
-    _ = write_parquet_atomic(df, out_path)
+    written_digest = write_parquet_digested(df, out_path)
 
     counts = frame_counts(df)
     write_tracks_row(
@@ -313,6 +313,7 @@ def publish_tracks_table(
         # media was. The variant identity has no term for the pixels, so
         # this cell is the only thing that notices a re-transcode.
         records_media=True,
+        output_digest=written_digest,
     )
     return replace(
         counts,

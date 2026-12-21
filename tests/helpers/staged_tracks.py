@@ -8,7 +8,11 @@ import pandas as pd
 
 from mosaic.core.helpers import make_entry_key
 from mosaic.core.pipeline.parquet_reader import values_digest
-from mosaic.core.pipeline.staged_tables import StagedTrackTable, stage_table
+from mosaic.core.pipeline.staged_tables import (
+    StagedTrackTable,
+    stage_table,
+    staged_file_digest,
+)
 from mosaic.core.pipeline.tracks_index import TracksRowDraft
 
 if TYPE_CHECKING:
@@ -61,6 +65,7 @@ def staged_track_table(
             n_rows=3,
             carries_tracklets=None,
             table_digest=values_digest(staged),
+            output_digest=staged_file_digest(staged),
             source_md5=str(value),
         ),
     )

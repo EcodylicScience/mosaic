@@ -19,11 +19,14 @@ import pytest
 
 from mosaic.core.dataset import Dataset
 from mosaic.core.entry import make_entry_key
+from mosaic.core.pipeline.file_digest import output_digest
 from mosaic.core.pipeline.index_commit import ROWS_BATCH_VARIABLE
 from mosaic.core.pipeline.job import JobContext, job_context
+from mosaic.core.pipeline.markers import INFLIGHT_MARKER_NAME
 from mosaic.core.pipeline.rows_file import Append, Finish, IndexMutation, VariantParams
 from mosaic.core.pipeline.run_log import read_runs, run_log_dir
 from mosaic.runlog import EntryMeasure, NoRowReason
+import mosaic.tracking.common.driver as driver
 from mosaic.tracking.common.driver import EntryJob, run_tracker
 from mosaic.tracking.common.index import tracker_index, tracker_index_path
 from mosaic.tracking.common.mint import MintedRun
@@ -238,6 +241,61 @@ def test_an_entry_that_fails_keeps_the_records_of_the_entries_before_it(
     finish = records[-1]
     assert isinstance(finish, Finish)
     assert finish.entries == (("g", "s1"), ("g", "s2"))
+
+
+def test_a_row_records_the_listing_digest_of_the_directory_it_names(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path)
+
+    def writes_files(job: EntryJob) -> TRexIndexRow:
+        _ = (job.work_dir / "out.npz").write_bytes(b"1234")
+        return _row_of(job)
+
+    _run(ds, 2, writes_files)
+
+    rows = tracker_index(tracker_index_path(ds, "trex"), TRexIndexRow).read()
+    assert len(rows) == 2
+    for _, row in rows.iterrows():
+        directory = ds.resolve_path(str(row["abs_path"]))
+        assert row["output_digest"] == output_digest(directory)
+    assert rows.iloc[0]["output_digest"] == rows.iloc[1]["output_digest"]
+    assert rows.iloc[0]["output_digest"]
+
+
+def test_the_listing_is_taken_while_the_entry_is_held(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = make_dataset(tmp_path)
+    held: list[bool] = []
+
+    def listing(path: Path) -> str:
+        held.append((path / INFLIGHT_MARKER_NAME).is_file())
+        return output_digest(path)
+
+    def writes_files(job: EntryJob) -> TRexIndexRow:
+        _ = (job.work_dir / "out.npz").write_bytes(b"1234")
+        return _row_of(job)
+
+    monkeypatch.setattr(driver, "output_digest", listing)
+
+    _run(ds, 2, writes_files)
+
+    assert held == [True, True]
+
+
+def test_a_row_for_an_adopted_directory_records_the_files_it_holds(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path)
+    adopted = ds.get_root("trex") / RUN_ID / "g__s1"
+    adopted.mkdir(parents=True)
+    _ = (adopted / "out.npz").write_bytes(b"12345678")
+
+    _run(ds, 1, _row_of)
+
+    rows = tracker_index(tracker_index_path(ds, "trex"), TRexIndexRow).read()
+    assert rows.iloc[0]["output_digest"] == output_digest(adopted)
 
 
 def test_an_attempt_without_a_row_records_nothing(tmp_path: Path, attempt: str) -> None:

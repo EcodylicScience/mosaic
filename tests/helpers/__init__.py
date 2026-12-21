@@ -57,6 +57,8 @@ What lives where:
   reconcile holds it.
 - ``index_races`` -- a row that another writer puts in a media index inside the lock of
   a backing-up write.
+- ``late_rename`` -- a writer whose rename lands after another writer's, reporting the
+  digest of the bytes it staged.
 - ``failures`` -- failure records written into a dataset, a quarantined entry of
   a step, and the per-fact and single files the store reads, written by hand.
 - ``extracted_frames`` writes an entry camera of a frames run: its PNGs, its
@@ -347,6 +349,7 @@ from tests.helpers.cgroup_cpus import (
 from tests.helpers.clocks import NoonClock
 from tests.helpers.dataset_locks import reconcile_holds_the_dataset_lock
 from tests.helpers.index_races import row_lands_inside_the_lock
+from tests.helpers.late_rename import rename_over_late
 from tests.helpers.cleanup import (
     HEADING_STORAGE,
     LOOSE,
@@ -1842,6 +1845,7 @@ __all__ = [
     "write_v2_cpu_max",
     "reconcile_holds_the_dataset_lock",
     "row_lands_inside_the_lock",
+    "rename_over_late",
     "report_of",
     "written_by_worker",
     "WriteOutput",

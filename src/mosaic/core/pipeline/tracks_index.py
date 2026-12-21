@@ -60,7 +60,11 @@ from mosaic.core.pipeline.parquet_reader import (
 from mosaic.core.pipeline.writers import read_parquet_table_columns
 from mosaic.core.pipeline.composition import compositions_disagree
 from mosaic.core.pipeline.dataset_indexes import register_reconcilable_index
-from mosaic.core.pipeline.file_digest import MODEL_DIGEST_HEX
+from mosaic.core.pipeline.file_digest import (
+    MODEL_DIGEST_HEX,
+    output_digest,
+    output_digest_or_blank,
+)
 from mosaic.core.narrowing import is_object_list, is_str_mapping
 from mosaic.core.pipeline._utils import hash_params
 from mosaic.core.pipeline.index_commit import (
@@ -379,6 +383,15 @@ class TracksIndexRow(RunIndexRowBase):
     a row written before the column existed, which reads as unknown and not as a
     change, and which ``mosaic measure-tracks`` fills. It rides the row's
     composition and never an identifier, as ``consumed_composition`` does.
+
+    ``output_digest`` is the digest of the table file's bytes
+    (:func:`~mosaic.core.pipeline.file_digest.output_digest`), taken by the
+    publisher from the staged file before its rename, or from the file when the
+    row records a table the writer did not stage. It is what tells a table that
+    another writer renamed over this one from the table the row describes, and
+    unlike ``table_digest`` it moves with any change of the bytes. Blank for a row
+    written before the column existed, which is read unchecked. It rides the row
+    and never an identifier.
     """
 
     group: str
@@ -405,6 +418,7 @@ class TracksIndexRow(RunIndexRowBase):
     ids_per_frame: str = ""
     converter_distribution: str = ""
     table_digest: str = ""
+    output_digest: str = ""
 
 
 TRACKS_INDEX_COLUMNS: Final[list[str]] = [
@@ -621,6 +635,7 @@ TRACKS_FAMILY = register_row_family(
     refuses_key_collision=True,
     per_entry=True,
     per_camera=False,
+    output_column="abs_path",
 )
 
 
@@ -2464,6 +2479,12 @@ class TracksRowDraft:
     process that writes the table computes and the one that commits the row
     does not: a decode of every column would serialize a run's publication. It is
     required, so no publisher leaves it out.
+
+    ``output_digest`` is the digest of the table file's bytes, which the process that
+    stages the table takes from the staged file (:func:`~mosaic.core.pipeline.staged_tables.staged_file_digest`),
+    before the rename, and the one that commits the row does not read. It is required
+    for the same reason. A writer that rows a file it did not stage passes the digest
+    of that file, and blank is a row read unchecked.
     """
 
     run_id: str
@@ -2475,6 +2496,7 @@ class TracksRowDraft:
     n_rows: int
     carries_tracklets: bool | None
     table_digest: str
+    output_digest: str
     producer_run_id: str = ""
     source: Path | str = ""
     source_md5: str = ""
@@ -2524,6 +2546,7 @@ def write_tracks_row(
     consumed_composition: str | None = None,
     appearance_path: Path | None = None,
     converter_origin: InstalledOrigin | None = None,
+    output_digest: str | None = None,
 ) -> None:
     """Record one standardized-tracks table.
 
@@ -2587,6 +2610,13 @@ def write_tracks_row(
     batches builds :class:`TracksRowDraft` itself and passes the digest it measured
     in its worker (:func:`~mosaic.core.pipeline.staged_tables.staged_table_digest`).
 
+    ``output_digest`` is the digest of the table file's bytes. A writer that wrote
+    the table through :func:`~mosaic.core.pipeline.writers.write_parquet_digested`
+    passes the digest it returned, which is of the staged bytes before the rename.
+    ``None`` measures the file at ``out_path``, for a row that records a table the
+    caller did not write: a reuse, a republish or an adopted table. An unreadable
+    file records a blank.
+
     ``records_media`` says whether this producer read the entry's media, which
     the row then records as it stands at the write. A **bridge** read video -- a
     tracker or an inference run opens the entry's media -- so its row records
@@ -2621,6 +2651,9 @@ def write_tracks_row(
         n_rows=n_rows,
         carries_tracklets=carries_tracklets,
         table_digest=_digest_or_blank(out_path),
+        output_digest=(
+            output_digest_or_blank(out_path) if output_digest is None else output_digest
+        ),
         producer_run_id=producer_run_id,
         source=source,
         source_md5=source_md5,
@@ -2897,6 +2930,7 @@ def index_tracks_variant(
                 n_rows=read_footer(table).n_rows,
                 carries_tracklets=carries_tracklets,
                 table_digest=values_digest(table),
+                output_digest=output_digest(table),
             )
         )
     _ = write_tracks_rows(ds, drafts)
@@ -2998,6 +3032,7 @@ def _tracks_row(
         ids_per_frame="" if measures is None else _ids_per_frame_cell(measures),
         converter_distribution=_converter_distribution_cell(draft.converter_origin),
         table_digest=draft.table_digest,
+        output_digest=draft.output_digest,
     )
 
 

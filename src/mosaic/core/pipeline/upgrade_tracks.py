@@ -50,7 +50,7 @@ from .tracks_identity import (
     write_tracks_variant,
 )
 from .tracks_index import read_carries_tracklets, read_tracks_index, write_tracks_row
-from .writers import read_parquet_table, write_parquet_atomic
+from .writers import read_parquet_table, write_parquet_digested
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
@@ -206,7 +206,7 @@ def upgrade_trex_tables(ds: Dataset, *, apply: bool = False) -> UpgradeReport:
             outcome("refused", str(exc))
             continue
 
-        _ = write_parquet_atomic(converted, out_path)
+        written_digest = write_parquet_digested(converted, out_path)
         write_tracks_row(
             ds,
             run_id=target,
@@ -219,6 +219,7 @@ def upgrade_trex_tables(ds: Dataset, *, apply: bool = False) -> UpgradeReport:
             source=path,
             consumed_source_roots=("tracks",),
             carries_tracklets=read_carries_tracklets(row),
+            output_digest=written_digest,
         )
         outcome("upgraded", f"rescaled by 1/{cm_per_pixel}")
 

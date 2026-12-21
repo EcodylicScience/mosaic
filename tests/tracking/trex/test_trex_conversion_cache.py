@@ -25,6 +25,7 @@ import pytest
 import mosaic.tracking.trex.dataset_runs as dr
 from mosaic.core.dataset import Dataset, new_dataset_manifest
 from mosaic.core.pipeline._utils import hash_params
+from mosaic.core.pipeline.file_digest import output_digest
 from mosaic.core.pipeline.job import JobContext
 from mosaic.core.pipeline.markers import (
     InflightMarker,
@@ -572,6 +573,18 @@ def test_the_index_row_names_the_slot_directory(ds: Dataset, trex: FakeTrex) -> 
     assert Path(str(row["abs_path"])).name == "uid-vid1"
     assert str(row["group"]) in ("", "nan")
     assert str(row["sequence"]) == "uid-vid1"
+
+
+def test_the_index_row_records_the_listing_digest_of_the_slot(
+    ds: Dataset, trex: FakeTrex
+) -> None:
+    _ = dr.run_trex(ds, TrexParams(detect_type="background_subtraction"))
+    index = pd.read_csv(ds.get_root(CONVERT_KIND) / "index.csv", dtype=str)
+    (row,) = [row for _, row in index.iterrows()]
+    slot = ds.resolve_path(str(row["abs_path"]))
+
+    assert row["output_digest"] == output_digest(slot)
+    assert row["output_digest"]
 
 
 def test_the_slot_name_is_a_pure_function_of_the_convert_settings() -> None:

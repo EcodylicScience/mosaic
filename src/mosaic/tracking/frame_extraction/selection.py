@@ -68,7 +68,7 @@ from mosaic.core.pipeline.tracks_index import (
     select_variant_rows,
     tracks_rows,
 )
-from mosaic.core.pipeline.writers import read_parquet_table, write_parquet_atomic
+from mosaic.core.pipeline.writers import read_parquet_table, write_parquet_digested
 from mosaic.core.pose_columns import pose_column_pairs
 from mosaic.core.scope import Scope
 from mosaic.core.seeded_digest import seeded_digest
@@ -861,7 +861,7 @@ def _write_entry(
     chosen = select_entry_frames(table, row, params)
     path = seq_dir / SELECTION_FILE_NAME
     hold.require()
-    _ = write_parquet_atomic(chosen.frames, path)
+    written_digest = write_parquet_digested(chosen.frames, path)
     scale = chosen.body_length_px
     record = FrameSelectionRow(
         run_id=facts.run_id,
@@ -875,6 +875,7 @@ def _write_entry(
         skipped_criteria=json.dumps(list(chosen.skipped_criteria)),
         body_length_px="" if scale is None else repr(float(scale)),
         params_hash=facts.params_hash,
+        output_digest=written_digest,
     )
     hold.require()
     index.append([record])

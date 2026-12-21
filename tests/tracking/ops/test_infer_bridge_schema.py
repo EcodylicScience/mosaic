@@ -32,6 +32,7 @@ import pytest
 
 from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline import tracks_index
+from mosaic.core.pipeline.file_digest import file_digest
 from mosaic.core.pipeline.placement import EntryAxis
 from mosaic.core.pipeline.tracking_roots import tracking_output_schema
 from mosaic.core.pipeline.tracks_index import read_tracks_index
@@ -433,6 +434,9 @@ def test_a_fixed_frame_publishes_the_pinned_row_and_table(
     assert len(rows) == 1
     row = rows[0]
     assert row.pop("ds") is ds
+    assert row.pop("output_digest") == file_digest(
+        ds.get_root("tracks") / variant / "g__s.parquet"
+    )
     assert row == {
         "run_id": variant,
         "group": "g",

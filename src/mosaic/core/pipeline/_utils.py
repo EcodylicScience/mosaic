@@ -14,6 +14,7 @@ from pydantic import BaseModel
 from mosaic.core import scope as scope_module
 from mosaic.core.entry import Entry, make_entry_key
 from mosaic.core.pipeline.atomic_temps import atomic_temp_prefix
+from mosaic.core.pipeline.file_digest import file_digest
 from mosaic.core.pipeline.markers import ATOMIC_TEMP_SUFFIX
 from mosaic.core.pipeline.series_layout import SeriesLayout, SeriesMemberFiles
 from mosaic.core.pipeline.storage_names import text_digest
@@ -398,12 +399,27 @@ def atomic_savez(final_path: Path, **arrays: object) -> None:
     bytes would land beside the temp file rather than in it. Handed an open file
     object it writes exactly there, so that is what this does.
     """
+    atomic_write(final_path, _savez_writer(arrays))
 
-    def _write(temp: Path) -> None:
+
+def atomic_savez_digested(final_path: Path, **arrays: object) -> str:
+    """Write *final_path* as :func:`atomic_savez` does, and return its digest.
+
+    The digest is that of the staged file's bytes (:func:`file_digest`), taken
+    before the rename, so a writer that renames over *final_path* after this one
+    does not move it.
+    """
+    return atomic_write_digested(final_path, _savez_writer(arrays))
+
+
+def _savez_writer(arrays: dict[str, object]) -> Callable[[Path], None]:
+    """The writer of a compressed ``.npz`` of *arrays* into the temp path it is handed."""
+
+    def write(temp: Path) -> None:
         with temp.open("wb") as handle:
             np.savez_compressed(handle, **arrays)
 
-    atomic_write(final_path, _write)
+    return write
 
 
 def atomic_write(
@@ -411,6 +427,7 @@ def atomic_write(
     write_fn: Callable[[Path], object],
     *,
     create_parent: bool = True,
+    on_staged: Callable[[Path], object] | None = None,
 ) -> None:
     """Write *final_path* atomically: *write_fn* fills a temp file, then rename.
 
@@ -422,7 +439,8 @@ def atomic_write(
     name is a leading-dot, ``.tmp``-suffixed hidden file so an orphan left by a
     hard kill never matches ``*.parquet`` output filters. It names its writer, so
     that the next run of the run root removes an orphan and leaves the temp of a
-    write still running (:func:`~mosaic.core.pipeline.atomic_temps.sweep_atomic_temps`).
+    write still running
+    (:func:`~mosaic.core.pipeline.atomic_temps.sweep_atomic_temps`).
 
     Args:
         final_path: The file to write.
@@ -430,6 +448,9 @@ def atomic_write(
         create_parent: Whether to create the parent directory. The entry task
             passes ``False``: a worker writes into the run root its parent
             created, and must not recreate one that a removal deleted.
+        on_staged: Called with the temp path once it is filled and before the
+            rename, for a caller that records something of the bytes it is about
+            to publish. An error it raises ends the write as one of *write_fn*'s.
 
     Raises:
         FileNotFoundError: When *create_parent* is ``False`` and the parent
@@ -447,10 +468,35 @@ def atomic_write(
     try:
         os.chmod(tmp_path, 0o666 & ~_UMASK)  # mkstemp is 0600; restore umask perms
         write_fn(tmp_path)
+        if on_staged is not None:
+            on_staged(tmp_path)
         os.replace(tmp_path, final_path)
     except BaseException:
         tmp_path.unlink(missing_ok=True)
         raise
+
+
+def atomic_write_digested(
+    final_path: Path,
+    write_fn: Callable[[Path], object],
+    *,
+    create_parent: bool = True,
+) -> str:
+    """Write *final_path* as :func:`atomic_write` does, and return the digest of its bytes.
+
+    The digest is :func:`file_digest` of the staged file, taken before the rename.
+    A writer that renames over *final_path* after this one, and a reader that digests
+    *final_path* afterwards, then each see their own bytes: the digest is that of the
+    file this call wrote.
+    """
+    digests: list[str] = []
+    atomic_write(
+        final_path,
+        write_fn,
+        create_parent=create_parent,
+        on_staged=lambda staged: digests.append(file_digest(staged)),
+    )
+    return digests[0]
 
 
 def staging_path(path: Path) -> Path:

@@ -120,6 +120,12 @@ class TrackerRunRowBase(RunIndexRowBase):
     frames, and only its published table is mapped back into source space. This
     cell records that for a run whose output is read again later.
     """
+    output_digest: str = ""
+    """The listing digest of the row's directory, each file's relative path and size.
+
+    Hidden files are left out. Blank for a row written before the column existed, and
+    for one whose directory the row does not hold, which are read unchecked.
+    """
 
 
 def tracker_index_path(ds: Dataset, kind: str) -> Path:
@@ -163,6 +169,7 @@ def register_tracker_family(row_cls: type[RowT], *, per_entry: bool) -> RowFamil
         adopt=_adopt_for(row_cls),
         per_entry=per_entry,
         per_camera=False,
+        output_column="abs_path",
     )
 
 

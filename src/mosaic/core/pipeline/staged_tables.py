@@ -33,6 +33,7 @@ from mosaic.core.entry import Entry
 from mosaic.core.helpers import make_entry_key, text_cell
 
 from .entry_pool import EntryFailure
+from .file_digest import file_digest
 from .pacing import Pacer
 from .parquet_reader import ParquetUnreadable, values_digest
 from .process_liveness import attempt_is_over
@@ -53,6 +54,7 @@ __all__ = [
     "StagedTrackTable",
     "TableCommitter",
     "stage_table",
+    "staged_file_digest",
     "staged_table_digest",
     "sweep_staged",
 ]
@@ -127,6 +129,22 @@ def staged_table_digest(staged: Path) -> str:
         if isinstance(unreadable.__cause__, FileNotFoundError):
             return ""
         raise
+
+
+def staged_file_digest(staged: Path) -> str:
+    """Return the digest of the bytes of the table staged at *staged*.
+
+    The worker that stages a table measures it beside :func:`staged_table_digest`, for
+    the row that the committing process writes
+    (:attr:`~mosaic.core.pipeline.tracks_index.TracksRowDraft.output_digest`). The
+    digest is of the staged file, so a writer that renames over the final path after
+    this one cannot move it. A file that a concurrent run removed after it was staged
+    gives a blank, which the committer reports as the loss of the entry's table.
+    """
+    try:
+        return file_digest(staged)
+    except FileNotFoundError:
+        return ""
 
 
 def sweep_staged(

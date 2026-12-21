@@ -15,7 +15,7 @@ class WriteOutput(Protocol):
 
     def __call__(
         self, meta: FeatureMeta, df_feat: FeatureOutput, *, create_parent: bool = True
-    ) -> int: ...
+    ) -> str: ...
 
 
 def wrapped_write(before: Callable[[FeatureMeta], None]) -> WriteOutput:
@@ -29,7 +29,7 @@ def wrapped_write(before: Callable[[FeatureMeta], None]) -> WriteOutput:
 
     def write_output(
         meta: FeatureMeta, df_feat: FeatureOutput, *, create_parent: bool = True
-    ) -> int:
+    ) -> str:
         before(meta)
         return real(meta, df_feat, create_parent=create_parent)
 

@@ -51,6 +51,7 @@ from mosaic.core.pipeline.dataset_indexes import (
     label_kinds,
     register_reconcilable_index,
 )
+from mosaic.core.pipeline.file_digest import output_digest_or_blank
 from mosaic.core.pipeline.index_commit import overlaid_index, read_index_frame
 from mosaic.core.pipeline.index_csv import (
     family_index,
@@ -169,6 +170,11 @@ class LabelsIndexRow(RunIndexRowBase):
     label_ids: str = ""
     label_names: str = ""
     consumed_composition: str = ""
+    output_digest: str = ""
+    """The digest of the label file's bytes, taken before the file's rename.
+
+    Blank for a row written before the column existed, which is read unchecked.
+    """
 
 
 LABELS_INDEX_COLUMNS: Final[list[str]] = [
@@ -251,6 +257,7 @@ LABELS_FAMILY = register_row_family(
     refuses_key_collision=True,
     per_entry=True,
     per_camera=False,
+    output_column="abs_path",
 )
 
 
@@ -553,6 +560,7 @@ class LabelsRowDraft:
     source: Path | str = ""
     source_md5: str = ""
     consumed_source_roots: Sequence[str] = ()
+    output_digest: str | None = None
 
 
 def encode_label_ids(ids: Iterable[object]) -> str:
@@ -654,6 +662,7 @@ def write_labels_row(
     source: Path | str = "",
     source_md5: str = "",
     consumed_source_roots: Sequence[str] = (),
+    output_digest: str | None = None,
 ) -> None:
     """Record one converted-labels table. The only way to write one row of this index.
 
@@ -666,6 +675,12 @@ def write_labels_row(
     ``consumed_composition`` is computed here from the declared
     ``consumed_source_roots`` via the shared :func:`consumed_compositions_for`,
     which covers ``labels_raw`` too.
+
+    ``output_digest`` is the digest of the ``.npz`` file's bytes, which a writer
+    takes from the staged file before its rename (``atomic_savez_digested``).
+    ``None`` measures the file at ``out_path``, for a row that records a file the
+    caller did not write. An unreadable file records a blank, which reads
+    unchecked.
 
     Call this *after* writing the ``.npz``: ``IndexRowBase`` existence-checks an
     absolute ``abs_path``.
@@ -688,6 +703,7 @@ def write_labels_row(
                 source=source,
                 source_md5=source_md5,
                 consumed_source_roots=consumed_source_roots,
+                output_digest=output_digest,
             )
         ],
     )
@@ -745,6 +761,11 @@ def write_labels_rows(ds: Dataset, drafts: Sequence[LabelsRowDraft]) -> None:
             label_ids=draft.label_ids,
             label_names=draft.label_names,
             consumed_composition=composition,
+            output_digest=(
+                output_digest_or_blank(draft.out_path)
+                if draft.output_digest is None
+                else draft.output_digest
+            ),
         )
         for (group, sequence), draft, composition in zip(
             entries, drafts, compositions, strict=True

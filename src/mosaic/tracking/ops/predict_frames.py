@@ -33,7 +33,7 @@ from mosaic.core.annotations.pose_predictions import (
 )
 from mosaic.core.entry import entry_label, make_entry_key
 from mosaic.core.helpers import entry_camera_path
-from mosaic.core.pipeline._utils import atomic_write, hash_params
+from mosaic.core.pipeline._utils import atomic_write_digested, hash_params
 from mosaic.core.pipeline.arena_index import media_cameras
 from mosaic.core.pipeline.entry_claim import (
     ClaimLost,
@@ -1159,7 +1159,9 @@ def _write_entry(
             entry_camera_path(run_root, entry.group, entry.sequence, camera.camera)
             / _PREDICTIONS_NAME
         )
-        atomic_write(path, lambda target: target.write_bytes(payload))
+        written_digest = atomic_write_digested(
+            path, lambda target: target.write_bytes(payload)
+        )
         rows.append(
             FramePredictionsRow(
                 run_id=facts.run_id,
@@ -1177,6 +1179,7 @@ def _write_entry(
                 consumed_frames_composition=camera.composition,
                 tool_version=facts.tool_version,
                 params_hash=facts.params_hash,
+                output_digest=written_digest,
             )
         )
     return rows

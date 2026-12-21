@@ -52,6 +52,7 @@ from mosaic.core.media.timeline import ConcatenatedTimeline, concatenated_timeli
 from mosaic.core.media.video_io import FFmpegVideoWriter, open_frame_reader
 from mosaic.core.params import HASH_EXCLUDE, Declared, Params, has_fields
 from mosaic.core.pipeline._utils import ResolvedScope, atomic_write, staging_path
+from mosaic.core.pipeline.file_digest import file_digest
 from mosaic.core.pipeline.composition import compositions_disagree
 from mosaic.core.pipeline.consumed_camera import (
     ConsumedMedia,
@@ -962,6 +963,9 @@ def _write_variant(
             )
             raise TranscodeError(message)
         hold.require()
+        # Digested before the rename, so the row records the bytes this process
+        # published and not those of a writer that renames over the path after it.
+        staged_digest = file_digest(partial)
         _ = partial.replace(dest)
     finally:
         if not keep_partial and not hold.lost:
@@ -982,6 +986,7 @@ def _write_variant(
         facts=facts,
         encoder=writer.encoder_name,
         consumed_media_composition=plan.composition,
+        output_digest=staged_digest,
     )
     hold.require()
     write_media_variant_row(ds, row)

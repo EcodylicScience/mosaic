@@ -21,6 +21,7 @@ import pytest
 
 from mosaic.core.dataset import Dataset
 from mosaic.core.entry import EntryKeyCollisionError
+from mosaic.core.pipeline.file_digest import file_digest
 from mosaic.core.pipeline.graph import Plan, plan_pipeline
 from mosaic.core.pipeline.labels_index import (
     index_labels_variant,
@@ -111,6 +112,17 @@ def _keyed(frame: pd.DataFrame, drop: list[str]) -> pd.DataFrame:
     """*frame* ordered by entry, without the columns in *drop*."""
     ordered = frame.sort_values(["group", "sequence"]).reset_index(drop=True)
     return ordered.drop(columns=drop)
+
+
+def test_each_indexed_table_records_the_digest_of_its_file(indexed: Indexed) -> None:
+    _ = indexed.index()
+
+    rows = indexed.rows()
+
+    assert len(rows) == len(CONVERTED_ENTRIES)
+    for _, row in rows.iterrows():
+        table = indexed.dataset.resolve_path(str(row["abs_path"]))
+        assert row["output_digest"] == file_digest(table)
 
 
 def test_the_tables_are_indexed_as_the_conversion_indexed_them(

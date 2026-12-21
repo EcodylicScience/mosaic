@@ -239,6 +239,7 @@ def _forget_composition(ds: Dataset, run_id: str, sequence: str = "s") -> None:
             facts=media_variant_facts(row),
             encoder=row["encoder"],
             consumed_media_composition="",
+            output_digest=row["output_digest"],
         ),
     )
 

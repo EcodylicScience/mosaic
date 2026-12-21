@@ -292,7 +292,7 @@ class AssignArenasOp(Op[AssignArenasParams]):
         from mosaic.core.pipeline.arena_assignment import assign_arenas
         from mosaic.core.pipeline.writers import (
             read_parquet_table,
-            write_parquet_atomic,
+            write_parquet_digested,
         )
         from mosaic.core.schema import ensure_track_schema
 
@@ -351,7 +351,7 @@ class AssignArenasOp(Op[AssignArenasParams]):
                 _ = ensure_track_schema(
                     table, std_format, strict=False, source=f"{group}/{sequence}"
                 )
-                _ = write_parquet_atomic(table, out_path)
+                written_digest = write_parquet_digested(table, out_path)
                 ctx.entry_rowed(key)
                 write_tracks_row(
                     ds,
@@ -369,6 +369,7 @@ class AssignArenasOp(Op[AssignArenasParams]):
                     first_frame=built_from.first_frame,
                     consumed_composition=built_from.consumed_composition,
                     carries_tracklets=read_carries_tracklets(row),
+                    output_digest=written_digest,
                 )
                 if any(report.dropped.values()):
                     ctx.rows_dropped(

@@ -233,6 +233,7 @@ from .pipeline.staged_tables import (
     StagedTrackTable,
     TableCommitter,
     stage_table,
+    staged_file_digest,
     staged_table_digest,
     sweep_staged,
 )
@@ -401,7 +402,7 @@ from .pipeline.tracks_raw_index import (
     tracks_raw_index_frame,
     walked_files,
 )
-from mosaic.core.pipeline._utils import atomic_savez
+from mosaic.core.pipeline._utils import atomic_savez_digested
 from .pipeline.raw_companions import (
     CompanionRecord,
     companions_cell,
@@ -12985,6 +12986,7 @@ class Dataset:
                                 consumed_source_roots=("tracks_raw",),
                                 carries_tracklets=converter.tracklets(conv_params),
                                 table_digest=staged_table_digest(staged),
+                                output_digest=staged_file_digest(staged),
                                 converter_origin=track_converter_origin(src_format),
                                 frames_read=file_frames_read,
                                 records_media=bool(media),
@@ -13093,6 +13095,7 @@ class Dataset:
                     consumed_source_roots=("tracks_raw",),
                     carries_tracklets=converter.tracklets(conv_params),
                     table_digest=staged_table_digest(staged),
+                    output_digest=staged_file_digest(staged),
                     converter_origin=track_converter_origin(src_format),
                     frames_read=frames_read,
                     records_media=bool(media),
@@ -14126,6 +14129,7 @@ class Dataset:
                     consumed_source_roots=("tracks_raw",),
                     carries_tracklets=converter.tracklets(conv_params),
                     table_digest=staged_table_digest(staged),
+                    output_digest=staged_file_digest(staged),
                     converter_origin=track_converter_origin(src_format),
                     frames_read=frames_read,
                     records_media=bool(media),
@@ -14439,7 +14443,7 @@ class Dataset:
         if on_expected is not None:
             on_expected(sorted(produced))
         for entry, payload, out_path, src_path, source_md5 in pending:
-            atomic_savez(out_path, **dict(payload))
+            written_digest = atomic_savez_digested(out_path, **dict(payload))
             if on_entry_rowed is not None:
                 on_entry_rowed(make_entry_key(entry.group, entry.sequence))
             write_labels_row(
@@ -14456,6 +14460,7 @@ class Dataset:
                 label_names=encode_label_names(entry.label_names),
                 source=src_path,
                 source_md5=source_md5,
+                output_digest=written_digest,
                 # Frames read off the entry's tracks are made from them as well.
                 consumed_source_roots=(
                     ("labels_raw", "tracks_raw")
@@ -14987,7 +14992,7 @@ class Dataset:
             for meta_key, meta_val in metadata.items():
                 payload[f"meta__{meta_key}"] = np.asarray([meta_val], dtype=object)
 
-        atomic_savez(out_path, **payload)
+        written_digest = atomic_savez_digested(out_path, **payload)
 
         # Authored in place from an external table that is in no raw index -- the
         # third label provenance: an empty run_id and no consumed
@@ -15005,6 +15010,7 @@ class Dataset:
             n_frames=len(id_keys),
             label_ids=encode_label_ids(id_keys),
             label_names=encode_label_names(field_names),
+            output_digest=written_digest,
         )
         return out_path
 

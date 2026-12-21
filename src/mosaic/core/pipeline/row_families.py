@@ -205,6 +205,11 @@ class RowFamily(Generic[R_co]):
         per_camera: Whether those rows are keyed by camera as well, and a commit owes
             each camera of an expected entry a row. Only a ``per_entry`` family
             declares it.
+        output_column: The column that names the output a row describes, a dataset
+            path to a file or a directory, or ``None`` for a family whose rows
+            describe no output of their own. A family that names one also has an
+            ``output_digest`` column, which the publisher of each row fills from
+            the output (:func:`~mosaic.core.pipeline.file_digest.output_digest`).
         schema: The ``{column: pandas dtype}`` of the row class.
     """
 
@@ -217,11 +222,21 @@ class RowFamily(Generic[R_co]):
     refuses_key_collision: bool = False
     per_entry: bool = False
     per_camera: bool = False
+    output_column: str | None = None
     schema: Mapping[str, str] = field(init=False)
     string_dtypes: Mapping[str, type[str]] = field(init=False)
 
     def __post_init__(self) -> None:
         schema = infer_schema(self.row_cls)
+        if self.output_column is not None and (
+            self.output_column not in schema or "output_digest" not in schema
+        ):
+            msg = (
+                f"the row family {self.name!r} names {self.output_column!r} as its "
+                "output, and a family with an output has that column and an "
+                "'output_digest' column"
+            )
+            raise ValueError(msg)
         object.__setattr__(self, "schema", schema)
         # Read every column the row class declares a string as a string. Left to
         # inference, pandas reads an all-digit cell as an integer and a dotted one
@@ -306,12 +321,17 @@ def register_row_family[R](
     adopt: Callable[[pd.DataFrame], pd.DataFrame] | None = None,
     post_commit_module: str | None = None,
     refuses_key_collision: bool = False,
+    output_column: str | None = None,
 ) -> RowFamily[R]:
     """Register the family of *row_cls* under the class's name and return it.
 
     *per_entry* and *per_camera* say how a commit judges the index's rows
     (:attr:`RowFamily.per_entry`, :attr:`RowFamily.per_camera`). A family must declare
     both, and a new one cannot leave the question unasked.
+
+    *output_column* names the column that holds the path of the output a row
+    describes (:attr:`RowFamily.output_column`). A family that has an output declares
+    it, so that a check of outputs finds each family's without a list of its own.
 
     *post_commit_module* names the module that calls :func:`register_post_commit`
     for the family when it is imported. A family whose hook lives in a module that
@@ -345,6 +365,7 @@ def register_row_family[R](
         refuses_key_collision=refuses_key_collision,
         per_entry=per_entry,
         per_camera=per_camera,
+        output_column=output_column,
     )
     _FAMILIES[family.name] = family
     return family
@@ -395,6 +416,7 @@ def family_of[R](row_cls: type[R]) -> RowFamily[R]:
         refuses_key_collision=known.refuses_key_collision,
         per_entry=known.per_entry,
         per_camera=known.per_camera,
+        output_column=known.output_column,
     )
 
 

@@ -376,12 +376,33 @@ def assert_same_outputs(
             pytest.fail(f"{name} differs at byte {at} of {len(left)}")
 
 
+def _listing_digests_neutral(ds: Dataset, frame: pd.DataFrame) -> pd.DataFrame:
+    """*frame* with the listing digest of each row's directory replaced by a marker.
+
+    A listing holds the size of each file, and a tool writes the path of its dataset
+    into some of them, so two copies of one dataset in directories of other names list
+    other sizes. A digest of a file is left as it is.
+    """
+    if "output_digest" not in frame.columns:
+        return frame
+    listed = [
+        bool(digest) and ds.resolve_path(stored).is_dir()
+        for digest, stored in zip(
+            frame["output_digest"], frame["abs_path"], strict=True
+        )
+    ]
+    neutral = frame.copy()
+    neutral.loc[listed, "output_digest"] = "<listing>"
+    return neutral
+
+
 def dataset_indexes(ds: Dataset) -> dict[str, pd.DataFrame]:
     """Every index of the dataset as text, with the dataset's own path made neutral."""
     base = str(ds.base_dir)
     return {
-        path.relative_to(ds.base_dir).as_posix(): read_index_frame(path)
-        .astype(str)
+        path.relative_to(ds.base_dir).as_posix(): _listing_digests_neutral(
+            ds, read_index_frame(path).astype(str)
+        )
         .replace(base, "<base>", regex=False)
         .reset_index(drop=True)
         for path in sorted(ds.base_dir.rglob("index.csv"))

@@ -26,6 +26,7 @@ from mosaic.core.entry import Entry, make_entry_key
 from mosaic.core.helpers import text_cell
 from mosaic.core.pipeline.commit import commit_batch
 from mosaic.core.pipeline.expected_entries import read_expected_entries
+from mosaic.core.pipeline.file_digest import file_digest
 from mosaic.core.pipeline.generations import IndexGenerationStale
 from mosaic.core.pipeline.graph.resolve import describe_step_type
 from mosaic.core.pipeline.index_commit import index_from_root
@@ -83,6 +84,7 @@ from mosaic.tracking.frame_extraction.selection_index import (
     selections_kind_root,
 )
 from tests.helpers import (
+    rename_over_late,
     Killed,
     add_tracks_table,
     commit,
@@ -861,6 +863,21 @@ def test_an_infer_variant_skips_jump_and_records_it(
 # --- reuse and the cache hit -------------------------------------------------
 
 
+def test_each_row_records_the_digest_of_the_selection_it_staged(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    staged = rename_over_late(monkeypatch, {".parquet"})
+
+    run_id = _run(ds)
+
+    rows = _rows(ds, run_id)
+    assert [row["sequence"] for row in rows] == ["s1", "s2"]
+    for entry, row in zip((S1, S2), rows, strict=True):
+        path = _selection_file(ds, run_id, entry)
+        assert file_digest(path) != staged[path]
+        assert row["output_digest"] == staged[path]
+
+
 def test_a_rerun_reuses_every_entry_and_is_a_cache_hit(
     ds: Dataset, selected: list[str]
 ) -> None:
@@ -1477,15 +1494,15 @@ def test_an_entry_taken_after_its_file_was_written_records_no_row_and_keeps_the_
     ds: Dataset, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The file is the taker's by then: the holder removes nothing of it."""
-    written = selection.write_parquet_atomic
+    written = selection.write_parquet_digested
 
-    def write_then_lose(frame: pd.DataFrame, path: Path) -> object:
+    def write_then_lose(frame: pd.DataFrame, path: Path) -> str:
         result = written(frame, path)
         if path.parent.name == make_entry_key(*S1):
             _ = taken_by_another_process(path.parent, holder_on_disk(path.parent))
         return result
 
-    monkeypatch.setattr(selection, "write_parquet_atomic", write_then_lose)
+    monkeypatch.setattr(selection, "write_parquet_digested", write_then_lose)
 
     run_id = _run(ds, execution_id="exec-late")
 

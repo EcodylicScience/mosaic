@@ -61,6 +61,7 @@ from mosaic.tracking.model_refs import (
     resolve_model,
 )
 from mosaic.core.pipeline.dataset_indexes import register_reconcilable_index
+from mosaic.core.pipeline.file_digest import output_digest
 from mosaic.core.pipeline.entry_claim import (
     claim,
     discard_if_empty,
@@ -790,6 +791,8 @@ def _record_conversion_row(
         pv_path=job.ds.relative_to_root(pv_path),
         settings_path=job.ds.relative_to_root(pv_path.with_suffix(".settings")),
         n_source_videos=job.item.n_sources,
+        # An adopted or freshly linked slot is measured as it stands.
+        output_digest=output_digest(slot),
     )
     try:
         index = conversion_index(conversion_index_path(job.ds))

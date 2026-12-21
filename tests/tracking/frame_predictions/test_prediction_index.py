@@ -95,6 +95,7 @@ def test_a_predictions_row_has_the_documented_columns() -> None:
         "consumed_frames_composition",
         "tool_version",
         "params_hash",
+        "output_digest",
     )
 
 

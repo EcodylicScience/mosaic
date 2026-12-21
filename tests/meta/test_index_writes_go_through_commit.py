@@ -43,7 +43,10 @@ EXEMPT_MODULES: Final = frozenset(
     {"core/pipeline/index_commit.py", "core/pipeline/generations.py"}
 )
 
-ATOMIC_WRITERS: Final = frozenset({"atomic_write", "write_parquet_atomic"})
+ATOMIC_CALLEES: Final = frozenset({"atomic_write", "atomic_write_digested"})
+ATOMIC_WRITERS: Final = frozenset(
+    {*ATOMIC_CALLEES, "write_parquet_atomic", "write_parquet_digested"}
+)
 LOCK_CALLEES: Final = frozenset(
     {"index_lock", "index_lock_unless_dry_run", "_index_write_lock"}
 )
@@ -110,7 +113,7 @@ def _match(node: ast.Call) -> tuple[str, ast.expr | None] | None:
     function = node.func
     if isinstance(function, ast.Name):
         name = function.id
-        if name == "atomic_write" or name in LOCK_CALLEES:
+        if name in ATOMIC_CALLEES or name in LOCK_CALLEES:
             return name, _first(node)
         if name == "open":
             mode = _keyword(node, "mode")
@@ -125,7 +128,7 @@ def _match(node: ast.Call) -> tuple[str, ast.expr | None] | None:
     if isinstance(receiver, ast.Name) and f"{receiver.id}.{attribute}" in MOVE_CALLEES:
         second = node.args[1] if len(node.args) > 1 else None
         return f"{receiver.id}.{attribute}", second
-    if attribute == "atomic_write" or attribute in LOCK_CALLEES:
+    if attribute in ATOMIC_CALLEES or attribute in LOCK_CALLEES:
         return attribute, _first(node)
     if attribute == "to_csv":
         return ".to_csv", _first(node)
@@ -182,9 +185,9 @@ def _walk(
 def sites_in(source: str, module: str) -> list[Site]:
     """The matched calls of *source*, in source order, as *module*'s sites.
 
-    A call lexically inside the arguments of an ``atomic_write`` or a
-    ``write_parquet_atomic`` call writes that call's temporary file, and is not
-    matched on its own.
+    A call lexically inside the arguments of an ``atomic_write``,
+    ``atomic_write_digested``, ``write_parquet_atomic`` or ``write_parquet_digested``
+    call writes that call's temporary file, and is not matched on its own.
     """
     return list(_walk(ast.parse(source), (), False, module))
 
@@ -284,8 +287,10 @@ _FILE_SITES: Final = _listing(
     core/dataset.py | Dataset.mutate_manifest | index_lock | self.manifest_path | a lock on the dataset manifest
     core/index_backup.py | backup_index_text | .write_text | backup | a backup copy of an index under a .backup name
     core/manifest.py | write_manifest | atomic_write | path | the dataset manifest
+    core/pipeline/_utils.py | _savez_writer.write | .open | temp | the temporary archive that atomic_savez and atomic_savez_digested fill
     core/pipeline/_utils.py | atomic_savez | atomic_write | final_path | the archive that atomic_savez publishes
-    core/pipeline/_utils.py | atomic_savez._write | .open | temp | the temporary archive that atomic_savez fills
+    core/pipeline/_utils.py | atomic_savez_digested | atomic_write_digested | final_path | the archive that atomic_savez_digested publishes
+    core/pipeline/_utils.py | atomic_write_digested | atomic_write | final_path | the file that atomic_write_digested publishes
     core/pipeline/_utils.py | atomic_write | os.replace | final_path | the file that atomic_write publishes
     core/pipeline/arena_index.py | write_layout_file | atomic_write | target | an arena layout file
     core/pipeline/arena_index.py | write_layout_file | index_lock | target | a lock on an arena layout file
@@ -344,6 +349,7 @@ _FILE_SITES: Final = _listing(
     core/pipeline/verify.py | _scratch_directory | .write_text | root / SCRATCH_MARKER | a verification scratch directory's marker
     core/pipeline/visibility.py | OsView.rename | .replace | source | the shared-file view's rename, which publishes an index when index_commit.py or generations.py calls it under the index lock; an exception to rw-safe-concurrency, because the view cannot take that lock, and a view call from any other module fails the check
     core/pipeline/writers.py | write_parquet_atomic | atomic_write | path | the table that write_parquet_atomic publishes
+    core/pipeline/writers.py | write_parquet_digested | atomic_write_digested | path | the table that write_parquet_digested publishes
     core/selections.py | delete_selection | index_lock | directory / _GUARD | a lock on a selections directory
     core/selections.py | save_selection | atomic_write | directory / f'{name}{_SUFFIX}' | a saved selection
     core/selections.py | save_selection | index_lock | directory / _GUARD | a lock on a selections directory
@@ -371,7 +377,7 @@ _FILE_SITES: Final = _listing(
     tracking/litpose/labels.py | write_litpose_dataset | .write_text | out_dir / _COLLECTED | a LitPose dataset file
     tracking/ops/copy_run_root.py | _publish | atomic_write | staging / ORIGIN_MARKER_NAME | a copied run root and its origin marker
     tracking/ops/copy_run_root.py | _publish | os.rename | run_root | a copied run root and its origin marker
-    tracking/ops/predict_frames.py | _write_entry | atomic_write | path | a predictions file
+    tracking/ops/predict_frames.py | _write_entry | atomic_write_digested | path | a predictions file
     tracking/ops/prepare.py | _write_split_record | atomic_write | out / SPLIT_RECORD_FILENAME | a prepared dataset's split record
     tracking/ops/prepare.py | _write_split_record.write | .open | path | a prepared dataset's split record
     tracking/ops/prepare_embedding.py | _run_source | atomic_write | request | an embedding dataset's request or labels file
@@ -462,6 +468,10 @@ def _found(body: str) -> list[tuple[str, str]]:
     [
         ("atomic_write(path, writer)", [("atomic_write", "path")]),
         ("utils.atomic_write(path, writer)", [("atomic_write", "path")]),
+        (
+            "atomic_write_digested(path, writer)",
+            [("atomic_write_digested", "path")],
+        ),
         ("os.replace(temporary, path)", [("os.replace", "path")]),
         ("os.rename(temporary, path)", [("os.rename", "path")]),
         ("shutil.move(source, path)", [("shutil.move", "path")]),
@@ -549,6 +559,12 @@ def test_a_call_in_the_arguments_of_an_atomic_write_is_covered_by_it() -> None:
     assert _found(nested) == [("atomic_write", "path")]
     parquet = "write_parquet_atomic(frame, path, hook=lambda t: t.write_text('x'))"
     assert _found(parquet) == []
+    digested = "atomic_write_digested(path, lambda t: t.write_bytes(payload))"
+    assert _found(digested) == [("atomic_write_digested", "path")]
+    digested_parquet = (
+        "write_parquet_digested(frame, path, hook=lambda t: t.write_text('x'))"
+    )
+    assert _found(digested_parquet) == []
 
 
 def test_a_call_in_a_nested_function_is_a_site_of_that_function() -> None:

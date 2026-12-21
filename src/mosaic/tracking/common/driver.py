@@ -27,7 +27,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from contextlib import AbstractContextManager, nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, TypeVar
 
@@ -40,6 +40,7 @@ from mosaic.core.pipeline.entry_claim import (
     open_entry,
     release_entry,
 )
+from mosaic.core.pipeline.file_digest import output_digest
 from mosaic.core.pipeline.index_commit import attempt_mode_active
 from mosaic.core.pipeline.index_csv import IndexCSV
 from mosaic.core.pipeline.job import Cancelled, CancelToken, JobContext, job_context
@@ -95,6 +96,20 @@ class EntryJob:
     :func:`~mosaic.tracking.common.bridge.publish_or_record`, so a holder whose
     claim another process took publishes nothing.
     """
+
+
+def _with_output_digest(ds: Dataset, row: RowT) -> RowT:
+    """*row* with the listing digest of the directory it names.
+
+    Taken while the entry's claim is held, once the claim is checked, from the
+    directory as the entry leaves it, whether this run produced its files or adopted a
+    finished directory. A claim another process took leaves the directory to its
+    taker, and a row that names no directory keeps a blank digest.
+    """
+    directory = ds.resolve_path(row.abs_path)
+    if not directory.is_dir():
+        return row
+    return replace(row, output_digest=output_digest(directory))
 
 
 def _nothing_to_republish_message(
@@ -283,6 +298,8 @@ def run_tracker(
                             )
                             # A tool that published nothing is checked at its row.
                             hold.require()
+                            if row is not None:
+                                row = _with_output_digest(ds, row)
                         except ClaimLost:
                             # The hold ends the block: another process holds the
                             # entry, and this one published nothing and records

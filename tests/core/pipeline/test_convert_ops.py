@@ -42,6 +42,7 @@ from mosaic.core.pipeline.index_commit import (
 from mosaic.core.pipeline.job import job_context
 from mosaic.core.pipeline.parallelism import ParallelSettings
 from mosaic.core.pipeline.labels_index import read_labels_index
+from mosaic.core.pipeline.file_digest import file_digest
 from mosaic.core.pipeline.ops import OPS, ScopeRefused, run_op
 from mosaic.core.pipeline.scan_claim import ScanClaim
 from mosaic.core.pipeline.promotion import correction_revision, promote_correction
@@ -62,6 +63,7 @@ from mosaic.core.pipeline.tracks_raw_index import (
 from mosaic.core.recording import OrderFacts
 from mosaic.core.scope import Scope
 from tests.helpers import (
+    rename_over_late,
     md5_of,
     tracks_raw_index_path,
     tables_on_disk,
@@ -125,6 +127,22 @@ def test_convert_tracks_plan_identity_is_the_converter_variant(tmp_path: Path) -
 
     assert tree_snapshot(ds.base_dir) == before
     assert run_id == variant == ds.track_conversion_variant("calms21_npy")
+
+
+def test_each_converted_row_records_the_digest_of_the_bytes_its_worker_staged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _dataset(tmp_path)
+    staged = rename_over_late(monkeypatch, {".parquet"})
+
+    _ = run_op(ds, "convert-tracks", {"source_format": "calms21_npy"})
+
+    index = read_tracks_index(ds)
+    assert len(index) == 3
+    for _, row in index.iterrows():
+        path = ds.resolve_path(str(row["abs_path"]))
+        assert file_digest(path) != staged[path]
+        assert row["output_digest"] == staged[path]
 
 
 def test_convert_tracks_run_writes_the_planned_variant(tmp_path: Path) -> None:
@@ -431,6 +449,38 @@ def test_two_trex_files_of_one_entry_still_merge(tmp_path: Path) -> None:
     assert (snapshot["status"], snapshot["entries_failed"]) == ("finished", 0)
     index = read_tracks_index(ds)
     assert list(zip(index["group"], index["sequence"], strict=True)) == [("", "x")]
+
+
+def test_a_merged_row_records_the_digest_of_the_bytes_its_worker_staged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    raw = ds.base_dir / "raw"
+    write_trex_npz(raw / "x_fish0.npz")
+    write_trex_npz(raw / "x_fish1.npz", individual=1)
+    _ = ds.index_tracks_raw([raw], patterns=["*.npz"], src_format="trex_npz")
+    staged = rename_over_late(monkeypatch, {".parquet"})
+
+    _ = run_op(ds, "convert-tracks", {"source_format": "trex_npz"})
+
+    (row,) = [row for _, row in read_tracks_index(ds).iterrows()]
+    path = ds.resolve_path(str(row["abs_path"]))
+    assert file_digest(path) != staged[path]
+    assert row["output_digest"] == staged[path]
+
+
+def test_a_single_file_row_records_the_digest_of_the_bytes_its_worker_staged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _sleap_rows_dataset(tmp_path, {("g", "a"): ["t1.h5"]})
+    staged = rename_over_late(monkeypatch, {".parquet"})
+
+    _ = run_op(ds, "convert-tracks", {"source_format": "sleap_analysis_h5"})
+
+    (row,) = [row for _, row in read_tracks_index(ds).iterrows()]
+    path = ds.resolve_path(str(row["abs_path"]))
+    assert file_digest(path) != staged[path]
+    assert row["output_digest"] == staged[path]
 
 
 def test_a_correction_and_its_upload_of_one_entry_convert_into_two_variants(

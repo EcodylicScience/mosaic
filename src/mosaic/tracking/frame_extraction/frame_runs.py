@@ -106,6 +106,11 @@ class FramesIndexRow(RunIndexRowBase):
     n_frames_requested: int = 0
     video_uuids: str = ""
     media_composition: str = ""
+    output_digest: str = ""
+    """The listing digest of the camera's directory, each file's relative path and size.
+
+    Blank for a row written before the column existed, which is read unchecked.
+    """
 
 
 FRAMES_INDEX_COLUMNS: Final[list[str]] = [
@@ -144,6 +149,7 @@ FRAMES_FAMILY = register_row_family(
     adopt=adopt_frames_columns,
     per_entry=True,
     per_camera=True,
+    output_column="abs_path",
 )
 
 

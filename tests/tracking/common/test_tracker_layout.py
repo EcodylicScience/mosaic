@@ -183,6 +183,7 @@ def test_litpose_leaves_this_shape(
         "n_ids",
         "consumed_media_composition",
         "media",
+        "output_digest",
         "model_id",
         "model_type",
         "csv_path",
@@ -271,6 +272,7 @@ def test_sleap_leaves_this_shape(
         "n_ids",
         "consumed_media_composition",
         "media",
+        "output_digest",
         "model_id",
         "model_type",
         "slp_path",
@@ -372,6 +374,7 @@ def test_trex_leaves_this_shape(ds: Dataset, fake_trex: FakeTrex) -> None:
         "n_ids",
         "consumed_media_composition",
         "media",
+        "output_digest",
         "pv_path",
         # What the run consumed, which video_abs_path cannot say for a session
         # of several clips -- it holds the first, as every tracker's does.

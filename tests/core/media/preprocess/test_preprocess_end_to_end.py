@@ -27,6 +27,8 @@ from mosaic.behavior.feature_library.speed_angvel import SpeedAngvel
 from mosaic.core.dataset import Dataset
 from mosaic.core.media.video_io import open_frame_reader
 from mosaic.core.pipeline.ops import run_op
+from mosaic.core.pipeline.file_digest import file_digest
+from mosaic.core.pipeline.preprocess_index import read_media_variant_index
 from mosaic.core.pipeline.preprocess_layout import media_variant_path
 from mosaic.core.pipeline.run import run_feature
 from mosaic.core.pipeline.tracks_index import read_tracks_index
@@ -34,6 +36,7 @@ from mosaic.core.scope import Scope
 from mosaic.tracking.pose_training.localizer_inference import LocalizerFrame
 
 from tests.helpers import (
+    rename_over_late,
     dot_image,
     make_dataset,
     result_run_root,
@@ -203,3 +206,29 @@ def test_a_feature_frame_range_selects_source_frames(tracked: _Tracked) -> None:
             for frame in selected[1:]
         ]
         assert table[column].iloc[1:].tolist() == pytest.approx(expected), column
+
+
+def test_a_variant_row_records_the_digest_of_the_bytes_it_staged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    _ = write_painted_entry(
+        ds,
+        "s",
+        [(_CLIP_FRAMES, _FPS)],
+        lambda frame: dot_image(_SIZE, _dot(frame)),
+        size=_SIZE,
+    )
+    staged = rename_over_late(monkeypatch, {".mp4"})
+
+    variant = run_op(
+        ds,
+        "preprocess",
+        {"steps": [{"step": "decimate", "every": 3}]},
+        scope=Scope(entries=[("", "s")]),
+    )
+
+    path = media_variant_path(ds, variant, "", "s", "")
+    (row,) = [row for _, row in read_media_variant_index(ds).iterrows()]
+    assert file_digest(path) != staged[path]
+    assert row["output_digest"] == staged[path]

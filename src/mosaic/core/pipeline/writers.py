@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO, ClassVar
 
 import pandas as pd
 import pyarrow.parquet as pq
 
-from ._utils import FeatureMeta, atomic_write
+from ._utils import FeatureMeta, atomic_write, atomic_write_digested
 from .error_kind import ClassifiedError, ErrorKind
 
 if TYPE_CHECKING:
@@ -172,12 +173,13 @@ def write_parquet_atomic(
 ) -> int:
     """Write *df* to *path* as parquet, atomically. Returns the row count.
 
-    **The only sanctioned way to write a parquet anywhere in the toolkit**, and the
-    reason it exists as one function rather than an idiom: this used to be
-    ``df.to_parquet(final_path)`` at eleven independent sites, so a kill mid-write
-    left a half-written file exactly where a whole one belongs. A torn table is
-    worse than an absent one, because every reuse gate in the tracking layer tests
-    for *presence*.
+    **The only sanctioned way to write a parquet anywhere in the toolkit**, with
+    :func:`write_parquet_digested` for a writer that records the digest of what it
+    publishes, and the reason it exists as one function rather than an idiom: this
+    used to be ``df.to_parquet(final_path)`` at eleven independent sites, so a kill
+    mid-write left a half-written file exactly where a whole one belongs. A torn
+    table is worse than an absent one, because every reuse gate in the tracking layer
+    tests for *presence*.
 
     ``atomic_write`` writes a temp file in the destination directory and renames it
     over the target, so the addressed path only ever holds a complete file, and
@@ -193,11 +195,33 @@ def write_parquet_atomic(
     :class:`FileNotFoundError` when the parent is missing. The entry task passes
     it, because a worker must not recreate a run root that a removal deleted.
     """
-    n_rows = len(df)
-    atomic_write(
-        path, lambda p: df.to_parquet(p, index=False), create_parent=create_parent
-    )
-    return n_rows
+    atomic_write(path, _parquet_writer(df), create_parent=create_parent)
+    return len(df)
+
+
+def write_parquet_digested(
+    df: pd.DataFrame, path: Path, *, create_parent: bool = True
+) -> str:
+    """Write *df* to *path* as :func:`write_parquet_atomic` does, and return its digest.
+
+    The digest is that of the staged file's bytes, taken before the rename, so it is
+    the digest of the file this call wrote and not of what a writer that renames over
+    *path* after it leaves there (:func:`~mosaic.core.pipeline._utils.atomic_write_digested`).
+    """
+    return atomic_write_digested(path, _parquet_writer(df), create_parent=create_parent)
+
+
+def _parquet_writer(df: pd.DataFrame) -> Callable[[Path], object]:
+    """The writer of *df* as a parquet into the temp path it is handed.
+
+    Both parquet writers of this module write through it, so the format of a toolkit
+    parquet is set in one place.
+    """
+
+    def write(staged: Path) -> None:
+        df.to_parquet(staged, index=False)
+
+    return write
 
 
 def write_output(
@@ -205,14 +229,15 @@ def write_output(
     df_feat: FeatureOutput,
     *,
     create_parent: bool = True,
-) -> int:
-    """Write feature output to parquet atomically. Returns n_rows written.
+) -> str:
+    """Write feature output to parquet atomically. Returns the digest of its bytes.
 
-    ``create_parent`` is :func:`write_parquet_atomic`'s: the entry task passes
-    ``False`` so that a worker never recreates a deleted run root.
+    The digest is :func:`write_parquet_digested`'s, taken from the staged file before
+    its rename. ``create_parent`` is :func:`write_parquet_atomic`'s: the entry task
+    passes ``False`` so that a worker never recreates a deleted run root.
     """
     df = pd.DataFrame() if df_feat is None else df_feat
-    return write_parquet_atomic(df, meta.out_path, create_parent=create_parent)
+    return write_parquet_digested(df, meta.out_path, create_parent=create_parent)
 
 
 # --- Output validation (cache-hit checks) ---

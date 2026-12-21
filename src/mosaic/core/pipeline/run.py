@@ -71,6 +71,7 @@ from .definitions.store import (
 )
 from .entry_claim import INFLIGHT_REFRESH_SECONDS, held_run_root, renew_run_root_claim
 from .error_kind import ClassifiedError, ErrorKind
+from .file_digest import output_digest_or_blank
 from .identity_scheme import (
     FEATURE_IDENTITY_SCHEME,
     read_identity_scheme,
@@ -4940,6 +4941,16 @@ def _run_feature_impl(
                             n_rows=cached.n_rows,
                             params_hash=params_hash,
                             identity_scheme=FEATURE_IDENTITY_SCHEME,
+                            # Carried with the rest of the row when the prior row
+                            # recorded one, so a file replaced since stays detectable.
+                            # An output no row describes, or one whose row records no
+                            # digest, is measured as it stands.
+                            output_digest=(
+                                prior_tracks.get(
+                                    (meta.group, meta.sequence), RecordedTracksReads()
+                                ).output_digest
+                                or output_digest_or_blank(meta.out_path)
+                            ),
                         )
                     )
                     skip_keys.add(entry_key)
@@ -5217,6 +5228,7 @@ def _run_feature_impl(
                         n_rows=outcome.rows,
                         params_hash=params_hash,
                         identity_scheme=FEATURE_IDENTITY_SCHEME,
+                        output_digest=outcome.output_digest,
                     )
                 )
                 if not in_processes:

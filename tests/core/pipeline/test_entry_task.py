@@ -304,11 +304,11 @@ def _failure(outcome: EntryReport | EntryFailure) -> EntryFailure:
     return outcome
 
 
-def _raise_unpicklable(_meta: FeatureMeta, _output: FeatureOutput, **_: object) -> int:
+def _raise_unpicklable(_meta: FeatureMeta, _output: FeatureOutput, **_: object) -> str:
     raise _Unpicklable("one", "two")
 
 
-def _raise_os_error(_meta: FeatureMeta, _output: FeatureOutput, **_: object) -> int:
+def _raise_os_error(_meta: FeatureMeta, _output: FeatureOutput, **_: object) -> str:
     msg = "No space left on device"
     raise OSError(28, msg)
 

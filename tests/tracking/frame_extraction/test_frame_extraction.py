@@ -390,6 +390,28 @@ def test_a_frames_row_stores_its_video_paths_root_relative(
         assert ds.resolve_path(path).exists(), f"does not resolve: {path}"
 
 
+def test_an_extracted_frame_set_records_the_listing_digest_of_its_directory(
+    scenario_dataset_with_media: Dataset,
+) -> None:
+    """The digest is of each file's relative path and size, which reads no frame."""
+    from mosaic.core.pipeline.file_digest import output_digest
+    from mosaic.tracking import extract_frames
+    from mosaic.tracking.frame_extraction import ExtractFramesParams, list_frame_runs
+
+    ds = scenario_dataset_with_media
+    _ = extract_frames(
+        ds,
+        ExtractFramesParams(n_frames=2, method="uniform"),
+        scope=Scope(entries=[("", "seq_a")]),
+    )
+
+    rows = list_frame_runs(ds, method="uniform")
+    row = rows[rows["sequence"] == "seq_a"].iloc[0]
+    directory = ds.resolve_path(str(row["abs_path"]))
+    assert str(row["output_digest"]) == output_digest(directory)
+    assert str(row["output_digest"])
+
+
 def _spec(*, seq_dir, overwrite: bool, indexed: bool = True):
     """A minimal work spec: only ``seq_dir``, ``overwrite`` and ``indexed`` are read here."""
     from mosaic.tracking.frame_extraction.dataset_runs import _ExtractSpec

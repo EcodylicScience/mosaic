@@ -24,6 +24,7 @@ from mosaic.core.entry import Entry
 from mosaic.core.media.facts_columns import store_facts
 from mosaic.core.media.preprocess import Placement
 from mosaic.core.pipeline import preprocess_index, sequence_index
+from mosaic.core.pipeline.file_digest import file_digest
 from mosaic.core.pipeline.preprocess import PreprocessParams, preprocess_identity
 from mosaic.core.pipeline.preprocess_index import (
     MediaVariantRow,
@@ -114,6 +115,7 @@ def add_media_variant(
         ),
         encoder="libsvtav1",
         consumed_media_composition=composition,
+        output_digest=file_digest(path),
     )
     write_media_variant_row(ds, row)
     return row

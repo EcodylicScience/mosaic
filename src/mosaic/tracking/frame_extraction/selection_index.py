@@ -112,6 +112,11 @@ class FrameSelectionRow(RunIndexRowBase):
     skipped_criteria: str
     body_length_px: str
     params_hash: str
+    output_digest: str = ""
+    """The digest of the selection file's bytes, taken before the file's rename.
+
+    Blank for a row written before the column existed, which is read unchecked.
+    """
 
 
 FRAME_SELECTION_COLUMNS: Final = tuple(
@@ -137,6 +142,7 @@ SELECTION_FAMILY = register_row_family(
     post_commit_module="mosaic.tracking.frame_extraction.selection",
     per_entry=True,
     per_camera=False,
+    output_column="abs_path",
 )
 
 

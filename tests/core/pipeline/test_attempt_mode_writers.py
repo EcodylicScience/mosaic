@@ -33,6 +33,7 @@ from mosaic.core.pipeline.index_commit import (
 from mosaic.core.pipeline.composition import SourceMember, tracks_raw_composition
 from mosaic.core.pipeline.job import JobContext, job_context
 from mosaic.core.pipeline.ops import run_op
+from mosaic.core.pipeline.file_digest import file_digest
 from mosaic.core.pipeline.parquet_reader import values_digest
 from mosaic.core.pipeline.promotion import promote_correction
 from mosaic.core.pipeline.sequence_index import read_sequence_index
@@ -212,6 +213,7 @@ def _write_a_tracks_row(ds: Dataset, group: str, sequence: str) -> None:
                 n_rows=3,
                 carries_tracklets=None,
                 table_digest=values_digest(out),
+                output_digest=file_digest(out),
             )
         ],
     )
