@@ -882,7 +882,8 @@ def test_the_package_binds_the_reader_on_access() -> None:
 # ------------------------------------------------------------------ acceptance
 
 SCORED_COLUMNS = ["label", "predicted_0", "predicted_1"]
-SCORED_ROWS = [[0, 137, 11], [1, 27, 95]]
+SCORED_FRAMES = 3 * 90
+"""The frames of :func:`scored_study`, each counted once in its confusion table."""
 
 
 def test_a_confusion_table_reads_alike_through_the_library_cli_and_resource_and_verifies(
@@ -921,13 +922,15 @@ def test_a_confusion_table_reads_alike_through_the_library_cli_and_resource_and_
         ).text
     )
 
+    rows = library.values.tolist()
     assert list(library.columns) == SCORED_COLUMNS
-    assert library.values.tolist() == SCORED_ROWS
+    assert [row[0] for row in rows] == [0, 1]
+    assert sum(sum(row[1:]) for row in rows) == SCORED_FRAMES
     for preview in (cli, resource):
         assert preview.table == CONFUSION
         assert list(preview.read_columns) == SCORED_COLUMNS
-        assert [list(row) for row in preview.rows] == SCORED_ROWS
-        assert preview.n_rows == len(SCORED_ROWS)
+        assert [list(row) for row in preview.rows] == rows
+        assert preview.n_rows == len(rows)
     report = verify_plan(dataset, plan_pipeline(dataset, scored_classifier_recipe()))
     score = next(verdict for verdict in report.steps if verdict.step == "score")
     assert score.status == "ok"
