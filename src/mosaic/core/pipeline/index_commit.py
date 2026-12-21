@@ -81,6 +81,7 @@ from .generations import (
     AppliedRange,
     GenerationBuild,
     GenerationWriter,
+    IndexFenceUnsupported,
     commit_generation,
     index_is_foreign,
     sidecars_differ,
@@ -183,6 +184,56 @@ SILENT_FILESYSTEMS: Final = frozenset(
 NFS and GPFS are the probed network filesystems. The others are local disks, which
 one host reads and writes.
 """
+
+
+_NETWORK_FILESYSTEMS: Final = frozenset(
+    {"nfs", "nfs4", "gpfs", "cifs", "smb3", "smbfs", "lustre"}
+)
+"""The filesystem types that carry one dataset between hosts.
+
+Only the overlap with :data:`SILENT_FILESYSTEMS` (``nfs``, ``nfs4`` and ``gpfs``)
+changes whether an index is tracked, since a type outside that set is tracked as
+unknown. The other entries name the shared types.
+"""
+
+_LOCAL_DISKS: Final = SILENT_FILESYSTEMS - _NETWORK_FILESYSTEMS
+"""The types in :data:`SILENT_FILESYSTEMS` that one host reads and writes alone."""
+
+
+_unfenced_datasets: set[Path] = set()
+"""The dataset roots whose shared mount refused a generation record, once warned about."""
+
+
+def _mount_is_shared(directory: Path) -> bool:
+    """Whether the mount holding *directory* may be written by another host.
+
+    A type that is not a local disk is shared: a network filesystem, or one nothing
+    is known about, which has no fence of its own. A local disk is not, and nor is a
+    mount that
+    :func:`~mosaic.core.pipeline.index_lock.mount_of` cannot report, as off Linux.
+    Unlike :func:`warn_if_unprobed_mount`, this does not read the warning rule.
+    """
+    mount = mount_of(directory)
+    if mount is None:
+        return False
+    return mount[1] not in _LOCAL_DISKS
+
+
+def _dataset_of_shared_index(path: Path, dataset_dir: Path | None) -> Path | None:
+    """The dataset root that tracks the untracked index *path* on a shared mount.
+
+    The root is *dataset_dir* when it holds *path*, else the nearest ancestor of
+    *path* with a ``.mosaic`` directory. ``None`` when the mount is not shared or
+    no dataset holds the index, which then stays untracked.
+    """
+    if not _mount_is_shared(path.parent):
+        return None
+    if dataset_dir is not None and path.is_relative_to(dataset_dir):
+        return dataset_dir
+    for ancestor in path.parents:
+        if (ancestor / ".mosaic").is_dir():
+            return ancestor
+    return None
 
 
 def rows_batch_from_environment() -> str | None:
@@ -721,27 +772,70 @@ def write_index_file[V](
         with index_lock(path):
             tracked_in = tracked_dataset_dir(OS_VIEW, path, dataset_dir)
             if tracked_in is None:
-                try:
-                    built = build(read_index_frame(path))
-                    frame = built.frame
-                    _write_sidecars(built, path, mutation)
-                    if frame is not None:
-                        _replace_with_frame(path, frame)
-                finally:
-                    if absent:
-                        remove_empty_index(path)
-                return built.value
+                tracked_in = _dataset_of_shared_index(path, dataset_dir)
+            if tracked_in is None:
+                return _write_untracked(path, build, mutation, absent=absent)
             if absent:
                 remove_empty_index(path)
-        return commit_generation(
-            OS_VIEW,
-            tracked_in,
-            path,
-            lambda base: _as_generation(build(base), tracked_in, path, mutation),
-            direct_writer(),
-            rules=SIDECAR_RULES,
-            record_rows=lambda mutations: record_direct(tracked_in, mutations),
-        )
+        try:
+            return commit_generation(
+                OS_VIEW,
+                tracked_in,
+                path,
+                lambda base: _as_generation(build(base), tracked_in, path, mutation),
+                direct_writer(),
+                rules=SIDECAR_RULES,
+                record_rows=lambda mutations: record_direct(tracked_in, mutations),
+            )
+        except IndexFenceUnsupported as unsupported:
+            absent = not path.exists()
+            with index_lock(path):
+                if tracked_dataset_dir(OS_VIEW, path, dataset_dir) is not None:
+                    raise
+                _warn_unfenced(tracked_in, unsupported)
+                return _write_untracked(path, build, mutation, absent=absent)
+
+
+def _write_untracked[V](
+    path: Path,
+    build: Callable[[pd.DataFrame], IndexBuild[V]],
+    mutation: IndexMutation | None,
+    *,
+    absent: bool,
+) -> V:
+    """Replace the untracked index *path* with what *build* returns, under its lock.
+
+    The caller holds the index's lock. An index that was *absent* is absent again
+    when *build* returns no frame or raises.
+    """
+    try:
+        built = build(read_index_frame(path))
+        frame = built.frame
+        _write_sidecars(built, path, mutation)
+        if frame is not None:
+            _replace_with_frame(path, frame)
+    finally:
+        if absent:
+            remove_empty_index(path)
+    return built.value
+
+
+def _warn_unfenced(base_dir: Path, unsupported: IndexFenceUnsupported) -> None:
+    """Warn once for each dataset that its shared mount cannot fence an index.
+
+    The mount refused the hard link of a first generation record, so the dataset's
+    untracked indexes are written as before, with no fence against a late rename.
+    """
+    if base_dir in _unfenced_datasets:
+        return
+    _unfenced_datasets.add(base_dir)
+    warnings.warn(
+        f"{base_dir} is on a shared mount that refuses hard links, so its indexes "
+        f"cannot be tracked and are written without a fence against a late rename "
+        f"from another host. {unsupported}",
+        UserWarning,
+        stacklevel=3,
+    )
 
 
 _before_job: ContextVar[tuple[Path, list[IndexMutation]] | None] = ContextVar(

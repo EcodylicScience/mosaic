@@ -8,8 +8,12 @@ stops commits until ``accept_current`` takes the file as it is.
 
 from __future__ import annotations
 
+import errno
+import os
 import threading
-from collections.abc import Callable, Sequence
+import warnings
+from collections.abc import Callable, Generator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
@@ -31,7 +35,9 @@ from mosaic.core.pipeline.generations import (
     AppliedRange,
     RecordRows,
     SidecarRules,
+    IndexFenceUnsupported,
     content_digest,
+    generation_directory,
     tracked_dataset_dir,
     verified_index_read,
 )
@@ -1426,3 +1432,337 @@ def test_a_forked_child_does_not_wait_on_the_rows_file_lock_its_parent_held(
     index_commit.end_direct_files()
 
     assert not waiting
+
+
+# --- An index on a network mount ----------------------------------------------
+
+NETWORK_FILESYSTEMS: Final = ("nfs", "nfs4", "gpfs", "cifs", "smb3", "smbfs", "lustre")
+"""The types of mount that carry a shared dataset between hosts."""
+
+OTHER_FILESYSTEMS: Final = ("ceph", "fuse.sshfs", "9p", "beegfs")
+"""Types no list names, which a dataset on a shared mount may sit on."""
+
+LOCAL_DISKS: Final = ("ext4", "xfs", "btrfs", "tmpfs", "overlay", "zfs")
+
+
+def _on_mount(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, filesystem: str | None
+) -> None:
+    """Report the mount holding *tmp_path* as *filesystem*, or as one that cannot be read."""
+    held = None if filesystem is None else (str(tmp_path), filesystem)
+
+    def mount_of(_directory: Path) -> tuple[str, str] | None:
+        return held
+
+    monkeypatch.setattr(index_commit, "mount_of", mount_of)
+
+
+def _first_write(tmp_path: Path, index: Path, *, dataset: bool = True) -> None:
+    """Append one row to the absent *index*, naming the dataset or leaving it to be found."""
+    if not dataset:
+        _rows_index(index).append([_row("a")])
+        return
+    rows = _rows_index(index)
+
+    def append(base: pd.DataFrame) -> IndexBuild[None]:
+        return rows.append_build(base, [_row("a")])
+
+    _ = write_index_file(index, append, dataset_dir=tmp_path)
+
+
+@pytest.mark.parametrize("filesystem", [*NETWORK_FILESYSTEMS, *OTHER_FILESYSTEMS])
+def test_the_first_shared_write_on_a_network_mount_tracks_the_index(
+    tmp_path: Path, index: Path, monkeypatch: pytest.MonkeyPatch, filesystem: str
+) -> None:
+    _on_mount(monkeypatch, tmp_path, filesystem)
+
+    _first_write(tmp_path, index)
+
+    records = records_of(tmp_path, index)
+    assert [record["generation"] for record in records] == [0, 1]
+    assert records[0]["base"] == records[0]["digest"] == content_digest(b"")
+    assert records[1]["base"] == records[0]["digest"]
+    assert records[1]["digest"] == content_digest(index.read_bytes())
+    assert _file_keys(index) == ["a"]
+    assert tracked_dataset_dir(OsView(), index, None) == tmp_path
+
+
+def test_a_write_on_a_network_mount_finds_the_dataset_from_the_index(
+    tmp_path: Path, index: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / ".mosaic").mkdir()
+    _on_mount(monkeypatch, tmp_path, "cifs")
+
+    _first_write(tmp_path, index, dataset=False)
+
+    assert [record["generation"] for record in records_of(tmp_path, index)] == [0, 1]
+
+
+def test_a_write_on_a_network_mount_outside_any_dataset_stays_untracked(
+    tmp_path: Path, index: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _on_mount(monkeypatch, tmp_path, "nfs4")
+
+    _first_write(tmp_path, index, dataset=False)
+
+    assert _file_keys(index) == ["a"]
+    assert list(tmp_path.rglob(".mosaic")) == []
+
+
+def test_a_later_write_on_a_network_mount_adds_a_generation_over_the_last(
+    tmp_path: Path, index: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _on_mount(monkeypatch, tmp_path, "cifs")
+    _first_write(tmp_path, index)
+
+    _rows_index(index).append([_row("b")])
+
+    records = records_of(tmp_path, index)
+    assert [record["generation"] for record in records] == [0, 1, 2]
+    assert records[2]["base"] == records[1]["digest"]
+    assert _keys(index) == ["a", "b"]
+
+
+@pytest.mark.parametrize("filesystem", ["nfs", "cifs", "ceph"])
+def test_a_write_that_changes_nothing_on_a_network_mount_makes_no_record(
+    tmp_path: Path, index: Path, monkeypatch: pytest.MonkeyPatch, filesystem: str
+) -> None:
+    _on_mount(monkeypatch, tmp_path, filesystem)
+
+    value = write_index_file(
+        index, lambda _base: IndexBuild(None, "unchanged"), dataset_dir=tmp_path
+    )
+
+    assert value == "unchanged"
+    assert records_of(tmp_path, index) == []
+    assert not index.exists()
+
+
+@pytest.mark.parametrize("filesystem", ["nfs", "cifs", "ceph"])
+def test_a_write_past_the_fence_of_a_network_index_stops_until_the_file_is_accepted(
+    tmp_path: Path, index: Path, monkeypatch: pytest.MonkeyPatch, filesystem: str
+) -> None:
+    _on_mount(monkeypatch, tmp_path, filesystem)
+    _first_write(tmp_path, index)
+    rows = _rows_index(index)
+    rows.append([_row("b")])
+    foreign = foreign_write(index, ["a"], key_row_frame("m"))
+    before = records_of(tmp_path, index)
+
+    with visibility_limit(0):
+        with pytest.raises(IndexGenerationStale) as raised:
+            rows.append([_row("c")])
+
+    assert "writer outside the generation fence" in str(raised.value)
+    assert f"mosaic runs commit -m dataset.yaml --accept-current {INDEX_NAME}" in str(
+        raised.value
+    )
+    assert index.read_bytes() == foreign
+    assert records_of(tmp_path, index) == before
+
+    assert accepted_rows(accept_current(tmp_path, index)) == 1
+    rows.append([_row("c")])
+
+    assert _keys(index) == ["a", "m", "b", "c"]
+
+
+@pytest.mark.parametrize("filesystem", [*LOCAL_DISKS, None])
+def test_a_local_disk_or_an_unreported_mount_leaves_the_index_untracked_and_its_bytes_as_they_were(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, filesystem: str | None
+) -> None:
+    _on_mount(monkeypatch, tmp_path, filesystem)
+    (tmp_path / ".mosaic").mkdir()
+    named = tmp_path / "named" / "index.csv"
+    found = tmp_path / "found" / "index.csv"
+    named.parent.mkdir()
+    found.parent.mkdir()
+    frame = pd.concat([key_row_frame("a"), key_row_frame("b")], ignore_index=True)
+    expected = csv_text(frame).encode("utf-8")
+
+    for path, dataset_dir in ((named, tmp_path), (found, None)):
+        _ = write_index_file(
+            path, lambda _base: IndexBuild(frame, None), dataset_dir=dataset_dir
+        )
+
+        assert path.read_bytes() == expected
+        assert records_of(tmp_path, path) == []
+    assert not (tmp_path / ".mosaic" / "index-generations").exists()
+    assert not (tmp_path / ".mosaic" / "rows").exists()
+    assert sorted(path.name for path in named.parent.iterdir()) == sorted(
+        path.name for path in found.parent.iterdir()
+    )
+
+
+# --- A mount that refuses hard links ------------------------------------------
+
+
+def _refusing_links(monkeypatch: pytest.MonkeyPatch, code: int) -> None:
+    """Make every hard link of this process fail with *code*, as a share without them does."""
+
+    def refuse(_view: OsView, _source: Path, _target: Path) -> None:
+        raise OSError(code, os.strerror(code))
+
+    monkeypatch.setattr(OsView, "link", refuse)
+
+
+@pytest.fixture
+def unfenced_warnings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Start with no dataset that this process warned about."""
+    monkeypatch.setattr(index_commit, "_unfenced_datasets", set[Path]())
+
+
+def _left_behind(tmp_path: Path, index: Path) -> list[str]:
+    """The files under the dataset's generation and rows directories."""
+    found = [
+        path
+        for directory in (
+            generation_directory(tmp_path, index),
+            tmp_path / ".mosaic" / "rows",
+        )
+        if directory.is_dir()
+        for path in directory.rglob("*")
+        if path.is_file()
+    ]
+    return sorted(path.name for path in found)
+
+
+@pytest.mark.parametrize("code", [errno.EPERM, errno.EOPNOTSUPP])
+@pytest.mark.parametrize("filesystem", ["cifs", "nfs", "ceph"])
+@pytest.mark.usefixtures("unfenced_warnings")
+def test_a_network_mount_that_refuses_hard_links_writes_the_index_untracked_with_a_warning(
+    tmp_path: Path,
+    index: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    filesystem: str,
+    code: int,
+) -> None:
+    _on_mount(monkeypatch, tmp_path, filesystem)
+    _refusing_links(monkeypatch, code)
+
+    with pytest.warns(UserWarning, match="hard links") as caught:
+        _first_write(tmp_path, index)
+
+    assert len(caught) == 1
+    assert str(tmp_path) in str(caught[0].message)
+    assert _file_keys(index) == ["a"]
+    assert records_of(tmp_path, index) == []
+    assert _left_behind(tmp_path, index) == []
+    assert [
+        path.name for path in index.parent.iterdir() if path.name.endswith(".tmp")
+    ] == []
+
+
+@pytest.mark.usefixtures("unfenced_warnings")
+def test_a_second_write_on_a_mount_that_refuses_hard_links_lands_the_same_way_without_a_warning(
+    tmp_path: Path, index: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _on_mount(monkeypatch, tmp_path, "cifs")
+    _refusing_links(monkeypatch, errno.EPERM)
+    with pytest.warns(UserWarning, match="hard links"):
+        _first_write(tmp_path, index)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _rows_index(index).append([_row("b")])
+
+    assert _file_keys(index) == ["a", "b"]
+    assert records_of(tmp_path, index) == []
+    assert _left_behind(tmp_path, index) == []
+
+
+@pytest.mark.usefixtures("unfenced_warnings")
+def test_an_index_with_records_on_a_mount_that_refuses_hard_links_still_raises(
+    tmp_path: Path, index: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _on_mount(monkeypatch, tmp_path, "cifs")
+    rows = _tracked_rows(tmp_path, index, "a")
+    before = records_of(tmp_path, index)
+    _refusing_links(monkeypatch, errno.EPERM)
+
+    with pytest.raises(IndexFenceUnsupported):
+        rows.append([_row("b")])
+
+    assert records_of(tmp_path, index) == before
+    assert _file_keys(index) == ["a"]
+
+
+@pytest.mark.usefixtures("unfenced_warnings")
+def test_a_mount_that_refuses_a_later_link_after_record_zero_raises_and_keeps_the_record(
+    tmp_path: Path, index: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _on_mount(monkeypatch, tmp_path, "cifs")
+    real = OsView.link
+    links: list[Path] = []
+
+    def link_once(view: OsView, source: Path, target: Path) -> None:
+        if links:
+            raise OSError(errno.EPERM, os.strerror(errno.EPERM))
+        links.append(target)
+        real(view, source, target)
+
+    monkeypatch.setattr(OsView, "link", link_once)
+
+    with pytest.raises(IndexFenceUnsupported):
+        _first_write(tmp_path, index)
+
+    assert [record["generation"] for record in records_of(tmp_path, index)] == [0]
+
+
+@pytest.mark.usefixtures("unfenced_warnings")
+def test_a_record_that_appears_before_the_fallback_takes_the_lock_stops_the_write(
+    tmp_path: Path, index: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _on_mount(monkeypatch, tmp_path, "cifs")
+    refusing = [True]
+
+    def link(view: OsView, source: Path, target: Path) -> None:
+        if refusing[0]:
+            raise OSError(errno.EPERM, os.strerror(errno.EPERM))
+        target.hardlink_to(source)
+
+    monkeypatch.setattr(OsView, "link", link)
+    real_lock = index_commit.index_lock
+    locks: list[Path] = []
+
+    @contextmanager
+    def lock(path: Path) -> Generator[None]:
+        locks.append(path)
+        if len(locks) == 2:
+            refusing[0] = False
+            _ = commit_over(
+                OsView(),
+                tmp_path,
+                path,
+                lambda _base: GenerationBuild(key_row_frame("x"), None),
+                SteppedClock(),
+            )
+            refusing[0] = True
+        with real_lock(path):
+            yield
+
+    monkeypatch.setattr(index_commit, "index_lock", lock)
+
+    with pytest.raises(IndexFenceUnsupported):
+        _first_write(tmp_path, index)
+
+    assert _file_keys(index) == ["x"]
+    assert [record["generation"] for record in records_of(tmp_path, index)] == [0, 1]
+
+
+@pytest.mark.usefixtures("unfenced_warnings")
+def test_a_fallback_write_that_changes_no_rows_leaves_an_absent_index_absent(
+    tmp_path: Path, index: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _on_mount(monkeypatch, tmp_path, "cifs")
+    _refusing_links(monkeypatch, errno.EPERM)
+    params = params_record(INDEX_NAME, "r", "x")
+
+    with pytest.warns(UserWarning, match="hard links"):
+        _ = write_index_file(
+            index,
+            lambda _base: IndexBuild(None, None, mutations=[params]),
+            dataset_dir=tmp_path,
+        )
+
+    assert not index.exists()
+    assert records_of(tmp_path, index) == []
