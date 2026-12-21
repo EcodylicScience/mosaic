@@ -2548,7 +2548,6 @@ def commit_setup(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Dataset:
     return make_dataset(tmp_path)
 
 
-@pytest.mark.usefixtures("on_a_local_disk")
 def test_a_commit_of_digest_records_alone_runs_the_hook_of_the_family_each_names(
     commit_setup: Dataset,
 ) -> None:
@@ -2573,7 +2572,6 @@ def test_a_commit_of_digest_records_alone_runs_the_hook_of_the_family_each_names
     assert read_index_frame(hooked)["run_id"].tolist() == ["x"]
 
 
-@pytest.mark.usefixtures("on_a_local_disk")
 def test_a_commit_applies_digest_records_and_reports_no_dropped_entry(
     commit_setup: Dataset,
 ) -> None:

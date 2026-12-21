@@ -48,7 +48,6 @@ from mosaic.tracking.common.mint import MintedRun
 from mosaic.tracking.common.scope import TrackerWorkItem, WorkItems
 from mosaic.tracking.trex.dataset_runs import TRexIndexRow
 
-pytestmark = pytest.mark.usefixtures("on_a_local_disk")
 
 UTC = datetime.UTC
 RUN = "r"

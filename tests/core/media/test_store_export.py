@@ -1526,7 +1526,6 @@ def test_the_timer_keeps_the_claim_of_a_silent_export_fresh(
     assert len(_exports(ds)) == 1
 
 
-@pytest.mark.usefixtures("on_a_local_disk")
 def test_an_export_in_a_batch_of_one_is_judged_by_nothing(
     tmp_path: Path,
     make_media_dataset: Callable[[Path], Dataset],

@@ -24,7 +24,6 @@ from mosaic.core.pipeline.refusal import REFUSED_EXIT_CODE
 from mosaic.version import DISTRIBUTION_NAME, installed_version
 from tests.helpers import expected_record_path, make_dataset
 
-pytestmark = pytest.mark.usefixtures("on_a_local_disk")
 
 PAYLOAD: Final = TypeAdapter(dict[str, object])
 TASKS: Final = TypeAdapter(dict[str, list[list[str]]])

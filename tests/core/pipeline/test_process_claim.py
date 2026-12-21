@@ -76,7 +76,6 @@ from tests.helpers import (
     wait_for,
 )
 
-pytestmark = pytest.mark.usefixtures("on_a_local_disk")
 
 HERE: Final = socket.gethostname()
 ELSEWHERE: Final = "node-elsewhere"

@@ -1750,8 +1750,6 @@ SPLIT: Final = f"{ATTEMPT}.s"
 """The batch of a split plan, which no attempt carries as its own name."""
 COMMIT: Final = commit_execution_id(ATTEMPT)
 
-local_disk = pytest.mark.usefixtures("on_a_local_disk")
-
 
 def _variant_pair(ds: Dataset, run_id: str) -> tuple[str, str]:
     """The index and run in which a batch judges the entries of a variant."""
@@ -1759,7 +1757,6 @@ def _variant_pair(ds: Dataset, run_id: str) -> tuple[str, str]:
 
 
 @pytest.mark.media
-@local_disk
 def test_a_run_in_a_batch_of_one_states_its_entries_and_its_variant_pair(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1787,7 +1784,6 @@ def test_a_run_in_a_batch_of_one_states_its_entries_and_its_variant_pair(
 
 
 @pytest.mark.media
-@local_disk
 def test_an_attempt_of_a_split_batch_adopts_the_record_and_declares_its_pair(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1809,7 +1805,6 @@ def test_an_attempt_of_a_split_batch_adopts_the_record_and_declares_its_pair(
 
 
 @pytest.mark.media
-@local_disk
 def test_a_run_killed_before_any_row_is_judged_by_its_declared_pair(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

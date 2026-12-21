@@ -42,7 +42,6 @@ from tests.helpers import (
     write_commit_log,
 )
 
-pytestmark = pytest.mark.usefixtures("on_a_local_disk")
 
 RUNNER: Final = CliRunner()
 PAYLOAD: Final = TypeAdapter(dict[str, object])

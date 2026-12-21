@@ -46,7 +46,6 @@ from tests.helpers import (
     write_run_log,
 )
 
-pytestmark = pytest.mark.usefixtures("on_a_local_disk")
 
 STORAGE: Final = "speed-angvel__from__tracks"
 VARIANT: Final = "convert-trex.0.2-1111111111"

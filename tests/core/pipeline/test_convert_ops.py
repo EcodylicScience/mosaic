@@ -1730,7 +1730,6 @@ def _commit_both_attempts(ds: Dataset, monkeypatch: pytest.MonkeyPatch) -> None:
     assert ran.outcome.status == "finished"
 
 
-@pytest.mark.usefixtures("on_a_local_disk")
 @pytest.mark.parametrize("mode", _CONCURRENT_MODES, ids=lambda mode: mode.name)
 def test_two_scoped_attempts_of_one_variant_over_disjoint_entries_both_convert(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: RunMode
@@ -1761,7 +1760,6 @@ def test_two_scoped_attempts_of_one_variant_over_disjoint_entries_both_convert(
     assert staged_files(ds) == []
 
 
-@pytest.mark.usefixtures("on_a_local_disk")
 @pytest.mark.parametrize("mode", _CONCURRENT_MODES, ids=lambda mode: mode.name)
 def test_a_merged_trex_import_beside_a_scoped_conversion_of_the_variant_publishes_every_table(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: RunMode

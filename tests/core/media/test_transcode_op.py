@@ -1166,7 +1166,6 @@ def test_an_unset_encoder_is_not_a_hash_term() -> None:
     assert named != base, "an encoder that was actually chosen is a different recipe"
 
 
-@pytest.mark.usefixtures("on_a_local_disk")
 def test_a_transcode_in_a_batch_of_one_is_judged_by_nothing(
     tmp_path: Path,
     make_media_dataset: Callable[[Path], Dataset],

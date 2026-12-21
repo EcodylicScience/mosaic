@@ -1211,7 +1211,6 @@ def test_the_timer_keeps_the_claim_of_a_silent_join_fresh(
     assert _joined_destination(ds).is_file()
 
 
-@pytest.mark.usefixtures("on_a_local_disk")
 def test_a_join_in_a_batch_of_one_is_judged_by_nothing(
     ds: Dataset, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -1569,15 +1569,12 @@ SPLIT: Final = f"{ATTEMPT}.s"
 COMMIT: Final = commit_execution_id(ATTEMPT)
 S9: Final[Entry] = ("g", "s9")
 
-local_disk = pytest.mark.usefixtures("on_a_local_disk")
-
 
 def _selection_pair(ds: Dataset, run_id: str) -> tuple[str, str]:
     """The index and run in which a batch judges the entries of a selection."""
     return (index_from_root(ds.base_dir, selection_index_path(ds)), run_id)
 
 
-@local_disk
 def test_a_run_in_a_batch_of_one_states_its_entries_and_its_selection_pair(
     ds: Dataset, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1600,7 +1597,6 @@ def test_a_run_in_a_batch_of_one_states_its_entries_and_its_selection_pair(
     }
 
 
-@local_disk
 def test_an_entry_the_variant_has_no_row_for_ends_with_no_input_and_is_not_dropped(
     ds: Dataset, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1619,7 +1615,6 @@ def test_an_entry_the_variant_has_no_row_for_ends_with_no_input_and_is_not_dropp
     assert (state.status, state.entries_dropped) == ("committed", ())
 
 
-@local_disk
 def test_an_entry_whose_selection_is_empty_still_owes_the_row_it_writes(
     ds: Dataset, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1644,7 +1639,6 @@ def test_an_entry_whose_selection_is_empty_still_owes_the_row_it_writes(
     assert (state.status, state.entries_dropped) == ("committed", ())
 
 
-@local_disk
 def test_a_kill_after_an_empty_selection_is_written_and_before_its_row_is_recorded(
     ds: Dataset, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1674,7 +1668,6 @@ def test_a_kill_after_an_empty_selection_is_written_and_before_its_row_is_record
     )
 
 
-@local_disk
 def test_an_attempt_of_a_split_batch_adopts_the_record_and_declares_its_pair(
     ds: Dataset, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1692,7 +1685,6 @@ def test_an_attempt_of_a_split_batch_adopts_the_record_and_declares_its_pair(
     assert (ran.outcome.status, ran.outcome.entries_dropped) == ("finished", ())
 
 
-@local_disk
 def test_an_entry_the_record_lacks_is_still_selected(
     ds: Dataset, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1707,7 +1699,6 @@ def test_an_entry_the_record_lacks_is_still_selected(
     }
 
 
-@local_disk
 def test_a_selection_killed_before_any_row_reports_each_entry_it_never_reached(
     ds: Dataset, monkeypatch: pytest.MonkeyPatch
 ) -> None:

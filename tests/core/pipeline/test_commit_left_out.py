@@ -52,7 +52,6 @@ from tests.helpers import (
     write_attempt,
 )
 
-pytestmark = pytest.mark.usefixtures("on_a_local_disk")
 
 COMMIT: Final = derived_execution_id(BATCH, "commit", 1)
 PAYLOAD: Final = TypeAdapter(dict[str, object])

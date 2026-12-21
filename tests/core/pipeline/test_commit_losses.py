@@ -104,7 +104,6 @@ from tests.helpers import (
     write_cameras,
 )
 
-pytestmark = pytest.mark.usefixtures("on_a_local_disk")
 
 OTHER_BATCH: Final = "array-9002"
 DEAD_WRITER_AGE: Final = 10_000.0

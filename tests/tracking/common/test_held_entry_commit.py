@@ -36,7 +36,6 @@ from tests.helpers import (
     write_run_log,
 )
 
-pytestmark = pytest.mark.usefixtures("on_a_local_disk")
 
 BATCH = "array-4711"
 RUN_ID = "trex.0.1-0123456789"

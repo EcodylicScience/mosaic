@@ -44,7 +44,6 @@ from tests.helpers import (
     write_attempt,
 )
 
-pytestmark = pytest.mark.usefixtures("on_a_local_disk")
 
 LIMIT: Final = 30.0
 RUN: Final = "r1"

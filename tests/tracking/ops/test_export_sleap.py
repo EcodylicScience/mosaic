@@ -695,7 +695,6 @@ def test_a_model_without_a_declared_stride_is_not_judged(
     assert len(fake.exported) == 1
 
 
-@pytest.mark.usefixtures("on_a_local_disk")
 def test_an_export_in_a_batch_of_one_is_judged_by_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

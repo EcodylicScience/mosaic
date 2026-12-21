@@ -30,9 +30,12 @@ produces conflicted copies with no error.
 **An NFS client may still read an older index.** Excluding the other hosts is
 not enough there either. A client can read an index another host replaced by
 rename as the version it knew before, through its lookup cache, and a writer
-that holds the lock then writes back without the other host's rows. Nothing
-detects it. Concurrent writers on several NFS clients are therefore not safe,
-under a lock that is held correctly. GPFS serialized the writers of 20 hosts
+that holds the lock then writes back without the other host's rows. On an
+untracked index nothing detects it, and concurrent writers on several NFS
+clients are therefore not safe there, under a lock that is held correctly. The
+generation fence (``generations.py``) builds on no base older than the latest
+record, and a shared-mode index on a network mount is tracked at its first
+write (``index_commit.py``). GPFS serialized the writers of 20 hosts
 without loss in a test, and NFS did not.
 
 **A record lock belongs to the process, and four answers follow.**

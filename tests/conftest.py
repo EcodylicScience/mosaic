@@ -358,20 +358,14 @@ def no_pending_index_records() -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def no_mount_table_unless_a_test_reads_one(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Read no mount table, so no test depends on the filesystem of its temporary directory.
+    """Read no mount table (``mount_of`` reports none).
 
-    A shared mount changes how an index is written, and the type of the disk that
-    holds pytest's temporary directory differs by host. A test that needs a mount
-    patches ``mount_of`` of ``index_commit`` or the table that ``index_lock`` reads,
-    and its patch replaces this one. A child process that a test starts does not see
-    the patch.
+    No test then depends on the filesystem of its temporary directory. A shared mount
+    changes how an index is written, and the type of the disk that holds pytest's
+    temporary directory differs by host. A test that needs a mount patches ``mount_of``
+    of ``index_commit`` or the table that ``index_lock`` reads, and its patch replaces
+    this one. A child process that a test starts does not see the patch.
     """
-    read_mounts_as_local(monkeypatch)
-
-
-@pytest.fixture
-def on_a_local_disk(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Read every mount as unknown, which no mount rule warns for."""
     read_mounts_as_local(monkeypatch)
 
 

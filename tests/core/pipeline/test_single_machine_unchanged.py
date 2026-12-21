@@ -35,9 +35,6 @@ TRACKED_DIRECTORIES: Final = ("rows", "index-generations")
 """The directories of ``.mosaic/`` that only tracked indexes and attempt mode create."""
 
 
-pytestmark = pytest.mark.usefixtures("on_a_local_disk")
-
-
 def _tracked_state(ds: Dataset) -> list[str]:
     """The directories of ``.mosaic/`` that tracked indexes and attempt mode create."""
     return [

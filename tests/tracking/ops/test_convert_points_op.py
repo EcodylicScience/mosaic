@@ -305,7 +305,6 @@ def test_a_committed_attempt_leaves_the_files_and_rows_of_a_shared_run(
 ATTEMPT: Final = execution_id(95)
 
 
-@pytest.mark.usefixtures("on_a_local_disk")
 def test_a_run_in_a_batch_of_one_is_judged_by_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

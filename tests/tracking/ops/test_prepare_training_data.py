@@ -2920,7 +2920,6 @@ def test_a_model_prepared_without_a_hold_out_reports_none(
 ATTEMPT = execution_id(95)
 
 
-@pytest.mark.usefixtures("on_a_local_disk")
 def test_a_run_in_a_batch_of_one_is_judged_by_nothing(
     world: tuple[Dataset, Dataset, Dataset], monkeypatch: pytest.MonkeyPatch
 ) -> None:

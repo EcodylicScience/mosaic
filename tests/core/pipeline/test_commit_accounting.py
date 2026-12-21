@@ -62,7 +62,6 @@ from tests.helpers import (
     write_run_log,
 )
 
-pytestmark = pytest.mark.usefixtures("on_a_local_disk")
 
 OTHER_BATCH: Final = "array-9002"
 OTHER_INDEX: Final = "features/other/index.csv"

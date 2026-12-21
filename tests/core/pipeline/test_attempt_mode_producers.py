@@ -105,9 +105,6 @@ BATCH: Final = "array-171"
 ENTRIES: Final = {"train__s1": True, "train__s2": True}
 
 
-pytestmark = pytest.mark.usefixtures("on_a_local_disk")
-
-
 # --- A producer that writes one row at the end of its run -------------------------------
 
 

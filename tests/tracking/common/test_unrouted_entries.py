@@ -225,7 +225,6 @@ def test_a_run_tracks_the_routable_entry_and_loses_the_other(
     assert snapshot["entries_written"] == 1
 
 
-@pytest.mark.usefixtures("on_a_local_disk")
 def test_a_batch_of_one_states_an_unroutable_entry_and_accounts_for_it_by_its_error(
     mixed: Dataset,
     tracker: Tracker,
@@ -245,7 +244,6 @@ def test_a_batch_of_one_states_an_unroutable_entry_and_accounts_for_it_by_its_er
     forget_pending()
 
 
-@pytest.mark.usefixtures("on_a_local_disk")
 def test_a_batch_of_one_that_publishes_no_tracks_drops_nothing(
     mixed: Dataset,
     tracker: Tracker,

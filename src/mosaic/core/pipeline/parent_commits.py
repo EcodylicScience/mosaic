@@ -63,6 +63,7 @@ from typing import TYPE_CHECKING, Final
 from mosaic.core.entry import entry_label
 from mosaic.core.narrowing import is_object_list
 from mosaic.runlog import (
+    OUTPUT_REPLACED,
     DroppedEntry,
     commit_execution_id,
     commit_state_of_records,
@@ -120,9 +121,6 @@ AFTER_BATCHES_VARIABLE: Final = "MOSAIC_AFTER_BATCHES"
 
 UNACCOUNTED: Final = "unaccounted"
 """The reason of an expected entry that its parent's commit did not account for."""
-
-_OUTPUT_REPLACED: Final = "output_replaced"
-"""The reason of a fenced entry whose output matches the digest of none of its rows."""
 
 _LISTED: Final = 20
 """How many unaccounted entries a child names on standard error."""
@@ -483,17 +481,22 @@ class _Listed:
         return entry in self._without_index
 
 
+def _named_labels(labels: Sequence[str]) -> str:
+    """The first :data:`_LISTED` of *labels* for a message, then how many more there are."""
+    shown = ", ".join(labels[:_LISTED])
+    more = f" and {len(labels) - _LISTED} more" if len(labels) > _LISTED else ""
+    return f"{shown}{more}"
+
+
 def _report_unaccounted(batch: str, lost: Sequence[DroppedEntry]) -> None:
     """Say on standard error which expected entries the commit of *batch* missed."""
     if not lost:
         return
     labels = sorted({entry_label(item.entry) for item in lost})
-    shown = ", ".join(labels[:_LISTED])
-    more = f" and {len(labels) - _LISTED} more" if len(labels) > _LISTED else ""
     print(
         f"[mosaic] the commit of batch {batch} did not account for {len(labels)} "
         f"expected entries ({UNACCOUNTED}): it rowed, listed and recorded none of "
-        f"them. They are read as dropped: {shown}{more}.",
+        f"them. They are read as dropped: {_named_labels(labels)}.",
         file=sys.stderr,
     )
 
@@ -521,9 +524,11 @@ def _fenced_of_records(records: Sequence[Mapping[str, object]]) -> tuple[_Fenced
         if not is_object_list(named):
             continue
         entry = tuple(name for name in named if isinstance(name, str))
-        if len(entry) != len(named):
+        index = record_text(item, "index")
+        run_id = record_text(item, "run_id")
+        if len(entry) != len(named) or not (index and run_id and entry):
             continue
-        found.append((record_text(item, "index"), record_text(item, "run_id"), entry))
+        found.append((index, run_id, entry))
     return tuple(found)
 
 
@@ -554,7 +559,7 @@ def _output_checks(
         if family is None or family.output_column is None:
             unchecked.setdefault(index, []).append(entry_label(entry))
             continue
-        report = DroppedEntry(index, run_id, entry, _OUTPUT_REPLACED)
+        report = DroppedEntry(index, run_id, entry, OUTPUT_REPLACED)
         rows = entry_rows(frame, run_id, entry)
         for stored, digest in zip(
             rows[family.output_column], rows["output_digest"], strict=True
@@ -606,12 +611,10 @@ def _replaced_outputs(
 def _report_unchecked(unchecked: Mapping[str, Sequence[str]]) -> None:
     """Say on standard error which fenced entries sit in an index that has no output family."""
     for index, labels in sorted(unchecked.items()):
-        shown = ", ".join(labels[:_LISTED])
-        more = f" and {len(labels) - _LISTED} more" if len(labels) > _LISTED else ""
         print(
             f"[mosaic] {len(labels)} fenced entries of {index} are not checked: the "
             f"columns of the index match no row family with an output, so its row "
-            f"digests cannot be compared with the outputs ({shown}{more}).",
+            f"digests cannot be compared with the outputs ({_named_labels(labels)}).",
             file=sys.stderr,
         )
 
@@ -621,12 +624,10 @@ def _report_replaced(replaced: Sequence[DroppedEntry]) -> None:
     if not replaced:
         return
     labels = sorted({entry_label(item.entry) for item in replaced})
-    shown = ", ".join(labels[:_LISTED])
-    more = f" and {len(labels) - _LISTED} more" if len(labels) > _LISTED else ""
     print(
         f"[mosaic] the output of {len(labels)} fenced entries no longer matches the "
-        f"digest its row records ({_OUTPUT_REPLACED}): another writer replaced it "
-        f"after the commit. They are read as dropped: {shown}{more}.",
+        f"digest its row records ({OUTPUT_REPLACED}): another writer replaced it "
+        f"after the commit. They are read as dropped: {_named_labels(labels)}.",
         file=sys.stderr,
     )
 

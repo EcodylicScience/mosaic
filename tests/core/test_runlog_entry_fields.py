@@ -52,7 +52,6 @@ from tests.helpers import (
     write_run_log,
 )
 
-pytestmark = pytest.mark.usefixtures("on_a_local_disk")
 
 ATTEMPT: Final = execution_id(61)
 OTHER_BATCH: Final = "array-9001"

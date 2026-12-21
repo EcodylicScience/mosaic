@@ -104,6 +104,7 @@ __all__ = [
     "LIVENESS_INTERVAL_SECONDS",
     "LIVENESS_STALE_INTERVALS",
     "MTIME_TOLERANCE_SECONDS",
+    "OUTPUT_REPLACED",
     "AttemptLiveness",
     "AttemptOutcome",
     "BatchCommitState",
@@ -2495,6 +2496,10 @@ type CommitStatus = Literal["pending", "committed", "failed", "given_up"]
 ``committed`` is a commit that finished, ``failed`` one that ended without finishing
 and is to be placed again, and ``given_up`` one that the gate will place no more.
 """
+
+
+OUTPUT_REPLACED: Final = "output_replaced"
+"""The reason of a fenced entry whose output matches the digest of none of its rows."""
 
 
 @dataclass(frozen=True, slots=True)

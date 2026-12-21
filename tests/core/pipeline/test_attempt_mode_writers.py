@@ -81,7 +81,6 @@ from tests.helpers import (
     write_trex_npz,
 )
 
-pytestmark = pytest.mark.usefixtures("on_a_local_disk")
 
 BATCH = "array-103"
 FEATURE_RUN = "0.1-aaaaaaaaaa"

@@ -85,12 +85,13 @@ are in `graph/AGENTS.md`.
   (`fcntl.lockf`) over the whole sidecar. It serializes writers across machines where
   the filesystem sends locks to its server, and GPFS did so for 20 hosts in a test. It
   does not make an NFS client read the latest index: a client can read an index another
-  host replaced as its older version and drop that host's rows without an error, so
-  concurrent shared-mode writers on several NFS clients are not safe (attempt mode,
-  below, is the path for several hosts). A CIFS client that caches loses what other
-  machines wrote in the same way, so every write under `index_lock` on a Linux CIFS
-  mount without `actimeo=0,closetimeo=0` raises `IndexLockUnsupported`. The check is
-  `refuse_caching_mount`, called at the top of `index_lock`, so the manifest, the
+  host replaced as its older version and drop that host's rows, without an error on an
+  untracked index, so concurrent shared-mode writers on several NFS clients are not safe
+  (attempt mode, below, is the path for several hosts). A shared-mode index on a network
+  mount is tracked at its first write (below). A CIFS client that caches loses what
+  other machines wrote in the same way, so every write under `index_lock` on a Linux
+  CIFS mount without `actimeo=0,closetimeo=0` raises `IndexLockUnsupported`. The check
+  is `refuse_caching_mount`, called at the top of `index_lock`, so the manifest, the
   selections, the definitions store, graph submit, the driver-lease takeover, the
   select-frames params and the arena layout files refuse as an index write does, and a
   refusal creates no lock file and no directory (a writer that makes a directory or
@@ -106,8 +107,8 @@ are in `graph/AGENTS.md`.
   without a digest passes no exemption. `MOSAIC_ALLOW_CACHING_MOUNT=1`
   (`ALLOW_CACHING_MOUNT_VARIABLE`), read at each write and stored nowhere, turns the
   refusal into a `CachingMountWarning` once for each mount in a process, for a dataset
-  that one machine alone writes; any other value refuses. The message
-  names `closetimeo` in the remount only when the mount shows that option
+  that one machine alone writes; any other value refuses. The message names `closetimeo`
+  in the remount only when the mount shows that option
   (`tests/core/pipeline/test_index_lock_caching_mount.py`,
   `test_caching_mount_writers.py`). A CIFS client that caches also fails the open of a
   replaced file with `EINVAL`, which the fence and the verified readers read as an

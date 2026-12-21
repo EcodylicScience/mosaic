@@ -40,7 +40,6 @@ from tests.helpers import (
     write_attempt,
 )
 
-pytestmark = pytest.mark.usefixtures("on_a_local_disk")
 
 WRITER: Final = "mosaic-queue 0.8.0"
 TASKS: Final = {

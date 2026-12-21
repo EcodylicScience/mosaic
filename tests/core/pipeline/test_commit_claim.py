@@ -53,7 +53,6 @@ from tests.helpers import (
     write_run_log,
 )
 
-pytestmark = pytest.mark.usefixtures("on_a_local_disk")
 
 HERE: Final = socket.gethostname()
 ELSEWHERE: Final = "node-elsewhere"

@@ -34,7 +34,6 @@ from tests.helpers import (
     run_child,
 )
 
-pytestmark = pytest.mark.usefixtures("on_a_local_disk")
 
 BATCH: Final = "array-41"
 RUN_ID: Final = "trex.0.1-0123456789"

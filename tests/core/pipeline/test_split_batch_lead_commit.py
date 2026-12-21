@@ -38,7 +38,6 @@ from tests.helpers import (
     make_dataset,
 )
 
-pytestmark = pytest.mark.usefixtures("on_a_local_disk")
 
 LEAD: Final = execution_id(1)
 OTHER: Final = execution_id(2)

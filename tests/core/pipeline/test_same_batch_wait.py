@@ -30,7 +30,6 @@ from mosaic.core.pipeline.visibility import visibility_limit
 from mosaic.runlog import LIVENESS_STALE_INTERVALS
 from tests.helpers import enter_attempt_mode, logged_events, make_dataset, write_run_log
 
-pytestmark = pytest.mark.usefixtures("on_a_local_disk")
 
 UTC = datetime.UTC
 BATCH = "array-9"

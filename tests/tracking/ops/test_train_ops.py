@@ -318,7 +318,6 @@ def test_a_request_that_states_its_augmentation_keeps_its_run_id(
     assert train_run_id(kind, OPS[kind].version, params, "deadbeefcafe", "") == run_id
 
 
-@pytest.mark.usefixtures("on_a_local_disk")
 def test_a_pose_training_in_a_batch_of_one_is_judged_by_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -338,7 +337,6 @@ def test_a_pose_training_in_a_batch_of_one_is_judged_by_nothing(
     assert_judged_by_nothing(ds.base_dir, ATTEMPT)
 
 
-@pytest.mark.usefixtures("on_a_local_disk")
 def test_a_points_training_in_a_batch_of_one_is_judged_by_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -358,7 +356,6 @@ def test_a_points_training_in_a_batch_of_one_is_judged_by_nothing(
     assert_judged_by_nothing(ds.base_dir, ATTEMPT)
 
 
-@pytest.mark.usefixtures("on_a_local_disk")
 def test_a_localizer_training_in_a_batch_of_one_is_judged_by_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

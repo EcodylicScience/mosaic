@@ -4643,7 +4643,6 @@ def test_the_sleap_idle_timeout_description_covers_the_evaluation_pass() -> None
     assert "without printing" in description
 
 
-@pytest.mark.usefixtures("on_a_local_disk")
 def test_a_training_in_a_batch_of_one_is_judged_by_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

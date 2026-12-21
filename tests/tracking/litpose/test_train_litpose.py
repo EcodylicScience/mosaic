@@ -841,7 +841,6 @@ def test_the_default_backbone_launches_with_the_variable_unset(
     assert len(launch.launches.argv) == 1
 
 
-@pytest.mark.usefixtures("on_a_local_disk")
 def test_a_training_in_a_batch_of_one_is_judged_by_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

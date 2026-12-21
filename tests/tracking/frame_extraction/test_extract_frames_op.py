@@ -1547,8 +1547,6 @@ LEFT = ("", "rig", "left")
 RIGHT = ("", "rig", "right")
 SOLO = ("", "solo")
 
-local_disk = pytest.mark.usefixtures("on_a_local_disk")
-
 
 def _frames_pair(dataset: Dataset, run_id: str) -> tuple[str, str]:
     """The index and run in which a batch judges the cameras of a uniform run."""
@@ -1558,7 +1556,6 @@ def _frames_pair(dataset: Dataset, run_id: str) -> tuple[str, str]:
     )
 
 
-@local_disk
 def test_a_run_in_a_batch_of_one_states_its_cameras_and_its_frames_pair(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1587,7 +1584,6 @@ def test_a_run_in_a_batch_of_one_states_its_cameras_and_its_frames_pair(
     }
 
 
-@local_disk
 def test_a_camera_another_batch_holds_reads_held_in_the_commit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1610,7 +1606,6 @@ def test_a_camera_another_batch_holds_reads_held_in_the_commit(
     assert state.entries_dropped == (DroppedEntry(index, run_id, RIGHT, "held"),)
 
 
-@local_disk
 @pytest.mark.parametrize("workers", [1, 3], ids=["in-line", "pooled"])
 def test_a_camera_that_extracts_no_frame_still_owes_the_row_it_writes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workers: int
@@ -1634,7 +1629,6 @@ def test_a_camera_that_extracts_no_frame_still_owes_the_row_it_writes(
     assert (state.status, state.entries_dropped) == ("committed", ())
 
 
-@local_disk
 def test_a_kill_after_an_empty_extraction_is_written_and_before_its_row_is_recorded(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1666,7 +1660,6 @@ def test_a_kill_after_an_empty_extraction_is_written_and_before_its_row_is_recor
     }
 
 
-@local_disk
 def test_an_attempt_of_a_split_batch_adopts_the_record_and_declares_its_pair(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1688,7 +1681,6 @@ def test_an_attempt_of_a_split_batch_adopts_the_record_and_declares_its_pair(
     assert (ran.outcome.status, ran.outcome.entries_dropped) == ("finished", ())
 
 
-@local_disk
 def test_a_camera_the_record_lacks_is_still_extracted(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1706,7 +1698,6 @@ def test_a_camera_the_record_lacks_is_still_extracted(
     }
 
 
-@local_disk
 def test_an_extraction_killed_before_any_row_is_judged_camera_by_camera(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

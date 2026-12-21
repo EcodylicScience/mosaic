@@ -2053,15 +2053,12 @@ SPLIT: Final = f"{ATTEMPT}.s"
 COMMIT: Final = commit_execution_id(ATTEMPT)
 OTHER: Final[Entry] = ("", "other")
 
-local_disk = pytest.mark.usefixtures("on_a_local_disk")
-
 
 def _predictions_pair(ds: Dataset, run_id: str) -> tuple[str, str]:
     """The index and run in which a batch judges the cameras of a prediction run."""
     return (index_from_root(ds.base_dir, prediction_index_path(ds, KIND)), run_id)
 
 
-@local_disk
 def test_a_run_in_a_batch_of_one_states_its_entries_and_its_predictions_pair(
     ds: Dataset, fake_pose: FakeAdapter, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2085,7 +2082,6 @@ def test_a_run_in_a_batch_of_one_states_its_entries_and_its_predictions_pair(
     }
 
 
-@local_disk
 def test_a_scoped_entry_the_extraction_lacks_ends_with_no_input(
     ds: Dataset, fake_pose: FakeAdapter, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2103,7 +2099,6 @@ def test_a_scoped_entry_the_extraction_lacks_ends_with_no_input(
     assert (state.status, state.entries_dropped) == ("committed", ())
 
 
-@local_disk
 def test_a_camera_the_media_lists_and_the_extraction_lacks_is_owed_no_row(
     ds: Dataset, fake_pose: FakeAdapter, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2123,7 +2118,6 @@ def test_a_camera_the_media_lists_and_the_extraction_lacks_is_owed_no_row(
     assert (state.status, state.entries_dropped) == ("committed", ())
 
 
-@local_disk
 def test_an_attempt_of_a_split_batch_adopts_the_record_and_declares_its_pair(
     ds: Dataset, fake_pose: FakeAdapter, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2141,7 +2135,6 @@ def test_an_attempt_of_a_split_batch_adopts_the_record_and_declares_its_pair(
     assert (ran.outcome.status, ran.outcome.entries_dropped) == ("finished", ())
 
 
-@local_disk
 def test_an_entry_the_record_lacks_is_still_predicted(
     ds: Dataset, fake_pose: FakeAdapter, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2153,7 +2146,6 @@ def test_an_entry_the_record_lacks_is_still_predicted(
     assert rowed_entries(ds.base_dir, ATTEMPT) == {"s1": True, "s2": True}
 
 
-@local_disk
 def test_a_run_killed_before_any_row_is_judged_by_its_declared_pair_camera_by_camera(
     ds: Dataset, fake_pose: FakeAdapter, monkeypatch: pytest.MonkeyPatch
 ) -> None:

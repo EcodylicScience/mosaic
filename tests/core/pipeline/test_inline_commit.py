@@ -105,7 +105,6 @@ from tests.helpers import (
     write_attempt,
 )
 
-pytestmark = pytest.mark.usefixtures("on_a_local_disk")
 
 ATTEMPT: Final = execution_id(42)
 LATER: Final = execution_id(43)

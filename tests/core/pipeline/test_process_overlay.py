@@ -59,7 +59,6 @@ from tests.helpers import (
     track_table,
 )
 
-pytestmark = pytest.mark.usefixtures("on_a_local_disk")
 
 BATCH = "array-91"
 FEATURE_RUN = "0.1-aaaaaaaaaa"

@@ -62,7 +62,6 @@ from tests.helpers import (
     write_driver_lease,
 )
 
-pytestmark = pytest.mark.usefixtures("on_a_local_disk")
 
 BATCH: Final = "array-4001"
 REQUEST: Final = "01J00000000000000000000001"

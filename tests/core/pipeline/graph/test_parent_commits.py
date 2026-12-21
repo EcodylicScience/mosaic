@@ -92,7 +92,6 @@ from tests.helpers import (
     write_commit_log,
 )
 
-pytestmark = pytest.mark.usefixtures("on_a_local_disk")
 
 LIMIT: Final = 30.0
 BATCH_ONE: Final = "array-7001"

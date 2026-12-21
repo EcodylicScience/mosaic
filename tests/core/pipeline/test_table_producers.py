@@ -78,7 +78,6 @@ from tests.helpers import (
 
 register_ops()
 
-pytestmark = pytest.mark.usefixtures("on_a_local_disk")
 
 ATTEMPT: Final = execution_id(71)
 SPLIT: Final = f"{ATTEMPT}.s"

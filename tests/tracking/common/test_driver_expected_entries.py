@@ -50,7 +50,6 @@ from tests.helpers import (
     track_table,
 )
 
-pytestmark = pytest.mark.usefixtures("on_a_local_disk")
 
 ATTEMPT: Final = execution_id(81)
 SPLIT: Final = f"{ATTEMPT}.s"

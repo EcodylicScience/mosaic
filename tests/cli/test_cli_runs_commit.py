@@ -60,7 +60,6 @@ from tests.helpers import (
     write_process,
 )
 
-pytestmark = pytest.mark.usefixtures("on_a_local_disk")
 
 PAYLOAD: Final = TypeAdapter(dict[str, object])
 COMMIT: Final = derived_execution_id(BATCH, "commit", 1)

@@ -66,7 +66,6 @@ from tests.helpers import (
 )
 from tests.helpers import FENCED_INDEX as INDEX
 
-pytestmark = pytest.mark.usefixtures("on_a_local_disk")
 
 LIMIT: Final = 30.0
 TAKEN: Final = b"the output the row records"
@@ -237,6 +236,17 @@ def test_a_fenced_entry_outside_the_childs_scope_is_not_read(ds: Dataset) -> Non
     assert check(ds, SteppedClock(), scope=Scope(entries=[S2])) == (replaced(S2),)
 
 
+def list_items_as_fenced(ds: Dataset, items: list[dict[str, object]]) -> None:
+    """Make *items* the ``fenced`` list of the commit's terminal event."""
+    log = run_log_path(ds.base_dir, commit_execution_id(BATCH))
+    lines = log.read_text().splitlines()
+    last = max(number for number, line in enumerate(lines) if '"finished"' in line)
+    record = json.loads(lines[last])
+    record["fenced"] = items
+    lines[last] = json.dumps(record)
+    _ = log.write_text("\n".join(lines) + "\n")
+
+
 def list_as_fenced(ds: Dataset, entry: Entry, *, index: str = INDEX) -> None:
     """Add *entry* to the entries the commit's terminal event lists as fenced.
 
@@ -244,13 +254,7 @@ def list_as_fenced(ds: Dataset, entry: Entry, *, index: str = INDEX) -> None:
     is written by hand: a row from before digests were recorded, in an entry that a
     later commit of another batch fenced.
     """
-    log = run_log_path(ds.base_dir, commit_execution_id(BATCH))
-    lines = log.read_text().splitlines()
-    last = max(number for number, line in enumerate(lines) if '"finished"' in line)
-    record = json.loads(lines[last])
-    record["fenced"] = [{"index": index, "run_id": "r", "entry": list(entry)}]
-    lines[last] = json.dumps(record)
-    _ = log.write_text("\n".join(lines) + "\n")
+    list_items_as_fenced(ds, [{"index": index, "run_id": "r", "entry": list(entry)}])
 
 
 def test_an_entry_the_terminal_event_lists_is_checked_whatever_marked_it(
@@ -261,6 +265,52 @@ def test_an_entry_the_terminal_event_lists_is_checked_whatever_marked_it(
     replace_late(directories[S1])
 
     assert check(ds, SteppedClock()) == (replaced(S1),)
+
+
+def recording_paths[**Arguments](
+    verify: Callable[Concatenate[VerifiedView, Path, Arguments], pd.DataFrame],
+    read: list[Path],
+) -> Callable[Concatenate[VerifiedView, Path, Arguments], pd.DataFrame]:
+    """*verify*, with the path of each index it reads added to *read*."""
+
+    def verified(
+        target: VerifiedView,
+        path: Path,
+        /,
+        *args: Arguments.args,
+        **kwargs: Arguments.kwargs,
+    ) -> pd.DataFrame:
+        read.append(path)
+        return verify(target, path, *args, **kwargs)
+
+    return verified
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        {"run_id": "r", "entry": list(S1)},
+        {"index": "", "run_id": "r", "entry": list(S1)},
+    ],
+    ids=["no-index", "empty-index"],
+)
+def test_a_listed_item_that_names_no_index_is_left_out(
+    ds: Dataset,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    item: dict[str, object],
+) -> None:
+    directories = fenced_commit(ds, fenced=())
+    list_items_as_fenced(ds, [item])
+    replace_late(directories[S1])
+    read: list[Path] = []
+    monkeypatch.setattr(
+        VerifiedView, "verify", recording_paths(VerifiedView.verify, read)
+    )
+
+    assert check(ds, SteppedClock()) == ()
+    assert ds.base_dir not in read
+    assert capsys.readouterr().err == ""
 
 
 def test_a_row_without_a_digest_is_read_unchecked(ds: Dataset) -> None:
@@ -324,9 +374,8 @@ def test_a_null_digest_cell_is_read_unchecked(
     assert clock.sleeps == []
 
 
-def test_an_index_with_no_output_family_is_named_not_skipped_silently(
-    ds: Dataset, capsys: pytest.CaptureFixture[str]
-) -> None:
+def entry_index_commit(ds: Dataset) -> None:
+    """Commit one attempt that rows *S1* into an index with no output family."""
     _ = expect_entries(ds, [S1])
     written = write_attempt(
         ds.base_dir,
@@ -337,6 +386,30 @@ def test_an_index_with_no_output_family_is_named_not_skipped_silently(
         run_id="r",
     )
     assert commit(ds, [written]).outcome.status == "finished"
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        {"index": ENTRY_INDEX, "entry": list(S1)},
+        {"index": ENTRY_INDEX, "run_id": "", "entry": list(S1)},
+    ],
+    ids=["no-run", "empty-run"],
+)
+def test_a_listed_item_that_names_no_run_is_left_out(
+    ds: Dataset, capsys: pytest.CaptureFixture[str], item: dict[str, object]
+) -> None:
+    entry_index_commit(ds)
+    list_items_as_fenced(ds, [item])
+
+    assert check(ds, SteppedClock()) == ()
+    assert capsys.readouterr().err == ""
+
+
+def test_an_index_with_no_output_family_is_named_not_skipped_silently(
+    ds: Dataset, capsys: pytest.CaptureFixture[str]
+) -> None:
+    entry_index_commit(ds)
     list_as_fenced(ds, S1, index=ENTRY_INDEX)
 
     assert check(ds, SteppedClock()) == ()

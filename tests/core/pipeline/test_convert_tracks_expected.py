@@ -50,7 +50,6 @@ from tests.helpers import (
 
 register_ops()
 
-pytestmark = pytest.mark.usefixtures("on_a_local_disk")
 
 ATTEMPT: Final = execution_id(81)
 CALMS21: Final = "calms21_npy"

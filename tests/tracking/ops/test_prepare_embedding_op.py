@@ -1016,7 +1016,6 @@ def test_each_source_starts_a_shard_and_numbers_continue() -> None:
 ATTEMPT = execution_id(95)
 
 
-@pytest.mark.usefixtures("on_a_local_disk")
 def test_a_run_in_a_batch_of_one_is_judged_by_nothing(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

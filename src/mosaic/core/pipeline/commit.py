@@ -219,6 +219,7 @@ from typing import TYPE_CHECKING, ClassVar, Final, Literal
 from mosaic.core.entry import entry_label, make_entry_key, parse_entry_label
 from mosaic.core.narrowing import is_object_list
 from mosaic.runlog import (
+    OUTPUT_REPLACED,
     TERMINAL_STATUSES,
     DroppedEntry,
     Expected,
@@ -3418,7 +3419,7 @@ class _Commit:
                     row for row in present if not _is_recorded(row, recorded, changed)
                 ]
                 if verdict.kind == "drop":
-                    dropped.append(DroppedEntry(index, run_id, entry, _OUTPUT_REPLACED))
+                    dropped.append(DroppedEntry(index, run_id, entry, OUTPUT_REPLACED))
                 chosen = verdict.row
                 if (
                     chosen is not None
@@ -3479,10 +3480,6 @@ class _Commit:
             on_base=on_base,
             record_rows=lambda mutations: record_direct(self.base_dir, mutations),
         )
-
-
-_OUTPUT_REPLACED: Final = "output_replaced"
-"""The reason of a fenced entry whose output matches none of its rows."""
 
 
 def _family_name(mutation: IndexMutation) -> str | None:

@@ -20,16 +20,16 @@ from tests.helpers.runlog import all_logged_events
 
 
 def read_mounts_as_local(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Read every mount as unknown, which no mount rule warns for."""
+    """Read no mount table (``mount_of`` reports none), which no mount rule warns for."""
     monkeypatch.setattr(lock_module, "_read_mountinfo", lambda: None)
 
 
 def enter_attempt_mode(monkeypatch: pytest.MonkeyPatch, batch: str) -> str:
     """Put this process in attempt mode for *batch*, with no records held.
 
-    Every mount reads as unknown, which no mount rule warns for. A test builds its
-    dataset before it calls this, because attempt mode refuses a direct write of an
-    index.
+    No mount table is read (``mount_of`` reports none), which no mount rule warns for.
+    A test builds its dataset before it calls this, because attempt mode refuses a
+    direct write of an index.
 
     Returns:
         *batch*.

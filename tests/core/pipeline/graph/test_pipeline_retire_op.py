@@ -502,7 +502,6 @@ def test_a_recipe_step_of_the_op_is_refused() -> None:
     assert "may not run as a graph step" in problem.message
 
 
-@pytest.mark.usefixtures("on_a_local_disk")
 def test_a_retirement_in_a_batch_of_one_is_judged_by_nothing(
     dataset: Dataset, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -524,7 +523,6 @@ def _rowed_runs(ds: Dataset, storage: str) -> set[str]:
     return set(frame["run_id"]) if "run_id" in frame.columns else set()
 
 
-@pytest.mark.usefixtures("on_a_local_disk")
 def test_a_retirement_in_a_batch_of_one_removes_its_runs_once_the_commit_ends(
     dataset: Dataset, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -560,7 +558,6 @@ def test_a_retirement_in_a_batch_of_one_removes_its_runs_once_the_commit_ends(
     assert (snapshot["status"], snapshot["entries_failed"]) == ("finished", 0)
 
 
-@pytest.mark.usefixtures("on_a_local_disk")
 def test_mosaic_run_reports_a_retirement_in_a_batch_of_one_finished(
     dataset: Dataset, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -590,7 +587,6 @@ def test_mosaic_run_reports_a_retirement_in_a_batch_of_one_finished(
     assert not _exists(dataset, HEADING_STORAGE, old.heading)
 
 
-@pytest.mark.usefixtures("on_a_local_disk")
 def test_a_commit_that_does_not_finish_leaves_the_runs_rows_and_directories(
     dataset: Dataset, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -610,7 +606,6 @@ def test_a_commit_that_does_not_finish_leaves_the_runs_rows_and_directories(
     assert len(records) == 2
 
 
-@pytest.mark.usefixtures("on_a_local_disk")
 def test_a_retirement_that_a_commit_left_is_judged_again_by_the_next_one(
     dataset: Dataset, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -630,7 +625,6 @@ def test_a_retirement_that_a_commit_left_is_judged_again_by_the_next_one(
     assert _rowed_runs(dataset, SPEED_STORAGE) == set()
 
 
-@pytest.mark.usefixtures("on_a_local_disk")
 def test_a_retirement_in_a_batch_that_is_not_its_own_is_refused(
     dataset: Dataset, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -646,7 +640,6 @@ def test_a_retirement_in_a_batch_that_is_not_its_own_is_refused(
     assert read_removal_records(run_log_dir(dataset.base_dir), ATTEMPT) == []
 
 
-@pytest.mark.usefixtures("on_a_local_disk")
 def test_a_run_an_attempt_holds_once_its_rows_are_recorded_keeps_its_directory(
     dataset: Dataset, monkeypatch: pytest.MonkeyPatch
 ) -> None:

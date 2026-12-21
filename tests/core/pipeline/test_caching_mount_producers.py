@@ -40,7 +40,6 @@ from tests.helpers import (
     write_division_rows,
 )
 
-pytestmark = pytest.mark.usefixtures("on_a_local_disk")
 
 BATCH: Final = "array-5001"
 LABEL_PARAMS: Final = {"kind": "behavior", "source_format": "calms21_npy"}

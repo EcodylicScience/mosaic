@@ -52,7 +52,6 @@ from tests.helpers import (
     zero_fill_line,
 )
 
-pytestmark = pytest.mark.usefixtures("on_a_local_disk")
 
 LIMIT: Final = 1000.0
 """A visibility limit longer than the 600 s liveness window the attempts declare."""

@@ -227,12 +227,12 @@ Write to such a dataset from one machine at a time.
 
 An NFS volume with locking on excludes the other machines, but that is not enough for
 concurrent writers. A machine can read an index that another machine replaced as the
-older version, and write it back without that machine's rows. Nothing reports it.
-Concurrent writers on several NFS clients are not safe: write to such a dataset from one
-machine at a time, or run the writers in [attempt mode](#writers-on-several-machines),
-where each records its index rows in a file of its own and a commit applies them.
-Attempt mode is experimental in this release (see [Writers on several
-machines](#writers-on-several-machines)).
+older version, and write it back without that machine's rows. On an index that is not
+tracked (below), nothing reports it. Concurrent writers on several NFS clients are not
+safe: write to such a dataset from one machine at a time, or run the writers in [attempt
+mode](#writers-on-several-machines), where each records its index rows in a file of its
+own and a commit applies them. Attempt mode is experimental in this release (see
+[Writers on several machines](#writers-on-several-machines)).
 
 On a network mount (`nfs`, `nfs4`, `gpfs`, `cifs`, `smb3`, `smbfs`, `lustre`, or any
 other type that is not a local disk), the first write of an index in shared mode also

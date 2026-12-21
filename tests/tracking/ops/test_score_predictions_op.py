@@ -1372,7 +1372,6 @@ def test_an_image_annotated_without_a_frame_index_takes_its_prediction_frames_ke
 ATTEMPT: Final = execution_id(95)
 
 
-@pytest.mark.usefixtures("on_a_local_disk")
 def test_a_run_in_a_batch_of_one_is_judged_by_nothing(
     ds: Dataset, monkeypatch: pytest.MonkeyPatch
 ) -> None:

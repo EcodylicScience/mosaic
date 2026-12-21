@@ -98,7 +98,6 @@ from tests.helpers import (
     zero_fill_line,
 )
 
-pytestmark = pytest.mark.usefixtures("on_a_local_disk")
 
 OTHER_BATCH: Final = "array-9002"
 INDEX: Final = INDEX_NAME

@@ -85,7 +85,6 @@ from tests.helpers import (
     write_attempt,
 )
 
-pytestmark = pytest.mark.usefixtures("on_a_local_disk")
 
 OTHER_BATCH: Final = "array-9002"
 CLAIMED_INDEX: Final = "fenced/claimed.csv"

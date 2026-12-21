@@ -55,7 +55,6 @@ from tests.helpers import (
     write_tags,
 )
 
-pytestmark = pytest.mark.usefixtures("on_a_local_disk")
 
 BATCH = "array-77"
 ATTEMPT = "01J00000000000000000000009"

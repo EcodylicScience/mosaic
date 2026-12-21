@@ -37,7 +37,6 @@ from tests.helpers import (
     write_commit_log,
 )
 
-pytestmark = pytest.mark.usefixtures("on_a_local_disk")
 
 BATCH: Final = "array-7101"
 VARIANT: Final = "convert-trex.0.2-1111111111"

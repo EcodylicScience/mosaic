@@ -52,7 +52,6 @@ from tests.helpers import (
     write_rows_file,
 )
 
-pytestmark = pytest.mark.usefixtures("on_a_local_disk")
 
 INDEX: Final = INDEX_NAME
 RUN: Final = "r1"
