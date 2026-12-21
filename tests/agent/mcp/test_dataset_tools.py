@@ -10,7 +10,6 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-import anyio
 import pandas as pd
 import pytest
 
@@ -193,6 +192,7 @@ def test_scanning_a_declared_source_leaves_a_convert_step_to_do_and_a_plan_reach
 def test_the_whole_session_runs_over_the_mcp_with_the_user_asked(
     backend: LocalBackend,
 ) -> None:
+    import anyio
     from mcp.client import Client, ClientRequestContext
     import mcp_types as types
 

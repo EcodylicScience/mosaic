@@ -1838,10 +1838,7 @@ def test_a_head_that_a_distribution_installs_fits_and_applies(
 
 
 def test_a_model_warns_when_the_code_of_its_head_changed(
-    tmp_path: Path,
-    head_registry: None,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
+    tmp_path: Path, head_registry: None, caplog: pytest.LogCaptureFixture
 ) -> None:
     _ = register_head(
         HeadSpec(
@@ -1853,15 +1850,11 @@ def test_a_model_warns_when_the_code_of_its_head_changed(
     )
     study, tables = _two_entries(tmp_path)
     _ = _saved(_fit(study, tables, head="linear", head_config={}), tmp_path / "run")
-    monkeypatch.setitem(
-        HEADS,
-        "linear",
-        HeadSpec(
-            name="linear",
-            config=_LinearConfig,
-            build=_linear_with_bias_build,
-            description="One layer.",
-        ),
+    HEADS["linear"] = HeadSpec(
+        name="linear",
+        config=_LinearConfig,
+        build=_linear_with_bias_build,
+        description="One layer.",
     )
     caplog.set_level(logging.WARNING)
 
