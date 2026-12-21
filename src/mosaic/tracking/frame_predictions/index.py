@@ -20,6 +20,7 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Literal
 
+from mosaic.core.entry import make_entry_key
 from mosaic.core.pipeline._utils import atomic_write, json_ready
 from mosaic.core.pipeline.composition import compositions_disagree
 from mosaic.core.pipeline.dataset_indexes import (
@@ -204,6 +205,15 @@ def write_run_params(run_root: Path, payload: Mapping[str, object]) -> None:
     atomic_write(run_root / RUN_PARAMS_NAME, lambda target: target.write_text(text))
 
 
+def _claim_directory(ds: Dataset, cells: Mapping[str, str]) -> Path:
+    """The directory in which predict-frames claims the entry that *cells* name."""
+    return (
+        prediction_kind_root(ds, "predict-frames")
+        / cells["run_id"]
+        / make_entry_key(cells["group"], cells["sequence"])
+    )
+
+
 PREDICT_FRAMES_FAMILY = register_row_family(
     FramePredictionsRow,
     dedup_keys=["run_id", *PREDICTION_KEY_COLUMNS],
@@ -211,6 +221,7 @@ PREDICT_FRAMES_FAMILY = register_row_family(
     per_entry=True,
     per_camera=True,
     output_column="abs_path",
+    claim_directory=_claim_directory,
 )
 
 

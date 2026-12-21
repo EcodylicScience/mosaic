@@ -140,6 +140,19 @@ class TestRegistry:
             _ = register_row_family(MeasuredRow, per_entry=False, per_camera=False)
         assert row_family("MeasuredRow") is FAMILY
 
+    def test_a_family_with_an_output_and_no_dedup_keys_is_refused(self) -> None:
+        @dataclass(frozen=True, slots=True)
+        class OutputWithoutKeysRow(RunIndexRowBase):
+            output_digest: str = ""
+
+        with pytest.raises(ValueError, match="OutputWithoutKeysRow.*dedup_keys"):
+            _ = register_row_family(
+                OutputWithoutKeysRow,
+                per_entry=False,
+                per_camera=False,
+                output_column="abs_path",
+            )
+
     def test_the_same_class_registered_again_replaces_its_family(self) -> None:
         @dataclass(frozen=True, slots=True)
         class ReplacedRow(RunIndexRowBase):

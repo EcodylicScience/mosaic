@@ -1466,6 +1466,7 @@ class JsonlRunLog:
         entries_dropped: Sequence[DroppedEntry] = (),
         commit: InlineCommit | None = None,
         expected: Expected | None = None,
+        fenced: Sequence[tuple[str, str, tuple[str, ...]]] = (),
     ) -> None:
         """Terminal: the attempt completed successfully.
 
@@ -1479,6 +1480,9 @@ class JsonlRunLog:
                 that is its own batch, written as ``commit`` only when given.
             expected: What a batch's commit judged against its record, written as
                 ``expected`` only when given.
+            fenced: The ``(index, run_id, entry)`` of each entry whose output a
+                batch's commit checked against its rows, written as ``fenced`` only
+                when there are some.
         """
         fields: dict[str, object] = {**_final_fields(rows_final, commit)}
         if entries_dropped:
@@ -1491,6 +1495,11 @@ class JsonlRunLog:
                     for index, run_id in expected.judged
                 ],
             }
+        if fenced:
+            fields["fenced"] = [
+                {"index": index, "run_id": run_id, "entry": list(entry)}
+                for index, run_id, entry in fenced
+            ]
         _ = self._write("finished", fields, end=True)
 
     def failed(

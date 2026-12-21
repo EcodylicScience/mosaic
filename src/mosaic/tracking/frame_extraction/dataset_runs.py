@@ -56,6 +56,7 @@ from .extraction import extract_frames_multi as _extract_frames_multi
 from .frame_runs import (
     FramesIndexRow,
     frame_run_roots,
+    frames_claim_key,
     frames_index,
     frames_index_path,
     frames_run_root,
@@ -1108,7 +1109,7 @@ _EXTRACT_IDLE_SECONDS: Final = 600.0
 
 def _claim_key(spec: _ExtractSpec) -> str:
     """Where an execution claims one camera, beside the camera's own directory."""
-    return f"{_spec_label(spec)}.claim"
+    return frames_claim_key(spec.group, spec.sequence, spec.camera)
 
 
 def _state_expected_cameras(

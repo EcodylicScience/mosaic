@@ -215,6 +215,7 @@ def test_the_commit_is_terminal_when_the_attempt_writes_its_terminal_event(
         entries_dropped: Sequence[DroppedEntry] = (),
         commit: InlineCommit | None = None,
         expected: Expected | None = None,
+        fenced: Sequence[tuple[str, str, tuple[str, ...]]] = (),
     ) -> None:
         if self.execution_id == ATTEMPT:
             seen.append(batch_commit_state(ds.base_dir, ATTEMPT).status)
@@ -224,6 +225,7 @@ def test_the_commit_is_terminal_when_the_attempt_writes_its_terminal_event(
             entries_dropped=entries_dropped,
             commit=commit,
             expected=expected,
+            fenced=fenced,
         )
 
     monkeypatch.setattr(JsonlRunLog, "finished", spy)

@@ -305,6 +305,9 @@ class JobContext:
     """The entries a batch's commit could not row, which the terminal event lists."""
     expected: runlog.Expected | None = None
     """What a batch's commit judged against its record, named in the terminal event."""
+    fenced: list[tuple[str, str, tuple[str, ...]]] = field(default_factory=list)
+    """The ``(index, run_id, entry)`` of each entry whose output a batch's commit
+    checked against its rows, which the terminal event lists as ``fenced``."""
     entry_holders: dict[str, str] = field(default_factory=dict)
     """The execution that held each entry the attempt skipped or lost its claim of.
 
@@ -617,6 +620,15 @@ class JobContext:
         The terminal event of the attempt names it as ``expected``.
         """
         self.expected = expected
+
+    def entries_fenced(
+        self, fenced: Iterable[tuple[str, str, tuple[str, ...]]]
+    ) -> None:
+        """Record the entries whose outputs the commit checked against their rows.
+
+        The terminal event of the attempt lists them as ``fenced``.
+        """
+        self.fenced = sorted(fenced)
 
     def entry_failed_unless_cancelled(self, key: str, exc: Exception) -> None:
         """Record that one entity failed, or raise :class:`Cancelled` from *exc*.
@@ -1886,6 +1898,7 @@ def _tracked_attempt(
                 entries_dropped=tuple(ctx.entries_dropped),
                 commit=commit,
                 expected=ctx.expected,
+                fenced=tuple(ctx.fenced),
             )
             if interrupt is not None:
                 raise interrupt

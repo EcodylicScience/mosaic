@@ -628,6 +628,24 @@ def adopt_legacy_columns(df: pd.DataFrame) -> pd.DataFrame:
     return project_to_schema(df, TRACKS_INDEX_COLUMNS)
 
 
+def _claim_directory(ds: Dataset, cells: Mapping[str, str]) -> Path | None:
+    """The directory in which the producer of a table claimed its entry, if it did.
+
+    A tracker or an inference run keeps the working directory of each entry of its
+    run under the root of its kind, which is also the row's ``producer``. A
+    conversion has no run, and claims no directory.
+    """
+    producer = cells.get("producer", "")
+    run_id = cells.get("producer_run_id", "")
+    if not producer or not run_id or not ds.has_root(producer):
+        return None
+    return (
+        ds.get_root(producer)
+        / run_id
+        / make_entry_key(cells.get("group", ""), cells.get("sequence", ""))
+    )
+
+
 TRACKS_FAMILY = register_row_family(
     TracksIndexRow,
     dedup_keys=["run_id", "group", "sequence"],
@@ -636,6 +654,7 @@ TRACKS_FAMILY = register_row_family(
     per_entry=True,
     per_camera=False,
     output_column="abs_path",
+    claim_directory=_claim_directory,
 )
 
 

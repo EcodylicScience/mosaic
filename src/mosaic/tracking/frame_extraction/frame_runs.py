@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Final
 import pandas as pd
 
 from mosaic.core.annotations.split import VideoFrame
+from mosaic.core.entry import entry_label
 from mosaic.core.pipeline.dataset_indexes import root_subdirectories
 from mosaic.core.pipeline.index_csv import (
     IndexCSV,
@@ -54,6 +55,7 @@ __all__ = [
     "frame_run_file",
     "frame_run_records",
     "frame_run_roots",
+    "frames_claim_key",
     "frames_row_files",
     "frames_index",
     "frames_index_path",
@@ -71,6 +73,15 @@ def frames_run_root(ds: Dataset, method: str, run_id: str) -> Path:
 
 def frames_index_path(ds: Dataset, method: str) -> Path:
     return ds.get_root("frames") / method / "index.csv"
+
+
+def frames_claim_key(group: str, sequence: str, camera: str) -> str:
+    """What an extraction run names the claim of one camera, beside the camera's own.
+
+    The claim is a directory of the run's root, so a camera's claim and its frames
+    are kept apart.
+    """
+    return f"{entry_label((group, sequence, camera))}.claim"
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,6 +154,13 @@ def adopt_frames_columns(df: pd.DataFrame) -> pd.DataFrame:
     return out.reset_index(drop=True)
 
 
+def _claim_directory(ds: Dataset, cells: Mapping[str, str]) -> Path:
+    """The directory in which an extraction run claims the camera that *cells* name."""
+    return frames_run_root(ds, cells["method"], cells["run_id"]) / frames_claim_key(
+        cells["group"], cells["sequence"], cells["camera"]
+    )
+
+
 FRAMES_FAMILY = register_row_family(
     FramesIndexRow,
     dedup_keys=["run_id", "group", "sequence", "camera"],
@@ -150,6 +168,7 @@ FRAMES_FAMILY = register_row_family(
     per_entry=True,
     per_camera=True,
     output_column="abs_path",
+    claim_directory=_claim_directory,
 )
 
 

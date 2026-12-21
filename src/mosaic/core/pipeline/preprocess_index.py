@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Final
 import pandas as pd
 from mosaic_media import MediaFacts
 
-from mosaic.core.entry import validate_entry_name
+from mosaic.core.entry import make_entry_key, validate_entry_name
 from mosaic.core.pipeline.entry_keys import append_refusing_key_collision
 from mosaic.core.media.facts_columns import row_to_facts
 from mosaic.core.media.preprocess.geometry import Placement
@@ -44,6 +44,7 @@ from mosaic.core.pipeline.row_families import register_row_family
 from mosaic.core.pipeline.preprocess_layout import (
     PREPROCESS_KIND,
     media_variant_index_path,
+    media_variant_work_root,
 )
 
 if TYPE_CHECKING:
@@ -152,6 +153,13 @@ def _adopt(frame: pd.DataFrame) -> pd.DataFrame:
     return project_to_schema(frame, _COLUMNS)
 
 
+def _claim_directory(ds: Dataset, cells: Mapping[str, str]) -> Path:
+    """The directory in which preprocess claims the entry that *cells* name."""
+    return media_variant_work_root(ds, cells["run_id"]) / make_entry_key(
+        cells["group"], cells["sequence"]
+    )
+
+
 MEDIA_VARIANT_FAMILY = register_row_family(
     MediaVariantRow,
     dedup_keys=["run_id", "group", "sequence", "camera"],
@@ -160,6 +168,7 @@ MEDIA_VARIANT_FAMILY = register_row_family(
     per_entry=True,
     per_camera=False,
     output_column="abs_path",
+    claim_directory=_claim_directory,
 )
 
 

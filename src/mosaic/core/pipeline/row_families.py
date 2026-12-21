@@ -42,7 +42,8 @@ that the media index's writers call.
 
 This module imports :mod:`mosaic.core.entry`, :mod:`mosaic.core.pipeline.rows_file`,
 :mod:`mosaic.core.pipeline.media_frame` and :mod:`mosaic.core.pipeline.raw_companions`,
-and no other module of the toolkit.
+and no other module of the toolkit, apart from :class:`~mosaic.core.dataset.Dataset`
+for a type annotation.
 """
 
 from __future__ import annotations
@@ -54,7 +55,7 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from importlib import import_module
 from pathlib import Path
-from typing import Final, Generic, TypeVar, TypeIs
+from typing import TYPE_CHECKING, Final, Generic, TypeVar, TypeIs
 
 import pandas as pd
 
@@ -79,12 +80,22 @@ from .rows_file import (
     csv_text,
 )
 
+if TYPE_CHECKING:
+    from mosaic.core.dataset import Dataset
+
 R_co = TypeVar("R_co", covariant=True)
 
 type PostCommitHook = Callable[[Path, Path, str], None]
 """Work that follows a commit of a family's rows, for one run.
 
 Called with the dataset directory, the index path and the run id.
+"""
+
+type ClaimDirectory = Callable[[Dataset, Mapping[str, str]], Path | None]
+"""The directory in which a producer claims the entry that a row's cells name.
+
+The directory is where a takeover of the claim leaves its token. ``None`` for a row
+whose producer claimed no directory.
 """
 
 ENTRY_COLUMNS: Final = ("group", "sequence", "camera")
@@ -210,6 +221,12 @@ class RowFamily(Generic[R_co]):
             describe no output of their own. A family that names one also has an
             ``output_digest`` column, which the publisher of each row fills from
             the output (:func:`~mosaic.core.pipeline.file_digest.output_digest`).
+        claim_directory: Where the producer of a row claims the row's entry, from the
+            dataset and the row's cells, or ``None`` for a family whose producer claims
+            the directory that :attr:`output_column` names, or claims no entry. A
+            family whose producer claims another directory declares it, so that a
+            commit finds the takeover tokens that a resumed holder's late write may
+            have followed.
         schema: The ``{column: pandas dtype}`` of the row class.
     """
 
@@ -223,11 +240,19 @@ class RowFamily(Generic[R_co]):
     per_entry: bool = False
     per_camera: bool = False
     output_column: str | None = None
+    claim_directory: ClaimDirectory | None = None
     schema: Mapping[str, str] = field(init=False)
     string_dtypes: Mapping[str, type[str]] = field(init=False)
 
     def __post_init__(self) -> None:
         schema = infer_schema(self.row_cls)
+        if self.output_column is not None and self.dedup_keys is None:
+            msg = (
+                f"the row family {self.name!r} names {self.output_column!r} as its "
+                "output, and a family with an output declares its dedup_keys, which "
+                "a commit uses to replace the rows of an entry"
+            )
+            raise ValueError(msg)
         if self.output_column is not None and (
             self.output_column not in schema or "output_digest" not in schema
         ):
@@ -322,6 +347,7 @@ def register_row_family[R](
     post_commit_module: str | None = None,
     refuses_key_collision: bool = False,
     output_column: str | None = None,
+    claim_directory: ClaimDirectory | None = None,
 ) -> RowFamily[R]:
     """Register the family of *row_cls* under the class's name and return it.
 
@@ -332,6 +358,10 @@ def register_row_family[R](
     *output_column* names the column that holds the path of the output a row
     describes (:attr:`RowFamily.output_column`). A family that has an output declares
     it, so that a check of outputs finds each family's without a list of its own.
+
+    *claim_directory* names the directory in which the producer of a row claims its
+    entry (:attr:`RowFamily.claim_directory`). A family whose producer claims a
+    directory other than the output declares it.
 
     *post_commit_module* names the module that calls :func:`register_post_commit`
     for the family when it is imported. A family whose hook lives in a module that
@@ -366,6 +396,7 @@ def register_row_family[R](
         per_entry=per_entry,
         per_camera=per_camera,
         output_column=output_column,
+        claim_directory=claim_directory,
     )
     _FAMILIES[family.name] = family
     return family
@@ -417,6 +448,7 @@ def family_of[R](row_cls: type[R]) -> RowFamily[R]:
         per_entry=known.per_entry,
         per_camera=known.per_camera,
         output_column=known.output_column,
+        claim_directory=known.claim_directory,
     )
 
 

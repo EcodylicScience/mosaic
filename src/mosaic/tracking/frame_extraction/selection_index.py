@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Final
 import numpy as np
 import pandas as pd
 
+from mosaic.core.entry import make_entry_key
 from mosaic.core.pipeline.dataset_indexes import (
     register_reconcilable_index,
     root_subdirectories,
@@ -43,6 +44,7 @@ from mosaic.core.pipeline.inventory._runs import keyed_run_records
 from mosaic.core.pipeline.inventory.model import ArtifactRecord, FrameSelectionRef
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
     from pathlib import Path
 
     from mosaic.core.dataset import Dataset
@@ -135,6 +137,15 @@ def selection_index_path(ds: Dataset) -> Path:
     return selections_kind_root(ds) / "index.csv"
 
 
+def _claim_directory(ds: Dataset, cells: Mapping[str, str]) -> Path:
+    """The directory in which select-frames claims the entry that *cells* name."""
+    return (
+        selections_kind_root(ds)
+        / cells["run_id"]
+        / make_entry_key(cells["group"], cells["sequence"])
+    )
+
+
 SELECTION_FAMILY = register_row_family(
     FrameSelectionRow,
     dedup_keys=["run_id", *SELECTION_KEY_COLUMNS],
@@ -143,6 +154,7 @@ SELECTION_FAMILY = register_row_family(
     per_entry=True,
     per_camera=False,
     output_column="abs_path",
+    claim_directory=_claim_directory,
 )
 
 

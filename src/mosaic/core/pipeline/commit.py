@@ -37,9 +37,10 @@ sequence order and the processes of one attempt in the order its run-log first n
 them. A pass applies only the prefix of that order that ends at the first attempt that
 is neither committed nor ready: a later attempt that is ready waits behind it, because
 the committed index equals the one that the attempts would leave run one after another,
-and an attempt applied over a later one would replace its rows. Indexes commit in path
-order. The rows are applied from their cells, and no row class is built, so a host that
-does not see an output file commits its row all the same.
+except that a fenced entry holds the row whose digest matches its output
+(**Fenced entries**), and an attempt applied over a later one would replace its rows.
+Indexes commit in path order. The rows are applied from their cells, and no row class
+is built, so a host that does not see an output file commits its row all the same.
 
 **At most once.** A rows file is applied to an index once. Before each build the fence
 reports the generation it read, and the build reads the records up to it
@@ -78,11 +79,44 @@ another run holds does not commit its own, and one whose key a committed row of 
 run holds is lost with that row, which the commit removes: that is decided as the rows
 apply, listed by the ``committed`` event of the pass with the reason ``collision``, and
 not listed again for its missing row. A loss is decided from the record, the marks and
-the committed rows, never from the content of an output. The last ``committed`` event
-and the terminal event list the entries, and the terminal event names the count and the
-pairs it judged (``expected``). Each is a failed entry. The commit ends ``finished``
-and reads ``partial`` through ``attempt_outcome``. An entry lost from several indexes is
-one failed entry. A commit that ends ``failed`` judged no attempt and lists none.
+the committed rows and, for a fenced entry, from its output's digest. The last
+``committed`` event and the terminal event list the entries, and the terminal event
+names the count and the pairs it judged (``expected``). Each is a failed entry. The
+commit ends ``finished`` and reads ``partial`` through ``attempt_outcome``. An entry
+lost from several indexes is one failed entry. A commit that ends ``failed`` judged no
+attempt and lists none.
+
+**Fenced entries.** An entry of a row family with an output (``output_column``) is
+fenced when two writers of its output can exist: a takeover token of this batch, or of
+a batch the commit cannot name, lies in its claim directory (the directory its row
+family declares, else the output, when it is a directory); two attempts of the batch
+recorded it; an attempt of the batch ended it ``rowed`` and the row that accounts for
+it is another batch's; or another batch's row for it is in a generation later than the
+one an attempt recorded in ``rows_in``, or the commit cannot tell in which generation
+it arrived. A row with no ``output_digest`` is read unchecked, and an entry that holds
+one is not fenced. The rows of a fenced entry are left out of every pass, and the
+generation that ends the commit reads the output once and decides. An output that
+matches a row of the batch applies that row, whichever attempt wrote it. One that
+matches another batch's committed row leaves that row as the entry's, with none of the
+batch's applied. One that matches none drops the entry ``output_replaced``. Only a row
+the batch applied is removed, never another batch's, and a row counts as the batch's
+when it equals one the attempts recorded in every cell but ``finished_at`` and the
+columns an ``update`` record of the run sets. A match with the row of the entry's last
+claimant, the creator of the batch's newest takeover token or else its last attempt to
+end the entry, or with another batch's committed row, is final at once. Any other
+outcome, an absent output included, is final once the commit has seen it for the
+visibility limit, and an entry whose outcome has not held twice the limit after the
+commit's first look at its output is dropped ``output_replaced``. The terminal event
+lists the fenced entries as ``fenced``. A pass applies the rows of an attempt that holds
+some back from records of its own, written to a rows file of the commit, so a replay of
+the generation gives the rows the pass applied, and it names every file it applied,
+the partly held ones with an empty range, so that a resumed commit applies none of them
+again, which would put a drop of one file after an append of a later one. Another
+batch's generation that names a file with an empty range applied none of its records.
+A commit killed after that pass and before the generation that ends it leaves the
+held rows out of the index until the commit runs again, and the files that name them
+count as committed, so a ``reconcile --apply`` in that window renames run ids that the
+held rows still name.
 
 **Finishing.** A ``finish`` record stamps ``finished_at`` once the committed index rows
 every entry it names, and is kept in the generation record's ``pending_finishes`` until
@@ -91,9 +125,10 @@ leaves (:func:`~mosaic.core.pipeline.row_families.apply_records_finishing`).
 
 **Hooks.** After a pass applies an attempt, the post-commit hook of each family the
 attempt's records name runs once for each run it touched, over the committed index
-(:func:`~mosaic.core.pipeline.row_families.post_commit_hook`). A family whose hook lives
-in a module this process never imported gets that module imported, and a module that
-registers no hook fails the commit.
+(:func:`~mosaic.core.pipeline.row_families.post_commit_hook`), and again for each run
+whose rows the generation that settles the fenced entries removed, replaced or applied.
+A family whose hook lives in a module this process never imported gets that module
+imported, and a module that registers no hook fails the commit.
 
 The commit ends ``finished`` when every attempt is committed. When no attempt turned
 ready and no newer generation appeared for the visibility limit it ends ``failed`` with
@@ -176,12 +211,13 @@ import sys
 import time
 from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar, Final, Literal
 
-from mosaic.core.entry import entry_label, make_entry_key
+from mosaic.core.entry import entry_label, make_entry_key, parse_entry_label
+from mosaic.core.narrowing import is_object_list
 from mosaic.runlog import (
     TERMINAL_STATUSES,
     DroppedEntry,
@@ -209,17 +245,28 @@ from .generations import (
     GenerationBuild,
     GenerationHistory,
     GenerationLedger,
+    GenerationRecord,
     GenerationWriter,
     boot_seconds,
     commit_generation,
+    generation_directory,
+    listed_generation,
     named_rows_files,
+    parse_generation_record,
     retention_cutoff,
     sidecars_over,
     verified_index_read,
 )
-from .index_commit import forget_applied_pending
+from .file_digest import output_digest
+from .index_commit import forget_applied_pending, record_direct
 from .job import JobContext, job_context
-from .markers import boots_differ, current_boot_id
+from .markers import (
+    INFLIGHT_MARKER_NAME,
+    InflightMarker,
+    boots_differ,
+    current_boot_id,
+    is_claim_file,
+)
 from .process_liveness import (
     attempt_liveness,
     last_process_liveness,
@@ -238,9 +285,11 @@ from .entry_accounts import (
 from .row_families import (
     LeftOut,
     apply_records_finishing,
+    RowFamily,
     cell_entry,
     entry_cells_by_run,
     post_commit_hook,
+    registered_families,
     row_family,
 )
 from .rows_file import (
@@ -1233,6 +1282,8 @@ class _AttemptRead:
             declared, 0 for none.
         written_at: When its last process wrote its last line, by the writer's
             clock, ``None`` for a process whose lines name none.
+        generations: The generation of each judged ``(index, run)`` pair that its
+            ``run_id`` events record it read, the lowest of several records.
     """
 
     processes: tuple[_Process, ...]
@@ -1246,6 +1297,9 @@ class _AttemptRead:
     alive: bool = False
     interval: float = 0.0
     written_at: datetime | None = None
+    generations: Mapping[tuple[str, str], int] = field(
+        default_factory=lambda: dict[tuple[str, str], int]()
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -1273,11 +1327,14 @@ class _File:
         mutations: The records, by the index they name. A record of parameters
             (a run's or a variant's) changes no rows, and its index is the one whose
             generation writes its file.
+        held: The indexes in which the commit left rows of fenced entries out of the
+            records, so that what it applies there is not the file's own records.
     """
 
     path: str
     last: int
     mutations: Mapping[str, tuple[IndexMutation, ...]]
+    held: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
@@ -1295,6 +1352,8 @@ class _Ready:
             camera of an entry.
         owed: The entries each pair it declares owes rows for, ``None`` for every
             expected entry.
+        generations: The generation of each pair it declares that it read when it
+            started.
     """
 
     execution_id: str
@@ -1305,6 +1364,9 @@ class _Ready:
     by_camera: frozenset[tuple[str, str]] = frozenset()
     owed: Mapping[tuple[str, str], Owed] = field(
         default_factory=lambda: dict[tuple[str, str], Owed]()
+    )
+    generations: Mapping[tuple[str, str], int] = field(
+        default_factory=lambda: dict[tuple[str, str], int]()
     )
 
 
@@ -1328,6 +1390,73 @@ class _IndexResult:
     latest: int
     deferred: bool = False
     collided: tuple[DroppedEntry, ...] = ()
+
+
+type _Key = tuple[str, str, tuple[str, ...]]
+"""An entry of a run in an index: ``(index, run_id, entry)``."""
+
+
+@dataclass(frozen=True, slots=True)
+class _Recorded:
+    """A row of a family with an output that an attempt of the batch recorded.
+
+    Attributes:
+        attempt: The attempt that recorded it.
+        order: The place of the attempt in the commit's order.
+        cells: The row as the text its record holds.
+        family: The name of the row's family.
+        column: The column of the family that names the row's output.
+    """
+
+    attempt: str
+    order: int
+    cells: Mapping[str, str]
+    family: str
+    column: str
+
+    @property
+    def digest(self) -> str:
+        """The digest of the output the row recorded, ``""`` for none."""
+        return self.cells.get("output_digest", "")
+
+    @property
+    def path(self) -> str:
+        """The output the row names."""
+        return self.cells.get(self.column, "")
+
+
+@dataclass(frozen=True, slots=True)
+class _Verdict:
+    """What the commit decided for a fenced entry from its output.
+
+    Attributes:
+        kind: ``apply`` for a row of the batch that the output matches, ``other``
+            for a committed row of another batch that it matches, ``drop`` for an
+            output that matches none.
+        row: The row to apply, for ``apply``.
+    """
+
+    kind: Literal["apply", "other", "drop"]
+    row: _Recorded | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _Settled:
+    """What the pass that ends the commit did to one index for its fenced entries.
+
+    Attributes:
+        touched: The ``(family, run)`` whose rows it changed.
+        dropped: The entries it dropped, and those a key collision left out.
+        latest: The newest generation the index had when the call ended.
+        written: Whether it wrote a generation.
+        deferred: Whether the records below the latest did not all read.
+    """
+
+    touched: frozenset[tuple[str, str]] = frozenset()
+    dropped: tuple[DroppedEntry, ...] = ()
+    latest: int = -1
+    written: bool = False
+    deferred: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -1509,7 +1638,38 @@ def _read_attempt(
         if starts
         else 0.0,
         written_at=None if own is not None else writer_last_line_at(log.records),
+        generations=_read_generations(log.records),
     )
+
+
+def _read_generations(
+    records: Sequence[Mapping[str, object]],
+) -> dict[tuple[str, str], int]:
+    """The generation each ``rows_in`` pair of the ``run_id`` events says was read.
+
+    A pair that several events name keeps the lowest generation. A pair whose
+    declaration records none, as an older run-log's, is left out.
+    """
+    found: dict[tuple[str, str], int] = {}
+    for record in records:
+        if record.get("ev") != "run_id":
+            continue
+        named = record.get("rows_in")
+        if not is_object_list(named):
+            continue
+        for item in named:
+            if not is_record(item):
+                continue
+            index, run_id = _text(item, "index"), _text(item, "run_id")
+            generation = item.get("generation")
+            if (
+                index
+                and isinstance(generation, int)
+                and not isinstance(generation, bool)
+            ):
+                pair = (index, run_id)
+                found[pair] = min(found.get(pair, generation), generation)
+    return found
 
 
 def _is_gone_here(execution_id: str, started: Mapping[str, object]) -> bool:
@@ -1976,6 +2136,23 @@ class _Commit:
         self.owed: dict[tuple[str, str], Owed] = {}
         self.run_ids: dict[str, None] = {}
         self.record: ExpectedEntries | None = None
+        self.recorded: dict[_Key, dict[tuple[str, int, int], _Recorded]] = {}
+        self.updated: dict[tuple[str, str], set[str]] = {}
+        self.fenced: set[_Key] = set()
+        self.held_files: dict[str, dict[str, int]] = {}
+        self.attempt_generations: dict[str, Mapping[tuple[str, str], int]] = {}
+        self.family_names: dict[str, str] = {}
+        self.generation_records: dict[tuple[str, int], GenerationRecord] = {}
+        self.tokens: dict[Path, list[tuple[str, str | None]]] = {}
+        self.creator_batches: dict[str, str | None] = {}
+        self.foreign_rows: dict[
+            str, tuple[tuple[int, tuple[str, tuple[str, ...]]], ...] | None
+        ] = {}
+        self.later_rows: dict[
+            tuple[str, int, int], frozenset[tuple[str, tuple[str, ...]]] | None
+        ] = {}
+        self.listed: dict[str, int] = {}
+        self.committed_frames: dict[tuple[str, int | None], pd.DataFrame] = {}
 
     def run(self) -> CommitOutcome:
         """Pass until every attempt is committed.
@@ -2269,12 +2446,18 @@ class _Commit:
             self._note_pairs(found)
             if not waiting:
                 ready.append(found)
+        ready = self._hold_back(ready)
         by_index: dict[str, list[_File]] = {}
         for item in ready:
             for file in item.files:
                 for index, mutations in file.mutations.items():
                     by_index.setdefault(index, []).append(
-                        _File(file.path, file.last, {index: mutations})
+                        _File(
+                            file.path,
+                            file.last,
+                            {index: mutations},
+                            held=file.held & {index},
+                        )
                     )
         results: dict[str, _IndexResult] = {}
         changed = False
@@ -2319,6 +2502,11 @@ class _Commit:
         self.dropped.update(collided)
         reported = set(collided)
         if all(name in self.committed for name in self.attempts):
+            settled, replaced = self._settle_fenced()
+            reached.update(settled)
+            changed = changed or bool(settled)
+            self.dropped.update(replaced)
+            reported |= replaced
             lost = self._unaccounted()
             self.dropped.update(lost)
             reported |= lost
@@ -2437,15 +2625,21 @@ class _Commit:
         return {DroppedEntry("", run_id, entry, reason) for entry, reason in pending}
 
     def _committed_rows(self, index: str) -> pd.DataFrame:
-        """The rows of *index* once it holds the generation this commit reached."""
-        return verified_index_read(
-            self.view,
-            self.base_dir,
-            self.base_dir / index,
-            at_least=self.reported.get(index),
-            clock=self.clock,
-            sleep=self.sleep,
-        )
+        """The rows of *index* once it holds the generation this commit reached.
+
+        The rows are read once for each generation the commit reached.
+        """
+        reached = (index, self.reported.get(index))
+        if reached not in self.committed_frames:
+            self.committed_frames[reached] = verified_index_read(
+                self.view,
+                self.base_dir,
+                self.base_dir / index,
+                at_least=reached[1],
+                clock=self.clock,
+                sleep=self.sleep,
+            )
+        return self.committed_frames[reached]
 
     def _run_hooks(self, newly: Sequence[_Ready]) -> None:
         """Run the post-commit hook of each family for each run that *newly* touched.
@@ -2506,6 +2700,7 @@ class _Commit:
             frozenset(judged),
             frozenset(_camera_pairs(files)) | read.declared_by_camera,
             read.declared,
+            read.generations,
         )
 
     def _note_writer_end(
@@ -2584,12 +2779,7 @@ class _Commit:
     def _commit_index(self, index: str, files: Sequence[_File]) -> _IndexResult:
         """Apply the files that *index* does not hold yet as one generation."""
         path = self.base_dir / index
-        ledger = self.ledgers.get(index)
-        if ledger is None:
-            ledger = GenerationLedger(
-                self.view, self.base_dir, path, wall_clock=self.wall_clock
-            )
-            self.ledgers[index] = ledger
+        ledger = self._ledger(index)
         base = _Base()
 
         def on_base(latest: int) -> None:
@@ -2627,6 +2817,14 @@ class _Commit:
             records = [mutation for file in todo for mutation in file.mutations[index]]
             sidecars = sidecars_over(self.base_dir, records, SIDECAR_RULES)
             applied = tuple(AppliedRange(file.path, 1, file.last) for file in todo)
+            recorded: tuple[IndexMutation, ...] = ()
+            if any(file.held for file in todo):
+                # What the generation applies is not the files' own records, so
+                # it keeps them in a rows file of its own, and a replay gives the
+                # same rows. Every file is named with an empty range, so a resumed
+                # commit does not apply the records of a partly held file again.
+                applied = tuple(AppliedRange(file.path, 1, 0) for file in todo)
+                recorded = tuple(records)
             if not any(changes_rows(record) for record in records):
                 return GenerationBuild(
                     None,
@@ -2638,6 +2836,7 @@ class _Commit:
                     ),
                     applied=applied,
                     sidecars=sidecars,
+                    mutations=recorded,
                 )
             finished = apply_records_finishing(
                 frame,
@@ -2656,6 +2855,7 @@ class _Commit:
                 sidecars=sidecars or None,
                 pending_finishes=finished.pending,
                 left_out=finished.left_out,
+                mutations=recorded,
             )
 
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -2670,6 +2870,731 @@ class _Commit:
             sleep=self.sleep,
             wall_clock=self.wall_clock,
             on_base=on_base,
+            record_rows=lambda mutations: record_direct(self.base_dir, mutations),
         )
         forget_applied_pending(path, [self.base_dir / name for name in result.present])
         return result
+
+    def _ledger(self, index: str) -> GenerationLedger:
+        """The ledger of *index*'s generation records, read once for the commit."""
+        ledger = self.ledgers.get(index)
+        if ledger is None:
+            ledger = GenerationLedger(
+                self.view,
+                self.base_dir,
+                self.base_dir / index,
+                wall_clock=self.wall_clock,
+            )
+            self.ledgers[index] = ledger
+        return ledger
+
+    def _order(self, attempt: str) -> int:
+        """The place of *attempt* in the commit's order, after every attempt for none."""
+        if attempt in self.attempts:
+            return self.attempts.index(attempt)
+        return len(self.attempts)
+
+    def _recorded_rows(self, key: _Key) -> list[_Recorded]:
+        """The rows the attempts recorded for *key*, in the commit's order."""
+        found = self.recorded.get(key, {})
+        return sorted(found.values(), key=lambda row: row.order)
+
+    def _hold_back(self, ready: list[_Ready]) -> list[_Ready]:
+        """*ready* without the rows of the entries that are fenced.
+
+        An entry of a family with an output is fenced when its rows cannot be taken
+        as the attempts left them (:meth:`_fences`). Its rows are not applied by a
+        pass, and the file that held them is named by the generation that ends the
+        commit (:meth:`_settle_fenced`). A row an earlier pass applied stays until
+        then.
+        """
+        seen: set[_Key] = set()
+        self.listed.clear()
+        for item in ready:
+            self.attempt_generations[item.execution_id] = item.generations
+            order = self._order(item.execution_id)
+            for file in item.files:
+                for index, mutations in file.mutations.items():
+                    for number, mutation in enumerate(mutations):
+                        name = _family_name(mutation)
+                        if name is not None:
+                            self.family_names.setdefault(index, name)
+                        if isinstance(mutation, UpdateCells):
+                            self.updated.setdefault(
+                                (index, mutation.run_id), set()
+                            ).update(mutation.values)
+                            continue
+                        if not isinstance(mutation, Append):
+                            continue
+                        column = row_family(mutation.family).output_column
+                        if column is None:
+                            continue
+                        for position, cells in enumerate(mutation.cells):
+                            key = (index, cells.get("run_id", ""), cell_entry(cells))
+                            held = self.recorded.setdefault(key, {})
+                            _ = held.setdefault(
+                                (file.path, number, position),
+                                _Recorded(
+                                    item.execution_id,
+                                    order,
+                                    cells,
+                                    mutation.family,
+                                    column,
+                                ),
+                            )
+                            seen.add(key)
+        for key in sorted(seen - self.fenced):
+            if self._fences(key):
+                self.fenced.add(key)
+        if not self.fenced:
+            return ready
+        return [self._without_fenced(item) for item in ready]
+
+    def _without_fenced(self, item: _Ready) -> _Ready:
+        """*item* with the rows of the fenced entries left out of its records."""
+        files: list[_File] = []
+        for file in item.files:
+            kept: dict[str, tuple[IndexMutation, ...]] = {}
+            held: set[str] = set()
+            for index, mutations in file.mutations.items():
+                remaining: list[IndexMutation] = []
+                for mutation in mutations:
+                    if (
+                        isinstance(mutation, Append)
+                        and row_family(mutation.family).output_column is not None
+                    ):
+                        cells = tuple(
+                            row
+                            for row in mutation.cells
+                            if (index, row.get("run_id", ""), cell_entry(row))
+                            not in self.fenced
+                        )
+                        if len(cells) != len(mutation.cells):
+                            held.add(index)
+                            self.held_files.setdefault(index, {})[file.path] = file.last
+                            if cells:
+                                remaining.append(replace(mutation, cells=cells))
+                            continue
+                    remaining.append(mutation)
+                if remaining:
+                    kept[index] = tuple(remaining)
+            files.append(_File(file.path, file.last, kept, held=frozenset(held)))
+        return replace(item, files=tuple(files))
+
+    def _fences(self, key: _Key) -> bool:
+        """Whether the entry *key* is fenced by what the attempts left.
+
+        Two attempts recorded it, a takeover token of this batch or of a batch that
+        cannot be named lies in its claim directory, or another batch's row for it
+        arrived in a generation later than the one an attempt read. A row with no
+        digest is read unchecked, and an entry that holds one is not fenced.
+        """
+        rows = self._recorded_rows(key)
+        if not rows or not all(row.digest for row in rows):
+            return False
+        if len({row.attempt for row in rows}) > 1:
+            return True
+        if self._token_fences(rows[-1]):
+            return True
+        index, run_id, entry = key
+        for attempt in sorted({row.attempt for row in rows}):
+            generation = self.attempt_generations.get(attempt, {}).get((index, run_id))
+            if generation is None:
+                continue
+            later = self._later_rows(index, generation)
+            if later is None or (run_id, entry) in later:
+                return True
+        return False
+
+    def _claim_tokens(self, row: _Recorded) -> list[tuple[str, str | None]]:
+        """The takeover tokens in the claim directory of *row*'s entry, with creators.
+
+        The claim directory is the one the row's family declares. A family that
+        declares none claims the output itself, when that is a directory. A token
+        names its creator by the marker it holds, ``None`` for one that does not
+        read.
+        """
+        declare = row_family(row.family).claim_directory
+        directory = (
+            self.ds.resolve_path(row.path)
+            if declare is None
+            else declare(self.ds, row.cells)
+        )
+        if directory is None:
+            return []
+        known = self.tokens.get(directory)
+        if known is not None:
+            return known
+        found: list[tuple[str, str | None]] = []
+        try:
+            if directory.is_dir():
+                self.view.refresh_directory(directory)
+                for name in sorted(self.view.list_directory(directory)):
+                    if is_claim_file(name) and name != INFLIGHT_MARKER_NAME:
+                        found.append((name, self._creator_of(directory / name)))
+        except OSError:
+            pass
+        self.tokens[directory] = found
+        return found
+
+    def _creator_of(self, token: Path) -> str | None:
+        """The execution that created *token*, ``None`` when it does not read."""
+        try:
+            marker = InflightMarker.model_validate_json(self.view.read_bytes(token))
+        except (OSError, ValueError):
+            return None
+        return marker.execution_id or None
+
+    def _batch_of(self, execution_id: str) -> str | None:
+        """The batch that *execution_id*'s run-log names, ``None`` when it is unknown."""
+        if execution_id in self.attempts:
+            return self.batch
+        if execution_id not in self.creator_batches:
+            log = _read_run_log(self.view, self.base_dir, execution_id)
+            named: str | None = None
+            if log is not None:
+                for record in log.records:
+                    if record.get("ev") == "started":
+                        named = _text(record, "rows_batch")
+                        break
+            self.creator_batches[execution_id] = named
+        return self.creator_batches[execution_id]
+
+    def _token_fences(self, row: _Recorded) -> bool:
+        """Whether a token of this batch, or of one that is unknown, lies by *row*."""
+        for _, creator in self._claim_tokens(row):
+            if creator is None:
+                return True
+            batch = self._batch_of(creator)
+            if batch is None or batch == self.batch:
+                return True
+        return False
+
+    def _later_rows(
+        self, index: str, generation: int
+    ) -> frozenset[tuple[str, tuple[str, ...]]] | None:
+        """The ``(run, entry)`` of the rows other batches applied after *generation*.
+
+        ``None`` when the records after it are not known: one of the generations
+        from the one after *generation* to the newest does not read, or retention
+        removed it, so that the rows of its generation cannot be told. The
+        generations that any run of this commit wrote are not another batch's, and
+        neither are the rows of a file's records that a generation did not apply.
+        """
+        path = self.base_dir / index
+        if index not in self.listed:
+            self.listed[index] = listed_generation(self.view, self.base_dir, path)
+        latest = self.listed[index]
+        if latest <= generation:
+            return frozenset()
+        cached = (index, generation, latest)
+        if cached in self.later_rows:
+            return self.later_rows[cached]
+        found = self._later_rows_after(index, path, generation, latest)
+        self.later_rows[cached] = found
+        return found
+
+    def _later_rows_after(
+        self, index: str, path: Path, generation: int, latest: int
+    ) -> frozenset[tuple[str, tuple[str, ...]]] | None:
+        directory = generation_directory(self.base_dir, path)
+        self.view.refresh_directory(directory)
+        found: set[tuple[str, tuple[str, ...]]] = set()
+        for number in range(generation + 1, latest + 1):
+            record = self._generation_record(index, directory, number)
+            if record is None:
+                return None
+            if record.writer.execution_id == self.writer.execution_id:
+                continue
+            for applied in record.applied:
+                rows = self._rows_in_file(applied, index)
+                if rows is None:
+                    return None
+                found |= rows
+        return frozenset(found)
+
+    def _generation_record(
+        self, index: str, directory: Path, number: int
+    ) -> GenerationRecord | None:
+        """The record *number* of *index*, ``None`` while it is absent or does not read."""
+        known = self.generation_records.get((index, number))
+        if known is None:
+            try:
+                data = self.view.read_bytes(directory / f"{number}.json")
+            except FileNotFoundError:
+                return None
+            known = parse_generation_record(data)
+            if known is not None:
+                self.generation_records[(index, number)] = known
+        return known
+
+    def _rows_in_file(
+        self, applied: AppliedRange, index: str
+    ) -> frozenset[tuple[str, tuple[str, ...]]] | None:
+        """The ``(run, entry)`` of the rows that a record's range of a file appends to *index*."""
+        known = f"{applied.file}\0{index}"
+        if known not in self.foreign_rows:
+            path = self.base_dir / applied.file
+            self.view.refresh_directory(path.parent)
+            try:
+                read = parse_rows_file(self.view.read_bytes(path))
+            except (OSError, RowsFileCorrupt):
+                self.foreign_rows[known] = None
+            else:
+                self.foreign_rows[known] = tuple(
+                    (item.seq, (cells.get("run_id", ""), cell_entry(cells)))
+                    for item in read.records_before_gap
+                    if isinstance(item.mutation, Append)
+                    and item.mutation.index == index
+                    for cells in item.mutation.cells
+                )
+        rows = self.foreign_rows[known]
+        if rows is None:
+            return None
+        return frozenset(
+            row for seq, row in rows if applied.first <= seq <= applied.last
+        )
+
+    def _output_family(
+        self, index: str, frame: pd.DataFrame
+    ) -> RowFamily[object] | None:
+        """The family of *index* when its rows describe outputs, else ``None``.
+
+        The family is the one the attempts' records name, or the one registered with
+        the columns the index holds.
+        """
+        name = self.family_names.get(index)
+        if name is not None:
+            family = row_family(name)
+            return family if family.output_column is not None else None
+        columns = set(frame.columns)
+        for family in registered_families():
+            if family.output_column is not None and set(family.schema) == columns:
+                return family
+        return None
+
+    def _rowed_elsewhere(self) -> set[_Key]:
+        """The entries an attempt ended ``rowed`` that no row of the batch records.
+
+        The row that the index holds for such an entry is another batch's, and the
+        redo that rowed it may have replaced its output after that row was written.
+        """
+        trails = self._trails_by_label()
+        labels = sorted(
+            label for label, found in trails.items() if any(t.rowed for t in found)
+        )
+        keys: set[_Key] = set()
+        if not labels:
+            return keys
+        for index, run_id in sorted(self.pairs):
+            named = self.family_names.get(index)
+            if named is not None and row_family(named).output_column is None:
+                continue
+            frame = self._committed_rows(index)
+            if self._output_family(index, frame) is None:
+                continue
+            for label in labels:
+                try:
+                    group, sequence, camera = parse_entry_label(label)
+                except ValueError:
+                    continue
+                by_camera = (index, run_id) in self.by_camera
+                entry = (
+                    (group, sequence, camera)
+                    if camera and by_camera
+                    else (group, sequence)
+                )
+                key = (index, run_id, entry)
+                if key in self.recorded:
+                    continue
+                digests = _row_digests(frame, key)
+                if digests and all(digests):
+                    keys.add(key)
+        return keys
+
+    def _output_digest(self, row_path: str) -> str | None:
+        """The digest of the output at *row_path* as this host reads it, once.
+
+        ``None`` for an output that is absent or does not read.
+        """
+        path = self.ds.resolve_path(row_path)
+        self.view.refresh_directory(path.parent)
+        try:
+            return output_digest(path)
+        except OSError:
+            return None
+
+    def _last_claimant(self, rows: Sequence[_Recorded]) -> str | None:
+        """The attempt whose row is accepted at once if the output matches it.
+
+        The creator of this batch's newest takeover token, else this batch's last
+        attempt to end the entry. A token of another batch, or of an unknown one,
+        names no claimant.
+        """
+        if not rows:
+            return None
+        creators = [
+            creator
+            for _, creator in self._claim_tokens(rows[-1])
+            if creator is not None
+            and creator in self.attempts
+            and self._batch_of(creator) == self.batch
+        ]
+        if creators:
+            return max(creators, key=self._order)
+        return None
+
+    def _last_to_end(self, key: _Key) -> str | None:
+        """This batch's last attempt to end the entry *key*, ``None`` for none."""
+        entry = key[2]
+        for name in reversed(self.attempts):
+            item = self.items.get(name)
+            if item is None:
+                continue
+            trail = item.trails.get(entry_label(entry)) or item.trails.get(
+                make_entry_key(entry[0], entry[1])
+            )
+            if trail is not None and (trail.rowed or trail.ended_bare):
+                return name
+        return None
+
+    def _judge(
+        self, key: _Key, current: str | None, frame: pd.DataFrame
+    ) -> tuple[_Verdict, bool]:
+        """What the output's digest *current* decides for *key*, and whether at once.
+
+        A match with the row of the last claimant, or with a committed row of
+        another batch, is final at once. Any other outcome is final only once the
+        commit has seen it for the visibility limit.
+        """
+        rows = self._recorded_rows(key)
+        if current is None:
+            return _Verdict("drop"), False
+        matching = [row for row in rows if row.digest == current]
+        last = self._last_claimant(rows) or self._last_to_end(key)
+        claimed = [row for row in matching if row.attempt == last]
+        if claimed:
+            return _Verdict("apply", claimed[-1]), True
+        mine = {row.digest for row in rows}
+        if current in {d for d in _row_digests(frame, key) if d and d not in mine}:
+            return _Verdict("other"), True
+        if matching:
+            return _Verdict("apply", matching[-1]), False
+        return _Verdict("drop"), False
+
+    def _output_of(self, key: _Key, frame: pd.DataFrame) -> str:
+        """The stored path of the output of *key*: its newest recorded row's, else the index's."""
+        rows = self._recorded_rows(key)
+        if rows:
+            return rows[-1].path
+        family = self._output_family(key[0], frame)
+        column = (
+            ""
+            if family is None or family.output_column is None
+            else family.output_column
+        )
+        selected = _rows_of(frame, key)
+        if column and not selected.empty and column in selected.columns:
+            return str(selected[column].iloc[0])
+        return ""
+
+    def _settle_fenced(self) -> tuple[dict[str, int], set[DroppedEntry]]:
+        """Read each fenced entry's output once and apply or drop its rows.
+
+        Runs once every attempt is committed. The rows the passes held back are
+        applied by the row the output matches, and an entry whose output matches
+        none is dropped ``output_replaced``. Only a row the batch applied is
+        removed, never another batch's row. The post-commit hook of each family
+        runs again for each run whose rows this changed.
+
+        Returns:
+            The generation of each index it wrote, and the entries it dropped.
+
+        Raises:
+            RowsNotVisible: The records of an index below its latest did not read.
+        """
+        self.tokens.clear()
+        self.later_rows.clear()
+        self.listed.clear()
+        fenced = set(self.fenced)
+        for key in sorted(set(self.recorded) - fenced):
+            if self._fences(key):
+                fenced.add(key)
+        fenced |= self._rowed_elsewhere()
+        self.fenced = fenced
+        keys = sorted(fenced)
+        self.context.entries_fenced(keys)
+        if not keys:
+            return {}, set()
+        verdicts = self._await_verdicts(keys)
+        reached: dict[str, int] = {}
+        dropped: set[DroppedEntry] = set()
+        by_index: dict[str, dict[_Key, _Verdict]] = {}
+        for key, verdict in verdicts.items():
+            by_index.setdefault(key[0], {})[key] = verdict
+        for index in sorted(by_index):
+            result = self._settle_index(index, by_index[index])
+            if result.deferred:
+                raise RowsNotVisible(
+                    self._pending_attempts() or self.attempts,
+                    self.reported,
+                    visibility_limit_seconds(),
+                    self.left_out,
+                )
+            dropped.update(result.dropped)
+            if result.written:
+                reached[index] = result.latest
+                self.reported[index] = result.latest
+                self.latest[index] = result.latest
+            for family, run_id in sorted(result.touched):
+                hook = post_commit_hook(family)
+                if hook is not None:
+                    hook(self.base_dir, self.base_dir / index, run_id)
+        return reached, dropped
+
+    def _await_verdicts(self, keys: Sequence[_Key]) -> dict[_Key, _Verdict]:
+        """The verdict of each fenced entry, from one look at its output at a time.
+
+        A match that is final at once settles its entry. Any other outcome settles
+        only once the same outcome has been seen for the visibility limit, so an
+        output that reads stale here is waited on and a fresh one is taken up. An
+        output that changes is waited on until its outcome has held for the limit,
+        and at twice the limit from the first look an entry whose outcome has not
+        held is dropped as replaced.
+        """
+        limit = visibility_limit_seconds()
+        verdicts: dict[_Key, _Verdict] = {}
+        since: dict[_Key, tuple[object, float]] = {}
+        first_look: list[float] = []
+        parents = sorted(
+            {
+                self.ds.resolve_path(
+                    self._output_of(key, self._committed_rows(key[0]))
+                ).parent
+                for key in keys
+            }
+        )
+
+        def look() -> Observation[None]:
+            now = self.clock()
+            if not first_look:
+                first_look.append(now)
+            bound_reached = now >= first_look[0] + 2 * limit
+            for key in keys:
+                if key in verdicts:
+                    continue
+                frame = self._committed_rows(key[0])
+                current = self._output_digest(self._output_of(key, frame))
+                verdict, at_once = self._judge(key, current, frame)
+                if at_once:
+                    verdicts[key] = verdict
+                    continue
+                seen = (
+                    verdict.kind,
+                    None if verdict.row is None else verdict.row.order,
+                    current,
+                )
+                if key not in since or since[key][0] != seen:
+                    since[key] = (seen, now)
+                if now - since[key][1] >= limit:
+                    verdicts[key] = verdict
+                elif bound_reached:
+                    verdicts[key] = _Verdict("drop")
+            return Observation(None, len(verdicts) == len(keys))
+
+        def settles_at() -> float | None:
+            pending = [since[key][1] + limit for key in keys if key not in verdicts]
+            if not pending:
+                return None
+            return min(max(pending), first_look[0] + 2 * limit)
+
+        while len(verdicts) < len(keys):
+            _ = wait_until(
+                look,
+                what="the outputs of the fenced entries",
+                progress=None,
+                directories=parents,
+                not_before=settles_at,
+                view=self.view,
+                clock=self.clock,
+                sleep=self.sleep,
+            )
+        return verdicts
+
+    def _settle_index(self, index: str, verdicts: Mapping[_Key, _Verdict]) -> _Settled:
+        """Write the one generation that applies *verdicts* to *index*, if any change."""
+        path = self.base_dir / index
+        ledger = self._ledger(index)
+        family = self._output_family(index, self._committed_rows(index))
+        assert family is not None
+        base = _Base()
+
+        def on_base(latest: int) -> None:
+            base.history = ledger.history(latest)
+
+        def build(frame: pd.DataFrame) -> GenerationBuild[_Settled]:
+            history = base.history
+            assert history is not None
+            if not history.complete:
+                return GenerationBuild(None, _Settled(deferred=True))
+            records: list[IndexMutation] = []
+            touched: set[tuple[str, str]] = set()
+            dropped: list[DroppedEntry] = []
+            for key, verdict in sorted(verdicts.items()):
+                _, run_id, entry = key
+                recorded = [row.cells for row in self._recorded_rows(key)]
+                changed = self.updated.get((index, run_id), set())
+                present = _rows_text(frame, key)
+                ours = [row for row in present if _is_recorded(row, recorded, changed)]
+                theirs = [
+                    row for row in present if not _is_recorded(row, recorded, changed)
+                ]
+                if verdict.kind == "drop":
+                    dropped.append(DroppedEntry(index, run_id, entry, _OUTPUT_REPLACED))
+                chosen = verdict.row
+                if (
+                    chosen is not None
+                    and len(present) == 1
+                    and _is_recorded(present[0], [chosen.cells], changed)
+                ):
+                    continue
+                if ours and not theirs:
+                    records.append(DropEntries(index, family.name, (entry,), run_id))
+                    touched.add((family.name, run_id))
+                if chosen is not None:
+                    records.append(Append(index, family.name, (dict(chosen.cells),)))
+                    touched.add((family.name, run_id))
+            named = tuple(
+                AppliedRange(file, 1, 0)
+                for file in sorted(self.held_files.get(index, {}))
+                if file not in history.applied
+            )
+            if not records and not named:
+                return GenerationBuild(
+                    None,
+                    _Settled(
+                        dropped=tuple(dropped), latest=history.latest, written=False
+                    ),
+                )
+            number = max(history.latest, 0) + 1
+            base_frame = frame
+            if not len(base_frame.columns):
+                base_frame = family.empty_frame()
+            finished = apply_records_finishing(
+                base_frame, records, history.pending_finishes
+            )
+            return GenerationBuild(
+                finished.frame,
+                _Settled(
+                    frozenset(touched),
+                    (*dropped, *_dropped(index, finished.left_out)),
+                    number,
+                    True,
+                ),
+                applied=named,
+                pending_finishes=finished.pending,
+                left_out=finished.left_out,
+                mutations=tuple(records),
+            )
+
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return commit_generation(
+            self.view,
+            self.base_dir,
+            path,
+            build,
+            self.writer,
+            rules=SIDECAR_RULES,
+            clock=self.clock,
+            sleep=self.sleep,
+            wall_clock=self.wall_clock,
+            on_base=on_base,
+            record_rows=lambda mutations: record_direct(self.base_dir, mutations),
+        )
+
+
+_OUTPUT_REPLACED: Final = "output_replaced"
+"""The reason of a fenced entry whose output matches none of its rows."""
+
+
+def _family_name(mutation: IndexMutation) -> str | None:
+    """The row family that *mutation* names, ``None`` for a record that names none."""
+    match mutation:
+        case (
+            Append(family=name)
+            | DropEntries(family=name)
+            | UpdateCells(family=name)
+            | Finish(family=name)
+            | RawDigests(family=name)
+        ):
+            return name
+        case _:
+            return None
+
+
+def _cell_text(cell: object) -> str:
+    """The text of a cell of an index read as text, ``""`` for an empty one."""
+    if cell is None or (isinstance(cell, float) and cell != cell):
+        return ""
+    return str(cell)
+
+
+def _rows_of(frame: pd.DataFrame, key: _Key) -> pd.DataFrame:
+    """The rows of *frame* that hold the entry *key*, as text."""
+    _, run_id, entry = key
+    wanted = {"run_id": run_id, "group": entry[0], "sequence": entry[1]}
+    if len(entry) > 2:
+        wanted["camera"] = entry[2]
+    if frame.empty:
+        return frame
+    keep = [True] * len(frame)
+    for column, value in wanted.items():
+        if column not in frame.columns:
+            if value:
+                return frame.iloc[0:0]
+            continue
+        cells = [_cell_text(cell) for cell in frame[column]]
+        keep = [held and cell == value for held, cell in zip(keep, cells, strict=True)]
+    return frame[keep]
+
+
+def _rows_text(frame: pd.DataFrame, key: _Key) -> list[Mapping[str, str]]:
+    """The rows of *frame* for the entry *key*, each as its cells' text."""
+    rows = _rows_of(frame, key)
+    columns = [str(column) for column in rows.columns]
+    return [
+        {column: _cell_text(cell) for column, cell in zip(columns, values, strict=True)}
+        for values in rows.itertuples(index=False, name=None)
+    ]
+
+
+def _is_recorded(
+    row: Mapping[str, str],
+    recorded: Sequence[Mapping[str, str]],
+    changed: Collection[str] = frozenset(),
+) -> bool:
+    """Whether *row* is one of the *recorded* rows, every cell of it equal.
+
+    The cells a later record of the attempts changes are left out of the
+    comparison: the ``finished_at`` stamp of a finish and each column that an
+    update of the run's cells sets.
+    """
+    left_out = {"finished_at", *changed}
+    return any(
+        all(
+            row.get(column, "") == text
+            for column, text in cells.items()
+            if column not in left_out
+        )
+        for cells in recorded
+    )
+
+
+def _row_digests(frame: pd.DataFrame, key: _Key) -> list[str]:
+    """The output digest each row of *frame* for the entry *key* records, in file order."""
+    rows = _rows_of(frame, key)
+    if rows.empty:
+        return []
+    if "output_digest" not in rows.columns:
+        return [""] * len(rows)
+    return [_cell_text(cell) for cell in rows["output_digest"]]

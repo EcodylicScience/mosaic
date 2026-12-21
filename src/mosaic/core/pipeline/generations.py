@@ -960,6 +960,18 @@ def _covers(ranges: Sequence[tuple[int, int]], number: int) -> bool:
     return any(first <= number <= last for first, last in ranges)
 
 
+def _decided(applied: AppliedRange) -> tuple[int, int]:
+    """The records of a rows file that a generation's naming of it decided.
+
+    An empty range names a file whose records the generation did not apply from the
+    file itself. The commit decided every record of the file for the index, and kept
+    what it applied in a rows file of its own, so the file's records are all covered.
+    """
+    if applied.first > applied.last:
+        return (0, sys.maxsize)
+    return (applied.first, applied.last)
+
+
 class _Observer:
     """The looks at an index and its records that a writer and a reader share."""
 
@@ -2141,12 +2153,14 @@ class _Fence[V](_Observer):
 
         A rows file goes when its process ended, it reads without a gap, and every
         one of its records is covered by an expired record of the index that record
-        changes. A rows file without a trailer is never deleted, because retention
-        cannot tell an ended writer from one still appending. The exception is a
-        file under ``.mosaic/rows/direct/``: it goes once its process ended, by its trailer or
-        by :func:`~mosaic.core.pipeline.process_liveness.attempt_liveness` of the
-        host, boot and pid in its header, and no retained record of an index it
-        names lists it. A record of it that no generation names is a superseded
+        changes. A record that names a file with an empty range covers all of the
+        file's records for its index (:func:`_decided`). A rows file without a
+        trailer is never deleted, because retention cannot tell an ended writer from
+        one still appending. The exception is a file under ``.mosaic/rows/direct/``:
+        it goes once its process ended, by its trailer or by
+        :func:`~mosaic.core.pipeline.process_liveness.attempt_liveness` of the host,
+        boot and pid in its header, and no retained record of an index it names
+        lists it. A record of it that no generation names is a superseded
         copy, and a gap or a torn tail does not keep it.
         """
         try:
@@ -2280,7 +2294,7 @@ class _Fence[V](_Observer):
             ):
                 return "wanted"
             covered[relative] = [
-                (applied.first, applied.last)
+                _decided(applied)
                 for r in history.expired
                 for applied in r.applied
                 if applied.file == file
