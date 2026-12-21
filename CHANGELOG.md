@@ -8,7 +8,9 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
-## Unreleased: expected entries, claim liveness, verified reads and the output fence
+## 0.31.0: expected entries, claim liveness, verified reads and the output fence, working defaults up to tracking, a prediction's image size, the media scale and table digests, and worker counts within a CPU quota
+
+### Expected entries, claim liveness, verified reads and the output fence
 
 No run id moves and no golden line changes. No feature or op changes `version`.
 `output_digest` enters no run id, and `MOSAIC_LIVENESS_INTERVAL_SECONDS` enters
@@ -17,7 +19,7 @@ no payload function, `Params` field or `ParallelSettings`.
 Several surfaces of released 0.29.0 and 0.30.0 change, and they are collected
 as one breaking release at the end of this entry.
 
-### Expected entries and what a commit reports
+#### Expected entries and what a commit reports
 
 Attempt mode no longer loses entries without saying so. The 0.29.0 lines that
 name a killed or cancelled attempt's unreached entries and a skipped held entry
@@ -72,7 +74,7 @@ unchanged, and that say `RunLogSnapshot` folds none of them, no longer hold.
   signal and the run-log ends `cancelled`. A plain `scancel` signals the shell
   and mosaic never sees it.
 
-### Claims follow one liveness rule
+#### Claims follow one liveness rule
 
 - Changed: the claim on an entry, a run root, an export, a driver lease, a
   generation's writer and a commit is judged by one rule
@@ -104,7 +106,7 @@ unchanged, and that say `RunLogSnapshot` folds none of them, no longer hold.
   and the export claims it holds, and refuses a claim of another host, and one
   of another container or of a running process unless `--force` says otherwise.
 
-### Verified reads
+#### Verified reads
 
 - Changed: every read of an index that decides goes through one verified view
   per process, so no read is older than the generation the process verified.
@@ -136,7 +138,7 @@ unchanged, and that say `RunLogSnapshot` folds none of them, no longer hold.
   `$TMPDIR/mosaic-view-*` and removes them when the pool ends, and a later pool
   removes those a killed process left.
 
-### The output fence
+#### The output fence
 
 - Added: each row of an index with an output records `output_digest`, the
   digest of the file's bytes, or of a directory's listing (each file's relative
@@ -163,7 +165,7 @@ unchanged, and that say `RunLogSnapshot` folds none of them, no longer hold.
 - Residual: a rename that is not yet visible at the check or comes after it,
   and every reader that does not check, are not caught.
 
-### One breaking release
+#### One breaking release
 
 - Breaking: a shared-mode index on a network mount (`nfs`, `nfs4`, `gpfs`,
   `cifs`, `smb3`, `smbfs`, `lustre`, or any type that is not a local disk) is
@@ -195,7 +197,7 @@ unchanged, and that say `RunLogSnapshot` folds none of them, no longer hold.
   run-log, and a following job skips the check for a parent whose commit
   records no `expected`.
 
-## Unreleased: working defaults up to tracking
+### Working defaults up to tracking
 
 No op changes `version`. A changed default or a new field reaches the run id through its
 own value, and no field that a request already stated changes what it means, so every run
@@ -308,7 +310,7 @@ and nothing else.
   unset `cm_per_pixel` tracks in pixels and a crop changes no factor. State `cm_per_pixel`
   to track in centimeters. No run id moves.
 
-## Unreleased: the image size that a prediction uses
+### The image size that a prediction uses
 
 The default of `imgsz` is now `"auto"`, the size recorded with the model's mosaic
 training, and 640 without that record. It was 640. The golden corpus is unchanged.
@@ -348,9 +350,9 @@ training, and 640 without that record. It was 640. The golden corpus is unchange
   kind without reading a file, and `predict_frames_identity(ds, params, model_kind)`,
   which returns the model identity, the image size and the run id.
 
-## Unreleased: the media scale an entry read, and a digest of each tracks table's values
+### The media scale an entry read, and a digest of each tracks table's values
 
-### The media scale an entry read
+#### The media scale an entry read
 
 No feature changes version and no run id moves. Every golden line is unchanged. The
 feature index gains the column `consumed_media_scale`.
@@ -370,7 +372,7 @@ feature index gains the column `consumed_media_scale`.
   serves them as current, so run each media-scaled `scale-to-cm` and `hidra` run once
   directly after upgrading.
 
-### A digest of each tracks table's values
+#### A digest of each tracks table's values
 
 No run id or tracks variant moves. Every golden line is unchanged. The tracks index
 gains the column `table_digest`, and the `measure-tracks` JSON gains
@@ -393,9 +395,9 @@ gains the column `table_digest`, and the `measure-tracks` JSON gains
   blanks the `table_digest` column when it writes the index. `measure-tracks` restores
   it.
 
-## Unreleased: worker counts within a container's CPU quota, and the track space of a converted output
+### Worker counts within a container's CPU quota, and the track space of a converted output
 
-### Worker counts within a container's CPU quota
+#### Worker counts within a container's CPU quota
 
 No run id moves and no golden line changes. `runlog.TERMINAL_STATUSES` is unchanged.
 
@@ -411,7 +413,7 @@ No run id moves and no golden line changes. `runlog.TERMINAL_STATUSES` is unchan
   `logical_cpus` stays the host's count, and a log written before this release reads
   `0` and `""`.
 
-### The track space of a converted output
+#### The track space of a converted output
 
 No feature changes version and no run id moves: the recorded space enters no run id
 or composition. Every golden line is unchanged. `params.json` gains a key, and
