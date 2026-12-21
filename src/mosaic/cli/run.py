@@ -195,9 +195,10 @@ def run_command(
                 "Reuse an externally minted ULID (executor unit-of-work). With "
                 "--probe or --step-entries, an id other than the one the request "
                 "assigned the step. One process runs an id at a time: a second "
-                "process of a live id waits for the liveness window, then exits 65 "
-                "with the reason execution_running and writes nothing to the "
-                "run-log."
+                "process of a live id waits for the liveness window (ten times "
+                "MOSAIC_LIVENESS_INTERVAL_SECONDS, ten minutes by default), then "
+                "exits 65 with the reason execution_running and writes nothing to "
+                "the run-log."
             ),
         ),
     ] = None,
@@ -228,7 +229,11 @@ def run_command(
                 "it plans, the run waits for the batch's commit to finish and for "
                 "this host to see the generations it reached, and refuses with "
                 "parent_uncommitted when the commit failed or the generations stay "
-                "invisible for the visibility limit. The names add to "
+                "invisible for the visibility limit (state regressed when the file "
+                "holds an older generation, which mosaic runs commit --repair puts "
+                "right). It then checks the outputs of the entries the commit "
+                "fenced, and an output that differs from its row is a failed input, "
+                "output_replaced. The names add to "
                 "MOSAIC_AFTER_BATCHES, which a queue sets for each step after a "
                 "batched parent. Name every batch whose rows the run reads. The "
                 "run's identity and outputs are the same without it."

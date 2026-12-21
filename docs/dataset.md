@@ -133,7 +133,7 @@ whole store. Every other dataset stays at version 3 and opens in an older mosaic
     ├── runs/               one log per attempt
     ├── pipelines/          recipes applied here, and requests/ for each submission
     ├── claims/             failures counted per entry, across resubmissions
-    ├── rows/               index rows of jobs in attempt mode, until committed
+    ├── rows/               index rows of jobs in attempt mode, until committed, and each batch's expected entries
     ├── index-generations/  the record of each commit to an index
     └── selections/         saved entry sets that do not grow, one file each
 ```
@@ -231,8 +231,24 @@ older version, and write it back without that machine's rows. Nothing reports it
 Concurrent writers on several NFS clients are not safe: write to such a dataset from one
 machine at a time, or run the writers in [attempt mode](#writers-on-several-machines),
 where each records its index rows in a file of its own and a commit applies them.
-Attempt mode is experimental in this release and has known losses that nothing reports
-(see [Writers on several machines](#writers-on-several-machines)).
+Attempt mode is experimental in this release (see [Writers on several
+machines](#writers-on-several-machines)).
+
+On a network mount (`nfs`, `nfs4`, `gpfs`, `cifs`, `smb3`, `smbfs`, `lustre`, or any
+other type that is not a local disk), the first write of an index in shared mode also
+tracks it: it creates the index's first generation record, as a commit does. A later
+writer then detects an older version that a late rename put back, and repairs it. Every
+process that writes such a dataset must run the same mosaic release, mosaic-api and the
+host that gates the jobs included. A write by an earlier release goes past the record.
+Every later writer of this release then stops, and every reader that must see the
+committed index waits up to the visibility limit and refuses with
+`IndexGenerationStale`, until `mosaic runs commit -m dataset.yaml --accept-current
+INDEX` takes the file up. Mixed releases on one network dataset are unsupported. A
+dataset on a local disk, and a mount whose type mosaic cannot read (every mount off
+Linux), stay as they were. A mount that refuses the hard link a record is written with
+falls back to the untracked write and warns with a `UserWarning`, once for each dataset
+in a process. An index that already has records still raises `IndexFenceUnsupported`
+there.
 
 Upgrade every process that writes a dataset before running them at once. On a local disk
 and on GPFS, the `flock` of an earlier release and the record lock do not exclude each
@@ -278,33 +294,32 @@ with and without it.
     Attempt mode (`--rows-batch`, `--after-batch`, `mosaic runs commit` and
     `MOSAIC_ROWS_BATCH`) is outside the compatibility promise: its options, run-log
     events and files under `.mosaic/rows/` may change in the next release. It has known
-    losses that nothing reports:
+    gaps:
 
-    - A commit does not report the entries a killed or cancelled job was computing or
-      never started. A job run again under the batch waits for an entry that a job of
-      the same batch held and takes it over: at once when the holder's process is gone
-      from the same host and boot, after the holder's liveness window on another host,
-      and at once when the holder's run-log is closed. Past the window plus the
-      visibility limit it skips the entry as `held_by`, and an entry held by a job of
-      another batch is skipped at once. The commit does not report either skip.
-    - A job whose execution id is the batch's name commits the batch alone when it ends,
-      and the other jobs' rows are never applied. Give a batch of several jobs a name
-      that is none of its jobs' execution ids, as `$SLURM_ARRAY_JOB_ID` is.
-    - A job after `--after-batch` checks the commit's result, then plans from plain
-      reads, which on a network mount can return an older index.
-
-    Before the next step, compare the committed index with the entries the batch was
-    given.
+    - A job whose execution id is the batch's name commits the batch alone when it
+      ends, and the other jobs' rows are never applied. Give a batch of several jobs a
+      name that is none of its jobs' execution ids.
+    - A commit judges the entries the batch's record names, so an entry outside the
+      record that a job computed is reported by no one.
+    - A late rename of an output, by a job that stalled before it and resumed after
+      another took over its claim, is caught for the entries a commit fences and a job
+      checks before it plans ([The output fence](#the-output-fence)), and for no other
+      reader. A row written before digests were recorded is read unchecked.
+    - Every writer of one network dataset must run the same release.
 
 The rows wait in `.mosaic/rows/<batch>/` until the commit, so an index appears with its
 first committed rows, and a run that reads the index before then does not see them. Pin
-the tracks variant, as the first line below does, because the jobs of a batch must read
-one:
+the tracks variant, as `--tracks-run-id` does below, because the jobs of a batch must
+read one. Name the batch yourself, so that its record of expected entries exists before
+the array has a job id:
 
 ```bash
-jid=$(sbatch --parsable --no-requeue --array=0-89 --wrap 'MOSAIC_ROWS_BATCH=$SLURM_ARRAY_JOB_ID mosaic run -m dataset.yaml --feature speed-angvel --tracks-run-id trex.0.1-abc123def0 --entries "$(sed -n "$((SLURM_ARRAY_TASK_ID + 1))p" entries.txt)"')
-cid=$(sbatch --parsable --dependency=afterany:$jid --wrap "mosaic runs commit -m dataset.yaml --batch $jid --expect-tasks 90")
-sbatch --dependency=afterok:$cid --wrap "mosaic run -m dataset.yaml --feature next-feature --after-batch $jid"
+batch=speed-2026-12-21
+awk '{print NR - 1 "\t" $0}' entries.txt > expected.tsv
+mosaic runs expect -m dataset.yaml --batch $batch --entries expected.tsv
+jid=$(sbatch --parsable --no-requeue --array=0-89 --export=ALL,MOSAIC_ROWS_BATCH=$batch --wrap 'exec mosaic run -m dataset.yaml --feature speed-angvel --tracks-run-id trex.0.1-abc123def0 --entries "$(sed -n "$((SLURM_ARRAY_TASK_ID + 1))p" entries.txt)"')
+cid=$(sbatch --parsable --dependency=afterany:$jid --wrap "mosaic runs commit -m dataset.yaml --batch $batch --expect-tasks 90")
+sbatch --dependency=afterok:$cid --wrap "mosaic run -m dataset.yaml --feature next-feature --after-batch $batch"
 ```
 
 The array runs 90 jobs, each over the entry on one line of `entries.txt` (as
@@ -318,15 +333,48 @@ the array names the batch with `--after-batch` (repeatable, or `MOSAIC_AFTER_BAT
 with the names separated by commas), and before it plans, waits for the commit and for
 its machine to see the commit's result. Name every batch whose rows the job reads.
 
+The script ends with `exec mosaic run ...`, and a run is stopped with `scancel
+--signal=TERM --batch JOBID`. A cancel reaches mosaic only as `SIGTERM` to its process.
+A plain `scancel` signals the batch step, which is the shell, and the shell dies without
+telling mosaic, so the run-log never reads `cancelled` and the killed job is judged by
+its silence instead.
+
+**The record of expected entries.** A commit judges the batch against the entries it was
+given, because a job that dies before it reports cannot report what it never reached.
+`mosaic runs expect` writes the record once, before the first job of the batch runs.
+`--entries FILE` holds one entry per line, as `GROUP:SEQUENCE` (`GROUP:SEQUENCE/CAMERA`
+where the cameras are known), each optionally prefixed by the task that owes it and a
+tab. A line without a task belongs to a batch without tasks. The command exits 0 when
+the batch's record holds these entries, written now or by an earlier call, and exits 65
+with `expected_entries_differ` when it holds others: a record is never rewritten. A
+commit of an array, of several attempts, or of a batch named other than its one attempt,
+with no record, exits 65 with `expected_entries_missing` and applies nothing. Write the
+record and run the same command again. A job that is alone in its batch writes its own
+record from the entries it resolves. A queue that splits a step into jobs writes the
+record itself.
+
 A task that never ends on its own, because it was cancelled, killed or lost with its
 node, is run again under the same batch with `MOSAIC_ROWS_BATCH` set to the batch and
 `MOSAIC_ROWS_TASK` to the task's index (`SLURM_ARRAY_TASK_ID` names it otherwise). Then
 run the same `mosaic runs commit` command again. A batch that is not a numbered array
 names its attempts instead, `--attempt EXECUTION_ID` once for each, in the order they
-apply: give each job `--execution-id` when you start it, and pass the same ids. A job
-that is the only one of its batch, such as a single `mosaic run --rows-batch` with the
-name of its own `--execution-id`, commits its rows itself when it ends, and
-`mosaic runs commit --batch NAME --attempt NAME` commits them if that failed.
+apply: give each job `--execution-id` when you start it, and pass the same ids. Run
+`mosaic runs expect` for the batch before the first of them, with every entry the jobs
+owe and no task prefix. A job that is the only one of its batch, such as a single
+`mosaic run --rows-batch` with the name of its own `--execution-id`, commits its rows
+itself when it ends, and `mosaic runs commit --batch NAME --attempt NAME` commits them
+if that failed.
+
+A job run again under the batch waits for an entry that a job of the same batch held,
+and takes it over: at once when the holder's process is gone from the same host and
+boot, after the holder's liveness window on another host, and at once when the holder's
+run-log is closed. Past the window plus the visibility limit it skips the entry as
+`held_by`, and an entry held by a job of another batch is skipped at once. The commit
+lists a skipped entry as dropped `held` when no row arrives. A job outside attempt mode
+reports a skipped entry the same way: it records the entry as a failed entry of type
+`EntryHeld` naming the holder, so the job reads `partial`, and a job whose every entry
+was held reads `partial` and not `AllEntriesFailed`. A rerun serves the entry from the
+holder's row once it is written.
 
 One process runs an execution id at a time. A job takes `.mosaic/runs/<id>.process`
 before it writes anything, and a second job of a live id waits up to ten minutes (the
@@ -352,53 +400,78 @@ claim of another container on this host, and a claim of a process that still run
 unless `--force` says otherwise: a restarted container has a new pid namespace, so
 `--force` releases what its predecessor left.
 
+A claim on an entry, a run root, an export or a commit is judged by one rule. A job
+writes an `alive` line to its run-log after each interval of silence, 60 seconds unless
+`MOSAIC_LIVENESS_INTERVAL_SECONDS` sets another, and records the interval on its
+`started` event. Another host reads the job dead after ten intervals without a line, 600
+seconds by default, so a site where an append shows late on another host sets the
+variable higher, and every reader uses the interval the job recorded. A holder on this
+host is dead at once when its process is gone, and a holder whose run-log is closed no
+longer holds. A claim of a process that wrote no run-log reads live while its pid runs
+on its host, so `mosaic release` refuses it, as it refuses any claim of a running
+process, unless `--force` says otherwise. A taker first creates a takeover token beside
+the dead claim, because only one taker can create it. A taker that died between the
+token and the claim leaves a claim that every later taker reads as held. The directory
+of a tracker entry and the TRex slot are removed by `mosaic sweep-tracking --apply` once
+they are reclaimable, and a run root or a commit's claim is freed by `mosaic release
+--execution-id ID` on the dead holder's host, with the id of the dead holder (for a
+commit, the id of its run-log).
+
 A machine waits for a file another machine wrote, up to the visibility limit, 1800
 seconds unless `MOSAIC_VISIBILITY_LIMIT_SECONDS` sets another. Set it from the lag your
 site shows. Past the limit a commit or a following job refuses, and the same command run
 again continues.
 
-What a commit reports:
+What a commit reports. Once every attempt of the batch is committed, it judges each
+entry of the batch's record (above) in every index the batch writes. An entry is
+accounted for by a committed row, by a failure an attempt recorded (`entry_error`), or
+by `no_row`, which an attempt records for an entry that owes no row, such as a linked
+entry or an entry with no input. Any other entry is dropped, so a job that was killed,
+cancelled or lost leaves its entries listed instead of missing.
 
-- `entries_dropped` lists the entries the batch owed a row that its index does not hold
-  once the commit has applied the batch, and the entries whose rows the commit could not
-  apply: two new entries with one key, and a new entry whose key a committed row already
-  holds. When both belong to one run, the commit removes the held row too. An entry that
-  an attempt recorded as failed or as owing no row is not listed. An entry with an empty
-  `index` is listed because no attempt named an index to look in. Each entry carries the
-  `reason` it has no row: `not_reached` (no attempt started or ended it), `interrupted`
-  (the last attempt to start it never ended it), `held` (another execution held it),
-  `row_lost` (an attempt marked it rowed and its rows never arrived),
-  `ended_without_row` (an attempt ended it with no row and no reason), `collision` (its
-  key is another entry's), and `unaccounted`, which only a following job reads: an entry
-  the batch expected that the commit neither rowed, listed, nor left to an attempt's
-  failure or `no_row`. The commit finishes, reads `partial`, and lists them as failed
-  entries. A pipeline step that follows reads them as its parent's failed entries and
-  refuses the shortfall unless it allows partial input. A `mosaic run --feature` or
-  `--kind` after `--after-batch` does not refuse. It prints the entries in its scope on
-  standard error, one line each, records them in a `parents_dropped` event of its
-  run-log, and goes on over what the commit applied. Its `--json` payload lists them as
-  `parents_dropped` (empty when there are none) and reads `"status": "partial"` when any
-  is listed, as a run that lost entries of its own does. Read the commit's
-  `entries_dropped` (`mosaic runs commit --json`) for all of them, and run the work of
-  those entries again.
+- `entries_dropped` lists each entry that no attempt accounts for, and the entries whose
+  rows the commit could not apply: two new entries with one key, and a new entry whose
+  key a committed row already holds. When both belong to one run, the commit removes the
+  held row too. An entry with an empty `index` is listed because no attempt named an
+  index to look in. Each entry carries the `reason` it has no row: `not_reached` (no
+  attempt started or ended it), `interrupted` (the last attempt to start it never ended
+  it), `held` (another execution held it), `row_lost` (an attempt marked it rowed and
+  its rows never arrived), `ended_without_row` (an attempt ended it with no row and no
+  reason), `collision` (its key is another entry's), `output_replaced` (its output
+  matches none of its rows, see [The output fence](#the-output-fence)), and
+  `unaccounted`, which only a following job reads: an entry the batch expected that the
+  commit neither rowed, listed, nor left to an attempt's failure or `no_row`. The commit
+  finishes, reads `partial`, and lists them as failed entries. A pipeline step that
+  follows reads them as its parent's failed entries and refuses the shortfall unless it
+  allows partial input. A `mosaic run --feature` or `--kind` after `--after-batch` does
+  not refuse. It prints the entries in its scope on standard error, one line each,
+  records them in a `parents_dropped` event of its run-log, and goes on over what the
+  commit applied. Its `--json` payload lists them as `parents_dropped` (empty when there
+  are none) and reads `"status": "partial"` when any is listed, as a run that lost
+  entries of its own does. Read the commit's `entries_dropped` (`mosaic runs commit
+  --json`) for all of them, and run the work of those entries again.
 - `files_left_out` lists a rows file that a commit does not apply: one whose attempt
   never showed a `started` record within the visibility limit, in a task that another
   attempt ended, and one that `--leave-out` recorded. The file stays on disk.
 
 A commit or a following job that cannot go on refuses with one of these reasons. The
 dataset is left as the commit reached it. `mosaic runs commit` exits 65 with
-`rows_not_visible`, `tasks_missing` or `batch_committed`, and the following job exits 65
-with `parent_uncommitted`. `rows_uncommitted` is different: the attempt shows it as
-`commit: failed` on its terminal event and a message on standard error, and its exit
-code does not report it.
+`rows_not_visible`, `tasks_missing`, `batch_committed` or `expected_entries_missing`,
+`mosaic runs expect` exits 65 with `expected_entries_differ`, a job exits 65 with
+`execution_running`, and the following job exits 65 with `parent_uncommitted`.
+`rows_uncommitted` is different: the attempt shows it as `commit: failed` on its
+terminal event and a message on standard error, and its exit code does not report it.
 
-| Reason               | Cause                                                                                                                                                                                          | What to do                                                                                                                    |
-| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `rows_not_visible`   | Rows files or run-logs of the attempts did not show in time.                                                                                                                                   | Run the same command again. The passes that finished stand.                                                                   |
-| `tasks_missing`      | A task had no attempt that ended on its own. It names the task indexes.                                                                                                                        | Run those tasks under the same batch, then the same command.                                                                  |
-| `batch_committed`    | The batch's commit already finished and some rows file asked for was not applied. It names the attempts.                                                                                       | Run their work again under a new batch. `mosaic runs commit --batch NAME --leave-out FILE` then records the file as left out. |
-| `rows_uncommitted`   | An attempt's own commit at its end failed.                                                                                                                                                     | `mosaic runs commit --batch NAME --attempt NAME`.                                                                             |
-| `parent_uncommitted` | A job that follows a batch found its commit unfinished, failed, given up by the queue, or its result not visible. `detail.state` says which: `pending`, `failed`, `given_up` or `not_visible`. | Fix or finish the commit, then submit the job again.                                                                          |
+| Reason                     | Cause                                                                                                                                                                                                       | What to do                                                                                                                    |
+| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `rows_not_visible`         | Rows files or run-logs of the attempts did not show in time.                                                                                                                                                | Run the same command again. The passes that finished stand.                                                                   |
+| `tasks_missing`            | A task had no attempt that ended on its own. It names the task indexes.                                                                                                                                     | Run those tasks under the same batch, then the same command.                                                                  |
+| `batch_committed`          | The batch's commit already finished and some rows file asked for was not applied. It names the attempts.                                                                                                    | Run their work again under a new batch. `mosaic runs commit --batch NAME --leave-out FILE` then records the file as left out. |
+| `rows_uncommitted`         | An attempt's own commit at its end failed.                                                                                                                                                                  | `mosaic runs commit --batch NAME --attempt NAME`.                                                                             |
+| `expected_entries_missing` | A commit of an array, of several attempts, or of a batch named other than its one attempt found no record of the entries it expects.                                                                        | `mosaic runs expect`, then the same commit again.                                                                             |
+| `expected_entries_differ`  | `mosaic runs expect` found a record of other entries for the batch.                                                                                                                                         | Keep the record: it is never rewritten. Use a new batch for other entries.                                                    |
+| `execution_running`        | A job found another process running its execution id.                                                                                                                                                       | Wait for that process to end, or give the job an id of its own.                                                               |
+| `parent_uncommitted`       | A job that follows a batch found its commit unfinished, failed, given up by the queue, or its result not visible. `detail.state` says which: `pending`, `failed`, `given_up`, `regressed` or `not_visible`. | Fix or finish the commit, then submit the job again. For `regressed`, `mosaic runs commit --repair INDEX`.                    |
 
 `--expect-tasks` on a batch whose commit already finished reads the files this machine
 lists and does not wait for one it cannot see yet, so `mosaic reconcile --apply` reports
@@ -421,6 +494,74 @@ on purpose. The same option takes up a `params.json` of a run or a variant that 
 longer matches its record, as it is, and lists the files it took under `sidecars`. It
 never overwrites a `params.json` that is present, and it rebuilds one that is missing
 from the retained records.
+
+#### A file that holds an older generation
+
+A stalled writer's late rename, or a client's cached copy, can leave an index holding an
+older generation than one already committed. A job that decides from the index, which
+means every run, plan and verification, waits up to the visibility limit for the file to
+show the newer generation and then refuses, so it never plans from an older index than
+one it read before. After a commit it follows, the refusal is `parent_uncommitted` with
+the state `regressed`. A sizing verb reports `index_unverified` with the state
+`regressed` or `unmatched`, naming the command that puts it right. Any other read raises
+`IndexGenerationStale`. A file that matches no generation record at all, because a
+writer outside this scheme replaced it, waits the same way and is put right by
+`--accept-current`, as above.
+
+`mosaic runs commit -m dataset.yaml --repair INDEX` publishes the latest generation of
+the index again. The command waits up to the visibility limit, counted from its own
+first look at the file. If the file is unchanged by then and the record's writer is no
+longer live, it replays the latest record over the file and prints `repaired`, or
+`current` when the file already matched. It exits 1 when the writer is still live: run
+it again once that writer has ended. It takes no other option. No read ever repairs an
+index.
+
+A verb that only shows the dataset, such as `mosaic inventory`, `describe`, `summarize`,
+`sequences`, `models`, `preview` and the listings of selections, sequence tags, arenas
+and pipelines, reads an index as the file holds it, at once, in place of the wait and
+the refusal, because it decides nothing a later step relies on. The next read is newer.
+A reader that decides takes a root's compositions from the root's own index. The
+`sequences.csv` of a raw root is a copy for display.
+
+#### The output fence
+
+A job that stalled after another took over its claim, or a pod still running after
+Kubernetes marked it failed, can rename its output over a newer one at the same path.
+Each row of an index that describes an output file therefore records `output_digest`:
+the digest of the file's bytes, taken from the staged file before its rename. For an
+output that is a directory, such as a frame run, it is the digest of the directory's
+listing, each file's relative path and size. A row that a cache hit serves keeps the
+digest it recorded, and a row written before the column existed is read unchecked. The
+digest enters no run id.
+
+The commit fences an entry when two writers of its output can exist: a takeover token of
+this batch lies in the entry's claim directory, two attempts of the batch recorded the
+entry, an attempt of the batch ended it with another batch's row accounting for it, or
+another batch's row for it arrived after the attempt read the index. It holds the
+entry's rows back until the last pass, reads the output once, and applies the row whose
+digest the output matches. An output that matches none of the rows drops the entry as
+`output_replaced`, which reads `partial`. A match with the row of the entry's last
+claimant, or with another batch's committed row, counts at once. Any other outcome, an
+absent output included, counts once the commit has seen it for the visibility limit, and
+an output that is still changing at twice the limit is dropped. A fenced entry therefore
+holds the end of a commit for up to twice the visibility limit. The commit's terminal
+event lists the entries it fenced as `fenced`.
+
+A job that follows the batch reads each entry its parents' commits fenced once, before
+it plans, and treats an output that differs from its row as a failed input,
+`output_replaced`, which is final once it has held for the visibility limit. A row
+without a digest is read unchecked. An index that no row family with an output matches
+is named on standard error, and its entries go unchecked. `mosaic run` and `mosaic
+pipeline settle` register the tracking row families before they wait, so the indexes of
+tracking are checked.
+
+The fence is not complete. A rename that is not yet visible when the commit looks, or
+that comes after a job has checked, is not caught, and readers that never check read
+whatever the file holds: a cached step that loads no input, `load_values`, inventory,
+status, exports, visualization and `load_tracks`. A commit killed between its last pass
+and the generation that applies the fenced entries leaves their rows out of the index
+until the commit runs again, and a `mosaic reconcile --apply` in that window renames run
+ids that the held rows still name. Run the commit again first.
 
 Keep `.mosaic/rows/` and `.mosaic/index-generations/`. The first holds the rows of work
 whose commit has not run, and the second the record of every commit, which a repair

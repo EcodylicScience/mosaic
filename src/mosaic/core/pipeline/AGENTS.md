@@ -222,26 +222,29 @@ are in `graph/AGENTS.md`.
 
 ## Index files and locks
 
-- Every index file is written by `write_index_file` (`index_commit.py`), and it writes
-  the file in one of three ways. In shared mode on an untracked index it takes
-  `index_lock` (`index_lock.py`), reads the rows as text, calls the caller's `build`
-  callback and writes its frame atomically. On a tracked index, one that has generation
-  records, the write is one generation of the fence below, which takes the lock itself
-  and hands `build` the verified base. In attempt mode it writes no index: the process
-  records the change in its rows file, and a commit writes it. `build` is pure: it
-  returns the new frame (or `None` for no write) and a value for the caller. An index
-  absent before the call stays absent when `build` raises or writes nothing. Most
-  indexes are typed `IndexCSV`s (`index_csv.py`), whose mutators call it. The media
-  index is written by `write_media_index_rows` (`media_index.py`), which writes
-  `media_index_frame` (`media_frame.py`), and by `write_media_index_backed_up`, which
-  also backs up what it replaces. It keeps `build` pure and writes the backup after the
-  commit, from the base of the build that wrote. Another call that writes or replaces a
-  file, or takes an index lock, fails `tests/meta/test_index_writes_go_through_commit.py`
-  until it is listed there, and none of the listed locks guards an index. A caller never
-  holds an index's lock around the call: `write_index_file` raises `RuntimeError` for a
-  thread that already holds it (`index_lock_held_by_this_thread`), because the lock
-  nests within a thread and the fence releases it for every wait. The `dataset_dir`
-  argument takes the dataset lock shared before the index's lock.
+- Every index file is written by `write_index_file` (`index_commit.py`), and it
+  writes the file in one of three ways. In shared mode on an untracked index it
+  takes `index_lock` (`index_lock.py`), reads the rows as text, calls the
+  caller's `build` callback and writes its frame atomically, unless the index
+  sits on a network mount (below). On a tracked index, one that has generation
+  records, the write is one generation of the fence below, which takes the lock
+  itself and hands `build` the verified base. In attempt mode it writes no
+  index: the process records the change in its rows file, and a commit writes
+  it. `build` is pure: it returns the new frame (or `None` for no write) and a
+  value for the caller. An index absent before the call stays absent when
+  `build` raises or writes nothing. Most indexes are typed `IndexCSV`s
+  (`index_csv.py`), whose mutators call it. The media index is written by
+  `write_media_index_rows` (`media_index.py`), which writes `media_index_frame`
+  (`media_frame.py`), and by `write_media_index_backed_up`, which also backs up
+  what it replaces. It keeps `build` pure and writes the backup after the
+  commit, from the base of the build that wrote. Another call that writes or
+  replaces a file, or takes an index lock, fails
+  `tests/meta/test_index_writes_go_through_commit.py` until it is listed there,
+  and none of the listed locks guards an index. A caller never holds an index's
+  lock around the call: `write_index_file` raises `RuntimeError` for a thread
+  that already holds it (`index_lock_held_by_this_thread`), because the lock
+  nests within a thread and the fence releases it for every wait. The
+  `dataset_dir` argument takes the dataset lock shared before the index's lock.
 - A process in attempt mode (`MOSAIC_ROWS_BATCH` names a batch) applies no index write.
   `job_context` creates the attempt's `AttemptRecorder` (`index_commit.py`) before the
   `started` event, which names the batch and the rows file (`rows_batch`, `rows_file`);
@@ -323,6 +326,26 @@ are in `graph/AGENTS.md`.
   dataset that has seen one attempt-mode commit has tracked indexes and every writer of
   them, shared mode included, commits generations
   (`tests/core/pipeline/test_generation_fence.py`).
+- **A shared-mode index on a network mount is tracked at its first write.**
+  `_dataset_of_shared_index` (`index_commit.py`) tracks an untracked index when
+  `_mount_is_shared` reads the mount of its directory (`mount_of`) as any type
+  but a local disk (`_LOCAL_DISKS`, `SILENT_FILESYSTEMS` without `nfs`, `nfs4`
+  and `gpfs`), so `nfs`, `nfs4`, `gpfs`, `cifs`, `smb3`, `smbfs`, `lustre` and
+  a type nothing is known about. The write is then a generation of the fence,
+  whose first record is record 0 with `base` equal to `digest`, found by the
+  nearest `.mosaic` directory when `dataset_dir` does not hold the path. A
+  local disk and a mount `mount_of` cannot report, as off Linux, stay
+  untracked. A mount that refuses the hard link of a record raises
+  `IndexFenceUnsupported` out of `commit_generation`, and `write_index_file`
+  then re-checks, under the index's lock, that the index still has no record,
+  warns once for each dataset in a process (`_warn_unfenced`, a `UserWarning`)
+  and writes untracked. An index that already has records re-raises. An earlier
+  release's later write to a tracked index is a foreign write: every writer
+  stops and every verified reader waits the visibility limit and refuses
+  `IndexGenerationStale` until `--accept-current`, and mixed releases on one
+  network dataset are unsupported. `tests/conftest.py` reads every mount as local,
+  so a test reads a mount table only where it patches one
+  (`tests/core/pipeline/test_tracked_index_writes.py`).
 - **A generation is incomplete, regressed or foreign, and only a writer repairs
   it.** A generation is incomplete when its record exists and the file holds
   its `base`, which a writer killed between the link and the rename leaves, or
@@ -336,7 +359,11 @@ are in `graph/AGENTS.md`.
   run-log reads `unknown` or does not exist is judged by its record's age, live
   while under two liveness intervals old): it replays the record's ranges over
   the base, checks the digest, writes nothing on a mismatch, and creates no run
-  folder that is absent. A reader waits
+  folder that is absent. `mosaic runs commit --repair INDEX` is the one verb
+  that repairs a file no writer is about to rewrite (`repair_index`, over
+  `repair_generation`): it replays the latest record and creates no generation,
+  and a child that reads a regressed index refuses `parent_uncommitted` with
+  the state `regressed` and names it. A reader waits
   (`verified_index_read(path, at_least=G)`, also the base of every commit),
   raises `IndexGenerationStale` after the limit and writes nothing. A file
   whose digest matches no record past the limit, or that is absent or empty
@@ -349,6 +376,92 @@ are in `graph/AGENTS.md`.
   `replace` that does not hold it), and records the result as a generation with
   `foreign: true`. A commit never recreates an absent index empty
   (`tests/core/pipeline/test_generation_repair.py`).
+- **Every index and sidecar read goes through the verified view**
+  (`verified_view.py`, `process_view`). A process keeps, for each tracked index
+  it has verified, the frame, generation and digest, and `VerifiedView.read`
+  returns the file only when its digest is the verified one or a newer retained
+  record's, which it verifies and keeps, and the held frame otherwise, so no
+  read is older than the generation the process verified. An index the process
+  verified nothing of is read once at the highest generation this host lists
+  whose digest the file shows. A file that matches no listed record, with no
+  frame held, waits on the reader's own boot clock from its first sight of the
+  digest and refuses `IndexGenerationStale` after the visibility limit.
+  `read_index_frame`, `IndexCSV` and every reader of an index take the view,
+  and the overlay of an attempt's pending records applies over its frame. A
+  reader that opens an index path itself fails
+  `tests/meta/test_index_reads_through_view.py` until its read is listed there
+  with the reason it is safe. `VerifiedView.read_sidecar` reads a file that a
+  generation record names, a run's `params.json`, against the newest record
+  that names it (`read_run_params(run_root, view=...)`). A read never writes
+  and never repairs. Two modes change the wait. `display_reads()` (the CLI's
+  `displayed_reads`, entered by the verbs that only show the dataset and by the
+  MCP server's reads) returns a file that matches no listed record at once,
+  keeps no frame and records no first sight, and
+  `bounded_reads(deadline, unverified_digest=...)` ends a wait at a deadline on
+  the boot clock with `ReadNotYetVerified`, which the sizing verbs `input-size`
+  and `settle` report as exit 75, `not_yet_verified`, and as `index_unverified`
+  or `parent_uncommitted` at the limit. `read_mode()` names the mode, and a
+  process cache of index reads keys on it beside the file's stamp. A pool's
+  workers read the generation their parent verified: `VerifiedView.ship` hands
+  each submit the frames, process mode as private copies under
+  `$TMPDIR/mosaic-view-<token>-<pid>-<random>`, which the pool removes and a
+  later pool sweeps for a dead pid, and `ViewShipment.pinned` makes a worker
+  read the shipped frame whatever the file shows
+  (`tests/core/pipeline/test_pool_view.py`). Deciding readers take a root's
+  compositions from its index (`sequence_index.composed_compositions`), not
+  from `sequences.csv` (`tests/core/pipeline/test_view_compositions.py`).
+- **`output_digest` records the bytes a row's output had when it was published,
+  and a fenced entry is judged by it.** A row family with an output declares
+  `output_column` (the column that names the output, `abs_path`) and
+  `dedup_keys`, and its row class has an `output_digest` column
+  (`register_row_family` refuses a family without both).
+  `file_digest.output_digest` digests a file by its bytes and a directory by
+  its listing, each file's relative path and size, leaving out names that begin
+  with `.` (a claim marker, a takeover token, a writer's temp). The publisher
+  takes it from the staged file before the rename:
+  `atomic_write(on_staged=...)` calls back with the temp path,
+  `atomic_write_digested`, `write_parquet_digested`, `write_output` (a feature's
+  table) and `atomic_savez_digested` return the digest, `staged_file_digest` takes
+  it from a staged table, and `output_digest_or_blank` computes it for an output
+  the publisher did not write (a reuse, an adoption), `""` when the file is
+  absent. A path that changes an output's bytes records a new row with its digest
+  (`write_tracks_row(output_digest=)`, `TracksRowDraft`, `EntryReport` and
+  `RecordedTracksReads` carry it); a move keeps it. A row from before the
+  column reads `""` and is read unchecked. It enters no run id. The commit
+  marks an entry fenced when two writers of its output can exist (a takeover
+  token of the batch, or of a batch it cannot name, in the entry's claim
+  directory, two attempts that recorded it, an attempt that ended it `rowed`
+  while another batch's row accounts for it, or another batch's row in a
+  generation later than the attempt's `rows_in`). `RowFamily.claim_directory`
+  (`ClaimDirectory`, passed to `register_row_family(claim_directory=...)`)
+  names where the producer claims the entry, for a family whose producer claims
+  a directory other than the output: the tracks, media-variant, selection,
+  frame-run and frame-prediction families declare it (`frames_claim_key` names
+  a frame run's claim), and the commit finds the token there. The rows of a
+  fenced entry are held back from every pass, and the generation that ends the
+  commit reads the output once: a match with a row the batch recorded applies
+  that row, a match with another batch's committed row leaves it as the
+  entry's, and a match with none drops the entry `output_replaced`. A match
+  with the last claimant's row or another batch's committed row is final at
+  once, and any other outcome once it has held for the visibility limit, and at
+  twice the limit from the first look a changing output is dropped
+  (`visibility.settled_outcomes` with a `Judgement` for each look, shared with
+  the child's check). The terminal event lists them as `fenced`
+  (`JobContext.entries_fenced`, `JsonlRunLog.finished(fenced=)`). Only a row
+  the batch applied is removed. A child reads each fenced entry of its parents'
+  commits before it plans (`parent_commits._replaced_outputs`):
+  `output_family`, `cell_text` and `entry_rows` (`row_families.py`) find the
+  family and the entry's rows as the commit does. A mismatch or an absent
+  output is a failed input, `output_replaced`, once it has held for the limit.
+  A row without a digest is read unchecked, and an index that no registered
+  family with an output matches is named on standard error, so a process that
+  reads the tracking indexes registers its families first: `mosaic run` and
+  `mosaic pipeline settle` call `mosaic.tracking.register_ops` before they
+  wait. The residuals are a rename not yet visible at the check or made after
+  it, every reader that does not check, and a commit killed between its last
+  pass and the generation that ends it, whose held rows stay out of the index
+  while a `reconcile --apply` renames the run ids they name
+  (`tests/core/pipeline/test_output_fence.py`, `graph/test_child_fence.py`).
 - **Every index write of an attempt records one kind of change.** The appends of tracks,
   labels and media variants record `append`, and transcode's back link and forward link
   record `media_rows` and `media_link`. `mark_finished(run_id, entries=...)` records
@@ -363,8 +476,10 @@ are in `graph/AGENTS.md`.
   one for each entry as the entry completes, with one `finish` in its `finally` that names
   the entries that have a row.
   Outside attempt mode `entries` is ignored. A producer that writes one row per entry
-  reports it as `rowed` on the entry's `entry_end` (`JobContext.entry_ended`), and one
-  that writes a row per run marks none. The mark follows `set_run_id`: `entry_ended`
+  reports it as `rowed` on the entry's `entry_end` (`JobContext.entry_ended`), an
+  entry that owes no row as `no_row` (`"linked"` or `"no_input"`, `NoRowReason`), and
+  one it skipped because another execution holds it as `held_by`; a producer that
+  writes a row per run marks none. The mark follows `set_run_id`: `entry_ended`
   raises `RuntimeError` for `rowed` in attempt mode while the attempt names no run. A
   producer marks an entry once it owes the row, not when the row is written, so a row
   that a kill or a hole in the rows file loses is reported: `run_feature`, the
@@ -394,6 +509,37 @@ are in `graph/AGENTS.md`.
   `CleanupOutcome` lists the runs awaiting that deletion as `pending`
   (`tests/core/pipeline/test_feature_run_removal.py`,
   `graph/test_pipeline_retire_op.py`).
+- **A batch's expected entries are one write-once record, and a producer states them.**
+  `.mosaic/rows/<batch>/expected-entries.json` (`expected_entries.py`,
+  `write_expected_entries`, `read_expected_entries`, `ExpectedEntriesDiffer`) holds
+  `expected_format`, `batch`, `written_by` (`version.toolkit_label`), `at` and `tasks`,
+  the entries of each task (`""` for a batch without tasks, `null` for a producer
+  that writes one row per run). It is created once through `generations.link_new`,
+  the exclusive create of a complete temporary file that the generation records use,
+  and is never rewritten. A writer that finds one holding the same entries returns,
+  and one that finds other entries raises `ExpectedEntriesDiffer`, which
+  `mosaic runs expect` reports as `expected_entries_differ` (exit 65). The writers are
+  `mosaic runs expect` for a bare array or a manual batch, a job that is alone in its
+  batch (`JobContext.expect_entries`, which adopts the record it finds), and a queue
+  that defines a split batch through `write_expected_entries`. A commit of several
+  attempts, an array or a batch named other than its one attempt that finds none
+  refuses `expected_entries_missing` and applies nothing
+  (`ExpectedEntriesMissing`). Its name is not a rows file (`.jsonl`), so no listing of
+  rows files sees it.
+  A producer states what it owes before its first entry through
+  `JobContext.state_entries(entries, rows_in, owed=, families=)`, which calls
+  `expect_entries` and `declare_rows_in`. `declare_rows_in` writes a second `run_id`
+  event whose `rows_in` names each `(index, run_id)` pair the attempt owes per-entry
+  rows in, with the generation its host listed. `owed` narrows a pair to the entries
+  that owe it a row, and `families` names the row class of a pair keyed by camera, so
+  the commit judges it camera by camera. It raises `RuntimeError` before
+  `set_run_id`. An entry that ends reports `rowed`, `no_row` or `held_by` through
+  `entry_ended`, and the commit drops an expected entry with no committed row, no
+  `entry_error` and no `no_row`. A producer that writes one row per run states `None`
+  and judges nothing
+  (`tests/core/pipeline/test_expected_entries.py`, `test_table_producers.py`, and
+  `tests/meta/test_row_family_judging.py`, which lists the registered families and
+  checks that each says how a commit judges its rows).
 - **A commit reports what it cannot apply and stamps finished runs** (`commit.py`). Once
   every attempt of the batch is committed, each entry of the batch's expected-entries
   record that no attempt accounts for is lost:

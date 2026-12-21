@@ -324,10 +324,11 @@ def commit_rows(
             "(relative to the dataset root, as the error that names this option "
             "prints it) again. A late rename or a stale client cache can leave the "
             "file holding an older generation, and a verified read waits for the "
-            "newer one and then refuses. The repair replays the latest record once "
-            "it has seen the same file for the visibility limit and the record's "
-            "writer is no longer live, and exits 1 otherwise. Status repaired, or "
-            "current when the file already matched. It takes no other option.",
+            "newer one and then refuses. The repair waits up to the visibility limit "
+            "from its own first look at the file, replays the latest record if the "
+            "file is unchanged and the record's writer is no longer live, and exits "
+            "1 while the writer is live. Status repaired, or current when the file "
+            "already matched. It takes no other option.",
         ),
     ] = None,
     as_json: JsonOption = False,
@@ -349,6 +350,13 @@ def commit_rows(
     it did not apply, whose work is run again under a new batch. ``--leave-out`` records
     such a rows file as left out of the finished commit, and exits 2 for a file that it
     cannot leave out.
+
+    Each row of an index whose rows describe an output records ``output_digest``, the
+    digest of the output's bytes when it was published. The commit holds back the rows of
+    an entry that two writers may have written (a takeover of its claim, two attempts that
+    recorded it), reads its output once, and applies the row the output matches. An output
+    that matches none drops the entry ``output_replaced``, which reads ``partial``, and a
+    fenced entry holds the commit's end for up to twice the visibility limit.
     """
     manifest = _manifest_of(ctx, manifest)
     if leave_out is not None:

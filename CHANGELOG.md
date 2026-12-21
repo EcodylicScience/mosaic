@@ -8,6 +8,193 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: expected entries, claim liveness, verified reads and the output fence
+
+No run id moves and no golden line changes. No feature or op changes `version`.
+`output_digest` enters no run id, and `MOSAIC_LIVENESS_INTERVAL_SECONDS` enters
+no payload function, `Params` field or `ParallelSettings`.
+`runlog.TERMINAL_STATUSES` is unchanged. Attempt mode stays experimental.
+Several surfaces of released 0.29.0 and 0.30.0 change, and they are collected
+as one breaking release at the end of this entry.
+
+### Expected entries and what a commit reports
+
+Attempt mode no longer loses entries without saying so. The 0.29.0 lines that
+name a killed or cancelled attempt's unreached entries and a skipped held entry
+as unreported, that say a `parents_dropped` event leaves a run's outcome
+unchanged, and that say `RunLogSnapshot` folds none of them, no longer hold.
+
+- Added: the record of a batch's expected entries,
+  `.mosaic/rows/<batch>/expected-entries.json`, written once and never
+  rewritten (`write_expected_entries`, `read_expected_entries` and
+  `ExpectedEntriesDiffer` in `mosaic.core.pipeline.expected_entries`).
+  `mosaic runs expect -m DATASET --batch B --entries FILE` writes it before the
+  first job of a bare Slurm array or a manual batch, from lines of
+  `[TASK<TAB>]GROUP:SEQUENCE[/CAMERA]`. A job that is alone in its batch, and a
+  queue that splits a step, write it themselves.
+- Added: refusals, exit 65: `expected_entries_missing` (a commit of an array,
+  of several attempts or of a batch named other than its one attempt, with no
+  record) and `expected_entries_differ` (`mosaic runs expect` found a record of
+  other entries).
+- Changed: a commit judges each expected entry in every index the batch writes,
+  and drops every entry that has no committed row, no recorded failure
+  (`entry_error`) and no `no_row`. The `rowed` mark no longer decides loss.
+  Each dropped entry carries a `reason`: `not_reached`, `interrupted`, `held`,
+  `row_lost`, `ended_without_row`, `collision`, `output_replaced`, and, in a
+  following job, `unaccounted`. The commit's terminal event gains `expected`,
+  and `entry_end` gains `no_row` and `held_by`. The `run_id` event gains
+  `rows_in`, the `index` and `run_id` pairs the attempt owes rows in, each with
+  the `generation` its host listed. A commit reads `partial` when it drops an
+  entry.
+- Changed: a commit placed after its attempts ended waits from the writer's
+  last durable line, not from its own first sight of the log. A `rows` line is
+  written with `fsync`, and `alive` and `rows` lines name their process.
+- Changed: a following job checks each parent's commit against the batch's
+  record before it plans, and an entry-scoped graph step refuses the shortfall
+  with `CoverageShortfall` unless it allows partial input. A plain `mosaic run`
+  after `--after-batch` reads `"status": "partial"` and lists `parents_dropped`
+  in its `--json` payload, and `RunLogSnapshot` counts the entries a
+  `parents_dropped` event lists in `entries_failed`.
+  `runlog.read_parents_dropped` reads them.
+- Changed: every producer states the entries it owes
+  (`JobContext.expect_entries`, `declare_rows_in`), cameras included, and a
+  batch of several camera-keyed rows is judged camera by camera. A linked entry
+  and an entry with no input record `no_row`.
+- Added: a failed entry of `mosaic convert-tracks --json` gains `source`, the raw
+  file that failed, when the failure is of one (`ConversionFailure.source`).
+  `key` is the raw file's path for a failure that reached no entry.
+- Changed: a job outside attempt mode that skips an entry because a live job
+  holds it records a failed entry of type `EntryHeld` that names the holder, so
+  it reads `partial`, and a job whose every entry was held reads `partial` and
+  not `AllEntriesFailed`. A rerun serves the entry from the holder's row.
+- Documented: an `sbatch` script ends with `exec mosaic run ...` and a run is
+  stopped with `scancel --signal=TERM --batch JOBID`, so mosaic receives the
+  signal and the run-log ends `cancelled`. A plain `scancel` signals the shell
+  and mosaic never sees it.
+
+### Claims follow one liveness rule
+
+- Changed: the claim on an entry, a run root, an export, a driver lease, a
+  generation's writer and a commit is judged by one rule
+  (`process_liveness.inflight_state`). A holder on this host and boot is dead
+  when its pid is gone, a holder on another host is dead after ten liveness
+  intervals without a run-log line, and a holder whose run-log is closed holds
+  nothing. A dead same-host holder is taken over at once, where its claim read
+  live for 30 minutes. A commit's claim is named by its run-log's execution id
+  and judged by process.
+- Added: `MOSAIC_LIVENESS_INTERVAL_SECONDS` sets the interval a job declares on
+  its `started` event, 60 seconds by default. A site where a log append shows
+  late on another host raises it. Readers use the interval the job recorded.
+- Added: a takeover creates a token,
+  `.mosaic-inflight.taken-<execution id>.<process>`, in the claimed directory
+  first, which only one taker can create. A taker killed between the token and
+  the claim leaves a claim that later takers read as held. A tracker entry and
+  the TRex slot are reclaimed by `mosaic sweep-tracking --apply`, and a run
+  root or a commit's claim by `mosaic release --execution-id ID` on the dead
+  holder's host. A claim of a process that wrote no run-log reads live while
+  its pid runs, and `mosaic release --force` frees it.
+- Added: a holder whose claim was taken stops before it publishes, and a retry
+  of an entry waits for a holder of its own batch before it skips it as
+  `held_by`.
+- Added: `boot_id` and `pid_ns` in claim markers and `pid_ns` in driver leases,
+  so two containers that share a host name and a boot are told apart. A claim
+  file that cannot be read, after a few tries, reads held, and
+  `mosaic release --force` removes it.
+- Changed: `mosaic release --execution-id ID` also frees the id's process claim
+  and the export claims it holds, and refuses a claim of another host, and one
+  of another container or of a running process unless `--force` says otherwise.
+
+### Verified reads
+
+- Changed: every read of an index that decides goes through one verified view
+  per process, so no read is older than the generation the process verified.
+  Such a read waits up to the visibility limit for a file to show a generation
+  record that matches it, then refuses with `IndexGenerationStale`,
+  `parent_uncommitted` or, in a sizing verb, `index_unverified`. The reads of a
+  run's `params.json` and of the sidecars a record names go through it as well,
+  `read_run_params` included. A verb that only shows the dataset (`inventory`,
+  `describe`, `summarize`, `sequences`, `models`, `preview`, the listings and
+  the MCP server's reads) reads the file at once inside `display_reads()`.
+- Added: `mosaic runs commit --repair INDEX` publishes the latest generation of
+  an index that holds an older one again. It waits up to the visibility limit
+  from its own first look at the file, replays the latest record if the file is
+  unchanged and the record's writer is no longer live, and exits 1 while that
+  writer is live. A following job and a sizing verb refuse a regressed index
+  with the state `regressed`, naming it.
+- Added: the sizing verbs `mosaic pipeline input-size` and `settle` take
+  `--deadline`, `--unverified-since`, `--unverified-digest` and `--boot-id`. A
+  read that still waits at the deadline exits 75 with status
+  `not_yet_verified`, and one that passed the limit exits 65 with
+  `index_unverified`.
+- Changed: deciding readers take a root's compositions from the root's verified
+  index, not from `sequences.csv`. A `run_id` that takes a composition in its
+  scope term moves only where the file was stale, absent with digests present,
+  or overridden by an adoption. An adopted sequence's composition is the one
+  its copied rows compose.
+- Changed: a pool of worker processes reads the generation its parent verified.
+  In process mode the parent writes private copies of the frames under
+  `$TMPDIR/mosaic-view-*` and removes them when the pool ends, and a later pool
+  removes those a killed process left.
+
+### The output fence
+
+- Added: each row of an index with an output records `output_digest`, the
+  digest of the file's bytes, or of a directory's listing (each file's relative
+  path and size). A row from before this release records none and is read
+  unchecked. A cache hit keeps the digest it recorded.
+  `file_digest.output_digest` and `output_digest_or_blank` compute it, and
+  `write_parquet_digested`, `atomic_write_digested` and `atomic_savez_digested`
+  write a file and return it.
+- Added: a commit fences an entry when two writers of its output can exist (a
+  takeover token of the batch in its claim directory, two attempts that
+  recorded it, an attempt that ended it while another batch's row accounts for
+  it, or another batch's row that arrived after the attempt read the index). It
+  holds the entry's rows back, reads the output once, and applies the row whose
+  digest the output matches. An output that matches none drops the entry
+  `output_replaced`. A fenced entry holds the end of the commit for up to twice
+  the visibility limit. The terminal event lists them as `fenced`. A row family
+  with an output declares `dedup_keys`, and `register_row_family` takes
+  `output_column` and `claim_directory`.
+- Added: a following job reads each entry its parents' commits fenced before it
+  plans, and refuses an output that differs from its row as a failed input,
+  `output_replaced`. An index that no registered family matches is named on
+  standard error, and `mosaic run` and `mosaic pipeline settle` register the
+  tracking row families before they wait.
+- Residual: a rename that is not yet visible at the check or comes after it,
+  and every reader that does not check, are not caught.
+
+### One breaking release
+
+- Breaking: a shared-mode index on a network mount (`nfs`, `nfs4`, `gpfs`,
+  `cifs`, `smb3`, `smbfs`, `lustre`, or any type that is not a local disk) is
+  tracked at its first write, with a generation record 0. An earlier release
+  that writes such an index afterwards writes past the record, and every writer
+  of this release then stops, and every verified reader waits the visibility
+  limit and refuses `IndexGenerationStale`, until
+  `mosaic runs commit -m dataset.yaml --accept-current INDEX`. A mount that
+  refuses hard links falls back to an untracked write with a `UserWarning`,
+  once for each dataset in a process.
+- Breaking: index files gain the column `output_digest`. A release that
+  predates it can drop the column when it writes the index, and a row without
+  it reads unchecked.
+- Breaking: claim markers gain `boot_id` and `pid_ns`. A reader that ignores
+  unknown fields is unaffected.
+- Breaking: `mosaic run` refuses a second process of a live `--execution-id`
+  with `execution_running` after the liveness window, and writes nothing to the
+  run-log.
+- Breaking: a job outside attempt mode that skipped a held entry read
+  `finished` and now reads `partial`.
+- Unsupported: mixed toolkit versions on one dataset on a network mount,
+  mosaic-api and the gate host included.
+- Required: mosaic-queue 0.8.0 is the release that writes the record of
+  expected entries and raises its floor to this toolkit. An older mosaic-queue
+  gives up its commits on `expected_entries_missing`, and the compute images
+  carry both. The gate host needs write access to `.mosaic/rows/` of each
+  dataset it gates.
+- Unchanged: nothing migrates. A batch committed before this release keeps its
+  run-log, and a following job skips the check for a parent whose commit
+  records no `expected`.
+
 ## Unreleased: working defaults up to tracking
 
 No op changes `version`. A changed default or a new field reaches the run id through its

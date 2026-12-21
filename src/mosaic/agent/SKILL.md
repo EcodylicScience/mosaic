@@ -2031,34 +2031,55 @@ project directory, or `mosaic agent install --desktop` for Claude Desktop
   attempt mode and a commit run on such a mount, except a job that updates the manifest
   (`convert-labels` or a write that divides a recording), which refuses before it does
   any work.
-- **Several machines on one dataset**: a lock excludes other machines only when the
-  filesystem enforces it across them, as GPFS does. A synced folder or an NFS volume
-  mounted with `nolock` does not. On NFS with locking a machine can still read an older
-  index than another machine wrote and drop that machine's rows without an error. Write
-  such a dataset from one machine at a time, or run an array or any set of jobs on
-  several machines in attempt mode: give every job of the set one `MOSAIC_ROWS_BATCH`
-  name (`mosaic run --rows-batch NAME`, or `$SLURM_ARRAY_JOB_ID`), then run
-  `mosaic runs commit -m dataset.yaml --batch NAME --expect-tasks N` after the last task
-  of an array, or `--attempt EXECUTION_ID` once for each job of a set that is not an
-  array, giving each job `--execution-id`. Give a job that reads their results
-  `--after-batch NAME`. The rows wait in `.mosaic/rows/` until the commit, so an index
-  appears with its first committed rows. Read the commit's refusals (`tasks_missing`,
-  `rows_not_visible`), the following job's `parent_uncommitted`, and the commit's
-  dropped entries before the next step (a plain `mosaic run` after `--after-batch`
-  prints those in its scope on standard error, lists them as `parents_dropped`, reads
-  `partial`, and goes on)
+- **Several machines on one dataset**: a lock excludes other machines only when
+  the filesystem enforces it across them, as GPFS does. A synced folder or an
+  NFS volume mounted with `nolock` does not. On NFS with locking a machine can
+  still read an older index than another machine wrote and drop that machine's
+  rows without an error. Write such a dataset from one machine at a time, or
+  run an array or any set of jobs on several machines in attempt mode: give
+  every job of the set one `MOSAIC_ROWS_BATCH` name
+  (`mosaic run --rows-batch NAME`, or a name of your own for an array), write
+  the entries the set owes with `mosaic runs expect` (`--batch NAME`, and
+  `--entries FILE` with one `[TASK<TAB>]GROUP:SEQUENCE` per line) before the
+  first job, then run
+  `mosaic runs commit -m dataset.yaml --batch NAME --expect-tasks N` after the
+  last task of an array, or `--attempt EXECUTION_ID` once for each job of a set
+  that is not an array, giving each job `--execution-id`. A commit of several
+  jobs without that record refuses `expected_entries_missing`, and
+  `mosaic runs expect` refuses `expected_entries_differ` for a batch that holds
+  other entries. End an `sbatch` script with `exec mosaic run ...` and stop a
+  run with `scancel --signal=TERM --batch JOBID`, so mosaic sees the signal and
+  the run-log ends `cancelled`. Give a job that reads their results
+  `--after-batch NAME`. The rows wait in `.mosaic/rows/` until the commit, so
+  an index appears with its first committed rows. Read the commit's refusals
+  (`expected_entries_missing`, `tasks_missing`, `rows_not_visible`), the
+  following job's `parent_uncommitted`, and the commit's dropped entries before
+  the next step. The commit lists each expected entry that has no row, no
+  recorded failure and no `no_row`, with a reason (`not_reached`,
+  `interrupted`, `held`, `row_lost`, `ended_without_row`, `collision`,
+  `output_replaced`), and reads `partial`. A plain `mosaic run` after
+  `--after-batch` prints those in its scope on standard error, lists them as
+  `parents_dropped`, reads `partial`, and goes on
   (https://ecodylicscience.github.io/mosaic/dataset/#writers-on-several-machines).
-  Attempt mode is experimental and its losses go unreported: a commit misses the
-  entries a killed or cancelled job was computing or never started, and an entry a
-  rerun skipped as held. A rerun of the batch waits for an entry that a job of the
-  batch held and takes it over: at once when the holder's process is gone from the same
-  host and boot or its run-log is closed, else after the holder's liveness window. It
-  skips the entry as `held_by` only past that window plus the visibility limit, and
-  skips at once an entry that a job of another batch holds. A job whose execution id is
-  the name of a batch of several jobs commits the batch alone; a job after
-  `--after-batch` can plan from an older index on a network mount. Give a batch of
-  several jobs a name that is none of their execution ids, and before the next step
-  compare the committed index with the entries the batch was given.
+  Attempt mode is experimental. A job whose execution id is the name of a batch
+  of several jobs commits the batch alone, so give such a batch a name that is
+  none of their execution ids. A late rename of an output is caught only for
+  the entries a commit or a following job fences and checks by `output_digest`.
+  A rerun of the batch waits for an entry that a job of the batch held and
+  takes it over: at once when the holder's process is gone from the same host
+  and boot or its run-log is closed, else after the holder's liveness window.
+  It skips the entry as `held_by` only past that window plus the visibility
+  limit, and skips at once an entry that a job of another batch holds.
+- **A file that holds an older generation**: a job that plans waits for the
+  newer version, up to the visibility limit, then refuses `parent_uncommitted`
+  with the state `regressed` (a sizing verb, `index_unverified`), or raises
+  `IndexGenerationStale`. Propose
+  `mosaic runs commit -m dataset.yaml --repair INDEX`, which the user runs, and
+  `--accept-current INDEX` for a file that a writer outside the scheme
+  replaced. The verbs that only show the dataset read the file at once. A
+  network mount tracks the first shared-mode write of an index, so every writer
+  of one such dataset must run the same mosaic release, and an older release's
+  write stops the others until `--accept-current`.
 - **Mosaic is 0.x.** Interfaces, feature names and on-disk layouts may change. Record
   the `mosaic-behavior` version with every result, read the changelog
   (https://github.com/EcodylicScience/mosaic/blob/main/CHANGELOG.md) after an update,
