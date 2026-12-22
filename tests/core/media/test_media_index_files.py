@@ -297,3 +297,27 @@ def test_a_linked_file_takes_the_position_of_its_target_name(
     _ = dataset.write_media_index([_directory_scope(folder, {"y.mp4": 0, "x.mp4": 1})])
 
     assert _ordered(dataset, "x") == [y, x]
+
+
+@pytest.mark.usefixtures("requires_ffmpeg")
+@pytest.mark.parametrize("form", ["files", "directory"])
+def test_the_name_of_a_file_that_does_not_decode_moves_no_kept_file(
+    dataset: Dataset, form: str
+) -> None:
+    root = dataset.get_root("media_raw")
+    first, second = _videos(root / "day1", "1.mp4", "2.mp4")
+    _ = dataset.write_media_index(
+        [_scope("x", first, second, order={"1.mp4": 0, "2.mp4": 1})]
+    )
+    broken = root / "day2" / "1.mp4"
+    broken.parent.mkdir()
+    _ = broken.write_bytes(b"not a video")
+    scope = (
+        _scope("x", broken, order={"1.mp4": 0})
+        if form == "files"
+        else _directory_scope(broken.parent, {"1.mp4": 0})
+    )
+
+    _ = dataset.write_media_index([scope])
+
+    assert _ordered(dataset, "x") == [first, second]

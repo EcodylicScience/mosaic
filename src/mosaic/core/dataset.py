@@ -7161,6 +7161,7 @@ class Dataset:
         facts_by_name: Mapping[str, MediaFacts] | None = None,
         cached_facts_by_key: Mapping[MediaRowKey, MediaFacts] | None = None,
         log: FindingLog | None = None,
+        walked: set[Path] | None = None,
     ) -> list[ProbedEntry]:
         """Probe the media files + imgstores under *search_dirs* (identity-free).
 
@@ -7188,6 +7189,10 @@ class Dataset:
         the extension filter does not apply to it, and a rule that skips it (a
         resource fork, a tracker's generated file, a file inside an imgstore, a
         media variant) is reported to *log* as ``listed_file_skipped``.
+
+        *walked* receives the path of every file and imgstore the walk found,
+        including one that yields no entry because it cannot be read or does
+        not decode.
         """
         facts_map = facts_by_name or {}
         cache = cached_facts_by_key or {}
@@ -7207,6 +7212,10 @@ class Dataset:
         tracking_skipped = walk.tracking_skipped
         variants_skipped = walk.variants_skipped
         skipped_listed = walk.skipped_listed
+        if walked is not None:
+            walked.update(path for path, _ in probe_candidates)
+            walked.update(path for path, _ in walk.unreadable)
+            walked.update(imgstore_dirs)
 
         for listed_path in skipped_listed:
             message = (
@@ -8690,15 +8699,16 @@ class Dataset:
                 continue
             group_safe = to_safe_name(scope.group) if scope.group else ""
             sequence_safe = to_safe_name(scope.sequence)
+            walked: set[Path] = set()
             entries = self._probe_dir_rows(
                 scope.files if scope.directory is None else [scope.directory],
                 exts,
                 recursive,
                 scope.facts_by_name,
                 cached_facts_by_key,
+                walked=walked,
             )
             self._refuse_unsynced_cameras(scope, entries)
-            matched: set[str] = set()
             for entry in entries:
                 # A probed imgstore supplies its own camera_serial/sync_uuid from
                 # store metadata (read once in _probe_dir_rows); scope.camera is
@@ -8772,10 +8782,16 @@ class Dataset:
                     if position is not None:
                         key = (scope.group, scope.sequence, str(path))
                         session_positions[key] = position
-                        matched.add(name)
                         break
+            # A file that yields no entry still has its name, so that name
+            # orders no kept file of the sequence.
+            own_names = {
+                name
+                for given in (scope.files if scope.directory is None else walked)
+                for name in (given.name, user_path(given).resolve().name)
+            }
             for name, position in scope.order_by_name.items():
-                if name not in matched:
+                if name not in own_names:
                     key = (scope.group, scope.sequence, name)
                     unmatched_positions[key] = position
 
