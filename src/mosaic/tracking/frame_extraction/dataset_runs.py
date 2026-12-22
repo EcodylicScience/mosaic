@@ -92,14 +92,19 @@ _FRAMES_DESCRIPTION = (
     "The frames to write under 'list', one item per entry, and refused by the "
     "other methods. The list chooses the entries: a run covers every listed "
     "entry, narrowed by its scope. Each item's frames apply to every camera of "
-    "the entry."
+    "the entry. An index is below the frame_count of each camera's media, as "
+    "Dataset.resolve_media_scope returns it. A camera whose frame_count is None "
+    "has a clip with no counted frames, and listing frames for it is refused."
 )
 
 _EXCLUDE_DESCRIPTION = (
     "Frames that 'uniform' and 'kmeans' do not write and sample around, one item "
     "per entry, on the axis of frames. Each item's frames apply to every camera "
     "of the entry, and an entry the run does not cover is ignored. An item with "
-    "no frames is dropped. Refused by 'list'."
+    "no frames is dropped. Refused by 'list'. An index is below the frame_count "
+    "of each camera's media, as Dataset.resolve_media_scope returns it. A "
+    "camera whose frame_count is None has a clip with no counted frames, and "
+    "excluding frames from it is refused."
 )
 
 _EXCLUDE_SPACING_DESCRIPTION = (
@@ -551,7 +556,7 @@ class _ExtractSpec:
     exclude_indices: tuple[int, ...] | None
     exclude_spacing: int
     exclude_entries_ignored: int
-    n_media_frames: int
+    n_media_frames: int | None
     start_frame: int | None
     end_frame: int | None
     candidate_step: int
@@ -913,7 +918,8 @@ class ListedFramesRefused(ValueError):
     """A ``list`` extraction names frames or entries the run cannot write.
 
     An exclude whose frames fall past the end of a camera's media is refused
-    with it.
+    with it. So are listed and excluded frames of a camera with a clip whose
+    frames were never counted.
     """
 
 
@@ -927,23 +933,30 @@ type _FrameListField = Literal["frames", "exclude"]
 def _refuse_out_of_range(
     specs: Sequence[_ExtractSpec], *, field: _FrameListField
 ) -> None:
-    """Refuse the indices of *field* past the end of a camera's media, naming each.
+    """Refuse the indices of *field* that a camera's media does not contain.
 
     *field* names the parameter that the indices came from, and the refusal
     names it too.
 
-    Checked against the clips' summed frame counts, which is the length the
-    reader indexes and the length ``export-joined`` verifies a join against.
-    Raised before any worker starts, for the reason :func:`_refuse_to_overwrite`
+    Checked against each camera's
+    :attr:`~mosaic.core.dataset.ResolvedMedia.frame_count`, which is the length
+    the reader indexes and the length ``export-joined`` verifies a join against.
+    A camera without one, because a clip's frames were never counted, has no
+    length to check against and is refused. A camera that *field* lists no
+    index of needs none. Raised before any worker starts, for the reason :func:`_refuse_to_overwrite`
     gives: a worker's failure loses its entry and the run continues. A wrong
     listed index would otherwise leave that camera with no frames and no
     refusal. An excluded index past the end means the excluded set was cut from
     another arrangement of the media.
     """
     problems: list[str] = []
+    uncounted: list[str] = []
     for spec in specs:
         indices = spec.frame_indices if field == "frames" else spec.exclude_indices
-        if indices is None:
+        if not indices:
+            continue
+        if spec.n_media_frames is None:
+            uncounted.append(_spec_label(spec))
             continue
         past = [index for index in indices if index >= spec.n_media_frames]
         if not past:
@@ -955,6 +968,15 @@ def _refuse_out_of_range(
             f"{_spec_label(spec)} has {spec.n_media_frames} frames (0 to "
             f"{spec.n_media_frames - 1}); {field} {shown}{more} fall past its end"
         )
+    if uncounted:
+        listed = "\n  ".join(uncounted)
+        message = (
+            f"{len(uncounted)} camera(s) have {field} indices and a clip with no "
+            f"counted frames, so their length is unknown:\n"
+            f"  {listed}\n"
+            f"Run 'mosaic reprobe-media --apply' to measure the clips."
+        )
+        raise ListedFramesRefused(message)
     if not problems:
         return
     listed = "\n  ".join(problems)
@@ -1225,7 +1247,7 @@ def _run_extract_frames(
                 else excluded.get((group, sequence), ()),
                 exclude_spacing=int(p.exclude_spacing),
                 exclude_entries_ignored=ignored,
-                n_media_frames=sum(int(clip.frame_count) for clip in resolved.facts),
+                n_media_frames=resolved.frame_count,
                 start_frame=p.start_frame,
                 end_frame=p.end_frame,
                 candidate_step=int(p.candidate_step),

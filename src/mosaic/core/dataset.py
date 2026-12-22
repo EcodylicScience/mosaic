@@ -89,6 +89,7 @@ from .media.store_division import (
     store_base_name,
 )
 from .media.store_rate import store_rate_mismatch
+from .media.timeline import summed_frame_count
 from .media.uniformity import UniformityVerdict, camera_uniformity
 from .root_lookup import RootLookup
 from .schema import (
@@ -1671,11 +1672,15 @@ class ResolvedMedia:
 
     @property
     def frame_count(self) -> int | None:
-        """The frames of every clip, summed, or ``None`` when a clip's count is unknown."""
-        counts = [int(clip.frame_count) for clip in self.facts]
-        if not counts or min(counts) <= 0:
-            return None
-        return sum(counts)
+        """The frames of every clip, summed, or ``None`` when a clip's count is unknown.
+
+        The length of one camera's media, which a caller may check a frame index
+        against: ``extract-frames`` refuses a listed or excluded index at or past
+        it, camera by camera. ``None`` means the length is unmeasured, and the
+        extraction refuses such indices until ``mosaic reprobe-media --apply``
+        has counted the clips.
+        """
+        return summed_frame_count(clip.frame_count for clip in self.facts)
 
     def sequence_frame(self, frame: int) -> int:
         """Return the media frame that recording frame *frame* is.
@@ -1990,11 +1995,11 @@ class _MemberPlacement:
                 return UnplacedSequence(self._unplaced(sequence, member, why))
             if isinstance(clips, str):
                 return UnplacedSequence(self._unplaced(sequence, member, clips))
-            counts = [int(clip.frame_count) for clip in clips]
-            if min(counts) <= 0:
+            frames = summed_frame_count(clip.frame_count for clip in clips)
+            if frames is None:
                 why = "has a clip whose frame count is unknown"
                 return UnplacedSequence(self._unplaced(sequence, member, why))
-            total += sum(counts)
+            total += frames
             rates.extend(float(clip.fps) for clip in clips)
         if not earlier:
             return 0
@@ -2510,10 +2515,12 @@ class _MediaExtent:
 
 def _camera_bound(clips: Sequence[MediaFacts | None]) -> FrameBound | None:
     """The frame bound of one camera's clips, ``None`` when a clip has no count."""
-    counts = [0 if clip is None else clip.frame_count for clip in clips]
-    if not counts or min(counts) <= 0:
+    frames = summed_frame_count(
+        0 if clip is None else clip.frame_count for clip in clips
+    )
+    if frames is None:
         return None
-    return FrameBound(sum(counts), _CLIP_FRAME_TOLERANCE * len(counts))
+    return FrameBound(frames, _CLIP_FRAME_TOLERANCE * len(clips))
 
 
 def _media_extent(rows: pd.DataFrame) -> _MediaExtent:

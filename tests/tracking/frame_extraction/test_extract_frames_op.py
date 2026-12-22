@@ -680,6 +680,43 @@ def test_an_excluded_frame_past_the_end_is_refused_before_any_camera_starts(
     assert not (dataset.get_root("frames") / "uniform").exists()
 
 
+def test_each_camera_of_an_entry_is_checked_against_its_own_length(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``rig``'s cameras hold 100 and 50 frames. Index 60 is past the second only."""
+    dataset = make_dataset(tmp_path)
+    write_media_index(
+        dataset,
+        [
+            MediaClip(sequence="rig", camera="left", filename="rig_left.mp4"),
+            MediaClip(
+                sequence="rig",
+                camera="right",
+                filename="rig_right.mp4",
+                frame_count=50,
+            ),
+        ],
+    )
+    extractor = _record_exclusions(monkeypatch)
+
+    with pytest.raises(ListedFramesRefused) as excinfo:
+        _ = extract_frames(
+            dataset,
+            ExtractFramesParams(
+                method="list",
+                frames=entry_frames_from_mapping({("", "rig"): [60]}),
+                parallel_workers=1,
+            ),
+        )
+
+    message = str(excinfo.value)
+    assert "1 camera(s) have frames indices" in message
+    assert "has 50 frames" in message
+    assert "right" in message
+    assert "left" not in message
+    assert extractor.received == {}
+
+
 @pytest.mark.media
 def test_every_outcome_returns_from_a_process_worker(tmp_path: Path) -> None:
     """A process worker returns each camera's outcome to the run by pickle.

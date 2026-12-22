@@ -47,7 +47,11 @@ from mosaic_media import MediaFacts
 
 from mosaic.core.entry import entry_token
 from mosaic.core.media.preprocess.geometry import Placement
-from mosaic.core.media.timeline import ConcatenatedTimeline, concatenated_timeline
+from mosaic.core.media.timeline import (
+    ConcatenatedTimeline,
+    concatenated_timeline,
+    summed_frame_count,
+)
 from mosaic.core.track_converter import EntryHints
 from mosaic.core.track_library.helpers import column_array, column_names
 from mosaic.core.track_library.trex import (
@@ -502,10 +506,8 @@ class EntryAxis:
         if self.mapping is not None:
             counts = [segment.frame_count for segment in self.mapping.timeline.segments]
         else:
-            counts = [int(clip.frame_count) for clip in self.clips]
-        if not counts or min(counts) <= 0:
-            return None
-        return sum(counts)
+            counts = [clip.frame_count for clip in self.clips]
+        return summed_frame_count(counts)
 
     @property
     def media_rate(self) -> float | None:

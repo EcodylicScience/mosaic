@@ -20,24 +20,27 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+import pandas as pd
 import pytest
+from mosaic_media import MediaFacts, probe_media
 from pydantic import ValidationError
 from typer.testing import CliRunner
 
 from mosaic.cli import app
 from mosaic.core.dataset import Dataset
 from mosaic.core.json_value import JsonValue
+from mosaic.core.media.facts_columns import FACTS_JSON_COLUMN
 from mosaic.core.pipeline.joined_export import JoinedExportMissingError
+from mosaic.core.pipeline.media_index import write_media_index_rows
 from mosaic.core.pipeline.ops import run_op
 from mosaic.core.pipeline.run_log import run_log_dir
 from mosaic.core.scope import Scope
 from mosaic.runlog import read_entry_errors
 from mosaic.tracking import extract_frames
-from mosaic.tracking.frame_extraction import list_frame_runs
+from mosaic.tracking.frame_extraction import ListedFramesRefused, list_frame_runs
 from mosaic.tracking.frame_extraction.dataset_runs import (
     EntryFrames,
     ExtractFramesParams,
-    ListedFramesRefused,
     entry_frames_from_mapping,
     frames_identity_payload,
     frames_run_id,
@@ -51,8 +54,10 @@ from mosaic.tracking.frame_extraction.sampling import (
 from mosaic.tracking.frame_extraction.selection import SelectFramesParams
 from tests.helpers import (
     add_media_sequence,
+    add_transcode_derivative,
     invoke_json,
     narrowed_params,
+    write_h264_mp4,
     write_painted_entry,
     paint_frame_code,
     read_frame_code,
@@ -554,6 +559,121 @@ def test_a_frame_past_the_end_is_refused_before_anything_is_written(
     assert not (two_sequences.get_root("frames") / "list").exists()
 
 
+# --- the length an index is checked against ---------------------------------------
+
+
+def _set_index_cells(index: Path, filename: str, cells: dict[str, str]) -> None:
+    """Overwrite *cells* of the media index row whose file is *filename*."""
+    rows = pd.read_csv(index, dtype=str, keep_default_na=False)
+    chosen = rows["abs_path"].str.endswith(filename)
+    assert int(chosen.sum()) == 1, filename
+    for column, value in cells.items():
+        rows.loc[chosen, column] = value
+    write_media_index_rows(index, rows)
+
+
+def _forget_frame_count(ds: Dataset, filename: str) -> None:
+    """Record *filename* as a clip whose frames were never counted."""
+    index = ds.get_root("media_raw") / "index.csv"
+    rows = pd.read_csv(index, dtype=str, keep_default_na=False)
+    (payload,) = rows.loc[rows["abs_path"].str.endswith(filename), FACTS_JSON_COLUMN]
+    facts: dict[str, JsonValue] = json.loads(payload)
+    facts["frame_count"] = 0
+    _set_index_cells(
+        index, filename, {"frame_count": "0", FACTS_JSON_COLUMN: json.dumps(facts)}
+    )
+
+
+def _listed(frames: dict[tuple[str, str], list[int]]) -> ExtractFramesParams:
+    return ExtractFramesParams(method="list", frames=entry_frames_from_mapping(frames))
+
+
+def test_the_resolved_frame_count_is_the_first_index_refused(
+    two_sequences: Dataset,
+) -> None:
+    """A caller checks an index against ``ResolvedMedia.frame_count``."""
+    (camera,) = two_sequences.resolve_media_scope([("", "seq_a")])
+    length = camera.resolved.frame_count
+    assert length == 2 * CLIP
+
+    with pytest.raises(ListedFramesRefused, match=f"has {length} frames"):
+        _ = extract_frames(two_sequences, _listed({("", "seq_a"): [length]}))
+    run_id = extract_frames(two_sequences, _listed({("", "seq_a"): [length - 1]}))
+
+    written = _run_root(two_sequences, run_id) / "seq_a"
+    assert [p.name for p in written.glob("*.png")] == [f"frame_{length - 1:06d}.png"]
+
+
+def test_a_routed_camera_is_measured_by_its_derivative(
+    two_sequences: Dataset,
+) -> None:
+    """``seq_c``'s original holds six frames and its analysis derivative four."""
+    ds = two_sequences
+
+    def four_frames(source: Path, derivative: Path) -> MediaFacts:
+        write_h264_mp4(derivative, frames=4)
+        return probe_media(derivative)
+
+    _ = add_transcode_derivative(ds, "seq_c", target="analysis", encode=four_frames)
+    _set_index_cells(
+        ds.get_root("media_raw") / "index.csv",
+        "c.mp4",
+        {"analysis_transcode": "required"},
+    )
+
+    with pytest.raises(ListedFramesRefused, match="seq_c has 4 frames"):
+        _ = extract_frames(ds, _listed({("", "seq_c"): [4]}))
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"method": "list", "frames": [{"sequence": "seq_a", "indices": [1]}]},
+        {
+            "method": "uniform",
+            "n_frames": 2,
+            "exclude": [{"sequence": "seq_a", "indices": [1]}],
+        },
+    ],
+    ids=["frames", "exclude"],
+)
+def test_indices_on_a_camera_with_an_uncounted_clip_are_refused(
+    two_sequences: Dataset, values: dict[str, object]
+) -> None:
+    """A partial sum is no length: even an index inside it is refused."""
+    _forget_frame_count(two_sequences, "b.mp4")
+
+    with pytest.raises(ListedFramesRefused) as excinfo:
+        _ = extract_frames(two_sequences, ExtractFramesParams.model_validate(values))
+
+    message = str(excinfo.value)
+    assert "seq_a" in message
+    assert "mosaic reprobe-media --apply" in message
+    frames_root = two_sequences.get_root("frames")
+    assert not (frames_root / "list").exists()
+    assert not (frames_root / "uniform").exists()
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [{}, {"exclude": [{"sequence": "seq_c", "indices": [1]}]}],
+    ids=["no-exclude", "exclude-of-another-camera"],
+)
+@pytest.mark.parametrize("method", ["uniform", "kmeans"])
+def test_a_sampling_run_without_indices_reads_a_camera_with_an_uncounted_clip(
+    two_sequences: Dataset, method: SamplingMethod, extra: dict[str, object]
+) -> None:
+    _forget_frame_count(two_sequences, "b.mp4")
+
+    run_id = extract_frames(
+        two_sequences,
+        ExtractFramesParams.model_validate({"method": method, "n_frames": 2, **extra}),
+    )
+
+    seq_dir = two_sequences.get_root("frames") / method / run_id / "seq_a"
+    assert len(list(seq_dir.glob("*.png"))) == 2
+
+
 def test_the_command_line_reads_a_list_from_a_file(
     two_sequences: Dataset, tmp_path: Path
 ) -> None:
@@ -747,6 +867,12 @@ class TestAMixedRateRecording:
 
         rows = list_frame_runs(mixed_rate, method="list")
         assert ".joined.mp4" in str(rows.iloc[0]["video_abs_path"])
+
+        past = entry_frames_from_mapping({("", "sess"): [2 * RATE_CLIP]})
+        with pytest.raises(ListedFramesRefused, match=f"has {2 * RATE_CLIP} frames"):
+            _ = extract_frames(
+                mixed_rate, ExtractFramesParams(method="list", frames=past)
+            )
 
     def test_a_sampling_method_reads_the_join_as_well(
         self, mixed_rate: Dataset

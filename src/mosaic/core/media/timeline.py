@@ -38,7 +38,7 @@ tested without a dataset on disk and reused by any caller holding facts.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -53,10 +53,23 @@ __all__ = [
     "FrameIndices",
     "TimelineSegment",
     "concatenated_timeline",
+    "summed_frame_count",
 ]
 
 type FrameIndices = npt.NDArray[np.int64] | Sequence[int]
 """Global frame indices to place: a track table's ``frame`` column, or a list."""
+
+
+def summed_frame_count(counts: Iterable[int]) -> int | None:
+    """Return the clips' frame *counts* summed, or ``None`` when the length is unknown.
+
+    It is unknown without a clip, and when a clip's count is zero or less, which
+    is a clip that was never counted. A partial sum would read as a measurement.
+    """
+    found = [int(count) for count in counts]
+    if not found or min(found) <= 0:
+        return None
+    return sum(found)
 
 
 @dataclass(frozen=True, slots=True)

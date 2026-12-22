@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     from .dataset_runs import (
         EntryFrames as EntryFrames,
         ExtractFramesParams as ExtractFramesParams,
+        ListedFramesRefused as ListedFramesRefused,
         entry_frames_from_mapping as entry_frames_from_mapping,
         extract_frames as extract_frames,
         get_frame_manifests as get_frame_manifests,
@@ -45,6 +46,7 @@ if TYPE_CHECKING:
 _MODULE_OF: Final[dict[str, str]] = {
     "EntryFrames": ".dataset_runs",
     "ExtractFramesParams": ".dataset_runs",
+    "ListedFramesRefused": ".dataset_runs",
     "entry_frames_from_mapping": ".dataset_runs",
     "extract_frames": ".dataset_runs",
     "get_frame_manifests": ".dataset_runs",
@@ -72,6 +74,7 @@ __all__ = [
     "ExtractFramesParams",
     "FrameExtractionResult",
     "FramesIndexRow",
+    "ListedFramesRefused",
     "entry_frames_from_mapping",
     "extract_frames",
     "extract_frames_multi",
