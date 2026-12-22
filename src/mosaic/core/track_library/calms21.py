@@ -224,6 +224,7 @@ class Calms21Converter(TrackConverter[Calms21Params]):
     output_schema = "mosaic_v1"
     # Two mice keep their slots through a sequence.
     carries_tracklets = True
+    writes_keypoints = True
     Params = Calms21Params
 
     def __init__(self) -> None:

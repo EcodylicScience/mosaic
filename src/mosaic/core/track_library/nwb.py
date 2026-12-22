@@ -551,6 +551,7 @@ class NwbPoseConverter(TrackConverter[NwbPoseParams]):
     output_schema = "mosaic_v1"
     # The file cannot say: a container is an animal only if its writer made it one.
     carries_tracklets = None
+    writes_keypoints = True
     Params = NwbPoseParams
 
     def convert(

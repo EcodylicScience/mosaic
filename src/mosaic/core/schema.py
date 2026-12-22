@@ -29,6 +29,7 @@ __all__ = [
     "TrackSchemaError",
     "UnknownTrackSchemaError",
     "ensure_track_schema",
+    "keypoint_families",
     "register_track_schema",
     "schema_family",
     "schema_space",
@@ -243,6 +244,18 @@ def schema_family(schema_name: str) -> str:
             return current
         current = schema.extends
     return current
+
+
+def keypoint_families(schema_name: str) -> frozenset[str]:
+    """The column families of a table of *schema_name* that holds keypoints.
+
+    ``poseX`` and ``poseY``, and ``pose`` plus each further axis of the schema's
+    ``pose_axes``, which is ``poseZ`` for a 3D schema. Total, like
+    :func:`schema_family`: a name that is not registered has the two planar ones.
+    """
+    schema = TRACK_SCHEMAS.get(schema_name)
+    axes = ("X", "Y", *(() if schema is None else schema.pose_axes))
+    return frozenset(f"pose{axis}" for axis in axes)
 
 
 def schema_space(schema_name: str) -> TrackSpace | None:

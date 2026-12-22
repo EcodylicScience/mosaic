@@ -29,7 +29,7 @@ from collections.abc import Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from typing import Final, Literal
 
-from mosaic.core.schema import STANDARD_COLUMNS, TRACK_SCHEMAS
+from mosaic.core.schema import STANDARD_COLUMNS, TRACK_SCHEMAS, keypoint_families
 
 from ..column_contract import (
     Column,
@@ -72,6 +72,7 @@ __all__ = [
     "ColumnSet",
     "UNKNOWN_COLUMNS",
     "column_holders",
+    "converter_tracks_columns",
     "copied_columns",
     "declared_vocabulary",
     "may_share_summary_key",
@@ -945,6 +946,36 @@ def tracks_columns(catalog: DeclarationCatalog) -> ColumnSet:
         listed,
         unlisted=True,
         vocabulary=listed.possible | declared_vocabulary(catalog),
+    )
+
+
+def converter_tracks_columns(
+    catalog: DeclarationCatalog, schema_name: str, writes_keypoints: bool
+) -> ColumnSet:
+    """The columns of the tracks that a converter of *schema_name* is declared to write.
+
+    What :func:`tracks_columns` describes, and in addition the columns that the
+    converter's schema requires, as guaranteed. So are the keypoint families
+    (:func:`~mosaic.core.schema.keypoint_families`) when the converter declares
+    ``writes_keypoints``. The guarantee is the converter's declaration: a
+    schema's required columns are enforced at conversion only under
+    ``strict_schema``, which is off by default, and a table that lacks one is
+    refused when a step reads it. A schema that is not registered adds nothing.
+    """
+    listed = tracks_columns(catalog)
+    schema = TRACK_SCHEMAS.get(schema_name)
+    if schema is None:
+        return listed
+    names = frozenset(schema.required)
+    families = frozenset(schema.required_prefixes)
+    if writes_keypoints:
+        families |= keypoint_families(schema_name)
+    return replace(
+        listed,
+        guaranteed=listed.guaranteed | names,
+        possible=listed.possible | names,
+        guaranteed_prefixes=listed.guaranteed_prefixes | families,
+        possible_prefixes=listed.possible_prefixes | families,
     )
 
 

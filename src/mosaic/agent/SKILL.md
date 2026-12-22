@@ -1850,6 +1850,15 @@ project directory, or `mosaic agent install --desktop` for Claude Desktop
   A plan with nothing left to compute lists no running request. The
   result counts the steps by status and lists the first three to compute
   (`first_steps`); `get_request_status` with `brief: false` lists every step.
+- Validation cautions that a column such as `poseX*` or `Z` "may be missing from its
+  merged input" while it cannot tell which tracks a feature reads. A feature step that
+  names the step writing its tracks (`tracks: {"step": ...}`) reads that step's
+  guarantee instead: the `convert-tracks` step of a converter that always writes
+  keypoints (SLEAP, DeepLabCut, CalMS21, NWB pose, sDANNCE, LMT, the zebrafish 3-D
+  workflow) guarantees the `pose` families and the columns of its schema, such as `Z`,
+  and so does a `resample-tracks`, `assign-arenas` or `assign-identities` step whose
+  `source_tracks_run_id` names it. A feature with no `tracks` step reads whichever
+  variant each entry holds, and keeps the caution.
 - A plan of about 40 steps or more is over the read limit. Plan it with `limit` (about
   25) and then `cursor`, the previous page's `next_cursor`, until `next_cursor` is
   empty, and show the user every page. Every page carries the whole plan's fingerprint;

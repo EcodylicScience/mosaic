@@ -1184,6 +1184,7 @@ from tests.helpers.trees import (
     tree_snapshot,
 )
 from tests.helpers.tracks import (
+    KEYPOINT_CONVERTER_FORMATS,
     add_raw_track_files,
     add_track_sequences,
     add_tracks_table,
@@ -1951,6 +1952,7 @@ __all__ = [
     "install_ultralytics_config",
     "isolate_tool_location",
     "journal_source",
+    "KEYPOINT_CONVERTER_FORMATS",
     "keypoint_rows",
     "kpms_params",
     "labeled_run",

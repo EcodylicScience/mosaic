@@ -27,6 +27,9 @@ Given a sample file it also converts it with ``EntryHints()`` and checks that:
 
 - the table passes ``ensure_track_schema(..., strict=True)`` against
   ``output_schema`` (skipped when ``output_schema`` is already reported);
+- when the class declares ``writes_keypoints``, the table holds a column of each
+  keypoint family of its schema (``poseX`` and ``poseY``, and ``poseZ`` in a
+  3D schema);
 - ``frames_read`` of the sample is ``None`` or a count no smaller than the number
   of distinct ``frame`` values in the table;
 - ``companion_files`` of the sample returns paths that are sorted and without
@@ -44,7 +47,7 @@ from typing import Any, Final
 
 import pandas as pd
 
-from mosaic.core.schema import TRACK_SCHEMAS, ensure_track_schema
+from mosaic.core.schema import TRACK_SCHEMAS, ensure_track_schema, keypoint_families
 from mosaic.core.track_converter import (
     TRACK_CONVERTERS,
     EntryHints,
@@ -219,8 +222,29 @@ def _sample_problems(
             f"{output_schema} schema: {exc}"
         ]
     return [
+        *_keypoint_problems(cls, output_schema, table),
         *_frame_count_problems(cls, sample, table),
         *_companion_problems(cls, sample),
+    ]
+
+
+def _keypoint_problems(
+    cls: type[TrackConverter[Any]], output_schema: str, table: pd.DataFrame
+) -> list[str]:
+    """Check that a converter that declares ``writes_keypoints`` wrote its families."""
+    if not cls.writes_keypoints:
+        return []
+    absent = sorted(
+        family
+        for family in keypoint_families(output_schema)
+        if not any(str(column).startswith(family) for column in table.columns)
+    )
+    if not absent:
+        return []
+    return [
+        f"{cls.__name__} declares writes_keypoints, and its sample's table has no "
+        f"{', '.join(absent)} column. Declare it only for a converter that writes "
+        "every family of the schema's keypoints."
     ]
 
 

@@ -334,6 +334,18 @@ class TrackConverter(Generic[P]):
             format cannot say and the user is asked (:meth:`tracklets`). A
             ClassVar, so it never enters ``identity_dump()``. Every converter
             declares it, and the tracks index row records the answer.
+        writes_keypoints: Whether every table the converter writes holds a
+            ``poseX`` and a ``poseY`` column family, and a ``poseZ`` one under a
+            schema whose ``pose_axes`` has a third axis. Recipe validation then
+            guarantees those families to a step that reads this converter's
+            tracks, as the converter's declared schema guarantees its required
+            columns (``strict_schema`` is off by default, so this is the
+            declaration and not a check of each table). ``False`` for a
+            converter that writes keypoints only when its source holds a body
+            or a pose model, and for one that writes none. A ClassVar, so it
+            never enters ``identity_dump()``, and declaring it moves no tracks
+            variant and takes no ``version`` bump. The conformance check
+            converts its sample and reports a table without the families.
         Params: The parameter model. Everything in it determines the output
             except fields marked ``HASH_EXCLUDE``.
     """
@@ -345,6 +357,7 @@ class TrackConverter(Generic[P]):
     correction_format: ClassVar[str | None] = None
     output_schema: ClassVar[str]
     carries_tracklets: ClassVar[bool | None] = None
+    writes_keypoints: ClassVar[bool] = False
     Params: ClassVar[type[TrackConvertParams]] = TrackConvertParams
 
     def tracklets(self, params: P) -> bool | None:

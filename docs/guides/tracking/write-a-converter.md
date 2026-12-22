@@ -73,6 +73,19 @@ cannot say. The tracks index records the answer, and a step that needs ids follo
 an animal refuses tracks recorded `False`. `None` records no answer and refuses
 nothing.
 
+## Declare `writes_keypoints`
+
+Set it to `True` only when every table the converter writes holds a `poseX` and a
+`poseY` column family (and `poseZ` under a 3D schema). It defaults to `False`, and a
+converter that writes keypoints only when its source holds a body or a pose model
+keeps the default. Recipe validation reads it for a feature that names the
+`convert-tracks` step writing its tracks: the keypoint families, and the columns
+that `output_schema` requires, are then guaranteed by the converter's declared
+schema, and the "may be missing from its merged input" caution is gone. A recipe that
+reads the dataset's existing tracks, or a converter that does not declare it, keeps
+the caution. Declaring it moves no tracks variant and needs no `version` bump.
+`converter_problems` converts the sample and reports a table without the families.
+
 ## Declare the optional hooks
 
 Two declarations are optional.
@@ -266,9 +279,10 @@ that a merging format overrides `sequence_from_stem`, that no format is both
 `group`, a `sequence` or a `group_from`. Given a sample file it also converts
 it, validates the table against `output_schema`, and checks the frame count:
 `frames_read` of the sample must be `None` or no smaller than the number of
-distinct `frame` values in the table, and must not raise. It calls
-`companion_files` on the sample too, and requires that it does not raise and
-that it lists paths that are sorted, without repeats, existing files in the
+distinct `frame` values in the table, and must not raise. A converter that declares
+`writes_keypoints` must write every keypoint family of its schema in the sample's
+table. It calls `companion_files` on the sample too, and requires that it does not
+raise and that it lists paths that are sorted, without repeats, existing files in the
 sample's directory, and not the sample itself. A class with a `correction_format`
 must override `companion_files`, and the format it names must be registered and not
 its own. A package tests its own converter with one call:

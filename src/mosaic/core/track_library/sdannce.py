@@ -290,6 +290,7 @@ class SdannceMatConverter(TrackConverter[SdannceMatParams]):
     version = "0.1"
     output_schema = "mosaic_world_v1"
     carries_tracklets = True
+    writes_keypoints = True
     enumerable = False
     merges_per_sequence = False
     Params = SdannceMatParams

@@ -906,6 +906,14 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   numbers it (`cross_join=`). The tracks may hold `arena`, which `tracks_provides`
   lists from each schema's `optional_text`, so validation, the plan and
   `may_share_summary_key` read one answer (`test_pipeline_columns.py`).
+- A feature step that names the step writing its tracks (`tracks`) reads that step's
+  columns where the chain of explicit references ends at a `convert-tracks` step
+  (`written_tracks.py`, `_Walk.tracks_of`): the converter's declared schema guarantees
+  its required columns, and `TrackConverter.writes_keypoints` its `pose` families. The
+  chain passes only through `resample-tracks`, `assign-arenas` and `assign-identities`
+  by their `source_tracks_run_id` reference, a private set beside `TRACK_WRITING_OPS`
+  and not an `Op` declaration. A step with no `tracks`, or a broken chain, reads
+  `tracks_columns`, and a plan's measured columns win (`test_pipeline_columns.py`).
 - A feature declares `requires` and `provides` with the references of
   `core/pipeline/column_contract.py`. Validation checks them with no dataset
   (`columns.py`), the plan against the tracks parquet footers, and `run_feature` per

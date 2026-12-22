@@ -154,6 +154,7 @@ from .wire import (
     ValidationReport,
     render_location,
 )
+from .written_tracks import written_tracks_columns
 from ..definitions.fit_run import (
     is_apply_text,
     other_feature_text,
@@ -371,6 +372,11 @@ class _Walk:
     has read them from the tables."""
     ignore_unavailable: bool = False
     """Whether a step type that this installation cannot run is no problem."""
+    written_tracks: Mapping[str, ColumnSet] = field(
+        default_factory=dict[str, ColumnSet]
+    )
+    """The columns of the tracks that a feature step reads, keyed by step id, where
+    the recipe names the step that writes them and the converter declares them."""
     tracks: ColumnSet = field(init=False)
     """The columns of the dataset's tracks, as the declarations describe them."""
 
@@ -384,10 +390,14 @@ class _Walk:
     def tracks_of(self, step_id: str) -> ColumnSet:
         """The columns of the tracks that the step *step_id* reads.
 
-        The columns read from its tables, where a plan has read them, and else
-        the columns that the declarations describe.
+        The columns read from its tables, where a plan has read them, then the
+        columns that the converter behind its ``tracks`` reference declares, and
+        else the columns that the registered schemas describe.
         """
-        return self.measured_tracks.get(step_id, self.tracks)
+        measured = self.measured_tracks.get(step_id)
+        if measured is not None:
+            return measured
+        return self.written_tracks.get(step_id, self.tracks)
 
     def input_columns(self, item: str | StepRef) -> ColumnSet:
         """The columns of one input of a step: the tracks, or an earlier step's output.
@@ -519,6 +529,7 @@ def _examine(
         catalog=known,
         levels=resolved_levels(recipe, known),
         measured_tracks=tracks or {},
+        written_tracks=written_tracks_columns(recipe, known),
         ignore_unavailable=ignore_unavailable,
     )
     problems: list[Problem] = []

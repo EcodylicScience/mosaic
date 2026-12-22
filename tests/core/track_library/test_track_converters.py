@@ -46,6 +46,8 @@ from mosaic.core.track_converter import (
 )
 from mosaic.core.track_library.calms21 import Calms21Converter, Calms21Params
 from mosaic.core.track_library.conformance import converter_problems
+from mosaic.core.track_library.deeplabcut import DlcParams
+from mosaic.core.track_library.sdannce import SdannceMatParams
 from mosaic.core.track_library.idtracker import (
     IdTrackerAiCsvParams,
     IdTrackerAiH5Params,
@@ -72,6 +74,7 @@ from mosaic.core.track_library.zebrafish_3d_workflow import (
 )
 
 from tests.helpers import (
+    KEYPOINT_CONVERTER_FORMATS,
     NwbPoseSpec,
     NwbPositionSpec,
     NwbSeriesSpec,
@@ -79,7 +82,9 @@ from tests.helpers import (
     make_dataset,
     run_fresh,
     tree_snapshot,
+    write_calms21_json,
     write_dlc_csv,
+    write_sdannce_mat,
     write_sleap_analysis_h5,
     write_idtracker_recording,
     write_nwb_pose,
@@ -305,6 +310,27 @@ def _write_idtrackerai_h5_sample(directory: Path) -> Path:
     ).trajectories
 
 
+def _write_calms21_json_sample(directory: Path) -> Path:
+    """Write a CalMS21 ``.json`` of one sequence."""
+    path = directory / "sample.json"
+    write_calms21_json(path, {"annotator1": {"seq": 4}}, seed=0)
+    return path
+
+
+def _write_dlc_sample(directory: Path) -> Path:
+    """Write a single-animal DeepLabCut CSV of two bodyparts."""
+    path = directory / "sample.csv"
+    _ = write_dlc_csv(path, ["nose", "tail"], n_frames=5)
+    return path
+
+
+def _write_sdannce_sample(directory: Path) -> Path:
+    """Write a social s-DANNCE MAT-file of a few frames."""
+    path = directory / "sample.mat"
+    _ = write_sdannce_mat(path, 5)
+    return path
+
+
 def _write_zebrafish_3d_csv_sample(directory: Path) -> Path:
     """Write a 3D workflow CSV with an all-empty fish-frame."""
     path = directory / "sample.csv"
@@ -353,6 +379,9 @@ def _write_nwb_position_sample(directory: Path) -> Path:
 
 
 CONFORMANCE_SAMPLES: dict[str, tuple[Callable[[Path], Path], TrackConvertParams]] = {
+    "calms21_json": (_write_calms21_json_sample, Calms21Params()),
+    "deeplabcut": (_write_dlc_sample, DlcParams(fps=30.0)),
+    "sdannce_mat": (_write_sdannce_sample, SdannceMatParams(fps=30.0)),
     "idtracker_matlab_mat": (
         _write_idtracker_matlab_sample,
         IdTrackerMatlabParams(),
@@ -392,6 +421,22 @@ def test_every_built_in_converter_conforms(src_format: str, tmp_path: Path) -> N
     write_sample, params = CONFORMANCE_SAMPLES[src_format]
 
     assert converter_problems(cls, write_sample(tmp_path), params) == []
+
+
+def test_the_converters_that_always_write_keypoints_declare_it() -> None:
+    declared = {
+        src_format
+        for src_format, cls in builtin_track_converters().items()
+        if cls.writes_keypoints
+    }
+
+    assert declared == KEYPOINT_CONVERTER_FORMATS
+
+
+def test_a_keypoint_declaration_moves_no_tracks_identity() -> None:
+    """The declaration is a class attribute, so no converter's params carry it."""
+    for cls in builtin_track_converters().values():
+        assert "writes_keypoints" not in cls.Params.model_construct().identity_dump()
 
 
 def test_validation_strictness_is_not_part_of_the_recipe() -> None:

@@ -271,6 +271,7 @@ class _WorkflowConverter[P: _WorkflowParams](TrackConverter[P]):
     # The workflow removes identity swaps without correcting them, so the file
     # cannot say whether one fish's number follows one animal.
     carries_tracklets = None
+    writes_keypoints = True
     enumerable = False
     merges_per_sequence = False
 

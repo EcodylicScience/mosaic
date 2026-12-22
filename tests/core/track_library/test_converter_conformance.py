@@ -372,6 +372,78 @@ def test_a_sample_is_converted_with_the_params_it_is_given(tmp_path: Path) -> No
     assert seen == [given]
 
 
+def _pose_table() -> pd.DataFrame:
+    table = _valid_table()
+    table["poseX0"] = [1.0, 2.0]
+    table["poseY0"] = [3.0, 4.0]
+    return table
+
+
+class _DeclaresKeypoints(_Conforming):
+    writes_keypoints = True
+
+    @override
+    def convert(
+        self, path: Path, params: TrackConvertParams, hints: EntryHints
+    ) -> pd.DataFrame:
+        _ = (path, params, hints)
+        return _pose_table()
+
+
+class _DeclaresKeypointsWritesNone(_Conforming):
+    writes_keypoints = True
+
+
+class _DeclaresKeypointsWritesOneAxis(_DeclaresKeypoints):
+    @override
+    def convert(
+        self, path: Path, params: TrackConvertParams, hints: EntryHints
+    ) -> pd.DataFrame:
+        return _pose_table().drop(columns=["poseY0"])
+
+
+class _WritesKeypointsUndeclared(_Conforming):
+    @override
+    def convert(
+        self, path: Path, params: TrackConvertParams, hints: EntryHints
+    ) -> pd.DataFrame:
+        _ = (path, params, hints)
+        return _pose_table()
+
+
+def test_a_converter_need_not_declare_keypoints() -> None:
+    assert TrackConverter.writes_keypoints is False
+    assert converter_problems(_Conforming) == []
+    assert converter_problems(_DeclaresKeypoints) == []
+
+
+def test_a_sample_of_a_converter_that_declares_keypoints_holds_a_pose_family(
+    tmp_path: Path,
+) -> None:
+    sample = tmp_path / "sample.csv"
+    _ = sample.write_text("frame\n0\n")
+
+    assert converter_problems(_DeclaresKeypoints, sample) == []
+    assert converter_problems(_WritesKeypointsUndeclared, sample) == []
+
+
+@pytest.mark.parametrize(
+    "converter", [_DeclaresKeypointsWritesNone, _DeclaresKeypointsWritesOneAxis]
+)
+def test_a_converter_that_declares_keypoints_and_writes_none_is_reported(
+    converter: type[TrackConverter[TrackConvertParams]], tmp_path: Path
+) -> None:
+    sample = tmp_path / "sample.csv"
+    _ = sample.write_text("frame\n0\n")
+
+    problems = converter_problems(converter, sample)
+
+    assert len(problems) == 1
+    assert "writes_keypoints" in problems[0]
+    assert "poseY" in problems[0]
+    assert ("poseX" in problems[0]) == (converter is _DeclaresKeypointsWritesNone)
+
+
 def test_a_sample_is_not_converted_when_none_is_given() -> None:
     class Never(_Conforming):
         @override

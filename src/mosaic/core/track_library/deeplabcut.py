@@ -113,6 +113,7 @@ class DlcConverter(TrackConverter[DlcParams]):
     output_schema = "mosaic_v1"
     # An individual keeps its column block through the file.
     carries_tracklets = True
+    writes_keypoints = True
     Params = DlcParams
 
     def convert(self, path: Path, params: DlcParams, hints: EntryHints) -> pd.DataFrame:

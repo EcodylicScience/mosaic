@@ -61,6 +61,22 @@ from mosaic.core.track_converter import (
 from tests.helpers.mock_dataset import MockDataset
 
 
+KEYPOINT_CONVERTER_FORMATS: Final = frozenset(
+    {
+        "calms21_json",
+        "calms21_npy",
+        "deeplabcut",
+        "lmt_sqlite",
+        "nwb_pose",
+        "sdannce_mat",
+        "sleap_analysis_h5",
+        "sleap_slp",
+        "zebrafish_3d_workflow_csv",
+        "zebrafish_3d_workflow_h5",
+    }
+)
+"""The built-in converters that always write a ``poseX`` and ``poseY`` family."""
+
 TrackEntry = str | tuple[str, str]
 """A bare sequence name, whose group is empty, or a ``(group, sequence)`` pair."""
 

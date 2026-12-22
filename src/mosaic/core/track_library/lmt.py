@@ -602,6 +602,7 @@ class LmtSqliteConverter(TrackConverter[LmtSqliteParams]):
     version = "0.1"
     output_schema = "lmt_v1"
     carries_tracklets = True
+    writes_keypoints = True
     enumerable = False
     merges_per_sequence = False
     Params: ClassVar[type[TrackConvertParams]] = LmtSqliteParams

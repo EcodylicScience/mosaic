@@ -97,6 +97,7 @@ from mosaic.core.regions import CircleShape, Roi
 from tests.helpers import (
     assert_writes_declared_columns,
     GUPPIES_RECIPE,
+    KEYPOINT_CONVERTER_FORMATS,
     catalog_without_contract,
     golden_path,
     guppies_recipe,
@@ -1531,14 +1532,16 @@ def test_a_recipe_with_the_individual_input_first_is_refused() -> None:
 # --- one caution for one finding -------------------------------------------------
 
 
-def _pose_readers(*, wavelet_columns: list[str] | None = None) -> dict[str, JsonValue]:
-    """Converted CalMS21 tracks read by two keypoint features, and a wavelet on one."""
+def _pose_readers(
+    *, wavelet_columns: list[str] | None = None, source_format: str = "calms21_npy"
+) -> dict[str, JsonValue]:
+    """Converted tracks read by two keypoint features, and a wavelet on one."""
     steps: list[JsonValue] = [
         {
             "id": "tracks",
             "type": "op",
             "kind": "convert-tracks",
-            "params": {"source_format": "calms21_npy"},
+            "params": {"source_format": source_format},
         },
         {
             "id": "kin",
@@ -1569,16 +1572,16 @@ def _pose_readers(*, wavelet_columns: list[str] | None = None) -> dict[str, Json
     return {"schema_version": 1, "steps": steps}
 
 
-def test_each_reader_of_converted_tracks_keeps_its_pose_caution_until_merged() -> None:
+def test_each_reader_of_centroid_tracks_keeps_its_pose_caution_until_merged() -> None:
     """The tracks may hold no keypoints, so the pose columns stay a caution.
 
     ``mosaic_v1`` makes keypoints optional ("a centroid-only tracker emits
-    none"), and ``trex_v1`` alone requires ``poseX``, so a recipe checked with
-    no dataset has no guarantee for converted tracks. A plan reads the tables
-    and does. The report keeps one caution per step, which an editor marks at
-    that step, and a listing merges them into one.
+    none"), and a converter of it that does not declare keypoints leaves a recipe
+    checked with no dataset without a guarantee. A plan reads the tables and
+    does. The report keeps one caution per step, which an editor marks at that
+    step, and a listing merges them into one.
     """
-    report = validation_report(_pose_readers())
+    report = validation_report(_pose_readers(source_format="ultralytics_tracks"))
 
     assert report.valid, report.problems
     assert [(c.step, c.where) for c in report.cautions] == [
@@ -1591,6 +1594,129 @@ def test_each_reader_of_converted_tracks_keeps_its_pose_caution_until_merged() -
     (merged,) = merge_cautions(report.cautions)
     assert (merged.step, merged.where) == ("kin", "inputs")
     assert merged.message.endswith("; the same holds for steps 'pk'")
+
+
+@pytest.mark.parametrize("source_format", sorted(KEYPOINT_CONVERTER_FORMATS))
+def test_a_converter_that_declares_keypoints_guarantees_them_to_the_readers_of_its_tracks(
+    source_format: str,
+) -> None:
+    report = validation_report(_pose_readers(source_format=source_format))
+
+    assert report.valid, report.problems
+    assert [c for c in report.cautions if "pose" in c.message] == []
+
+
+def test_a_recipe_over_the_datasets_existing_tracks_keeps_the_pose_caution() -> None:
+    recipe = _pose_readers()
+    steps = recipe["steps"]
+    assert isinstance(steps, list)
+    for step in steps:
+        if isinstance(step, dict):
+            _ = step.pop("tracks", None)
+
+    report = validation_report(recipe)
+
+    assert [(c.step, c.where) for c in report.cautions if "pose" in c.message] == [
+        ("kin", "inputs"),
+        ("pk", "inputs"),
+    ]
+
+
+def test_a_converter_without_an_explicit_reference_is_not_guessed_at() -> None:
+    """A feature that names no tracks step reads whichever variant the entry holds."""
+    recipe = _pose_readers()
+    steps = recipe["steps"]
+    assert isinstance(steps, list)
+    first = steps[1]
+    assert isinstance(first, dict)
+    _ = first.pop("tracks")
+
+    report = validation_report(recipe)
+
+    assert [c.step for c in report.cautions if "pose" in c.message] == ["kin"]
+
+
+def _world_chain(*, source_format: str, source: bool = True) -> dict[str, JsonValue]:
+    """A 3-D convert, a resample and ``pair-world`` reading the resampled tracks."""
+    resample_params: dict[str, JsonValue] = {"target_fps": 10.0}
+    if source:
+        resample_params["source_tracks_run_id"] = {"step": "convert"}
+    return {
+        "schema_version": 1,
+        "steps": [
+            {
+                "id": "convert",
+                "type": "op",
+                "kind": "convert-tracks",
+                "params": {"source_format": source_format},
+            },
+            {
+                "id": "resample",
+                "type": "op",
+                "kind": "resample-tracks",
+                "params": resample_params,
+            },
+            {
+                "id": "pairs",
+                "type": "feature",
+                "feature": "pair-world",
+                "inputs": [TRACKS_INPUT],
+                "tracks": {"step": "resample"},
+                "params": {"front": 0, "rear": 1},
+            },
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    "source_format", ["zebrafish_3d_workflow_csv", "zebrafish_3d_workflow_h5"]
+)
+def test_a_3d_convert_resampled_and_read_by_pair_world_draws_no_caution(
+    source_format: str,
+) -> None:
+    report = validation_report(_world_chain(source_format=source_format))
+
+    assert report.valid, report.problems
+    assert report.cautions == ()
+
+
+def test_a_resample_that_names_no_source_does_not_pass_the_converter_through() -> None:
+    report = validation_report(
+        _world_chain(source_format="zebrafish_3d_workflow_csv", source=False)
+    )
+
+    assert [c.step for c in report.cautions] == ["pairs"]
+    assert "'Z'" in report.cautions[0].message
+
+
+def test_a_converter_whose_schema_requires_z_guarantees_it_without_a_declaration() -> (
+    None
+):
+    """``synthetic_3d`` declares no keypoints, and its schema requires ``Z``."""
+    recipe = {
+        "schema_version": 1,
+        "steps": [
+            {
+                "id": "convert",
+                "type": "op",
+                "kind": "convert-tracks",
+                "params": {"source_format": "synthetic_3d"},
+            },
+            {
+                "id": "need_z",
+                "type": "feature",
+                "feature": "pair-world",
+                "inputs": [TRACKS_INPUT],
+                "tracks": {"step": "convert"},
+                "params": {"front": 0, "rear": 1},
+            },
+        ],
+    }
+
+    report = validation_report(recipe)
+
+    assert all("'Z'" not in c.message for c in report.cautions), report.cautions
+    assert any("poseX*" in c.message for c in report.cautions)
 
 
 def test_a_caution_for_one_of_several_columns_says_any_and_names_a_few() -> None:

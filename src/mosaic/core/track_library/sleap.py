@@ -402,6 +402,7 @@ class SleapAnalysisH5Converter(TrackConverter[SleapConvertParams]):
     output_schema = "mosaic_v1"
     # The file cannot say: its tracks are named only if the user named them.
     carries_tracklets = None
+    writes_keypoints = True
     Params = SleapConvertParams
 
     @override

@@ -100,6 +100,11 @@ class MyFormatConverter(TrackConverter[MyFormatParams]):
     # True when `id` follows one animal over the video, False when ids restart or
     # number detections each frame, None when the file cannot say.
     carries_tracklets = None
+    # Set True only when every table holds a poseX and a poseY column family (and
+    # poseZ under a 3D schema). Recipe validation then guarantees the keypoints to
+    # a step that reads this converter's tracks. Leave False when a file may hold
+    # none.
+    writes_keypoints = False
     Params = MyFormatParams
 
     def convert(
