@@ -122,7 +122,7 @@ class ConvertTracksParams(Params):
     merge_per_sequence: Annotated[bool | None, Declared(_MERGE)] = None
     group_from: Annotated[GroupPolicy | None, Declared(_GROUP_FROM)] = None
 
-    @field_validator("group_from", mode="before")
+    @field_validator("group_from", mode="before", check_fields=False)
     @classmethod
     def _refuse_another_policy(cls, value: object) -> GroupPolicy | None:
         """Refuse a policy other than ``infile`` and ``filename``; ``None`` is unset."""
