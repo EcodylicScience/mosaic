@@ -33,7 +33,8 @@ A scan **replaces what it claims and preserves everything else.**
 A row that no scanned source claims survives the scan — one written by an explicit
 assignment, or one pointing at a file outside the dataset. A file removed from a
 claimed directory does leave. `--prune-unsourced` opts into dropping unclaimed rows,
-and is the only way to lose one.
+and is the only way to lose one. With `--kind` naming a kind that no source feeds any
+more, it drops every row of that kind.
 
 This matters when you add a source to a dataset that already has an index: scanning
 will not quietly repartition what is already there.

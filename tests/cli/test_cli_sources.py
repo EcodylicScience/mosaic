@@ -16,7 +16,7 @@ from typer.testing import CliRunner
 
 from mosaic.cli import app
 from mosaic.core.dataset import Dataset, new_dataset_manifest
-from mosaic.core.manifest import TracksScanSource
+from mosaic.core.manifest import MediaScanSource, TracksScanSource
 from tests.helpers import (
     assert_tree_unchanged,
     copy_of,
@@ -1086,3 +1086,183 @@ class TestACopy:
         assert result.exit_code != 0
         assert "no scan sources" in result.output
         assert_tree_unchanged(copy.base_dir, before)
+
+
+class TestRemoveAMediaSourceOfLinks:
+    """``sources remove`` reaches the rows of a farm of links into another folder."""
+
+    @staticmethod
+    def farm_manifest(tmp_path: Path, write_cfr_mp4: VideoWriter) -> Path:
+        manifest = make_dataset(tmp_path)
+        dataset = Dataset(manifest_path=manifest).load()
+        far = tmp_path / "other-dataset"
+        write_cfr_mp4(far / "borrowed.mp4")
+        _ = dataset.index_media([far])
+        directory = dataset.get_root("media_raw") / "cage__day1"
+        directory.mkdir(parents=True)
+        for n in range(3):
+            target = tmp_path / "nas" / f"clip_{n}.mp4"
+            write_cfr_mp4(target)
+            (directory / target.name).symlink_to(target)
+        dataset.add_scan_source(
+            MediaScanSource(id="farm", path="media_raw", layout="per_sequence")
+        )
+        _ = dataset.scan_media()
+        return manifest
+
+    def test_drop_rows_drops_every_link_and_keeps_an_external_row(
+        self, tmp_path: Path, write_cfr_mp4: VideoWriter
+    ) -> None:
+        manifest = self.farm_manifest(tmp_path, write_cfr_mp4)
+
+        result = runner.invoke(
+            app,
+            ["sources", "remove", "-m", str(manifest), "--kind", "media",
+             "--id", "farm", "--drop-rows", "--json"],
+        )  # fmt: skip
+
+        assert result.exit_code == 0, result.output
+        payload: dict[str, object] = json.loads(result.output)
+        assert payload["unclaimed_rows"] == 3
+        assert payload["dropped_rows"] == 3
+        assert indexed(manifest) == {"borrowed.mp4"}
+
+    def test_keeping_rows_counts_them_and_names_the_kind_to_prune(
+        self, tmp_path: Path, write_cfr_mp4: VideoWriter
+    ) -> None:
+        manifest = self.farm_manifest(tmp_path, write_cfr_mp4)
+
+        result = runner.invoke(
+            app,
+            ["sources", "remove", "-m", str(manifest), "--kind", "media",
+             "--id", "farm"],
+        )  # fmt: skip
+
+        assert result.exit_code == 0, result.output
+        assert "3 index row(s) are now claimed by no source" in result.output
+        assert "mosaic scan --kind media --prune-unsourced" in result.output
+        assert "over the same folder" not in result.output
+        assert len(indexed(manifest)) == 4
+
+
+class TestPruneAKindWithNoSourceLeft:
+    """``scan --kind K --prune-unsourced`` empties a kind that no source feeds."""
+
+    @staticmethod
+    def sourceless_tracks(tmp_path: Path) -> Path:
+        manifest = make_dataset(tmp_path)
+        dataset = Dataset(manifest_path=manifest).load()
+        base = tmp_path / "data"
+        base.mkdir()
+        for name in ("a.npy", "b.npy"):
+            _ = (base / name).write_bytes(b"\x00")
+        dataset.add_scan_source(
+            TracksScanSource(id="one", path=str(base), patterns=("*.npy",))
+        )
+        _ = dataset.scan_tracks()
+        _ = dataset.remove_scan_source("tracks", "one")
+        return manifest
+
+    def test_the_kind_is_emptied_when_it_is_named(self, tmp_path: Path) -> None:
+        manifest = self.sourceless_tracks(tmp_path)
+
+        result = runner.invoke(
+            app,
+            ["scan", "-m", str(manifest), "--kind", "tracks", "--prune-unsourced",
+             "--json"],
+        )  # fmt: skip
+
+        assert result.exit_code == 0, result.output
+        payload: dict[str, object] = json.loads(result.stdout)
+        assert payload["pruned_rows"] == {"tracks": 2}
+        assert "tracks" in str(payload["indexes"])
+        assert Dataset(manifest_path=manifest).load().read_tracks_raw_index() == []
+
+    def test_a_scan_of_every_kind_keeps_skipping_it(
+        self, tmp_path: Path, write_cfr_mp4: VideoWriter
+    ) -> None:
+        manifest = self.sourceless_tracks(tmp_path)
+        folder = tmp_path / "videos"
+        write_cfr_mp4(folder / "one.mp4")
+        added = runner.invoke(
+            app,
+            ["sources", "add", "-m", str(manifest), "--kind", "media",
+             "--path", str(folder), "--id", "videos"],
+        )  # fmt: skip
+        assert added.exit_code == 0, added.output
+
+        result = runner.invoke(app, ["scan", "-m", str(manifest), "--prune-unsourced"])
+
+        assert result.exit_code == 0, result.output
+        rows = Dataset(manifest_path=manifest).load().read_tracks_raw_index()
+        assert len(rows) == 2
+
+    def test_without_the_flag_a_named_kind_with_no_source_is_refused(
+        self, tmp_path: Path
+    ) -> None:
+        manifest = self.sourceless_tracks(tmp_path)
+
+        result = runner.invoke(app, ["scan", "-m", str(manifest), "--kind", "tracks"])
+
+        assert result.exit_code != 0
+        assert "no scan sources" in result.output
+        assert len(Dataset(manifest_path=manifest).load().read_tracks_raw_index()) == 2
+
+    def test_a_named_media_kind_is_emptied_too(
+        self, tmp_path: Path, write_cfr_mp4: VideoWriter
+    ) -> None:
+        manifest = make_dataset(tmp_path)
+        dataset = Dataset(manifest_path=manifest).load()
+        write_cfr_mp4(tmp_path / "videos" / "one.mp4")
+        _ = dataset.index_media([tmp_path / "videos"])
+
+        result = runner.invoke(
+            app,
+            ["scan", "-m", str(manifest), "--kind", "media", "--prune-unsourced"],
+        )
+
+        assert result.exit_code == 0, result.output
+        assert indexed(manifest) == set()
+
+    def test_a_named_kind_with_a_source_is_scanned_as_before(
+        self, tmp_path: Path
+    ) -> None:
+        manifest = self.sourceless_tracks(tmp_path)
+        dataset = Dataset(manifest_path=manifest).load()
+        dataset.add_scan_source(
+            TracksScanSource(id="two", path=str(tmp_path / "data"), patterns=("a.npy",))
+        )
+
+        result = runner.invoke(
+            app,
+            ["scan", "-m", str(manifest), "--kind", "tracks", "--prune-unsourced",
+             "--json"],
+        )  # fmt: skip
+
+        assert result.exit_code == 0, result.output
+        payload: dict[str, object] = json.loads(result.stdout)
+        assert payload["pruned_rows"] == {}
+        rows = Dataset(manifest_path=manifest).load().read_tracks_raw_index()
+        assert {Path(str(r["abs_path"])).name for r in rows} == {"a.npy"}
+
+    def test_the_hint_after_the_last_source_goes_names_the_kind(
+        self, tmp_path: Path
+    ) -> None:
+        manifest = make_dataset(tmp_path)
+        dataset = Dataset(manifest_path=manifest).load()
+        base = tmp_path / "data"
+        base.mkdir()
+        _ = (base / "a.npy").write_bytes(b"\x00")
+        dataset.add_scan_source(
+            TracksScanSource(id="one", path=str(base), patterns=("*.npy",))
+        )
+        _ = dataset.scan_tracks()
+
+        result = runner.invoke(
+            app,
+            ["sources", "remove", "-m", str(manifest), "--kind", "tracks",
+             "--id", "one"],
+        )  # fmt: skip
+
+        assert result.exit_code == 0, result.output
+        assert "mosaic scan --kind tracks --prune-unsourced" in result.output

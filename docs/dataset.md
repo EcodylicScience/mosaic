@@ -848,6 +848,16 @@ scan --only <source> --prune-unsourced` is refused when a source it leaves out s
 folder with one it scans, because that source's rows would read as claimed by no source.
 Scan both, or scan every source.
 
+**Removing a source keeps its rows unless you ask.** `mosaic sources remove` undeclares
+the source and reports how many index rows it was claiming. `--drop-rows` also deletes
+them. A source claims the files its walk finds, so the rows of a folder of symbolic
+links into storage elsewhere go with it, and a row no walk found, such as a reference to
+another dataset's video, stays. A row of a link deleted before you removed the source is
+found by no walk and stays. Once no source of that kind is left, `mosaic scan --kind
+media --prune-unsourced` (or `tracks`, or `labels`) drops every row of that kind's
+index, the references included, and no file. A scan of every kind leaves a kind with no
+source alone.
+
 ## Entry names
 
 Each sequence is an **entry**, named by a `group` and a `sequence`, and `group` may be

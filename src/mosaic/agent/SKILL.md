@@ -318,6 +318,12 @@ than that without asking the user.
   scan refuses a file that both take, and names it. Narrow one source's patterns or add
   `exclude_patterns`. A restricted `mosaic scan --only SOURCE --prune-unsourced` is
   refused when a source it leaves out shares a folder with it.
+- `mosaic sources remove --drop-rows` drops the rows of the files the source's walk
+  finds, a link's target included, and keeps a row no walk found, such as a reference to
+  another dataset's file. The row of a link deleted before the source was removed
+  stays. After the last source of a kind is removed, `mosaic scan --kind KIND
+  --prune-unsourced` drops every row of that kind (`--json` lists `pruned_rows`); a scan
+  of every kind leaves a kind with no source alone.
 - `mosaic convert-tracks --json` reports `written` and `current` beside `converted`. A
   second conversion into a dataset that holds the first reports the first as `current`
   and rewrites nothing. `failed_entries` lists each raw file or sequence that did not

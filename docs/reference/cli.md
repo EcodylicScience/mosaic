@@ -387,6 +387,11 @@ pattern that matches no file are warned of on stderr, and listed under
 ``findings`` with ``--json``, each naming its source. The rows of a source
 whose path is missing stay in the index.
 
+``--prune-unsourced`` with ``--kind`` naming a kind that no source feeds any
+more (the last source was removed, or none was declared) drops every row of
+that kind's index, and ``--json`` lists the counts under ``pruned_rows``. A
+scan of every kind leaves such a kind alone.
+
 **Usage**:
 
 ```console
@@ -399,7 +404,7 @@ $ mosaic scan [OPTIONS]
 * `--kind <str>`: Restrict to one kind (repeatable). Default: all.
 * `--only <str>`: Restrict to these source ids (repeatable). The declaration is unchanged.
 * `--reassign`: Let the scan re-derive identity for rows a caller assigned, and probe every media file again. Off by default: a scan's identity is a guess and an assignment is not.
-* `--prune-unsourced`: Also drop rows no scanned source claims. Off by default: those are usually an assignment or a reference to a file elsewhere. With --only, refused when a source left out shares a folder with one scanned.
+* `--prune-unsourced`: Also drop rows no scanned source claims. Off by default: those are usually an assignment or a reference to a file elsewhere. With --only, refused when a source left out shares a folder with one scanned. With --kind naming a kind that no source feeds any more, drops every row of that kind, and a scan of every kind leaves such a kind alone.
 * `--include-partial`: Write each divided recording's trailing sequence that is still recording. Off by default: it is held back until it closes.
 * `--checksum-workers <int range>`: Threads that read tracks and labels files, and the files beside them, for their checksums. A scan of a large corpus on a slow share is faster with several. The rows are the same for any count, and the media scan ignores it.  [default: 1; x>=1]
 * `--json`: Emit the written index paths and the divisions made as JSON.
@@ -2168,7 +2173,7 @@ $ mosaic sources remove [OPTIONS]
 * `-m, --manifest <path>`: Path to the dataset manifest (dataset.yaml).  [required]
 * `--kind <str>`: Which raw root: media, tracks or labels.  [required]
 * `--id <str>`: Which source to undeclare.  [required]
-* `--drop-rows / --keep-rows`: Also delete the index rows this source was claiming.  [default: keep-rows]
+* `--drop-rows / --keep-rows`: Also delete the index rows this source was claiming: the files it finds now, a link's target included. The row of a link deleted before the source was removed stays, and 'mosaic scan --kind KIND --prune-unsourced' drops it once no source of that kind is left.  [default: keep-rows]
 * `--json`: Emit JSON.
 * `--help`: Show this message and exit.
 

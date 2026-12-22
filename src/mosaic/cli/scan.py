@@ -74,7 +74,9 @@ def scan_command(
                 "Also drop rows no scanned source claims. Off by default: those "
                 "are usually an assignment or a reference to a file elsewhere. "
                 "With --only, refused when a source left out shares a folder "
-                "with one scanned."
+                "with one scanned. With --kind naming a kind that no source "
+                "feeds any more, drops every row of that kind, and a scan of "
+                "every kind leaves such a kind alone."
             ),
         ),
     ] = False,
@@ -120,6 +122,11 @@ def scan_command(
     pattern that matches no file are warned of on stderr, and listed under
     ``findings`` with ``--json``, each naming its source. The rows of a source
     whose path is missing stay in the index.
+
+    ``--prune-unsourced`` with ``--kind`` naming a kind that no source feeds any
+    more (the last source was removed, or none was declared) drops every row of
+    that kind's index, and ``--json`` lists the counts under ``pruned_rows``. A
+    scan of every kind leaves such a kind alone.
     """
     from mosaic.core.media.division_wire import DivisionReportWire, division_report_wire
     from mosaic.core.scan_findings import ScanFinding
@@ -143,48 +150,63 @@ def scan_command(
             fail(f"no declared source matches --only {restrict}")
 
     written: dict[str, str] = {}
+    pruned: dict[str, int] = {}
     findings: list[ScanFinding] = []
     report = DivisionReportWire()
     for one in kinds:
-        if not dataset.scan_sources(one):
+        # A kind that no source feeds has no scan to prune in, so naming it is
+        # what asks for its rows to go. A scan of every kind leaves it alone.
+        unfed = (
+            prune_unsourced
+            and bool(kind)
+            and not restrict
+            and not dataset.index_sources(one)
+        )
+        declared = bool(dataset.scan_sources(one))
+        if not declared and not unfed:
             continue
         try:
-            names = ", ".join(
-                source.id for source in dataset.scan_sources(one, only=restrict)
-            )
-            log(f"scanning {one}: sources {names}")
-            with stdout_to_stderr():
-                if one == "media":
-                    scanned = dataset.scan_media(
-                        only=restrict,
-                        reassign=reassign,
-                        prune_unsourced=prune_unsourced,
-                        include_partial=include_partial,
-                    )
-                    path = scanned.path
-                    report = division_report_wire(scanned.divisions)
-                    findings.extend(scanned.findings)
-                else:
-                    raw = (
-                        dataset.scan_tracks(
+            if declared:
+                names = ", ".join(
+                    source.id for source in dataset.scan_sources(one, only=restrict)
+                )
+                log(f"scanning {one}: sources {names}")
+                with stdout_to_stderr():
+                    if one == "media":
+                        scanned = dataset.scan_media(
                             only=restrict,
+                            reassign=reassign,
                             prune_unsourced=prune_unsourced,
-                            checksum_workers=checksum_workers,
+                            include_partial=include_partial,
                         )
-                        if one == "tracks"
-                        else dataset.scan_labels(
-                            only=restrict,
-                            prune_unsourced=prune_unsourced,
-                            checksum_workers=checksum_workers,
+                        written[one] = str(scanned.path)
+                        report = division_report_wire(scanned.divisions)
+                        findings.extend(scanned.findings)
+                    else:
+                        raw = (
+                            dataset.scan_tracks(
+                                only=restrict,
+                                prune_unsourced=prune_unsourced,
+                                checksum_workers=checksum_workers,
+                            )
+                            if one == "tracks"
+                            else dataset.scan_labels(
+                                only=restrict,
+                                prune_unsourced=prune_unsourced,
+                                checksum_workers=checksum_workers,
+                            )
                         )
-                    )
-                    path = raw.path
-                    findings.extend(raw.findings)
+                        written[one] = str(raw.path)
+                        findings.extend(raw.findings)
+            if unfed:
+                log(f"pruning {one}: no source feeds it")
+                result = dataset.prune_unfed_index(one)
+                written[one] = str(result.path)
+                pruned[one] = result.dropped
         except KeyError as exc:
             fail(f"scan failed: {exc}")
         except Exception as exc:  # noqa: BLE001 - surface scan failures cleanly
             fail(f"scan failed: {exc}")
-        written[one] = str(path)
 
     if not written:
         fail(
@@ -196,6 +218,7 @@ def scan_command(
         emit_json(
             {
                 "indexes": written,
+                "pruned_rows": pruned,
                 "findings": [finding.model_dump(mode="json") for finding in findings],
                 **report.model_dump(mode="json"),
             }
@@ -203,6 +226,8 @@ def scan_command(
         return
     for one, path in written.items():
         typer.echo(f"{one:<7} {path}")
+    for one, dropped in pruned.items():
+        typer.echo(f"pruned {dropped} {one} row(s): no source feeds the {one} index")
     if report.divisions:
         typer.echo(f"divided {len(report.divisions)} sequences")
     for label, spans in (("held back", report.held_back), ("refused", report.refused)):

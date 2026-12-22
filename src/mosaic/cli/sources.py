@@ -417,7 +417,13 @@ def remove_source(
         bool,
         typer.Option(
             "--drop-rows/--keep-rows",
-            help="Also delete the index rows this source was claiming.",
+            help=(
+                "Also delete the index rows this source was claiming: the files "
+                "it finds now, a link's target included. The row of a link "
+                "deleted before the source was removed stays, and "
+                "'mosaic scan --kind KIND --prune-unsourced' drops it once no "
+                "source of that kind is left."
+            ),
         ),
     ] = False,
     as_json: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
@@ -456,12 +462,17 @@ def remove_source(
             "'mosaic sources remove --drop-rows'."
         )
     elif orphaned:
-        beside = (
-            ", and so does a later scan of a source over the same folder"
-            if checked != "media"
-            else ""
-        )
+        if dataset.index_sources(checked):
+            beside = (
+                ", and so does a later scan of a source over the same folder"
+                if checked != "media"
+                else ""
+            )
+            prune = "mosaic scan --prune-unsourced"
+        else:
+            beside = ""
+            prune = f"mosaic scan --kind {checked} --prune-unsourced"
         typer.echo(
             f"{orphaned} index row(s) are now claimed by no source. They are kept; "
-            f"'mosaic scan --prune-unsourced' drops every row no source claims{beside}."
+            f"'{prune}' drops every row no source claims{beside}."
         )

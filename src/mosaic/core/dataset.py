@@ -2245,12 +2245,56 @@ class _CommittedDivisionRow:
     division: CommittedDivision
 
 
+def _media_extensions(source: MediaScanSource) -> set[str]:
+    """The lowercase, dotted file suffixes a media *source* takes."""
+    return {
+        e.lower() if e.startswith(".") else f".{e.lower()}" for e in source.extensions
+    }
+
+
 @dataclass(frozen=True)
 class _ScannedMedia:
     """The rows that one source's scan derived, and the recordings it divided."""
 
     rows: list[dict[str, object]]
     divided: _DividedRows
+
+
+@dataclass(frozen=True, slots=True)
+class PrunedIndex:
+    """What :meth:`Dataset.prune_unfed_index` dropped.
+
+    Attributes:
+        path: The index the rows left.
+        dropped: How many rows it dropped.
+    """
+
+    path: Path
+    dropped: int
+
+
+@dataclass(slots=True)
+class _MediaWalk:
+    """What a walk of a media source's search paths finds, with nothing probed.
+
+    Attributes:
+        imgstore_dirs: The resolved imgstore directories found.
+        candidates: Each plain video the scan would probe, with its stat.
+        missing: The search paths that do not exist.
+        unreadable: The files whose stat failed, with the error.
+        tracking_skipped: Generated files under the tracking root, not counted
+            for a listed file.
+        variants_skipped: Media variant files skipped.
+        skipped_listed: The listed files a rule skipped.
+    """
+
+    imgstore_dirs: set[Path]
+    candidates: list[tuple[Path, os.stat_result]] = field(default_factory=list)
+    missing: list[Path] = field(default_factory=list)
+    unreadable: list[tuple[Path, OSError]] = field(default_factory=list)
+    tracking_skipped: int = 0
+    variants_skipped: int = 0
+    skipped_listed: list[Path] = field(default_factory=list)
 
 
 @dataclass(frozen=True, slots=True)
@@ -4953,7 +4997,7 @@ class Dataset:
 
         The source's own claim, less what the kind's other declared sources
         claim, so a file two sources reach, such as a symlink target both hold,
-        stays with the other. Building it walks the tracks and labels sources.
+        stays with the other. Building it walks the media, tracks and labels sources.
 
         Raises:
             KeyError: If *kind* declares no source with that id.
@@ -5164,7 +5208,23 @@ class Dataset:
         *series* names the label series the source claimed. Its rows are in that
         series' index, and dropping them touches no composition, because a series
         row never entered one. A row whose file *spared* claims stays.
+
+        The rows of a link deleted before its source was removed are claimed by
+        no walk and no declared path, so they stay. When no source of the kind
+        is left, ``mosaic scan --kind <kind> --prune-unsourced`` drops them with
+        every other row of the kind (:meth:`prune_unfed_index`).
         """
+        return self._drop_rows(kind, claim, series=series, spared=spared)
+
+    def _drop_rows(
+        self,
+        kind: SourceKind,
+        claim: ScanClaim | None,
+        *,
+        series: str | None,
+        spared: ScanClaim | None,
+    ) -> int:
+        """Remove *kind*'s rows inside *claim*, or every row when *claim* is ``None``."""
         if series is not None:
             index_path = series_index_path(self, series)
             if not index_path.exists():
@@ -5210,9 +5270,11 @@ class Dataset:
         return len(kept_raw.removed)
 
     def _remove_claimed_raw_rows(
-        self, kind: RawKind, claim: ScanClaim, spared: ScanClaim | None = None
+        self, kind: RawKind, claim: ScanClaim | None, spared: ScanClaim | None = None
     ) -> _KeptRows:
         """Remove *kind*'s raw rows inside *claim* and outside *spared*, in one write.
+
+        A *claim* of ``None`` removes every row.
 
         Writes nothing when no row is claimed.
 
@@ -6963,52 +7025,21 @@ class Dataset:
     # ----------------------------
     # Media indexing (no symlinks)
     # ----------------------------
-    def _probe_dir_rows(
-        self,
-        search_dirs: Iterable[str | Path],
-        exts: set[str],
-        recursive: bool,
-        facts_by_name: Mapping[str, MediaFacts] | None = None,
-        cached_facts_by_key: Mapping[MediaRowKey, MediaFacts] | None = None,
-        log: FindingLog | None = None,
-    ) -> list[ProbedEntry]:
-        """Probe the media files + imgstores under *search_dirs* (identity-free).
+    def _walk_media(
+        self, search: Sequence[Path], exts: set[str], recursive: bool
+    ) -> _MediaWalk:
+        """Find the media files and imgstores under *search*, probing nothing.
 
-        Returns one :class:`ProbedEntry` per entry -- plain video files first
-        (deterministically ordered by resolved path), then one entry per
-        imgstore directory (sorted). An imgstore entry carries its Motif
-        ``camera_serial`` and ``sync_uuid``
-        (= ``synchronizationuuid``) read from store metadata; a plain video
-        carries neither. Identity assignment (group/sequence) is left to the
-        caller. Shared by :meth:`index_media` (scan-and-derive) and
-        :meth:`write_media_index` (assignment-driven scope re-probe).
+        The discovery half of :meth:`_probe_dir_rows` and the walk of a media
+        source's claim (:meth:`source_claim`), so a scan and a removal agree on
+        which files a source takes.
 
-        *facts_by_name* maps a plain video's basename to an already-measured
-        :class:`~mosaic_media.MediaFacts` -- a caller's own measurement, which
-        always wins; a file present in it has its row built from those facts and
-        is never probed. *cached_facts_by_key* maps the key of a prior undivided
-        row, by its resolved path, to the row's measurement, reused only for a
-        file with no injected facts;
-        the caller admits an entry only when the file's size and mtime still
-        match what that row recorded. Everything else is probed, in worker
-        processes (:func:`_probe_outcomes`). The precedence is injection, then
-        cache, then probe.
-
-        A *search_dirs* item that is a file is a listed file of a file source:
-        the extension filter does not apply to it, and a rule that skips it (a
+        A *search* item that is a file is a listed file of a file source: the
+        extension filter does not apply to it, and a rule that skips it (a
         resource fork, a tracker's generated file, a file inside an imgstore, a
-        media variant) is reported to *log* as ``listed_file_skipped``.
+        media variant) is returned in ``skipped_listed``.
         """
-        facts_map = facts_by_name or {}
-        cache = cached_facts_by_key or {}
-        from .media.imgstore_io import (
-            imgstore_probe,
-            imgstore_store_identity,
-            is_imgstore,
-            store_stat,
-        )
-
-        search = [user_path(d) for d in search_dirs]
+        from .media.imgstore_io import is_imgstore
 
         # Skip this dataset's media variants. A recursive source rooted at the
         # media root otherwise indexes them as originals.
@@ -7051,13 +7082,10 @@ class Dataset:
         # (ffprobe and the parse of its packets, CPU bound) happens afterward in
         # worker processes (:func:`_probe_outcomes`).
         chunk_store_dirs = imgstore_dirs | stores_around_listed
-        probe_candidates: list[tuple[Path, os.stat_result]] = []
-        tracking_skipped = 0
-        variants_skipped = 0
-        skipped_listed: list[Path] = []
+        walk = _MediaWalk(imgstore_dirs=imgstore_dirs)
         for d in search:
             if not d.exists():
-                print(f"[WARN] search dir missing: {d}", file=sys.stderr)
+                walk.missing.append(d)
                 continue
             # A file-mode source hands over its individual files rather than a
             # directory to walk. Globbing a file yields nothing, so it would
@@ -7072,7 +7100,7 @@ class Dataset:
                 # Skip macOS resource forks (._* files)
                 if p.name.startswith("._"):
                     if listed:
-                        skipped_listed.append(p)
+                        walk.skipped_listed.append(p)
                     continue
                 # Never descend into `_tracking`. A tracker writes
                 # debug frames and re-encoded clips into its working directory,
@@ -7081,21 +7109,21 @@ class Dataset:
                 # file a `video_uuid` and a place in a sequence's composition.
                 if is_under_tracking_root(p.parts):
                     if listed:
-                        skipped_listed.append(p)
+                        walk.skipped_listed.append(p)
                     else:
-                        tracking_skipped += 1
+                        walk.tracking_skipped += 1
                     continue
                 # Definitions hold source and sidecars, never source media.
                 if is_under_definitions_root(p.parts):
                     if listed:
-                        skipped_listed.append(p)
+                        walk.skipped_listed.append(p)
                     continue
                 # Skip files that live inside an imgstore directory (its chunks).
                 if chunk_store_dirs and any(
                     sd in p.resolve().parents for sd in chunk_store_dirs
                 ):
                     if listed:
-                        skipped_listed.append(p)
+                        walk.skipped_listed.append(p)
                     continue
                 if not listed and p.suffix.lower() not in exts:
                     continue
@@ -7104,16 +7132,72 @@ class Dataset:
                 # the count names only video files.
                 if is_media_variant(p):
                     if listed:
-                        skipped_listed.append(p)
+                        walk.skipped_listed.append(p)
                     else:
-                        variants_skipped += 1
+                        walk.variants_skipped += 1
                     continue
                 try:
                     st = p.stat()
                 except OSError as e:
-                    print(f"[WARN] skip {p}: {e}", file=sys.stderr)
+                    walk.unreadable.append((p, e))
                     continue
-                probe_candidates.append((p, st))
+                walk.candidates.append((p, st))
+        return walk
+
+    def _probe_dir_rows(
+        self,
+        search_dirs: Iterable[str | Path],
+        exts: set[str],
+        recursive: bool,
+        facts_by_name: Mapping[str, MediaFacts] | None = None,
+        cached_facts_by_key: Mapping[MediaRowKey, MediaFacts] | None = None,
+        log: FindingLog | None = None,
+    ) -> list[ProbedEntry]:
+        """Probe the media files + imgstores under *search_dirs* (identity-free).
+
+        Returns one :class:`ProbedEntry` per entry -- plain video files first
+        (deterministically ordered by resolved path), then one entry per
+        imgstore directory (sorted). An imgstore entry carries its Motif
+        ``camera_serial`` and ``sync_uuid``
+        (= ``synchronizationuuid``) read from store metadata; a plain video
+        carries neither. Identity assignment (group/sequence) is left to the
+        caller. Shared by :meth:`index_media` (scan-and-derive) and
+        :meth:`write_media_index` (assignment-driven scope re-probe).
+
+        *facts_by_name* maps a plain video's basename to an already-measured
+        :class:`~mosaic_media.MediaFacts` -- a caller's own measurement, which
+        always wins; a file present in it has its row built from those facts and
+        is never probed. *cached_facts_by_key* maps the key of a prior undivided
+        row, by its resolved path, to the row's measurement, reused only for a
+        file with no injected facts;
+        the caller admits an entry only when the file's size and mtime still
+        match what that row recorded. Everything else is probed, in worker
+        processes (:func:`_probe_outcomes`). The precedence is injection, then
+        cache, then probe.
+
+        A *search_dirs* item that is a file is a listed file of a file source:
+        the extension filter does not apply to it, and a rule that skips it (a
+        resource fork, a tracker's generated file, a file inside an imgstore, a
+        media variant) is reported to *log* as ``listed_file_skipped``.
+        """
+        facts_map = facts_by_name or {}
+        cache = cached_facts_by_key or {}
+        from .media.imgstore_io import (
+            imgstore_probe,
+            imgstore_store_identity,
+            store_stat,
+        )
+
+        walk = self._walk_media([user_path(d) for d in search_dirs], exts, recursive)
+        for missing in walk.missing:
+            print(f"[WARN] search dir missing: {missing}", file=sys.stderr)
+        for unreadable, error in walk.unreadable:
+            print(f"[WARN] skip {unreadable}: {error}", file=sys.stderr)
+        imgstore_dirs = walk.imgstore_dirs
+        probe_candidates = walk.candidates
+        tracking_skipped = walk.tracking_skipped
+        variants_skipped = walk.variants_skipped
+        skipped_listed = walk.skipped_listed
 
         if log is not None:
             for listed_path in skipped_listed:
@@ -7351,10 +7435,7 @@ class Dataset:
         A source with a ``division`` divides the stores it finds
         (:meth:`_divided_rows`) against the *committed* rows of the index.
         """
-        exts = {
-            e.lower() if e.startswith(".") else f".{e.lower()}"
-            for e in source.extensions
-        }
+        exts = _media_extensions(source)
         recursive = source.recursive
         media_layout = source.layout
         sequence_match_mode = source.match_mode
@@ -9835,15 +9916,19 @@ class Dataset:
     def _split_claimed(
         self,
         rows: Sequence[dict[str, str]],
-        claim: ScanClaim,
+        claim: ScanClaim | None,
         spared: ScanClaim | None = None,
     ) -> tuple[list[dict[str, object]], list[dict[str, str]]]:
         """Split *rows* into those a drop keeps and those *claim* removes.
 
+        A *claim* of ``None`` removes every row, one with no path included.
+
         Returns:
             The kept rows as copies, then the removed rows, each in order.
         """
-        claimed = [self._row_claimed(row, claim, spared) for row in rows]
+        claimed = [
+            claim is None or self._row_claimed(row, claim, spared) for row in rows
+        ]
         kept = [dict(row) for row, gone in zip(rows, claimed, strict=True) if not gone]
         removed = [row for row, gone in zip(rows, claimed, strict=True) if gone]
         return kept, removed
@@ -9899,7 +9984,8 @@ class Dataset:
         appears in no walk and is still preserved. Deletion is the one case this
         cannot answer: a file removed from a symlinked source is neither walked
         nor under the directory claim, so its row survives until
-        ``prune_unsourced``.
+        ``prune_unsourced``, and a removal of the source keeps it as well
+        (:meth:`drop_claimed_rows`).
 
         A path that cannot be resolved is skipped rather than raised on.
         ``Path.resolve()`` is non-strict about a *missing* target and about an
@@ -10023,7 +10109,11 @@ class Dataset:
         is what claims a symlink whose target has another name or lies outside
         the directory, since the filter judges the target by its own name and
         place. Two such sources over one folder then claim their own files. A
-        media source and a series source claim their whole subtree.
+        media source claims its whole subtree and the resolved path of each file
+        its walk finds, by the extensions, recursion and exclusions its scan
+        applies, so a link to a video outside the subtree stays the source's.
+        Building that claim walks the tree. A series source claims its whole
+        subtree.
 
         This is what a removal of the source drops. A scan of it replaces more
         (:meth:`_rescan_claim`).
@@ -10031,6 +10121,10 @@ class Dataset:
         base = self.resolve_source_path(source)
         if source.mode == "files":
             return ScanClaim.over_files(base / entry for entry in source.files)
+        if isinstance(source, MediaScanSource):
+            return ScanClaim.over_directories([base]) | self._media_walked_claim(
+                source, base
+            )
         if not isinstance(source, RawScanSource) or _series_of(source) is not None:
             return ScanClaim.over_directories([base])
         file_filter = source_file_filter(
@@ -10048,6 +10142,18 @@ class Dataset:
             )
         )
 
+    def _media_walked_claim(self, source: MediaScanSource, base: Path) -> ScanClaim:
+        """The files and stores a walk of *base* finds for *source*, by resolved path.
+
+        The walk of a media scan without its probing (:meth:`_walk_media`), so a
+        link whose target lies outside *base*, or whose target a probe rejects,
+        is claimed. An imgstore claims everything under it.
+        """
+        walk = self._walk_media([base], _media_extensions(source), source.recursive)
+        return ScanClaim.over_files(
+            path.resolve() for path, _stat in walk.candidates
+        ) | ScanClaim.over_directories(walk.imgstore_dirs)
+
     def raw_index_sources(self, kind: RawKind) -> list[RawScanSource]:
         """The declared *kind* sources that feed its raw index, in declared order.
 
@@ -10060,6 +10166,46 @@ class Dataset:
             if isinstance(source, RawScanSource)
             and not (isinstance(source, LabelsScanSource) and source.series is not None)
         ]
+
+    def index_sources(self, kind: SourceKind) -> list[AnyScanSource]:
+        """The declared *kind* sources that feed its per-sequence index, in declared order.
+
+        The media sources for ``media``; for ``tracks`` and ``labels`` the
+        :meth:`raw_index_sources`, which leave out a label series source.
+        """
+        if kind == "media":
+            return list(self.scan_sources("media"))
+        return list(self.raw_index_sources(kind))
+
+    def prune_unfed_index(self, kind: SourceKind) -> PrunedIndex:
+        """Drop every row of *kind*'s per-sequence index, which no source feeds.
+
+        The scan that drops the rows no source claims cannot run when its kind
+        has no source left to scan, and every row is then claimed by none. A
+        label series index is kept: it is a separate index, and every scan keeps
+        its rows. Like :meth:`drop_claimed_rows`, this writes the index and its
+        compositions and touches no file.
+
+        Returns:
+            The index path and how many rows were dropped.
+
+        Raises:
+            ValueError: If a declared source still feeds the index. Scan it with
+                ``prune_unsourced`` instead.
+        """
+        feeding = self.index_sources(kind)
+        if feeding:
+            names = ", ".join(repr(source.id) for source in feeding)
+            msg = (
+                f"{kind} source(s) {names} still feed the {kind} index, so a scan "
+                "with prune_unsourced drops the rows no source claims"
+            )
+            raise ValueError(msg)
+        dropped = self._drop_rows(kind, None, series=None, spared=None)
+        root = (
+            self.resolve_media_root() if kind == "media" else _RAW_ROOT_FOR_KIND[kind]
+        )
+        return PrunedIndex(path=self.get_root(root) / "index.csv", dropped=dropped)
 
     def sources_claiming(self, kind: RawKind) -> Callable[[Path], list[str]]:
         """A lookup from a path to the ids of the *kind* sources whose claim covers it.

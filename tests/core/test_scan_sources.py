@@ -1936,3 +1936,151 @@ class TestTheSourceLookupsOfTheDataset:
         assert claiming(left / "a.h5") == ["left"]
         assert claiming(right / "b.h5") == ["right"]
         assert claiming(tmp_path / "elsewhere.h5") == []
+
+
+class TestRemovingAMediaSourceOfLinks:
+    """A media directory source claims the files its walk finds, as a tracks source does.
+
+    The rows of a farm of links are stored under the link targets, which lie
+    outside the source's directory, so a claim over the directory alone counts
+    and drops none of them.
+    """
+
+    @staticmethod
+    def scanned_farm(
+        tmp_path: Path, write_cfr_mp4: VideoWriter, *, count: int = 3
+    ) -> tuple[Dataset, Path, list[Path]]:
+        dataset = make_dataset(tmp_path)
+        far = tmp_path / "other-dataset"
+        write_cfr_mp4(far / "borrowed.mp4")
+        _ = dataset.index_media([far])
+        targets = [tmp_path / "nas" / f"clip_{n}.mp4" for n in range(count)]
+        for target in targets:
+            write_cfr_mp4(target)
+        directory = TestASymlinkedSourceIsStillTheScansOwnRow.farm(
+            dataset, targets, "cage__day1"
+        )
+        _ = dataset.scan_media()
+        assert len(dataset.read_media_index()) == count + 1
+        return dataset, directory, targets
+
+    def test_the_claim_counts_the_link_targets_and_not_an_unwalked_row(
+        self, tmp_path: Path, write_cfr_mp4: VideoWriter
+    ) -> None:
+        dataset, _, _ = self.scanned_farm(tmp_path, write_cfr_mp4)
+
+        assert dataset.remove_scan_source("media", "farm", save=False) == 3
+
+    def test_dropping_the_claimed_rows_keeps_the_unwalked_one(
+        self, tmp_path: Path, write_cfr_mp4: VideoWriter
+    ) -> None:
+        dataset, _, _ = self.scanned_farm(tmp_path, write_cfr_mp4)
+        removal = dataset.source_removal("media", "farm")
+
+        dropped = dataset.drop_claimed_rows(
+            "media", removal.claim, spared=removal.spared
+        )
+
+        assert dropped == 3
+        assert indexed_paths(dataset) == {"borrowed.mp4"}
+
+    def test_a_link_whose_target_the_probe_rejects_is_dropped_by_a_rescan(
+        self, tmp_path: Path, write_cfr_mp4: VideoWriter
+    ) -> None:
+        """The walk finds the link, so the scan owns the row the probe cannot refresh."""
+        dataset, _, targets = self.scanned_farm(tmp_path, write_cfr_mp4)
+        _ = targets[2].write_bytes(b"this is not a video")
+
+        _ = dataset.scan_media()
+
+        assert indexed_paths(dataset) == {"borrowed.mp4", "clip_0.mp4", "clip_1.mp4"}
+
+    def test_the_walk_applies_the_sources_extensions(
+        self, tmp_path: Path, write_cfr_mp4: VideoWriter
+    ) -> None:
+        """A link to a file the scan would not take is not the source's."""
+        dataset, directory, targets = self.scanned_farm(tmp_path, write_cfr_mp4)
+        other = tmp_path / "nas" / "notes.txt"
+        _ = other.write_bytes(b"x")
+        (directory / "notes.txt").symlink_to(other)
+
+        removal = dataset.source_removal("media", "farm")
+
+        assert not removal.claim.claims(other.resolve())
+        assert all(removal.claim.claims(target.resolve()) for target in targets)
+
+
+class TestPruningAKindNoSourceFeeds:
+    """``Dataset.prune_unfed_index`` empties an index its kind has no source for."""
+
+    @pytest.mark.parametrize("kind", ["tracks", "labels"])
+    def test_it_drops_every_raw_row_and_its_compositions(
+        self, tmp_path: Path, kind: RawKind
+    ) -> None:
+        dataset = make_dataset(tmp_path)
+        base = tmp_path / "data"
+        touch_files(base / "a.npy", base / "b.npy")
+        dataset.add_scan_source(raw_source(kind, "one", base, ("*.npy",)))
+        _ = scan_kind(dataset, kind)
+        assert dataset.remove_scan_source(kind, "one") == 2
+        compositions = dataset.get_root(f"{kind}_raw") / "sequences.csv"
+        assert len(compositions.read_text().splitlines()) > 1
+
+        dropped = dataset.prune_unfed_index(kind).dropped
+
+        assert dropped == 2
+        assert raw_rows(dataset, kind) == []
+        assert len(compositions.read_text().splitlines()) <= 1
+
+    def test_it_drops_every_media_row(
+        self, tmp_path: Path, write_cfr_mp4: VideoWriter
+    ) -> None:
+        dataset = make_dataset(tmp_path)
+        folder = tmp_path / "videos"
+        write_cfr_mp4(folder / "one.mp4")
+        _ = dataset.index_media([folder])
+
+        assert dataset.prune_unfed_index("media").dropped == 1
+
+        assert dataset.read_media_index() == []
+
+    def test_it_leaves_an_index_with_no_rows_unwritten(self, tmp_path: Path) -> None:
+        dataset = make_dataset(tmp_path)
+        dataset.add_scan_source(raw_source("tracks", "one", tmp_path / "x", ("*.npy",)))
+        _ = dataset.remove_scan_source("tracks", "one")
+
+        assert dataset.prune_unfed_index("tracks").dropped == 0
+
+    @pytest.mark.parametrize("kind", ["tracks", "labels"])
+    def test_it_refuses_a_kind_a_source_still_feeds(
+        self, tmp_path: Path, kind: RawKind
+    ) -> None:
+        dataset = make_dataset(tmp_path)
+        base = tmp_path / "data"
+        touch_files(base / "a.npy")
+        dataset.add_scan_source(raw_source(kind, "one", base, ("*.npy",)))
+        _ = scan_kind(dataset, kind)
+        before = raw_index_bytes(dataset, kind)
+
+        with pytest.raises(ValueError, match="'one'"):
+            _ = dataset.prune_unfed_index(kind)
+
+        assert raw_index_bytes(dataset, kind) == before
+
+    def test_a_series_source_does_not_feed_the_raw_labels_index(
+        self, tmp_path: Path
+    ) -> None:
+        dataset = make_dataset(tmp_path)
+        files, series = tmp_path / "files", tmp_path / "series"
+        touch_files(files / "a.csv")
+        series.mkdir()
+        dataset.add_scan_source(raw_source("labels", "files", files, ("*.csv",)))
+        _ = dataset.scan_labels()
+        _ = dataset.remove_scan_source("labels", "files")
+        dataset.add_scan_source(
+            LabelsScanSource(id="series", path=str(series), series="keypoints")
+        )
+
+        assert dataset.index_sources("labels") == []
+        assert dataset.prune_unfed_index("labels").dropped == 1
+        assert raw_rows(dataset, "labels") == []

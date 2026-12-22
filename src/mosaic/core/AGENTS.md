@@ -199,7 +199,13 @@ importing `mosaic.tracking` registers neither.
   without `series` own the paths below their directory that their
   `SourceFileFilter` accepts, plus the resolved target of each file their walk
   finds, so a symlink to another name or outside the directory stays theirs
-  (`source_claim`). A media source and a series source own their whole subtree. A
+  (`source_claim`). A media source owns its whole subtree and the resolved path of
+  each file its walk finds (`_walk_media`, the discovery half of a scan's probe, shared
+  by `_media_walked_claim`), so a link to a video outside the subtree stays its own. A
+  series source owns its whole subtree. A kind no source feeds
+  (`Dataset.index_sources`) has no scan to prune in: `Dataset.prune_unfed_index` empties
+  its per-sequence index, and the CLI runs it for `scan --kind K --prune-unsourced` only
+  when `--kind` names the kind. A scan of every kind skips it. A
   scan of a tracks or labels directory source claims its whole subtree less what
   the kind's other declared sources own (`_rescan_claim`, `Unclaimed`), plus its
   walk, so a rescan after narrowing drops what the source no longer takes and
