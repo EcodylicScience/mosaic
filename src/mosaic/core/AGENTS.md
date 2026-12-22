@@ -548,6 +548,15 @@ importing `mosaic.tracking` registers neither.
   A field declares its prose with
   `Declared(...)` in its `Annotated`. A `Field(description=...)` overrides it, and
   `tests/meta/test_params_declaration.py` refuses one.
+- A field's label is `Declared(..., descriptive_name="Maximum speed")`: two to five
+  words in sentence case, at most 40 characters, without the unit or a closing period.
+  A `Params` class lists up to five fields that a person sets first in
+  `focus_parameters`, a `ClassVar` tuple in the order to show. The schema publishes
+  them as `x-mosaic-descriptive-name` and `x-mosaic-focus-parameters`, and neither
+  enters the run identity. A client shows the field's name for a field without a label.
+  A field re-declared with a new `Declared` needs its label written again.
+  `tests/meta/test_params_declaration.py` checks labels and lists against these rules,
+  and lets the count of unlabeled fields only fall.
 
 ## Media I/O
 

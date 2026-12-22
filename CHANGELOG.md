@@ -8,6 +8,26 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: descriptive names and focus lists for parameters
+
+No run id, recipe hash, entry name, index column or golden line moves.
+
+- Added: `Declared(..., descriptive_name=...)` gives a parameter a label for a client
+  that draws a form, published in the params schema as `x-mosaic-descriptive-name`. A
+  client without support for it shows the field's name. Shipped parameters do not have
+  labels yet.
+- Added: `Params.focus_parameters` lists the fields that a person sets first, published
+  as `x-mosaic-focus-parameters`. A focus list is not yet set on any feature.
+- Changed: a feature definition that records a label is written at sidecar format
+  version 4, which an older toolkit refuses to read. A definition without one is written
+  as before. The loader leaves the label out when it compares a loaded class with its
+  stored sidecar, and a toolkit that adds or rewords a label does not make a stored
+  definition fail with `definition_mismatch`.
+- Refused: a feature definition that sets `focus_parameters` in its file, with or
+  without `ClassVar`, with a `params_metadata` finding.
+- Changed: a parameter table of the reference pages has a "Name" column where one of its
+  fields has a label, and a model's focus list is named above its table.
+
 ## Unreleased: media index scopes that list files, and a reorder that touches only a sequence's own files
 
 No run id, recipe hash, entry name, index column or golden line moves.

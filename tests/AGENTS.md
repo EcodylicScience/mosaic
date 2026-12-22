@@ -98,7 +98,11 @@ CONTRIBUTING.md gives the conditions of `test_suite_layout.py` and
   `IDENTITY_TERM` field that no payload function reads.
 - `test_params_declaration.py`: a parameter field without a description
   declaration, a declared fact or a `HASH_EXCLUDE` or `IDENTITY_TERM` marker missing
-  from the schema, or a ratchet that grew.
+  from the schema, more fields without a descriptive name than `MISSING_LABEL_CEILING`,
+  a malformed descriptive name, several descriptive names for one field name without an
+  entry in `NAMES_WITH_SEVERAL_LABELS`, an entry there for a name with fewer than two, a
+  focus list of more than five names or one that repeats a name or names an absent or
+  unwired field, or a ratchet that grew.
 - `test_unwired_fields.py`: a field declared `unwired=` that is now wired.
 - `test_progress_reporting.py`: a job that declares a progress total and reports none.
 - `test_docs_assets.py`: the two hero diagrams differing in words, geometry or

@@ -1253,6 +1253,17 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
     constraints at the top level of a field (`Annotated[list[str] | None,
     Declared(...)]`) and no `Result`, `ArtifactSpec` or labels field, except
     `model` (below);
+  - a param's label, if it has one, as `Declared(..., descriptive_name="...")`: two to
+    five words in sentence case, at most 40 characters, without the unit or a closing
+    period. It is for a client that draws a form: the params schema publishes it as
+    `x-mosaic-descriptive-name`, and a client without support for it shows the field's
+    name. The parameter tables of `mosaic features describe` and of the MCP server list
+    field names. The label is part of the source, and adding one makes a new version, as
+    any edit does. A label inherited from a toolkit `Params` appears only in versions
+    defined after the toolkit has it. A sidecar with a label has format version 4, which
+    an older toolkit refuses;
+  - no `focus_parameters` on a params class. A definition that sets it in its file is
+    refused;
   - no validator, serializer, computed field, alias, `model_config`, `model_post_init`
     or `__init__` on a params model;
   - `TrackInputs` as the inputs class for a feature that reads `X` and `Y`, and

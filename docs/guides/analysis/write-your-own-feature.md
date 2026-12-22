@@ -107,6 +107,32 @@ should not bust the cache when retuned.
 
 Do not reuse one field for two meanings across versions. Bump `version` instead.
 
+`Declared` describes a field. Its `descriptive_name` is a label for a client that draws
+a form from the params schema, which publishes it as `x-mosaic-descriptive-name`:
+
+```python
+speed: Annotated[
+    float,
+    Declared(
+        "The maximum plausible speed.", unit="cm/s", descriptive_name="Maximum speed"
+    ),
+] = 200.0
+```
+
+Write two to five words in sentence case, at most 40 characters, without the unit or a
+closing period. A client shows the field's name for an unlabeled field or where it does
+not support the key. The parameter tables of `mosaic features describe` and of the MCP
+server list field names.
+
+`focus_parameters` names the top-level fields that a person sets first, at most five, in
+the order to show them. A name that the class does not have is left out of the schema
+without an error:
+
+```python
+class Params(Params):
+    focus_parameters: ClassVar[tuple[str, ...]] = ("speed",)
+```
+
 ## Registration
 
 A decorator only runs when its module is imported, and **mosaic discovers nothing on
@@ -229,6 +255,13 @@ Start from the per-sequence template above, with these differences:
   `model_config`, `model_post_init` or `__init__`, on `Params` or on a model it
   contains. Planning rebuilds the model from its fields alone, and each of these
   changes validation or the dump outside them.
+- **A label is part of the source.** Adding a `descriptive_name` to a field of the file
+  makes a new version, as any edit does. A label inherited from a toolkit `Params`
+  appears only in versions defined after the toolkit has it. A sidecar that records a
+  label, written or inherited, has format version 4, which an older toolkit refuses.
+- **Leave `focus_parameters` out.** A definition that sets it in its file is refused,
+  because the model that planning rebuilds lacks the list. A list inherited from a
+  toolkit `Params` is accepted and not recorded.
 - **Subclass the toolkit's `Inputs`** with items of `TrackInput`, `Result` or both,
   and declare nothing on it but `_require` and `_track_input`. The per-sequence
   template declares `Inputs[TrackInput | Result]`, which reads raw tracks, another
