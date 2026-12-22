@@ -8,6 +8,24 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: a tracker rerun reuses a published table only when its row exists
+
+No run id, entry name or converter version moves. Every golden line is unchanged.
+
+- Fixed: a tracker rerun (`ultralytics`, `trex`, `sleap`, `litpose`) that found an
+  entry's published table without a row in the variant's tracks index reused the table
+  and never wrote the row. A run killed after it published
+  `tracks/<variant>/<entry>.parquet` and before its commit recorded the row left that
+  state, and the rerun reported `finished` with the entry in the written count while
+  the table on disk had no row in `tracks/index.csv`. The rerun now publishes such a
+  table again from the tool output, which writes the row. A table with a row is reused
+  as before.
+- Renamed: `EntryJob.recorded_first_frame` is `EntryJob.recorded_row`, a `RecordedRow`
+  or `None` for an entry without a row, and the four `bridge_*` functions and
+  `reusable_tracks_table` take `recorded_row` in its place.
+  `recorded_first_frames` is `recorded_rows`, which reads only the dataset's own
+  tracks index.
+
 ## Unreleased: the two group_from values and track converters that declare keypoints
 
 ### The two group_from values
