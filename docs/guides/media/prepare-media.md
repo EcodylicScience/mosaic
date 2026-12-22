@@ -75,6 +75,20 @@ or Bayer or YUV data is still read through its export. The store's video has the
 store's frame rate, measured from its frame times. The export ignores the rate that the
 chunk files declare, and Motif declares 25 fps on every chunk.
 
+`export-joined` labels the join at its first clip's frame rate, so a tracker that reads
+the join counts time at that rate, whatever rate the later clips were recorded at. For
+another label, make a media variant with no steps, `codec` `h264` and `fps` (the default
+`av1` is refused without steps), and name it in the tracker's `media`:
+
+```bash
+mosaic run -m dataset.yaml --kind preprocess --entries day1:trial01 \
+    --params '{"steps": [], "codec": "h264", "fps": 30}'
+```
+
+This re-encodes, where a join copies. The
+[`preprocess` reference](../../reference/ops.md#preprocess) says under `fps` which
+per-second columns of the tracker's table are dropped.
+
 A store's row in the media index records the codec of its chunks and whether its frame
 times keep a constant rate, both measured from the store, and the total size and newest
 time of its metadata, chunk videos and chunk indexes, not of an image store's frame
@@ -196,7 +210,9 @@ tracks' `frame` column, so frame numbers read off a track table can be listed as
 are. Order and repeats do not matter. The list chooses the entries: without a selector
 every listed entry is extracted, and `--entries` narrows the list. `n_frames`,
 `start_frame` and `end_frame` are refused under `list`, and an index past the end of a
-recording is refused before anything is written.
+recording is refused before anything is written. Each camera is checked against its own
+length. A camera with a clip whose frames were never counted has no known length, and
+listing frames for it is refused until `mosaic reprobe-media --apply` has counted them.
 
 ### Leave out frames you already annotated
 
@@ -209,7 +225,9 @@ frames from one:
  "exclude": [{"sequence": "trial01", "indices": [1745, 3487]}]}
 ```
 
-An entry the run does not cover is ignored, and `list` refuses `exclude`.
+An entry the run does not cover is ignored, and `list` refuses `exclude`. Excluded
+indices are checked as listed ones are. A `uniform` or `kmeans` run that excludes nothing
+from a camera reads it whether or not its frames were counted.
 
 From Python, `entry_frames_from_mapping` builds `frames` or `exclude` from a mapping of
 `(group, sequence)` to frame indices. With `skip_empty=True` it drops an entry that has

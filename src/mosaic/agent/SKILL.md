@@ -1295,8 +1295,14 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
   cap detections) for SLEAP, and as `track_max_individuals` for TRex. `max_tracks` needs
   no `candidates_method` beside it: unset, that resolves to `local_queues`.
 - TRex, SLEAP and Lightning Pose read one file. A multi-clip entry or an imgstore
-  needs an `export-joined` or `export-store` run first. Before a tracker, an `infer-*`
-  op, `extract-frames` or `preprocess`, run `mosaic prerequisites` with the `--kind`,
+  needs an `export-joined` or `export-store` run first. A join is labeled at its first
+  clip's frame rate. For another label, make a variant with `preprocess`, params
+  `{"steps": [], "codec": "h264", "fps": <rate>}` (the default `av1` is refused without
+  steps), and name it in the tracker's `media`. Under a label that is not the recording
+  rate, the tracker's per-second columns are dropped
+  ([parameters](https://ecodylicscience.github.io/mosaic/reference/ops/#preprocess)).
+  Before a tracker, an `infer-*` op, `extract-frames` or `preprocess`, run
+  `mosaic prerequisites` with the `--kind`,
   `--params` and scope flags of its `mosaic run` command. For `mosaic track <kind>`,
   pass `--kind <kind>` and give its `--set` settings as one `--params` object, such as
   `--params '{"media": "<run_id>"}'`. Of a tracker's settings, the verb reads only
@@ -1403,6 +1409,9 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
   `mosaic.tracking.extract_frames(ds, params)`, which is not a `Dataset` method and
   takes an `ExtractFramesParams` from `mosaic.tracking.frame_extraction`. Its
   `exclude` keeps already annotated frames out of a `uniform` or `kmeans` sample.
+  Listed and excluded indices are checked against each camera's own length, and are
+  refused for a camera with a clip whose frames were never counted until
+  `mosaic reprobe-media --apply` has counted them.
 - `select-frames` proposes frames from a tracks variant (jumps, low confidence,
   missing keypoints, duplicates, fewer animals than expected). It reads only a variant
   that a tracker or an infer op published from the full media, and refuses a converted,
