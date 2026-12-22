@@ -750,23 +750,37 @@ def test_no_listed_module_declares_a_registered_params_model() -> None:
     assert not reached, stale
 
 
+class SampleRange(DeclaredModel):
+    """A model a sample field is typed as, so its property renders as a ``$ref``."""
+
+    low: Annotated[float, Declared("the low end")] = 0.0
+
+
 class DeclarationSample(Params):
     """A field of each declared kind, for reading the emitted schema back."""
 
     speed: Annotated[
         float | None,
         Field(gt=0.0),
-        Declared("the maximum plausible speed", unit="cm/s"),
+        Declared(
+            "the maximum plausible speed",
+            unit="cm/s",
+            descriptive_name="Maximum speed",
+        ),
     ] = None
     workers: Annotated[int, HASH_EXCLUDE, Declared("how many workers run")] = 1
     inert: Annotated[
         str, Declared("which accelerator runs it", unwired="nothing reads it")
     ] = "auto"
     front: Annotated[int, Declared("the front keypoint", keypoint="index")] = 0
+    window: Annotated[
+        SampleRange,
+        Declared("the range searched", descriptive_name="Search range"),
+    ] = SampleRange()
 
 
 def test_every_declared_fact_appears_in_the_schema() -> None:
-    """Read the five keys a client reads, straight out of the schema.
+    """Read the six keys a client reads, straight out of the schema.
 
     This is what fails when pydantic stops calling a marker's
     ``__get_pydantic_json_schema__``.
@@ -778,6 +792,7 @@ def test_every_declared_fact_appears_in_the_schema() -> None:
     assert "x-mosaic-hash-exclude" not in properties["speed"]
     assert "x-mosaic-unwired" not in properties["speed"]
     assert "x-mosaic-keypoint" not in properties["speed"]
+    assert properties["speed"]["x-mosaic-descriptive-name"] == "Maximum speed"
 
     assert properties["workers"]["description"] == "how many workers run"
     assert properties["workers"]["x-mosaic-hash-exclude"] is True
@@ -788,6 +803,10 @@ def test_every_declared_fact_appears_in_the_schema() -> None:
 
     assert properties["front"]["description"] == "the front keypoint"
     assert properties["front"]["x-mosaic-keypoint"] == "index"
+    assert "x-mosaic-descriptive-name" not in properties["front"]
+
+    assert "$ref" in properties["window"]
+    assert properties["window"]["x-mosaic-descriptive-name"] == "Search range"
 
 
 def test_every_model_carrying_a_declared_subclasses_declared_model() -> None:
@@ -1054,6 +1073,43 @@ def test_a_re_annotated_field_may_restate_its_own_prose() -> None:
     assert "the wide meaning" not in rendered
 
 
+def test_a_re_annotated_field_keeps_its_parents_descriptive_name() -> None:
+    """A label is inherited with its declaration, and only with it.
+
+    A field re-annotated without a ``Declared`` keeps the label of the nearest
+    class that declares one. A field re-declared without a label has none,
+    because the new declaration replaces the old one whole.
+    """
+
+    class Parent(DeclaredModel):
+        """Parent prose."""
+
+        kept: Annotated[
+            str, Declared("what kept means", descriptive_name="Kept value")
+        ] = "a"
+        window: Annotated[
+            SampleRange,
+            Declared("the range searched", descriptive_name="Search range"),
+        ] = SampleRange()
+        restated: Annotated[
+            str, Declared("the wide meaning", descriptive_name="Wide value")
+        ] = "a"
+
+    class Child(Parent):
+        """Child prose."""
+
+        kept: str = "b"
+        window: SampleRange = SampleRange(low=1.0)
+        restated: Annotated[str, Declared("the narrow meaning")] = "b"
+
+    properties = field_schemas(Child)
+
+    assert properties["kept"]["x-mosaic-descriptive-name"] == "Kept value"
+    assert "$ref" in properties["window"]
+    assert properties["window"]["x-mosaic-descriptive-name"] == "Search range"
+    assert "x-mosaic-descriptive-name" not in properties["restated"]
+
+
 def test_an_unwired_field_still_reaches_the_run_identity() -> None:
     """``unwired`` records what a field fails to reach, and changes nothing else.
 
@@ -1082,6 +1138,32 @@ def test_a_keypoint_kind_leaves_the_run_identity_unchanged() -> None:
 
     assert marked == unmarked
     assert hash_params(marked) == hash_params(unmarked)
+
+
+def test_a_descriptive_name_leaves_the_run_identity_unchanged() -> None:
+    """A label is published for a client and hashes nothing.
+
+    Labeling a field moves no run id, so every cached run keeps its identifier.
+    """
+
+    class Unlabeled(Params):
+        front: Annotated[int, Declared("the front keypoint")] = 0
+        window: Annotated[SampleRange, Declared("the range searched")] = SampleRange()
+
+    class Labeled(Params):
+        front: Annotated[
+            int, Declared("the front keypoint", descriptive_name="Front keypoint")
+        ] = 0
+        window: Annotated[
+            SampleRange,
+            Declared("the range searched", descriptive_name="Search range"),
+        ] = SampleRange()
+
+    unlabeled = Unlabeled().identity_dump()
+    labeled = Labeled().identity_dump()
+
+    assert labeled == unlabeled
+    assert hash_params(labeled) == hash_params(unlabeled)
 
 
 def test_the_sample_model_stays_out_of_the_walk() -> None:

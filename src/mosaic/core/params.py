@@ -120,12 +120,18 @@ class Declared:
             accepts an index or a name. ``None`` publishes no key. A client
             offers the dataset's keypoints for such a field. The kind is
             published only and does not reach the run identity.
+        descriptive_name: The label a person reads in place of the field's
+            name, published as ``x-mosaic-descriptive-name``: two to five
+            words, sentence case, without the unit. Empty publishes no key. A
+            field re-declared without one has none. The label is published only
+            and does not reach the run identity.
     """
 
     description: str
     unit: str = ""
     unwired: str = ""
     keypoint: KeypointKind | None = None
+    descriptive_name: str = ""
 
     def __get_pydantic_json_schema__(
         self, source: CoreSchema, handler: GetJsonSchemaHandler
@@ -149,6 +155,8 @@ class Declared:
             schema["x-mosaic-unwired"] = self.unwired
         if self.keypoint is not None:
             schema["x-mosaic-keypoint"] = self.keypoint
+        if self.descriptive_name:
+            schema["x-mosaic-descriptive-name"] = self.descriptive_name
 
 
 class HashExclude:
