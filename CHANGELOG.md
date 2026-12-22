@@ -8,6 +8,48 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: TRex exports with no frame rate, 3-D tracks in meters, and three counter columns kept out of fitted payloads
+
+### TRex exports with no frame rate
+
+No converter changes version and no run id moves. Every golden line is unchanged.
+
+- Refused: `trex_npz`, `trex_npz_scaled` and `trex_npz_cm` now refuse a TRex `.npz` that
+  has no `time` array and records no positive, finite `frame_rate`, with
+  `FrameRateUnknownError` naming the file. Earlier releases timed such a file at one frame
+  per second, which divided every speed by the real frame rate. Re-export it from its
+  `.results` with a current TRex, or add a `frame_rate` array. The TRex tracker, which
+  knows the media's measured rate, still times such a file. A wrong one-frame-per-second
+  table already on disk keeps its run id until it is re-exported and converted again.
+- Docs: 3-D (`mosaic_world_v1`) tracks stay in meters. The tracks concept page and the
+  users' agent guide now say that a centimeter or millimeter source is scaled to meters on
+  import, that converting values back can change their last bit, and that bin edges should
+  be converted to meters instead.
+
+### Three counter columns kept out of fitted payloads
+
+Eleven features change version, so their run ids move. In the run-id goldens only those
+features' lines move, by their version segment.
+
+- Changed: `label_id` (`approach-avoidance`), `chunk_id` (`ffgroups-metrics`) and
+  `interaction_id` (`pair-interaction-filter`, `interaction-crop-pipeline`, `feral`) are
+  now bookkeeping columns (`BOOKKEEPING_COLS`), so no template, scaler, wavelet, stack or
+  classifier fits them as measurements by default, and a `columns` list that names one of
+  them is refused. `global-scaler` now keeps the three columns unscaled.
+- Version bumps: `extract-templates` 0.5, `extract-labeled-templates` 0.9, `arhmm` 0.5,
+  `temporal-stack` 0.7, `xgboost` 0.6, `lightning-action` 0.8, `individual-wavelet` 0.3,
+  `pair-wavelet` 0.4, `sequence-classifier` 0.3, `multi-head-classifier` 0.2 and
+  `global-scaler` 0.5.
+- One-time recompute: each of those features' runs moves to a new run id and recomputes
+  once, and so do the features downstream of them (a `global-tsne` over the templates
+  through its hashed parent).
+- Changed: the declared provides of `global-scaler`, `global-kmeans`, `global-ward`,
+  `global-tsne`, `scale-to-cm` and `scale-to-bl`, which mosaic-api serves in its catalog,
+  now list the three columns as kept columns.
+- Added: a conformance test fails when a registered feature declares a column ending in
+  `_id` that is neither an identity column (`META_COLS`) nor a bookkeeping column.
+  `def:` definitions are outside it.
+
 ## 0.31.0: expected entries, claim liveness, verified reads and the output fence, working defaults up to tracking, a prediction's image size, the media scale and table digests, and worker counts within a CPU quota
 
 ### Expected entries, claim liveness, verified reads and the output fence
