@@ -95,19 +95,21 @@ __all__ = [
     "rebuild_params_model",
     "sidecar_format_version",
     "sidecar_json",
+    "without_descriptive_names",
 ]
 
 SIDECAR_FORMAT: Final = "mosaic-feature-definition"
 """The ``format`` every sidecar names."""
 
-SIDECAR_FORMAT_VERSION: Final = 3
+SIDECAR_FORMAT_VERSION: Final = 4
 """The newest ``format_version`` this toolkit reads.
 
 It increases when a recorded field is added or changes meaning. A reader fills
 each field an earlier version lacks with its default. A sidecar is written at the
 version :func:`sidecar_format_version` names, which is the newest only for a
-definition that records a field of that version. Version 2 added ``run_tables``
-and version 3 added ``multi_label_reader``.
+definition that records a field of that version. Version 2 added ``run_tables``,
+version 3 added ``multi_label_reader`` and version 4 added the
+``descriptive_name`` of a parameter record.
 """
 
 _MODEL_MARKER: Final = "$model"
@@ -286,6 +288,7 @@ class ParamRecord(_Record):
         unit: The ``Declared`` unit.
         unwired: The ``Declared`` reason the field reaches nothing.
         keypoint: The ``Declared`` keypoint kind of the field's value.
+        descriptive_name: The ``Declared`` label, set only when the field has one.
     """
 
     name: str
@@ -298,6 +301,7 @@ class ParamRecord(_Record):
     unit: str = ""
     unwired: str = ""
     keypoint: KeypointKind | None = None
+    descriptive_name: str = ""
 
 
 class Flags(_Record):
@@ -418,18 +422,62 @@ class DefinitionSidecar(_Record):
     prerequisites: tuple[PrerequisiteRecord, ...] = ()
 
 
-def sidecar_format_version(flags: Flags, attributes: Attributes) -> int:
-    """Return the format version a sidecar holding *flags* and *attributes* is written in.
+def sidecar_format_version(
+    flags: Flags, attributes: Attributes, params: tuple[ParamRecord, ...]
+) -> int:
+    """Return the format version a sidecar holding these records is written in.
 
-    It is 3 when the class declares ``multi_label_reader``, True or False, 2 when
-    it declares ``run_tables``, and 1 otherwise, so a sidecar of a definition that
-    declares neither stays byte-identical to one written before version 2 and
-    older toolkits read it. An older toolkit's ``Flags`` forbid an unknown field,
-    and the version lets it refuse a version-3 sidecar by its format.
+    It is 4 when a record of *params*, at any depth, has a ``descriptive_name``, 3
+    when the class declares ``multi_label_reader``, True or False, 2 when it
+    declares ``run_tables``, and 1 otherwise, so a sidecar of a definition that
+    records none of these stays byte-identical to one written before version 2 and
+    older toolkits read it. An older toolkit's records forbid an unknown field, and
+    the version lets it refuse a newer sidecar by its format.
     """
+    if without_descriptive_names(params) != params:
+        return 4
     if "multi_label_reader" in flags.model_fields_set:
         return 3
     return 2 if "run_tables" in attributes.model_fields_set else 1
+
+
+def without_descriptive_names(
+    params: tuple[ParamRecord, ...],
+) -> tuple[ParamRecord, ...]:
+    """Return *params* with no ``descriptive_name`` in any record, at any depth.
+
+    Only the records change. A recorded default is data, and keeps a key named
+    ``descriptive_name``.
+    """
+    return tuple(
+        record.model_copy(
+            update={"descriptive_name": "", "type": _without_names_in(record.type)}
+        )
+        for record in params
+    )
+
+
+def _without_names_in(node: TypeNode) -> TypeNode:
+    """Return the type tree *node* with no ``descriptive_name`` in its records."""
+    match node:
+        case ModelType(fields=fields):
+            return node.model_copy(update={"fields": without_descriptive_names(fields)})
+        case ListType(item=item):
+            return node.model_copy(update={"item": _without_names_in(item)})
+        case TupleType(items=tuple() as items):
+            return node.model_copy(
+                update={"items": tuple(_without_names_in(each) for each in items)}
+            )
+        case TupleType(item=item) if item is not None:
+            return node.model_copy(update={"item": _without_names_in(item)})
+        case DictType(value=value):
+            return node.model_copy(update={"value": _without_names_in(value)})
+        case UnionType(of=members):
+            return node.model_copy(
+                update={"of": tuple(_without_names_in(each) for each in members)}
+            )
+        case _:
+            return node
 
 
 def sidecar_json(sidecar: DefinitionSidecar) -> bytes:
@@ -557,10 +605,10 @@ def rebuild_params_model(
 ) -> type[Params]:
     """Rebuild the definition's ``Params`` model from its records.
 
-    Each field keeps its type, its constraints, its ``Declared`` description and
-    unit, ``HASH_EXCLUDE``, and the form of its default, a value or a factory. A
-    model of the definition's own file is rebuilt on its recorded base, and a
-    toolkit model is the class *toolkit_model* returns.
+    Each field keeps its type, its constraints, its ``Declared`` description,
+    unit and descriptive name, ``HASH_EXCLUDE``, and the form of its default, a
+    value or a factory. A model of the definition's own file is rebuilt on its
+    recorded base, and a toolkit model is the class *toolkit_model* returns.
 
     Args:
         sidecar: The definition's sidecar.
@@ -749,6 +797,7 @@ def _field_info(record: ParamRecord, default: object) -> FieldInfo:
                 unit=record.unit,
                 unwired=record.unwired,
                 keypoint=record.keypoint,
+                descriptive_name=record.descriptive_name,
             )
         )
     if record.hash_excluded:

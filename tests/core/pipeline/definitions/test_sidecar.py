@@ -19,9 +19,11 @@ from mosaic.core.pipeline.definitions.loader import load_definition
 from mosaic.core.pipeline.definitions.sidecar import (
     SIDECAR_FORMAT,
     SIDECAR_FORMAT_VERSION,
+    ScalarType,
     Attributes,
     DefinitionRef,
     Flags,
+    ParamRecord,
     ToolkitModelLookup,
     read_sidecar,
     rebuild_inputs_model,
@@ -205,8 +207,8 @@ def test_a_format_one_file_reads_with_no_run_tables(tmp_path: Path) -> None:
     assert b"run_tables" not in sidecar_json(sidecar)
 
 
-def test_the_newest_format_is_three() -> None:
-    assert SIDECAR_FORMAT_VERSION == 3
+def test_the_newest_format_is_four() -> None:
+    assert SIDECAR_FORMAT_VERSION == 4
 
 
 def flags(
@@ -230,18 +232,28 @@ def flags(
 
 
 def test_the_format_version_follows_the_fields_a_class_declares() -> None:
-    assert sidecar_format_version(flags(), Attributes()) == 1
-    assert sidecar_format_version(flags(), Attributes(fits=True)) == 1
-    assert sidecar_format_version(flags(), Attributes(run_tables=("a.parquet",))) == 2
-    assert sidecar_format_version(flags(follows_ids=True), Attributes()) == 1
-    assert sidecar_format_version(flags(multi_label_reader=True), Attributes()) == 3
-    assert sidecar_format_version(flags(multi_label_reader=False), Attributes()) == 3
-    assert (
-        sidecar_format_version(
-            flags(multi_label_reader=True), Attributes(run_tables=("a.parquet",))
-        )
-        == 3
-    )
+    plain = (ParamRecord(name="size", type=ScalarType(kind="int"), default=1),)
+    labeled = (plain[0].model_copy(update={"descriptive_name": "Window length"}),)
+    run_tables = Attributes(run_tables=("a.parquet",))
+
+    def version(
+        declared: Flags,
+        attributes: Attributes | None = None,
+        params: tuple[ParamRecord, ...] = plain,
+    ) -> int:
+        return sidecar_format_version(declared, attributes or Attributes(), params)
+
+    assert version(flags(), params=()) == 1
+    assert version(flags()) == 1
+    assert version(flags(), Attributes(fits=True)) == 1
+    assert version(flags(), run_tables) == 2
+    assert version(flags(follows_ids=True)) == 1
+    assert version(flags(multi_label_reader=True)) == 3
+    assert version(flags(multi_label_reader=False)) == 3
+    assert version(flags(multi_label_reader=True), run_tables) == 3
+    assert version(flags(), params=labeled) == 4
+    assert version(flags(), run_tables, labeled) == 4
+    assert version(flags(multi_label_reader=True), params=labeled) == 4
 
 
 def test_a_format_three_file_round_trips_its_multi_label_reader(
@@ -283,6 +295,22 @@ def test_a_reader_of_version_two_refuses_a_format_three_file(
         _ = read_sidecar(path)
 
     assert "newer than the version 2 this toolkit reads" in str(caught.value)
+
+
+def test_a_reader_of_version_three_refuses_a_format_four_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = sidecar_data(
+        field("size", INT, 1, descriptive_name="Window length"), format_version=4
+    )
+    path = write(tmp_path, data, sort_keys=True)
+    assert read_sidecar(path).params[0].descriptive_name == "Window length"
+
+    monkeypatch.setattr(sidecar_module, "SIDECAR_FORMAT_VERSION", 3)
+    with pytest.raises(DefinitionCorrupt) as caught:
+        _ = read_sidecar(path)
+
+    assert "newer than the version 3 this toolkit reads" in str(caught.value)
 
 
 def test_an_emits_outside_its_vocabulary_is_corrupt(tmp_path: Path) -> None:

@@ -433,6 +433,7 @@ from tests.helpers.feature_definitions import (
     fit_result,
     forget_imported_definitions,
     imported_definitions,
+    label_field,
     noting_definition_loads,
     plan_refused,
 )
@@ -1578,6 +1579,7 @@ __all__ = [
     "fit_result",
     "forget_imported_definitions",
     "imported_definitions",
+    "label_field",
     "noting_definition_loads",
     "plan_refused",
     "CHILD_TIMEOUT_SECONDS",

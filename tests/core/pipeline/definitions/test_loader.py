@@ -9,10 +9,15 @@ from pathlib import Path
 from typing import Final
 
 import pytest
+from pydantic import BaseModel
 
+from mosaic.behavior.feature_library.heading import HeadingFeature
+from mosaic.behavior.feature_library.types import SamplingConfig
 from mosaic.core.dataset import Dataset
 from mosaic.core.json_object import JSON_OBJECT
 from mosaic.core.json_value import JsonValue
+from mosaic.core.params import own_declaration
+from mosaic.core.pipeline.definitions.declare import declare_source
 from mosaic.core.pipeline.definitions.define import (
     define_feature,
     load_feature_definition,
@@ -23,7 +28,7 @@ from mosaic.core.pipeline.definitions.loader import (
     narrow_to_apply,
     register_definitions_root,
 )
-from mosaic.core.pipeline.definitions.sidecar import DefinitionRef
+from mosaic.core.pipeline.definitions.sidecar import DefinitionRef, sidecar_json
 from mosaic.core.pipeline.definitions.store import (
     DEFINITIONS_ROOT,
     DefinitionCorrupt,
@@ -42,6 +47,7 @@ from tests.helpers import (
     PlainFeature,
     built_by_class,
     defined_dataset,
+    label_field,
 )
 
 SCALED_SOURCE: Final = MINIMAL_SOURCE.replace(
@@ -107,6 +113,61 @@ CONTRACT_SOURCE: Final = (
     )
 )
 """``MINIMAL_SOURCE`` declaring a ``ParamColumn`` in ``requires`` and ``provides``."""
+
+INHERITING_SOURCE: Final = (
+    MINIMAL_SOURCE.replace(
+        "from mosaic.core.params import Params as ParamsBase\n",
+        "from mosaic.behavior.feature_library.heading import HeadingFeature\n"
+        "from mosaic.behavior.feature_library.types import SamplingConfig\n",
+        1,
+    )
+    .replace(
+        "class OriginDistance:\n",
+        "class Sampling(SamplingConfig):\n"
+        '    """The sampling settings, as a model of this file."""\n'
+        "\n\n"
+        "class OriginDistance:\n",
+        1,
+    )
+    .replace(
+        "    class Params(ParamsBase):\n        scale: float = 1.0\n",
+        "    class Params(HeadingFeature.Params):\n"
+        "        scale: float = 1.0\n"
+        "        direct: Sampling = Sampling()\n"
+        "        listed: list[Sampling] = [Sampling()]\n"
+        '        keyed: dict[str, Sampling] = {"a": Sampling()}\n'
+        "        paired: tuple[int, Sampling] = (1, Sampling())\n"
+        "        repeated: tuple[Sampling, ...] = (Sampling(),)\n"
+        "        optional: Sampling | None = None\n",
+        1,
+    )
+)
+"""``MINIMAL_SOURCE`` whose params inherit toolkit fields, at the top and nested."""
+
+TAGGED_SOURCE: Final = (
+    MINIMAL_SOURCE.replace(
+        "from mosaic.core.params import Params as ParamsBase\n",
+        "from mosaic.core.params import DeclaredModel\n"
+        "from mosaic.core.params import Params as ParamsBase\n",
+        1,
+    )
+    .replace(
+        "class OriginDistance:\n",
+        "class Tagged(DeclaredModel):\n"
+        '    tags: dict[str, str] = {"descriptive_name": "kept"}\n'
+        "\n\n"
+        "class OriginDistance:\n",
+        1,
+    )
+    .replace(
+        "        scale: float = 1.0\n",
+        "        scale: float = 1.0\n"
+        '        tags: dict[str, str] = {"descriptive_name": "kept"}\n'
+        "        held: list[Tagged] = []\n",
+        1,
+    )
+)
+"""``MINIMAL_SOURCE`` with defaults that hold a key named ``descriptive_name``."""
 
 NEW_PARAM_COLUMN_KEYS: Final = ("key", "suffix", "open_families")
 
@@ -500,3 +561,118 @@ def test_a_definition_declared_before_the_field_whose_source_sets_it_is_a_mismat
         _ = load_definition(_root(dataset), MINIMAL_NAME, _digest(MULTI_LABEL_SOURCE))
 
     assert caught.value.fields == ("flags.multi_label_reader",)
+
+
+def _label_inherited_fields(
+    monkeypatch: pytest.MonkeyPatch,
+    front: str = "Front keypoint",
+    window: str = "Smoothing window",
+) -> None:
+    """Label one top-level and one nested field that ``INHERITING_SOURCE`` inherits."""
+    label_field(monkeypatch, HeadingFeature.Params, "front_idx", front)
+    label_field(monkeypatch, SamplingConfig, "smooth_win", window)
+
+
+def _stored_without_labels(dataset: Dataset) -> tuple[Path, dict[str, JsonValue]]:
+    path = _version_file(dataset, MINIMAL_NAME, INHERITING_SOURCE, "json")
+    assert b"descriptive_name" not in path.read_bytes()
+    stored = JSON_OBJECT.validate_json(path.read_bytes())
+    assert stored["format_version"] == 1
+    return path, stored
+
+
+def _label_of(model: object, field: str) -> str:
+    assert isinstance(model, type) and issubclass(model, BaseModel)
+    declared = own_declaration(model.model_fields[field])
+    assert declared is not None
+    return declared.descriptive_name
+
+
+def test_a_label_that_a_toolkit_model_gained_is_no_mismatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dataset = defined_dataset(tmp_path, {MINIMAL_NAME: INHERITING_SOURCE})
+    _ = _stored_without_labels(dataset)
+    _label_inherited_fields(monkeypatch)
+    digest = _digest(INHERITING_SOURCE)
+
+    cls = load_definition(_root(dataset), MINIMAL_NAME, digest)
+
+    module = importlib.import_module(definition_module_name(MINIMAL_NAME, digest))
+    assert _label_of(getattr(cls, "Params"), "front_idx") == "Front keypoint"
+    assert _label_of(getattr(module, "Sampling"), "smooth_win") == "Smoothing window"
+
+
+@pytest.mark.parametrize("reworded", [False, True], ids=["as stored", "reworded"])
+def test_a_definition_stored_with_toolkit_labels_loads(
+    reworded: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dataset = defined_dataset(tmp_path, {MINIMAL_NAME: INHERITING_SOURCE})
+    path = _version_file(dataset, MINIMAL_NAME, INHERITING_SOURCE, "json")
+    _label_inherited_fields(monkeypatch)
+    # ``define_feature`` declares in a child interpreter, which the labels do not
+    # reach. The sidecar it would write beside a labeled toolkit is declared here.
+    labeled = declare_source(INHERITING_SOURCE.encode("utf-8"), MINIMAL_NAME)
+    _ = path.write_bytes(sidecar_json(labeled))
+    stored = JSON_OBJECT.validate_json(path.read_bytes())
+    assert stored["format_version"] == 4
+    params = stored["params"]
+    assert isinstance(params, list)
+    records = {record["name"]: record for record in map(_object, params)}
+    assert records["front_idx"]["descriptive_name"] == "Front keypoint"
+    fields = _object(records["direct"]["type"])["fields"]
+    assert isinstance(fields, list)
+    assert _object(fields[0])["descriptive_name"] == "Smoothing window"
+    if reworded:
+        _label_inherited_fields(monkeypatch, "Head keypoint", "Smoothing length")
+
+    cls = load_definition(_root(dataset), MINIMAL_NAME, _digest(INHERITING_SOURCE))
+
+    expected = "Head keypoint" if reworded else "Front keypoint"
+    assert _label_of(getattr(cls, "Params"), "front_idx") == expected
+
+
+def test_a_changed_description_beside_a_gained_label_is_a_mismatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dataset = defined_dataset(tmp_path, {MINIMAL_NAME: INHERITING_SOURCE})
+    path, stored = _stored_without_labels(dataset)
+    params = stored["params"]
+    assert isinstance(params, list)
+    (front,) = [
+        record for each in params if (record := _object(each))["name"] == "front_idx"
+    ]
+    front["description"] = "Another description."
+    _store(path, stored)
+    _label_inherited_fields(monkeypatch)
+
+    with pytest.raises(DefinitionMismatch) as caught:
+        _ = load_definition(_root(dataset), MINIMAL_NAME, _digest(INHERITING_SOURCE))
+
+    assert caught.value.fields == ("params",)
+
+
+@pytest.mark.parametrize("nested", [False, True], ids=["top level", "nested"])
+def test_a_default_holding_a_label_key_is_still_compared(
+    nested: bool, tmp_path: Path
+) -> None:
+    dataset = defined_dataset(tmp_path, {MINIMAL_NAME: TAGGED_SOURCE})
+    path = _version_file(dataset, MINIMAL_NAME, TAGGED_SOURCE, "json")
+    stored = JSON_OBJECT.validate_json(path.read_bytes())
+    params = stored["params"]
+    assert isinstance(params, list)
+    records = {record["name"]: record for record in map(_object, params)}
+    record = records["tags"]
+    if nested:
+        model = _object(_object(records["held"]["type"])["item"])
+        fields = model["fields"]
+        assert isinstance(fields, list)
+        record = _object(fields[0])
+    assert record["default"] == {"descriptive_name": "kept"}
+    record["default"] = {"descriptive_name": "changed"}
+    _store(path, stored)
+
+    with pytest.raises(DefinitionMismatch) as caught:
+        _ = load_definition(_root(dataset), MINIMAL_NAME, _digest(TAGGED_SOURCE))
+
+    assert caught.value.fields == ("params",)

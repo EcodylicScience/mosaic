@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import inspect
 import json
 import os
 import sys
@@ -383,7 +384,7 @@ def declare_class(
 
     sidecar = DefinitionSidecar(
         format=SIDECAR_FORMAT,
-        format_version=sidecar_format_version(flags_record, attributes_record),
+        format_version=sidecar_format_version(flags_record, attributes_record, params),
         name=name,
         digest=digest,
         defined_on=defined_on,
@@ -857,9 +858,12 @@ class _ParamsWalker:
         _decorator_findings(model, base, path, self._findings)
         for own in _own_classes(model, base):
             namespace = vars(own)
-            if "focus_parameters" in namespace and not own.__module__.startswith(
-                _TOOLKIT_PREFIX
-            ):
+            # Without ``ClassVar``, a ``Params`` reads the list as a field, whose
+            # value pydantic moves out of the namespace.
+            sets_focus = "focus_parameters" in namespace or (
+                base is Params and "focus_parameters" in inspect.get_annotations(own)
+            )
+            if sets_focus and not own.__module__.startswith(_TOOLKIT_PREFIX):
                 self._findings.add(
                     "params_metadata",
                     path,
@@ -914,7 +918,7 @@ class _ParamsWalker:
             return None
         declared = own_declaration(info)
         metadata: list[object] = info.metadata
-        return ParamRecord(
+        record = ParamRecord(
             name=name,
             type=node,
             constraints=constraints,
@@ -926,6 +930,11 @@ class _ParamsWalker:
             unwired="" if declared is None else declared.unwired,
             keypoint=None if declared is None else declared.keypoint,
         )
+        # A sidecar holds the fields that are set, so a field without a label
+        # leaves ``descriptive_name`` unset and keeps the sidecar's bytes.
+        if declared is None or not declared.descriptive_name:
+            return record
+        return record.model_copy(update={"descriptive_name": declared.descriptive_name})
 
     def _model_field_findings(self, info: FieldInfo, path: str) -> None:
         """Refuse a ``model`` field that is not the one admitted form."""

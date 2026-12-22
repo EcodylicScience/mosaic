@@ -17,6 +17,7 @@ from pydantic import (
     Field,
     ValidationError,
     computed_field,
+    create_model,
     field_serializer,
     field_validator,
     model_validator,
@@ -27,6 +28,7 @@ from mosaic.core.json_value import JsonValue
 from mosaic.core.narrowing import is_str_mapping
 from mosaic.core.params import HASH_EXCLUDE, Declared, DeclaredModel, NestedParams
 from mosaic.core.params import Params as ParamsBase
+import mosaic.core.pipeline.definitions.declare as declare_module
 import mosaic.core.pipeline.definitions.sidecar as sidecar_module
 from mosaic.core.pipeline.definitions.declare import declare_class
 from mosaic.core.pipeline.definitions.scope import declared_class
@@ -60,6 +62,7 @@ from mosaic.core.pipeline.types.inputs import TrackInput
 from mosaic.core.pipeline.types.labels import GroundTruthLabelsSource, LabelsSource
 from mosaic.core.pipeline.types.results import DefinitionModel, Result
 from mosaic.optional_dependency import OptionalModule
+from tests.helpers import label_field
 
 NAME: Final = "demo"
 DIGEST: Final = "b" * 64
@@ -1034,11 +1037,22 @@ def _plain_focus_params() -> type[ParamsBase]:
     return PlainFocusParams
 
 
+def _field_focus_params() -> type[ParamsBase]:
+    """A list written without ``ClassVar``, which pydantic reads as a field."""
+    with pytest.warns(UserWarning, match="shadows an attribute"):
+        return create_model(
+            "FieldFocusParams",
+            __base__=HeadingFeature.Params,
+            focus_parameters=(tuple[str, ...], ("front_idx",)),
+        )
+
+
 @pytest.mark.parametrize(
     "build",
     [
         pytest.param(_annotated_focus_params, id="ClassVar annotation"),
         pytest.param(_plain_focus_params, id="no annotation"),
+        pytest.param(_field_focus_params, id="field annotation"),
     ],
 )
 @pytest.mark.usefixtures("focused_toolkit_params")
@@ -1054,3 +1068,236 @@ def test_a_definitions_own_focus_list_is_refused(
     assert (finding.check, finding.field) == ("params_metadata", None)
     assert "focus_parameters" in finding.message
     assert params.__name__ in finding.message
+
+
+class FocusedWindow(DeclaredModel):
+    """A model of the definition's own file with a focus list."""
+
+    focus_parameters: ClassVar[tuple[str, ...]] = ("size",)
+
+    size: int = 3
+
+
+class HoldsFocusedWindow(ParamsBase):
+    window: FocusedWindow = FocusedWindow()
+
+
+def test_a_nested_model_that_sets_a_focus_list_is_refused() -> None:
+    assert findings_of(feature(Params=HoldsFocusedWindow)) == [
+        ("params_metadata", "window")
+    ]
+
+
+class UnlabeledWindow(DeclaredModel):
+    size: Annotated[int, Declared("The window length.", unit="frames")] = 3
+
+
+class UnlabeledParams(ParamsBase):
+    pose: PoseConfig = Field(default_factory=PoseConfig)
+    windows: list[UnlabeledWindow] = [UnlabeledWindow()]
+    gain: float = 1.0
+
+
+def _unlabeled_record(
+    name: str, kind: dict[str, JsonValue], default: JsonValue, **changed: JsonValue
+) -> dict[str, JsonValue]:
+    """The record of a field without a label, as a sidecar file holds it."""
+    record: dict[str, JsonValue] = {
+        "constraints": {},
+        "default": default,
+        "default_factory": False,
+        "description": None,
+        "hash_excluded": False,
+        "keypoint": None,
+        "name": name,
+        "type": kind,
+        "unit": "",
+        "unwired": "",
+    }
+    return {**record, **changed}
+
+
+def test_a_definition_without_labels_writes_the_same_bytes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(declare_module, "installed_version", lambda: "0.0.0")
+    size = _unlabeled_record(
+        "size", {"kind": "int"}, 3, description="The window length.", unit="frames"
+    )
+    window: dict[str, JsonValue] = {
+        "base": "DeclaredModel",
+        "fields": [size],
+        "kind": "model",
+        "name": "UnlabeledWindow",
+    }
+    expected: dict[str, JsonValue] = {
+        "attributes": {},
+        "class_name": "Demo",
+        "defined_on": "2026-11-13",
+        "digest": DIGEST,
+        "flags": {
+            "accepts_overlap": False,
+            "consumed_roots": [],
+            "emits": "individual",
+            "parallelizable": True,
+            "scope_dependent": False,
+        },
+        "format": "mosaic-feature-definition",
+        "format_version": 1,
+        "inputs": {"items": ["tracks"], "require": "nonempty", "track_input": False},
+        "mosaic_version": "0.0.0",
+        "name": "demo",
+        "params": [
+            _unlabeled_record(
+                "pose",
+                {"kind": "toolkit_model", "ref": POSE_REF},
+                {"$model": POSE_REF, "set": {}},
+                default_factory=True,
+            ),
+            _unlabeled_record(
+                "windows", {"item": window, "kind": "list"}, [{"size": 3}]
+            ),
+            _unlabeled_record("gain", {"kind": "float"}, 1.0),
+        ],
+        "prerequisites": [],
+        "summary": "A demo feature.",
+        "version": "1",
+    }
+
+    written = sidecar_json(declare(feature(Params=UnlabeledParams)))
+
+    assert written == (json.dumps(expected, indent=2, sort_keys=True) + "\n").encode()
+    assert b"descriptive_name" not in written
+
+
+LABEL: Final = "Window length"
+SCHEMA_LABEL: Final = f'"x-mosaic-descriptive-name": "{LABEL}"'
+
+
+class LabeledWindow(DeclaredModel):
+    size: Annotated[int, Declared("The window length.", descriptive_name=LABEL)] = 3
+
+
+class LabeledParams(ParamsBase):
+    size: Annotated[int, Declared("The window length.", descriptive_name=LABEL)] = 3
+    gain: Annotated[float, Declared("The gain.")] = 1.0
+
+
+def test_a_top_level_label_is_recorded_at_format_four(tmp_path: Path) -> None:
+    sidecar = declare(feature(Params=LabeledParams))
+
+    assert sidecar.format_version == 4
+    read = read_back(sidecar, tmp_path)
+    assert record_of(read, "size").descriptive_name == LABEL
+    assert "descriptive_name" not in record_of(read, "gain").model_fields_set
+    rebuilt = rebuild_params_model(read, toolkit_model)
+    assert SCHEMA_LABEL in json.dumps(rebuilt.model_json_schema())
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        pytest.param(
+            create_model(
+                "Direct",
+                __base__=ParamsBase,
+                held=(LabeledWindow, LabeledWindow()),
+            ),
+            id="direct",
+        ),
+        pytest.param(
+            create_model(
+                "Listed",
+                __base__=ParamsBase,
+                held=(list[LabeledWindow], [LabeledWindow()]),
+            ),
+            id="list",
+        ),
+        pytest.param(
+            create_model(
+                "Keyed",
+                __base__=ParamsBase,
+                held=(dict[str, LabeledWindow], {"a": LabeledWindow()}),
+            ),
+            id="dict",
+        ),
+        pytest.param(
+            create_model(
+                "Paired",
+                __base__=ParamsBase,
+                held=(tuple[int, LabeledWindow], (1, LabeledWindow())),
+            ),
+            id="tuple",
+        ),
+        pytest.param(
+            create_model(
+                "Repeated",
+                __base__=ParamsBase,
+                held=(tuple[LabeledWindow, ...], (LabeledWindow(),)),
+            ),
+            id="variadic tuple",
+        ),
+        pytest.param(
+            create_model(
+                "Optional",
+                __base__=ParamsBase,
+                held=(LabeledWindow | None, None),
+            ),
+            id="union",
+        ),
+    ],
+)
+def test_a_label_of_an_own_model_is_recorded_at_format_four(
+    params: type[ParamsBase], tmp_path: Path
+) -> None:
+    sidecar = declare(feature(Params=params))
+
+    assert sidecar.format_version == 4
+    written = sidecar_json(sidecar)
+    assert f'"descriptive_name": "{LABEL}"'.encode() in written
+    read = read_back(sidecar, tmp_path)
+    assert sidecar_json(read) == written
+    rebuilt = rebuild_params_model(read, toolkit_model)
+    assert SCHEMA_LABEL in json.dumps(rebuilt.model_json_schema())
+
+
+class HoldsPose(ParamsBase):
+    pose: PoseConfig = Field(default_factory=PoseConfig)
+
+
+def test_a_label_of_a_toolkit_model_is_not_recorded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    label_field(monkeypatch, PoseConfig, "pose_n", "Keypoint count")
+
+    sidecar = declare(feature(Params=HoldsPose))
+
+    assert sidecar.format_version == 1
+    assert b"descriptive_name" not in sidecar_json(sidecar)
+
+
+def test_a_label_inherited_from_a_toolkit_model_is_recorded_at_format_four(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    label_field(monkeypatch, HeadingFeature.Params, "front_idx", "Front keypoint")
+    params = create_model("InheritedLabelParams", __base__=HeadingFeature.Params)
+
+    sidecar = declare(feature(Params=params))
+
+    assert sidecar.format_version == 4
+    assert record_of(sidecar, "front_idx").descriptive_name == "Front keypoint"
+
+
+@pytest.mark.parametrize(
+    "attributes",
+    [
+        pytest.param({"run_tables": ("a.parquet",)}, id="run_tables"),
+        pytest.param({"multi_label_reader": True}, id="multi_label_reader"),
+    ],
+)
+def test_a_label_beside_an_older_field_is_recorded_at_format_four(
+    attributes: dict[str, object],
+) -> None:
+    sidecar = declare(feature(Params=LabeledParams, **attributes))
+
+    assert sidecar.format_version == 4

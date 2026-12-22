@@ -32,6 +32,7 @@ from mosaic.core.pipeline.definitions.sidecar import (
     DefinitionRef,
     DefinitionSidecar,
     read_sidecar,
+    without_descriptive_names,
 )
 from mosaic.core.pipeline.definitions.store import (
     DEFINITIONS_PACKAGE,
@@ -362,10 +363,18 @@ def _differing_fields(
     defaulted fact still matches. A field of ``flags`` or ``attributes`` whose default
     is ``None`` differs also when only one side declares it, because a declared ``None``
     is not an undeclared attribute.
+
+    The ``descriptive_name`` of a parameter record is left out of both sides. A class
+    can inherit a label from a toolkit model, which may gain or reword one after the
+    definition was stored, and a label changes nothing that the step computes.
     """
     from mosaic.core.json_object import JSON_OBJECT
 
     fields: set[str] = set(_COMPARED)
+    loaded, stored = (
+        sidecar.model_copy(update={"params": without_descriptive_names(sidecar.params)})
+        for sidecar in (loaded, stored)
+    )
     loaded_facts = _canonical_contract(
         JSON_OBJECT.validate_json(loaded.model_dump_json(include=fields))
     )
