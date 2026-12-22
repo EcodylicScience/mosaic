@@ -8,6 +8,33 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: media index scopes that list files, and a reorder that touches only a sequence's own files
+
+No run id, recipe hash, entry name, index column or golden line moves.
+
+- Added: `MediaIndexScope.files` lists media files, an imgstore by its directory, in
+  place of `directory`. `write_media_index` replaces the rows of the listed files alone,
+  whatever their extension, so the files of one folder can go to several sequences or
+  cameras where they are. A listed file that does not decode is skipped with a warning.
+- Refused: a scope that sets both or neither of `directory` and `files`, and `files`
+  with a `division`. `write_media_index` refuses a listed file that does not exist, one
+  that two scopes take, two files of one list with the same basename, and a `directory`
+  that is a file, before anything is probed or written.
+- Changed: `MediaIndexScope` takes keyword arguments only. A call that passes
+  `directory`, `group` or `sequence` by position fails.
+- Fixed: `rearrange_media` rewrites only the rows of the sequence's own files. It
+  reorders a sequence that shares a folder with another or spans several folders, keeps
+  each file's camera, no longer drops `.mov`, `.mkv` or `.h264` clips, and no longer
+  takes in other files below the folder. It refuses a file that another sequence's rows
+  name too, and an arranged name that several files of one camera share.
+- Fixed: `video_order` positions are looked up by a file's path instead of its basename,
+  so same-named files in different folders of one sequence keep their own positions
+  through a scan, an append or a reorder. A file that moved between two scans no longer
+  carries its position over. An arranged name that no file of its scope has applies to
+  the one kept file of the sequence with that name, and to none when several have it.
+  `build_prior_order` and `densify_video_order` take a `resolve` argument for a stored
+  `abs_path`.
+
 ## Unreleased: a verb that deletes the current store exports, and listed frames checked against each camera's length
 
 No run id, recipe hash, entry name, index column or golden line moves.
