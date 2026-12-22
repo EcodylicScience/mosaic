@@ -1,4 +1,8 @@
-"""Each tracker bridge reuses a published table only at the first frame it was numbered from.
+"""Each tracker bridge reuses a published table only when its row says it fits.
+
+A table is reused only when the variant's tracks index holds a row for the entry.
+A run killed between publishing a table and recording its row leaves a table
+without one, and the next run publishes it again, which writes the row.
 
 A sequence of a continuous group starts after the frames of the members before
 it. When one of them changes length, the sequence's first frame moves, and its
@@ -24,7 +28,11 @@ from mosaic.core.dataset import Dataset
 from mosaic.core.entry import make_entry_key
 from mosaic.core.pipeline.appearance import read_appearance
 from mosaic.core.pipeline.placement import EntryAxis
-from mosaic.core.pipeline.tracks_index import read_tracks_index
+from mosaic.core.pipeline.tracks_index import (
+    RecordedRow,
+    read_tracks_index,
+    tracks_index_path,
+)
 from mosaic.tracking.common.bridge import BridgeCounts, tracks_table_path
 
 from tests.helpers import (
@@ -41,8 +49,8 @@ from tests.helpers import (
 _GROUP, _SEQUENCE = "rec", "s2"
 _FRAMES = 4
 
-Bridge = Callable[[Dataset, EntryAxis, int | None, bool], BridgeCounts | None]
-"""Bridge a tool's output for the entry at an axis, a recorded first frame and an overwrite."""
+Bridge = Callable[[Dataset, EntryAxis, RecordedRow | None, bool], BridgeCounts | None]
+"""Bridge a tool's output for the entry at an axis, a recorded row and an overwrite."""
 
 
 def _variant(kind: str) -> str:
@@ -57,7 +65,7 @@ def _axis(first_frame: int) -> EntryAxis:
 
 
 def _trex(
-    ds: Dataset, axis: EntryAxis, recorded: int | None, overwrite: bool
+    ds: Dataset, axis: EntryAxis, recorded: RecordedRow | None, overwrite: bool
 ) -> BridgeCounts | None:
     from mosaic.tracking.trex.dataset_runs import bridge_npz_to_tracks
 
@@ -76,12 +84,12 @@ def _trex(
         fps=None,
         conversion=None,
         overwrite=overwrite,
-        recorded_first_frame=recorded,
+        recorded_row=recorded,
     )
 
 
 def _sleap(
-    ds: Dataset, axis: EntryAxis, recorded: int | None, overwrite: bool
+    ds: Dataset, axis: EntryAxis, recorded: RecordedRow | None, overwrite: bool
 ) -> BridgeCounts | None:
     from mosaic.tracking.sleap.dataset_runs import bridge_analysis_h5_to_tracks
 
@@ -100,13 +108,13 @@ def _sleap(
         fallback_fps=None,
         overwrite=overwrite,
         axis=axis,
-        recorded_first_frame=recorded,
+        recorded_row=recorded,
         carries_tracklets=True,
     )
 
 
 def _litpose(
-    ds: Dataset, axis: EntryAxis, recorded: int | None, overwrite: bool
+    ds: Dataset, axis: EntryAxis, recorded: RecordedRow | None, overwrite: bool
 ) -> BridgeCounts | None:
     from mosaic.tracking.litpose.dataset_runs import bridge_csv_to_tracks
 
@@ -125,12 +133,12 @@ def _litpose(
         fallback_fps=None,
         overwrite=overwrite,
         axis=axis,
-        recorded_first_frame=recorded,
+        recorded_row=recorded,
     )
 
 
 def _ultralytics(
-    ds: Dataset, axis: EntryAxis, recorded: int | None, overwrite: bool
+    ds: Dataset, axis: EntryAxis, recorded: RecordedRow | None, overwrite: bool
 ) -> BridgeCounts | None:
     from mosaic.tracking.ultralytics_track.dataset_runs import (
         bridge_predictions_to_tracks,
@@ -154,7 +162,7 @@ def _ultralytics(
         overwrite=overwrite,
         axis=axis,
         frames_read=None,
-        recorded_first_frame=recorded,
+        recorded_row=recorded,
     )
 
 
@@ -205,7 +213,20 @@ def test_a_table_at_its_recorded_first_frame_is_reused(
     ds = make_dataset(tmp_path / "ds")
     _ = run(ds, _axis(5), None, True)
 
-    counts = run(ds, _axis(7), 7, False)
+    counts = run(ds, _axis(7), RecordedRow(7), False)
+
+    assert counts is not None
+    assert _first_frame_of_table(ds, kind) == 5
+
+
+def test_a_row_that_records_no_first_frame_leaves_the_table_reusable(
+    tmp_path: Path, bridge: tuple[str, Bridge]
+) -> None:
+    kind, run = bridge
+    ds = make_dataset(tmp_path / "ds")
+    _ = run(ds, _axis(5), None, True)
+
+    counts = run(ds, _axis(7), RecordedRow(None), False)
 
     assert counts is not None
     assert _first_frame_of_table(ds, kind) == 5
@@ -219,15 +240,38 @@ def test_a_table_numbered_from_another_first_frame_is_published_again(
     _ = run(ds, _axis(5), None, True)
     assert _recorded_cell(ds) == "5"
 
-    counts = run(ds, _axis(7), 5, False)
+    counts = run(ds, _axis(7), RecordedRow(5), False)
 
     assert counts is not None
     assert _first_frame_of_table(ds, kind) == 7
     assert _recorded_cell(ds) == "7"
 
 
+def _drop_the_tracks_rows(ds: Dataset) -> None:
+    """Leave the table where it is and the variant's tracks index without a row."""
+    index = read_tracks_index(ds)
+    index.iloc[0:0].to_csv(tracks_index_path(ds), index=False)
+    assert read_tracks_index(ds).empty
+
+
+def test_a_table_without_a_row_is_published_again_with_its_row(
+    tmp_path: Path, bridge: tuple[str, Bridge]
+) -> None:
+    """A run killed between publishing a table and recording its row leaves this."""
+    kind, run = bridge
+    ds = make_dataset(tmp_path / "ds")
+    _ = run(ds, _axis(5), None, True)
+    _drop_the_tracks_rows(ds)
+
+    counts = run(ds, _axis(5), None, False)
+
+    assert counts is not None
+    assert _first_frame_of_table(ds, kind) == 5
+    assert _recorded_cell(ds) == "5"
+
+
 def _sleap_embedding(
-    ds: Dataset, axis: EntryAxis, recorded: int | None, overwrite: bool
+    ds: Dataset, axis: EntryAxis, recorded: RecordedRow | None, overwrite: bool
 ) -> BridgeCounts | None:
     """Bridge an embedding run's output, which publishes an appearance table too."""
     from mosaic.tracking.sleap.dataset_runs import bridge_analysis_h5_to_tracks
@@ -260,7 +304,7 @@ def _sleap_embedding(
         fallback_fps=None,
         overwrite=overwrite,
         axis=axis,
-        recorded_first_frame=recorded,
+        recorded_row=recorded,
         carries_tracklets=True,
         readback=readback,
     )
@@ -276,7 +320,7 @@ def test_an_appearance_table_is_reused_with_its_tracks_table(tmp_path: Path) -> 
     ds = make_dataset(tmp_path / "ds")
     _ = _sleap_embedding(ds, _axis(5), None, True)
 
-    _ = _sleap_embedding(ds, _axis(7), 7, False)
+    _ = _sleap_embedding(ds, _axis(7), RecordedRow(7), False)
 
     assert _first_frame_of_table(ds, "sleap") == 5
     assert _appearance_frames(ds) == [5, 6, 7, 8]
@@ -289,7 +333,7 @@ def test_an_appearance_table_is_published_again_at_the_moved_first_frame(
     ds = make_dataset(tmp_path / "ds")
     _ = _sleap_embedding(ds, _axis(5), None, True)
 
-    _ = _sleap_embedding(ds, _axis(7), 5, False)
+    _ = _sleap_embedding(ds, _axis(7), RecordedRow(5), False)
 
     assert _first_frame_of_table(ds, "sleap") == 7
     assert _appearance_frames(ds) == [7, 8, 9, 10]

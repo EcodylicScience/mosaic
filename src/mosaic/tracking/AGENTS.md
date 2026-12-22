@@ -283,9 +283,13 @@ extraction, and mosaic's side of the external Ultralytics and POLO environments.
   fails alone as a lost entry, and the run reports `partial`. `media_drift` reports a
   row whose sequence now starts elsewhere, and `reusable_tracks_table`
   (`common/bridge.py`) republishes its table from the tool output, against the first
-  frame that `run_tracker` reads once per run (`EntryJob.recorded_first_frame`;
+  frame that `run_tracker` reads once per run (`EntryJob.recorded_row`;
   `tests/tracking/common/test_continuous_group_placement.py`,
-  `tests/tracking/common/test_moved_first_frame_reuse.py`). `media_frames` and
+  `tests/tracking/common/test_moved_first_frame_reuse.py`). A table is reused only
+  when the variant's own tracks index holds a row for the entry
+  (`recorded_rows`, `core/pipeline/tracks_index.py`). A table without one, left by a
+  run killed between publishing and recording, is published again through
+  `publish_tracks_table`, the one writer of the row. `media_frames` and
   `frame_axis_verdict` stay local to the sequence. The tracker bridge does not check
   repeated `(frame, id)` pairs. The convert sites refuse them (`_placed_conversion` in
   `core/dataset.py`), and so does the inference bridge. `merge_on_column_union`

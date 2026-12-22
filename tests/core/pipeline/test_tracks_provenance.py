@@ -227,7 +227,7 @@ def test_the_tracker_bridge_records_the_run_and_a_portable_source(
         fps=None,
         conversion=None,
         overwrite=True,
-        recorded_first_frame=None,
+        recorded_row=None,
     )
 
     assert written is not None
@@ -268,7 +268,7 @@ def test_the_tracker_bridge_prefers_the_deepest_root_it_read(tmp_path: Path) -> 
         fps=None,
         conversion=None,
         overwrite=True,
-        recorded_first_frame=None,
+        recorded_row=None,
     )
 
     roots = set(str(_one_row(ds)["consumed_source_roots"]).split(","))
@@ -834,7 +834,7 @@ def test_the_sleap_bridge_records_the_run_and_a_portable_source(
         fallback_fps=None,
         overwrite=True,
         axis=EntryAxis(),
-        recorded_first_frame=None,
+        recorded_row=None,
         carries_tracklets=True,
     )
 
@@ -881,7 +881,7 @@ def test_the_litpose_bridge_records_the_run_and_a_portable_source(
         fallback_fps=None,
         overwrite=True,
         axis=EntryAxis(),
-        recorded_first_frame=None,
+        recorded_row=None,
     )
 
     assert written is not None

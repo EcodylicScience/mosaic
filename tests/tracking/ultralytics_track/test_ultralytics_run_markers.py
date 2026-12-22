@@ -27,7 +27,7 @@ from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline.markers import read_phase_marker
 from mosaic.core.pipeline.run import AllEntriesFailed
 from mosaic.core.pipeline.tracking_roots import TRACKING_ROOTS
-from mosaic.core.pipeline.tracks_index import read_tracks_index
+from mosaic.core.pipeline.tracks_index import read_tracks_index, tracks_index_path
 from mosaic.tracking.common.tool_input import StoreExportMissingError
 from mosaic.tracking.external.runner.ultralytics_protocol import (
     ProbeResponse,
@@ -166,6 +166,23 @@ def test_a_completed_run_reuses_the_tracking(
     assert int(index.iloc[0]["n_frames"]) == 100
     assert int(index.iloc[0]["n_keypoints"]) == ULTRALYTICS_KEYPOINTS
     assert str(index.iloc[0]["model_task"]) == "pose"
+
+
+def test_a_rerun_after_a_kill_before_the_tracks_row_records_the_row(
+    ds: Dataset, model: Path, ultralytics: FakeUltralytics
+) -> None:
+    """A table published before the kill is published again, and its row follows."""
+    run_id = dr.run_ultralytics(ds, _params(model))
+    tracks_index_path(ds).unlink()
+    assert read_tracks_index(ds).empty
+
+    again = dr.run_ultralytics(ds, _params(model))
+
+    assert again == run_id
+    assert len(ultralytics.tracked) == 1
+    (row,) = read_tracks_index(ds).to_dict("records")
+    assert str(row["producer_run_id"]) == run_id
+    assert int(row["n_rows"]) == 8
 
 
 def test_a_reuse_whose_response_is_gone_keeps_the_frames_read(

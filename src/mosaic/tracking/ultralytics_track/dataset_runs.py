@@ -43,7 +43,7 @@ from mosaic.core.pipeline.media_input import media_identity_terms
 from mosaic.core.pipeline.op_identity import op_run_id
 from mosaic.core.pipeline.placement import EntryAxis
 from mosaic.core.pipeline.tracks_axis import register_frames_read_reader
-from mosaic.core.pipeline.tracks_index import media_composition_for
+from mosaic.core.pipeline.tracks_index import RecordedRow, media_composition_for
 from mosaic.core.pipeline.subprocess_util import ProcessCancelled
 from mosaic.core.scope import Scope
 from mosaic.core.track_library.ultralytics_tracks import RAW_TRACK_ID, raw_columns
@@ -267,14 +267,14 @@ def bridge_predictions_to_tracks(
     overwrite: bool,
     axis: EntryAxis,
     frames_read: int | None,
-    recorded_first_frame: int | None,
+    recorded_row: RecordedRow | None,
 ) -> BridgeCounts | None:
     """Convert one entry's raw predictions into its standardized table.
 
     *consumed_media* are the media files that the table derives from, and *axis*
     places the table on the entry's axes. *frames_read* is how many frames the
     runner reported reading, or ``None`` when it did not run in this attempt.
-    *recorded_first_frame* decides whether a published table is reused
+    *recorded_row* decides whether a published table is reused
     (:func:`~mosaic.tracking.common.bridge.reusable_tracks_table`).
     """
     from mosaic.core.track_converter import EntryHints, get_track_converter
@@ -285,9 +285,7 @@ def bridge_predictions_to_tracks(
         # Reuse only what reads. An unreadable table -- torn by a kill before the
         # writes here became atomic, or by an external tool -- falls through and is
         # republished, rather than being adopted as a valid empty result.
-        reusable = reusable_tracks_table(
-            out_path, recorded_first_frame=recorded_first_frame, axis=axis
-        )
+        reusable = reusable_tracks_table(out_path, recorded_row=recorded_row, axis=axis)
         if reusable is not None:
             return reusable
 
@@ -568,7 +566,7 @@ def run_ultralytics(
             overwrite=rebuild,
             axis=job.item.entry_axis(windowed=bool(params.frame_window)),
             frames_read=frames_read,
-            recorded_first_frame=job.recorded_first_frame,
+            recorded_row=job.recorded_row,
         )
 
     def republish_one(job: EntryJob) -> UltralyticsIndexRow | None:

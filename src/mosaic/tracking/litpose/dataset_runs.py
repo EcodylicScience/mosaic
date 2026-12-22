@@ -48,7 +48,7 @@ from mosaic.core.pipeline.entry_claim import claim, phase_activity
 from mosaic.core.pipeline.op_identity import op_run_id
 from mosaic.core.pipeline.placement import EntryAxis
 from mosaic.core.pipeline.tracks_axis import register_frames_read_reader
-from mosaic.core.pipeline.tracks_index import media_composition_for
+from mosaic.core.pipeline.tracks_index import RecordedRow, media_composition_for
 from mosaic.core.pipeline.types.data_config import COLUMNS
 from mosaic.tracking.common.bridge import (
     BridgeCounts,
@@ -188,7 +188,7 @@ def bridge_csv_to_tracks(
     fallback_fps: float | None,
     overwrite: bool,
     axis: EntryAxis,
-    recorded_first_frame: int | None,
+    recorded_row: RecordedRow | None,
 ) -> BridgeCounts | None:
     """Bridge a Lightning Pose CSV into ``tracks/<variant>/<group>__<seq>.parquet``.
 
@@ -196,7 +196,7 @@ def bridge_csv_to_tracks(
     same ``(scorer, bodypart, coord)`` layout -- with the authoritative (group,
     sequence) known from the media index, so no name is guessed from a filename.
     *consumed_media* are the media files that the table derives from, and *axis*
-    places the table on the entry's axes. *recorded_first_frame* decides whether
+    places the table on the entry's axes. *recorded_row* decides whether
     a published table is reused
     (:func:`~mosaic.tracking.common.bridge.reusable_tracks_table`). Returns
     ``None`` when the conversion failed and did not publish a table.
@@ -209,9 +209,7 @@ def bridge_csv_to_tracks(
         # Reuse only what reads. An unreadable table -- torn by a kill before the
         # writes here became atomic, or by an external tool -- falls through and is
         # republished, rather than being adopted as a valid empty result.
-        reusable = reusable_tracks_table(
-            out_path, recorded_first_frame=recorded_first_frame, axis=axis
-        )
+        reusable = reusable_tracks_table(out_path, recorded_row=recorded_row, axis=axis)
         if reusable is not None:
             return reusable
 
@@ -470,7 +468,7 @@ def run_litpose(
                 # replace it.
                 overwrite=job.overwrite or recomputed or republish,
                 axis=item.entry_axis(windowed=bool(params.frame_window)),
-                recorded_first_frame=job.recorded_first_frame,
+                recorded_row=job.recorded_row,
             )
 
         if republish:

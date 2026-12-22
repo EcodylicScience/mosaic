@@ -45,6 +45,7 @@ from mosaic.core.pipeline.writers import write_parquet_digested
 from mosaic.core.pipeline.tracks_identity import tracks_variant_root
 from mosaic.core.pipeline.tracks_index import (
     FrameAxisVerdict,
+    RecordedRow,
     consumed_roots_for,
     frame_axis_verdict,
     tail_allowance,
@@ -172,19 +173,25 @@ def readable_tracks_table(path: Path) -> BridgeCounts | None:
 
 
 def reusable_tracks_table(
-    out_path: Path, *, recorded_first_frame: int | None, axis: EntryAxis
+    out_path: Path, *, recorded_row: RecordedRow | None, axis: EntryAxis
 ) -> BridgeCounts | None:
     """Return the counts of a published table to reuse, or ``None`` to publish again.
 
-    A table is reused when it reads (:func:`readable_tracks_table`) and was
-    numbered from the first frame that *axis* places the entry at.
-    *recorded_first_frame* is the first frame that its tracks row records
-    (:attr:`~mosaic.tracking.common.driver.EntryJob.recorded_first_frame`), or
-    ``None`` when the row does not establish one. A sequence of a continuous
+    A table is reused when the variant's tracks index holds a row for the entry,
+    the table reads (:func:`readable_tracks_table`), and it was numbered from the
+    first frame that *axis* places the entry at. *recorded_row* is that row
+    (:attr:`~mosaic.tracking.common.driver.EntryJob.recorded_row`), or ``None``
+    when the entry has none. A table without a row is one that a killed run
+    published before it recorded the row, and it is published again, because
+    :func:`publish_tracks_table` is the one writer of the row. A row that does not
+    establish a first frame leaves the table reusable. A sequence of a continuous
     group moves when a member before it changes length, and its table is then
     published again from the tool output that it was made from.
     """
-    if recorded_first_frame is not None and recorded_first_frame != axis.first_frame:
+    if recorded_row is None:
+        return None
+    first_frame = recorded_row.first_frame
+    if first_frame is not None and first_frame != axis.first_frame:
         return None
     return readable_tracks_table(out_path)
 

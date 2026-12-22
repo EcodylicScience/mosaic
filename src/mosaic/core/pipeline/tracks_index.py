@@ -173,7 +173,8 @@ __all__ = [
     "located_tracks_table",
     "read_tracks_index",
     "row_in_scope",
-    "recorded_first_frames",
+    "RecordedRow",
+    "recorded_rows",
     "records_no_ids",
     "rows_in_scope",
     "select_variant_rows",
@@ -1641,20 +1642,32 @@ def tracklets_by_entry(
     }
 
 
-def recorded_first_frames(ds: Dataset, run_id: str) -> dict[tuple[str, str], int]:
-    """Return the first frame that variant *run_id*'s table of each entry was numbered from.
+@dataclass(frozen=True, slots=True)
+class RecordedRow:
+    """The tracks row that records an entry's published table.
 
-    Read by :func:`read_first_frame` from each entry's last row. An entry whose
-    row does not establish it is left out.
+    Attributes:
+        first_frame: The first frame that the table was numbered from, or
+            ``None`` when the row does not establish it
+            (:func:`read_first_frame`).
     """
-    found: dict[tuple[str, str], int] = {}
-    for _, row in _variant_rows(ds, run_id).iterrows():
-        entry = (str(row.get("group", "")), str(row.get("sequence", "")))
-        first_frame = read_first_frame(row)
-        if first_frame is None:
-            _ = found.pop(entry, None)
-        else:
-            found[entry] = first_frame
+
+    first_frame: int | None
+
+
+def recorded_rows(ds: Dataset, run_id: str) -> dict[Entry, RecordedRow]:
+    """Return the entries that dataset *ds*'s tracks index rows under variant *run_id*.
+
+    Reads only the dataset's own index. A row of a linked dataset records a
+    table in that dataset, and not the one that this dataset's variant
+    directory holds. An entry with several rows takes its last. An entry
+    without a row is left out.
+    """
+    found: dict[Entry, RecordedRow] = {}
+    index = read_tracks_index(ds)
+    for _, row in index[index["run_id"].astype(str) == run_id].iterrows():
+        entry = (text_cell(row.get("group")), text_cell(row.get("sequence")))
+        found[entry] = RecordedRow(first_frame=read_first_frame(row))
     return found
 
 

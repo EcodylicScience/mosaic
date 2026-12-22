@@ -132,7 +132,7 @@ from mosaic.core.pipeline.tracks_axis import (
     register_tail_loss_reader,
     tail_loss_of_files,
 )
-from mosaic.core.pipeline.tracks_index import media_composition_for
+from mosaic.core.pipeline.tracks_index import RecordedRow, media_composition_for
 from mosaic.core.pipeline.markers import (
     InflightMarker,
     PhaseMarker,
@@ -343,7 +343,7 @@ def bridge_npz_to_tracks(
     fps: float | None,
     conversion: PvHeader | None,
     overwrite: bool,
-    recorded_first_frame: int | None,
+    recorded_row: RecordedRow | None,
 ) -> BridgeCounts | None:
     """Merge per-individual TREx NPZ into ``tracks/<variant>/<group>__<seq>.parquet``.
 
@@ -361,7 +361,7 @@ def bridge_npz_to_tracks(
     *axis* places the merged table on the entry's axes, as it does every
     tracker's: a joined entry's ``time`` goes onto the clips' own measured rates
     instead of the single rate TREx took from the first of them, and a media
-    variant's table is mapped into source space. *recorded_first_frame* decides
+    variant's table is mapped into source space. *recorded_row* decides
     whether a published table is reused
     (:func:`~mosaic.tracking.common.bridge.reusable_tracks_table`).
 
@@ -397,9 +397,7 @@ def bridge_npz_to_tracks(
         # `known_tail_loss` existed is a blank. `mosaic measure-tracks` fills those
         # in, and a republish (`overwrite=True` here) re-bridges the table and
         # records all three.
-        reusable = reusable_tracks_table(
-            out_path, recorded_first_frame=recorded_first_frame, axis=axis
-        )
+        reusable = reusable_tracks_table(out_path, recorded_row=recorded_row, axis=axis)
         if reusable is not None:
             return reusable
 
@@ -526,7 +524,7 @@ def _republish_entry(
         fps=item.measured_fps,
         conversion=_recorded_conversion(job.ds, work_dir),
         overwrite=True,
-        recorded_first_frame=job.recorded_first_frame,
+        recorded_row=job.recorded_row,
     )
 
 
@@ -1254,7 +1252,7 @@ def run_trex(
                     fps=item.measured_fps,
                     conversion=_recorded_conversion(job.ds, work_dir),
                     overwrite=job.overwrite or recomputed,
-                    recorded_first_frame=job.recorded_first_frame,
+                    recorded_row=job.recorded_row,
                 ),
                 kind=TREX_KIND,
                 hold=job.hold,

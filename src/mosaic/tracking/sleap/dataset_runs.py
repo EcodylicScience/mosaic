@@ -66,7 +66,7 @@ from mosaic.core.pipeline.dataset_indexes import register_reconcilable_index
 from mosaic.core.pipeline.entry_claim import claim, phase_activity
 from mosaic.core.pipeline.op_identity import op_run_id, parse_op_run_id
 from mosaic.core.pipeline.placement import EntryAxis
-from mosaic.core.pipeline.tracks_index import media_composition_for
+from mosaic.core.pipeline.tracks_index import RecordedRow, media_composition_for
 from mosaic.core.track_library.sleap import (
     AppearanceReadback,
     appearance_rows,
@@ -333,7 +333,7 @@ def bridge_analysis_h5_to_tracks(
     fallback_fps: float | None,
     overwrite: bool,
     axis: EntryAxis,
-    recorded_first_frame: int | None,
+    recorded_row: RecordedRow | None,
     carries_tracklets: bool,
     readback: Path | None = None,
 ) -> BridgeCounts:
@@ -346,7 +346,7 @@ def bridge_analysis_h5_to_tracks(
     ``.npz`` of an embedding run's tracked instances, whose vectors are
     published as the entry's appearance table (:func:`_appearance_for`). An
     existing table is reused as :func:`_reusable_table` decides, against
-    *recorded_first_frame*, and otherwise both tables are republished.
+    *recorded_row*, and otherwise both tables are republished.
     *carries_tracklets* is whether the run tracked, which the row records.
 
     Returns:
@@ -367,7 +367,7 @@ def bridge_analysis_h5_to_tracks(
         sequence,
         overwrite=overwrite,
         axis=axis,
-        recorded_first_frame=recorded_first_frame,
+        recorded_row=recorded_row,
         with_appearance=readback is not None,
     )
     if reusable is not None:
@@ -422,7 +422,7 @@ def _bridge_no_detections(
     model_checkpoints: Sequence[Path],
     overwrite: bool,
     axis: EntryAxis,
-    recorded_first_frame: int | None,
+    recorded_row: RecordedRow | None,
     carries_tracklets: bool,
     dim: int,
 ) -> BridgeCounts:
@@ -442,7 +442,7 @@ def _bridge_no_detections(
         sequence,
         overwrite=overwrite,
         axis=axis,
-        recorded_first_frame=recorded_first_frame,
+        recorded_row=recorded_row,
         with_appearance=True,
     )
     if reusable is not None:
@@ -476,13 +476,14 @@ def _reusable_table(
     *,
     overwrite: bool,
     axis: EntryAxis,
-    recorded_first_frame: int | None,
+    recorded_row: RecordedRow | None,
     with_appearance: bool,
 ) -> BridgeCounts | None:
     """Return the counts of the entry's published table when a re-run may keep it.
 
-    A table is kept when *overwrite* is false, it reads and was numbered from
-    the first frame that *axis* places the entry at
+    A table is kept when *overwrite* is false, the variant's tracks index holds
+    a row for the entry, the table reads and was numbered from the first frame
+    that *axis* places the entry at
     (:func:`~mosaic.tracking.common.bridge.reusable_tracks_table`), and, when
     *with_appearance* is set, its row records an appearance table that reads.
     """
@@ -492,9 +493,7 @@ def _reusable_table(
     # Reuse only what reads. A table torn by a kill during a non-atomic write,
     # or by an external tool, is republished instead of adopted as an empty
     # result.
-    reusable = reusable_tracks_table(
-        out_path, recorded_first_frame=recorded_first_frame, axis=axis
-    )
+    reusable = reusable_tracks_table(out_path, recorded_row=recorded_row, axis=axis)
     if reusable is None:
         return None
     if with_appearance and not _appearance_reads(ds, variant, group, sequence):
@@ -1365,7 +1364,7 @@ def run_sleap(
                     model_checkpoints=checkpoints,
                     overwrite=overwrite_table,
                     axis=axis,
-                    recorded_first_frame=job.recorded_first_frame,
+                    recorded_row=job.recorded_row,
                     carries_tracklets=params.tracking,
                     dim=embedding.dim,
                 )
@@ -1382,7 +1381,7 @@ def run_sleap(
                 fallback_fps=job.ds.meta_float("fps_default"),
                 overwrite=overwrite_table,
                 axis=axis,
-                recorded_first_frame=job.recorded_first_frame,
+                recorded_row=job.recorded_row,
                 carries_tracklets=params.tracking,
                 readback=readback_path if embedding is not None else None,
             )

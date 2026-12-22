@@ -487,7 +487,7 @@ def test_a_forced_recompute_refreshes_the_tracks_parquet(
         fps: object,
         conversion: object,
         overwrite: bool,
-        recorded_first_frame: int | None,
+        recorded_row: object,
     ) -> BridgeCounts | None:
         written.append(Path(f"{group}__{sequence}"))
         assert overwrite is True, "a recomputed entry must overwrite its parquet"

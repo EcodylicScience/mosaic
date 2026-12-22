@@ -46,7 +46,11 @@ from mosaic.core.pipeline.index_csv import IndexCSV
 from mosaic.core.pipeline.job import Cancelled, CancelToken, JobContext, job_context
 from mosaic.core.pipeline.run import AllEntriesFailed
 from mosaic.core.pipeline.subprocess_util import ProcessCancelled
-from mosaic.core.pipeline.tracks_index import recorded_first_frames, tracks_index_path
+from mosaic.core.pipeline.tracks_index import (
+    RecordedRow,
+    recorded_rows,
+    tracks_index_path,
+)
 from mosaic.core.pipeline.variant_source import unreadable_variant_refusal
 from mosaic.tracking.common.entry import NothingToRepublishError
 from mosaic.tracking.common.index import TrackerRunRowBase
@@ -82,12 +86,15 @@ class EntryJob:
     work_dir: Path
     minted: MintedRun
     overwrite: bool
-    recorded_first_frame: int | None
-    """The first frame that the entry's published table was numbered from.
+    recorded_row: RecordedRow | None
+    """The row that the run's tracks variant holds for the entry, or ``None``.
 
-    What the run's tracks variant records for the entry, read once per run
-    (:func:`~mosaic.core.pipeline.tracks_index.recorded_first_frames`). ``None``
-    when no row establishes it.
+    Read once per run
+    (:func:`~mosaic.core.pipeline.tracks_index.recorded_rows`). It decides
+    whether the entry's published table is reused
+    (:func:`~mosaic.tracking.common.bridge.reusable_tracks_table`): ``None`` means
+    the index has no row for the entry, and a row whose ``first_frame`` is
+    ``None`` is one that does not establish the first frame.
     """
     hold: EntryHold
     """The claim on the entry, which a timer keeps and the bridge checks.
@@ -252,7 +259,7 @@ def run_tracker(
             owed=None if convert_to_tracks else {tracks_pair: ()},
         )
         record_unresolved(job, work_items.failures)
-        placed = recorded_first_frames(ds, minted.tracks_variant)
+        recorded = recorded_rows(ds, minted.tracks_variant)
 
         try:
             for i, item in enumerate(items):
@@ -290,7 +297,7 @@ def run_tracker(
                                     work_dir=work_dir,
                                     minted=minted,
                                     overwrite=overwrite,
-                                    recorded_first_frame=placed.get(
+                                    recorded_row=recorded.get(
                                         (item.group, item.sequence)
                                     ),
                                     hold=hold,
