@@ -943,11 +943,11 @@ def _refuse_out_of_range(
     the reader indexes and the length ``export-joined`` verifies a join against.
     A camera without one, because a clip's frames were never counted, has no
     length to check against and is refused. A camera that *field* lists no
-    index of needs none. Raised before any worker starts, for the reason :func:`_refuse_to_overwrite`
-    gives: a worker's failure loses its entry and the run continues. A wrong
-    listed index would otherwise leave that camera with no frames and no
-    refusal. An excluded index past the end means the excluded set was cut from
-    another arrangement of the media.
+    index of needs none. Raised before any worker starts, for the reason
+    :func:`_refuse_to_overwrite` gives: a worker's failure loses its entry and
+    the run continues. A wrong listed index would otherwise leave that camera
+    with no frames and no refusal. An excluded index past the end means the
+    excluded set was cut from another arrangement of the media.
     """
     problems: list[str] = []
     uncounted: list[str] = []

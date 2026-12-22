@@ -8,9 +8,11 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
-## Unreleased: `mosaic prune-exports` deletes the current store exports
+## Unreleased: a verb that deletes the current store exports, and listed frames checked against each camera's length
 
-No run id, entry name, index column or golden line moves.
+No run id, recipe hash, entry name, index column or golden line moves.
+
+### `mosaic prune-exports`
 
 - Added: `mosaic prune-exports` and `Dataset.prune_exports` delete the store exports
   under the current export recipe, which `prune-media` keeps. Each deletion empties the
@@ -20,6 +22,21 @@ No run id, entry name, index column or golden line moves.
   an export that also holds a `playback_derivative_path` link, one whose store is not
   indexed or not on disk, a linked one with no row, and one linked under another export
   recipe. Joined exports are not covered.
+
+### Listed and excluded frames checked against each camera's length
+
+- Refused: `extract-frames` with `frames` or `exclude` indices on a camera with a clip
+  whose frames were never counted. The refusal names the camera and
+  `mosaic reprobe-media --apply`, and comes before anything is written. Before, a
+  partial sum stood in for the length, and valid last frames were refused as past the
+  end. A `uniform` or `kmeans` run that excludes nothing from such a camera reads it as
+  before.
+- Added: `ListedFramesRefused` is exported from `mosaic.tracking.frame_extraction`.
+  `ResolvedMedia.frame_count` is documented as the per-camera bound a caller may check a
+  frame index against, with `None` meaning unmeasured.
+- Docs: the media guide and the agent guide say that `export-joined` labels a join at
+  its first clip's frame rate, and that a step-less `h264` media variant with `fps`,
+  named in a tracker's `media`, gives another label.
 
 ## Unreleased: a recipe's scope that names a camera is refused
 
