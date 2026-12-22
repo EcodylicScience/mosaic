@@ -9,7 +9,7 @@ field and describing it are separate pieces of work, so
 them leaves it flat and only writing prose brings it down. Both ceilings only
 ever come down, which is what stops either state from being reached by adding a
 line. A client drawing a form from the schema has no other source for a
-control's label.
+control's explanation.
 
 ``ALLOWED_FIELD_DESCRIPTION`` is the second ratchet, over the forbidden
 spelling.
@@ -29,6 +29,17 @@ its ``minimum`` and ``maximum`` do appear in the schema.
 ``test_hash_exclude_agrees_between_metadata_and_schema`` reads both on purpose:
 their disagreement is what would let ``identity_dump()`` and the published schema
 describe different sets of fields.
+
+**Descriptive names are held by a third ratchet.** A field's label is
+``Declared(..., descriptive_name=...)``, published as
+``x-mosaic-descriptive-name``. ``MISSING_LABEL_CEILING`` bounds the (model,
+field) pairs of ``DECLARED_MODELS`` that publish none, and only ever comes down.
+The labels that exist are held to a form, and one field name has one label
+across all models unless ``NAMES_WITH_SEVERAL_LABELS`` says why not. A
+``Params`` model's focus list is short and names fields that reach something.
+Each of these checks is a function over a mapping of models, and each is also
+run on sample models, because the shipped models alone cannot show that a rule
+refuses anything.
 
 **Coverage is the import list.** ``Params.__subclasses__()`` sees a class only
 once its module has been imported, so the models enumerated here are the two
@@ -66,6 +77,8 @@ import ast
 import importlib
 import re
 import types
+from collections import Counter
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import (
     Annotated,
@@ -228,7 +241,7 @@ each with the reason its fields reach no client. Empty: every module under
 
 ALLOWLIST_CEILING = 0
 """Zero, and only ever lowered. Every parameter field mosaic ships declares a
-description, so an entry here would be a field reaching a client unlabelled."""
+description. An entry here would be a field without one."""
 
 # Both ceilings reached zero together. This one was raised exactly once, from
 # 488, when the label strict_schema and two template verbose fields were found
@@ -236,7 +249,7 @@ description, so an entry here would be a field reaching a client unlabelled."""
 # where a false description did not. All three are settled -- strict_schema
 # is withdrawn, and the templates describe theirs -- so nothing is owed.
 UNDOCUMENTED_CEILING = 0
-"""Only ever lowered. Counts every field a client cannot draw a label for.
+"""Only ever lowered. Counts every field that publishes an empty description or none.
 
 The sum of both states rather than the placeholder count alone, which is what
 keeps it monotone through the bulk declaration: declaring an undeclared field
@@ -251,6 +264,25 @@ FIELD_DESCRIPTION_CEILING = 0
 """Zero, and only ever lowered. Every field mosaic ships states its prose in a
 ``Declared``, where the unit, the hash-exclude flag and the unwired record are
 published beside it. Listing a field here keeps the prose and drops the rest."""
+
+DESCRIPTIVE_NAME_KEY = "x-mosaic-descriptive-name"
+
+MISSING_LABEL_CEILING = 2103
+"""Only ever lowered. The (model, field) pairs of ``DECLARED_MODELS`` that
+publish no descriptive name. A label on a base class counts for every subclass
+that inherits it."""
+
+_MISSING_LABELS_NAMED = 10
+"""How many unlabeled fields a failure names, so thousands cannot bury the fix."""
+
+_LABEL_WORDS = range(2, 6)
+_LABEL_CHARACTERS = 40
+
+NAMES_WITH_SEVERAL_LABELS: dict[str, str] = {}
+"""Field names that may carry different labels in different models, each with
+the reason. An entry whose name has one label or none fails."""
+
+_FOCUS_NAMES = 5
 
 REF_SIBLING_REPAIR = (
     "{fields} render as a bare $ref, so check the declaration before assuming "
@@ -903,6 +935,49 @@ def test_no_model_publishes_a_field_list_in_its_description(model_name: str) -> 
     )
 
 
+def unit_words(unit: str) -> list[str]:
+    """The words of *unit*, as a description is matched against them."""
+    return re.split(r"[^a-z]+", unit.lower())
+
+
+def unit_phrases(unit: str) -> list[str]:
+    """The parts of *unit*, as a label is matched against them.
+
+    A part of several words stays whole, so ``body lengths`` is one part and
+    ``cm/px`` is two.
+    """
+    return [part.strip() for part in re.split(r"[^a-z ]+", unit.lower())]
+
+
+def restated_unit_parts(
+    text: str, parts: list[str], *, exempt_formulas: bool
+) -> list[str]:
+    """The *parts* of a unit that *text* states again, once each.
+
+    A part of one letter is not matched. With *exempt_formulas*, a part after
+    ``/`` or ``per`` belongs to a formula or a rate, and one before ``column``
+    names a column, so neither is reported.
+    """
+    lowered = text.lower()
+    restated: list[str] = []
+    for part in parts:
+        if len(part) < 2:
+            continue
+        for match in re.finditer(rf"\b{re.escape(part)}\b", lowered):
+            before = lowered[: match.start()].rstrip()
+            after = lowered[match.end() :]
+            # A unit named inside a formula is informative, not a restatement:
+            # "derives dt as frame_diff / fps" earns the word.
+            if exempt_formulas and (before.endswith("/") or before.endswith("per")):
+                continue
+            # A token naming a column is not the unit restated.
+            if exempt_formulas and after.startswith(" column"):
+                continue
+            restated.append(part)
+            break
+    return restated
+
+
 @pytest.mark.parametrize("model_name", DECLARED_MODEL_NAMES)
 def test_no_description_states_the_unit_it_already_declares(model_name: str) -> None:
     """``Declared``'s two halves must not say the same thing twice.
@@ -927,28 +1002,345 @@ def test_no_description_states_the_unit_it_already_declares(model_name: str) -> 
     for field, spec in field_schemas(model).items():
         unit = str(spec.get("x-mosaic-unit", "") or "").strip()
         description = str(spec.get("description", "") or "")
-        if not unit or not description:
-            continue
-        for token in re.split(r"[^a-z]+", unit.lower()):
-            if len(token) < 2:
-                continue
-            # A unit named inside a formula is informative, not a restatement:
-            # "derives dt as frame_diff / fps" earns the word.
-            for match in re.finditer(rf"\b{re.escape(token)}\b", description.lower()):
-                before = description.lower()[: match.start()].rstrip()
-                after = description.lower()[match.end() :]
-                # A token naming a column is not the unit restated.
-                if before.endswith("/") or before.endswith("per"):
-                    continue
-                if after.startswith(" column"):
-                    continue
-                offenders.append(f"{field} says {token!r} and declares unit={unit!r}")
-                break
+        offenders.extend(
+            f"{field} says {token!r} and declares unit={unit!r}"
+            for token in restated_unit_parts(
+                description, unit_words(unit), exempt_formulas=True
+            )
+        )
     assert not offenders, (
         f"{model_name}: "
         + "; ".join(offenders)
         + ". State the quantity and let unit= supply the unit."
     )
+
+
+def descriptive_names(
+    models: Mapping[str, type[StrictModel]],
+) -> Iterator[tuple[str, str, str, str]]:
+    """Each field of *models* as ``(model, field, label, unit)``.
+
+    The label and the unit are empty where the schema publishes none.
+    """
+    for model_name, model in models.items():
+        for field, spec in field_schemas(model).items():
+            label = str(spec.get(DESCRIPTIVE_NAME_KEY, ""))
+            unit = str(spec.get("x-mosaic-unit", ""))
+            yield model_name, field, label, unit
+
+
+def missing_label_problem(models: Mapping[str, type[StrictModel]], ceiling: int) -> str:
+    """What to do where more than *ceiling* fields of *models* have no label.
+
+    Empty where the count is within the ceiling.
+    """
+    missing = sorted(
+        f"{model}.{field}"
+        for model, field, label, _ in descriptive_names(models)
+        if not label
+    )
+    if len(missing) <= ceiling:
+        return ""
+    named = ", ".join(missing[:_MISSING_LABELS_NAMED])
+    rest = len(missing) - _MISSING_LABELS_NAMED
+    problem = (
+        f"{len(missing)} fields have no descriptive name, against a ceiling of "
+        f"{ceiling}. Label each parameter you added: "
+        f'Declared(..., descriptive_name="..."), two to five words without the '
+        f"unit. A new model counts the unlabeled fields it inherits too, and a "
+        f"label on the base class covers every subclass. The first unlabeled "
+        f"fields by name, not necessarily the new ones: {named}"
+        f"{f' and {rest} more' if rest > 0 else ''}. Lower "
+        f"MISSING_LABEL_CEILING when you label older fields."
+    )
+    return problem
+
+
+def label_form_problems(models: Mapping[str, type[StrictModel]]) -> list[str]:
+    """Each label of *models* that breaks a rule of form, with the rules it breaks."""
+    problems: list[str] = []
+    for model, field, label, unit in descriptive_names(models):
+        if not label:
+            continue
+        broken: list[str] = []
+        words = len(label.split())
+        if words not in _LABEL_WORDS:
+            broken.append(f"has {words} words, not two to five")
+        if len(label) > _LABEL_CHARACTERS:
+            broken.append(f"has {len(label)} characters, over {_LABEL_CHARACTERS}")
+        if not (label[0].isupper() or label[0].isdigit()):
+            broken.append("does not start with a capital letter or a digit")
+        if label.endswith("."):
+            broken.append("ends in a period")
+        broken.extend(
+            f"states {part!r} of the unit {unit!r} that the field declares"
+            for part in restated_unit_parts(
+                label, unit_phrases(unit), exempt_formulas=False
+            )
+        )
+        if broken:
+            problems.append(f"{model}.{field}: {label!r} {', '.join(broken)}")
+    return problems
+
+
+def label_name_problems(
+    models: Mapping[str, type[StrictModel]], exceptions: Mapping[str, str]
+) -> list[str]:
+    """Each field name with several labels, and each entry that no longer has them."""
+    labels: dict[str, dict[str, list[str]]] = {}
+    for model, field, label, _ in descriptive_names(models):
+        if label:
+            labels.setdefault(field, {}).setdefault(label, []).append(model)
+
+    problems: list[str] = []
+    for field, by_label in sorted(labels.items()):
+        if len(by_label) < 2 or field in exceptions:
+            continue
+        listed = ", ".join(
+            f"{label!r} ({', '.join(sorted(holders))})"
+            for label, holders in sorted(by_label.items())
+        )
+        problems.append(
+            f"{field} has {len(by_label)} labels: {listed}. Use one, or add the "
+            f"name to NAMES_WITH_SEVERAL_LABELS with the reason."
+        )
+    problems.extend(
+        f"{field} is in NAMES_WITH_SEVERAL_LABELS and no longer has several "
+        f"labels. Delete the entry."
+        for field in sorted(exceptions)
+        if len(labels.get(field, {})) < 2
+    )
+    return problems
+
+
+def focus_list_problems(models: Mapping[str, type[Params]]) -> list[str]:
+    """Each focus list of *models* that is too long or names an unusable field."""
+    problems: list[str] = []
+    for model_name, model in models.items():
+        focus = model.focus_parameters
+        if not focus:
+            continue
+        if len(focus) > _FOCUS_NAMES:
+            problems.append(
+                f"{model_name} lists {len(focus)} names in focus_parameters, over "
+                f"{_FOCUS_NAMES}"
+            )
+        problems.extend(
+            f"{model_name} lists {name!r} twice in focus_parameters"
+            for name, count in Counter(focus).items()
+            if count > 1
+        )
+        properties = field_schemas(model)
+        for name in dict.fromkeys(focus):
+            if name not in model.model_fields:
+                problems.append(
+                    f"{model_name} lists {name!r}, which is no field of the class"
+                )
+            elif "x-mosaic-unwired" in properties[name]:
+                problems.append(f"{model_name} lists {name!r}, which is unwired")
+    return problems
+
+
+def test_the_missing_label_count_only_shrinks() -> None:
+    problem = missing_label_problem(DECLARED_MODELS, MISSING_LABEL_CEILING)
+    assert not problem, problem
+
+
+def test_every_descriptive_name_is_well_formed() -> None:
+    problems = label_form_problems(DECLARED_MODELS)
+    assert not problems, "; ".join(problems)
+
+
+def test_a_field_name_has_one_descriptive_name() -> None:
+    problems = label_name_problems(DECLARED_MODELS, NAMES_WITH_SEVERAL_LABELS)
+    assert not problems, "; ".join(problems)
+
+
+def test_every_focus_list_is_short_and_names_wired_fields() -> None:
+    problems = focus_list_problems(PARAMS_MODELS)
+    assert not problems, "; ".join(problems)
+
+
+@pytest.mark.parametrize(
+    ("description", "unit", "restated"),
+    [
+        ("The radius in body units", "body lengths", ["body"]),
+        ("The step, frame_diff / fps", "fps", []),
+        ("Pixels per cm of the arena", "px/cm", []),
+        ("The fps column of the table", "fps", []),
+    ],
+)
+def test_a_description_is_matched_word_by_word_outside_formulas(
+    description: str, unit: str, restated: list[str]
+) -> None:
+    found = restated_unit_parts(description, unit_words(unit), exempt_formulas=True)
+
+    assert found == restated
+
+
+def labeled_model(label: str, unit: str = "") -> type[Params]:
+    """A sample model with one field, ``value``, carrying *label* and *unit*."""
+
+    class Sample(Params):
+        value: Annotated[
+            int, Declared("what value means", unit=unit, descriptive_name=label)
+        ] = 1
+
+    return Sample
+
+
+def test_missing_labels_are_counted_per_model_and_field() -> None:
+    class Base(Params):
+        labeled: Annotated[
+            int, Declared("what it means", descriptive_name="Labeled value")
+        ] = 1
+        bare: Annotated[int, Declared("what it means")] = 1
+
+    class Inheriting(Base):
+        pass
+
+    models = {"Base": Base, "Inheriting": Inheriting}
+
+    assert not missing_label_problem(models, 2)
+    problem = missing_label_problem(models, 1)
+    assert "2 fields" in problem
+    assert "ceiling of 1" in problem
+    assert "Base.bare, Inheriting.bare" in problem
+    assert "Base.labeled" not in problem
+    assert "Declared(..., descriptive_name=" in problem
+
+
+def test_a_missing_label_failure_names_at_most_ten_fields() -> None:
+    models = {f"Model{index:02}": labeled_model("") for index in range(13)}
+
+    problem = missing_label_problem(models, 12)
+
+    assert "Model09.value and 3 more" in problem
+    assert "Model10.value" not in problem
+
+
+@pytest.mark.parametrize(
+    ("label", "unit", "reason"),
+    [
+        ("Gap", "", "1 words"),
+        ("The gap between two bouts here", "", "6 words"),
+        ("Extraordinarily disproportionate intervals", "", "42 characters"),
+        ("minimum gap", "", "capital letter or a digit"),
+        ("(Minimum) gap", "", "capital letter or a digit"),
+        ("Minimum gap.", "", "period"),
+        ("Gap in frames", "frames", "states 'frames'"),
+        ("Speed in cm", "cm/s", "states 'cm'"),
+        ("Minimum in body lengths", "body lengths", "states 'body lengths'"),
+        ("Offset in cm", "cm/px", "states 'cm'"),
+        ("Offset in px", "cm/px", "states 'px'"),
+        ("Upper px bound", "px", "states 'px'"),
+        ("Gap per frames", "frames", "states 'frames'"),
+        ("Frames column name", "frames", "states 'frames'"),
+        ("Training epochs", "epochs", "states 'epochs'"),
+        ("Frames per batch", "frames", "states 'frames'"),
+        ("Keypoint set", "set", "states 'set'"),
+        ("Block size", "block", "states 'block'"),
+    ],
+)
+def test_a_malformed_descriptive_name_is_reported(
+    label: str, unit: str, reason: str
+) -> None:
+    problems = label_form_problems({"Sample": labeled_model(label, unit)})
+
+    assert len(problems) == 1, problems
+    assert problems[0].startswith(f"Sample.value: {label!r}")
+    assert reason in problems[0]
+
+
+@pytest.mark.parametrize(
+    ("label", "unit"),
+    [
+        ("", "frames"),
+        ("Minimum gap", "frames"),
+        ("2D body length", ""),
+        ("The gap between two bouts", ""),
+        ("Extraordinarily disproportionate windows", ""),
+        ("Frames per second", "fps"),
+        ("Pooling window width", "s"),
+        ("Minimum body length", "body lengths"),
+    ],
+)
+def test_a_well_formed_descriptive_name_is_accepted(label: str, unit: str) -> None:
+    assert not label_form_problems({"Sample": labeled_model(label, unit)})
+
+
+def test_two_labels_for_one_field_name_are_reported() -> None:
+    models = {
+        "First": labeled_model("Minimum gap"),
+        "Second": labeled_model("Shortest gap"),
+        "Third": labeled_model(""),
+    }
+
+    problems = label_name_problems(models, {})
+
+    assert len(problems) == 1, problems
+    assert "value" in problems[0]
+    assert "'Minimum gap' (First)" in problems[0]
+    assert "'Shortest gap' (Second)" in problems[0]
+    assert not label_name_problems(models, {"value": "the two measure other gaps"})
+
+
+def test_one_label_for_a_field_name_is_accepted() -> None:
+    models = {
+        "First": labeled_model("Minimum gap"),
+        "Second": labeled_model("Minimum gap"),
+    }
+
+    assert not label_name_problems(models, {})
+
+
+@pytest.mark.parametrize("name", ["value", "absent"])
+def test_an_exception_for_a_name_with_one_label_is_reported(name: str) -> None:
+    models = {"First": labeled_model("Minimum gap")}
+
+    problems = label_name_problems(models, {name: "a reason"})
+
+    assert len(problems) == 1, problems
+    assert name in problems[0]
+    assert "NAMES_WITH_SEVERAL_LABELS" in problems[0]
+
+
+class SixFields(Params):
+    a: Annotated[int, Declared("what a means")] = 1
+    b: Annotated[int, Declared("what b means")] = 2
+    c: Annotated[int, Declared("what c means")] = 3
+    d: Annotated[int, Declared("what d means")] = 4
+    e: Annotated[int, Declared("what e means")] = 5
+    f: Annotated[int, Declared("what f means", unwired="nothing reads it")] = 6
+
+
+@pytest.mark.parametrize(
+    ("focus", "reason"),
+    [
+        (("a", "b", "c", "d", "e", "a"), "6 names"),
+        (("a", "b", "a"), "'a' twice"),
+        (("a", "absent"), "'absent', which is no field"),
+        (("a", "f"), "'f', which is unwired"),
+    ],
+)
+def test_an_unusable_focus_list_is_reported(
+    focus: tuple[str, ...], reason: str
+) -> None:
+    class Sample(SixFields):
+        focus_parameters: ClassVar[tuple[str, ...]] = focus
+
+    problems = focus_list_problems({"Sample": Sample})
+
+    assert problems, "nothing reported"
+    assert all(problem.startswith("Sample ") for problem in problems)
+    assert any(reason in problem for problem in problems), problems
+
+
+def test_a_focus_list_of_five_wired_fields_is_accepted() -> None:
+    class Sample(SixFields):
+        focus_parameters: ClassVar[tuple[str, ...]] = ("e", "d", "c", "b", "a")
+
+    assert not focus_list_problems({"Sample": Sample, "Unfocused": SixFields})
 
 
 def test_the_schema_description_is_the_prose_without_the_field_list() -> None:
