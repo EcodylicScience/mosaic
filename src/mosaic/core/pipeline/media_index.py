@@ -161,8 +161,11 @@ class MediaIndexScope:
     its extension.
 
     ``order_by_name`` maps a basename to its arranged linear position within
-    the sequence, for the files of this scope; a file absent from the map keeps
-    its prior ``video_order`` and sorts before the arranged ones.
+    the sequence; a file absent from the map keeps its prior ``video_order``
+    and sorts before the arranged ones. A name applies to the file of this
+    scope that has it, a linked file going by its own name or by its target's.
+    A name that no file of the scope has applies to the one file of the
+    sequence that has it among the rows the write keeps.
     ``facts_by_name`` maps a basename to an already-measured ``MediaFacts``; a
     file present in it is turned into its row from those facts instead of being
     re-probed. Both are keyed by basename, so the files of one file-list scope

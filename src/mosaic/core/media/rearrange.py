@@ -67,7 +67,9 @@ class Arrangement:
 
     ``order_by_name`` maps a clip's basename to its position, the same shape
     :class:`~mosaic.core.pipeline.media_index.MediaIndexScope` carries, so a
-    caller that has an arrangement has it in one spelling rather than two.
+    caller that has an arrangement has it in one spelling rather than two. A
+    name in it is that of at most one of the sequence's files per camera:
+    :func:`rearrange_media` refuses one that several of them share.
     """
 
     group: str
@@ -120,7 +122,8 @@ def rearrange_media(
     Raises:
         ValueError: When a sequence has no media rows, or names a file that
             another sequence's rows name too. A write of that file would drop
-            the other row, so this is a hard refusal rather than a block. An
+            the other row, so this is a hard refusal rather than a block. When
+            an arranged name is that of several files of one camera. An
             applied reorder of a sequence with a file that no longer exists
             raises as ``write_media_index`` does.
     """
@@ -203,6 +206,18 @@ def _scopes_for(
             message = (
                 f"{path} also holds media for {entry!r}; rearranging "
                 f"{item.entry!r} would replace that row too"
+            )
+            raise ValueError(message)
+
+    named_files: dict[tuple[str, str], list[Path]] = {}
+    for path, camera in sorted(mine.items()):
+        named_files.setdefault((camera, path.name), []).append(path)
+    for (_, name), files in named_files.items():
+        if name in item.order_by_name and len(files) > 1:
+            listed = ", ".join(str(path) for path in files)
+            message = (
+                f"{name!r} in the order for {item.entry!r} names more than one "
+                f"file ({listed}), so one position cannot order them"
             )
             raise ValueError(message)
 

@@ -246,3 +246,54 @@ def test_same_named_files_of_one_sequence_keep_their_own_positions(
     _ = dataset.write_media_index([_scope("x", appended, order={"1.mp4": 0})])
 
     assert _ordered(dataset, "x") == [*arranged, appended]
+
+
+def _directory_scope(directory: Path, order: dict[str, int]) -> MediaIndexScope:
+    return MediaIndexScope(
+        directory=directory, group="", sequence="x", order_by_name=order
+    )
+
+
+@pytest.mark.usefixtures("requires_ffmpeg")
+def test_a_name_outside_its_scope_orders_the_kept_file_of_that_name(
+    dataset: Dataset,
+) -> None:
+    """A clip restored to a folder of its own takes its place before the kept clip."""
+    root = dataset.get_root("media_raw")
+    (first,) = _videos(root / "rec", "v0.mp4")
+    (second,) = _videos(root / "rec_2", "v1.mp4")
+    order = {"v0.mp4": 0, "v1.mp4": 1}
+    _ = dataset.write_media_index([_directory_scope(second.parent, order)])
+
+    _ = dataset.write_media_index([_directory_scope(first.parent, order)])
+
+    assert _ordered(dataset, "x") == [first, second]
+
+
+@pytest.mark.usefixtures("requires_ffmpeg")
+def test_a_name_of_two_kept_files_moves_neither(dataset: Dataset) -> None:
+    root = dataset.get_root("media_raw")
+    (day1,) = _videos(root / "day1", "a.mp4")
+    (day2,) = _videos(root / "day2", "a.mp4")
+    (added,) = _videos(root / "day3", "b.mp4")
+    _ = dataset.write_media_index([_scope("x", day1, order={"a.mp4": 0})])
+    _ = dataset.write_media_index([_scope("x", day2, order={"a.mp4": 1})])
+
+    _ = dataset.write_media_index([_scope("x", added, order={"a.mp4": 9, "b.mp4": 0})])
+
+    assert _ordered(dataset, "x") == [day1, day2, added]
+
+
+@pytest.mark.usefixtures("requires_ffmpeg")
+def test_a_linked_file_takes_the_position_of_its_target_name(
+    dataset: Dataset, tmp_path: Path
+) -> None:
+    x, y = _videos(tmp_path.resolve() / "share", "x.mp4", "y.mp4")
+    folder = dataset.get_root("media_raw") / "linked"
+    folder.mkdir(parents=True)
+    (folder / "1.mp4").symlink_to(x)
+    (folder / "2.mp4").symlink_to(y)
+
+    _ = dataset.write_media_index([_directory_scope(folder, {"y.mp4": 0, "x.mp4": 1})])
+
+    assert _ordered(dataset, "x") == [y, x]

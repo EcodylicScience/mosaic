@@ -8515,6 +8515,30 @@ class Dataset:
         """The resolved file that a media row's stored ``abs_path`` names."""
         return self.resolve_path(stored).resolve()
 
+    def _kept_positions(
+        self,
+        positions: Mapping[tuple[str, str, str], int],
+        kept: Iterable[Mapping[str, object]],
+    ) -> dict[tuple[str, str, str], int]:
+        """The *positions*, keyed ``(group, sequence, basename)``, on kept files.
+
+        A position applies to the one file of its sequence among the *kept* rows
+        that has its basename, and is dropped when none or several do. The
+        result is keyed ``(group, sequence, path)``.
+        """
+        files: dict[tuple[str, str, str], set[Path]] = {}
+        for row in kept if positions else ():
+            path = self._media_file_path(str(row["abs_path"]))
+            key = (str(row["group"]), str(row["sequence"]), path.name)
+            files.setdefault(key, set()).add(path)
+        found: dict[tuple[str, str, str], int] = {}
+        for (group, sequence, name), position in positions.items():
+            matches = files.get((group, sequence, name), set())
+            if len(matches) == 1:
+                (path,) = matches
+                found[(group, sequence, str(path))] = position
+        return found
+
     def write_media_index(
         self,
         scopes: Iterable[MediaIndexScope],
@@ -8537,7 +8561,9 @@ class Dataset:
         extension, and one that does not decode is skipped with a warning.
         ``video_order`` is densified per (group, sequence, camera) as "existing
         videos first by prior order, then this session's videos by arranged
-        position", **over the passed scopes' sequences only**; every index row
+        position", **over the passed scopes' sequences only**. A name in
+        ``order_by_name`` that no file of its scope has gives its position to
+        the one kept file of that sequence with that basename. Every index row
         that is neither under a scope directory nor of a listed file (other
         sequences, external ``abs_path`` values) is preserved verbatim, order
         cell included; and the file is written atomically with root-relative
@@ -8657,6 +8683,8 @@ class Dataset:
         )
         fresh: list[dict[str, object]] = []
         session_positions: dict[tuple[str, str, str], int] = {}
+        # Arranged names that no file of their own scope has.
+        unmatched_positions: dict[tuple[str, str, str], int] = {}
         for scope in scope_list:
             if scope.division is not None:
                 continue
@@ -8670,6 +8698,7 @@ class Dataset:
                 cached_facts_by_key,
             )
             self._refuse_unsynced_cameras(scope, entries)
+            matched: set[str] = set()
             for entry in entries:
                 # A probed imgstore supplies its own camera_serial/sync_uuid from
                 # store metadata (read once in _probe_dir_rows); scope.camera is
@@ -8734,13 +8763,21 @@ class Dataset:
                         assignment_source="assigned",
                     )
                 )
-                position = scope.order_by_name.get(entry.path.name)
-                if position is not None:
-                    # Through the stored form, so the key is the one the row's
-                    # abs_path gives at densification.
-                    path = self._media_file_path(self.relative_to_root(entry.path))
-                    key = (scope.group, scope.sequence, str(path))
-                    session_positions[key] = position
+                # Through the stored form, so the key is the one the row's
+                # abs_path gives at densification.
+                path = self._media_file_path(self.relative_to_root(entry.path))
+                # A caller names a link by its own name or by its target's.
+                for name in (entry.path.name, path.name):
+                    position = scope.order_by_name.get(name)
+                    if position is not None:
+                        key = (scope.group, scope.sequence, str(path))
+                        session_positions[key] = position
+                        matched.add(name)
+                        break
+            for name, position in scope.order_by_name.items():
+                if name not in matched:
+                    key = (scope.group, scope.sequence, name)
+                    unmatched_positions[key] = position
 
         # Overlapping scope directories are caller error, and the sibling
         # write_tracks_raw_index already says so and dedupes on abs_path. Media
@@ -8827,7 +8864,8 @@ class Dataset:
             ]
             densify_video_order(
                 in_scope,
-                session_positions=session_positions,
+                session_positions=session_positions
+                | self._kept_positions(unmatched_positions, preserved),
                 prior_order=prior_order,
                 resolve=self._media_file_path,
             )

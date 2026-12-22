@@ -384,3 +384,36 @@ class TestTheSequencesOwnFiles:
 
         cameras = {row["name"]: row["camera"] for row in _rows_of(ds, "seq_a")}
         assert cameras == {"a.mp4": "L", "b.mp4": "R"}
+
+    @pytest.mark.parametrize("apply", [False, True], ids=["preview", "apply"])
+    def test_a_name_of_two_files_refuses(self, ds: Dataset, apply: bool) -> None:
+        root = ds.get_root("media_raw")
+        _index(ds, "seq_a", *_clips(root / "day1", "1.mp4", "2.mp4"))
+        _index(ds, "seq_a", *_clips(root / "day2", "1.mp4"))
+        before = ds.read_media_index()
+        swapped = Arrangement("", "seq_a", {"2.mp4": 0, "1.mp4": 1})
+
+        with pytest.raises(ValueError, match="names more than one file"):
+            _ = rearrange_media(ds, [swapped], apply=apply, force=True)
+
+        assert ds.read_media_index() == before
+
+    def test_a_name_of_two_cameras_orders_each(self, ds: Dataset) -> None:
+        root = ds.get_root("media_raw")
+        _index(ds, "seq_a", *_clips(root / "left", "1.mp4", "2.mp4"), camera="L")
+        _index(ds, "seq_a", *_clips(root / "right", "1.mp4", "2.mp4"), camera="R")
+
+        _ = rearrange_media(
+            ds, [Arrangement("", "seq_a", {"2.mp4": 0, "1.mp4": 1})], apply=True
+        )
+
+        order = {
+            (row["camera"], row["name"]): int(row["video_order"])
+            for row in _rows_of(ds, "seq_a")
+        }
+        assert order == {
+            ("L", "2.mp4"): 0,
+            ("L", "1.mp4"): 1,
+            ("R", "2.mp4"): 0,
+            ("R", "1.mp4"): 1,
+        }
