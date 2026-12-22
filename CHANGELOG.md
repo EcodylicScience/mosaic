@@ -8,6 +8,31 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: scanned entries in tags and selections, and media sources of links
+
+No run id, entry name or index column moves. Every golden line is unchanged.
+
+### Scanned entries in tags and selections
+
+- Changed: tags and saved selections now accept scanned entries before their tracks are
+  converted. `mosaic tags import`, every `--tag` scope, `mosaic selection save` (also
+  with `--group` and `--tag`) and the MCP `save_selection` all read one set of entries:
+  the tracks index, the media index, and the raw tracks rows that name a sequence. A
+  media-only entry can now be saved in a selection.
+- Refused: a scanned file that names no sequence (one file holding several sequences)
+  gives no entry until it is converted, and a refusal names the file.
+
+### Media sources of links
+
+- Fixed: `mosaic sources remove --drop-rows` now drops the rows of a media directory
+  source made of links to files outside the dataset, and the count of rows left without
+  a source includes them. A rescan of a media source now drops the row of a linked file
+  that the probe rejects.
+- Added: `mosaic scan --kind KIND --prune-unsourced` now empties a kind's index once no
+  source of that kind is left, and `--json` reports the count under `pruned_rows`. A scan
+  of every kind still leaves such a kind alone. The row of a link deleted before its
+  source was removed is kept by `sources remove`, and this command drops it.
+
 ## Unreleased: a tracker rerun reuses a published table only when its row exists
 
 No run id, entry name or converter version moves. Every golden line is unchanged.
