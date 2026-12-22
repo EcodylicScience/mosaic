@@ -118,7 +118,7 @@ When `mosaic` is not on `PATH`, run `<python> -m mosaic` with the interpreter be
 - `mosaic.core.manifest`: `MediaScanSource`, `TracksScanSource`, `LabelsScanSource`.
 - `mosaic.core.scope`: `Scope`, which narrows a feature run or a pipeline, to
   entries (`Scope(entries=[(group, sequence)])`) or to whole groups
-  (`Scope(groups=["train"])`).
+  (`Scope(groups=["train"])`). A pipeline refuses a scope that names a camera.
 - `mosaic.behavior.feature_library`: the feature classes, such as `SpeedAngvel`,
   `HeadingFeature` and `ScaleToCm`. `Inputs` and `Result` from
   `mosaic.core.pipeline.types` chain one feature onto another. An input names a

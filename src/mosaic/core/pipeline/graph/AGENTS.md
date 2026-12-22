@@ -315,6 +315,9 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
 
 - `plan_pipeline` (`plan.py`) resolves every step in one topological walk and submits
   nothing. A `scope_dependent` step's entries come from `intended_scope` (`scope.py`).
+  `intended_scope` raises `ScopeRefused` with the sentence of `camera_grain_refusal` for
+  a selector that names a camera, whatever `refuse` says. A step scope that names a
+  camera is refused through the `Request` validator and a plan problem.
 - `resolve_feature_identity` (`core/pipeline/run.py`) decides a step's `run_id` for the
   planner and the live `Pipeline` alike (`test_the_live_pipeline_and_the_planner_agree`).
 - `Request.tracks_run_id` is the variant a feature step reading `tracks` without a

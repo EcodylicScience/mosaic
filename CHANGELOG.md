@@ -8,6 +8,18 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: a recipe's scope that names a camera is refused
+
+No run id, entry name or golden line moves.
+
+- Fixed: `plan_pipeline`, `submit_request` and `run_pipeline` reduced a
+  `(group, sequence, camera)` scope to its pairs, and every step covered every camera of
+  the entry. They now raise `ScopeRefused` with the text of `camera_grain_refusal`, and
+  `submit_request` writes nothing. Name the entry without the camera. The CLI, the
+  MCP tools and saved selections name pairs only and are unaffected.
+- Refused: a request file saved with such a scope. Each of its steps raises
+  `ScopeRefused` when it plans and is left unrecorded rather than failed.
+
 ## 0.32.0: scanned entries in tags and selections, media sources of links, reused tracker tables published with their row, the two group_from values, converters that declare keypoints, and TRex exports with no frame rate
 
 ### Scanned entries in tags and selections, and media sources of links

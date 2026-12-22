@@ -92,6 +92,11 @@ ds.run_feature(
 )
 ```
 
+A pipeline's scope names `(group, sequence)` entries. `plan_pipeline`, `submit_request`
+and `run_pipeline` refuse a `Scope` that names a camera, `(group, sequence, camera)`,
+because each step would cover every camera of the entry. Name the entry without the
+camera.
+
 ### Keep the entries when the dataset grows
 
 A run, a plan or a read that names no scope covers the entries the dataset holds at that
