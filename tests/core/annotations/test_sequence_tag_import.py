@@ -43,6 +43,8 @@ from mosaic.core.pipeline.label_series_index import (
 )
 from tests.helpers import (
     MediaClip,
+    add_raw_track_files,
+    trex_groups_dataset,
     make_dataset,
     modules_loaded_by,
     tag_table,
@@ -543,3 +545,57 @@ def test_the_wire_models_load_neither_pandas_nor_the_pipeline() -> None:
     )
 
     assert loaded == []
+
+
+class TestScannedEntries:
+    """A design is imported before any track is converted."""
+
+    @pytest.fixture
+    def scanned(self, tmp_path: Path) -> Dataset:
+        return trex_groups_dataset(
+            tmp_path / "scanned", {"day1": ["s1", "s2"], "day2": ["s3"]}
+        )
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "entry,site\nday1:s1,a\nday2:s3,b\n",
+            "group,sequence,site\nday1,s1,a\nday2,s3,b\n",
+            "sequence,site\ns1,a\ns3,b\n",
+            "recording,site\nday1:s1,a\nday2:s3,b\n",
+        ],
+        ids=["entry", "group and sequence", "sequence", "recording"],
+    )
+    def test_every_key_form_matches_a_scanned_entry(
+        self, scanned: Dataset, tmp_path: Path, text: str
+    ) -> None:
+        result = import_sequence_tags(scanned, _csv(tmp_path, text))
+
+        assert (result.rows_matched, result.findings) == (2, ())
+        table = _table(scanned)
+        assert _tags_by_entry(table) == {
+            ("day1", "s1"): {"site": "a"},
+            ("day1", "s2"): {},
+            ("day2", "s3"): {"site": "b"},
+        }
+
+    def test_a_row_of_an_unscanned_entry_is_still_unmatched(
+        self, scanned: Dataset, tmp_path: Path
+    ) -> None:
+        result = import_sequence_tags(
+            scanned, _csv(tmp_path, "entry,site\nday1:s1,a\nday9:s9,b\n")
+        )
+
+        assert [(f.problem, f.line) for f in result.findings] == [("row_unmatched", 3)]
+
+    def test_an_unmatched_row_says_that_a_scanned_file_names_no_sequence(
+        self, tmp_path: Path
+    ) -> None:
+        ds = make_dataset(tmp_path / "ds")
+        add_raw_track_files(ds, named=["one"], unnamed=["several"])
+
+        result = import_sequence_tags(ds, _csv(tmp_path, "entry,site\n:one,a\ng:s,b\n"))
+
+        (finding,) = result.findings
+        assert "several.npy" in finding.message
+        assert "Convert" in finding.message

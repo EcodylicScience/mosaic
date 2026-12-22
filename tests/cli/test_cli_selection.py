@@ -22,8 +22,11 @@ from mosaic.core.selections import (
 from tests.helpers import (
     add_tracks_table,
     invoke_ok,
+    MediaClip,
     make_dataset,
     track_table,
+    trex_groups_dataset,
+    write_media_index,
     tree_snapshot,
 )
 
@@ -147,6 +150,32 @@ class TestSave:
         _ = _selection(ds, "save", "second", "--from-scope", f"@{scope}")
 
         assert _entries(ds, "second") == [("g2", "s1")]
+
+    def test_group_and_tag_flags_save_scanned_entries_before_conversion(
+        self, tmp_path: Path
+    ) -> None:
+        scanned = trex_groups_dataset(
+            tmp_path / "scanned", {"day1": ["s1", "s2"], "day2": ["s3"]}
+        )
+        csv = scanned.base_dir / "design.csv"
+        csv.write_text(
+            "group,sequence,split\nday1,s1,train\nday1,s2,val\nday2,s3,train\n"
+        )
+        _ = import_sequence_tags(scanned, csv)
+
+        _ = _selection(scanned, "save", "d1", "--group", "day1")
+        _ = _selection(scanned, "save", "train", "--tag", "split=train")
+
+        assert _entries(scanned, "d1") == [("day1", "s1"), ("day1", "s2")]
+        assert _entries(scanned, "train") == [("day1", "s1"), ("day2", "s3")]
+
+    def test_a_media_only_entry_is_saved(self, tmp_path: Path) -> None:
+        ds = make_dataset(tmp_path / "media")
+        write_media_index(ds, [MediaClip(group="g", sequence="v", filename="v.mp4")])
+
+        _ = _selection(ds, "save", "clips", "--group", "g")
+
+        assert _entries(ds, "clips") == [("g", "v")]
 
     def test_a_scope_that_names_entries_saves_them_as_named(self, ds: Dataset) -> None:
         _ = _selection(

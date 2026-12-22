@@ -107,7 +107,11 @@ the MCP server behind `mosaic agent serve`. The user documentation is
   `save_selection` (`core/selections.py`), which takes the selections directory's lock,
   after `_changeable`, so a managed dataset refuses it unless `allow_managed_writes`. It
   asks no confirmation, and returns the selection without its entries in
-  `DatasetChange.selection`. Null `entries` save every entry of `reportable_universe`.
+  `DatasetChange.selection`. Null `entries` save every entry of `Dataset.nameable_entries`: the tracks index, the
+  media index and the raw tracks rows that name a sequence. A `groups` or `sequences`
+  selector enumerates the same set through `scope_entries` (`core/selections.py`), as
+  `mosaic selection save` does, and `_entry_scope`, which `get_inventory` shares, stays
+  on `reportable_universe`.
   A selection is frozen and deleting one is the user's. `{"selection": name}` in
   `entries`, `step_entries` and a summary-mode `preview_output` resolves through
   `selection_scope` inside `_scope`, `_entry_scope` and `_step_scopes`, which take the

@@ -2324,8 +2324,9 @@ def _set_tags(dataset: Dataset, args: ManageDatasetInput) -> str:
 def _save_selection(dataset: Dataset, args: ManageDatasetInput) -> SelectionSummary:
     """Save the entries *args* name as the selection *args* name, and return it.
 
-    Null ``entries`` name every entry of the dataset, and a selector that names
-    groups or sequences, or a saved selection, is enumerated.
+    Null ``entries`` name every entry the dataset may name, scanned ones included,
+    and a selector that names groups or sequences, or a saved selection, is
+    enumerated as ``mosaic selection save`` enumerates it.
 
     Raises:
         ToolFailure: ``selection_name`` is missing, or the name or the entries are
@@ -2333,16 +2334,12 @@ def _save_selection(dataset: Dataset, args: ManageDatasetInput) -> SelectionSumm
         ClassifiedError: A selection of that name exists, or the selection named
             in ``entries`` does not.
     """
-    from mosaic.core.pipeline.inventory.scan import reportable_universe
-    from mosaic.core.selections import save_selection
+    from mosaic.core.selections import save_selection, scope_entries
 
     if args.selection_name is None:
         raise ToolFailure(missing_field("save_selection", "selection_name"))
-    scope = _entry_scope(dataset, args.entries)
-    chosen = (
-        sorted(reportable_universe(dataset))
-        if scope is None
-        else scope.entry_pairs or []
+    chosen = scope_entries(
+        dataset, _scope(dataset, args.entries, _tag_table(dataset, args.entries))
     )
     try:
         saved = save_selection(dataset, args.selection_name, chosen, args.note)

@@ -1213,6 +1213,11 @@ exactly one of these forms, and a header that holds two is refused, naming them:
 header that uses another name. The header must then hold none of the four forms. Two rows
 that name one entry are refused, with their line numbers.
 
+A row may name an entry that a scan found and no conversion has written yet, so the
+design can be imported before the first run. An entry from a scanned file that names no
+sequence, such as a file holding several, exists only after that file is converted. A row
+naming one is reported as naming no entry, with the files that wait for a conversion.
+
 **Types.** Every other column is a tag. A tag already in the table keeps its type. A new
 tag's type is inferred from its non-empty cells: `bool` when every cell is `true` or
 `false` in any case (pandas writes `True` and `False`), `int` when every cell is a whole
@@ -1316,7 +1321,11 @@ beside `--group` the ones of those groups), `--entry group:sequence` (repeatable
 `--entries-file` (one `group:sequence` token on each line, or a JSON list of
 `[group, sequence]` pairs) or `--from-scope`, which takes a scope as JSON such as
 `'{"groups": ["day1"]}'` or `'{"sequence_tags": {"split": ["train"]}}'`. It refuses an
-empty list and an entry the dataset does not hold, naming up to five. `--note` keeps
+empty list and an entry the dataset does not hold, naming up to five. An entry the dataset
+holds includes one that a scan found and no conversion has written yet, and one that only
+the media holds, so `--group day1` also saves the scanned entries of `day1` and a
+selection can be saved before the first run. A scanned file that names no sequence adds no
+entry until it is converted, and a refusal names such files. `--note` keeps
 free text with it. A name may not be empty, start with a dot, hold whitespace, `:` or
 `@`, or be longer than 128 bytes, and two names that differ only in case count as one.
 `save` refuses a name that exists, so replacing a selection is a `delete` and a `save`,

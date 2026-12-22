@@ -244,7 +244,8 @@ than that without asking the user.
   save the entries an analysis used as a selection**:
   `mosaic selection save NAME --group G` (or `--tag NAME=VALUE`, `--entry`,
   `--entries-file`, `--from-scope`, with `--note`), and in the MCP `manage_dataset` with
-  `save_selection`, `selection_name`, `entries` and `note`. A selection never changes,
+  `save_selection`, `selection_name`, `entries` and `note`. A selection may name scanned
+  entries that no conversion has written. It never changes,
   and a name that exists is refused. Name it in every later plan and read:
   `--entries @NAME` of `mosaic run` and `mosaic prerequisites`, and `--entry @NAME` of
   `mosaic summarize`, `mosaic inventory` and `mosaic pipeline plan|verify|run|submit`. A
@@ -396,7 +397,10 @@ than that without asking the user.
   changes first, `--type NAME=TYPE` for a type that inference gets wrong and
   `--key NAME=entry|sequence|recording` when no header column is named `entry`,
   `sequence`, `group` with `sequence`, or `recording`. A row that names no entry is a
-  warning with its line, and the other rows are written.
+  warning with its line, and the other rows are written. A file the scan found counts as
+  an entry before its conversion when its raw row names a sequence, so import the design
+  and save selections before the first run. A scanned file that names no sequence (one
+  holding several) has its entries only after its conversion.
   `--replace` also removes the tags that the CSV does not name, and asks the user
   through MCP. Through MCP, write the CSV inside the server's recipe roots (or its
   source roots) and pass its path; a path outside both answers `outside_roots`. A dataset that mosaic-api manages, or whose tags came from one of its

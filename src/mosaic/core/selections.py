@@ -14,8 +14,8 @@ the directory.
 
 The module imports the standard library, pydantic, ``entry``, ``scope``,
 ``strict_model``, ``error_kind`` and ``index_lock`` at module scope, and loads no
-pandas. The entry universe and ``atomic_write`` are imported inside the functions
-that need them, because their modules load pandas.
+pandas. ``atomic_write`` is imported inside the function that needs it, because its
+module loads pandas.
 """
 
 from __future__ import annotations
@@ -51,6 +51,7 @@ __all__ = [
     "list_selections",
     "read_selection",
     "save_selection",
+    "scope_entries",
     "selection_scope",
     "selections_directory",
     "unreadable_selections",
@@ -324,8 +325,11 @@ def save_selection(
 ) -> Selection:
     """Save *entries* as the selection *name*, and return what was written.
 
-    The entries are stored sorted and without repeats. The write is atomic and
-    runs under the lock of the selections directory.
+    The entries are stored sorted and without repeats. An entry is one the dataset
+    may name (:meth:`~mosaic.core.dataset.Dataset.nameable_entries`): a converted
+    one, a media-only one, or one that a scanned tracks file names before its
+    conversion. The write is atomic and runs under the lock of the selections
+    directory.
 
     Args:
         ds: The dataset to save into.
@@ -335,17 +339,17 @@ def save_selection(
 
     Raises:
         ValueError: *name* is not a valid name, *entries* is empty, or an entry
-            is not one the dataset holds. The last message names up to five.
+            is not one the dataset may name. The last message names up to five,
+            and says so when scanned files name no sequence yet.
         SelectionExists: A selection of that name exists, ignoring case.
     """
     from mosaic.core.pipeline._utils import atomic_write
-    from mosaic.core.pipeline.inventory.scan import reportable_universe
 
     _ = validate_selection_name(name)
     chosen = sorted({(group, sequence) for group, sequence in entries})
     if not chosen:
         raise ValueError(f"Selection {name!r} would hold no entries.")
-    universe = reportable_universe(ds)
+    universe = ds.nameable_entries()
     outside = [entry for entry in chosen if entry not in universe]
     if outside:
         shown = ", ".join(
@@ -353,8 +357,10 @@ def save_selection(
         )
         left = len(outside) - _SHOWN_MISSING
         more = f" and {left} more" if left > 0 else ""
+        note = ds.unnamed_raw_files_note()
         raise ValueError(
             f"{len(outside)} of the entries are not in the dataset: {shown}{more}."
+            + (f" {note}." if note else "")
         )
     directory = selections_directory(ds)
     with index_lock(directory / _GUARD):
@@ -431,6 +437,24 @@ def delete_selection(ds: Dataset, name: str) -> None:
             (directory / f"{name}{_SUFFIX}").unlink()
         except FileNotFoundError:
             raise _not_found(directory, name) from None
+
+
+def scope_entries(ds: Dataset, scope: Scope | None) -> list[Entry]:
+    """Return the entries that *scope* names to save, sorted.
+
+    The one enumeration that ``mosaic selection save`` and the MCP
+    ``save_selection`` share. Entries a scope names are returned as named, so a
+    save refuses one that the dataset may not name. A group or sequence selector,
+    and ``None``, give the entries of
+    :meth:`~mosaic.core.dataset.Dataset.nameable_entries` that they select: the
+    converted, the media-only and the scanned entries.
+    """
+    selector = Scope() if scope is None else scope
+    pairs = selector.entry_pairs
+    if pairs is not None:
+        return sorted(pairs)
+    selected = selector.selecting()
+    return [entry for entry in sorted(ds.nameable_entries()) if selected(entry)]
 
 
 def selection_scope(ds: Dataset, name: str) -> Scope:

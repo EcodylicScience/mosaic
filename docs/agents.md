@@ -343,7 +343,8 @@ lets the agent start from a folder of raw files: create a dataset inside a datas
 A dataset that grows changes what an unscoped plan or read covers. The agent keeps an
 entry set fixed with `manage_dataset` `save_selection`, giving `selection_name`,
 `entries` (a list of pairs, `{"groups": [...]}`, or none for every entry the dataset
-holds) and an optional `note`, and names it afterward as `{"selection": "<name>"}`.
+holds, including scanned entries that no conversion has written and entries that only the
+media holds) and an optional `note`, and names it afterward as `{"selection": "<name>"}`.
 Saving asks no confirmation and is refused on a dataset a service manages, unless the
 server allows managed writes. A selection never changes, and a name that exists is
 refused. [Save a selection](dataset.md#save-a-selection) describes it and the commands

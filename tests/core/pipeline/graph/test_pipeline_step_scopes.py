@@ -21,6 +21,8 @@ import pytest
 from pydantic import TypeAdapter, ValidationError
 
 from mosaic.agent.mcp.spec import ScopeSelector, StepEntries
+from mosaic.core.annotations.sequence_tags import import_sequence_tags
+from mosaic.core.annotations.tag_selection import selection_tag_table, tagged_scope
 from mosaic.core.dataset import Dataset
 from mosaic.core.json_value import JsonValue
 from mosaic.core.pipeline.graph import (
@@ -1019,8 +1021,7 @@ def test_a_step_scope_by_sequences_narrows_a_conversion(raw_groups: Dataset) -> 
 def test_a_step_scope_by_a_saved_selection_narrows_a_conversion(
     raw_groups: Dataset,
 ) -> None:
-    """A selection names entries the dataset holds, so one is converted first."""
-    _ = raw_groups.convert_all_tracks(scope=TRAIN)
+    """A selection of scanned entries is saved before any conversion."""
     _ = save_selection(raw_groups, "first", [("train", "t0")])
     recipe = _recipe(CONVERT)
     scope = selection_scope(raw_groups, "first")
@@ -1030,8 +1031,41 @@ def test_a_step_scope_by_a_saved_selection_narrows_a_conversion(
     assert narrowed.problems == ()
     assert narrowed.step("convert").selected_entries == (("train", "t0"),)
     assert narrowed.step("convert").coverage.target == {("train", "t0")}
-    assert narrowed.step("convert").is_complete
-    assert not plan_pipeline(raw_groups, recipe).step("convert").is_complete
+    assert not narrowed.step("convert").is_complete
+
+    _ = run_pipeline(raw_groups, recipe, step_scopes={"convert": scope})
+
+    assert _converted(raw_groups) == {("train", "t0")}
+    assert (
+        plan_pipeline(raw_groups, recipe, step_scopes={"convert": scope})
+        .step("convert")
+        .is_complete
+    )
+
+
+def test_tags_and_a_selection_declared_before_conversion_scope_a_recipe(
+    raw_groups: Dataset,
+) -> None:
+    """The design is imported and saved first, and the recipe's steps are scoped by it."""
+    design = raw_groups.base_dir / "design.csv"
+    design.write_text(
+        "group,sequence,split\ntrain,t0,fit\ntrain,t1,fit\ntest,e0,hold\n"
+    )
+    _ = import_sequence_tags(raw_groups, design)
+    resolved = selection_tag_table(raw_groups, None)
+    fit = tagged_scope(raw_groups, resolved, {"split": ["fit"]})
+    assert fit.entry_pairs == {("train", "t0"), ("train", "t1")}
+    _ = save_selection(raw_groups, "fit", sorted(fit.entry_pairs or ()))
+    scope = selection_scope(raw_groups, "fit")
+    recipe = _recipe(CONVERT, SPEED_OF_CONVERTED)
+
+    plan = plan_pipeline(
+        raw_groups, recipe, step_scopes={"convert": scope, "speed": scope}
+    )
+
+    assert plan.problems == ()
+    assert plan.step("convert").selected_entries == (("train", "t0"), ("train", "t1"))
+    assert read_tracks_index(raw_groups).empty
 
 
 def test_a_step_scope_selecting_no_raw_row_over_named_rows_is_a_problem(

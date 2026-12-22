@@ -128,7 +128,7 @@ def tagged_scope(
             is one that no index of *ds* holds. The message names those entries
             and says to import the tags again.
     """
-    entries = _selected(resolved, where, groups, ds.recording_entries())
+    entries = _selected(resolved, where, groups, ds.nameable_entries())
     return Scope(entries=entries)
 
 
@@ -151,7 +151,7 @@ def tagged_recordings(
             a sequence that the selection leaves out. The message names the
             recording and the values its sequences hold of each selected tag.
     """
-    universe = ds.recording_entries()
+    universe = ds.nameable_entries()
     selected = set(_selected(resolved, where, None, universe))
     keys = sorted({ds.recording_of(group, sequence) for group, sequence in selected})
     divided = [key for key in keys if ds.recording_kind(key.group) == "divided"]
@@ -177,7 +177,7 @@ def _selected(
 ) -> list[Entry]:
     """The selected entries, sorted, of *groups* when they are given.
 
-    *held* is the entries the dataset holds, from ``recording_entries``.
+    *held* is the entries the dataset may name, from ``nameable_entries``.
 
     Raises:
         TagSelectionInvalid: The selection is refused, it selects no entry, or it

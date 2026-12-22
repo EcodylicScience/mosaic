@@ -13810,6 +13810,16 @@ class Dataset:
             return _ConversionBounds(frames)
         return _ConversionBounds(frames, extent.width, extent.height)
 
+    def _raw_track_rows(self) -> pd.DataFrame | None:
+        """The rows of ``tracks_raw/index.csv``, ``None`` when it holds none to read."""
+        raw_idx = self.get_root("tracks_raw") / "index.csv"
+        if not raw_idx.exists():
+            return None
+        try:
+            return load_tracks_raw_index_frame(raw_idx)
+        except pd.errors.EmptyDataError:
+            return None
+
     def track_conversion_sources(self, source_format: str) -> TrackConversionSources:
         """Name what converting the raw rows of *source_format* produces.
 
@@ -13819,12 +13829,8 @@ class Dataset:
         of its own and is left out. A dataset with no raw index, or no row of the
         format, names nothing.
         """
-        raw_idx = self.get_root("tracks_raw") / "index.csv"
-        if not raw_idx.exists():
-            return TrackConversionSources(frozenset(), ())
-        try:
-            df = load_tracks_raw_index_frame(raw_idx)
-        except pd.errors.EmptyDataError:
+        df = self._raw_track_rows()
+        if df is None:
             return TrackConversionSources(frozenset(), ())
         entries: set[tuple[str, str]] = set()
         files: list[Path] = []
@@ -13842,6 +13848,73 @@ class Dataset:
                 files.append(file)
                 file_groups[file] = group
         return TrackConversionSources(frozenset(entries), tuple(files), file_groups)
+
+    def nameable_entries(self) -> set[Entry]:
+        """Return every entry that a tag or a saved selection may name.
+
+        The entries of the tracks index and of the media index
+        (:meth:`recording_entries`), and the entries that the raw tracks index
+        names before any conversion: a row with a sequence, whatever its format.
+        A raw row and a converted entry of one key are one entry. A promoted
+        correction names none, and a file that names no sequence adds none until
+        it is converted (:meth:`unnamed_raw_track_files` lists those).
+
+        The inventory, the plan and execution keep reading the converted entries
+        alone (``entry_universe``), so a nameable entry may have no tracks table.
+        """
+        entries = self.recording_entries()
+        rows = self._raw_track_rows()
+        if rows is None:
+            return entries
+        for _, row in rows.iterrows():
+            if correction_revision(str(row["abs_path"])):
+                continue
+            group, sequence = raw_row_cells(row)
+            if sequence:
+                entries.add((group, sequence))
+        return entries
+
+    def unnamed_raw_track_files(self) -> tuple[Path, ...]:
+        """Return the scanned raw tracks files whose rows name no sequence, sorted.
+
+        Their entries are listed by the converter once it reads them, so no tag or
+        selection can name one before the conversion. A promoted correction is
+        left out.
+        """
+        rows = self._raw_track_rows()
+        if rows is None:
+            return ()
+        return tuple(
+            sorted(
+                self.resolve_path(row["abs_path"])
+                for _, row in rows.iterrows()
+                if not correction_revision(str(row["abs_path"]))
+                and not raw_row_cells(row)[1]
+            )
+        )
+
+    def unnamed_raw_files_note(self, shown: int = 3) -> str:
+        """Say that scanned files name no sequence yet and must be converted first.
+
+        The sentence that a refusal of an entry appends, so that a user who
+        scanned a file holding several sequences learns why none of its entries
+        can be named. Empty when every scanned file names its sequence.
+
+        Args:
+            shown: How many files to name before ``and N more``.
+        """
+        files = self.unnamed_raw_track_files()
+        if not files:
+            return ""
+        listed = ", ".join(file.name for file in files[:shown])
+        left = len(files) - shown
+        more = f" and {left} more" if left > 0 else ""
+        many = len(files) != 1
+        return (
+            f"{len(files)} scanned tracks file{'s' if many else ''} ({listed}{more}) "
+            f"name{'' if many else 's'} no sequence before conversion. Convert "
+            f"{'them' if many else 'it'} first, and name the entries then"
+        )
 
     def _conversion_variant_ids(
         self,

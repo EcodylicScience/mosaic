@@ -62,6 +62,9 @@ from tests.helpers import (
     invoke_ok,
     labeled_run,
     make_dataset,
+    MediaClip,
+    trex_groups_dataset,
+    write_media_index,
     speed_recipe,
     write_calms21_npy,
     write_tags,
@@ -2080,6 +2083,32 @@ class TestSavingASelection:
         _ = _save(served, grouped, selection_name="g1", entries={"groups": ["g1"]})
 
         assert read_selection(grouped, "g1").entries == DAY1
+
+    def test_scanned_entries_are_saved_before_any_conversion(
+        self, tmp_path: Path
+    ) -> None:
+        scanned = trex_groups_dataset(
+            tmp_path / "scanned", {"day1": ["s1", "s2"], "day2": ["s3"]}
+        )
+        backend = LocalBackend([scanned.manifest_path], warm=False)
+        every = [("day1", "s1"), ("day1", "s2"), ("day2", "s3")]
+
+        _ = _save(backend, scanned, selection_name="all")
+        _ = _save(backend, scanned, selection_name="d1", entries={"groups": ["day1"]})
+        _ = _save(backend, scanned, selection_name="one", entries={"sequences": ["s3"]})
+
+        assert read_selection(scanned, "all").entries == every
+        assert read_selection(scanned, "d1").entries == every[:2]
+        assert read_selection(scanned, "one").entries == every[2:]
+
+    def test_a_media_only_entry_is_saved(self, tmp_path: Path) -> None:
+        ds = make_dataset(tmp_path / "media")
+        write_media_index(ds, [MediaClip(group="g", sequence="v", filename="v.mp4")])
+        backend = LocalBackend([ds.manifest_path], warm=False)
+
+        _ = _save(backend, ds, selection_name="clips", entries={"groups": ["g"]})
+
+        assert read_selection(ds, "clips").entries == [("g", "v")]
 
     def test_a_selection_of_entries_is_copied_under_the_new_name(
         self, served: LocalBackend, grouped: Dataset

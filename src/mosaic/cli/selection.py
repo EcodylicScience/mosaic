@@ -34,7 +34,6 @@ from mosaic.user_paths import user_path
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
     from mosaic.core.dataset_summary import SelectionSummary
-    from mosaic.core.scope import Scope
     from mosaic.core.selections import UnreadableSelection
 
 selection_app = typer.Typer(
@@ -91,22 +90,6 @@ def _entries_from_file(path: Path) -> list[Entry]:
     )
 
 
-def _scope_entries(dataset: Dataset, scope: Scope) -> list[Entry]:
-    """Return the entries that *scope* names, the dataset's own for a selector.
-
-    Entries a scope names are returned as named, so a save refuses one that the
-    dataset does not hold. A group or sequence selector gives the entries of the
-    dataset that it selects.
-    """
-    from mosaic.core.pipeline.inventory.scan import reportable_universe
-
-    pairs = scope.entry_pairs
-    if pairs is not None:
-        return sorted(pairs)
-    selected = scope.selecting()
-    return [entry for entry in sorted(reportable_universe(dataset)) if selected(entry)]
-
-
 @selection_app.command("save")
 def save_command(
     manifest: ManifestOption,
@@ -148,7 +131,7 @@ def save_command(
 ) -> None:
     """Save a named entry set that does not grow. Give one source of entries."""
     from mosaic.core.pipeline.error_kind import ClassifiedError
-    from mosaic.core.selections import save_selection
+    from mosaic.core.selections import save_selection, scope_entries
 
     given = [
         from_scope is not None,
@@ -172,7 +155,7 @@ def save_command(
             fail(f"Name the entries with exactly one of {_SOURCES}.")
         scope = resolve_choices(dataset, choice, None, as_json=as_json).scope
         assert scope is not None
-        entries = _scope_entries(dataset, scope)
+        entries = scope_entries(dataset, scope)
     try:
         saved = save_selection(dataset, name, entries, note)
     except ClassifiedError as error:

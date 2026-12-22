@@ -239,6 +239,7 @@ def read_sequence_tag_csv(
             msg = f"a type is declared for {name!r}, which {reason}"
             raise SequenceTagCsvInvalid(msg)
     resolve = _resolver(ds, key_form)
+    unconverted = ds.unnamed_raw_files_note()
     matched: list[tuple[int, tuple[Entry, ...], list[str]]] = []
     owner: dict[Entry, int] = {}
     for line, cells in rows:
@@ -247,7 +248,7 @@ def read_sequence_tag_csv(
         if not entries:
             findings.report(
                 "row_unmatched",
-                _unmatched_message(key_cells, line),
+                _unmatched_message(key_cells, line, unconverted),
                 path=path,
                 line=line,
             )
@@ -394,7 +395,7 @@ type _Resolve = Callable[[tuple[str, ...], int], tuple[Entry, ...]]
 
 def _resolver(ds: Dataset, form: KeyForm) -> _Resolve:
     """A function from a row's key cells and line to the entries the row names."""
-    universe = ds.recording_entries()
+    universe = ds.nameable_entries()
     if form == "recording":
         by_name = {
             recording.name: recording.members for recording in ds.recordings(universe)
@@ -430,14 +431,18 @@ def _resolver(ds: Dataset, form: KeyForm) -> _Resolve:
     return by_sequence
 
 
-def _unmatched_message(key_cells: tuple[str, ...], line: int) -> str:
+def _unmatched_message(
+    key_cells: tuple[str, ...], line: int, unconverted: str = ""
+) -> str:
+    """Why a row names no entry, with *unconverted* when scanned files name none yet."""
     if len(key_cells) == 2:
         named = entry_token(*key_cells) if key_cells[1] else ""
     else:
         named = key_cells[0]
     if not named:
         return f"line {line}: the row's key cell is empty, so it names no entry"
-    return f"line {line}: the row names no entry: {named!r}"
+    message = f"line {line}: the row names no entry: {named!r}"
+    return f"{message}. {unconverted}" if unconverted else message
 
 
 def _numeric(text: str) -> list[int | float]:
@@ -711,7 +716,7 @@ def import_sequence_tags(
         },
         findings=findings,
     )
-    table = _next_table(old, csv_tags, ds.recording_entries(), replace=replace)
+    table = _next_table(old, csv_tags, ds.nameable_entries(), replace=replace)
     started_position = _position(started)
     revision = None if started is None else started.revision
     written = False
@@ -755,7 +760,7 @@ def import_sequence_tags(
 def _next_table(
     old: TagTable | None,
     csv_tags: SequenceTagCsv,
-    recording_entries: set[Entry],
+    nameable: set[Entry],
     *,
     replace: bool,
 ) -> TagTable:
@@ -776,7 +781,7 @@ def _next_table(
     }
     kept_names = {definition.name for definition in kept}
     sequences: list[SequenceTags] = []
-    for entry in sorted(recording_entries | set(before)):
+    for entry in sorted(nameable | set(before)):
         previous = before.get(entry)
         tags: dict[str, TypedAttributeValue] = {}
         if previous is not None:
