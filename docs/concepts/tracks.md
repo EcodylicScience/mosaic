@@ -27,7 +27,11 @@ Two other spaces announce themselves in the schema's name:
   is already fused across cameras belongs to no one of them. A source that uses another
   convention is converted into this frame when it is imported, and the converter's
   parameters record the transform. A table in the world frame is not a pixel table, and
-  the media calibration (`scale-to-cm`) does not apply to it.
+  the media calibration (`scale-to-cm`) does not apply to it. A source in centimeters or
+  millimeters is scaled to meters when it is imported. Converting the values back to the
+  source unit can change the last bit of some of them, so a threshold or a bin edge that
+  falls on a value can then land on the other side. Convert the bin edges to meters
+  instead.
 
 A feature run can also leave a table in another unit than its schema declares.
 `scale-to-cm` with `mode="convert"` returns centimeters under the names `X` and `Y`,

@@ -36,6 +36,7 @@ from pydantic import ValidationError
 from mosaic.core.pipeline.writers import write_parquet_atomic
 from mosaic.core.track_converter import (
     EntryHints,
+    FrameRateUnknownError,
     TrackConvertParams,
     merge_on_column_union,
 )
@@ -641,7 +642,7 @@ def test_the_refusal_names_all_three_routes(tmp_path: Path) -> None:
         _ = _convert(path)
 
     message = str(excinfo.value)
-    assert "re-export" in message.lower()
+    assert "re-export" in message.lower().lower()
     assert "trex_npz_scaled" in message
     assert "trex_npz_cm" in message
 
@@ -973,3 +974,113 @@ def test_individuals_timed_at_different_rates_refuse() -> None:
 def test_retiming_needs_trex_rate_as_well() -> None:
     frame = pd.DataFrame({"frame": [0, 1], "time": [0.0, 1 / 29], "VX": [1.0, 2.0]})
     assert retime_to_measured_rate(frame, _MEASURED_RATE) is frame
+
+
+# --- a file with no usable frame rate -----------------------------------------
+#
+# An export times itself by a `time` array, or by `frame_rate` when it has none.
+# A file with neither is not timed by frame numbers, which would read it as one
+# frame per second: it is refused unless the caller knows the rate.
+
+
+def _converter_and_params(
+    src_format: str,
+) -> tuple[TrexNpzConverter, TrackConvertParams]:
+    if src_format == TrexNpzScaledConverter.src_format:
+        return TrexNpzScaledConverter(), TrexScaledNpzParams(cm_per_pixel=1.0)
+    converter = (
+        TrexNpzCmConverter()
+        if src_format == TrexNpzCmConverter.src_format
+        else TrexNpzConverter()
+    )
+    return converter, TrackConvertParams()
+
+
+_ALL_THREE = [
+    TrexNpzConverter.src_format,
+    TrexNpzCmConverter.src_format,
+    TrexNpzScaledConverter.src_format,
+]
+
+
+def _write_without_time(
+    path: Path, *, frame_rate: float | None, n: int = 6, keep_time: bool = False
+) -> None:
+    """Write an export that has no ``time`` and records *frame_rate*, or none."""
+    columns: dict[str, np.ndarray] = {}
+    if frame_rate is not None:
+        columns[FRAME_RATE_COLUMN] = np.array([frame_rate])
+    write_trex_npz(path, n=n, columns=columns, omit=() if keep_time else ("time",))
+
+
+def _convert_with(src_format: str, path: Path, fps: float | None) -> pd.DataFrame:
+    converter, params = _converter_and_params(src_format)
+    return converter.convert(path, params, EntryHints(sequence="seq", fps=fps))
+
+
+@pytest.mark.parametrize("src_format", _ALL_THREE)
+def test_a_file_with_no_time_and_no_rate_is_refused(
+    tmp_path: Path, src_format: str
+) -> None:
+    path = tmp_path / "seq_fish0.npz"
+    _write_without_time(path, frame_rate=None)
+
+    with pytest.raises(FrameRateUnknownError, match="seq_fish0.npz") as error:
+        _ = _convert_with(src_format, path, None)
+
+    message = str(error.value)
+    assert "re-export" in message.lower()
+    assert FRAME_RATE_COLUMN in message
+
+
+@pytest.mark.parametrize("src_format", _ALL_THREE)
+@pytest.mark.parametrize("recorded", [0.0, -30.0, float("nan"), float("inf")])
+def test_a_rate_that_is_not_positive_and_finite_counts_as_missing(
+    tmp_path: Path, src_format: str, recorded: float
+) -> None:
+    path = tmp_path / "seq_fish0.npz"
+    _write_without_time(path, frame_rate=recorded)
+
+    with pytest.raises(FrameRateUnknownError, match="seq_fish0.npz"):
+        _ = _convert_with(src_format, path, None)
+
+
+@pytest.mark.parametrize("src_format", _ALL_THREE)
+@pytest.mark.parametrize("recorded", [None, 0.0, float("nan")])
+def test_a_given_rate_times_a_file_that_records_none(
+    tmp_path: Path, src_format: str, recorded: float | None
+) -> None:
+    path = tmp_path / "seq_fish0.npz"
+    _write_without_time(path, frame_rate=recorded)
+
+    out = _convert_with(src_format, path, 30.0)
+
+    frames = out["frame"].to_numpy(dtype=float)
+    assert out["time"].to_numpy() == pytest.approx(frames / 30.0)
+
+
+@pytest.mark.parametrize("src_format", _ALL_THREE)
+def test_a_recorded_rate_times_a_file_with_no_time(
+    tmp_path: Path, src_format: str
+) -> None:
+    path = tmp_path / "seq_fish0.npz"
+    _write_without_time(path, frame_rate=25.0)
+
+    out = _convert_with(src_format, path, None)
+
+    frames = out["frame"].to_numpy(dtype=float)
+    assert out["time"].to_numpy() == pytest.approx(frames / 25.0)
+
+
+@pytest.mark.parametrize("src_format", _ALL_THREE)
+@pytest.mark.parametrize("recorded", [None, 0.0])
+def test_a_time_array_needs_no_rate(
+    tmp_path: Path, src_format: str, recorded: float | None
+) -> None:
+    path = tmp_path / "seq_fish0.npz"
+    _write_without_time(path, frame_rate=recorded, keep_time=True)
+
+    out = _convert_with(src_format, path, None)
+
+    frames = out["frame"].to_numpy(dtype=float)
+    assert out["time"].to_numpy() == pytest.approx(frames / 30.0)

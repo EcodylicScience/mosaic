@@ -46,6 +46,14 @@ column is computed against that ``time``. When the caller knows the measured
 rate of the media TRex read (``EntryHints.fps``), :class:`TrexNpzConverter`
 retimes the table at that rate (:func:`retime_to_measured_rate`). Without one,
 TRex's timing is kept, because no other rate is known.
+
+**A file that records no timing is refused.** An old or hand-built export can
+carry neither a ``time`` array nor a positive ``frame_rate``. Timing its frames
+by their numbers would read the video as one frame per second and divide every
+speed by the real rate, so all three converters raise
+:class:`~mosaic.core.track_converter.FrameRateUnknownError` for it, unless the
+caller gives the measured rate of the media (``EntryHints.fps``), which then
+times it.
 """
 
 from __future__ import annotations
@@ -62,6 +70,7 @@ from mosaic.core.track_library.helpers import column_array, column_names
 from mosaic.core.track_library.safe_load import check_npz
 from mosaic.core.track_converter import (
     EntryHints,
+    FrameRateUnknownError,
     TrackConverter,
     TrackConvertParams,
     register_track_converter,
@@ -663,15 +672,27 @@ def retime_to_measured_rate(frame: pd.DataFrame, fps: float | None) -> pd.DataFr
     return out
 
 
-def load_npz_to_df(filepath: Path) -> pd.DataFrame:
+def load_npz_to_df(filepath: Path, fps: float | None = None) -> pd.DataFrame:
     """
     Flatten a TRex-like NPZ (per-id) into a DataFrame, robust to arrays with
     slightly different lengths in the same file. We pick the most common length
     across arrays as the target 'n', and truncate longer arrays to fit.
 
+    ``time`` is the file's own ``time`` array. A file without one is timed by its
+    recorded ``frame_rate``, else by *fps*. A frame number is not a time, so a
+    file that gives none of the three has no timing to read.
+
+    Args:
+        filepath: The export to read.
+        fps: The measured rate of the media TRex read, which times a file that
+            has neither a ``time`` array nor a positive, finite ``frame_rate``.
+            ``EntryHints.fps`` is already positive and finite when it is set.
+
     Raises:
         UnsafeRawFileError: If the file fails `check_npz`, which it must pass
             before any of its data is read.
+        FrameRateUnknownError: If the file has no ``time`` array and no usable
+            ``frame_rate``, and *fps* is ``None``.
     """
     check_npz(filepath)
     with np.load(filepath, allow_pickle=False) as data:
@@ -759,12 +780,24 @@ def load_npz_to_df(filepath: Path) -> pd.DataFrame:
         if "frame" not in df.columns:
             df["frame"] = np.arange(len(df), dtype=int)
         if "time" not in df.columns:
-            if FRAME_RATE_COLUMN in data.files:
-                fr = float(np.array(data[FRAME_RATE_COLUMN]).ravel()[0])
-                fr = fr if fr > 0 else 1.0
-                df["time"] = df["frame"] / fr
-            else:
-                df["time"] = df["frame"].astype(float)
+            recorded = (
+                np.array(data[FRAME_RATE_COLUMN]).ravel()
+                if FRAME_RATE_COLUMN in data.files
+                else np.array([])
+            )
+            stated = float(recorded[0]) if recorded.size else math.nan
+            rate = stated if math.isfinite(stated) and stated > 0.0 else fps
+            if rate is None:
+                raise FrameRateUnknownError(
+                    f"Cannot time {filepath}: it has no `time` array and records no "
+                    f"positive `{FRAME_RATE_COLUMN}`, so its frames have no rate to "
+                    "be timed by, and reading frame numbers as seconds would divide "
+                    "every speed by the real frame rate. Re-export it from its "
+                    ".results with a current TRex, which writes both. Or add a "
+                    f"`{FRAME_RATE_COLUMN}` array holding the rate of the video "
+                    "TRex read."
+                )
+            df["time"] = df["frame"] / rate
 
         # The bounds are an off-axis array, so they never became columns above.
         # Read here, once `frame` is settled, into the per-row key that replaces
@@ -859,7 +892,7 @@ class TrexNpzConverter(TrackConverter[TrackConvertParams]):
     def convert(
         self, path: Path, params: TrackConvertParams, hints: EntryHints
     ) -> pd.DataFrame:
-        df = load_npz_to_df(path)
+        df = load_npz_to_df(path, hints.fps)
         cm_per_pixel = calibration_from_frame(df)
         if cm_per_pixel is None:
             raise MissingTrexCalibrationError(
@@ -920,7 +953,7 @@ class TrexNpzCmConverter(TrexNpzConverter):
     def convert(
         self, path: Path, params: TrackConvertParams, hints: EntryHints
     ) -> pd.DataFrame:
-        df = load_npz_to_df(path)
+        df = load_npz_to_df(path, hints.fps)
         df = name_the_body_centre(df, source=path)
         df["group"] = hints.group
         df["sequence"] = hints.sequence or self.sequence_from_stem(path.stem)
@@ -1004,7 +1037,7 @@ class TrexNpzScaledConverter(TrexNpzConverter):
                 f"needs {TrexScaledNpzParams.__name__} with cm_per_pixel set; got "
                 f"{type(params).__name__}."
             )
-        df = load_npz_to_df(path)
+        df = load_npz_to_df(path, hints.fps)
         recorded = calibration_from_frame(df)
         stated = float(params.cm_per_pixel)
         if recorded is not None and not math.isclose(recorded, stated, rel_tol=1e-9):

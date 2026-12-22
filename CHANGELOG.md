@@ -8,6 +8,24 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: a TRex file with no frame rate is refused, and the meters of 3D tables
+
+No run id moves and no golden line changes. No converter changes `version` or `Params`.
+
+- Refused: a TRex `.npz` with no `time` array and no positive, finite `frame_rate`, by
+  `trex_npz`, `trex_npz_scaled` and `trex_npz_cm`, with `FrameRateUnknownError` naming the
+  file. They timed it by its frame numbers before, which reads the video as one frame per
+  second and divides every speed by the real rate. A `frame_rate` of 0, a negative one,
+  `NaN` and `inf` count as missing, where 0 and a negative rate were read as 1 before. A
+  caller that passes the media's measured rate (`EntryHints.fps`, which the `trex` tracker
+  does) times such a file at it. A file with a `time` array, or with a positive
+  `frame_rate`, converts as before, and so does every table written today. A table that
+  was converted from a file with neither at 1 fps stays on disk under its id until its
+  `.npz` is re-exported from TRex, or given a `frame_rate` array, and converted again.
+- Documented: a 3D table is in meters, a source in centimeters or millimeters is scaled
+  to meters on import, and converting the values back can change the last bit of some of
+  them. Convert bin edges to meters instead.
+
 ## 0.31.0: expected entries, claim liveness, verified reads and the output fence, working defaults up to tracking, a prediction's image size, the media scale and table digests, and worker counts within a CPU quota
 
 ### Expected entries, claim liveness, verified reads and the output fence

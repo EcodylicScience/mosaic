@@ -464,7 +464,10 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
 - A 3D table (`mosaic_world_v1`, from the `zebrafish_3d_workflow_csv`,
   `zebrafish_3d_workflow_h5`, `sdannce_mat` and `synthetic_3d` converters) is in
   **meters** in a right-handed world frame with +Z up, and `Z` is the body center's
-  height. The media calibration does not apply to it. Run `pose-egocentric` (keypoints
+  height. The media calibration does not apply to it. A source in centimeters or
+  millimeters is scaled to meters on import, and converting values back to the source
+  unit can change the last bit of some of them, so convert bin edges to meters instead.
+  Run `pose-egocentric` (keypoints
   in each animal's body frame, in 3D here), `pair-world` (distance, bearing and elevation
   between animals, in float64), `keypoint-kinematics` (per-keypoint speeds in m/s),
   `pair-posedistance-pca` with `dimensions: 3` and `body-length` with `dimensions: 3`
@@ -708,6 +711,10 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
 - Read raw `.h264` streams (Raspberry Pi) only through mosaic, which measures their
   frame count. Other readers misjudge a bare stream.
 - Run `mosaic upgrade-tracks` on TRex tables an older mosaic wrote in centimeters.
+- A TRex `.npz` with neither a `time` array nor a positive `frame_rate` is refused by
+  `trex_npz`, `trex_npz_scaled` and `trex_npz_cm` with `FrameRateUnknownError`. Re-export
+  it from its `.results` with a current TRex, or add a `frame_rate` array holding the
+  rate of the video TRex read.
 - TRex tables an older mosaic tracked are timed at TRex's whole-number frame rate, not
   the media's measured one. Run `mosaic track trex` again with the same `--set`
   values. It tracks from the cached conversion and publishes a retimed table under a

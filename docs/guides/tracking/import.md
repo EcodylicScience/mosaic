@@ -173,7 +173,7 @@ fixes which schema the output carries.
 
 | `--src-format` | Reads | Emits |
 | --- | --- | --- |
-| `trex_npz` | TRex per-individual `.npz` that records `cm_per_pixel` (TRex 2.0.0 and later) | `trex_v2` |
+| `trex_npz` | TRex per-individual `.npz` that records `cm_per_pixel` (TRex 2.0.0 and later). An export with neither a `time` array nor a positive `frame_rate` is refused, because it has no rate to time its frames by. The three `trex_npz` formats refuse it alike | `trex_v2` |
 | `trex_npz_scaled` | The same export from before TRex recorded that factor, with the factor supplied | `trex_v2` |
 | `trex_npz_cm` | The same export where the factor is not recoverable, kept in centimeters | `mosaic_cm_v1` |
 | `sleap_analysis_h5` | SLEAP HDF5 from `sleap-convert --format analysis` | `mosaic_v1` |
