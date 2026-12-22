@@ -7208,15 +7208,16 @@ class Dataset:
         variants_skipped = walk.variants_skipped
         skipped_listed = walk.skipped_listed
 
-        if log is not None:
-            for listed_path in skipped_listed:
-                log.report(
-                    "listed_file_skipped",
-                    f"{listed_path} is listed but skipped (a resource fork, a "
-                    "tracker's generated file, a media variant or a file inside "
-                    "an imgstore), so it is not indexed",
-                    path=listed_path,
-                )
+        for listed_path in skipped_listed:
+            message = (
+                f"{listed_path} is listed but skipped (a resource fork, a "
+                "tracker's generated file, a media variant or a file inside "
+                "an imgstore), so it is not indexed"
+            )
+            if log is None:
+                print(f"[WARN] {message}", file=sys.stderr)
+            else:
+                log.report("listed_file_skipped", message, path=listed_path)
 
         if tracking_skipped:
             print(
@@ -7593,7 +7594,7 @@ class Dataset:
         # every row an unknown-order prior, which sorts by *name* -- so scanning
         # a corpus whose order came from an arranged write silently permuted it,
         # and the media composition hash computed from that order moved with no
-        # content change. The lookup key is (group, sequence, basename) and a
+        # content change. The lookup key is (group, sequence, path) and a
         # rescan re-derives the same (group, sequence) for the same file, so the
         # keys match. They miss legitimately when the tracks keymap changed
         # between scans and a file's sequence name moved with it: the prior order
@@ -7611,7 +7612,7 @@ class Dataset:
 
         def merge(base: pd.DataFrame) -> IndexBuild[_MediaMerge]:
             committed = index_records(base)
-            prior_order = build_prior_order(committed)
+            prior_order = build_prior_order(committed, resolve=self._media_file_path)
             preserved: list[dict[str, object]] = [
                 dict(row) for row in committed if not self._row_claimed(row, claim)
             ]
@@ -7647,7 +7648,12 @@ class Dataset:
                 for row in merged
                 if (str(row.get("group", "")), str(row.get("sequence", ""))) in touched
             ]
-            densify_video_order(in_scope, session_positions={}, prior_order=prior_order)
+            densify_video_order(
+                in_scope,
+                session_positions={},
+                prior_order=prior_order,
+                resolve=self._media_file_path,
+            )
             frame = frame_from_rows(merged)
             return IndexBuild(
                 media_index_frame(frame), _MediaMerge(merged, frame, undivided)
@@ -8389,7 +8395,8 @@ class Dataset:
         declared: dict[tuple[str, MediaDivision], list[ProbedEntry]] = {}
         for scope in scopes:
             division = scope.division
-            if division is None:
+            # A scope with a division names a directory, never files.
+            if division is None or scope.directory is None:
                 continue
             if scope.sequence:
                 msg = (
@@ -8440,6 +8447,74 @@ class Dataset:
             assignment_source="assigned",
         )
 
+    def _checked_scope_files(
+        self,
+        scopes: Sequence[MediaIndexScope],
+        *,
+        exts: set[str],
+        recursive: bool,
+    ) -> list[Path]:
+        """The resolved files that *scopes* list, refused before anything is read.
+
+        A scope directory's media is walked, without probing, only when some
+        scope lists files, to find a file that both take.
+
+        Raises:
+            ValueError: As :meth:`write_media_index` raises it for its scopes.
+        """
+        from .media.imgstore_io import is_imgstore
+
+        listed: dict[Path, MediaIndexScope] = {}
+        for scope in scopes:
+            if scope.directory is not None:
+                if user_path(scope.directory).is_file():
+                    message = (
+                        f"the directory {scope.directory} of a media scope is "
+                        "a file; list it in files"
+                    )
+                    raise ValueError(message)
+                continue
+            names: dict[str, Path] = {}
+            for given in scope.files:
+                path = user_path(given)
+                if not path.exists():
+                    message = f"the listed file {given} does not exist"
+                    raise ValueError(message)
+                if path.is_dir() and not is_imgstore(path):
+                    message = f"{given} is listed but is not a media file or imgstore"
+                    raise ValueError(message)
+                resolved = path.resolve()
+                if resolved in listed:
+                    message = f"{given} is listed twice by the media scopes"
+                    raise ValueError(message)
+                listed[resolved] = scope
+                if path.name in names:
+                    message = (
+                        f"{names[path.name]} and {path} of one scope share the "
+                        f"basename {path.name!r}; give each folder a scope of its own"
+                    )
+                    raise ValueError(message)
+                names[path.name] = path
+        if not listed:
+            return []
+        for scope in scopes:
+            if scope.directory is None:
+                continue
+            walk = self._walk_media([user_path(scope.directory)], exts, recursive)
+            taken = [path for path, _ in walk.candidates]
+            for path in [*taken, *walk.imgstore_dirs]:
+                if path.resolve() in listed:
+                    message = (
+                        f"{path} is listed twice: by a file list and under the "
+                        f"scope directory {scope.directory}"
+                    )
+                    raise ValueError(message)
+        return list(listed)
+
+    def _media_file_path(self, stored: str) -> Path:
+        """The resolved file that a media row's stored ``abs_path`` names."""
+        return self.resolve_path(stored).resolve()
+
     def write_media_index(
         self,
         scopes: Iterable[MediaIndexScope],
@@ -8453,22 +8528,28 @@ class Dataset:
 
         The assignment-driven counterpart to :meth:`index_media`: rather than
         deriving each file's (group, sequence) from the track keymap, the caller
-        passes one :class:`MediaIndexScope` per affected (group, sequence) -- its
-        media_raw subdir, the explicit identity, and this session's arranged
-        order. Every file found under a scope directory is (re)probed and given
-        that scope's identity; ``video_order`` is densified per
-        (group, sequence, camera) as "existing videos first by prior order, then
-        this session's videos by arranged position", **over the passed scopes'
-        sequences only**; every index row not under any scope directory (other
+        passes :class:`MediaIndexScope` objects, each with its media, the
+        explicit identity, and this session's arranged order. A scope names a
+        directory or lists files, and one call takes both kinds. Every file
+        found under a scope directory, and every listed file, is given that
+        scope's identity; a file with facts is not probed, and an unchanged one
+        keeps the facts of its row. A listed file is taken whatever its
+        extension, and one that does not decode is skipped with a warning.
+        ``video_order`` is densified per (group, sequence, camera) as "existing
+        videos first by prior order, then this session's videos by arranged
+        position", **over the passed scopes' sequences only**; every index row
+        that is neither under a scope directory nor of a listed file (other
         sequences, external ``abs_path`` values) is preserved verbatim, order
         cell included; and the file is written atomically with root-relative
-        ``abs_path``. This is the single entry point the API's
-        upload finalize calls -- the API owns none of these semantics itself.
+        ``abs_path`` for a file inside the dataset. This is the single entry
+        point the API's upload finalize calls -- the API owns none of these
+        semantics itself.
 
         Overlapping scope directories are caller error, as they are for
-        :meth:`write_tracks_raw_index`: a file scanned by two scopes is written
-        once, first occurrence winning, and the collision is reported to stderr.
-        The return carries the written index path and any
+        :meth:`write_tracks_raw_index`: a file scanned by two directory scopes
+        is written once, first occurrence winning, and the collision is reported
+        to stderr. A file list is exact, so a listed file that another scope
+        takes too is refused. The return carries the written index path and any
         :class:`MediaIndexDisagreement`s -- files whose stored uuid differed from
         the injected one, reported not raised.
 
@@ -8495,6 +8576,10 @@ class Dataset:
         declared continuous after it.
 
         Raises:
+            ValueError: If a listed file does not exist or is a directory other
+                than an imgstore, if two scopes take one listed file, if two
+                files of one scope's list share a basename, or if a scope's
+                ``directory`` is a file. Nothing is probed or written.
             StoreGroupingError: If a scope holds unsynchronized imgstores of
                 distinct non-empty ``camera_serial`` values.
             DivisionRefused: If a division scope's store cannot be divided, each
@@ -8504,7 +8589,12 @@ class Dataset:
         index_path = media_root / index_filename
         exts = {e.lower() if e.startswith(".") else f".{e.lower()}" for e in extensions}
         scope_list = list(scopes)
-        scope_dirs = [scope.directory.resolve() for scope in scope_list]
+        listed = self._checked_scope_files(scope_list, exts=exts, recursive=recursive)
+        # What this write replaces: the rows under the scope directories and the
+        # rows of the listed files.
+        claim = ScanClaim.over_directories(
+            scope.directory for scope in scope_list if scope.directory is not None
+        ) | ScanClaim.over_files(listed)
         division_scopes = [scope for scope in scope_list if scope.division is not None]
 
         # --- Probe phase: expensive, read-only, and deliberately unlocked. ---
@@ -8537,7 +8627,7 @@ class Dataset:
         prior_row_by_key: dict[MediaRowKey, dict[str, str]] = {}
         cached_facts_by_key: dict[MediaRowKey, MediaFacts] = {}
         for row in existing:
-            if not self._row_under_dirs(row, scope_dirs):
+            if not self._row_claimed(row, claim):
                 continue
             stored = read_link_cell(row, "abs_path")
             if not stored:
@@ -8552,8 +8642,8 @@ class Dataset:
         disagreements: list[MediaIndexDisagreement] = []
         drift: list[MediaDrift] = []
 
-        # Probe each scope directory and assign its explicit identity; collect
-        # this session's arranged positions keyed (group, sequence, basename).
+        # Probe each scope's media and assign its explicit identity; collect this
+        # session's arranged positions keyed (group, sequence, path).
         divided = (
             self._divide_scopes(
                 division_scopes,
@@ -8573,7 +8663,7 @@ class Dataset:
             group_safe = to_safe_name(scope.group) if scope.group else ""
             sequence_safe = to_safe_name(scope.sequence)
             entries = self._probe_dir_rows(
-                [scope.directory],
+                scope.files if scope.directory is None else [scope.directory],
                 exts,
                 recursive,
                 scope.facts_by_name,
@@ -8644,8 +8734,13 @@ class Dataset:
                         assignment_source="assigned",
                     )
                 )
-            for name, position in scope.order_by_name.items():
-                session_positions[(scope.group, scope.sequence, name)] = position
+                position = scope.order_by_name.get(entry.path.name)
+                if position is not None:
+                    # Through the stored form, so the key is the one the row's
+                    # abs_path gives at densification.
+                    path = self._media_file_path(self.relative_to_root(entry.path))
+                    key = (scope.group, scope.sequence, str(path))
+                    session_positions[key] = position
 
         # Overlapping scope directories are caller error, and the sibling
         # write_tracks_raw_index already says so and dedupes on abs_path. Media
@@ -8653,7 +8748,7 @@ class Dataset:
         # sequence names -- which puts one video uid into two sequences' media
         # compositions, or twice into one.
         #
-        # Fresh-vs-fresh only: _row_under_dirs already guarantees preserved and
+        # Fresh-vs-fresh only: the claim already guarantees preserved and
         # fresh are disjoint by resolved path, and a blanket dedup across both
         # would drop a legitimately duplicated external row. Reported rather than
         # silently collapsed, because nothing else tells the caller its scopes
@@ -8679,11 +8774,11 @@ class Dataset:
 
         def merge(base: pd.DataFrame) -> IndexBuild[_MediaMerge]:
             committed = index_records(base)
-            prior_order = build_prior_order(committed)
+            prior_order = build_prior_order(committed, resolve=self._media_file_path)
             preserved = [
                 row
                 for row in committed
-                if not self._row_under_dirs(row, scope_dirs)
+                if not self._row_claimed(row, claim)
                 and not self._row_on_paths(row, divided.paths)
             ]
             # The steps below edit rows in place, so each call starts from copies.
@@ -8712,7 +8807,7 @@ class Dataset:
             #
             # The partition key is membership in *touched*, not
             # preserved-vs-fresh: a preserved row can belong to a touched
-            # sequence when its ``abs_path`` lives outside the scope directory,
+            # sequence when no scope claims its ``abs_path``,
             # and leaving it out would collide its order with the fresh rows.
             # ``densify_video_order`` mutates in place and its return is
             # discarded, so *merged* keeps its construction order and the file's
@@ -8734,6 +8829,7 @@ class Dataset:
                 in_scope,
                 session_positions=session_positions,
                 prior_order=prior_order,
+                resolve=self._media_file_path,
             )
             frame = frame_from_rows(merged)
             return IndexBuild(
@@ -10124,14 +10220,6 @@ class Dataset:
                 key = dataclasses.replace(media_row_key(row), abs_path=str(resolved))
                 cached[key] = facts
         return cached
-
-    def _row_under_dirs(self, row: Mapping[str, object], dirs: list[Path]) -> bool:
-        """True if *row*'s resolved ``abs_path`` lives under any of *dirs*.
-
-        The directory case of :meth:`_row_claimed`, kept for the assignment-driven
-        writers, which are always given scope directories rather than a claim.
-        """
-        return self._row_claimed(row, ScanClaim.over_directories(dirs))
 
     def _resolve_declared_path(self, path: str) -> Path:
         """A declared path as an absolute one, creating nothing and requiring nothing to exist."""

@@ -14,6 +14,7 @@ import pytest
 
 from mosaic.core.dataset import Dataset
 from mosaic.core.media.rearrange import Arrangement, rearrange_media
+from mosaic.core.pipeline.media_index import MediaIndexScope
 
 from tests.helpers import (
     CropLike,
@@ -21,6 +22,7 @@ from tests.helpers import (
     add_media_sequence,
     copy_of,
     make_dataset,
+    write_mpeg4_mp4,
 )
 
 
@@ -166,7 +168,7 @@ def test_a_reorder_on_a_copy_is_blocked_by_its_sources_labels(
 
 
 @pytest.mark.usefixtures("requires_ffmpeg")
-class TestTheScopeRefusal:
+class TestTheSharedFileRefusal:
     """Not a block: no force flag should be able to merge two sequences."""
 
     def test_a_shared_directory_refuses(
@@ -274,3 +276,111 @@ class TestTheReadabilityRule:
         report = rearrange_media(ds, [_reverse(ds)], apply=True)
 
         assert report.applied and not report.blocked
+
+
+def _clips(folder: Path, *names: str) -> tuple[Path, ...]:
+    paths = tuple(folder / name for name in names)
+    for path in paths:
+        write_mpeg4_mp4(path, shade="from-name")
+    return paths
+
+
+def _index(ds: Dataset, sequence: str, *files: Path, camera: str = "") -> None:
+    order = {path.name: position for position, path in enumerate(files)}
+    _ = ds.write_media_index(
+        [
+            MediaIndexScope(
+                files=files,
+                group="",
+                sequence=sequence,
+                order_by_name=order,
+                camera=camera,
+            )
+        ]
+    )
+
+
+def _rows_of(ds: Dataset, sequence: str) -> list[dict[str, str]]:
+    return [row for row in ds.read_media_index() if row["sequence"] == sequence]
+
+
+@pytest.mark.usefixtures("requires_ffmpeg")
+class TestTheSequencesOwnFiles:
+    """A reorder writes the rows of the files that the sequence's rows name."""
+
+    @pytest.fixture
+    def ds(self, tmp_path: Path) -> Dataset:
+        return make_dataset(tmp_path.resolve())
+
+    def test_a_folder_shared_with_another_sequence(self, ds: Dataset) -> None:
+        folder = ds.get_root("media_raw") / "flat"
+        a, b, c = _clips(folder, "a.mp4", "b.mp4", "c.mp4")
+        _index(ds, "seq_a", a, b)
+        _index(ds, "seq_b", c)
+        other = _rows_of(ds, "seq_b")
+
+        report = rearrange_media(ds, [_reverse(ds)], apply=True)
+
+        assert report.applied
+        assert _order(ds) == ["b.mp4", "a.mp4"]
+        assert _rows_of(ds, "seq_b") == other
+
+    def test_clips_directly_in_the_media_root(self, ds: Dataset) -> None:
+        root = ds.get_root("media_raw")
+        a, b = _clips(root, "a.mp4", "b.mp4")
+        (theirs,) = _clips(root / "seq_b", "c.mp4")
+        _ = _clips(root / "seq_b", "unindexed.mp4")
+        _ = _clips(root, "stray.mp4")
+        _index(ds, "seq_a", a, b)
+        _index(ds, "seq_b", theirs)
+        other = _rows_of(ds, "seq_b")
+
+        _ = rearrange_media(ds, [_reverse(ds)], apply=True)
+
+        assert _order(ds) == ["b.mp4", "a.mp4"]
+        assert _rows_of(ds, "seq_b") == other
+        assert len(ds.read_media_index()) == 3
+
+    def test_clips_of_another_extension_stay_indexed(self, ds: Dataset) -> None:
+        a, b = _clips(ds.get_root("media_raw") / "seq_a", "a.mov", "b.mov")
+        _index(ds, "seq_a", a, b)
+
+        _ = rearrange_media(
+            ds,
+            [Arrangement("", "seq_a", {"b.mov": 0, "a.mov": 1})],
+            apply=True,
+        )
+
+        assert _order(ds) == ["b.mov", "a.mov"]
+
+    def test_a_sequence_spanning_folders(self, ds: Dataset) -> None:
+        root = ds.get_root("media_raw")
+        (a,) = _clips(root / "day1", "a.mp4")
+        (b,) = _clips(root / "day2", "b.mp4")
+        _index(ds, "seq_a", a)
+        _ = ds.write_media_index(
+            [
+                MediaIndexScope(
+                    files=(b,),
+                    group="",
+                    sequence="seq_a",
+                    order_by_name={"b.mp4": 1},
+                )
+            ]
+        )
+        assert _order(ds) == ["a.mp4", "b.mp4"]
+
+        _ = rearrange_media(ds, [_reverse(ds)], apply=True)
+
+        assert _order(ds) == ["b.mp4", "a.mp4"]
+
+    def test_each_file_keeps_its_camera(self, ds: Dataset) -> None:
+        folder = ds.get_root("media_raw") / "flat"
+        a, b = _clips(folder, "a.mp4", "b.mp4")
+        _index(ds, "seq_a", a, camera="L")
+        _index(ds, "seq_a", b, camera="R")
+
+        _ = rearrange_media(ds, [_reverse(ds)], apply=True)
+
+        cameras = {row["name"]: row["camera"] for row in _rows_of(ds, "seq_a")}
+        assert cameras == {"a.mp4": "L", "b.mp4": "R"}

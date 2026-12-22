@@ -13,14 +13,10 @@ enumeration over the same arrangement, which is what P4's enumerate-twice asks
 for: the second pass happens inside the lock ``write_media_index`` already
 takes.
 
-**Both endpoints are constructed here, never accepted from a caller.**
-``MediaIndexScope`` names a *directory*, and ``write_media_index`` preserves
-verbatim every row not under a passed scope -- so a cross-sequence move that
-passed only the destination would leave the source holding a row pointing at a
-file that is gone and a hole in its order. The one production caller builds its
-scopes from imported paths, which is right for an upload and silently wrong for
-a move. Building them here is how the requirement is enforced rather than
-documented.
+**The scopes are constructed here, never accepted from a caller.** Each lists
+the files that the sequence's own rows name, one scope per folder and camera, so
+the write replaces those rows alone: no other sequence's file in a shared folder,
+no unindexed file, and no clip left out for its extension.
 
 **What blocks, and what does not.** A block is a refusal a caller can override
 with ``force``; the two that exist are the ones where proceeding silently
@@ -37,10 +33,9 @@ destroys something no recipe can rebuild:
   block: refusing there would strand it, and reordering may be exactly how a
   user fixes it.
 
-A scope directory holding another sequence's files is a hard refusal rather
-than a block, because ``write_media_index`` would assign *every* file under it
-to the scope's identity -- merging two sequences into one, which no force flag
-should be able to ask for by accident.
+A file that rows of two sequences both name is a hard refusal rather than a
+block, because a write of that file replaces both rows -- dropping one
+sequence's, which no force flag should be able to ask for by accident.
 """
 
 from __future__ import annotations
@@ -123,11 +118,11 @@ def rearrange_media(
     block unless *force*.
 
     Raises:
-        ValueError: When a sequence's clips do not share a directory, or share
-            one with another sequence's. ``write_media_index`` assigns every file
-            under a scope to that scope's identity, so proceeding would merge two
-            sequences -- a hard refusal rather than a block, because no caller
-            should be able to ask for it by accident.
+        ValueError: When a sequence has no media rows, or names a file that
+            another sequence's rows name too. A write of that file would drop
+            the other row, so this is a hard refusal rather than a block. An
+            applied reorder of a sequence with a file that no longer exists
+            raises as ``write_media_index`` does.
     """
     proposed = tuple(arrangements)
     if not proposed:
@@ -136,7 +131,7 @@ def rearrange_media(
         )
 
     rows = ds.read_media_index(index_filename)
-    scopes = [_scope_for(ds, rows, item) for item in proposed]
+    scopes = [scope for item in proposed for scope in _scopes_for(ds, rows, item)]
 
     uniformity = _readability_regressions(ds, proposed, index_filename)
     reached = _reached(ds, proposed)
@@ -179,58 +174,51 @@ def _reached(ds: Dataset, proposed: Sequence[Arrangement]) -> pd.DataFrame:
     return reached_by(ds, [item.entry for item in proposed], "media_raw")
 
 
-def _scope_for(
+def _scopes_for(
     ds: Dataset, rows: Sequence[Mapping[str, str]], item: Arrangement
-) -> MediaIndexScope:
-    """The scope this sequence's rearrangement needs, built rather than accepted."""
-    directory = _sequence_directory(ds, rows, item)
-    return MediaIndexScope(
-        directory=directory,
-        group=item.group,
-        sequence=item.sequence,
-        order_by_name=dict(item.order_by_name),
-    )
+) -> list[MediaIndexScope]:
+    """The scopes this sequence's rearrangement needs, built rather than accepted.
 
-
-def _sequence_directory(
-    ds: Dataset, rows: Sequence[Mapping[str, str]], item: Arrangement
-) -> Path:
-    """Where this sequence's clips live, refusing anything a scope would merge."""
-    mine = [
-        row
-        for row in rows
-        if (str(row.get("group", "")), str(row.get("sequence", ""))) == item.entry
+    One file-list scope per folder of the sequence's files, so two files that
+    share a basename fall in different scopes, and per camera, so each file
+    keeps its camera.
+    """
+    named = [
+        ((str(row.get("group", "")), str(row.get("sequence", ""))), row) for row in rows
     ]
+    mine = {
+        ds.resolve_path(str(row["abs_path"])).resolve(): str(row.get("camera", ""))
+        for entry, row in named
+        if entry == item.entry
+    }
     if not mine:
         message = f"no media rows for {item.entry!r}; nothing to rearrange"
         raise ValueError(message)
 
-    parents = {ds.resolve_path(str(row["abs_path"])).parent for row in mine}
-    if len(parents) != 1:
-        listed = ", ".join(sorted(str(parent) for parent in parents))
-        message = (
-            f"{item.entry!r} spans {len(parents)} directories ({listed}); a scope "
-            f"names one directory and would assign every file under it to this "
-            f"sequence"
-        )
-        raise ValueError(message)
-    directory = parents.pop()
+    for entry, row in named:
+        if entry == item.entry:
+            continue
+        path = ds.resolve_path(str(row["abs_path"])).resolve()
+        if path in mine:
+            message = (
+                f"{path} also holds media for {entry!r}; rearranging "
+                f"{item.entry!r} would replace that row too"
+            )
+            raise ValueError(message)
 
-    intruders = sorted(
-        {
-            (str(row.get("group", "")), str(row.get("sequence", "")))
-            for row in rows
-            if ds.resolve_path(str(row["abs_path"])).parent == directory
-            and (str(row.get("group", "")), str(row.get("sequence", ""))) != item.entry
-        }
-    )
-    if intruders:
-        message = (
-            f"{directory} also holds media for {intruders!r}; rearranging "
-            f"{item.entry!r} through a scope on it would reassign theirs too"
+    folders: dict[tuple[Path, str], list[Path]] = {}
+    for path, camera in sorted(mine.items()):
+        folders.setdefault((path.parent, camera), []).append(path)
+    return [
+        MediaIndexScope(
+            files=tuple(files),
+            group=item.group,
+            sequence=item.sequence,
+            order_by_name=dict(item.order_by_name),
+            camera=camera,
         )
-        raise ValueError(message)
-    return directory
+        for (_, camera), files in folders.items()
+    ]
 
 
 def _readability_regressions(

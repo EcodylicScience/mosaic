@@ -283,6 +283,11 @@ than that without asking the user.
   (`mosaic sources add --file ...`) claims only the paths it lists, and indexes each
   that exists, whatever its suffix. A source whose path is missing keeps its rows
   through a scan.
+- To assign media that shares a folder to several sequences, give
+  `ds.write_media_index()` one `MediaIndexScope(files=(...), group=..., sequence=...)`
+  per sequence and folder (`mosaic.core.pipeline.media_index`). The files stay where
+  they are, and only their rows are replaced. A `directory` scope instead assigns every
+  media file under the folder to one sequence.
 - A media scan probes files in worker processes that import the calling script again.
   In a script, put `ds.scan_media()`, `ds.index_media()` and `ds.write_media_index()`
   under `if __name__ == "__main__":`. Without the guard each worker runs the script's

@@ -18,6 +18,7 @@ from mosaic.core.pipeline.media_index import (
     refuse_merged_store_recordings,
 )
 from mosaic.core.pipeline.composition import MediaMember
+from mosaic.core.media.rearrange import Arrangement, rearrange_media
 from tests.helpers import (
     MOTIF_SYNC_UUID,
     MakeStore,
@@ -649,3 +650,35 @@ def test_write_media_index_joins_one_camera_stores_as_clips(
     assert set(rows["sequence"]) == {"rec"}
     assert set(rows["camera"]) == {"C1"}
     assert list(rows["video_order"]) == ["0", "1"]
+
+
+def test_a_reorder_of_stores_keeps_each_store_row(
+    tmp_path: Path, make_imgstore: MakeStore
+) -> None:
+    """A store is one listed entry, named by its directory."""
+    ds = make_dataset(tmp_path, roots=_ROOTS)
+    folder = tmp_path / "media_raw" / "tank1"
+    for name in ("early", "late"):
+        _ = make_imgstore(name=name, parent=folder, extra_metadata=_unsynced_meta("C1"))
+    _ = ds.write_media_index(
+        [
+            MediaIndexScope(
+                directory=folder,
+                group="",
+                sequence="tank1",
+                order_by_name={"early": 0, "late": 1},
+            )
+        ]
+    )
+
+    report = rearrange_media(
+        ds,
+        [Arrangement("", "tank1", {"late": 0, "early": 1})],
+        apply=True,
+        force=True,
+    )
+
+    assert report.applied
+    rows = ds.read_media_index()
+    order = {Path(row["abs_path"]).name: int(row["video_order"]) for row in rows}
+    assert order == {"late": 0, "early": 1}

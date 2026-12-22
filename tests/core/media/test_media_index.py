@@ -66,12 +66,12 @@ def test_densify_fresh_sequence_follows_position() -> None:
         _order_row(group="", sequence="s", filename="c.mp4"),
     ]
     session_positions = {
-        ("", "s", "a.mp4"): 2,
-        ("", "s", "b.mp4"): 0,
-        ("", "s", "c.mp4"): 1,
+        ("", "s", "/media_raw/s/a.mp4"): 2,
+        ("", "s", "/media_raw/s/b.mp4"): 0,
+        ("", "s", "/media_raw/s/c.mp4"): 1,
     }
     result = densify_video_order(
-        rows, session_positions=session_positions, prior_order={}
+        rows, session_positions=session_positions, prior_order={}, resolve=Path
     )
     order_by_name = {row["name"]: row["video_order"] for row in result}
     assert order_by_name == {"b": 0, "c": 1, "a": 2}
@@ -86,10 +86,16 @@ def test_densify_append_keeps_prior_then_position() -> None:
         _order_row(group="", sequence="s", filename="new0.mp4"),
         _order_row(group="", sequence="s", filename="new1.mp4"),
     ]
-    session_positions = {("", "s", "new0.mp4"): 0, ("", "s", "new1.mp4"): 1}
-    prior_order = {("", "s", "old0.mp4"): 0, ("", "s", "old1.mp4"): 1}
+    session_positions = {
+        ("", "s", "/media_raw/s/new0.mp4"): 0,
+        ("", "s", "/media_raw/s/new1.mp4"): 1,
+    }
+    prior_order = {
+        ("", "s", "/media_raw/s/old0.mp4"): 0,
+        ("", "s", "/media_raw/s/old1.mp4"): 1,
+    }
     result = densify_video_order(
-        rows, session_positions=session_positions, prior_order=prior_order
+        rows, session_positions=session_positions, prior_order=prior_order, resolve=Path
     )
     order_by_name = {row["name"]: row["video_order"] for row in result}
     assert order_by_name == {"old0": 0, "old1": 1, "new0": 2, "new1": 3}
@@ -103,8 +109,14 @@ def test_densify_preserved_sequence_keeps_prior_not_name() -> None:
         _order_row(group="", sequence="s", filename="y.mp4", prior_video_order="1"),
         _order_row(group="", sequence="s", filename="x.mp4", prior_video_order="2"),
     ]
-    prior_order = {("", "s", "z.mp4"): 0, ("", "s", "y.mp4"): 1, ("", "s", "x.mp4"): 2}
-    result = densify_video_order(rows, session_positions={}, prior_order=prior_order)
+    prior_order = {
+        ("", "s", "/media_raw/s/z.mp4"): 0,
+        ("", "s", "/media_raw/s/y.mp4"): 1,
+        ("", "s", "/media_raw/s/x.mp4"): 2,
+    }
+    result = densify_video_order(
+        rows, session_positions={}, prior_order=prior_order, resolve=Path
+    )
     order_by_name = {row["name"]: row["video_order"] for row in result}
     assert order_by_name == {"z": 0, "y": 1, "x": 2}
 
@@ -116,8 +128,10 @@ def test_densify_blank_prior_order_falls_back_to_filename() -> None:
         _order_row(group="", sequence="s", filename="b.mp4"),
         _order_row(group="", sequence="s", filename="a.mp4", prior_video_order="0"),
     ]
-    prior_order = build_prior_order(rows)  # only a.mp4 has an order
-    result = densify_video_order(rows, session_positions={}, prior_order=prior_order)
+    prior_order = build_prior_order(rows, resolve=Path)  # only a.mp4 has an order
+    result = densify_video_order(
+        rows, session_positions={}, prior_order=prior_order, resolve=Path
+    )
     order_by_name = {row["name"]: row["video_order"] for row in result}
     assert order_by_name == {"a": 0, "b": 1}
 
@@ -130,12 +144,12 @@ def test_densify_independent_sequences_number_from_zero() -> None:
         _order_row(group="", sequence="s2", filename="b.mp4"),
     ]
     session_positions = {
-        ("", "s1", "a.mp4"): 0,
-        ("", "s2", "a.mp4"): 0,
-        ("", "s2", "b.mp4"): 1,
+        ("", "s1", "/media_raw/s1/a.mp4"): 0,
+        ("", "s2", "/media_raw/s2/a.mp4"): 0,
+        ("", "s2", "/media_raw/s2/b.mp4"): 1,
     }
     result = densify_video_order(
-        rows, session_positions=session_positions, prior_order={}
+        rows, session_positions=session_positions, prior_order={}, resolve=Path
     )
     by_seq = {(row["sequence"], row["name"]): row["video_order"] for row in result}
     assert by_seq[("s1", "a")] == 0
@@ -162,7 +176,10 @@ def test_same_named_sequences_in_different_groups_keep_separate_orders() -> None
         ),
     ]
     result = densify_video_order(
-        rows, session_positions={}, prior_order=build_prior_order(rows)
+        rows,
+        session_positions={},
+        prior_order=build_prior_order(rows, resolve=Path),
+        resolve=Path,
     )
     order = {(row["group"], row["name"]): row["video_order"] for row in result}
     assert order == {

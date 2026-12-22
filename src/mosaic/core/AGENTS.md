@@ -226,6 +226,11 @@ importing `mosaic.tracking` registers neither.
   would read as claimed by no source. The refusal comes before any index write. Without
   such a sibling a restricted prune drops the unscanned sources' rows as it always did
   (`tests/core/test_scan_sources.py`).
+- A `MediaIndexScope` names a `directory` or lists `files`, and `write_media_index`
+  replaces the rows under the one or of the other (`Dataset._checked_scope_files`
+  refuses a file that two scopes take). `rearrange_media` passes file lists, so a
+  reorder reaches no file that the sequence's rows do not name. `video_order` positions
+  are looked up by the resolved path (`build_prior_order`, `densify_video_order`).
 - A media scan reuses the measurement of an unchanged plain video unless
   `reassign=True` (an imgstore is measured again), and keeps the identity cells a
   caller assigned through `MediaIndexScope` (`Dataset._keep_assigned_identity`) unless

@@ -148,17 +148,27 @@ def _empty_facts() -> dict[str, MediaFacts]:
     return {}
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class MediaIndexScope:
-    """One affected ``(group, sequence)`` to re-probe and reorder.
+    """The media of one ``(group, sequence)`` to probe, assign and order.
 
-    ``directory`` is the media_raw subdir scanned for this sequence's files;
-    every file found is assigned ``group``/``sequence`` (not derived from a
-    track keymap). ``order_by_name`` maps a file's basename to its arranged
-    linear position within the sequence; a file absent from the map keeps its
-    prior ``video_order`` and sorts before the arranged ones. ``facts_by_name``
-    maps a file's basename to an already-measured ``MediaFacts``; a file present
-    in it is turned into its row from those facts instead of being re-probed.
+    A scope names its media in one of two ways, and exactly one of them is set.
+    ``directory`` is a folder whose media files and imgstores are all assigned
+    ``group``/``sequence`` (not derived from a track keymap), so it claims every
+    row under it. ``files`` lists the media files instead, an imgstore by its
+    directory, and claims the rows of those alone, so one folder may hold the
+    files of several sequences and cameras. A listed file is indexed whatever
+    its extension.
+
+    ``order_by_name`` maps a basename to its arranged linear position within
+    the sequence, for the files of this scope; a file absent from the map keeps
+    its prior ``video_order`` and sorts before the arranged ones.
+    ``facts_by_name`` maps a basename to an already-measured ``MediaFacts``; a
+    file present in it is turned into its row from those facts instead of being
+    re-probed. Both are keyed by basename, so the files of one file-list scope
+    have distinct basenames. Two scopes of one sequence may hold files that
+    share one.
+
     ``camera`` is an explicit override for a plain video that the caller tags
     with a camera axis. A probed imgstore supplies ``camera_serial`` and
     ``sync_uuid`` from store metadata, and its serial names its camera. The
@@ -170,15 +180,34 @@ class MediaIndexScope:
     of whole chunks. ``sequence`` is then ``""``, and ``group`` is the
     recording's name, or ``""`` to derive it from the store. A recording by
     camera is the stores of several scopes that share one ``group``.
+
+    Raises:
+        ValueError: If both or neither of ``directory`` and ``files`` are set,
+            or if a scope with a ``division`` lists files.
     """
 
-    directory: Path
+    directory: Path | None = None
+    files: tuple[Path, ...] = ()
     group: str
     sequence: str
     order_by_name: Mapping[str, int] = field(default_factory=_empty_order)
     facts_by_name: Mapping[str, MediaFacts] = field(default_factory=_empty_facts)
     camera: str = ""
     division: MediaDivision | None = None
+
+    def __post_init__(self) -> None:
+        if (self.directory is None) == (not self.files):
+            message = (
+                f"the scope for ({self.group!r}, {self.sequence!r}) sets "
+                "exactly one of directory and files"
+            )
+            raise ValueError(message)
+        if self.division is not None and self.files:
+            message = (
+                "a division divides the one imgstore that directory names, "
+                "and takes no files"
+            )
+            raise ValueError(message)
 
 
 def mtime_iso(timestamp: float) -> str:
@@ -387,13 +416,23 @@ def build_media_index_row(
     return row
 
 
-def build_prior_order(
-    rows: Iterable[Mapping[str, object]],
-) -> dict[tuple[str, str, str], int]:
-    """Map ``(group, sequence, basename)`` to prior ``video_order`` for existing rows.
+def _order_lookup_key(
+    row: Mapping[str, object], resolve: Callable[[str], Path]
+) -> tuple[str, str, str]:
+    """``(group, sequence, resolved path)``, the key of a row's order lookups."""
+    path = str(resolve(str(row["abs_path"])))
+    return (str(row["group"]), str(row["sequence"]), path)
 
-    Rows with a missing or blank ``video_order`` are skipped so they fall back
-    to name ordering in :func:`densify_video_order`.
+
+def build_prior_order(
+    rows: Iterable[Mapping[str, object]], *, resolve: Callable[[str], Path]
+) -> dict[tuple[str, str, str], int]:
+    """Map ``(group, sequence, path)`` to prior ``video_order`` for existing rows.
+
+    *resolve* turns a stored ``abs_path`` into the file's path, so two stored
+    spellings of one file share a key and two files that share a basename do
+    not. Rows with a missing or blank ``video_order`` are skipped so they fall
+    back to name ordering in :func:`densify_video_order`.
     """
     prior: dict[tuple[str, str, str], int] = {}
     for row in rows:
@@ -404,13 +443,7 @@ def build_prior_order(
             order = int(float(raw))
         except ValueError:
             continue
-        prior[
-            (
-                str(row["group"]),
-                str(row["sequence"]),
-                Path(str(row["abs_path"])).name,
-            )
-        ] = order
+        prior[_order_lookup_key(row, resolve)] = order
     return prior
 
 
@@ -488,6 +521,7 @@ def densify_video_order(
     *,
     session_positions: Mapping[tuple[str, str, str], int],
     prior_order: Mapping[tuple[str, str, str], int],
+    resolve: Callable[[str], Path],
 ) -> list[dict[str, object]]:
     """Re-number ``video_order`` as a dense counter per ``(group, sequence, camera)``.
 
@@ -495,10 +529,10 @@ def densify_video_order(
     into a :class:`VideoOrderKey`. Within each group the order is pre-existing
     videos first, keeping their prior ``video_order`` (*prior_order*), then this
     session's videos by arranged position (*session_positions*); the ``name``
-    column breaks ties. Both maps are keyed ``(group, sequence, basename)`` where
-    the basename comes from ``abs_path``; a session video is one present in
-    *session_positions*. Keying the dense counter on ``camera`` makes this
-    per-``(group, sequence, camera)``: a probed imgstore supplies a real
+    column breaks ties. Both maps are keyed ``(group, sequence, path)``, the path
+    being what *resolve* returns for a row's ``abs_path``; a session video is one
+    present in *session_positions*. Keying the dense counter on ``camera`` makes
+    this per-``(group, sequence, camera)``: a probed imgstore supplies a real
     ``camera``, so the parallel cameras of one recording -- which share a
     sequence -- are numbered independently rather than as temporal chunks of
     one camera. Mutates each row's ``video_order`` in place and returns the
@@ -506,11 +540,7 @@ def densify_video_order(
     """
 
     def key_of(row: dict[str, object]) -> VideoOrderKey:
-        lookup = (
-            str(row["group"]),
-            str(row["sequence"]),
-            Path(str(row["abs_path"])).name,
-        )
+        lookup = _order_lookup_key(row, resolve)
         return VideoOrderKey(
             group=str(row["group"]),
             sequence=str(row["sequence"]),
