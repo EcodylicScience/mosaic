@@ -8,6 +8,42 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: the two group_from values and track converters that declare keypoints
+
+### The two group_from values
+
+No run id, entry name or converter version moves. Every golden line is unchanged:
+`group_from` enters no run id.
+
+- Removed: the `group_from` value `"both"` of track and label conversion
+  (`mosaic convert-tracks --group-from`, `Dataset.convert_all_tracks`,
+  `convert_one_track`, the `convert-tracks` op and every label converter's `group_from`
+  param). It filed entries exactly as `"filename"` does, and it is now refused. The fix
+  is `"filename"`, which gives the same output and run id.
+- Refused: any value other than exactly `infile` or `filename`, including another case
+  such as `Filename`, which used to fall back silently to a default. Unset (`None`) still
+  means `filename`.
+- Refused: a saved recipe or request whose `convert-tracks` step names `"both"` is
+  refused when it is checked: a resumed request fails with `recipe_invalid`, and
+  `pipeline score` refuses it. A `convert-labels` step whose params name it is refused
+  when it runs.
+
+### Track converters that declare keypoints
+
+No run id or converter version moves. Every golden line is unchanged.
+
+- Added: a track converter can declare `writes_keypoints`, a class attribute outside the
+  variant's identity. The SLEAP (analysis HDF5 and `.slp`), DeepLabCut, CalMS21, NWB
+  pose, s-DANNCE, Live Mouse Tracker and zebrafish 3-D workflow converters declare it.
+- Changed: recipe validation now guarantees the `pose` column families, and the columns
+  the converter's declared schema requires (such as `Z`), to a feature whose `tracks`
+  names the `convert-tracks` step, directly or through `resample-tracks`,
+  `assign-arenas` or `assign-identities` by their `source_tracks_run_id`. The "may be
+  missing from its merged input" caution is gone on those steps. A feature with no such
+  reference keeps it.
+- Added: the converter conformance check reports a converter that declares keypoints
+  whose sample table has no keypoint family.
+
 ## Unreleased: TRex exports with no frame rate, 3-D tracks in meters, and three counter columns kept out of fitted payloads
 
 ### TRex exports with no frame rate
