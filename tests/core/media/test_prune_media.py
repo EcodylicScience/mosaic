@@ -1229,3 +1229,306 @@ def test_a_copy_keeps_the_sources_derivatives_and_the_adopted_rows(
     assert read_media_index(index_path) == adopted
     assert {entry.verdict for entry in report.entries} == {"outside_kind_directory"}
     assert len(report.of("outside_kind_directory")) == 4
+
+
+# --- prune-exports: the current store exports ---------------------------------
+
+
+def _current_export(
+    ds: Dataset,
+    *,
+    uuid: str = UUID_A,
+    recipe: str = "",
+    linked: bool = True,
+    row: bool = True,
+) -> Path:
+    """A store export of *uuid*, under the current export recipe unless given."""
+    return _add_store_export(
+        ds, uuid=uuid, recipe=recipe or _export_recipe(), linked=linked, row=row
+    )
+
+
+def _mark_store(ds: Dataset, uuid: str) -> None:
+    """Record one original as an imgstore, as a scan of a store does."""
+    index_path = ds.get_root("media_raw") / "index.csv"
+    rows = [_row(**dict(existing)) for existing in read_media_index(index_path)]
+    for row in rows:
+        if row["video_uuid"] == uuid:
+            row["media_type"] = "imgstore"
+    _write(index_path, rows)
+
+
+def _index_bytes(ds: Dataset) -> dict[str, bytes]:
+    return {
+        root: (ds.get_root(root) / "index.csv").read_bytes()
+        for root in ("media", "media_raw")
+    }
+
+
+def test_a_current_export_goes_with_its_link_and_its_row(
+    pruned_dataset: Dataset,
+) -> None:
+    export = _current_export(pruned_dataset)
+    transcode_b = (
+        pruned_dataset.get_root("media")
+        / "transcode"
+        / f"{UUID_B}.{_live_recipe(pruned_dataset)}.analysis.mp4"
+    )
+
+    report = pruned_dataset.prune_exports(apply=True, min_age_hours=0.0)
+
+    assert report.applied and report.changed
+    assert not export.exists()
+    assert report.files_deleted == [export.resolve()]
+    assert report.bytes_reclaimed == len(b"stub-old")
+    assert report.rows_dropped == 1
+    assert report.links_cleared == [f"transcode/{export.name}"]
+    assert _links(pruned_dataset, "analysis_derivative_path") == {
+        UUID_A: "",
+        UUID_B: f"transcode/{transcode_b.name}",
+    }
+    rows = read_media_index(pruned_dataset.get_root("media") / "index.csv")
+    assert [row["name"] for row in rows] == [transcode_b.name]
+    assert transcode_b.exists(), "a transcode derivative is not an export"
+    assert len(report.backups) == 2
+
+
+def test_an_exports_dry_run_writes_nothing_but_names_the_file(
+    pruned_dataset: Dataset,
+) -> None:
+    export = _current_export(pruned_dataset)
+    before = _index_bytes(pruned_dataset)
+
+    report = pruned_dataset.prune_exports(apply=False, min_age_hours=0.0)
+
+    assert report.changed and not report.applied
+    assert report.files_deleted == [export.resolve()]
+    assert export.exists()
+    assert _index_bytes(pruned_dataset) == before
+    assert report.backups == []
+
+
+@pytest.mark.parametrize("row", [True, False])
+def test_an_unlinked_current_export_is_deleted(
+    pruned_dataset: Dataset, row: bool
+) -> None:
+    export = _current_export(pruned_dataset, linked=False, row=row)
+
+    report = pruned_dataset.prune_exports(apply=True, min_age_hours=0.0)
+
+    assert not export.exists()
+    assert report.rows_dropped == int(row)
+    assert report.links_cleared == []
+
+
+def test_what_prune_media_owns_is_left_to_it(pruned_dataset: Dataset) -> None:
+    superseded = _add_derivative(
+        pruned_dataset, uuid=UUID_A, recipe="deadbeef01", target=EXPORT_TARGET
+    )
+    unlinked_transcode = _add_derivative(
+        pruned_dataset,
+        uuid=UUID_B,
+        recipe=_live_recipe(pruned_dataset, "playback"),
+        target="playback",
+    )
+    before = _index_bytes(pruned_dataset)
+
+    report = pruned_dataset.prune_exports(apply=True, min_age_hours=0.0)
+
+    assert not report.changed
+    assert superseded.exists() and unlinked_transcode.exists()
+    assert _index_bytes(pruned_dataset) == before
+
+
+def test_a_linked_export_under_another_recipe_is_kept_and_named(
+    pruned_dataset: Dataset,
+) -> None:
+    export = _current_export(pruned_dataset, recipe="deadbeef01")
+    _mark_store(pruned_dataset, UUID_A)
+
+    report = pruned_dataset.prune_exports(apply=True, min_age_hours=0.0)
+
+    assert export.exists()
+    assert report.other_recipe == [export.resolve()]
+    assert not report.changed
+
+
+def test_an_export_that_holds_a_playback_link_is_skipped_and_named(
+    pruned_dataset: Dataset,
+) -> None:
+    export = _current_export(pruned_dataset)
+    index_path = pruned_dataset.get_root("media_raw") / "index.csv"
+    originals = [_row(**dict(row)) for row in read_media_index(index_path)]
+    for original in originals:
+        if original["video_uuid"] == UUID_A:
+            original["playback_derivative_path"] = f"transcode/{export.name}"
+    _write(index_path, originals)
+    before = _index_bytes(pruned_dataset)
+
+    report = pruned_dataset.prune_exports(apply=True, min_age_hours=0.0)
+
+    assert export.exists()
+    assert report.playback_linked == [export.resolve()]
+    assert not report.changed
+    assert _index_bytes(pruned_dataset) == before
+
+
+def test_an_export_younger_than_the_window_is_held_back(
+    pruned_dataset: Dataset,
+) -> None:
+    export = _current_export(pruned_dataset)
+
+    report = pruned_dataset.prune_exports(apply=True)
+
+    assert export.exists()
+    assert report.held_for_age == 1
+    assert not report.changed
+
+    old = (datetime.now(timezone.utc) - timedelta(hours=25)).timestamp()
+    os.utime(export, (old, old))
+
+    assert pruned_dataset.prune_exports(apply=True).files_deleted == [export.resolve()]
+
+
+def test_an_export_of_an_unindexed_source_is_kept(pruned_dataset: Dataset) -> None:
+    export = _add_derivative(
+        pruned_dataset,
+        uuid="33333333-3333-4333-8333-333333333333",
+        recipe=_export_recipe(),
+        target=EXPORT_TARGET,
+    )
+
+    report = pruned_dataset.prune_exports(apply=True, min_age_hours=0.0)
+
+    assert export.exists()
+    assert report.unsourced == [export.resolve()]
+
+
+@pytest.mark.parametrize("linked", [True, False])
+def test_an_export_whose_source_is_off_disk_is_kept(
+    pruned_dataset: Dataset, linked: bool
+) -> None:
+    export = _current_export(pruned_dataset, linked=linked)
+    (pruned_dataset.base_dir / "media_raw" / "a.mp4").unlink()
+
+    report = pruned_dataset.prune_exports(apply=True, min_age_hours=0.0)
+
+    assert export.exists()
+    assert report.source_missing == [export.resolve()]
+    assert not report.changed
+
+
+def test_a_linked_export_with_no_row_is_kept(pruned_dataset: Dataset) -> None:
+    export = _current_export(pruned_dataset, row=False)
+
+    report = pruned_dataset.prune_exports(apply=True, min_age_hours=0.0)
+
+    assert export.exists()
+    assert report.unrowed == [export.resolve()]
+    assert not report.changed
+
+
+def test_a_second_exports_apply_is_no_work(pruned_dataset: Dataset) -> None:
+    _ = _current_export(pruned_dataset)
+    _ = pruned_dataset.prune_exports(apply=True, min_age_hours=0.0)
+    before = _index_bytes(pruned_dataset)
+
+    report = pruned_dataset.prune_exports(apply=True, min_age_hours=0.0)
+
+    assert not report.changed and not report.applied
+    assert report.files_deleted == []
+    assert _index_bytes(pruned_dataset) == before
+
+
+def test_an_exports_apply_is_refused_while_a_pass_holds_the_dataset_lock(
+    pruned_dataset: Dataset,
+) -> None:
+    export = _current_export(pruned_dataset)
+
+    with reconcile_holds_the_dataset_lock(pruned_dataset.base_dir):
+        _ = pruned_dataset.prune_exports(apply=False, min_age_hours=0.0)
+        with pytest.raises(DatasetLockHeld):
+            _ = pruned_dataset.prune_exports(apply=True, min_age_hours=0.0)
+
+    assert export.exists()
+
+
+def test_prune_exports_declines_a_single_root_dataset(tmp_path: Path) -> None:
+    base = (tmp_path / "dataset").resolve()
+    ds = Dataset(
+        manifest_path=base / "dataset.yaml", roots={"media": str(base / "media")}
+    )
+    ds.ensure_roots()
+    ds.save()
+
+    result = runner.invoke(app, ["prune-exports", "-m", str(ds.manifest_path)])
+
+    assert result.exit_code == 0, result.stdout
+    assert "declined" in result.stdout
+    assert ds.prune_exports(apply=True).declined == "single-root"
+
+
+@link_forms
+def test_a_copy_keeps_the_sources_exports(tmp_path: Path, relative: bool) -> None:
+    source = raw_source(tmp_path / "source")
+    copy = copy_of(source, tmp_path / "copy", relative=relative)
+    source_files = sorted((source.get_root("media") / "transcode").iterdir())
+    index_path = copy.get_root("media") / "index.csv"
+    adopted = read_media_index(index_path)
+
+    report = copy.prune_exports(apply=True, min_age_hours=0.0)
+
+    assert not report.changed
+    assert sorted((source.get_root("media") / "transcode").iterdir()) == source_files
+    assert read_media_index(index_path) == adopted
+
+
+def test_the_exports_command_is_a_dry_run_until_apply(
+    pruned_dataset: Dataset,
+) -> None:
+    export = _current_export(pruned_dataset)
+    arguments = [
+        "prune-exports",
+        "-m",
+        str(pruned_dataset.manifest_path),
+        "--min-age-hours",
+        "0",
+    ]
+
+    dry = runner.invoke(app, arguments)
+
+    assert dry.exit_code == 0, dry.stdout
+    assert "would delete 1 file(s)" in dry.stdout
+    assert f"current export recipe, {EXPORT_TARGET}: {_export_recipe()}" in dry.stdout
+    assert export.name in dry.stdout
+    assert export.exists()
+
+    applied = runner.invoke(app, [*arguments, "--apply", "--json"])
+
+    assert applied.exit_code == 0, applied.stdout
+    payload = json.loads(applied.stdout)
+    assert payload["applied"] is True
+    assert payload["files_deleted"] == [str(export.resolve())]
+    assert payload["links_cleared"] == [f"transcode/{export.name}"]
+    assert payload["playback_linked"] == []
+    assert not export.exists()
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_an_exports_apply_refused_by_a_pass_is_reported_not_raised(
+    pruned_dataset: Dataset, as_json: bool
+) -> None:
+    export = _current_export(pruned_dataset)
+    arguments = ["prune-exports", "-m", str(pruned_dataset.manifest_path), "--apply"]
+
+    with reconcile_holds_the_dataset_lock(pruned_dataset.base_dir):
+        result = runner.invoke(
+            app, [*arguments, "--min-age-hours", "0", *(["--json"] if as_json else [])]
+        )
+
+    assert result.exit_code == 1
+    assert not isinstance(result.exception, DatasetLockHeld)
+    assert "reconcile" in result.stderr
+    if as_json:
+        assert json.loads(result.stdout)["kind"] == "conflict"
+    assert export.exists()

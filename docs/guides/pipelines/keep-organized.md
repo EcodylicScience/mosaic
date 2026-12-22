@@ -76,6 +76,7 @@ inventory_wire(ds, found, status_not=["complete"], limit=20)
 | `mosaic reconcile` | The identity scheme moved in a mosaic upgrade; re-addresses artifacts |
 | `mosaic sweep-tracking` | Reclaim tracker working directories that are finished and past their window |
 | `mosaic prune-media` | Delete transcode derivatives and store exports no forward link reaches |
+| `mosaic prune-exports` | Delete the current store exports, as for a finished project |
 | `mosaic prune-joined` | Delete joined exports an earlier `export-joined` version made |
 | `mosaic upgrade-tracks` | Rescale centimeter-era TRex tables to pixels |
 | `mosaic pipeline plan --cleanup superseded` | List the feature runs a recipe's new params superseded, and which may go |
@@ -84,6 +85,13 @@ inventory_wire(ds, found, status_not=["complete"], limit=20)
 `sweep-tracking` is the one that matters for disk: raw tracker output under
 `_tracking/<tool>/<run_id>/` is often far larger than the parquet it produced, and it
 is only needed until the bridge has run.
+
+`prune-media` keeps a current store export. When a project is finished,
+`mosaic prune-exports` deletes those too and clears each store's link to them, and
+`export-store` makes an export again when a tool needs it. It is a dry run until given
+`--apply`. It keeps and lists an export that holds a playback link, one whose store is
+not indexed or not on disk, and one made with other export parameters. Run it when no
+queued job reads the exports. `--min-age-hours` protects newly written files only.
 
 ### Superseded feature runs
 

@@ -2,23 +2,19 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from pathlib import Path
 from typing import Annotated
 
 import typer
 
 from mosaic.cli._context import load_dataset
-from mosaic.cli._io import emit_json, fail, fail_classified, stdout_to_stderr
-
-
-def _echo_group(header: str, details: Sequence[str]) -> None:
-    """Emit one group of paths under a counted header, or nothing."""
-    if not details:
-        return
-    typer.echo(f"{len(details)} {header}:")
-    for detail in details:
-        typer.echo(f"  {detail}")
+from mosaic.cli._io import (
+    echo_group,
+    emit_json,
+    fail,
+    fail_classified,
+    stdout_to_stderr,
+)
 
 
 def prune_media_command(
@@ -122,16 +118,16 @@ def prune_media_command(
         typer.echo(f"  current recipe, {target}: {recipe}")
     for target, recipe in sorted(report.export_recipes.items()):
         typer.echo(f"  current export recipe, {target}: {recipe}")
-    _echo_group("file(s) to delete", [str(p) for p in report.files_deleted])
+    echo_group("file(s) to delete", [str(p) for p in report.files_deleted])
     if report.held_for_age:
         typer.echo(
             f"{report.held_for_age} file(s) held back as newer than "
             f"{min_age_hours}h; re-run later or lower --min-age-hours."
         )
     if report.links_relinked:
-        _echo_group("link(s) restored", report.links_relinked)
+        echo_group("link(s) restored", report.links_relinked)
     if report.links_cleared:
-        _echo_group("link(s) cleared", report.links_cleared)
+        echo_group("link(s) cleared", report.links_cleared)
 
     # Each refused class names a repair a person has to make, so they are listed
     # apart rather than summed: an unsourced derivative wants its original found,
@@ -148,7 +144,7 @@ def prune_media_command(
         ("stray", "non-derivative entr(ies) under transcode/"),
     )
     for verdict, header in reported:
-        _echo_group(header, [str(entry.path) for entry in report.of(verdict)])
+        echo_group(header, [str(entry.path) for entry in report.of(verdict)])
     # `--relink` skips a relinkable file with no index row, so only one with a
     # row, or a dangling link, is a repair the flag would make.
     repairable = report.of("dangling") or [

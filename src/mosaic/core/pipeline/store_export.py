@@ -31,6 +31,7 @@ row in the ``media`` index and a forward link on the store's ``media_raw`` row.
 Sharing that layout is what lets ``mosaic prune-media`` walk exports. It judges
 them against :func:`export_recipe_hash` at the default parameters, so a parameter
 whose non-default value should stay current needs ``Dataset.prune_media`` to know it.
+``mosaic prune-exports`` deletes the current exports, which it judges the same way.
 
 An entry's cameras each export separately -- a store per camera, a
 ``video_uuid`` per store, so the recipe-addressed filenames never collide. A

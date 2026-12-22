@@ -2,23 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from pathlib import Path
 from typing import Annotated
 
 import typer
 
 from mosaic.cli._context import load_dataset
-from mosaic.cli._io import emit_json, fail, stdout_to_stderr
-
-
-def _echo_group(header: str, details: Sequence[str]) -> None:
-    """Emit one group of paths under a counted header, or nothing."""
-    if not details:
-        return
-    typer.echo(f"{len(details)} {header}:")
-    for detail in details:
-        typer.echo(f"  {detail}")
+from mosaic.cli._io import echo_group, emit_json, fail, stdout_to_stderr
 
 
 def prune_joined_command(
@@ -101,7 +91,7 @@ def prune_joined_command(
     # worker's fresh joins superseded; this line is what makes that visible.
     for recipe in report.current_recipes:
         typer.echo(f"  current recipe: {recipe}")
-    _echo_group("file(s) to delete", [str(p) for p in report.files_deleted])
+    echo_group("file(s) to delete", [str(p) for p in report.files_deleted])
     if report.held_for_age:
         typer.echo(
             f"{report.held_for_age} file(s) held back as newer than "
@@ -116,11 +106,11 @@ def prune_joined_command(
         ("stray", "non-join entr(ies) under joined/"),
     )
     for verdict, header in reported:
-        _echo_group(
+        echo_group(
             header,
             [
                 f"{entry.path}  ({entry.entry})" if entry.entry else str(entry.path)
                 for entry in report.of(verdict)
             ],
         )
-    _echo_group("entr(ies) whose media could not be resolved", report.unresolved)
+    echo_group("entr(ies) whose media could not be resolved", report.unresolved)

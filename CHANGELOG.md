@@ -8,6 +8,19 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: `mosaic prune-exports` deletes the current store exports
+
+No run id, entry name, index column or golden line moves.
+
+- Added: `mosaic prune-exports` and `Dataset.prune_exports` delete the store exports
+  under the current export recipe, which `prune-media` keeps. Each deletion empties the
+  store row's `analysis_derivative_path` in `media_raw/index.csv`, drops the export's
+  row of `media/index.csv` and removes the file under `media/transcode/`. A dry run
+  unless `--apply`, with `--min-age-hours` (default 24) and `--json`. Kept and listed:
+  an export that also holds a `playback_derivative_path` link, one whose store is not
+  indexed or not on disk, a linked one with no row, and one linked under another export
+  recipe. Joined exports are not covered.
+
 ## Unreleased: a recipe's scope that names a camera is refused
 
 No run id, entry name or golden line moves.

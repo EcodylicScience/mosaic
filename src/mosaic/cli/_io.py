@@ -11,7 +11,7 @@ from __future__ import annotations
 import contextlib
 import json
 import sys
-from collections.abc import Generator, Mapping
+from collections.abc import Generator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Annotated, Final, Literal, NoReturn, overload
 
@@ -288,6 +288,15 @@ def fail(message: str, code: int = 1) -> NoReturn:
 def log(message: str) -> None:
     """Emit a human/log breadcrumb to stderr (keeps stdout clean for ``--json``)."""
     typer.echo(message, err=True)
+
+
+def echo_group(header: str, details: Sequence[str]) -> None:
+    """Emit one group of report lines under a counted header, or nothing."""
+    if not details:
+        return
+    typer.echo(f"{len(details)} {header}:")
+    for detail in details:
+        typer.echo(f"  {detail}")
 
 
 def emit_json(payload: object) -> None:

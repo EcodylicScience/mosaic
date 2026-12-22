@@ -768,8 +768,9 @@ are in `graph/AGENTS.md`.
   for the whole call through `_under_shared_dataset_lock`. The writers that delete run
   roots hold it too: `run_cleanup` (`graph/cleanup.py`, around the removals of every
   caller of `remove_feature_run` and `finish_feature_run_removal`, refused as a
-  `failed` outcome) and `Pipeline.clean` with `dry_run=False`. `Dataset.prune_media`
-  and `Dataset.reprobe_media` hold it too, only when `apply` is true. An `IndexCSV`
+  `failed` outcome) and `Pipeline.clean` with `dry_run=False`. `Dataset.prune_media`,
+  `Dataset.prune_exports` and `Dataset.reprobe_media` hold it too, only when `apply` is
+  true. An `IndexCSV`
   written outside all of these does not (`tests/core/pipeline/test_dataset_lock.py`).
 - `reconcile(apply=True)` also refuses with `UncommittedRows` (`commit.py`,
   `refuse_uncommitted_rows`) while a rows file under `.mosaic/rows/<batch>/` is named by

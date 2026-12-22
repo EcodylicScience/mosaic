@@ -2,7 +2,8 @@
 
 The directory holds two kinds of file under one naming scheme: transcode
 derivatives and store exports (``export-store``). A file is current under either
-recipe of its target, and everything below applies to both.
+recipe of its target, and everything below applies to both. A current store
+export stays. :mod:`~mosaic.core.media.prune_exports` deletes those.
 
 A transcode derivative is reachable through exactly one route: a forward-link
 cell (``analysis_derivative_path`` / ``playback_derivative_path``) on an
@@ -44,7 +45,7 @@ no ``recipe_hash`` at all. The last is the one that matters most -- see
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -538,12 +539,7 @@ def _relink_originals(
 
     for entry in entries:
         if entry.verdict == "dangling":
-            for row in originals:
-                for column in LINK_COLUMNS:
-                    cell = read_link_cell(row, column)
-                    if cell and (media_root / cell).resolve() == entry.path:
-                        row[column] = ""
-                        cleared.append(cell)
+            cleared += clear_links(originals, {entry.path}, media_root)
             continue
         if entry.verdict != "relinkable" or entry.row_index is None:
             continue
@@ -561,6 +557,23 @@ def _relink_originals(
     return relinked, cleared
 
 
+def clear_links(
+    originals: list[dict[str, str]], paths: set[Path], media_root: Path
+) -> list[str]:
+    """Empty every forward-link cell of *originals* that names one of *paths*.
+
+    Returns the cells emptied, as the media-root-relative values they held.
+    """
+    cleared: list[str] = []
+    for row in originals:
+        for column in LINK_COLUMNS:
+            cell = read_link_cell(row, column)
+            if cell and (media_root / cell).resolve() in paths:
+                row[column] = ""
+                cleared.append(cell)
+    return cleared
+
+
 def _project(rows: Sequence[Mapping[str, str]]) -> list[dict[str, object]]:
     """Widen string records onto the full schema for the writer."""
     return [
@@ -568,15 +581,15 @@ def _project(rows: Sequence[Mapping[str, str]]) -> list[dict[str, object]]:
     ]
 
 
-def _row_identity(row: Mapping[str, str]) -> tuple[str, ...]:
+def row_identity(row: Mapping[str, str]) -> tuple[str, ...]:
     """The cells of *row* in schema order, which say which row was judged."""
     return tuple(row.get(column, "") for column in MEDIA_INDEX_COLUMNS)
 
 
-def _relinked_rows(
-    base: pd.DataFrame, entries: Sequence[PruneEntry], media_root: Path
+def edited_originals(
+    base: pd.DataFrame, edit: Callable[[list[dict[str, str]]], object]
 ) -> IndexBuild[None]:
-    """The originals index with the cells `relink` fills and empties applied to *base*.
+    """The originals index with the link cells that *edit* changes applied to *base*.
 
     The decision is applied to the rows the write is handed, so a row that
     another writer added or changed since the read is part of the rows it
@@ -584,7 +597,7 @@ def _relinked_rows(
     """
     before = index_records(base)
     rows = [dict(record) for record in before]
-    _ = _relink_originals(rows, entries, media_root)
+    _ = edit(rows)
     if rows == before:
         return IndexBuild(None, None)
     return IndexBuild(media_index_frame(frame_from_rows(_project(rows))), None)
@@ -598,10 +611,51 @@ def _rows_without(base: pd.DataFrame, judged: set[tuple[str, ...]]) -> IndexBuil
     next pass to judge. ``None`` for the frame when none is left to drop.
     """
     records = index_records(base)
-    kept = [record for record in records if _row_identity(record) not in judged]
+    kept = [record for record in records if row_identity(record) not in judged]
     if len(kept) == len(records):
         return IndexBuild(None, None)
     return IndexBuild(media_index_frame(frame_from_rows(_project(kept))), None)
+
+
+def commit_prune(
+    *,
+    originals_index_path: Path,
+    derivative_index_path: Path,
+    edit_originals: Callable[[list[dict[str, str]]], object] | None,
+    judged: set[tuple[str, ...]],
+    files: Sequence[Path],
+) -> list[Path]:
+    """Write what a prune decided, then delete its files. Return the index backups.
+
+    Two sequential locked writes -- originals first, derivatives second -- never
+    nested, each holding its own index's lock and applying the decision to the
+    rows it is handed. *edit_originals* changes the link cells, ``None`` when no
+    cell changes, and *judged* names the derivative rows to drop by
+    :func:`row_identity`. The backups come before each write and the unlinks
+    after both, since the reverse order would leave rows addressing files that are
+    already gone.
+    """
+    backups: list[Path] = []
+    if edit_originals is not None and originals_index_path.exists():
+        _, backup = write_media_index_backed_up(
+            originals_index_path,
+            lambda base: edited_originals(base, edit_originals),
+        )
+        if backup is not None:
+            backups.append(backup)
+        # Deliberately no sequences.csv re-projection. A media composition is
+        # the ordered uids of a sequence's members; a forward-link cell is not
+        # one of its terms, so clearing one cannot move the digest. The repair
+        # path if that is ever wrong is rebuild_sequence_index.
+    if judged and derivative_index_path.exists():
+        _, backup = write_media_index_backed_up(
+            derivative_index_path, lambda base: _rows_without(base, judged)
+        )
+        if backup is not None:
+            backups.append(backup)
+    for path in files:
+        path.unlink(missing_ok=True)
+    return backups
 
 
 def prune_media(
@@ -633,14 +687,10 @@ def prune_media(
     byte-identical. A caller that applies holds the dataset lock around the
     whole call, as :meth:`~mosaic.core.dataset.Dataset.prune_media` does.
 
-    **Write order, and it is the safe one of the two.** Two sequential locked
-    writes -- originals first, derivatives second -- never nested, each holding
-    its own index's lock and applying the pass's decision to the rows it is
-    handed. The backups come before each write and the unlinks after both. A
-    crash between the row drop and the unlink leaves files on disk that no row
-    and no link describes, which the next run decides identically and removes:
-    the file predicate never consults the row. The reverse order would leave
-    rows addressing files that are already gone.
+    The writes and their order are :func:`commit_prune`'s. A crash between the row
+    drop and the unlink leaves files on disk that no row and no link describes,
+    which the next run decides identically and removes: the file predicate never
+    consults the row.
 
     The originals index is written only when a cell actually changes, so the
     ordinary case -- a retuned recipe, whose links all still name live files --
@@ -700,28 +750,19 @@ def prune_media(
     backups: list[Path] = []
 
     if apply and changed:
-        if (relinked or cleared) and originals_index_path.exists():
-            _, backup = write_media_index_backed_up(
-                originals_index_path,
-                lambda base: _relinked_rows(base, entries, media_root),
-            )
-            if backup is not None:
-                backups.append(backup)
-            # Deliberately no sequences.csv re-projection. A media composition is
-            # the ordered uids of a sequence's members; a forward-link cell is
-            # not one of its terms, so clearing one cannot move the digest. The
-            # repair path if that is ever wrong is rebuild_sequence_index.
-        if drop_positions and derivative_index_path.exists():
-            judged = {
-                _row_identity(derivative_rows[position]) for position in drop_positions
-            }
-            _, backup = write_media_index_backed_up(
-                derivative_index_path, lambda base: _rows_without(base, judged)
-            )
-            if backup is not None:
-                backups.append(backup)
-        for entry in delete_files:
-            entry.path.unlink(missing_ok=True)
+        backups = commit_prune(
+            originals_index_path=originals_index_path,
+            derivative_index_path=derivative_index_path,
+            edit_originals=(
+                (lambda rows: _relink_originals(rows, entries, media_root))
+                if relinked or cleared
+                else None
+            ),
+            judged={
+                row_identity(derivative_rows[position]) for position in drop_positions
+            },
+            files=[entry.path for entry in delete_files],
+        )
 
     return PruneReport(
         considered=True,

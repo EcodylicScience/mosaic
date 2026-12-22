@@ -753,6 +753,32 @@ def test_a_tool_input_reports_a_link_whose_file_is_gone(
         resolve_tool_input(ds, _work_item(ds, group, sequence), kind="trex")
 
 
+def test_a_pruned_export_is_asked_for_again_and_re_exports(
+    tmp_path: Path,
+    make_media_dataset: Callable[[Path], Dataset],
+    make_imgstore: MakeStore,
+) -> None:
+    """Deleting a current export leaves the store as it was before the export."""
+    ds, group, sequence = _store_dataset(tmp_path, make_media_dataset, make_imgstore)
+    entry = Scope(entries=[(group, sequence)])
+    # The default parameters: an export under another `av1_crf` is not current.
+    _ = run_op(ds, "export-store", StoreExportParams(), scope=entry)
+    export = _exports(ds)[0]
+
+    report = ds.prune_exports(apply=True, min_age_hours=0.0)
+
+    assert report.files_deleted == [export.resolve()]
+    assert _originals(ds).iloc[0]["analysis_derivative_path"] == ""
+    assert pd.read_csv(ds.get_root("media") / "index.csv").empty
+    with pytest.raises(StoreExportMissingError, match="export-store"):
+        _ = resolve_tool_input(ds, _work_item(ds, group, sequence), kind="trex")
+
+    _ = run_op(ds, "export-store", StoreExportParams(), scope=entry)
+    assert (
+        resolve_tool_input(ds, _work_item(ds, group, sequence), kind="trex") == export
+    )
+
+
 def test_the_export_target_is_the_analysis_link() -> None:
     """Pinned: the column an export claims is what routing and pruning read."""
     assert EXPORT_TARGET == "analysis"

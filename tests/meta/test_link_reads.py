@@ -143,6 +143,7 @@ GUARDED_SITES: Final = (
     GuardedSite("core/dataset.py", "Dataset.drop_entries"),
     GuardedSite("core/dataset.py", "Dataset.reindex_features"),
     GuardedSite("core/media/prune.py", "prune_media"),
+    GuardedSite("core/media/prune_exports.py", "prune_exports"),
     GuardedSite("core/pipeline/reconcile_features.py", "FeatureReconciler"),
     GuardedSite("core/pipeline/reconcile_variants.py", "TracksReconciler"),
     GuardedSite("core/pipeline/reconcile_variants.py", "_VariantReconciler"),

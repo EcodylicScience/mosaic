@@ -421,6 +421,8 @@ if TYPE_CHECKING:
     from .pipeline.job import CancelToken
     from .pipeline.progress import ProgressCallback
     from .pipeline.reconcile import ReconcileReport
+    from .media.prune import DeclineReason as TranscodeDeclineReason
+    from .media.prune_exports import PruneExportsReport
     from .media.prune_joined import JoinedPruneReport
     from .pipeline.sweep import SweepClass, SweepReport
 
@@ -9395,6 +9397,42 @@ class Dataset:
                 _ = self.rebuild_sequence_index("media_raw")
         return report
 
+    def _transcode_prune_decline(self) -> "TranscodeDeclineReason | None":
+        """Why the transcode kind directory cannot be pruned, or ``None`` when it can."""
+        from mosaic.core.pipeline.transcode import TRANSCODE_KIND_DIRECTORY
+
+        if not self.has_root("media"):
+            return "no-media-root"
+        # `resolve_media_root` answers "media_raw" the moment that root is set,
+        # so both of the next two are needed: the first rejects a dataset that
+        # never had one, the second a manifest that points both names at one
+        # place. Compared resolved, as reprobe does -- an unnormalized ".." or a
+        # symlink would make one file look like two indexes, and this function
+        # writes two whole-file projections, originals then derivatives. Against
+        # one path the second erases the first, entire, with no error. (It is no
+        # longer a lock problem: `index_lock` holds a sidecar, so the two writes
+        # under one re-entrant lock would be safe. It is that neither projection
+        # describes the other's rows.)
+        if self.resolve_media_root() != "media_raw":
+            return "single-root"
+        media_root = self.get_root("media")
+        media_raw_root = self.get_root("media_raw")
+        if media_root.resolve() == media_raw_root.resolve():
+            return "one-index"
+        transcode_root = (media_root / TRANSCODE_KIND_DIRECTORY).resolve()
+        # Roots are free-form strings and `frames` defaults to `media/frames`, so
+        # a manifest may legally nest one inside another. Nested under the kind
+        # directory, originals or extracted frames would be walked as derivative
+        # candidates.
+        nested = [media_raw_root.resolve()]
+        if self.has_root("frames"):
+            nested.append(self.get_root("frames").resolve())
+        if any(
+            root == transcode_root or transcode_root in root.parents for root in nested
+        ):
+            return "nested-root"
+        return None
+
     def prune_media(
         self,
         *,
@@ -9449,36 +9487,12 @@ class Dataset:
         )
         from mosaic.media_probe_config import media_thresholds
 
-        if not self.has_root("media"):
-            return declined_report("no-media-root")
-        # `resolve_media_root` answers "media_raw" the moment that root is set,
-        # so both of the next two are needed: the first rejects a dataset that
-        # never had one, the second a manifest that points both names at one
-        # place. Compared resolved, as reprobe does -- an unnormalized ".." or a
-        # symlink would make one file look like two indexes, and this function
-        # writes two whole-file projections, originals then derivatives. Against
-        # one path the second erases the first, entire, with no error. (It is no
-        # longer a lock problem: `index_lock` holds a sidecar, so the two writes
-        # under one re-entrant lock would be safe. It is that neither projection
-        # describes the other's rows.)
-        if self.resolve_media_root() != "media_raw":
-            return declined_report("single-root")
+        declined = self._transcode_prune_decline()
+        if declined is not None:
+            return declined_report(declined)
         media_root = self.get_root("media")
         media_raw_root = self.get_root("media_raw")
-        if media_root.resolve() == media_raw_root.resolve():
-            return declined_report("one-index")
         transcode_root = (media_root / TRANSCODE_KIND_DIRECTORY).resolve()
-        # Roots are free-form strings and `frames` defaults to `media/frames`, so
-        # a manifest may legally nest one inside another. Nested under the kind
-        # directory, originals or extracted frames would be walked as derivative
-        # candidates.
-        nested = [media_raw_root.resolve()]
-        if self.has_root("frames"):
-            nested.append(self.get_root("frames").resolve())
-        if any(
-            root == transcode_root or transcode_root in root.parents for root in nested
-        ):
-            return declined_report("nested-root")
 
         live_recipes = {
             target: transcode_recipe_hash(
@@ -9509,6 +9523,54 @@ class Dataset:
                 min_age_hours=min_age_hours,
                 relink=relink,
                 include_stray=include_stray,
+            )
+
+    def prune_exports(
+        self, *, apply: bool, min_age_hours: float = 24.0
+    ) -> "PruneExportsReport":
+        """Delete the current store exports, with their links and rows.
+
+        :meth:`prune_media` keeps a current export. This reclaims its space, as
+        for a finished project, and ``export-store`` makes it again when asked.
+        An export that holds a playback link, one whose store is not indexed or
+        not on disk, a linked one with no row and a linked one under another
+        export recipe are listed and kept. See
+        :mod:`~mosaic.core.media.prune_exports`.
+
+        Dry-run unless *apply*. *min_age_hours* holds back anything modified
+        inside the window. An applied run holds the dataset lock shared, as
+        :meth:`prune_media` does. It declines where :meth:`prune_media` does.
+
+        Raises:
+            DatasetLockHeld: *apply* and a pass holds the dataset lock exclusive.
+        """
+        from mosaic.core.media.prune_exports import (
+            declined_exports_report,
+            prune_exports,
+        )
+        from mosaic.core.pipeline.store_export import (
+            EXPORT_TARGET,
+            StoreExportParams,
+            export_recipe_hash,
+        )
+        from mosaic.core.pipeline.transcode import TRANSCODE_KIND_DIRECTORY
+
+        declined = self._transcode_prune_decline()
+        if declined is not None:
+            return declined_exports_report(declined)
+        media_root = self.get_root("media")
+        base = _dataset_base_dir(self)
+        with _shared_lock_when(apply, self.base_dir, purpose="prune-exports"):
+            return prune_exports(
+                self.get_root("media_raw") / "index.csv",
+                derivative_index_path=media_root / "index.csv",
+                media_root=media_root,
+                transcode_root=(media_root / TRANSCODE_KIND_DIRECTORY).resolve(),
+                base_directory=base,
+                export_recipes={EXPORT_TARGET: export_recipe_hash(StoreExportParams())},
+                source_path=lambda cell: self.resolve_path(cell, anchor=base),
+                apply=apply,
+                min_age_hours=min_age_hours,
             )
 
     def prune_joined_exports(

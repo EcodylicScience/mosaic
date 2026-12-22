@@ -209,7 +209,10 @@ than that without asking the user.
   which data no fit may see.
 - Derived and temporary folders cost only time to delete. Reclaim space with `mosaic
   sweep-tracking`, `prune-media` and `prune-joined`. `mosaic reindex` drops index rows
-  whose files are gone. All four are dry runs until given `--apply`. For superseded
+  whose files are gone. All four are dry runs until given `--apply`. For a finished
+  project, `mosaic prune-exports` also deletes the current `export-store` videos, which
+  `prune-media` keeps, and `export-store` makes them again. It is a dry run until given
+  `--apply`. Apply it only when the user asks and no queued job reads the exports. For superseded
   feature runs, plan with `mosaic pipeline plan --cleanup superseded`, which lists
   them, and submit with `--cleanup superseded --expect-plan <fingerprint>`. The plan
   also lists the saved recipes whose requests wrote runs. Give a digest to `--retire`

@@ -38,6 +38,7 @@ from mosaic.core.pipeline.media_index import (
     write_media_index_rows,
 )
 from mosaic.core.pipeline.scan_claim import ScanClaim
+from mosaic.core.pipeline.store_export import StoreExportParams, export_recipe_hash
 from mosaic.core.pipeline.tracks_index import tracks_index_path
 from mosaic.core.pipeline.transcode import set_back_link, set_forward_link
 from mosaic.core.pipeline.tracks_raw_index import (
@@ -505,12 +506,15 @@ def _back_link(tmp_path: Path) -> Writer:
     )
 
 
-def _prune_media(tmp_path: Path) -> Writer:
-    dataset = make_dataset(tmp_path / "pruned")
+def _one_prunable_file(
+    directory: Path, *, recipe: str, write: Callable[[Dataset], object]
+) -> Writer:
+    """A dataset whose media index has one unlinked, old file that *write* deletes."""
+    dataset = make_dataset(directory)
     raw_root = dataset.get_root("media_raw")
     derivatives = dataset.get_root("media") / "transcode"
     derivatives.mkdir(parents=True, exist_ok=True)
-    stale = derivatives / f"{_UUID_A}.{'f' * 16}.analysis.mp4"
+    stale = derivatives / f"{_UUID_A}.{recipe}.analysis.mp4"
     _ = stale.write_bytes(b"stale")
     old = stale.stat().st_mtime - 7 * 24 * 3600
     os.utime(stale, (old, old))
@@ -544,7 +548,7 @@ def _prune_media(tmp_path: Path) -> Writer:
                     "sequence": "entry",
                     "abs_path": dataset.relative_to_root(str(stale)),
                     "source_video_uuid": _UUID_A,
-                    "recipe_hash": "f" * 16,
+                    "recipe_hash": recipe,
                 }
             ]
         ),
@@ -556,9 +560,25 @@ def _prune_media(tmp_path: Path) -> Writer:
 
     return Writer(
         dataset=dataset,
-        write=lambda: dataset.prune_media(apply=True, min_age_hours=0.0),
+        write=lambda: write(dataset),
         indexes=[index],
         check=check,
+    )
+
+
+def _prune_media(tmp_path: Path) -> Writer:
+    return _one_prunable_file(
+        tmp_path / "pruned",
+        recipe="f" * 16,
+        write=lambda dataset: dataset.prune_media(apply=True, min_age_hours=0.0),
+    )
+
+
+def _prune_exports(tmp_path: Path) -> Writer:
+    return _one_prunable_file(
+        tmp_path / "exported",
+        recipe=export_recipe_hash(StoreExportParams()),
+        write=lambda dataset: dataset.prune_exports(apply=True, min_age_hours=0.0),
     )
 
 
@@ -604,6 +624,7 @@ FUNCTION_WRITERS: dict[str, Callable[[Path], Writer]] = {
     "set_forward_link": _forward_link,
     "set_back_link": _back_link,
     "prune_media": _prune_media,
+    "prune_exports": _prune_exports,
     "select-frames index write": _select_frames,
 }
 """The index writers outside :class:`~mosaic.core.dataset.Dataset`, which name no

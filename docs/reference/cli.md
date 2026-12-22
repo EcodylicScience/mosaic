@@ -35,6 +35,7 @@ $ mosaic [OPTIONS] COMMAND [ARGS]...
 * `reconcile`: Recompute every artifact's identifier and...
 * `reprobe-media`: Re-probe the media files the media index...
 * `prune-media`: Delete transcode derivatives and store...
+* `prune-exports`: Delete the current store exports, the...
 * `prune-joined`: Delete joined exports an earlier version...
 * `sweep-tracking`: Delete tracker working directories that...
 * `measure-tracks`: Measure the frame axis of this dataset's...
@@ -535,6 +536,32 @@ $ mosaic prune-media [OPTIONS]
 * `--min-age-hours <float>`: Never delete a file modified inside this window. An in-flight encode's working file looks exactly like a stranded one, so this is what keeps a prune from racing a running job.  [default: 24.0]
 * `--relink`: Also repair: point a link at an unreferenced derivative a current recipe would reproduce, and clear a link whose file is gone. Turns the next run's re-encode into a skip.
 * `--include-stray`: Also delete files under the transcode directory that are not derivatives, such as an interrupted encode's working file. Subdirectories and symlinks are never deleted.
+* `--json`: Emit the result as JSON.
+* `--help`: Show this message and exit.
+
+## `mosaic prune-exports`
+
+Delete the current store exports, the videos export-store made of imgstores.
+
+For a finished project: it reclaims the space of copies that prune-media
+keeps because they are current. The store's link and the export's index row
+go with each file, and export-store makes the export again when a tool needs
+it. An export is kept and listed when it holds a playback link, when its
+store is not indexed or not on disk, when it has no index row, or when it is
+linked under another export recipe. Joined exports are not covered. Run it
+when no queued job reads the exports. Dry-run by default.
+
+**Usage**:
+
+```console
+$ mosaic prune-exports [OPTIONS]
+```
+
+**Options**:
+
+* `-m, --manifest <path>`: Path to the dataset manifest (dataset.yaml).  [required]
+* `--apply / --dry-run`: Delete current store exports. Default is a dry-run report.  [default: dry-run]
+* `--min-age-hours <float>`: Never delete a file modified inside this window. This keeps a newly written export that a queued tracker run is about to read. An older export that a queued run reads is not protected.  [default: 24.0]
 * `--json`: Emit the result as JSON.
 * `--help`: Show this message and exit.
 
