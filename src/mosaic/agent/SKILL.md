@@ -467,22 +467,22 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   height. The media calibration does not apply to it. A source in centimeters or
   millimeters is scaled to meters on import, and converting values back to the source
   unit can change the last bit of some of them, so convert bin edges to meters instead.
-  Run `pose-egocentric` (keypoints
-  in each animal's body frame, in 3D here), `pair-world` (distance, bearing and elevation
-  between animals, in float64), `keypoint-kinematics` (per-keypoint speeds in m/s),
-  `pair-posedistance-pca` with `dimensions: 3` and `body-length` with `dimensions: 3`
-  (the length along a keypoint chain in 3D) on it. A planar feature refuses it with
-  `schema_family_mismatch`, as a recipe does when it is planned or, for tracks the
-  recipe itself writes, when the step starts. `pair-posedistance-pca` at its default
-  `dimensions: 2` accepts the table when planned and fails when the step runs, with a
-  message that names `dimensions: 3`: the fit fails, or each entry of a step that
-  applies a `model` fails. `pair-world` refuses a pixel or centimeter table, and
-  `pose-egocentric` runs on one in the image plane. A feature whose computation does not depend on the space
-  (`keypoint-kinematics`, `label-statistics`) or that reads no spatial column (the
-  aggregates) accepts every space. So do the steps that read only the results of earlier
-  steps (such as `global-kmeans`, `global-tsne`, `arhmm` and `xgboost`) and the two
-  wavelets. `feral`, `hidra`, `vame`, `kpms` and the identity models stay planar. Before
-  planning on world-frame tracks, find the step types that compute in `world_m` with
+  Run `pose-egocentric` (keypoints in each animal's body frame, in 3D here),
+  `pair-world` (distance, bearing and elevation between animals, in float64),
+  `keypoint-kinematics` (per-keypoint speeds in m/s), `pair-posedistance-pca` with
+  `dimensions: 3` and `body-length` with `dimensions: 3` (the length along a keypoint
+  chain in 3D) on it. A planar feature refuses it with `schema_family_mismatch`, as a
+  recipe does when it is planned or, for tracks the recipe itself writes, when the step
+  starts. `pair-posedistance-pca` at its default `dimensions: 2` accepts the table when
+  planned and fails when the step runs, with a message that names `dimensions: 3`: the
+  fit fails, or each entry of a step that applies a `model` fails. `pair-world` refuses
+  a pixel or centimeter table, and `pose-egocentric` runs on one in the image plane. A
+  feature whose computation does not depend on the space (`keypoint-kinematics`,
+  `label-statistics`) or that reads no spatial column (the aggregates) accepts every
+  space. So do the steps that read only the results of earlier steps (such as
+  `global-kmeans`, `global-tsne`, `arhmm` and `xgboost`) and the two wavelets. `feral`,
+  `hidra`, `vame`, `kpms` and the identity models stay planar. Before planning on
+  world-frame tracks, find the step types that compute in `world_m` with
   `describe_step_types(track_space="world_m")` or
   `mosaic features list --track-space world_m`. Each step type lists its `track_spaces`,
   and an op, which computes in none, passes the filter.

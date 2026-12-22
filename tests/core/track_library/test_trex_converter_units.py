@@ -642,7 +642,7 @@ def test_the_refusal_names_all_three_routes(tmp_path: Path) -> None:
         _ = _convert(path)
 
     message = str(excinfo.value)
-    assert "re-export" in message.lower().lower()
+    assert "re-export" in message.lower()
     assert "trex_npz_scaled" in message
     assert "trex_npz_cm" in message
 
