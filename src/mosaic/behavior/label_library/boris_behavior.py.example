@@ -202,7 +202,7 @@ class BorisBehaviorConverter:
     def _determine_group(self, source_group: str, raw_row: pd.Series) -> str:
         """Determine output group name based on group_from parameter."""
         return entry_group(
-            str(self.params.get("group_from", "filename")), raw_row, source_group
+            self.params.get("group_from"), raw_row, source_group
         )
 
     def _convert_state_based(self,

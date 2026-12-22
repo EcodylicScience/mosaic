@@ -49,7 +49,7 @@ def test_the_refusal_of_both_says_it_was_removed() -> None:
 @pytest.mark.parametrize("value", REFUSED)
 def test_label_params_refuse_a_value(value: str) -> None:
     with pytest.raises(ValidationError, match="group_from must be"):
-        _ = LabelConvertParams(group_from=value)  # pyright: ignore[reportArgumentType]
+        _ = LabelConvertParams.model_validate({"group_from": value})
 
 
 def test_label_params_keep_the_default_and_the_two_values() -> None:
@@ -60,6 +60,10 @@ def test_label_params_keep_the_default_and_the_two_values() -> None:
 def test_entry_group_refuses_both() -> None:
     with pytest.raises(ValueError, match="group_from must be"):
         _ = entry_group("both", {"group": "g"}, "infile")
+
+
+def test_entry_group_takes_none_as_the_default() -> None:
+    assert entry_group(None, {"group": "g"}, "infile") == "g"
 
 
 def test_convert_all_labels_refuses_both(tmp_path: Path) -> None:
@@ -105,6 +109,18 @@ def test_convert_one_track_takes_none_as_the_default(tmp_path: Path) -> None:
     _ = ds.convert_one_track(pd.Series(row), params={"group_from": None})
 
     assert {str(g) for g in read_tracks_index(ds)["group"]} == {"train"}
+
+
+@pytest.mark.parametrize("value", ["both", "Filename"])
+def test_convert_one_track_refuses_a_value_for_a_row_that_names_its_sequence(
+    tmp_path: Path, value: str
+) -> None:
+    ds = _dataset(tmp_path)
+    (row,) = ds.read_tracks_raw_index()
+    named = pd.Series({**row, "group": "a", "sequence": "s1"})
+
+    with pytest.raises(ValueError, match="group_from must be 'infile' or 'filename'"):
+        _ = ds.convert_one_track(named, params={"group_from": value})
 
 
 def test_the_step_scope_reader_refuses_both() -> None:

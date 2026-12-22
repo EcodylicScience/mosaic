@@ -12832,6 +12832,7 @@ class Dataset:
         raise. *scope*, when given, leaves out the sequences of such a file that it
         does not select: they are neither converted nor covered.
         """
+        policy = group_policy(params.get("group_from"))
         src_format = str(raw_row["src_format"])
         src_path = self.resolve_path(raw_row["abs_path"])
 
@@ -12871,7 +12872,6 @@ class Dataset:
         # If sequence missing/blank and the format can hold several, expand this
         # file into multiple per-sequence outputs
         if (not seq_value) and converter.enumerable:
-            policy = group_policy(params.get("group_from"))
             # The file's frame count, asked when the first table is staged and
             # shared by every sequence after it.
             frames_asked = False

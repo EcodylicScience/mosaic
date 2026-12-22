@@ -432,11 +432,14 @@ class ClockedLabelConverter(LabelConverter[P]):
         raise NotImplementedError
 
 
-def entry_group(group_from: str, raw_row: Mapping[str, object], infile: str) -> str:
+def entry_group(
+    group_from: str | None, raw_row: Mapping[str, object], infile: str
+) -> str:
     """The group of an entry that a raw file records under the group *infile*.
 
     Args:
-        group_from: The conversion's ``group_from`` policy.
+        group_from: The conversion's ``group_from`` policy, where ``None`` names
+            the default.
         raw_row: The ``labels_raw/index.csv`` row of the file.
         infile: The group that the file itself records for the entry.
 
