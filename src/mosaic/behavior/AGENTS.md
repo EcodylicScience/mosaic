@@ -19,6 +19,15 @@ own environments.
   registered feature against them. New code imports an optional package through its
   prerequisite (`OptionalModule.load()` in `src/mosaic/optional_dependency.py`), and
   the catalog and the run then name one extra.
+- **A column that numbers or labels rows is bookkeeping, not payload.** A feature that
+  writes a track id, a counter or a label code as a numeric column adds its name to
+  `BOOKKEEPING_COLS` (`core/pipeline/types/data_config.py`, which gives the reason per
+  column), or `feature_columns` and the `Payload` requirement read it as a measurement.
+  The addition changes what every fit reads by default, so it bumps each feature that reads
+  `feature_columns` or `chosen_payload_columns` over that column.
+  `test_a_declared_id_column_is_not_payload` fails on a declared `*_id` column outside
+  `META_COLS` and `BOOKKEEPING_COLS` that `ID_EXEMPTIONS` does not list. A label column
+  without the suffix and a `def:` definition's columns are outside it.
 - **A pair feature declares `Provides.symmetric` and `Provides.mirrored`** from the code
   that builds each perspective. `symmetric` names the columns with one value on both
   rows of a pair in a frame, and `mirrored` says the feature writes both rows of every

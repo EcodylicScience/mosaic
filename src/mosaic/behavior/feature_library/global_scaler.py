@@ -130,7 +130,10 @@ class GlobalScaler:
     # columns, and drops every other payload column.
     # 0.3: a templates ``frame_column`` becomes the templates' index.
     # 0.4: each scaled column keeps the floating dtype of its input column.
-    version = "0.4"
+    # 0.5: ``label_id``, ``chunk_id`` and ``interaction_id``, label and counter
+    # columns, are kept unscaled beside ``fps``, where the output dropped them
+    # as unfitted payload (``BOOKKEEPING_COLS``).
+    version = "0.5"
     parallelizable = True
     scope_dependent = False
     relates: RelatesLevel = "none"

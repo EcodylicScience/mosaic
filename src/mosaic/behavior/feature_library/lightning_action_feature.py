@@ -477,7 +477,10 @@ class LightningActionFeature(FitReporting):
     # 0.7: ``rnn_type`` and ``bidirectional`` reach the rnn head, which built a
     # unidirectional LSTM whatever it was asked for, and ``num_workers`` reaches
     # the training loader, which started four workers whatever the shared memory.
-    version = "0.7"
+    # 0.8: ``label_id``, ``chunk_id`` and ``interaction_id``, label and counter
+    # columns, are no longer fitted, from templates written before
+    # ``extract-labeled-templates`` 0.9 too (``BOOKKEEPING_COLS``).
+    version = "0.8"
     parallelizable = False  # one loaded network per instance, on one device
     # The fit streams the step's inputs but trains only on the entries that
     # ``templates`` assigned to train, and skips the others before touching state.

@@ -306,13 +306,16 @@ is payload and not metadata: it is in neither ``ALIGN_COLS`` nor
 BOOKKEEPING_COLS: frozenset[str] = frozenset(
     {
         "attention_target_id",
+        "chunk_id",
         "entity_level",
         "fps",
         "identity_margin",
         "identity_score",
         "identity_source_id",
+        "interaction_id",
         "interp_run_frames",
         "label",
+        "label_id",
         "nn_id",
         "split",
     }
@@ -346,6 +349,28 @@ track id it had before. They describe the assignment and not the individual.
 
 ``interp_run_frames`` (``trajectory-smooth``) counts the rows of the filled run
 a position was written in. It describes the tracking, not the movement.
+
+``label_id`` (``approach-avoidance``) is an int8 copy of ``aa_event``, a label.
+``chunk_id`` (``ffgroups-metrics``) numbers the chunk that a summary row
+aggregates, and ``interaction_id`` (``pair-interaction-filter``,
+``interaction-crop-pipeline``, copied by ``feral``) numbers a segment within a
+pair. Each is a counter or a label code, and a fit that reads it as a number
+treats its order as a distance.
+
+Roles are names, not declarations. A feature's ``provides`` names columns and
+not whether each is an identifier, a label or a measurement, and this set and
+``META_COLS`` are the one owner of that fact. A role field in ``provides``
+would change the declaration that ``def:`` sidecars record and that
+mosaic-api serves to the app. mosaic-api also reads ``META_COLS`` as its
+identity role for a feature result's columns (``feature_results/summary.py``)
+and pins its names in a contract test, so a change to a name set is a change
+to that contract. ``test_a_declared_id_column_is_not_payload`` fails when a
+registered feature declares a column ending in ``_id`` that is in neither set,
+so the next identifier column cannot be forgotten. ``def:`` definitions are
+outside that check: their ``*_id`` columns are the author's responsibility.
+A label column without the suffix (``cluster``, ``predicted_label``,
+``aa_event``) stays unchecked, and a ``0``/``1`` flag such as ``A_tracked``
+that a feature writes opt-in stays payload.
 
 The identity names are in ``META_COLS`` and absent here. The payload and the
 metadata passthrough both read them there. Two lists once disagreed, and

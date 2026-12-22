@@ -364,7 +364,9 @@ class ArHmmFeature:
     # one sequence of interleaved rows.
     # 0.4: the output keeps ``time`` when the input has it, and an uneven time axis
     # is warned about.
-    version = "0.4"
+    # 0.5: ``label_id``, ``chunk_id`` and ``interaction_id``, label and counter
+    # columns, are no longer fitted (``BOOKKEEPING_COLS``).
+    version = "0.5"
     parallelizable = False
     # The entries in scope are the training set, so a fit hashes them. A run given
     # a ``model`` applies it to each entry alone and hashes none.

@@ -59,6 +59,7 @@ from mosaic.core.pipeline.column_contract import (
     When,
     check_input_columns,
     contract_fields,
+    declared_names,
     declared_provides,
     declared_requires,
     family_references_outside_provides,
@@ -90,6 +91,7 @@ from mosaic.core.pipeline.track_space import (
     feature_track_spaces,
 )
 from mosaic.core.pipeline.tracks_index import write_tracks_row
+from mosaic.core.pipeline.types.data_config import BOOKKEEPING_COLS, META_COLS
 from mosaic.core.pipeline.types.feature import ReadsTags
 from mosaic.core.typed_attribute import TypedAttributeType
 from mosaic.core.pipeline.types import (
@@ -368,6 +370,59 @@ def test_every_params_field_a_declaration_reads_is_a_params_field(cls: type) -> 
 
     unknown = sorted(read - set(params.model_fields))
     assert not unknown, f"{_slug(cls)}'s Params lacks {unknown}, which it declares"
+
+
+ID_EXEMPTIONS: dict[str, str] = {}
+"""Declared ``*_id`` columns that are measurements, each with its reason.
+
+A column that holds an identifier of any kind (a neighbor's track id, a segment
+counter, a copy of a label) is neither identity nor measurement, and belongs in
+``BOOKKEEPING_COLS``: a fit that reads it as a number clusters ids 3 and 4
+together and ids 0 and 9 far apart. A column whose name ends in ``_id`` but
+which is a measurement is listed here with the reason.
+"""
+
+
+def _declared_id_columns() -> dict[str, list[str]]:
+    """Each declared column that ends in ``_id``, with the features that declare it."""
+    found: dict[str, list[str]] = {}
+    for cls in FEATURE_CLASSES:
+        for name in declared_names(None, declared_provides(cls)):
+            if name.endswith("_id"):
+                found.setdefault(name, []).append(_slug(cls))
+    return found
+
+
+def test_a_declared_id_column_is_not_payload() -> None:
+    """The next identifier column that a feature writes must join ``BOOKKEEPING_COLS``.
+
+    ``feature_columns`` and the ``Payload`` requirement read a numeric column that
+    is in neither ``META_COLS`` nor ``BOOKKEEPING_COLS`` as a measurement.
+    ``def:`` definitions are outside this check, and a label column without the
+    suffix (``cluster``, ``predicted_label``, ``aa_event``) is a known gap.
+    """
+    payload = {
+        name: writers
+        for name, writers in _declared_id_columns().items()
+        if name not in META_COLS
+        and name not in BOOKKEEPING_COLS
+        and name not in ID_EXEMPTIONS
+    }
+    assert not payload, (
+        f"{payload} are declared columns ending in _id that no fit should read as a "
+        "measurement. Add each to BOOKKEEPING_COLS with its reason, or list it in "
+        "ID_EXEMPTIONS if it is a measurement."
+    )
+
+
+def test_every_id_exemption_is_still_a_declared_payload_column() -> None:
+    declared = _declared_id_columns()
+    stale = sorted(
+        name
+        for name in ID_EXEMPTIONS
+        if name not in declared or name in META_COLS or name in BOOKKEEPING_COLS
+    )
+    assert not stale, f"{stale} no longer need an ID_EXEMPTIONS entry. Remove them."
 
 
 FAMILY = ParamColumn("columns", suffixes="aggs", families=("hist",), members="bins")

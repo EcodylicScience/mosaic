@@ -301,7 +301,9 @@ class ExtractLabeledTemplates:
     # row's block by its frame. The sample itself is as 0.6 drew it.
     # 0.8: the provenance records ``labeled_rows``, the rows of each entry that a
     # label covers, summed over its series. The sample is as 0.7 drew it.
-    version = "0.8"
+    # 0.9: ``label_id``, ``chunk_id`` and ``interaction_id``, label and counter
+    # columns, are no longer template columns (``BOOKKEEPING_COLS``).
+    version = "0.9"
     parallelizable = False
     scope_dependent = True
     relates: RelatesLevel = "none"

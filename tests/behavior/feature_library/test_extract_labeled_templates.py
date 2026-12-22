@@ -111,6 +111,24 @@ class TestNeighborIdReservation:
         assert not [column for column in cols if column.startswith("nn_id")]
 
 
+class TestIdentifierColumnReservation:
+    """A column that numbers a label, a chunk or a segment is no measurement."""
+
+    @pytest.mark.parametrize("column", ["label_id", "chunk_id", "interaction_id"])
+    def test_feature_columns_excludes_the_identifier(self, column: str) -> None:
+        df = pd.DataFrame(
+            {
+                "frame": [0, 1, 2],
+                "time": [0.0, 1.0, 2.0],
+                "id": [0, 0, 0],
+                column: [0, 1, 1],
+                "feat_a": [1.0, 2.0, 3.0],
+            }
+        )
+
+        assert feature_columns(df) == ["feat_a"]
+
+
 class TestParams:
     def test_requires_exactly_one_sampling_spec(self) -> None:
         with pytest.raises(ValueError, match="Exactly one"):

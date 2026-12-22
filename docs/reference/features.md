@@ -168,7 +168,7 @@ HiDRA's pretrained mouse social-behavior heads, per frame and ordered pair.
 
 ### `individual-wavelet`
 
-Version `0.2` &middot; `mosaic.behavior.feature_library.individual_wavelet.IndividualWavelet` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
+Version `0.3` &middot; `mosaic.behavior.feature_library.individual_wavelet.IndividualWavelet` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 CWT spectrograms of numeric columns of each individual. The columns are those ``cols`` names, else the ``pc_prefix`` columns, else every numeric feature column. A pair model reads them through a join to its pair rows.
 
@@ -556,7 +556,7 @@ Egocentric and kinematic features of every pair, from position and heading.
 
 ### `pair-wavelet`
 
-Version `0.3` &middot; `mosaic.behavior.feature_library.pair_wavelet.PairWavelet` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
+Version `0.4` &middot; `mosaic.behavior.feature_library.pair_wavelet.PairWavelet` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 CWT spectrograms of numeric columns of pair rows. The columns are those ``cols`` names, else the ``pc_prefix`` columns, else every numeric feature column. It is the spectral stage of a behavioral map that follows the approach of Berman et al. (2014), MotionMapper.
 
@@ -759,7 +759,7 @@ Per-sequence feature computing translational speed and angular velocity.
 
 ### `temporal-stack`
 
-Version `0.6` &middot; `mosaic.behavior.feature_library.temporal_stacking.TemporalStackingFeature` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
+Version `0.7` &middot; `mosaic.behavior.feature_library.temporal_stacking.TemporalStackingFeature` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 Build temporal context windows over per-sequence feature data.
 
@@ -1223,7 +1223,7 @@ Summarize, per entry, the frames where animals are present and the gaps.
 
 ### `arhmm`
 
-Version `0.4` &middot; `mosaic.behavior.feature_library.arhmm.ArHmmFeature` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
+Version `0.5` &middot; `mosaic.behavior.feature_library.arhmm.ArHmmFeature` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 AR-HMM behavioral syllable discovery as a pipeline feature.
 
@@ -1299,7 +1299,7 @@ Calibrate a cross-validated classifier's class probabilities.
 
 ### `extract-labeled-templates`
 
-Version `0.8` &middot; `mosaic.behavior.feature_library.extract_labeled_templates.ExtractLabeledTemplates` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
+Version `0.9` &middot; `mosaic.behavior.feature_library.extract_labeled_templates.ExtractLabeledTemplates` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 Extract labeled, split-annotated templates, writing only the sampled rows.
 
@@ -1343,7 +1343,7 @@ Extract labeled, split-annotated templates, writing only the sampled rows.
 
 ### `extract-templates`
 
-Version `0.4` &middot; `mosaic.behavior.feature_library.extract_templates.ExtractTemplates` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
+Version `0.5` &middot; `mosaic.behavior.feature_library.extract_templates.ExtractTemplates` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 Subsample per-sequence data into a template matrix, writing only the sampled rows.
 
@@ -1725,7 +1725,7 @@ Global K-Means clustering on templates loaded via load_state. Per-sequence clust
 
 ### `global-scaler`
 
-Version `0.4` &middot; `mosaic.behavior.feature_library.global_scaler.GlobalScaler` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
+Version `0.5` &middot; `mosaic.behavior.feature_library.global_scaler.GlobalScaler` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 Fit a StandardScaler on templates and scale per-sequence data.
 
@@ -1995,7 +1995,7 @@ Fits keypoint-MoSeq to keypoint tracks and applies it, in a runner process.
 
 ### `lightning-action`
 
-Version `0.7` &middot; `mosaic.behavior.feature_library.lightning_action_feature.LightningActionFeature` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
+Version `0.8` &middot; `mosaic.behavior.feature_library.lightning_action_feature.LightningActionFeature` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 Supervised temporal action segmentation via lightning-action.
 
@@ -2097,7 +2097,7 @@ Supervised temporal action segmentation via lightning-action.
 
 ### `multi-head-classifier`
 
-Version `0.1` &middot; `mosaic.behavior.feature_library.multi_head_classifier.MultiHeadClassifier` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
+Version `0.2` &middot; `mosaic.behavior.feature_library.multi_head_classifier.MultiHeadClassifier` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 Neural multi-label classifier: one sigmoid output per behavior, and category.
 
@@ -2267,7 +2267,7 @@ Average or blend the class probabilities of several classifier runs.
 
 ### `sequence-classifier`
 
-Version `0.2` &middot; `mosaic.behavior.feature_library.sequence_classifier.SequenceClassifier` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
+Version `0.3` &middot; `mosaic.behavior.feature_library.sequence_classifier.SequenceClassifier` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 Neural sequence classifier: a registered head on runs of consecutive frames.
 
@@ -2505,7 +2505,7 @@ Fits VAME to keypoint tracks, and embeds each frame in its latent space.
 
 ### `xgboost`
 
-Version `0.5` &middot; `mosaic.behavior.feature_library.xgboost_feature.XgboostFeature` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
+Version `0.6` &middot; `mosaic.behavior.feature_library.xgboost_feature.XgboostFeature` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 XGBoost behavior classifier as a pipeline feature.
 

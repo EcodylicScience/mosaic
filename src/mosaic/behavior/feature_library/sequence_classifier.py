@@ -568,7 +568,10 @@ class SequenceClassifier(FitReporting):
     name = "sequence-classifier"
     # 0.2: the run id no longer covers the step's scope. The ``templates`` run names
     # the training set, so a wider scope applies the fit it has.
-    version = "0.2"
+    # 0.3: ``label_id``, ``chunk_id`` and ``interaction_id``, label and counter
+    # columns, are no longer fitted when ``columns`` is unset
+    # (``BOOKKEEPING_COLS``).
+    version = "0.3"
     parallelizable = False  # one loaded network per instance, and a pass is a series
     # The fit streams the step's inputs but trains only on the entries that
     # ``templates`` assigned to train, and skips the others before touching state.

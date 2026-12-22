@@ -303,7 +303,10 @@ class XgboostFeature(FitReporting):
     # written atomically. A 0.2 bundle still loads through ``model``.
     # 0.4: ``device`` picks the CPU or a CUDA device for a fit.
     # 0.5: a templates ``frame_column`` becomes the templates' index.
-    version = "0.5"
+    # 0.6: ``label_id``, ``chunk_id`` and ``interaction_id``, label and counter
+    # columns, are no longer fitted, from templates written before
+    # ``extract-labeled-templates`` 0.9 too (``BOOKKEEPING_COLS``).
+    version = "0.6"
     parallelizable = True
     scope_dependent = False
     relates: RelatesLevel = "none"

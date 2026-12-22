@@ -124,7 +124,7 @@ class TestFitAndSave:
         assert "feature_columns" in bundle
         assert "version" in bundle
         assert bundle["feature_columns"] == ["feat_0", "feat_1"]
-        assert bundle["version"] == "0.4"
+        assert bundle["version"] == "0.5"
 
 
 class TestApply:
@@ -179,6 +179,21 @@ class TestApply:
         ]
         kept = ["frame", "time", "id", "group", "sequence", "fps", "nn_id"]
         pd.testing.assert_frame_equal(result[kept], df[kept])
+
+    def test_apply_keeps_the_identifier_columns_of_a_pair_feature(
+        self, tmp_path: Path
+    ) -> None:
+        """``label_id``, ``chunk_id`` and ``interaction_id`` are bookkeeping, not payload."""
+        feat = _fitted(tmp_path, make_templates(100, 2, offset=5.0, scale=2.0))
+        df = make_sequence_df(30, 2, offset=5.0, scale=2.0)
+        identifiers = ["label_id", "chunk_id", "interaction_id"]
+        for column in identifiers:
+            df[column] = np.arange(30) % 3
+
+        result = feat.apply(df)
+
+        assert list(result.columns) == [*df.columns]
+        pd.testing.assert_frame_equal(result[identifiers], df[identifiers])
 
     def test_apply_writes_each_column_in_its_input_dtype(self, tmp_path: Path) -> None:
         """A float32 column stays float32 and a float64 column stays float64."""

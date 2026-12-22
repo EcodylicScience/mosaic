@@ -1114,7 +1114,7 @@ class TestFitReporting:
         feature.progress_callback = _IterationRecorder()
         feature.cancel_token = CancelToken()
 
-        assert feature.version == "0.4"
+        assert feature.version == "0.5"
         assert feature.params.identity_dump() == before
 
     def test_a_run_cancelled_in_its_fit_is_recorded_cancelled(

@@ -161,7 +161,10 @@ class IndividualWavelet:
 
     category = "per-frame"
     name = _NAME
-    version = "0.2"
+    # 0.3: ``label_id``, ``chunk_id`` and ``interaction_id``, label and counter
+    # columns, are no longer transformed when ``cols`` is unset
+    # (``BOOKKEEPING_COLS``).
+    version = "0.3"
     parallelizable = True
     scope_dependent = False
     relates: RelatesLevel = "none"

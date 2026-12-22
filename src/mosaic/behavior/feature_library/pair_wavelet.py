@@ -129,7 +129,10 @@ class PairWavelet:
 
     category = "per-frame"
     name = "pair-wavelet"
-    version = "0.3"
+    # 0.4: ``label_id``, ``chunk_id`` and ``interaction_id``, label and counter
+    # columns, are no longer transformed when ``cols`` is unset
+    # (``BOOKKEEPING_COLS``).
+    version = "0.4"
     parallelizable = True
     scope_dependent = False
     relates: RelatesLevel = "arena-aware"

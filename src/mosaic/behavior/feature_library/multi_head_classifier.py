@@ -697,7 +697,10 @@ class MultiHeadClassifier(FitReporting):
     resource_class = "gpu"
     fitted_model_fields = ("model",)
     name = _FEATURE_NAME
-    version = "0.1"
+    # 0.2: ``label_id``, ``chunk_id`` and ``interaction_id``, label and counter
+    # columns, are no longer fitted when ``columns`` is unset
+    # (``BOOKKEEPING_COLS``).
+    version = "0.2"
     parallelizable = False  # one loaded network per instance, and a pass is a series
     # The fit streams the step's inputs but trains only on the entries that
     # ``templates`` assigned to train, and skips the others before touching state.

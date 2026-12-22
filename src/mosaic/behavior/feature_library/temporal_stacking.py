@@ -262,7 +262,9 @@ class TemporalStackingFeature:
     name = "temporal-stack"
     # 0.5: ``nn_id`` and ``attention_target_id``, track ids, are neither
     # stacked nor carried (``BOOKKEEPING_COLS``).
-    version = "0.6"
+    # 0.7: ``label_id``, ``chunk_id`` and ``interaction_id``, label and counter
+    # columns, are neither stacked nor carried (``BOOKKEEPING_COLS``).
+    version = "0.7"
     parallelizable = True
     scope_dependent = False
     relates: RelatesLevel = "arena-aware"

@@ -137,10 +137,11 @@ row](../../concepts/features.md#what-identifies-a-pair-row).
 
 `extract-templates`, `extract-labeled-templates`, `arhmm` and `temporal-stack` read
 every numeric column of their input except the identity columns and bookkeeping
-columns such as `fps`, `label` and `nn_id`. The scaler, the embedding, the clustering
-and the classifiers fit the columns of the templates. To fit on chosen measurements,
-name them in `columns`. Leave out a column that encodes something you do not want to
-cluster on, such as `vx` and `vy`, which encode the direction of motion:
+columns such as `fps`, `label`, `nn_id` and the counters `label_id`, `chunk_id` and
+`interaction_id`. The scaler, the embedding, the clustering and the classifiers fit the
+columns of the templates. To fit on chosen measurements, name them in `columns`. Leave
+out a column that encodes something you do not want to cluster on, such as `vx` and
+`vy`, which encode the direction of motion:
 
 ```json
 {"id": "templates", "type": "feature", "feature": "extract-templates",

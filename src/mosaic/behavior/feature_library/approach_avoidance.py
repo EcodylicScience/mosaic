@@ -637,7 +637,9 @@ class ApproachAvoidance:
                     "id1": focal,
                     "id2": other,
                     "perspective": perspective,
-                    # The preferred label column for viz/overlay loaders.
+                    # An int8 copy of aa_event under the name that the
+                    # visualization loaders look for first as a label column.
+                    # It is bookkeeping, so no fit reads it as a measurement.
                     "label_id": aa_event.astype(np.int8, copy=False),
                     "aa_event": aa_event,
                     "aa_event_directed": directed,

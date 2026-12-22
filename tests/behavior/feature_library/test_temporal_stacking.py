@@ -123,6 +123,27 @@ def test_a_neighbor_id_is_neither_stacked_nor_carried() -> None:
     assert {"frame", "time", "id", "group", "sequence"} <= set(out.columns)
 
 
+@pytest.mark.parametrize("column", ["label_id", "chunk_id", "interaction_id"])
+def test_an_identifier_column_is_neither_stacked_nor_carried(column: str) -> None:
+    """A label, chunk or segment number is dropped as `fps` is."""
+    df = pd.DataFrame(
+        {
+            "frame": np.arange(5),
+            "time": np.arange(5, dtype=float) / 30.0,
+            "id": np.zeros(5, dtype=int),
+            "group": ["g"] * 5,
+            "sequence": ["s"] * 5,
+            column: np.arange(5) % 2,
+            "feat_0": np.arange(5, dtype=float),
+        }
+    )
+
+    out = _feature().apply(df)
+
+    assert not [name for name in out.columns if name.startswith(column)]
+    assert "feat_0__t+00" in out.columns
+
+
 def test_named_columns_are_the_only_ones_stacked() -> None:
     """Each named column stacks as it does unnamed, and the others are dropped."""
     df = make_pair_df(6, 3)

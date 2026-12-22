@@ -228,4 +228,4 @@ def test_the_fit_references_move_no_identifier() -> None:
     """The id this feature had before ``params.json`` recorded its fits."""
     run_id, _ = compute_run_id(_sequence_classifier(), None, None, ResolvedScope())
 
-    assert run_id == "0.2-ecb068ee95"
+    assert run_id == "0.3-ecb068ee95"

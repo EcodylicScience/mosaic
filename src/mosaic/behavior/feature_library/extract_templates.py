@@ -121,7 +121,9 @@ class ExtractTemplates:
     # template columns (``BOOKKEEPING_COLS``).
     # 0.4: each entry's table is empty, where it copied the entry's input. A
     # consumer reads this step's inputs, and the templates through a params field.
-    version = "0.4"
+    # 0.5: ``label_id``, ``chunk_id`` and ``interaction_id``, label and counter
+    # columns, are no longer template columns (``BOOKKEEPING_COLS``).
+    version = "0.5"
     parallelizable = False
     scope_dependent = True
     relates: RelatesLevel = "none"
