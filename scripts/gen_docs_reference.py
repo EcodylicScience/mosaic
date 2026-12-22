@@ -27,7 +27,9 @@ a constraint, and every such move would fail `--check` on an unrelated pull
 request. Name, type, default and constraints absorb that. The description is
 mosaic's own text, published by `Declared` and by nothing else -- the `Field`
 spelling is refused -- so it moves when an author changes it and at no other
-time.
+time. A table in which some field has a label from `Declared` also has a "Name"
+column after the first, and a model with a focus list names it in a line above
+its table.
 
 Writes nothing by default, like `gen_third_party_inventory.py` beside it.
 `--check` regenerates in memory and prints a unified diff of whatever no longer
@@ -129,6 +131,11 @@ def escape_cell(text: str) -> str:
     return text.replace("|", "\\|").replace("\n", " ")
 
 
+def table_row(cells: list[str]) -> str:
+    """One row of a Markdown table, from cells that are already escaped."""
+    return f"| {' | '.join(cells)} |"
+
+
 def params_table(
     schema: Mapping[str, JsonValue],
     depth: int = 0,
@@ -145,6 +152,10 @@ def params_table(
     heads the first column, because a file format has fields instead of
     parameters. *aliases* is passed down from the top level, whose `$defs`
     contain every alias that a nested model can name.
+
+    A "Name" column follows the first where a field of this table has a label,
+    and the model's focus list is named above the table. Each table decides both
+    from its own model.
     """
     nested = schema.get("$defs")
     if aliases is None:
@@ -164,10 +175,18 @@ def params_table(
         required: set[JsonValue] = (
             set(required_names) if isinstance(required_names, list) else set()
         )
-        lines += [
-            f"| {noun} | Type | Default | Constraints | Description |",
-            "| --- | --- | --- | --- | --- |",
-        ]
+        focus = schema.get("x-mosaic-focus-parameters")
+        if isinstance(focus, list):
+            names = ", ".join(f"`{name}`" for name in focus)
+            lines += [f"Focus parameters: {names}.", ""]
+        labeled = any(
+            isinstance(raw, dict) and "x-mosaic-descriptive-name" in raw
+            for raw in properties.values()
+        )
+        header = [noun, "Type", "Default", "Constraints", "Description"]
+        if labeled:
+            header.insert(1, "Name")
+        lines += [table_row(header), table_row(["---"] * len(header))]
         for name, raw in properties.items():
             spec: Mapping[str, JsonValue] = raw if isinstance(raw, dict) else {}
             if name in required:
@@ -176,11 +195,17 @@ def params_table(
                 default = f"`{json.dumps(spec['default'])}`"
             else:
                 default = "_constructed_"
-            lines.append(
-                f"| `{name}` | {escape_cell(type_text(spec, aliases, markup=MARKDOWN))} "
-                f"| {escape_cell(default)} | {escape_cell(constraints_text(spec, markup=MARKDOWN))} "
-                f"| {escape_cell(description_text(spec, markup=MARKDOWN))} |"
-            )
+            cells = [
+                f"`{name}`",
+                escape_cell(type_text(spec, aliases, markup=MARKDOWN)),
+                escape_cell(default),
+                escape_cell(constraints_text(spec, markup=MARKDOWN)),
+                escape_cell(description_text(spec, markup=MARKDOWN)),
+            ]
+            if labeled:
+                label = str(spec.get("x-mosaic-descriptive-name", ""))
+                cells.insert(1, escape_cell(label))
+            lines.append(table_row(cells))
         lines.append("")
     else:
         lines += [f"No {noun.lower()}s.", ""]

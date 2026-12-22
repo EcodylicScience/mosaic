@@ -101,7 +101,9 @@ class Declared:
     ``mosaic features describe`` and ``mosaic tracking describe`` publish the
     whole schema, description included. ``scripts/gen_docs_reference.py`` reads
     the schema as well, and its parameter table renders name, type, default,
-    constraints and the description, with the unit appended in brackets.
+    constraints and the description, with the unit appended in brackets. A
+    table in which some field has a ``descriptive_name`` shows the labels in a
+    "Name" column after the field's name.
 
     Attributes:
         description: What the parameter means, stated without its unit.
