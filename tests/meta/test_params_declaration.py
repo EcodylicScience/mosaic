@@ -67,7 +67,15 @@ import importlib
 import re
 import types
 from pathlib import Path
-from typing import Annotated, Literal, TypeAliasType, Union, get_args, get_origin
+from typing import (
+    Annotated,
+    ClassVar,
+    Literal,
+    TypeAliasType,
+    Union,
+    get_args,
+    get_origin,
+)
 
 import mosaic
 import pytest
@@ -86,6 +94,7 @@ from mosaic.core.params import (
     own_declaration,
 )
 from mosaic.core.pipeline._utils import hash_params
+from mosaic.core.pipeline.graph import compact_params_schema
 from mosaic.core.pipeline.ops import OPS
 from mosaic.core.strict_model import StrictModel
 from mosaic.tracking import register_ops
@@ -1164,6 +1173,86 @@ def test_a_descriptive_name_leaves_the_run_identity_unchanged() -> None:
 
     assert labeled == unlabeled
     assert hash_params(labeled) == hash_params(unlabeled)
+
+
+FOCUS_KEY = "x-mosaic-focus-parameters"
+
+
+class Focused(Params):
+    """A model with a focus list."""
+
+    focus_parameters: ClassVar[tuple[str, ...]] = ("b", "a")
+
+    a: Annotated[int, Declared("what a means")] = 1
+    b: Annotated[int, Declared("what b means")] = 2
+    c: Annotated[int, Declared("what c means")] = 3
+
+
+def test_a_focus_list_is_published_at_the_top_of_the_schema_in_its_order() -> None:
+    assert Focused.model_json_schema()[FOCUS_KEY] == ["b", "a"]
+
+
+def test_an_empty_focus_list_publishes_no_key() -> None:
+    class Unfocused(Params):
+        a: Annotated[int, Declared("what a means")] = 1
+
+    assert Unfocused.focus_parameters == ()
+    assert FOCUS_KEY not in Unfocused.model_json_schema()
+
+
+def test_a_subclass_inherits_a_focus_list_and_can_replace_it() -> None:
+    class Inheriting(Focused):
+        pass
+
+    class Replacing(Focused):
+        focus_parameters: ClassVar[tuple[str, ...]] = ("c",)
+
+    assert Inheriting.model_json_schema()[FOCUS_KEY] == ["b", "a"]
+    assert Replacing.model_json_schema()[FOCUS_KEY] == ["c"]
+    assert Focused.model_json_schema()[FOCUS_KEY] == ["b", "a"]
+
+
+def test_a_focus_name_the_class_does_not_have_is_not_published() -> None:
+    """A control plane exposes a subclass without the fields it sets itself."""
+
+    class Narrowed(Focused):
+        pass
+
+    del Narrowed.model_fields["b"]
+    _ = Narrowed.model_rebuild(force=True)
+
+    assert Narrowed.model_json_schema()[FOCUS_KEY] == ["a"]
+
+
+def test_a_focus_list_with_no_name_the_class_has_publishes_no_key() -> None:
+    class Elsewhere(Params):
+        focus_parameters: ClassVar[tuple[str, ...]] = ("absent",)
+
+        a: Annotated[int, Declared("what a means")] = 1
+
+    assert FOCUS_KEY not in Elsewhere.model_json_schema()
+
+
+def test_a_nested_model_keeps_its_focus_list_in_defs() -> None:
+    class Holder(Params):
+        inner: Annotated[Focused, Declared("the focused model")] = Focused()
+
+    schema = Holder.model_json_schema()
+
+    assert schema["$defs"]["Focused"][FOCUS_KEY] == ["b", "a"]
+    assert FOCUS_KEY not in schema
+
+
+def test_a_focus_list_is_no_part_of_the_model_or_its_identity() -> None:
+    assert "focus_parameters" not in Focused.model_fields
+    assert set(Focused().model_dump()) == {"a", "b", "c"}
+    assert set(Focused().identity_dump()) == {"a", "b", "c"}
+
+
+def test_compaction_keeps_the_focus_list() -> None:
+    compact = compact_params_schema(Focused.model_json_schema())
+
+    assert compact[FOCUS_KEY] == ["b", "a"]
 
 
 def test_the_sample_model_stays_out_of_the_walk() -> None:

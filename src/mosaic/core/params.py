@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from inspect import cleandoc
 from typing import (
     Annotated,
+    ClassVar,
     Final,
     Literal,
     Self,
@@ -491,6 +492,28 @@ class Params(DeclaredModel):
     Provides from_overrides() constructor for user-config dicts.
     Subclasses declare feature-specific fields.
     """
+
+    focus_parameters: ClassVar[tuple[str, ...]] = ()
+    """The fields a person sets first, by top-level name, in the order to show.
+
+    Published as ``x-mosaic-focus-parameters`` at the top of the model's schema.
+    A name the class does not have is left out, because a control plane exposes
+    a subclass without the fields it sets itself. The list is published only and
+    does not reach the run identity.
+    """
+
+    @classmethod
+    def __get_pydantic_json_schema__(
+        cls, source: CoreSchema, handler: GetJsonSchemaHandler
+    ) -> JsonSchemaValue:
+        """Add ``x-mosaic-focus-parameters`` where the class has a focus list."""
+        schema = super().__get_pydantic_json_schema__(source, handler)
+        if "properties" not in schema:
+            return schema
+        focus = [name for name in cls.focus_parameters if name in cls.model_fields]
+        if focus:
+            schema["x-mosaic-focus-parameters"] = focus
+        return schema
 
     def identity_dump(self) -> dict[str, object]:
         """model_dump() minus HASH_EXCLUDE- and IDENTITY_TERM-marked fields --

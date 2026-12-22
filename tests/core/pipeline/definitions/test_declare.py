@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import json
 import types
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import date
 from functools import partial
 from pathlib import Path
-from typing import Annotated, Final, Literal, Self
+from typing import Annotated, ClassVar, Final, Literal, Self
 
 import pytest
 from pydantic import (
@@ -22,6 +22,7 @@ from pydantic import (
     model_validator,
 )
 
+from mosaic.behavior.feature_library.heading import HeadingFeature
 from mosaic.core.json_value import JsonValue
 from mosaic.core.narrowing import is_str_mapping
 from mosaic.core.params import HASH_EXCLUDE, Declared, DeclaredModel, NestedParams
@@ -1000,3 +1001,56 @@ def test_only_a_declared_true_reads_as_multi_label(value: object) -> None:
     assert reads_multi_label(feature(multi_label_reader=False)) is False
     assert reads_multi_label(feature(multi_label_reader=True)) is True
     assert reads_multi_label(feature()) is False
+
+
+class InheritedFocusParams(HeadingFeature.Params):
+    pass
+
+
+@pytest.fixture
+def focused_toolkit_params(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give a toolkit ``Params`` a focus list for the length of one test."""
+    monkeypatch.setattr(HeadingFeature.Params, "focus_parameters", ("rear_idx",))
+
+
+@pytest.mark.usefixtures("focused_toolkit_params")
+def test_a_focus_list_inherited_from_a_toolkit_model_is_accepted() -> None:
+    sidecar = declare(feature(Params=InheritedFocusParams))
+
+    assert "focus_parameters" not in [record.name for record in sidecar.params]
+
+
+def _annotated_focus_params() -> type[ParamsBase]:
+    class AnnotatedFocusParams(HeadingFeature.Params):
+        focus_parameters: ClassVar[tuple[str, ...]] = ("front_idx",)
+
+    return AnnotatedFocusParams
+
+
+def _plain_focus_params() -> type[ParamsBase]:
+    class PlainFocusParams(HeadingFeature.Params):
+        focus_parameters = ("front_idx",)
+
+    return PlainFocusParams
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        pytest.param(_annotated_focus_params, id="ClassVar annotation"),
+        pytest.param(_plain_focus_params, id="no annotation"),
+    ],
+)
+@pytest.mark.usefixtures("focused_toolkit_params")
+def test_a_definitions_own_focus_list_is_refused(
+    build: Callable[[], type[ParamsBase]],
+) -> None:
+    params = build()
+
+    with pytest.raises(DefinitionInvalid) as caught:
+        _ = declare(feature(Params=params))
+
+    (finding,) = caught.value.findings
+    assert (finding.check, finding.field) == ("params_metadata", None)
+    assert "focus_parameters" in finding.message
+    assert params.__name__ in finding.message

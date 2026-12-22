@@ -857,6 +857,15 @@ class _ParamsWalker:
         _decorator_findings(model, base, path, self._findings)
         for own in _own_classes(model, base):
             namespace = vars(own)
+            if "focus_parameters" in namespace and not own.__module__.startswith(
+                _TOOLKIT_PREFIX
+            ):
+                self._findings.add(
+                    "params_metadata",
+                    path,
+                    f"{own.__name__} sets focus_parameters, which the rebuilt "
+                    "model lacks",
+                )
             post_init: object = namespace.get("model_post_init")
             if post_init is not None and not _from_pydantic(post_init):
                 self._findings.add(
