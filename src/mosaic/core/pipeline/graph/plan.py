@@ -1236,7 +1236,11 @@ def plan_pipeline(
         ScopeRefused: An op step's scope is one that op's declaration does not
             accept. Raised on the first such step rather than collected,
             because it takes the dataset to enumerate the selector against and
-            so cannot be answered alongside the recipe problems above.
+            so cannot be answered alongside the recipe problems above. Also
+            *scope*, or the *request*'s scope, when it names a camera, raised
+            before any step is resolved whatever *refuse* says. An applied-fit
+            refusal, and with *refuse* set a mixed-schema refusal, can come
+            first.
     """
     unread = sorted(
         pair

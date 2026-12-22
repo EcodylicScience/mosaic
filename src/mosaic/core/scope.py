@@ -328,9 +328,11 @@ def camera_grain_refusal(scope: Scope | None) -> str:
     queue building an argv, or a control plane constructing a spec in Python,
     and it names the axis instead of a flag.
 
-    The Python API is unaffected. ``run_op`` with a camera-addressed scope still
-    exports one camera through ``export-store``. This refuses the wire, not the
-    capability.
+    A recipe planned, submitted or run with a camera-addressed scope is refused
+    through this sentence as well, because a graph's entries are
+    ``(group, sequence)`` pairs. ``run_op`` with a camera-addressed scope still
+    exports one camera through ``export-store``. This refuses the wire and a
+    recipe's scope, not the capability.
 
     Args:
         scope: The selector a caller sent, or ``None`` where none was given.

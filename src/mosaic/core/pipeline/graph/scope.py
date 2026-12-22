@@ -24,16 +24,21 @@ Otherwise the dataset's tracks universe, which is what every feature reads. And
 when that is empty *because the graph itself produces the tracks*, the media
 universe, since a tracker turns videos into tracks one entry at a time and those
 videos are on disk before anything is planned.
+
+A selector that names a camera is refused. A graph's entries are
+``(group, sequence)``, so every step would cover every camera of the entry under
+a selector that named one.
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from mosaic.core.scope import Scope
+from mosaic.core.scope import Scope, camera_grain_refusal
 
 from .._utils import ResolvedScope
 from ..inventory.scan import narrow_target, reportable_universe
+from ..ops import ScopeRefused
 from .model import Recipe
 from .topo import topological_order
 
@@ -115,9 +120,15 @@ def intended_scope(
         ``selector`` is what was asked. An empty resolution is a real answer --
         a dataset with neither tracks nor media has nothing to plan over -- and
         the step that cares reports the shortfall.
+
+    Raises:
+        ScopeRefused: *scope* names a camera. Raised before the dataset is read.
     """
     selector = scope if scope is not None else Scope()
     if not selector.is_unset:
+        refusal = camera_grain_refusal(selector)
+        if refusal:
+            raise ScopeRefused(refusal)
         # An explicit narrowing is the submission speaking, and it is not
         # widened back out by anything found on disk. A selector naming groups
         # or sequences enumerates against the tracks universe, the one every

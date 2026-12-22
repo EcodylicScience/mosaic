@@ -178,7 +178,7 @@ FROM_TRAINING: Final[FromTraining] = "auto"
 
 
 class ScopeRefused(ClassifiedError, ValueError):
-    """A scope an op's declaration does not accept.
+    """A scope an op's declaration does not accept, or a recipe scope that names a camera.
 
     A ``ValueError`` because that is what the command line already renders as a
     message. ``mosaic run`` and the three ``mosaic pipeline`` verbs catch it by
@@ -189,7 +189,9 @@ class ScopeRefused(ClassifiedError, ValueError):
     A graph step does **not** record it on the attempt. The failure record wraps
     the feature arm of ``execute_step`` only. A refusal from an op step
     propagates out uncaught. It is raised before any work starts, and the
-    planner raises the same refusal earlier for the same step.
+    planner raises the same refusal earlier for the same step. A step of a
+    request saved with a camera scope is refused the same way: its plan raises,
+    and the step stays unrecorded.
 
     The subclass exists so a caller that wants to tell a scope refusal apart
     from an invalid parameter can.
@@ -232,8 +234,10 @@ def check_scope_takes(
 ) -> None:
     """Raise unless *resolved* is a scope an op declaring *scope_takes* accepts.
 
-    **The only place a scope refusal is raised.** An op implements no scope
-    validation and writes no scope message.
+    **The only place an op's scope refusal is raised.** An op implements no scope
+    validation and writes no scope message. ``intended_scope`` and ``Dataset``
+    raise :class:`ScopeRefused` for scopes that are not an op's declaration to
+    judge.
 
     Reads the selector as well as the resolved entries. Three scopes resolve to
     zero entries and mean three things. An unset selector covers every indexed

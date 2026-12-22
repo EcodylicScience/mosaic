@@ -329,6 +329,8 @@ def run_pipeline(
             that do not descend from it have run, as is any other error of a
             step.
         RecipeInvalid: The recipe is malformed.
+        ScopeRefused: *scope*, or the given request's scope, names a camera.
+            With no request, nothing is written.
         DriverRunning: A live driver holds the request's lease.
         StepStillRunning: A process of one of the request's steps is running.
         LeaseLost: The lease was deleted while this process ran the request.

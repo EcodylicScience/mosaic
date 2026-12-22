@@ -32,11 +32,13 @@ from mosaic.core.pipeline.graph import (
     Recipe,
     RecipeRefused,
     Request,
+    load_request,
     plan_fingerprint,
     plan_pipeline,
     plan_wire,
     request_path,
     run_pipeline,
+    save_request,
     submit_request,
 )
 from mosaic.core.pipeline.graph.plan import MAX_SCOPE_SUGGESTION_CHARS, PlannedStep
@@ -45,7 +47,8 @@ from mosaic.core.pipeline.index import feature_index_path
 from mosaic.core.pipeline.tracks_index import read_tracks_index
 from mosaic.core.pipeline.inventory import FeatureRunRef, inventory
 from mosaic.core.pipeline.inventory.model import Coverage
-from mosaic.core.scope import Scope
+from mosaic.core.pipeline.ops import ScopeRefused
+from mosaic.core.scope import Scope, camera_grain_refusal
 from mosaic.core.selections import save_selection, selection_scope
 from mosaic.runlog import DroppedEntry
 from tests.helpers import (
@@ -57,6 +60,7 @@ from tests.helpers import (
 
 TRAIN = Scope(groups=["train"])
 TEST = Scope(groups=["test"])
+CAMERA = Scope(entries=[("train", "s1", "cam0")])
 
 SPEED: dict[str, JsonValue] = {
     "id": "speed",
@@ -698,6 +702,75 @@ def test_camera_entries_in_a_step_scope_are_refused() -> None:
             recipe_digest="d",
             step_scopes={"speed": Scope(entries=[("train", "s1", "cam0")])},
         )
+
+
+# --- a camera-addressed recipe scope ---------------------------------------
+
+
+def _no_run_written(ds: Dataset) -> None:
+    assert not (ds.base_dir / ".mosaic" / "pipelines").exists()
+    assert not feature_index_path(ds, "speed-angvel__from__tracks").exists()
+
+
+def test_planning_a_camera_scope_is_refused(split: Dataset) -> None:
+    """A graph's entries are pairs, so the camera would be dropped unseen."""
+    with pytest.raises(ScopeRefused) as refused:
+        _ = plan_pipeline(split, _recipe(SPEED), scope=CAMERA)
+
+    assert str(refused.value) == camera_grain_refusal(CAMERA)
+
+
+def test_the_camera_refusal_does_not_depend_on_refuse(split: Dataset) -> None:
+    with pytest.raises(ScopeRefused) as refused:
+        _ = plan_pipeline(split, _recipe(SPEED), scope=CAMERA, refuse=False)
+
+    assert str(refused.value) == camera_grain_refusal(CAMERA)
+
+
+def test_a_camera_scope_of_the_request_is_refused_as_scope_is(
+    split: Dataset,
+) -> None:
+    request = Request(request_id="r", recipe_digest="d", scope=CAMERA)
+
+    with pytest.raises(ScopeRefused):
+        _ = plan_pipeline(split, _recipe(SPEED), request=request)
+
+
+def test_submitting_a_camera_scope_writes_nothing(split: Dataset) -> None:
+    with pytest.raises(ScopeRefused):
+        _ = submit_request(split, _recipe(SPEED), scope=CAMERA)
+
+    assert not (split.base_dir / ".mosaic" / "pipelines").exists()
+
+
+def test_running_a_camera_scope_writes_nothing(split: Dataset) -> None:
+    with pytest.raises(ScopeRefused):
+        _ = run_pipeline(split, _recipe(SPEED), scope=CAMERA)
+
+    _no_run_written(split)
+
+
+def test_running_a_saved_request_with_a_camera_scope_is_refused(
+    split: Dataset,
+) -> None:
+    """A saved request whose scope names a camera loads and is refused when run."""
+    submitted = submit_request(
+        split, _recipe(SPEED), scope=Scope(entries=[("train", "s1")])
+    )
+    stale = submitted.request.model_copy(update={"scope": CAMERA})
+    _ = save_request(split.base_dir, stale)
+
+    with pytest.raises(ScopeRefused):
+        _ = run_pipeline(split, _recipe(SPEED), request=stale)
+
+    assert load_request(split.base_dir, stale.request_id) == stale
+    assert not feature_index_path(split, "speed-angvel__from__tracks").exists()
+
+
+def test_a_scope_naming_pairs_still_plans(split: Dataset) -> None:
+    plan = plan_pipeline(split, _recipe(SPEED), scope=Scope(entries=[("train", "s1")]))
+
+    assert plan.step("speed").coverage.target == {("train", "s1")}
 
 
 # --- execution ----------------------------------------------------------------

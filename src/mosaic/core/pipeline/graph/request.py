@@ -450,6 +450,9 @@ def submit_request(
             :func:`~.step_preflight.labels_variant_refusal`),
             or a pin is unusable (:func:`~.pins.refuse_unusable_pins`), or
             the request that *applies_request_id* names cannot be applied.
+        ScopeRefused: *scope* names a camera. Raised while planning, before
+            anything is written. A *reviewed* plan was planned with the same
+            *scope*.
         ValueError: A step is both bound and pinned, a pin names no run,
             *pins* and *applies_request_id* are both given, or *tag_revision*
             names another key than ``dataset``.
