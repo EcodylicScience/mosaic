@@ -43,6 +43,7 @@ from mosaic_media import (
     MediaProbeError,
 )
 
+from .group_policy import group_policy
 from .helpers import (
     detect_label_format,
     is_nameless_entry,
@@ -456,16 +457,6 @@ _CORRECTION_COL: Final = "_correction_revision"
 Derived per call rather than stored: it is a property of the filename promotion
 chose, and a column in ``tracks_raw/index.csv`` would be a second place for it to
 disagree from.
-"""
-
-_GROUP_FROM_DEFAULT: Final = "filename"
-"""The group policy a track conversion applies when its caller names none.
-
-The default of ``LabelConvertParams.group_from``, so a file that feeds both the
-tracks and the labels root, as a CalMS21 ``.npy`` does, names each entry alike in
-both. ``filename`` takes the file-level group the scan recorded, which it records
-only where the source declares a grouping rule, and the group inside the file
-everywhere else.
 """
 
 _INDEX_PATH_COLUMNS: Final[Mapping[str, tuple[str, ...]]] = {
@@ -2778,13 +2769,13 @@ def _file_entry_group(group_cell: str, group_from: str | None) -> str | None:
 
     Args:
         group_cell: The raw row's group, ``""`` when blank.
-        group_from: ``filename``, ``infile`` or ``both``. ``None`` and any other
-            value read as the default.
+        group_from: ``filename`` or ``infile``. ``None`` is the default.
+
+    Raises:
+        ValueError: *group_from* is not ``infile``, ``filename`` or ``None``.
     """
-    policy = (group_from or _GROUP_FROM_DEFAULT).lower()
-    if policy not in {"infile", "filename", "both"}:
-        policy = _GROUP_FROM_DEFAULT
-    if policy in {"filename", "both"} and group_cell:
+    policy = group_policy(group_from)
+    if policy == "filename" and group_cell:
         return group_cell
     return None
 
@@ -2806,6 +2797,10 @@ def unnamed_file_selected(
         src_format: The raw row's format.
         group_cell: The raw row's group, ``""`` when blank.
         group_from: The conversion's group policy.
+
+    Raises:
+        ValueError: A file reaches the group policy and *group_from* is not
+            ``infile``, ``filename`` or ``None``.
     """
     if scope is None or scope.is_unset:
         return True
@@ -12876,8 +12871,7 @@ class Dataset:
         # If sequence missing/blank and the format can hold several, expand this
         # file into multiple per-sequence outputs
         if (not seq_value) and converter.enumerable:
-            # policy: 'filename' (default), 'infile', 'both'
-            policy = str(params.get("group_from", _GROUP_FROM_DEFAULT))
+            policy = group_policy(params.get("group_from"))
             # The file's frame count, asked when the first table is staged and
             # shared by every sequence after it.
             frames_asked = False
@@ -13268,12 +13262,9 @@ class Dataset:
                   scan records one only when the source declares a grouping rule.
                 - 'infile' : use the group from inside the source file (e.g.,
                   'annotator-id_0').
-                - 'both' : set output group to the raw file-level group, and still
-                  record in-file group in the data (converters should already keep
-                  in-file columns; we always keep raw file-level hint in the
-                  'collection' column).
-                If None, defaults to 'filename', as label conversion does, so one
-                file feeding both roots names each entry alike.
+                Any other value is refused. If None, defaults to 'filename', as label
+                conversion does, so one file feeding both roots names each entry
+                alike.
             source_format: Convert only the raw rows of this ``src_format``. None
                 converts every row. A format with no row raises ``ValueError``.
             scope: Convert only the entries it selects, read against the raw sources
@@ -13340,12 +13331,7 @@ class Dataset:
                 )
                 raise ValueError(msg)
 
-        # normalize group_from
-        group_from = (group_from or _GROUP_FROM_DEFAULT).lower()
-        if group_from not in {"infile", "filename", "both"}:
-            raise ValueError(
-                f"group_from must be one of 'infile', 'filename', 'both'; got {group_from}"
-            )
+        group_from = group_policy(group_from)
 
         df = _converting_rows(df)
         if scope is not None:

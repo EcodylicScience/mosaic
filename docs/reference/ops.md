@@ -105,7 +105,7 @@ Convert one format's raw tracks into a tracks variant.
 | `source_format` | `string` | _required_ |  | The registered converter's src_format, such as 'calms21_npy'. One step converts one format and names one variant. |
 | `params` | `object` | `{}` |  | The converter's own params, such as fps. A key the converter does not declare is refused. |
 | `merge_per_sequence` | `boolean` \| `None` | `null` |  | Merge a sequence's several files into one table. Unset asks the converter. |
-| `group_from` | `"filename"` \| `"infile"` \| `"both"` \| `None` | `null` |  | Which group a converted entry is filed under: 'filename' (the scan's file-level group, the default), 'infile' or 'both'. |
+| `group_from` | `"infile"` \| `"filename"` \| `None` | `null` |  | Which group a converted entry is filed under: 'filename' (the scan's file-level group where it recorded one, else the group inside the file; the default) or 'infile' (the group inside the file). Any other value is refused. |
 
 #### `litpose`
 

@@ -67,9 +67,10 @@ def convert_tracks_command(
         typer.Option(
             "--group-from",
             help=(
-                "'filename' | 'infile' | 'both'. Default: filename, the group the "
+                "'filename' | 'infile'. Default: filename, the group the "
                 "source's --group-from gives each file, else the group inside the "
-                "file, as convert-labels names the same file's labels."
+                "file, as convert-labels names the same file's labels. Any other "
+                "value is refused."
             ),
         ),
     ] = None,

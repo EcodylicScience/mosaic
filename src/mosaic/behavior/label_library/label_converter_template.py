@@ -49,6 +49,7 @@ from mosaic.core.label_converter import (
     LabelConvertParams,
     LabelConverter,
     LabelEntry,
+    entry_group,
 )
 from mosaic.core.params import (
     HASH_EXCLUDE,
@@ -142,9 +143,6 @@ class MyLabelConverter(LabelConverter[MyLabelParams]):
         label_ids = np.array(list(label_map.keys()), dtype=int)
         label_names = np.array(list(label_map.values()), dtype=object)
 
-        # The group hint from labels_raw/index.csv, honored per ``group_from``.
-        raw_group_hint = str(raw_row.get("group", "") or "")
-
         # -------- STEP 3: One LabelEntry per sequence. --------
         # The source structure could be a single sequence per file, a nested
         # {group: {sequence: data}} mapping, or a table with a sequence column.
@@ -156,7 +154,10 @@ class MyLabelConverter(LabelConverter[MyLabelParams]):
                 labels = self._extract_labels(seq_data).astype(np.int32, copy=False)
                 frames = np.arange(len(labels), dtype=np.int32)
 
-                group_val = self._determine_group(group_name, raw_group_hint, params)
+                # The labels_raw/index.csv group hint, honored per ``group_from``.
+                group_val = entry_group(
+                    params.group_from, raw_row, str(group_name or "")
+                )
                 seq_val = str(seq_id)
 
                 # Build the .npz payload: the arrays and scalars a reader loads.
@@ -199,21 +200,6 @@ class MyLabelConverter(LabelConverter[MyLabelParams]):
         return {}
 
     # ============ HELPER METHODS (CUSTOMIZE THESE) ============
-
-    def _determine_group(
-        self,
-        source_group: str,
-        raw_group_hint: str,
-        params: MyLabelParams,
-    ) -> str:
-        """Pick the output group per ``group_from`` (entry policy, never hashed).
-
-        ``group_from`` selects which group string to assign; it is not a property
-        of the labels, so it is excluded from the variant identity.
-        """
-        if params.group_from in {"filename", "both"} and raw_group_hint:
-            return raw_group_hint
-        return str(source_group or "")
 
     def _load_source_file(self, src_path: Path) -> object:
         """Load and parse the source label file.

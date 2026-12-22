@@ -78,6 +78,7 @@ from mosaic.core.label_converter import (
     TrackClock,
     LabelConvertParams,
     LabelEntry,
+    entry_group,
 )
 from mosaic.core.params import Declared
 from mosaic.core.track_library.safe_load import (
@@ -284,7 +285,7 @@ class BorisPandasPickleConverter(ClockedLabelConverter[BorisPandasPickleParams])
         label_name_to_id = {name: i for i, name in label_map.items()}
 
         # Determine group name
-        group_val = self._determine_group("", params, raw_row)
+        group_val = entry_group(params.group_from, raw_row, "")
 
         # Group by observation and subject
         obs_col = params.observation_col
@@ -353,22 +354,3 @@ class BorisPandasPickleConverter(ClockedLabelConverter[BorisPandasPickleParams])
         return {
             "source_format": "BORIS Pandas Pickle",
         }
-
-    # ============ HELPER METHODS ============
-
-    def _determine_group(
-        self,
-        source_group: str,
-        params: BorisPandasPickleParams,
-        raw_row: Mapping[str, object],
-    ) -> str:
-        """Determine output group name based on group_from parameter."""
-        group_from = params.group_from
-        if group_from == "filename":
-            return str(raw_row.get("group", "") or "")
-        elif group_from == "infile":
-            return source_group
-        elif group_from == "both":
-            return str(raw_row.get("group", "") or "")
-        else:
-            return source_group

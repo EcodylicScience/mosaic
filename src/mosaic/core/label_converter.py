@@ -34,8 +34,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Generic, TypeVar, override
 
 import numpy as np
-from pydantic import Field
+from pydantic import Field, field_validator
 
+from mosaic.core.group_policy import DEFAULT_GROUP_POLICY, GroupPolicy, group_policy
 from mosaic.core.params import (
     HASH_EXCLUDE,
     Declared,
@@ -70,9 +71,9 @@ __all__ = [
 
 _GROUP_FROM_DESCRIPTION = (
     "Which group name a converter assigns to the output. infile assigns the "
-    "group recorded inside the source file, filename assigns the raw "
-    "file-level hint from the labels index, and both behaves the same as "
-    "filename in every converter that reads it."
+    "group recorded inside the source file. filename, the default, assigns "
+    "the raw file-level group from the labels index where the scan recorded "
+    "one, and the group inside the file otherwise. Any other value is refused."
 )
 
 
@@ -233,11 +234,17 @@ class LabelConvertParams(Params):
     """
 
     group_from: Annotated[
-        str,
-        Field(examples=["infile", "filename", "both"]),
+        GroupPolicy,
+        Field(examples=["infile", "filename"]),
         HASH_EXCLUDE,
         Declared(_GROUP_FROM_DESCRIPTION),
-    ] = "filename"
+    ] = DEFAULT_GROUP_POLICY
+
+    @field_validator("group_from", mode="before")
+    @classmethod
+    def _refuse_another_policy(cls, value: object) -> GroupPolicy:
+        """Refuse a policy other than ``infile`` and ``filename``."""
+        return group_policy(value)
 
 
 P = TypeVar("P", bound=LabelConvertParams, default=LabelConvertParams)
@@ -434,11 +441,15 @@ def entry_group(group_from: str, raw_row: Mapping[str, object], infile: str) -> 
         infile: The group that the file itself records for the entry.
 
     Returns:
-        The raw row's group under ``filename`` or ``both`` when the row names
-        one, and *infile* otherwise.
+        The raw row's group under ``filename`` when the row names one, and
+        *infile* otherwise.
+
+    Raises:
+        ValueError: *group_from* is not ``infile`` or ``filename``.
     """
+    policy = group_policy(group_from)
     raw_group = str(raw_row.get("group", "") or "")
-    if group_from in {"filename", "both"} and raw_group:
+    if policy == "filename" and raw_group:
         return raw_group
     return infile
 

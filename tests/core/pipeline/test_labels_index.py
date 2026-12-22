@@ -863,9 +863,8 @@ def test_a_converter_left_at_the_default_writes_one_entry_key_twice_in_one_file(
     assert list(_written_labels(ds)) == ["g__s1.npz"]
 
 
-@pytest.mark.parametrize("group_from", ["filename", "both"])
 def test_calms21_labels_take_the_raw_row_s_group_under_group_from(
-    tmp_path: Path, group_from: str
+    tmp_path: Path,
 ) -> None:
     ds = make_dataset(tmp_path / "ds")
     uploads = tmp_path / "uploads"
@@ -883,7 +882,7 @@ def test_calms21_labels_take_the_raw_row_s_group_under_group_from(
     )
 
     _ = ds.convert_all_labels(
-        kind="behavior", source_format="calms21_npy", params={"group_from": group_from}
+        kind="behavior", source_format="calms21_npy", params={"group_from": "filename"}
     )
 
     index = read_labels_index(ds, "behavior")

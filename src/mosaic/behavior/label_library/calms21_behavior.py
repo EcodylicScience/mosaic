@@ -249,7 +249,7 @@ class CalMS21BehaviorConverter(LabelConverter[CalMS21BehaviorParams]):
                     "background_id": np.int32(UNLABELED),
                 }
                 if (
-                    group_from in {"filename", "both"}
+                    group_from == "filename"
                     and group_val_infile
                     and group_val_infile != group_val
                 ):

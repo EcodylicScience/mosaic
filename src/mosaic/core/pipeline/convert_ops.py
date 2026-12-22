@@ -47,10 +47,11 @@ before it writes any label file.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Annotated, Literal
+from typing import TYPE_CHECKING, Annotated
 
 from pydantic import JsonValue, field_validator, model_validator
 
+from mosaic.core.group_policy import GroupPolicy, group_policy
 from mosaic.core.params import Declared, Params, has_fields
 from mosaic.core.pipeline.job import JobContext
 from mosaic.core.pipeline.ops import Op, OpIdentity, register_op
@@ -92,7 +93,9 @@ _TRACK_PARAMS = (
 _MERGE = "Merge a sequence's several files into one table. Unset asks the converter."
 _GROUP_FROM = (
     "Which group a converted entry is filed under: 'filename' (the scan's "
-    "file-level group, the default), 'infile' or 'both'."
+    "file-level group where it recorded one, else the group inside the file; "
+    "the default) or 'infile' (the group inside the file). Any other value is "
+    "refused."
 )
 _LABEL_KIND = "The label kind to convert into, such as 'behavior'."
 _LABEL_PARAMS = (
@@ -117,9 +120,13 @@ class ConvertTracksParams(Params):
     source_format: Annotated[str, Declared(_SOURCE_FORMAT)]
     params: Annotated[dict[str, JsonValue], Declared(_TRACK_PARAMS)] = {}
     merge_per_sequence: Annotated[bool | None, Declared(_MERGE)] = None
-    group_from: Annotated[
-        Literal["filename", "infile", "both"] | None, Declared(_GROUP_FROM)
-    ] = None
+    group_from: Annotated[GroupPolicy | None, Declared(_GROUP_FROM)] = None
+
+    @field_validator("group_from", mode="before")
+    @classmethod
+    def _refuse_another_policy(cls, value: object) -> GroupPolicy | None:
+        """Refuse a policy other than ``infile`` and ``filename``; ``None`` is unset."""
+        return None if value is None else group_policy(value)
 
     @model_validator(mode="after")
     def _converter_keys(self) -> ConvertTracksParams:

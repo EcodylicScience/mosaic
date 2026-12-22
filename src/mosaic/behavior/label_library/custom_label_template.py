@@ -50,6 +50,7 @@ from mosaic.core.label_converter import (
     TrackClock,
     LabelConvertParams,
     LabelEntry,
+    entry_group,
 )
 from mosaic.core.params import (
     HASH_EXCLUDE,
@@ -149,8 +150,7 @@ class CustomLabelConverter(ClockedLabelConverter[CustomLabelParams]):
         label_names = np.array(list(label_map.values()), dtype=object)
 
         # 3. The group string honors ``group_from`` (entry policy, never hashed).
-        raw_group_hint = str(raw_row.get("group", "") or "")
-        group_val = self._determine_group("", raw_group_hint, params)
+        group_val = entry_group(params.group_from, raw_row, "")
 
         # 4. Extract the sequences (one per subject, video, ...).
         sequences = self._extract_annotations(data, src_path, raw_row, params)
@@ -326,17 +326,6 @@ class CustomLabelConverter(ClockedLabelConverter[CustomLabelParams]):
     # ============================================================
     # HELPER METHODS -- usually you do not need to modify these.
     # ============================================================
-
-    def _determine_group(
-        self,
-        source_group: str,
-        raw_group_hint: str,
-        params: CustomLabelParams,
-    ) -> str:
-        """Pick the output group per ``group_from`` (entry policy, never hashed)."""
-        if params.group_from in {"filename", "both"} and raw_group_hint:
-            return raw_group_hint
-        return str(source_group or "")
 
     def _convert_to_frame_labels(
         self,

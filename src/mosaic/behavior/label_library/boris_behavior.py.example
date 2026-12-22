@@ -24,6 +24,7 @@ import pandas as pd
 import numpy as np
 
 from mosaic.core.helpers import to_safe_name
+from mosaic.core.label_converter import entry_group
 
 
 def _merge_params(overrides: Optional[Dict[str, Any]], defaults: Dict[str, Any]) -> Dict[str, Any]:
@@ -200,15 +201,9 @@ class BorisBehaviorConverter:
 
     def _determine_group(self, source_group: str, raw_row: pd.Series) -> str:
         """Determine output group name based on group_from parameter."""
-        group_from = self.params.get("group_from", "filename")
-        if group_from == "filename":
-            return str(raw_row.get("group", "") or "")
-        elif group_from == "infile":
-            return source_group
-        elif group_from == "both":
-            return str(raw_row.get("group", "") or "")
-        else:
-            return source_group
+        return entry_group(
+            str(self.params.get("group_from", "filename")), raw_row, source_group
+        )
 
     def _convert_state_based(self,
                             df: pd.DataFrame,
