@@ -8,11 +8,13 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
-## Unreleased: scanned entries in tags and selections, and media sources of links
+## 0.32.0: scanned entries in tags and selections, media sources of links, reused tracker tables published with their row, the two group_from values, converters that declare keypoints, and TRex exports with no frame rate
+
+### Scanned entries in tags and selections, and media sources of links
 
 No run id, entry name or index column moves. Every golden line is unchanged.
 
-### Scanned entries in tags and selections
+#### Scanned entries in tags and selections
 
 - Changed: tags and saved selections now accept scanned entries before their tracks are
   converted. `mosaic tags import`, every `--tag` scope, `mosaic selection save` (also
@@ -22,7 +24,7 @@ No run id, entry name or index column moves. Every golden line is unchanged.
 - Refused: a scanned file that names no sequence (one file holding several sequences)
   gives no entry until it is converted, and a refusal names the file.
 
-### Media sources of links
+#### Media sources of links
 
 - Fixed: `mosaic sources remove --drop-rows` now drops the rows of a media directory
   source made of links to files outside the dataset, and the count of rows left without
@@ -33,7 +35,7 @@ No run id, entry name or index column moves. Every golden line is unchanged.
   of every kind still leaves such a kind alone. The row of a link deleted before its
   source was removed is kept by `sources remove`, and this command drops it.
 
-## Unreleased: a tracker rerun reuses a published table only when its row exists
+### A tracker rerun reuses a published table only when its row exists
 
 No run id, entry name or converter version moves. Every golden line is unchanged.
 
@@ -51,9 +53,9 @@ No run id, entry name or converter version moves. Every golden line is unchanged
   `recorded_first_frames` is `recorded_rows`, which reads only the dataset's own
   tracks index.
 
-## Unreleased: the two group_from values and track converters that declare keypoints
+### The two group_from values and track converters that declare keypoints
 
-### The two group_from values
+#### The two group_from values
 
 No run id, entry name or converter version moves. Every golden line is unchanged:
 `group_from` enters no run id.
@@ -71,7 +73,7 @@ No run id, entry name or converter version moves. Every golden line is unchanged
   `pipeline score` refuses it. A `convert-labels` step whose params name it is refused
   when it runs.
 
-### Track converters that declare keypoints
+#### Track converters that declare keypoints
 
 No run id or converter version moves. Every golden line is unchanged.
 
@@ -87,9 +89,9 @@ No run id or converter version moves. Every golden line is unchanged.
 - Added: the converter conformance check reports a converter that declares keypoints
   whose sample table has no keypoint family.
 
-## Unreleased: TRex exports with no frame rate, 3-D tracks in meters, and three counter columns kept out of fitted payloads
+### TRex exports with no frame rate, 3-D tracks in meters, and three counter columns kept out of fitted payloads
 
-### TRex exports with no frame rate
+#### TRex exports with no frame rate
 
 No converter changes version and no run id moves. Every golden line is unchanged.
 
@@ -105,7 +107,7 @@ No converter changes version and no run id moves. Every golden line is unchanged
   import, that converting values back can change their last bit, and that bin edges should
   be converted to meters instead.
 
-### Three counter columns kept out of fitted payloads
+#### Three counter columns kept out of fitted payloads
 
 Eleven features change version, so their run ids move. In the run-id goldens only those
 features' lines move, by their version segment.
