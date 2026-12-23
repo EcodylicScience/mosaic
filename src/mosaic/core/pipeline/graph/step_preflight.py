@@ -188,7 +188,7 @@ def preflight(
     """
     planned = plan.step(step_id)
     _refuse_card_device(planned)
-    _refuse_empty_upstream(plan, planned)
+    _refuse_empty_upstream(plan, planned, allow_partial=allow_partial)
     _refuse_variant_disagreement(ds, plan, planned)
     if not allow_partial:
         refuse_shortfall(
@@ -884,13 +884,23 @@ def _refuse_card_device(planned: PlannedStep) -> None:
     )
 
 
-def _refuse_empty_upstream(plan: Plan, planned: PlannedStep) -> None:
+def _refuse_empty_upstream(
+    plan: Plan, planned: PlannedStep, *, allow_partial: bool
+) -> None:
     """Refuse a step above which something ran and wrote nothing.
 
     A step whose manifest resolves empty finishes cleanly with zero outputs, and
     a consumer would happily chain onto the empty directory. Never-ran and
     ran-and-produced-nothing both read as ``absent``, so the finish is what tells
     them apart, and it is the one wrongness a count *can* see.
+
+    A media variant that covers no entry and holds some cameras of one reads
+    ``partial``. It is short rather than empty, so *allow_partial* answers for it.
+
+    Raises:
+        StepRefused: ``upstream_empty`` for a parent that holds nothing.
+        CoverageShortfall: A parent holds only some cameras, and *allow_partial* is
+            not set.
     """
     for parent_id in planned.parents:
         try:
@@ -900,6 +910,18 @@ def _refuse_empty_upstream(plan: Plan, planned: PlannedStep) -> None:
         if not parent.finished or parent.coverage.covers_all:
             continue
         if parent.coverage.target and not parent.coverage.covered:
+            if parent.status == "partial":
+                if allow_partial:
+                    continue
+                target = step_target(planned, plan)
+                raise CoverageShortfall(
+                    planned.step_id,
+                    len(target - parent.coverage.target),
+                    len(target),
+                    f"parent {parent_id!r} holds some cameras but no whole entry: "
+                    f"missing {_sampled(parent.coverage.missing)}",
+                    entry_scoped=True,
+                )
             raise StepRefused(
                 "upstream_empty",
                 planned.step_id,

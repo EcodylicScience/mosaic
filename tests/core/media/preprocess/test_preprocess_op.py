@@ -1,6 +1,6 @@
-"""Test the ``preprocess`` op, which turns one entry's media into one variant file.
+"""Test the ``preprocess`` op, which turns each camera's media into one variant file.
 
-Each entry's clips are read one at a time, or the upstream variant's file when
+Each camera's clips are read one at a time, or the upstream variant's file when
 ``media`` names one, the steps are applied to every selected frame, and the
 frames are encoded to a partial file that is counted before it is published. The
 row beside it records the file's placement in its entry's source, and a consumer
@@ -36,7 +36,7 @@ from mosaic.core.pipeline.expected_entries import read_expected_entries
 from mosaic.core.pipeline.graph.lanes import TRANSCODE_LANE, lane_for_step
 from mosaic.core.pipeline.identity_scheme import read_identity_scheme
 from mosaic.core.pipeline.index_commit import index_from_root
-from mosaic.core.pipeline.job import CancelToken, Cancelled
+from mosaic.core.pipeline.job import CancelToken, Cancelled, JobContext
 from mosaic.core.pipeline.markers import (
     InflightMarker,
     clear_inflight,
@@ -93,6 +93,7 @@ from tests.helpers import (
     MediaClip,
     add_media_variant,
     assert_tree_unchanged,
+    camera_variant_file,
     commit,
     declared_entries,
     declared_families,
@@ -110,6 +111,7 @@ from tests.helpers import (
     holder_on_disk,
     in_a_batch,
     index_media_sequence,
+    keep_first_camera_of_variant,
     make_dataset,
     observed,
     paint_frame_code,
@@ -124,6 +126,7 @@ from tests.helpers import (
     write_h264_mp4,
     write_media_index,
     write_painted_entry,
+    write_two_camera_entry,
 )
 
 _KIND = "preprocess"
@@ -1317,13 +1320,10 @@ def test_an_entry_with_no_name_is_checked_under_its_first_files_stem(
         _ = PreprocessOp().plan_identity(ds, _params([_crop(600, 0, 100, 100)]), scope)
 
 
-def test_a_skipped_camera_is_reported_once_by_a_run(
+def test_a_run_reports_no_camera_as_skipped(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Planning does not print the line, and the run prints it once.
-
-    The stub files cannot be decoded, and the run's one entry fails.
-    """
+    """The stub files cannot be decoded, and both cameras fail."""
     ds = make_dataset(tmp_path / "ds")
     write_media_index(
         ds,
@@ -1335,11 +1335,14 @@ def test_a_skipped_camera_is_reported_once_by_a_run(
     scope = ds.resolve_scope(Scope(entries=[("", "s")]))
 
     _ = PreprocessOp().plan_identity(ds, _params([_GRAYSCALE]), scope)
-    assert "skipping it" not in capsys.readouterr().err
+    assert capsys.readouterr().err == ""
 
-    with pytest.raises(AllEntriesFailed):
-        _ = _run(ds, [_GRAYSCALE])
-    assert capsys.readouterr().err.count("skipping it") == 1
+    with pytest.raises(AllEntriesFailed, match="every camera of 1 entries failed"):
+        _ = _run(ds, [_GRAYSCALE], execution_id="unreadable")
+
+    assert "skipping" not in capsys.readouterr().err
+    errors = entry_error_lines(ds, "unreadable")
+    assert [json.loads(line)["key"] for line in errors] == ["s/left", "s/right"]
 
 
 @pytest.mark.media
@@ -1410,8 +1413,8 @@ def test_the_per_entry_check_returns_a_refusal_for_its_entry_alone(
         ds, _params(steps), [("A", "one"), ("B", "one")]
     )
 
-    assert list(failures) == [("B", "one")]
-    refused = failures[("B", "one")]
+    assert list(failures) == [(("B", "one"), "")]
+    refused = failures[(("B", "one"), "")]
     assert isinstance(refused, PreprocessRefused)
     assert named in str(refused)
 
@@ -1440,12 +1443,12 @@ def test_the_per_entry_check_returns_why_an_entry_cannot_be_read(
         ds, _params([_GRAYSCALE]), [("", "d"), ("", "b"), ("", "c"), ("", "a")]
     )
 
-    assert list(failures) == [("", "d"), ("", "b"), ("", "a")]
-    assert isinstance(failures[("", "a")], MediaProbeError)
-    mismatched = failures[("", "b")]
+    assert list(failures) == [(("", "d"), ""), (("", "b"), ""), (("", "a"), "")]
+    assert isinstance(failures[(("", "a"), "")], MediaProbeError)
+    mismatched = failures[(("", "b"), "")]
     assert isinstance(mismatched, MediaProbeError)
     assert "must decode to one frame size" in str(mismatched)
-    missing = failures[("", "d")]
+    missing = failures[(("", "d"), "")]
     assert isinstance(missing, FileNotFoundError)
     assert "the media index does not list it" in str(missing)
 
@@ -1463,9 +1466,9 @@ def test_the_per_entry_check_returns_a_missing_or_drifted_upstream(
         ds, _params([_GRAYSCALE], media=_UPSTREAM), [("", "s"), ("", "t"), ("", "u")]
     )
 
-    assert list(failures) == [("", "t"), ("", "u")]
-    assert isinstance(failures[("", "t")], MediaVariantDriftedError)
-    assert isinstance(failures[("", "u")], MediaVariantMissingError)
+    assert list(failures) == [(("", "t"), ""), (("", "u"), "")]
+    assert isinstance(failures[(("", "t"), "")], MediaVariantDriftedError)
+    assert isinstance(failures[(("", "u"), "")], MediaVariantMissingError)
 
 
 def test_the_per_entry_check_reads_each_index_once_and_writes_nothing(
@@ -1490,7 +1493,7 @@ def test_the_per_entry_check_reads_each_index_once_and_writes_nothing(
     assert_tree_unchanged(ds.base_dir, before)
 
 
-def test_the_per_entry_check_does_not_report_a_skipped_camera(
+def test_the_per_entry_check_passes_every_camera_and_prints_nothing(
     two_camera_dataset: Dataset, capsys: pytest.CaptureFixture[str]
 ) -> None:
     failures = preprocess_entry_failures(
@@ -1499,6 +1502,90 @@ def test_the_per_entry_check_does_not_report_a_skipped_camera(
 
     assert failures == {}
     assert capsys.readouterr().err == ""
+
+
+def _stub_cameras(ds: Dataset, widths: dict[str, int]) -> None:
+    """Index one stub clip 48 high for each camera of ``s``, with its width."""
+    write_media_index(
+        ds,
+        [
+            MediaClip(
+                filename=f"{camera}.mp4",
+                sequence="s",
+                camera=camera,
+                width=width,
+                height=48,
+            )
+            for camera, width in widths.items()
+        ],
+    )
+
+
+def test_the_per_entry_check_returns_the_refusal_of_one_camera_alone(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    _stub_cameras(ds, {"left": 64, "right": 32})
+
+    failures = preprocess_entry_failures(
+        ds, _params([_crop(16, 8, 48, 32)]), [("", "s")]
+    )
+
+    assert list(failures) == [(("", "s"), "right")]
+    refused = failures[(("", "s"), "right")]
+    assert isinstance(refused, PreprocessRefused)
+    assert "variant of s/right" in str(refused)
+
+
+def test_the_later_entry_with_a_shared_key_fails_at_each_of_its_cameras(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    write_media_index(
+        ds,
+        [
+            MediaClip(filename="first.mp4", group="a", sequence="b__c"),
+            *(
+                MediaClip(
+                    filename=f"{camera}.mp4", group="a__b", sequence="c", camera=camera
+                )
+                for camera in ("left", "right")
+            ),
+        ],
+    )
+
+    failures = preprocess_entry_failures(
+        ds, _params([_GRAYSCALE]), [("a", "b__c"), ("a__b", "c")]
+    )
+
+    assert list(failures) == [(("a__b", "c"), "left"), (("a__b", "c"), "right")]
+
+
+def test_a_recipe_that_fits_no_camera_of_an_entry_refuses_the_run(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    _stub_cameras(ds, {"left": 64, "right": 32})
+    steps = [_crop(56, 8, 48, 32)]
+    scope = ds.resolve_scope(Scope(entries=[("", "s")]))
+
+    with pytest.raises(PreprocessRefused, match="variant of s/left"):
+        _ = PreprocessOp().plan_identity(ds, _params(steps), scope)
+    with pytest.raises(PreprocessRefused, match="variant of s/left"):
+        _ = _run(ds, steps)
+
+
+def test_planning_passes_an_entry_with_a_camera_that_the_recipe_fits(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    _stub_cameras(ds, {"left": 64, "right": 32})
+    params = _params([_crop(16, 8, 48, 32)])
+    scope = ds.resolve_scope(Scope(entries=[("", "s")]))
+
+    identity = PreprocessOp().plan_identity(ds, params, scope)
+
+    assert identity == preprocess_identity(params)
 
 
 _SHARED_NAMES: dict[str, tuple[list[MediaClip], Entry, Entry]] = {
@@ -1542,8 +1629,8 @@ def test_the_later_of_two_entries_with_one_entry_key_fails(
 
     failures = preprocess_entry_failures(ds, _params([_GRAYSCALE]), [later, first])
 
-    assert list(failures) == [later]
-    shared = failures[later]
+    assert list(failures) == [(later, "")]
+    shared = failures[(later, "")]
     assert isinstance(shared, FileNotFoundError)
     assert str(shared) == (
         f"{later!r} shares the output name {make_entry_key(*later)} with "
@@ -1559,16 +1646,13 @@ def _refuse_nothing(
 
 
 def test_a_run_encodes_only_the_first_of_two_entries_with_one_entry_key(
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """``(a, b__c)`` and ``(a__b, c)`` both publish ``a__b__c``.
 
     A media write now refuses the second entry, so the index is the one a dataset
     written before that refusal holds: the refusal is lifted while it is built.
-    The variant contains the first entry's frames. The later entry fails, and the
-    run reports its camera once.
+    The variant contains the first entry's frames, and the later entry fails.
     """
     ds = make_dataset(tmp_path / "ds")
     _ = write_painted_entry(ds, "b__c", [(6, 30.0)], paint_frame_code, group="a")
@@ -1594,7 +1678,6 @@ def test_a_run_encodes_only_the_first_of_two_entries_with_one_entry_key(
     assert list(media_variant_rows(ds, run_id)) == [("a", "b__c", "")]
     (line,) = entry_error_lines(ds, "shared")
     assert "('a__b', 'c') shares the output name a__b__c with ('a', 'b__c')" in line
-    assert capsys.readouterr().err.count("skipping it") == 1
 
 
 # --- H.264 ------------------------------------------------------------------
@@ -1773,7 +1856,7 @@ def test_a_run_in_a_batch_of_one_states_its_entries_and_its_variant_pair(
     pair = _variant_pair(ds, run_id)
     assert declared_pairs(ds.base_dir, ATTEMPT) == [[pair]]
     assert declared_entries(ds.base_dir, ATTEMPT) == {pair: None}
-    assert declared_families(ds.base_dir, ATTEMPT) == {}
+    assert declared_families(ds.base_dir, ATTEMPT) == {pair: "MediaVariantRow"}
     assert terminal_of(ds.base_dir, ATTEMPT)["commit"] == "finished"
     state = batch_commit_state(ds.base_dir, ATTEMPT)
     assert (state.status, state.entries_dropped) == ("committed", ())
@@ -1952,3 +2035,350 @@ def test_the_timer_stops_the_encode_of_an_entry_that_was_taken(
     snapshot = reduce_run_log(run_log_path(ds.base_dir, "stopped"))
     assert snapshot is not None
     assert snapshot["status"] == "finished"
+
+
+# --- an entry of several cameras ---------------------------------------------
+
+
+def _state(path: Path) -> tuple[bytes, int, int]:
+    """The bytes of *path*, its modification time and its inode."""
+    stat = path.stat()
+    return path.read_bytes(), stat.st_mtime_ns, stat.st_ino
+
+
+class _FailingWriter:
+    """Fails at its second frame when *fails* is set."""
+
+    def __init__(self, inner: VariantWriter, *, fails: bool) -> None:
+        self._inner = inner
+        self._fails = fails
+
+    def write(self, frame: Image) -> None:
+        if self._fails and self._inner.frames_written:
+            raise TranscodeError("the encoder failed")
+        self._inner.write(frame)
+
+    def close(self) -> None:
+        self._inner.close()
+
+    @property
+    def frames_written(self) -> int:
+        return self._inner.frames_written
+
+    @property
+    def encoder_name(self) -> str:
+        return self._inner.encoder_name
+
+
+@pytest.mark.media
+def test_a_run_writes_a_file_and_a_row_for_each_camera(tmp_path: Path) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    write_two_camera_entry(ds)
+
+    run_id = _run(ds, [_GRAYSCALE], execution_id="both")
+
+    root = media_variant_run_root(ds, run_id)
+    assert _variant_files(ds) == [root / "s" / "left.mp4", root / "s" / "right.mp4"]
+    assert _codes(root / "s" / "left.mp4") == list(range(6))
+    assert _codes(root / "s" / "right.mp4") == list(range(100, 106))
+    assert set(media_variant_rows(ds, run_id)) == {
+        ("", "s", "left"),
+        ("", "s", "right"),
+    }
+    snapshot = reduce_run_log(run_log_path(ds.base_dir, "both"))
+    assert snapshot is not None
+    assert snapshot["entries_written"] == 2
+    assert (snapshot["progress_done"], snapshot["progress_total"]) == (2, 2)
+    assert snapshot["cache_hit"] is False
+
+
+@pytest.mark.media
+def test_a_rerun_adds_a_missing_camera_and_leaves_the_first_as_it_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    write_two_camera_entry(ds)
+    run_id = _run(ds, [_GRAYSCALE])
+    keep_first_camera_of_variant(ds, run_id)
+    before = _state(camera_variant_file(ds, run_id, "left"))
+    row = media_variant_rows(ds, run_id)[("", "s", "left")]
+    spy = _WriterSpy(monkeypatch)
+
+    again = _run(ds, [_GRAYSCALE], execution_id="again")
+
+    assert again == run_id
+    assert len(spy.opened) == 1
+    assert _codes(camera_variant_file(ds, run_id, "right")) == list(range(100, 106))
+    assert _state(camera_variant_file(ds, run_id, "left")) == before
+    rows = media_variant_rows(ds, run_id)
+    assert rows[("", "s", "left")] == row
+    assert set(rows) == {("", "s", "left"), ("", "s", "right")}
+    snapshot = reduce_run_log(run_log_path(ds.base_dir, "again"))
+    assert snapshot is not None
+    assert snapshot["entries_written"] == 2
+    assert snapshot["cache_hit"] is False
+
+
+@pytest.mark.media
+def test_a_rerun_of_a_whole_variant_is_a_cache_hit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    write_two_camera_entry(ds)
+    _ = _run(ds, [_GRAYSCALE])
+    spy = _WriterSpy(monkeypatch)
+
+    _ = _run(ds, [_GRAYSCALE], execution_id="again")
+
+    assert spy.opened == []
+    snapshot = reduce_run_log(run_log_path(ds.base_dir, "again"))
+    assert snapshot is not None
+    assert snapshot["cache_hit"] is True
+    assert snapshot["entries_written"] == 2
+
+
+@pytest.mark.media
+def test_a_camera_that_the_recipe_does_not_fit_fails_alone(tmp_path: Path) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    write_two_camera_entry(ds, right_width=32)
+
+    run_id = _run(ds, [_crop(16, 8, 48, 32)], execution_id="unfit")
+
+    assert _variant_files(ds) == [camera_variant_file(ds, run_id, "left")]
+    (line,) = entry_error_lines(ds, "unfit")
+    assert json.loads(line)["key"] == "s/right"
+    snapshot = reduce_run_log(run_log_path(ds.base_dir, "unfit"))
+    assert snapshot is not None
+    assert (snapshot["entries_written"], snapshot["entries_failed"]) == (1, 1)
+    assert (snapshot["progress_done"], snapshot["progress_total"]) == (2, 2)
+
+
+@pytest.mark.media
+@pytest.mark.parametrize("failing", ["left", "right"])
+def test_a_camera_whose_encode_fails_leaves_the_other_published(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing: str
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    write_two_camera_entry(ds)
+    order = iter(("left", "right"))
+    _ = _WriterSpy(
+        monkeypatch,
+        wrap=lambda inner: _FailingWriter(inner, fails=next(order) == failing),
+    )
+    (published,) = {"left", "right"} - {failing}
+
+    run_id = _run(ds, [_GRAYSCALE], execution_id="failing")
+
+    assert _variant_files(ds) == [camera_variant_file(ds, run_id, published)]
+    assert set(media_variant_rows(ds, run_id)) == {("", "s", published)}
+    (line,) = entry_error_lines(ds, "failing")
+    assert json.loads(line)["key"] == f"s/{failing}"
+
+
+@pytest.mark.media
+def test_an_overwrite_that_fails_in_one_camera_keeps_its_earlier_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    write_two_camera_entry(ds)
+    run_id = _run(ds, [_GRAYSCALE])
+    before = {
+        camera: _state(camera_variant_file(ds, run_id, camera))
+        for camera in ("left", "right")
+    }
+    row = media_variant_rows(ds, run_id)[("", "s", "right")]
+    order = iter((False, True))
+    _ = _WriterSpy(
+        monkeypatch, wrap=lambda inner: _FailingWriter(inner, fails=next(order))
+    )
+
+    _ = _run(ds, [_GRAYSCALE], overwrite=True, execution_id="again")
+
+    (line,) = entry_error_lines(ds, "again")
+    assert json.loads(line)["key"] == "s/right"
+    assert _state(camera_variant_file(ds, run_id, "right")) == before["right"]
+    assert media_variant_rows(ds, run_id)[("", "s", "right")] == row
+    left = _state(camera_variant_file(ds, run_id, "left"))
+    assert left[1:] != before["left"][1:], "left was encoded again"
+
+
+@pytest.mark.media
+@pytest.mark.parametrize("failing", ["", "left", "right"])
+def test_the_progress_of_a_run_moves_after_each_camera(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing: str
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    write_two_camera_entry(ds)
+    done_at_open: list[int] = []
+    counts = [0]
+    real = JobContext.heartbeat
+
+    def heartbeat(ctx: JobContext, done: int | None = None) -> None:
+        if done is not None:
+            counts.append(done)
+        real(ctx, done)
+
+    monkeypatch.setattr(JobContext, "heartbeat", heartbeat)
+    order = iter(("left", "right"))
+
+    def wrap(inner: VariantWriter) -> VariantWriter:
+        done_at_open.append(counts[-1])
+        return _FailingWriter(inner, fails=next(order) == failing)
+
+    _ = _WriterSpy(monkeypatch, wrap=wrap)
+
+    _ = _run(ds, [_GRAYSCALE], execution_id="progress")
+
+    assert done_at_open == [0, 1], "the count when each camera's encode opened"
+    assert counts[-1] == 2
+
+
+@pytest.mark.media
+def test_two_cameras_keep_their_partials_under_two_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    write_two_camera_entry(ds)
+    _ = _WriterSpy(monkeypatch, wrap=_DroppingWriter)
+
+    with pytest.raises(AllEntriesFailed):
+        _ = _run(ds, [_GRAYSCALE], execution_id="short")
+
+    work_dir = _work_dir(ds)
+    assert _variant_files(ds) == [
+        work_dir / "s.left.partial.mp4",
+        work_dir / "s.right.partial.mp4",
+    ]
+    assert len(entry_error_lines(ds, "short")) == 2
+
+
+@pytest.mark.media
+def test_a_cancel_in_the_second_camera_keeps_the_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    write_two_camera_entry(ds)
+    token = CancelToken()
+    opened: list[VariantWriter] = []
+
+    def wrap(inner: VariantWriter) -> VariantWriter:
+        opened.append(inner)
+        return inner if len(opened) == 1 else _KilledWriter(inner, token)
+
+    _ = _WriterSpy(monkeypatch, wrap=wrap)
+
+    with pytest.raises(Cancelled):
+        _ = run_op(
+            ds,
+            _KIND,
+            {"steps": [_GRAYSCALE]},
+            scope=Scope(entries=[("", "s")]),
+            cancel_token=token,
+            execution_id="cancelled",
+        )
+
+    run_id = preprocess_identity(_params([_GRAYSCALE])).run_id
+    left = camera_variant_file(ds, run_id, "left")
+    assert _variant_files(ds) == [left]
+    assert set(media_variant_rows(ds, run_id)) == {("", "s", "left")}
+    assert entry_error_lines(ds, "cancelled") == []
+    before = _state(left)
+    monkeypatch.undo()
+
+    assert _run(ds, [_GRAYSCALE]) == run_id
+
+    assert _state(left) == before
+    assert camera_variant_file(ds, run_id, "right").is_file()
+
+
+@pytest.mark.media
+def test_an_entry_taken_in_its_second_camera_keeps_the_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    write_two_camera_entry(ds)
+    work_dir = _work_dir(ds)
+
+    def take(path: Path) -> None:
+        if path.name == "s.right.partial.mp4":
+            _ = taken_by_another_process(work_dir, holder_on_disk(work_dir))
+
+    monkeypatch.setattr(
+        preprocess, "coded_frame_count", observed(preprocess.coded_frame_count, take)
+    )
+
+    run_id = _run(ds, [_GRAYSCALE], execution_id="taken")
+
+    assert _codes(camera_variant_file(ds, run_id, "left")) == list(range(6))
+    assert not camera_variant_file(ds, run_id, "right").exists()
+    assert set(media_variant_rows(ds, run_id)) == {("", "s", "left")}
+    assert ended_held(ds) == {"s": "taken"}
+    assert _entries_written(ds, "taken") == 1
+    assert (work_dir / "s.right.partial.mp4").exists(), "the partial is the taker's"
+
+
+@pytest.mark.media
+def test_a_batch_of_a_two_camera_entry_judges_and_drops_neither(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    write_two_camera_entry(ds)
+    in_a_batch(monkeypatch, ATTEMPT)
+
+    run_id = _run(ds, [_GRAYSCALE], execution_id=ATTEMPT)
+
+    state = batch_commit_state(ds.base_dir, ATTEMPT)
+    assert (state.status, state.entries_dropped) == ("committed", ())
+    assert set(media_variant_rows(ds, run_id)) == {
+        ("", "s", "left"),
+        ("", "s", "right"),
+    }
+
+
+@pytest.mark.media
+def test_a_batch_killed_in_the_second_camera_owes_that_camera(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    write_two_camera_entry(ds)
+    _ = expect_entries(ds, [("", "s")], batch=SPLIT)
+    in_a_batch(monkeypatch, SPLIT)
+    real = preprocess.open_variant_writer
+    opened: list[Path] = []
+
+    def killed_at_the_second(
+        params: PreprocessParams, path: Path, width: int, height: int, fps: float
+    ) -> VariantWriter:
+        opened.append(path)
+        if len(opened) == 2:
+            raise Killed
+        return real(params, path, width, height, fps)
+
+    monkeypatch.setattr(preprocess, "open_variant_writer", killed_at_the_second)
+
+    with pytest.raises(Killed):
+        _ = _run(ds, [_GRAYSCALE], execution_id=ATTEMPT)
+
+    end_as_killed(ds.base_dir, ATTEMPT)
+    (pair,) = declared_pairs(ds.base_dir, ATTEMPT)[0]
+    ran = commit(ds, [ATTEMPT], batch=SPLIT)
+    assert ran.outcome.status == "finished"
+    assert set(ran.outcome.entries_dropped) == {
+        DroppedEntry(*pair, ("", "s", "right"), "interrupted")
+    }
+    assert set(media_variant_rows(ds, pair[1])) == {("", "s", "left")}
+
+
+@pytest.mark.media
+def test_a_batch_accounts_for_a_failed_camera_by_its_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    write_two_camera_entry(ds, right_width=32)
+    in_a_batch(monkeypatch, ATTEMPT)
+
+    run_id = _run(ds, [_crop(16, 8, 48, 32)], execution_id=ATTEMPT)
+
+    state = batch_commit_state(ds.base_dir, ATTEMPT)
+    assert (state.status, state.entries_dropped) == ("committed", ())
+    assert set(media_variant_rows(ds, run_id)) == {("", "s", "left")}

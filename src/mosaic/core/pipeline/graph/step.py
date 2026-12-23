@@ -55,7 +55,12 @@ from ..entry_claim import RunRootHeld
 from ..input_size import by_rows
 from ..inventory.cache import InventoryCache
 from ..convert_ops import ConvertTracksOp
-from ..inventory.model import ArtifactRef, FeatureRunRef
+from ..inventory.model import (
+    ArtifactRef,
+    DatasetInventory,
+    FeatureRunRef,
+    MediaVariantRef,
+)
 from ..job import Cancelled, parents_dropped_for_job
 from ..ops import run_op
 from ..parent_commits import after_batches_from_environment, await_parent_batches
@@ -526,7 +531,7 @@ def _execute(
         subset="" if ready.probe is None else ready.probe.kind,
         entries_asked=ready.asked,
     )
-    return _measured(ds, ready.held, ready.plan, ready.planned, outcome)
+    return _measured(ds, ready, outcome)
 
 
 _PROBE_PARALLEL: Final = ParallelSettings(
@@ -562,6 +567,8 @@ class _Ready:
         parents_dropped: The entries of the step's target that its parents' commits
             report as dropped and that the request lets the step run without. The
             attempt records them.
+        cameras_held: The cameras of the step's target that its media variant held
+            before the attempt, 0 for any other step.
     """
 
     plan: Plan
@@ -571,6 +578,7 @@ class _Ready:
     probe: ProbeRecord | None = None
     process_capable: bool = False
     parents_dropped: tuple[DroppedEntry, ...] = ()
+    cameras_held: int = 0
 
 
 def _await_parents(
@@ -766,7 +774,16 @@ def _before_run(
             return _stalled(ds, planned, attempt=attempt, owner=owner, probe=marker)
 
     if subset is None:
-        return _Ready(plan, planned, asked, held, parents_dropped=lost)
+        return _Ready(
+            plan,
+            planned,
+            asked,
+            held,
+            parents_dropped=lost,
+            cameras_held=_cameras_held(
+                held.get(), planned.artifact, step_target(planned, plan)
+            ),
+        )
     capable = False
     if isinstance(subset, ProbeSubset):
         # The step's own definition loads here, as it does where the step runs.
@@ -1010,13 +1027,22 @@ def _plan(
     return plan
 
 
-def _measured(
-    ds: Dataset,
-    inventory: InventoryCache,
-    plan: Plan,
-    planned: PlannedStep,
-    outcome: StepOutcome,
-) -> StepOutcome:
+def _cameras_held(
+    inv: DatasetInventory, ref: ArtifactRef | None, target: frozenset[Entry]
+) -> int:
+    """Count the cameras of *target* that a media variant has written.
+
+    A variant covers an entry once every camera of it is written, so its progress is
+    counted in cameras. 0 for an artifact of any other kind.
+    """
+    if not isinstance(ref, MediaVariantRef):
+        return 0
+    return sum(
+        (group, sequence) in target for group, sequence, _ in inv.coverage(ref).present
+    )
+
+
+def _measured(ds: Dataset, ready: _Ready, outcome: StepOutcome) -> StepOutcome:
     """The outcome with what the attempt actually achieved measured onto it.
 
     Measured off the artifact rather than by re-planning the graph, because the
@@ -1027,7 +1053,11 @@ def _measured(
     lets the consumer refuse at its own preflight, which is where a shortfall
     belongs; the sequential runner reads this state and stops. Raising in both
     would put the refusal in two places with two different messages.
+
+    A media variant's attempt that wrote a camera made progress, though the entry
+    stays short of another one, so it is compared by cameras (:func:`_cameras_held`).
     """
+    plan, planned, inventory = ready.plan, ready.planned, ready.held
     _ = inventory.revalidate()
     target = step_target(planned, plan)
     converts = planned.spec.op_kind == ConvertTracksOp.kind
@@ -1050,11 +1080,11 @@ def _measured(
         return measured
     # An artifact that reads complete after the attempt did not stall, whatever
     # the count.
+    before, after = len(planned.coverage.covered), view.held
+    if isinstance(produced, MediaVariantRef):
+        before, after = ready.cameras_held, _cameras_held(inv, produced, target)
     if view.status not in COMPLETE_STATUSES and is_stalled(
-        exited_clean=True,
-        terminal=True,
-        covered_before=len(planned.coverage.covered),
-        covered_after=view.held,
+        exited_clean=True, terminal=True, covered_before=before, covered_after=after
     ):
         return replace(measured, state="stalled")
     return measured

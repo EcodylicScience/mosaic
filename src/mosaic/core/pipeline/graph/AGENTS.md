@@ -393,6 +393,14 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   `per_entry` op step is asked for its target less the entries that only a link covers
   (`ArtifactView.linked_only`), and an entry this dataset's own rows cover stays in
   scope (`test_plan_linked_coverage.py`).
+- A `preprocess` step covers an entry when every camera that the variant's inventory
+  record owes for it has a row and a file, in the plan and in the measurement after an
+  attempt (`coverage_against`). An entry with some cameras written is short, and the step
+  reads `partial` even when it covers no entry. `_refuse_empty_upstream` then refuses
+  the step below it as a `coverage_shortfall`, which `allow_partial` answers, and not as
+  `upstream_empty`. `is_stalled` compares the cameras of a variant. A camera
+  that the recipe does not fit keeps its entry short
+  (`test_plan_media_variant_coverage.py`).
 - `_link_unreachable_problems` (`plan.py`) makes a `Problem` at `link_unreachable` for a
   step that is not complete when a link providing `LINKED_KIND` of its planned
   artifact's kind is unreachable, read from `Dataset.fresh_unreachable_links`

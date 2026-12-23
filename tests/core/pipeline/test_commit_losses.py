@@ -65,7 +65,9 @@ from mosaic.runlog import (
 from mosaic.core.pipeline.ops import run_op
 from mosaic.core.pipeline.tracks_index import TracksIndexRow
 from tests.helpers import (
+    VARIANT_INDEX,
     tracks_sequences,
+    variant_append,
     tables_on_disk,
     SLEAP_FORMAT,
     accepted_rows,
@@ -985,6 +987,46 @@ def test_a_held_tracks_row_that_a_collision_removes_is_one_loss(
     assert dropped_of(ds) == (
         DroppedEntry(TRACKS_INDEX, "r", FLAT, "collision"),
         DroppedEntry(TRACKS_INDEX, "r", NESTED, "collision"),
+    )
+
+
+def test_a_preprocess_attempt_owes_a_row_for_each_camera(ds: Dataset) -> None:
+    write_cameras(ds, {S1: ["left", "right"]})
+    _ = expect_entries(ds, [S1])
+    written = attempt(
+        ds,
+        1,
+        [variant_append([(*S1, "left")])],
+        rowed=[key_of(S1)],
+        run_id="r",
+    )
+
+    _ = commit(ds, [written])
+
+    assert dropped_of(ds) == (
+        DroppedEntry(VARIANT_INDEX, "r", (*S1, "right"), "row_lost"),
+    )
+
+
+@pytest.mark.parametrize("by_entry", [True, False], ids=["entries", "cameras"])
+def test_colliding_variants_of_several_cameras_list_each_camera_once(
+    ds: Dataset, by_entry: bool
+) -> None:
+    write_cameras(ds, {FLAT: ["left", "right"]})
+    cameras = [
+        (group, sequence, camera)
+        for group, sequence in (FLAT, NESTED)
+        for camera in ("left", "right")
+    ]
+    _ = expect_entries(ds, [FLAT] if by_entry else cameras)
+    flat = attempt(ds, 1, [variant_append(cameras[:2])], run_id="r")
+    nested = attempt(ds, 2, [variant_append(cameras[2:])], run_id="r")
+
+    _ = commit(ds, [flat, nested])
+
+    assert len(read_index_frame(ds.base_dir / VARIANT_INDEX)) == 0
+    assert dropped_of(ds) == tuple(
+        DroppedEntry(VARIANT_INDEX, "r", camera, "collision") for camera in cameras
     )
 
 

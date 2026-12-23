@@ -218,9 +218,10 @@ def media_variant_records(
     The function returns one record per variant that the index names. A variant
     covers the entries that its rows name and the variant files found beside them.
     A variant is legitimately made for a subset, and a finished variant for a subset
-    reads as complete.
+    reads as complete. Of an entry with a row it owes every camera that the media
+    index lists for the entry, so a variant of one camera of two reads partial.
 
-    An entry is covered when it has both a row and a file. The op renames a file into
+    A camera is covered when it has both a row and a file. The op renames a file into
     place and then writes its row, and a consumer reads the row. A file ahead of its row
     is not yet usable. On a run still writing that is progress and reads as partial, and
     on a finished run it is damage. A file is looked for where
@@ -290,7 +291,8 @@ def _variant_record(
         run_id: The variant.
         run_rows: The variant's rows within the scope.
         media_entries: Every entry and camera that the media index names within
-            the scope. A file is looked for at each, beside the run's rows.
+            the scope. A file is looked for at each, beside the run's rows, and an
+            entry with a row owes each of its cameras.
         compositions: The current media composition of each entry that the rows
             name.
     """
@@ -307,7 +309,11 @@ def _variant_record(
         for key in rows | media_entries
         if media_variant_path(ds, run_id, *key).is_file()
     )
-    coverage = Coverage(target=rows | files, present=rows & files)
+    # The one rule for the cameras that a variant owes. A plan measures its step
+    # against this target too.
+    entries = _entries_of(run_rows)
+    owed = frozenset(key for key in media_entries if key[:2] in entries)
+    coverage = Coverage(target=rows | files | owed, present=rows & files)
     drift = composition_drift(
         {
             (record.get("group", ""), record.get("sequence", "")): record.get(

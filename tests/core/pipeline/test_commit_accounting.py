@@ -1164,13 +1164,13 @@ def test_an_entry_of_a_family_that_is_not_keyed_by_camera_is_dropped_at_its_own_
     assert dropped_of(ds) == (lost(ENTRY_INDEX, "r", FRONT, "row_lost"),)
 
 
-def test_a_variant_row_of_the_first_camera_meets_an_entry_of_several_cameras(
+def test_a_variant_row_of_each_camera_meets_an_entry_of_several_cameras(
     ds: Dataset,
 ) -> None:
-    """A variant is written for the first camera a tracker reads, and owes no other."""
     write_cameras(ds, {S1: ["front", "rear"]})
     _ = expect_entries(ds, [S1])
-    written = attempt(ds, 1, [variant_append([("g", "s1", "front")])], lines=rowed(S1))
+    rows = [variant_append([(*S1, camera)]) for camera in ("front", "rear")]
+    written = attempt(ds, 1, rows, lines=rowed(S1))
 
     _ = commit(ds, [written])
 

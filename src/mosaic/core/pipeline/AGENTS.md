@@ -433,7 +433,9 @@ are in `graph/AGENTS.md`.
   token of the batch, or of a batch it cannot name, in the entry's claim
   directory, two attempts that recorded it, an attempt that ended it `rowed`
   while another batch's row accounts for it, or another batch's row in a
-  generation later than the attempt's `rows_in`). `RowFamily.claim_directory`
+  generation later than the attempt's `rows_in`). In a pair judged by camera each
+  camera is an entry, and a `rowed` label without a camera stands for each camera
+  the index holds a row for. `RowFamily.claim_directory`
   (`ClaimDirectory`, passed to `register_row_family(claim_directory=...)`)
   names where the producer claims the entry, for a family whose producer claims
   a directory other than the output: the tracks, media-variant, selection,
@@ -628,9 +630,7 @@ are in `graph/AGENTS.md`.
   `per_entry` when a run writes one row per entry keyed by run, group and sequence,
   and `per_camera` when the key adds the camera and a run owes each camera a row; one
   row per run, rows no run owns and rows that do not name an entry declare neither
-  (`tests/meta/test_row_family_judging.py`). `MediaVariantRow` keys on camera and
-  declares `per_entry` alone, because `preprocess` writes one row per entry, from the
-  first camera a tracker reads (`NOT_JUDGED_BY_CAMERA` in that test). A row module
+  (`tests/meta/test_row_family_judging.py`). A row module
   registers each family it indexes when it is imported, and its factory opens the
   index with `family_index`. The appliers of `row_families.py` (`apply_append`,
   `drop_entries`, `apply_update_cells`, `apply_finish`, `apply_records`) and
@@ -1726,6 +1726,10 @@ are in `graph/AGENTS.md`.
 
 - `write_media_variant_row` is the one writer of `media/preprocess/index.csv` and
   `read_media_variant_index` the one reader (`preprocess_index.py`).
+- A variant owes every camera that the media index lists for an entry it has a row for,
+  so one that lacks a camera reads `partial`. `_variant_record` (`inventory/media.py`)
+  is the one place that decides it, and a plan measures its step against that target
+  (`tests/core/pipeline/inventory/test_inventory_media.py`).
 - `VariantLookup.resolve` (`variant_source.py`) refuses an entry with no variant row,
   a missing file or drifted media
   (`tests/core/media/preprocess/test_variant_source.py`).

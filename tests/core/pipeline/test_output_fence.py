@@ -55,6 +55,7 @@ from mosaic.runlog import (
     read_run_records,
     run_log_dir,
 )
+from mosaic.tracking.frame_predictions.index import FramePredictionsRow
 from mosaic.tracking.trex.dataset_runs import TRexIndexRow
 from tests.helpers import (
     BATCH,
@@ -75,6 +76,7 @@ from tests.helpers import (
     put_directory,
     row_of,
     take_over_token,
+    VARIANT_INDEX,
     variant_append,
     commit,
     entry_end_line,
@@ -86,6 +88,7 @@ from tests.helpers import (
     run_id_line,
     wall_clock_of,
     write_attempt,
+    write_cameras,
 )
 
 
@@ -1110,3 +1113,208 @@ def test_a_family_keyed_on_camera_takes_each_camera_as_its_own_entry(
 
     assert fenced_of(ds) == []
     assert dropped_of(ds) == ()
+
+
+# --- A family with one row per camera -----------------------------------------------
+
+
+PREDICTIONS_INDEX: Final = "frame_predictions/predict-frames/index.csv"
+
+
+def camera_path(camera: str) -> Path:
+    """The stored path of the output of one camera of S1."""
+    return Path(f"out/{key_of(S1)}-{camera}.bin")
+
+
+def predictions_append(digests: Mapping[str, str]) -> Append:
+    """An append of S1's prediction rows, from each camera to its digest."""
+    return fenced_append(
+        [
+            FramePredictionsRow(
+                abs_path=camera_path(camera),
+                run_id="r",
+                group=S1[0],
+                sequence=S1[1],
+                camera=camera,
+                frames_method="uniform",
+                frames_run_id="f",
+                model="[]",
+                model_kind="pose",
+                model_id="m",
+                n_frames=1,
+                n_objects=1,
+                consumed_frames_composition="",
+                tool_version="",
+                params_hash="h",
+                output_digest=digest,
+            )
+            for camera, digest in digests.items()
+        ],
+        index=PREDICTIONS_INDEX,
+        family="FramePredictionsRow",
+    )
+
+
+def digested_variant_append(digests: Mapping[str, str]) -> Append:
+    """An append of S1's media variant rows, from each camera to its digest."""
+    append = variant_append([(*S1, camera) for camera in digests])
+    cells = tuple(
+        {
+            **row,
+            "abs_path": str(camera_path(row["camera"])),
+            "output_digest": digests[row["camera"]],
+        }
+        for row in append.cells
+    )
+    return replace(append, cells=cells)
+
+
+@dataclass(frozen=True, slots=True)
+class PerCamera:
+    """A family with one row per camera, whose producer may end an entry once."""
+
+    index: str
+    append: Callable[[Mapping[str, str]], Append]
+
+    def attempt(
+        self,
+        ds: Dataset,
+        number: int,
+        written: Mapping[str, bytes],
+        *,
+        labels: Sequence[str] = (key_of(S1),),
+        batch: str = BATCH,
+    ) -> WrittenAttempt:
+        """Write attempt *number*, which rowed *labels* and recorded *written*."""
+        lines: list[Mapping[str, object]] = [
+            run_id_line("r", rows_in=[(self.index, "r")], generation=-1)
+        ]
+        for label in labels:
+            lines.append(entry_start_line(label))
+            lines.append(entry_end_line(label, rowed=True))
+        digests = {camera: bytes_digest(content) for camera, content in written.items()}
+        return write_attempt(
+            ds.base_dir,
+            batch,
+            execution_id(number),
+            [self.append(digests)],
+            extra_lines=lines,
+        )
+
+    def lost(self, camera: str) -> DroppedEntry:
+        return DroppedEntry(self.index, "r", (*S1, camera), "output_replaced")
+
+    def fenced(self, camera: str) -> dict[str, object]:
+        return {"index": self.index, "run_id": "r", "entry": [*S1, camera]}
+
+
+def put_cameras(ds: Dataset, contents: Mapping[str, bytes]) -> None:
+    """Write the output of each camera of S1, replacing what it holds."""
+    for camera, content in contents.items():
+        path = ds.base_dir / camera_path(camera)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _ = path.write_bytes(content)
+
+
+@pytest.fixture(
+    params=[
+        PerCamera(PREDICTIONS_INDEX, predictions_append),
+        PerCamera(VARIANT_INDEX, digested_variant_append),
+    ],
+    ids=["predictions", "variants"],
+)
+def per_camera(request: pytest.FixtureRequest) -> PerCamera:
+    return request.param
+
+
+ENTRY_OR_CAMERA_LABELS: Final = pytest.mark.parametrize(
+    "labels",
+    [(key_of(S1),), (f"{key_of(S1)}/front", f"{key_of(S1)}/rear")],
+    ids=["entry-label", "camera-labels"],
+)
+
+
+@ENTRY_OR_CAMERA_LABELS
+def test_the_cameras_an_attempt_rowed_are_not_fenced(
+    ds: Dataset, per_camera: PerCamera, labels: Sequence[str]
+) -> None:
+    written = {"front": b"front", "rear": b"rear"}
+    put_cameras(ds, written)
+    write_cameras(ds, {S1: ["front", "rear"]})
+    _ = expect_entries(ds, [S1])
+
+    ran = commit(ds, [per_camera.attempt(ds, 1, written, labels=labels)])
+
+    assert fenced_of(ds) == []
+    assert dropped_of(ds) == ()
+    assert ran.clock.now < LIMIT
+
+
+def test_a_rowed_entry_of_a_blank_camera_is_not_fenced(
+    ds: Dataset, per_camera: PerCamera
+) -> None:
+    put_cameras(ds, {"": b"only"})
+    write_cameras(ds, {S1: [""]})
+    _ = expect_entries(ds, [S1])
+
+    _ = commit(ds, [per_camera.attempt(ds, 1, {"": b"only"})])
+
+    assert fenced_of(ds) == []
+    assert dropped_of(ds) == ()
+
+
+@ENTRY_OR_CAMERA_LABELS
+def test_a_retry_of_the_cameras_an_earlier_pass_committed_loses_none(
+    ds: Dataset, per_camera: PerCamera, labels: Sequence[str]
+) -> None:
+    retried = {"front": b"front again", "rear": b"rear again"}
+    put_cameras(ds, retried)
+    write_cameras(ds, {S1: ["front", "rear"]})
+    _ = expect_entries(ds, [S1])
+    first = per_camera.attempt(
+        ds, 1, {"front": b"front", "rear": b"rear"}, labels=labels
+    )
+
+    def retry() -> None:
+        _ = per_camera.attempt(ds, 2, retried, labels=labels)
+
+    _ = commit(ds, [first.execution_id, execution_id(2)], clock=Fresh(0.1, retry))
+
+    assert dropped_of(ds) == ()
+    assert digests_of(ds, per_camera.index) == {
+        S1: [bytes_digest(content) for content in retried.values()]
+    }
+
+
+def test_a_camera_that_another_batch_rowed_is_judged_beside_a_recorded_one(
+    ds: Dataset, per_camera: PerCamera
+) -> None:
+    """The attempt recorded ``front`` alone, and the index holds ``rear`` as well."""
+    write_cameras(ds, {S1: ["front", "rear"]})
+    earlier = per_camera.attempt(ds, 1, {"rear": b"rear"}, batch=OTHER_BATCH)
+    _ = expect_entries(ds, [(*S1, "rear")], batch=OTHER_BATCH)
+    _ = commit(ds, [earlier], batch=OTHER_BATCH)
+    put_cameras(ds, {"front": b"front", "rear": b"rear"})
+    _ = expect_entries(ds, [S1])
+
+    ran = commit(ds, [per_camera.attempt(ds, 2, {"front": b"front"})])
+
+    assert fenced_of(ds) == [per_camera.fenced("rear")]
+    assert dropped_of(ds) == ()
+    assert ran.clock.now < LIMIT
+
+
+def test_a_replaced_output_of_a_camera_with_no_record_is_the_loss_of_that_camera(
+    ds: Dataset, per_camera: PerCamera
+) -> None:
+    write_cameras(ds, {S1: ["front", "rear"]})
+    earlier = per_camera.attempt(ds, 1, {"rear": b"rear"}, batch=OTHER_BATCH)
+    _ = expect_entries(ds, [(*S1, "rear")], batch=OTHER_BATCH)
+    _ = commit(ds, [earlier], batch=OTHER_BATCH)
+    put_cameras(ds, {"front": b"front", "rear": b"replaced"})
+    _ = expect_entries(ds, [S1])
+
+    _ = commit(ds, [per_camera.attempt(ds, 2, {"front": b"front"})])
+
+    assert dropped_of(ds) == (per_camera.lost("rear"),)
+    assert fenced_of(ds) == [per_camera.fenced("rear")]

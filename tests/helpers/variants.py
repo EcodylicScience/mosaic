@@ -14,7 +14,11 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
+from pathlib import Path
+from typing import Final
 
+import numpy as np
+import numpy.typing as npt
 import pandas as pd
 import pytest
 from mosaic_media import MediaFacts, MediaProbeError
@@ -25,6 +29,7 @@ from mosaic.core.media.facts_columns import store_facts
 from mosaic.core.media.preprocess import Placement
 from mosaic.core.pipeline import preprocess_index, sequence_index
 from mosaic.core.pipeline.file_digest import file_digest
+from mosaic.core.pipeline.media_index import MediaIndexScope
 from mosaic.core.pipeline.preprocess import PreprocessParams, preprocess_identity
 from mosaic.core.pipeline.preprocess_index import (
     MediaVariantRow,
@@ -38,7 +43,11 @@ from mosaic.core.pipeline.preprocess_layout import (
     media_variant_recipe_path,
 )
 
-from tests.helpers.media import EVEN_STORE_TIMING
+from tests.helpers.media import (
+    EVEN_STORE_TIMING,
+    paint_frame_code,
+    write_h264_mp4,
+)
 
 _SIZE = (64, 48)
 _FRAMES = 12
@@ -124,6 +133,54 @@ def add_media_variant(
 def finish_media_variant(ds: Dataset, run_id: str) -> None:
     """Record that variant *run_id* finished, as the op does when its run ends."""
     media_variant_index(media_variant_index_path(ds)).mark_finished(run_id)
+
+
+CAMERA_CODE_BASES: Final = {"left": 0, "right": 100}
+"""The frame code of each camera's first frame in :func:`write_two_camera_entry`."""
+
+
+def write_two_camera_entry(ds: Dataset, *, right_width: int = 64) -> None:
+    """Write and index ``s`` with a clip of 6 coded frames for ``left`` and ``right``.
+
+    The clips are 48 pixels high, and 64 wide unless *right_width* narrows the one of
+    ``right``, for a recipe that one camera does not fit.
+    """
+    media_root = ds.get_root("media_raw") / "s"
+    for camera, width in (("left", 64), ("right", right_width)):
+        base = CAMERA_CODE_BASES[camera]
+
+        def paint(
+            frame: int, first: int = base, size: tuple[int, int] = (width, 48)
+        ) -> npt.NDArray[np.uint8]:
+            return paint_frame_code(first + frame, size)
+
+        path = media_root / camera / "clip0.mp4"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_h264_mp4(path, frames=6, fps=30.0, size=(width, 48), paint=paint)
+    _ = ds.write_media_index(
+        [
+            MediaIndexScope(
+                directory=media_root / camera, group="", sequence="s", camera=camera
+            )
+            for camera in CAMERA_CODE_BASES
+        ],
+        extensions=(".mp4",),
+    )
+
+
+def camera_variant_file(ds: Dataset, run_id: str, camera: str) -> Path:
+    """The variant file of one camera of the entry of :func:`write_two_camera_entry`."""
+    return media_variant_path(ds, run_id, "", "s", camera)
+
+
+def keep_first_camera_of_variant(ds: Dataset, run_id: str) -> None:
+    """Take ``right`` out of a variant, which leaves what a run of one camera wrote."""
+    camera_variant_file(ds, run_id, "right").unlink()
+    index = media_variant_index_path(ds)
+    lines = index.read_text().splitlines(keepends=True)
+    kept = [line for line in lines if f"{run_id}/s/right.mp4" not in line]
+    assert len(kept) == len(lines) - 1
+    _ = index.write_text("".join(kept))
 
 
 def record_variant_recipe(ds: Dataset, recipe: PreprocessParams) -> str:

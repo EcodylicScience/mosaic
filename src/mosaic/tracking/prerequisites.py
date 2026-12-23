@@ -734,7 +734,8 @@ def _codec_variant(
     failures = preprocess_entry_failures(ds, recipe, _scoped_entries(unread_reads))
     written = _written_cameras(ds, unread_reads)
     run_writes = any(
-        read.run_entry not in failures and _other_camera_written(written, read) is None
+        (read.run_entry, read.camera.camera) not in failures
+        and _other_camera_written(written, read) is None
         for read in unread_reads
     )
     if run_writes or len(_lacking_reads(ds, variant, unread_reads)[0]) < len(unread):
@@ -749,7 +750,9 @@ def _codec_variant(
             f"{_label(kind, read.entry)} is handed {handed}, which {kind} never "
             f"reads, and the H.264 variant of its media cannot be written. "
         )
-        draft.refusals.append(_unfit(read, failures[read.run_entry], context))
+        draft.refusals.append(
+            _unfit(read, failures[(read.run_entry, read.camera.camera)], context)
+        )
     return "", readable
 
 
@@ -982,7 +985,7 @@ def _fit(
     covered: list[_CameraRead] = []
     upstream: list[_CameraRead] = []
     for read in reads:
-        failure = failures.get(read.run_entry)
+        failure = failures.get((read.run_entry, read.camera.camera))
         if failure is None:
             covered.append(read)
         elif recipe.media and isinstance(

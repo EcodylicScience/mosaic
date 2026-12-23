@@ -90,9 +90,9 @@ def media_variant_work_root(ds: Dataset, run_id: str) -> Path:
     """Return the directory with one claim directory per entry of variant *run_id*.
 
     An entry's claim directory is ``<work_root>/<entry_key>``, keyed on the entry
-    alone. A run encodes one camera per entry, the camera that a tracker reads, and
-    the entry key keeps every claim apart. The claim directory also contains the
-    entry's encode in progress, and a partial file is never among the variant
+    alone. One claim covers every camera of the entry, whose variants a run encodes
+    one after the other. The claim directory also contains each camera's encode in
+    progress under a name of its own, and a partial file is never among the variant
     files.
     """
     return media_variant_run_root(ds, run_id) / _WORK_DIRECTORY

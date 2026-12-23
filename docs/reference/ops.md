@@ -809,7 +809,7 @@ Train a SLEAP model, registering the directory it produces.
 
 Version `0.1` &middot; `mosaic.core.pipeline.preprocess.PreprocessOp` &middot; resource class `heavy`
 
-Write one media variant file per scoped entry.
+Write one media variant file for each camera of each scoped entry.
 
 | Parameter | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- |

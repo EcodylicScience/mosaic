@@ -255,7 +255,7 @@ _CORE_JUDGING = [
     ("TracksIndexRow", True, False),
     ("LabelsIndexRow", True, False),
     ("LabelSeriesIndexRow", False, False),
-    ("MediaVariantRow", True, False),
+    ("MediaVariantRow", True, True),
     ("SequenceIndexRow", False, False),
     ("SequenceLabelRow", False, False),
     ("ArenaLayoutRow", False, False),

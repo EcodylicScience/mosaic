@@ -3192,6 +3192,8 @@ class _Commit:
 
         The row that the index holds for such an entry is another batch's, and the
         redo that rowed it may have replaced its output after that row was written.
+        In a pair judged by camera, a label of the entry alone stands for each camera
+        that the index holds a row for, and each such camera is an entry of its own.
         """
         trails = self._trails_by_label()
         labels = sorted(
@@ -3205,25 +3207,20 @@ class _Commit:
             if named is not None and row_family(named).output_column is None:
                 continue
             frame = self._committed_rows(index)
-            if self._output_family(index, frame) is None:
+            family = self._output_family(index, frame)
+            if family is None:
                 continue
+            camera_family = family if (index, run_id) in self.by_camera else None
             for label in labels:
-                try:
-                    group, sequence, camera = parse_entry_label(label)
-                except ValueError:
-                    continue
-                by_camera = (index, run_id) in self.by_camera
-                entry = (
-                    (group, sequence, camera)
-                    if camera and by_camera
-                    else (group, sequence)
-                )
-                key = (index, run_id, entry)
-                if key in self.recorded:
-                    continue
-                digests = _row_digests(frame, key)
-                if digests and all(digests):
-                    keys.add(key)
+                for entry in _entries_labeled(
+                    label, frame, (index, run_id), camera_family
+                ):
+                    key = (index, run_id, entry)
+                    if key in self.recorded:
+                        continue
+                    digests = _row_digests(frame, key)
+                    if digests and all(digests):
+                        keys.add(key)
         return keys
 
     def _output_digest(self, row_path: str) -> str | None:
@@ -3540,6 +3537,38 @@ def _is_recorded(
         )
         for cells in recorded
     )
+
+
+def _entries_labeled(
+    label: str,
+    frame: pd.DataFrame,
+    pair: tuple[str, str],
+    camera_family: RowFamily[object] | None,
+) -> list[tuple[str, ...]]:
+    """The entries that the run-log label *label* stands for.
+
+    Args:
+        label: An entry's key, with its camera after a ``/`` when it names one.
+        frame: The rows of the index that holds the run.
+        pair: The index and the run.
+        camera_family: The family of the index when its rows are judged by camera,
+            ``None`` when they are judged by entry.
+
+    Returns:
+        The entry that the label names. For a camera family, the one camera that the
+        label names, or each camera that *frame* holds a row for when it names none.
+        No entry for a label that does not parse.
+    """
+    try:
+        group, sequence, camera = parse_entry_label(label)
+    except ValueError:
+        return []
+    if camera_family is None:
+        return [(group, sequence)]
+    if camera:
+        return [(group, sequence, camera)]
+    rows = _rows_text(frame, (*pair, (group, sequence)))
+    return sorted({cell_entry(row, camera_family) for row in rows})
 
 
 def _row_digests(frame: pd.DataFrame, key: _Key) -> list[str]:

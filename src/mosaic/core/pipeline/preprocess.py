@@ -6,14 +6,13 @@ order, the upstream variant, the labeled rate when one is set, the codec and the
 quality the encode resolves to. The identifier is a function of the parameters
 alone, and a variant chained after another names it through ``media``.
 
-:class:`PreprocessOp` writes one variant file per scoped entry. It reads the
-entry media of the first camera that a tracker reads of the entry, one clip at a
-time, or the upstream variant's file when ``media`` names one. It applies the
-steps to every selected frame and encodes the frames to a partial file, which is
-counted before it is renamed into place. The row written beside the variants
-records the file's placement in its entry's source, the file's probed facts and
-the composition of the entry's media. A consumer reads the row instead of
-probing the file.
+:class:`PreprocessOp` writes one variant file for each camera of each scoped entry.
+It reads the camera's media, one clip at a time, or the upstream variant's file of
+that camera when ``media`` names one. It applies the steps to every selected frame
+and encodes the frames to a partial file, which is counted before it is renamed
+into place. The row written beside the variants records the file's placement in
+its camera's source, the file's probed facts and the composition of the entry's
+media. A consumer reads the row instead of probing the file.
 """
 
 from __future__ import annotations
@@ -39,7 +38,7 @@ from mosaic_media.ffmpeg import (
 from mosaic_media.transcode import TranscodeError
 from pydantic import Field, model_validator
 
-from mosaic.core.entry import CameraEntry, Entry
+from mosaic.core.entry import CameraEntry, Entry, entry_label
 from mosaic.core.json_object import JSON_OBJECT
 from mosaic.core.helpers import make_entry_key
 from mosaic.core.json_value import JsonValue
@@ -54,13 +53,11 @@ from mosaic.core.params import HASH_EXCLUDE, Declared, Params, has_fields
 from mosaic.core.pipeline._utils import ResolvedScope, atomic_write, staging_path
 from mosaic.core.pipeline.file_digest import file_digest
 from mosaic.core.pipeline.composition import compositions_disagree
-from mosaic.core.pipeline.consumed_camera import (
-    ConsumedMedia,
-    consumed_cameras,
-    first_cameras,
-)
 from mosaic.core.pipeline.encoder_requirement import require_encoder
-from mosaic.core.pipeline.entry_cameras import resolve_entry_media
+from mosaic.core.pipeline.entry_cameras import (
+    ResolvedEntryMedia,
+    resolve_entry_media,
+)
 from mosaic.core.pipeline.entry_claim import (
     ClaimLost,
     EntryHold,
@@ -77,6 +74,7 @@ from mosaic.core.pipeline.op_identity import OP_IDENTITY_SCHEME, op_run_id
 from mosaic.core.pipeline.ops import Op, OpIdentity, register_op
 from mosaic.core.pipeline.preprocess_index import (
     MediaVariantDriftedError,
+    MediaVariantRow,
     media_variant_index,
     build_media_variant_row,
     media_variant_rows,
@@ -311,11 +309,13 @@ _H264_FINISH_TIMEOUT_SECONDS: Final = 3600.0
 
 
 class PreprocessRefused(ValueError):
-    """The op cannot apply the recipe to one of its entries.
+    """The op cannot apply the recipe to one camera of its entries.
 
-    It is raised for the whole run, before any entry is decoded, for a crop or
-    mask outside an entry's frame, steps that do not select a frame, or a frame
-    size that the encoder cannot encode. The message names the entry.
+    The recipe has a crop or mask outside the camera's frame, steps that do not
+    select a frame, or a frame size that the encoder cannot encode. The message names
+    the entry and the camera. It is raised for the whole run, before any entry is
+    decoded, when the recipe is refused for every camera of an entry. Otherwise the
+    camera fails alone.
     """
 
 
@@ -499,8 +499,8 @@ def open_variant_writer(
 
 
 @dataclass(frozen=True, slots=True)
-class _EntryMedia:
-    """An entry's clips, read one at a time and placed on one frame axis.
+class _CameraMedia:
+    """A camera's clips, read one at a time and placed on one frame axis.
 
     ``windows`` are the chunks of each store that a division reads, parallel
     to ``paths``.
@@ -513,55 +513,59 @@ class _EntryMedia:
 
 
 @dataclass(frozen=True, slots=True)
-class _EntryPlan:
-    """The run's plan for one entry, fixed before the entry is decoded."""
+class _CameraPlan:
+    """The run's plan for one camera of an entry, fixed before any is decoded."""
 
     group: str
     sequence: str
     camera: str
-    source: _EntryMedia | VariantSource
+    source: _CameraMedia | VariantSource
     start: Placement
     final: Placement
     composition: str
 
     @property
     def key(self) -> str:
+        """The key of the entry, whose cameras share one claim."""
         return make_entry_key(self.group, self.sequence)
 
     @property
     def camera_entry(self) -> CameraEntry:
         return (self.group, self.sequence, self.camera)
 
+    @property
+    def label(self) -> str:
+        """The camera's label in the run-log, the entry's key where it has no name."""
+        return entry_label(self.camera_entry)
 
-def _consumed_media(
-    ds: Dataset, entries: Sequence[Entry], *, report_skipped: bool
-) -> dict[Entry, ConsumedMedia]:
-    """Return the media of each entry's consumed camera, the first that a tracker reads.
 
-    Each entry resolves through :func:`resolve_entry_media`, the cameras of
-    every resolved entry reduce together through :func:`consumed_cameras`, and
-    :func:`first_cameras` takes the first camera kept of each entry.
+type _EntryCamera = tuple[Entry, str]
+"""An entry of the scope and one of its cameras, ``""`` for the entry as a whole."""
 
-    Args:
-        ds: The dataset.
-        entries: The entries, each keyed in the result.
-        report_skipped: Print a line for each camera dropped beside the one
-            read. The run's identity check passes ``False``, and a run prints each
-            line once.
 
-    Returns:
-        Per entry, the media of its first camera kept, or the
-        ``FileNotFoundError`` or ``MediaProbeError`` raised by resolving it. An
-        entry with no camera kept fails with a ``FileNotFoundError`` naming the
-        entry of the camera kept under its first camera's key.
+@dataclass(frozen=True, slots=True)
+class _CameraFailure:
+    """Why a camera is not encoded, and the label that the run-log gives it."""
+
+    label: str
+    error: Exception
+
+
+@dataclass(frozen=True, slots=True)
+class _ScopePlan:
+    """What a run does for each camera of its scope.
+
+    Attributes:
+        plans: The cameras that the recipe fits, in the order of the entries.
+        failures: The failure of each other camera. An entry whose media does not
+            resolve fails once, under the camera ``""``.
+        refusal: The refusal of the first entry whose every camera the recipe does
+            not fit, which the whole run is refused with.
     """
-    return first_cameras(
-        consumed_cameras(
-            PREPROCESS_KIND,
-            resolve_entry_media(ds, entries),
-            report_skipped=report_skipped,
-        )
-    )
+
+    plans: list[_CameraPlan]
+    failures: dict[_EntryCamera, _CameraFailure]
+    refusal: PreprocessRefused | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -569,25 +573,20 @@ class _ScopeReads:
     """The reads that a scope's entries are checked against, each made once.
 
     Attributes:
-        consumed: Each entry's consumed media, or the error that explains its
-            absence.
+        cameras: Each entry's cameras, or the error that explains why it has none.
         compositions: The current media composition of each entry whose media
             resolves.
         upstream: The variant that ``media`` names, read for every entry, or
             ``None`` when the recipe reads the entry media.
     """
 
-    consumed: Mapping[Entry, ConsumedMedia]
+    cameras: Mapping[Entry, ResolvedEntryMedia]
     compositions: Mapping[Entry, str]
     upstream: VariantLookup | None
 
 
 def _read_scope(
-    ds: Dataset,
-    params: PreprocessParams,
-    entries: Sequence[Entry],
-    *,
-    report_skipped: bool,
+    ds: Dataset, params: PreprocessParams, entries: Sequence[Entry]
 ) -> _ScopeReads:
     """Read the media index, the compositions and the upstream variant's rows once.
 
@@ -595,15 +594,15 @@ def _read_scope(
         ds: The dataset.
         params: The recipe, whose ``media`` names the upstream variant.
         entries: The entries in scope.
-        report_skipped: Print a line for each camera dropped beside the one read.
     """
-    consumed = _consumed_media(ds, entries, report_skipped=report_skipped)
-    resolved = [
-        (media.group, media.sequence)
-        for media in consumed.values()
-        if not isinstance(media, (FileNotFoundError, MediaProbeError))
-    ]
-    compositions = media_compositions_for(ds, resolved)
+    cameras = resolve_entry_media(ds, entries)
+    resolved = dict.fromkeys(
+        (camera.group, camera.sequence)
+        for media in cameras.values()
+        if isinstance(media, list)
+        for camera in media
+    )
+    compositions = media_compositions_for(ds, list(resolved))
     upstream = (
         VariantLookup(
             run_id=params.media,
@@ -613,15 +612,17 @@ def _read_scope(
         if params.media
         else None
     )
-    return _ScopeReads(consumed, compositions, upstream)
+    return _ScopeReads(cameras, compositions, upstream)
 
 
-def _entry_media(key: str, media: ResolvedScopeEntry) -> tuple[_EntryMedia, Placement]:
+def _camera_media(
+    label: str, media: ResolvedScopeEntry
+) -> tuple[_CameraMedia, Placement]:
     """Return *media*'s clips on one frame axis, and the identity placement.
 
     Raises:
         MediaProbeError: If the clips differ in frame size, or one lacks a frame
-            rate. Either prevents reading the entry as one source.
+            rate. Either prevents reading the camera as one source.
     """
     # Local: `uniformity` imports this package through `media_index`, and this
     # module is imported by the package's `__init__`.
@@ -632,7 +633,7 @@ def _entry_media(key: str, media: ResolvedScopeEntry) -> tuple[_EntryMedia, Plac
     mismatch = geometry_mismatch(facts)
     if mismatch is not None:
         message = (
-            f"{key}: {paths[mismatch.index].name} has {mismatch.field} "
+            f"{label}: {paths[mismatch.index].name} has {mismatch.field} "
             f"{mismatch.other} where {paths[0].name} has {mismatch.first}. The "
             f"clips of one entry must decode to one frame size."
         )
@@ -644,12 +645,12 @@ def _entry_media(key: str, media: ResolvedScopeEntry) -> tuple[_EntryMedia, Plac
             first.width, first.height, timeline.total_frames, first.fps
         )
     except ValueError as exc:
-        raise MediaProbeError(f"{key}: {exc}") from exc
-    return _EntryMedia(paths, facts, tuple(media.resolved.windows), timeline), start
+        raise MediaProbeError(f"{label}: {exc}") from exc
+    return _CameraMedia(paths, facts, tuple(media.resolved.windows), timeline), start
 
 
 def _place(
-    key: str, params: PreprocessParams, start: Placement, first_clip_fps: float
+    label: str, params: PreprocessParams, start: Placement, first_clip_fps: float
 ) -> Placement:
     """Return the placement after every step, labeled at the variant's rate.
 
@@ -658,7 +659,7 @@ def _place(
     step.
 
     Raises:
-        PreprocessRefused: If a step does not fit the entry, the steps do not
+        PreprocessRefused: If a step does not fit the camera, the steps do not
             select a frame, or the final frame size cannot be encoded.
     """
     placement = start
@@ -666,18 +667,18 @@ def _place(
         for step in params.steps:
             placement = step.place(placement)
     except ValueError as exc:
-        message = f"preprocess cannot make a variant of {key}, because {exc}"
+        message = f"preprocess cannot make a variant of {label}, because {exc}"
         raise PreprocessRefused(message) from exc
     if placement.frames.count == 0:
         message = (
-            f"preprocess cannot make a variant of {key}, because the steps do not "
+            f"preprocess cannot make a variant of {label}, because the steps do not "
             f"select a frame of its {start.source_frame_count}-frame media"
         )
         raise PreprocessRefused(message)
     width, height = placement.width, placement.height
     if width % 2 or height % 2 or min(width, height) < MIN_CROP_SIDE:
         message = (
-            f"preprocess cannot make a variant of {key}. Its frames are "
+            f"preprocess cannot make a variant of {label}. Its frames are "
             f"{width}x{height}, and a variant is encoded as yuv420p, which needs "
             f"both sides even and at least {MIN_CROP_SIDE}. Add a crop step that "
             f"keeps an even rectangle."
@@ -689,43 +690,39 @@ def _place(
     return dataclasses.replace(placement, fps=labeled)
 
 
-def _plan_entry(
-    ds: Dataset, params: PreprocessParams, entry: Entry, reads: _ScopeReads
-) -> _EntryPlan:
-    """Check one entry against the recipe without reading a frame.
+def _plan_camera(
+    ds: Dataset, params: PreprocessParams, media: ResolvedScopeEntry, reads: _ScopeReads
+) -> _CameraPlan:
+    """Check one camera against the recipe without reading a frame.
 
     Args:
         ds: The dataset.
         params: The recipe.
-        entry: The entry, one of those that *reads* were made for.
-        reads: The scope's consumed media, compositions and upstream variant.
+        media: The camera, one of those that *reads* resolved.
+        reads: The scope's cameras, compositions and upstream variant.
 
     Raises:
-        PreprocessRefused: If the recipe does not fit the entry.
-        FileNotFoundError: If the entry lacks media, or the upstream variant
-            lacks a file for it.
-        MediaProbeError: If the entry's media cannot be read as one source.
+        PreprocessRefused: If the recipe does not fit the camera.
+        FileNotFoundError: If the upstream variant lacks a file for it.
+        MediaProbeError: If the camera's media cannot be read as one source.
         MediaVariantDriftedError: If the upstream variant is out of date.
     """
-    media = reads.consumed[entry]
-    if isinstance(media, (FileNotFoundError, MediaProbeError)):
-        raise media
-    key = make_entry_key(media.group, media.sequence)
+    label = entry_label((media.group, media.sequence, media.camera))
     composition = reads.compositions.get((media.group, media.sequence), "")
-    source: _EntryMedia | VariantSource
+    source: _CameraMedia | VariantSource
     if reads.upstream is not None:
         source = reads.upstream.resolve(ds, media)
         start = source.placement
     else:
-        source, start = _entry_media(key, media)
-    final = _place(key, params, start, media.resolved.facts[0].fps)
+        source, start = _camera_media(label, media)
+    final = _place(label, params, start, media.resolved.facts[0].fps)
     if isinstance(source, VariantSource):
         try:
             _ = final.frames.file_indices(source.placement.frames)
         except ValueError as exc:
-            message = f"preprocess cannot make a variant of {key}, because {exc}"
+            message = f"preprocess cannot make a variant of {label}, because {exc}"
             raise PreprocessRefused(message) from exc
-    return _EntryPlan(
+    return _CameraPlan(
         group=media.group,
         sequence=media.sequence,
         camera=media.camera,
@@ -736,15 +733,83 @@ def _plan_entry(
     )
 
 
+def _key_owners(cameras: Mapping[Entry, ResolvedEntryMedia]) -> dict[str, Entry]:
+    """Return the entry that writes each entry key's files, the one indexed first.
+
+    Two entries with one entry key share an output path. The entries in sorted order
+    are in the order of the media index. A camera of a nameless entry has the key of
+    its first file's stem, which can equal the key of another entry.
+    """
+    owners: dict[str, Entry] = {}
+    for entry in sorted(cameras):
+        media = cameras[entry]
+        if isinstance(media, list):
+            for camera in media:
+                _ = owners.setdefault(
+                    make_entry_key(camera.group, camera.sequence), entry
+                )
+    return owners
+
+
+def _plan_scope(
+    ds: Dataset, params: PreprocessParams, entries: Sequence[Entry], reads: _ScopeReads
+) -> _ScopePlan:
+    """Check every camera of *entries* against the recipe without reading a frame.
+
+    Each error is returned as its camera's failure. A camera of an entry whose key an
+    entry indexed before it has fails with a ``FileNotFoundError`` naming that entry.
+
+    Args:
+        ds: The dataset.
+        params: The recipe.
+        entries: The entries, those that *reads* were made for.
+        reads: The scope's cameras, compositions and upstream variant.
+    """
+    owners = _key_owners(reads.cameras)
+    plans: list[_CameraPlan] = []
+    failures: dict[_EntryCamera, _CameraFailure] = {}
+    refusal: PreprocessRefused | None = None
+    for entry in entries:
+        cameras = reads.cameras[entry]
+        if not isinstance(cameras, list):
+            failures[(entry, "")] = _CameraFailure(make_entry_key(*entry), cameras)
+            continue
+        refused: list[PreprocessRefused] = []
+        for media in cameras:
+            key = make_entry_key(media.group, media.sequence)
+            try:
+                if owners[key] != entry:
+                    message = (
+                        f"{entry!r} shares the output name {key} with "
+                        f"{owners[key]!r}, which is indexed first"
+                    )
+                    raise FileNotFoundError(message)
+                plans.append(_plan_camera(ds, params, media, reads))
+            except (
+                FileNotFoundError,
+                MediaProbeError,
+                PreprocessRefused,
+                MediaVariantDriftedError,
+            ) as exc:
+                label = entry_label((media.group, media.sequence, media.camera))
+                failures[(entry, media.camera)] = _CameraFailure(label, exc)
+                if isinstance(exc, PreprocessRefused):
+                    refused.append(exc)
+        if refusal is None and len(refused) == len(cameras):
+            refusal = refused[0]
+    return _ScopePlan(plans, failures, refusal)
+
+
 def preprocess_entry_failures(
     ds: Dataset, params: PreprocessParams, entries: Sequence[Entry]
-) -> dict[Entry, Exception]:
-    """Return the error that a run of *params* meets for each entry it cannot write.
+) -> dict[tuple[Entry, str], Exception]:
+    """Return the error that a run of *params* meets for each camera it cannot write.
 
-    Each entry is checked as a run checks it before decoding any, from one read of
-    each index for the scope. The check does not read a frame or write anything, and
-    it returns each error without raising it. A run raises ``PreprocessRefused`` for
-    the whole run and fails the entry on any other error.
+    Each camera of each entry is checked as a run checks it before decoding any, from
+    one read of each index for the scope. The check does not read a frame or write
+    anything, and it returns each error without raising it. A run raises the
+    ``PreprocessRefused`` of an entry that the recipe fits no camera of for the whole
+    run, and fails the camera alone on any other error.
 
     Args:
         ds: The dataset.
@@ -752,27 +817,18 @@ def preprocess_entry_failures(
         entries: The entries to check.
 
     Returns:
-        Per failing entry, in the order given, a ``FileNotFoundError`` when it
-        lacks media or a camera of an entry indexed before it has the same entry
-        key, a ``MediaProbeError`` when its media cannot be read as one source,
-        a ``PreprocessRefused`` when the recipe does not fit it, or a
-        ``MediaVariantMissingError`` or ``MediaVariantDriftedError`` when the
-        upstream variant lacks its file or is out of date. An entry that passes
-        is absent.
+        Per failing ``(entry, camera)``, in the order of the entries given and then
+        of their cameras, a ``FileNotFoundError`` when a camera of an entry indexed
+        before it has the same entry key, a ``MediaProbeError`` when its media cannot
+        be read as one source, a ``PreprocessRefused`` when the recipe does not fit
+        it, or a ``MediaVariantMissingError`` or ``MediaVariantDriftedError`` when the
+        upstream variant lacks its file or is out of date. An entry whose media does
+        not resolve is keyed once with the camera ``""``, with a ``FileNotFoundError``
+        or a ``MediaProbeError``. A camera that passes is absent.
     """
-    reads = _read_scope(ds, params, entries, report_skipped=False)
-    failures: dict[Entry, Exception] = {}
-    for entry in entries:
-        try:
-            _ = _plan_entry(ds, params, entry, reads)
-        except (
-            FileNotFoundError,
-            MediaProbeError,
-            PreprocessRefused,
-            MediaVariantDriftedError,
-        ) as exc:
-            failures[entry] = exc
-    return failures
+    reads = _read_scope(ds, params, entries)
+    scope = _plan_scope(ds, params, entries, reads)
+    return {camera: failure.error for camera, failure in scope.failures.items()}
 
 
 def _clip_frames(
@@ -809,8 +865,8 @@ def _clip_frames(
                 yield np.asarray(frame, dtype=np.uint8)
 
 
-def _entry_frames(source: _EntryMedia, frames: FrameMap) -> Iterator[Frame]:
-    """Yield the frames that *frames* selects from an entry's clips, clip by clip.
+def _camera_frames(source: _CameraMedia, frames: FrameMap) -> Iterator[Frame]:
+    """Yield the frames that *frames* selects from a camera's clips, clip by clip.
 
     A clip without a selected frame is not opened.
     """
@@ -849,11 +905,11 @@ def _upstream_frames(source: VariantSource, frames: FrameMap) -> Iterator[Frame]
             yield np.asarray(frame, dtype=np.uint8)
 
 
-def _source_frames(plan: _EntryPlan) -> Iterator[Frame]:
+def _source_frames(plan: _CameraPlan) -> Iterator[Frame]:
     """Return the frames that *plan*'s final frame map selects, before any step."""
     if isinstance(plan.source, VariantSource):
         return _upstream_frames(plan.source, plan.final.frames)
-    return _entry_frames(plan.source, plan.final.frames)
+    return _camera_frames(plan.source, plan.final.frames)
 
 
 def _bind(steps: Sequence[MediaStep], start: Placement) -> list[FrameFn]:
@@ -875,12 +931,12 @@ def _render(frame: Frame, functions: Sequence[FrameFn]) -> Frame:
     return np.ascontiguousarray(frame)
 
 
-def _reusable(row: Mapping[str, str] | None, plan: _EntryPlan) -> bool:
-    """Return whether *row* records the entry's file as current.
+def _reusable(row: Mapping[str, str] | None, plan: _CameraPlan) -> bool:
+    """Return whether *row* records the camera's file as current.
 
     A current file is not encoded again. A blank composition on either side is
     unknown, and unknown is not drift. The recorded placement is therefore compared
-    as well. An entry whose media now has other frames or another frame size places
+    as well. A camera whose media now has other frames or another frame size places
     the steps elsewhere, and its file is written again. A chained variant is
     current only while its upstream file is the one that it read.
     """
@@ -895,16 +951,26 @@ def _reusable(row: Mapping[str, str] | None, plan: _EntryPlan) -> bool:
     return True
 
 
+def _partial_path(work_dir: Path, plan: _CameraPlan) -> Path:
+    """Return the path that a camera's variant is encoded at before it is published.
+
+    The name holds the entry's key and the camera, so no two cameras of an entry
+    share one. A kept partial of one camera is not overwritten by another's encode.
+    """
+    named = f"{plan.key}.{plan.camera}" if plan.camera else plan.key
+    return staging_path(work_dir / f"{named}.mp4")
+
+
 def _write_variant(
     ds: Dataset,
     ctx: JobContext,
     params: PreprocessParams,
     run_id: str,
-    plan: _EntryPlan,
+    plan: _CameraPlan,
     work_dir: Path,
     hold: EntryHold,
 ) -> None:
-    """Encode one entry's variant, count it, publish it and record its row.
+    """Encode one camera's variant, count it, publish it and record its row.
 
     The frames are written to a partial file in the entry's claimed working
     directory *work_dir* and not beside the destination, where the partial's name
@@ -922,7 +988,7 @@ def _write_variant(
     """
     dest = media_variant_path(ds, run_id, plan.group, plan.sequence, plan.camera)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    partial = staging_path(work_dir / dest.name)
+    partial = _partial_path(work_dir, plan)
     refresh_claim = throttled_refresh(work_dir, hold.marker, _ENCODE_IDLE_SECONDS)
     final = plan.final
     expected = final.frames.count
@@ -948,7 +1014,7 @@ def _write_variant(
         if coded != expected:
             keep_partial = True
             message = (
-                f"{plan.key}: the encode has {coded} frames where the steps "
+                f"{plan.label}: the encode has {coded} frames where the steps "
                 f"select {expected}. It is not published, and it is kept at "
                 f"{partial} for inspection."
             )
@@ -957,7 +1023,7 @@ def _write_variant(
         if facts.frame_count != expected:
             keep_partial = True
             message = (
-                f"{plan.key}: the encode has {expected} frames but its timestamps "
+                f"{plan.label}: the encode has {expected} frames but its timestamps "
                 f"place only {facts.frame_count}, and a reader that seeks by time "
                 f"misses frames. It is kept at {partial} for inspection."
             )
@@ -992,7 +1058,7 @@ def _write_variant(
     write_media_variant_row(ds, row)
     ctx.progress.on_phase(
         PREPROCESS_KIND,
-        f"{plan.key}: {writer.frames_written} frames -> {dest.name} "
+        f"{plan.label}: {writer.frames_written} frames -> {dest.name} "
         f"({writer.encoder_name})",
     )
 
@@ -1003,17 +1069,60 @@ def _no_camera_entries() -> list[CameraEntry]:
 
 @dataclass
 class _Tally:
-    """What a run has settled so far: the variant rows it read, its counts and entries.
+    """What a run has settled so far: the variant rows it read, and its cameras.
 
-    ``covered`` lists each camera entry that is settled without failure, whether
-    its row was written by this run or was already there.
+    Every count is of cameras. ``written`` includes the ones ``reused``. ``covered``
+    lists each camera entry that is settled without failure, whether its row was
+    written by this run or was already there. ``failed`` counts an entry whose media
+    does not resolve once. ``settled`` is the run's progress, the cameras that are
+    written, reused, failed or left to another process.
     """
 
     rows: dict[CameraEntry, dict[str, str]]
+    settled: int = 0
     written: int = 0
     reused: int = 0
     failed: int = 0
     covered: list[CameraEntry] = field(default_factory=_no_camera_entries)
+
+
+def _settle_camera(
+    ds: Dataset,
+    ctx: JobContext,
+    params: PreprocessParams,
+    run_id: str,
+    plan: _CameraPlan,
+    hold: EntryHold,
+    overwrite: bool,
+    tally: _Tally,
+) -> bool:
+    """Reuse or encode one camera of the entry that *hold* holds.
+
+    Returns:
+        Whether this call wrote the camera's row, which a reused camera's does not.
+
+    Raises:
+        TranscodeError: If the encoded file has a different number of frames from
+            the number that the steps select.
+        ClaimLost: Another process holds the entry.
+    """
+    dest = media_variant_path(ds, run_id, plan.group, plan.sequence, plan.camera)
+    reusable = False
+    if not overwrite and dest.is_file():
+        reusable = _reusable(tally.rows.get(plan.camera_entry), plan)
+        if not reusable:
+            # Read again, since another execution may have written the camera after
+            # the rows were read. Only a camera about to be encoded reads them again.
+            tally.rows = media_variant_rows(ds, run_id)
+            reusable = _reusable(tally.rows.get(plan.camera_entry), plan)
+    if reusable:
+        tally.reused += 1
+        ctx.progress.on_phase(PREPROCESS_KIND, f"{plan.label}: reused")
+    else:
+        _write_variant(ds, ctx, params, run_id, plan, hold.work_dir, hold)
+    tally.written += 1
+    tally.covered.append(plan.camera_entry)
+    return not reusable
 
 
 def _settle_entry(
@@ -1021,27 +1130,31 @@ def _settle_entry(
     ctx: JobContext,
     params: PreprocessParams,
     run_id: str,
-    plan: _EntryPlan,
+    plans: Sequence[_CameraPlan],
     opened: tuple[Path, InflightMarker],
     overwrite: bool,
     tally: _Tally,
 ) -> tuple[bool, str]:
-    """Reuse or encode one entry whose claim is held, and release the claim.
+    """Reuse or encode each camera of one entry whose claim is held, then release it.
+
+    A camera that fails is recorded under its own label, and the entry's other
+    cameras go on. When another process takes the claim, the cameras finished before
+    it keep their files and rows, and the rest are left to that process.
 
     Args:
         ds: The dataset.
         ctx: The run's context.
         params: The recipe.
         run_id: The variant's run identifier.
-        plan: The entry.
+        plans: The entry's cameras.
         opened: The entry's working directory and this execution's claim on it.
-        overwrite: Whether to encode the entry even when its file is current.
+        overwrite: Whether to encode a camera even when its file is current.
         tally: The run's counts, which this updates.
 
     Returns:
-        Whether this call wrote the entry's row, which a reused or a failed entry
-        does not, and the execution that took the entry when another process took
-        its claim, who owns what the entry published (empty otherwise).
+        Whether this call wrote a row for a camera of the entry, and the execution
+        that took the entry when another process took its claim, who owns the rest of
+        the entry (empty otherwise).
 
     Raises:
         Cancelled: A cancel was requested.
@@ -1052,42 +1165,30 @@ def _settle_entry(
         with holding_entry(
             work_dir, marker, _ENCODE_IDLE_SECONDS, ctx.cancel_token
         ) as hold:
-            try:
-                dest = media_variant_path(
-                    ds, run_id, plan.group, plan.sequence, plan.camera
-                )
-                reusable = False
-                if not overwrite and dest.is_file():
-                    reusable = _reusable(tally.rows.get(plan.camera_entry), plan)
-                    if not reusable:
-                        # Read again, since another execution may have written the
-                        # entry after the rows were read. Only an entry about to be
-                        # encoded reads them again.
-                        tally.rows = media_variant_rows(ds, run_id)
-                        reusable = _reusable(tally.rows.get(plan.camera_entry), plan)
-                if reusable:
-                    tally.reused += 1
-                    ctx.progress.on_phase(PREPROCESS_KIND, f"{plan.key}: reused")
-                else:
-                    _write_variant(ds, ctx, params, run_id, plan, work_dir, hold)
-                    rowed = True
-                tally.written += 1
-                tally.covered.append(plan.camera_entry)
-            except (Cancelled, ClaimLost):
-                raise
-            except Exception as exc:
-                if hold.lost:
-                    # The encode the hold stopped failed as a stopped one does.
+            for plan in plans:
+                ctx.check_cancel()
+                try:
+                    if _settle_camera(
+                        ds, ctx, params, run_id, plan, hold, overwrite, tally
+                    ):
+                        rowed = True
+                except (Cancelled, ClaimLost):
                     raise
-                ctx.entry_failed_unless_cancelled(plan.key, exc)
-                tally.failed += 1
+                except Exception as exc:
+                    if hold.lost:
+                        # The encode the hold stopped failed as a stopped one does.
+                        raise
+                    ctx.entry_failed_unless_cancelled(plan.label, exc)
+                    tally.failed += 1
+                # The count includes cache hits. A resumed run and a fresh one
+                # report the same coverage.
+                ctx.entries_written(tally.written)
+                tally.settled += 1
+                ctx.heartbeat(done=tally.settled)
         if hold.lost:
             return False, hold.holder
     finally:
         release_entry(work_dir, ctx.execution_id)
-    # The count includes cache hits. A resumed run and a fresh one report the
-    # same coverage.
-    ctx.entries_written(tally.written)
     return rowed, ""
 
 
@@ -1112,15 +1213,18 @@ def _record_recipe(ds: Dataset, params: PreprocessParams, run_id: str) -> None:
 
 @register_op
 class PreprocessOp(Op[PreprocessParams]):
-    """Write one media variant file per scoped entry.
+    """Write one media variant file for each camera of each scoped entry.
 
-    Every refusal of the recipe is raised before any entry is decoded. An entry
-    whose media or upstream file cannot be read fails alone, and the rest
-    continue. An entry is reused while its file and row exist, its media is the
-    media that the file was written from, the steps place it where its row
-    records, and, for a chained variant, the upstream file is the one that it
-    read. ``overwrite`` encodes every entry in scope again. The run saves its
-    parameters in the variant's directory, as the recipe that a remedy names.
+    A recipe that fits no camera of an entry is refused before any entry is decoded.
+    A camera that the recipe does not fit beside one that it fits, and a camera whose
+    media or upstream file cannot be read, fails alone, and the rest continue. A
+    camera is reused while its file and row exist, its entry's media is the media that
+    the file was written from, the steps place it where its row records, and, for a
+    chained variant, the upstream file is the one that it read. A rerun of a variant
+    that lacks some cameras writes those alone. ``overwrite`` encodes every camera in
+    scope again. The run saves its parameters in the variant's directory, as the
+    recipe that a remedy names. One claim covers an entry's cameras, and the run's
+    counts are of cameras.
     """
 
     kind = PREPROCESS_KIND
@@ -1154,27 +1258,21 @@ class PreprocessOp(Op[PreprocessParams]):
 
         The identifier is :func:`preprocess_identity`, a function of the
         parameters alone. When ``media`` is empty, the recipe is checked against
-        each scoped entry whose media resolves, without reading a frame. A recipe
-        that does not fit one is refused here, as ``run`` refuses it. An entry
-        whose media needs a transcode not yet run, and a chained variant whose
-        upstream is not yet written, are not checked, because a graph that runs
-        that transcode or that upstream first must still plan.
+        each camera of each scoped entry whose media resolves, without reading a
+        frame. A recipe that fits no camera of an entry is refused here, as ``run``
+        refuses it. An entry whose media needs a transcode not yet run, and a
+        chained variant whose upstream is not yet written, are not checked, because
+        a graph that runs that transcode or that upstream first must still plan.
 
         Raises:
-            PreprocessRefused: If the recipe does not fit a checked entry.
+            PreprocessRefused: If the recipe fits no camera of a checked entry.
         """
         if not params.media:
             entries = sorted(scope.entries)
-            consumed = _consumed_media(ds, entries, report_skipped=False)
-            for media in consumed.values():
-                if isinstance(media, (FileNotFoundError, MediaProbeError)):
-                    continue
-                key = make_entry_key(media.group, media.sequence)
-                try:
-                    _, start = _entry_media(key, media)
-                except MediaProbeError:
-                    continue
-                _ = _place(key, params, start, media.resolved.facts[0].fps)
+            reads = _ScopeReads(resolve_entry_media(ds, entries), {}, None)
+            refusal = _plan_scope(ds, params, entries, reads).refusal
+            if refusal is not None:
+                raise refusal
         return preprocess_identity(params)
 
     def run(
@@ -1185,13 +1283,11 @@ class PreprocessOp(Op[PreprocessParams]):
         overwrite: bool,
         ctx: JobContext,
     ) -> str:
-        # `plan_identity` resolves the scope without reporting a skipped
-        # camera, and the resolution below reports each one once.
         run_id = self.plan_identity(ds, params, scope).run_id
         ctx.set_run_id(run_id)
         entries = sorted(scope.entries)
-        ctx.state_entries(entries, [(media_variant_index_path(ds), run_id)])
-        ctx.set_total(len(entries))
+        pair = (media_variant_index_path(ds), run_id)
+        ctx.state_entries(entries, [pair], families={pair: MediaVariantRow})
         if params.codec == "h264":
             require_encoder(
                 "libx264",
@@ -1202,85 +1298,89 @@ class PreprocessOp(Op[PreprocessParams]):
                 ),
             )
 
-        # Every entry is resolved and checked before any is decoded. A recipe that
-        # does not fit one entry is refused before a file is written.
-        reads = _read_scope(ds, params, entries, report_skipped=True)
-        plans: list[_EntryPlan] = []
-        failed = 0
-        for group, sequence in entries:
+        # Every camera is resolved and checked before any is decoded. A recipe that
+        # fits no camera of an entry is refused before a file is written.
+        planned = _plan_scope(ds, params, entries, _read_scope(ds, params, entries))
+        if planned.refusal is not None:
+            raise planned.refusal
+        # An entry whose media does not resolve has no camera to count, and is one.
+        total = len(planned.plans) + len(planned.failures)
+        ctx.set_total(total)
+        for failure in planned.failures.values():
             try:
-                plans.append(_plan_entry(ds, params, (group, sequence), reads))
-            except PreprocessRefused:
-                raise
+                raise failure.error
             except Exception as exc:
-                ctx.entry_failed_unless_cancelled(make_entry_key(group, sequence), exc)
-                failed += 1
+                ctx.entry_failed_unless_cancelled(failure.label, exc)
 
         _record_recipe(ds, params, run_id)
         work_root = media_variant_work_root(ds, run_id)
-        tally = _Tally(rows=media_variant_rows(ds, run_id), failed=failed)
+        refused = len(planned.failures)
+        tally = _Tally(
+            rows=media_variant_rows(ds, run_id), failed=refused, settled=refused
+        )
+        by_entry: dict[str, list[_CameraPlan]] = {}
+        for plan in planned.plans:
+            by_entry.setdefault(plan.key, []).append(plan)
+
+        def settle(
+            key: str, plans: list[_CameraPlan], opened: tuple[Path, InflightMarker]
+        ) -> None:
+            after = tally.settled + len(plans)
+            rowed, held_by = _settle_entry(
+                ds, ctx, params, run_id, plans, opened, overwrite, tally
+            )
+            # The cameras left to a process that took the entry are settled too.
+            tally.settled = after
+            ctx.entry_ended(after, total, key, None, rowed=rowed, held_by=held_by)
+            ctx.heartbeat(done=after)
+
         # An entry another execution holds is taken up after the others, so this
         # run never waits for a peer while holding a claim the peer may need.
-        deferred: list[tuple[int, _EntryPlan]] = []
-        settled = len(entries) - len(plans)
-        for position, plan in enumerate(plans):
+        deferred: list[tuple[str, list[_CameraPlan]]] = []
+        for key, plans in by_entry.items():
             ctx.check_cancel()
             opened = take_entry(
                 ds,
                 ctx,
                 work_root,
-                plan.key,
+                key,
                 overwrite=overwrite,
                 idle_seconds=_ENCODE_IDLE_SECONDS,
             )
             if opened is None:
-                deferred.append((position, plan))
+                deferred.append((key, plans))
                 continue
-            ctx.progress.on_entry_start(position, len(plans), plan.key)
-            rowed, held_by = _settle_entry(
-                ds, ctx, params, run_id, plan, opened, overwrite, tally
-            )
-            settled += 1
-            ctx.entry_ended(
-                position + 1, len(plans), plan.key, None, rowed=rowed, held_by=held_by
-            )
-            ctx.heartbeat(done=settled)
-        for position, plan in deferred:
-            ctx.progress.on_entry_start(position, len(plans), plan.key)
+            ctx.progress.on_entry_start(tally.settled, total, key)
+            settle(key, plans, opened)
+        for key, plans in deferred:
+            ctx.progress.on_entry_start(tally.settled, total, key)
             opened = wait_for_entry(
                 ds,
                 ctx,
                 work_root,
-                plan.key,
+                key,
                 kind=PREPROCESS_KIND,
                 overwrite=overwrite,
                 idle_seconds=_ENCODE_IDLE_SECONDS,
             )
-            rowed, held_by = _settle_entry(
-                ds, ctx, params, run_id, plan, opened, overwrite, tally
-            )
-            settled += 1
-            ctx.entry_ended(
-                position + 1, len(plans), plan.key, None, rowed=rowed, held_by=held_by
-            )
-            ctx.heartbeat(done=settled)
+            settle(key, plans, opened)
 
         media_variant_index(media_variant_index_path(ds)).mark_finished(
             run_id, entries=tally.covered
         )
         ctx.entries_written(tally.written)
-        if entries and tally.reused == len(entries):
+        if total and tally.reused == total:
             ctx.cache_hit()
-        if entries and tally.failed == len(entries):
+        if total and tally.failed == total:
             message = (
-                f"[{PREPROCESS_KIND}] every one of {len(entries)} entries failed, "
-                f"and {run_id} did not write a variant file. The per-entry "
+                f"[{PREPROCESS_KIND}] every camera of {len(entries)} entries failed, "
+                f"and {run_id} did not write a variant file. The per-camera "
                 f"errors are in this attempt's run-log."
             )
             raise AllEntriesFailed(message)
         run_root = media_variant_run_root(ds, run_id)
         print(
             f"[{PREPROCESS_KIND}] completed run_id={run_id} "
-            f"({tally.written}/{len(entries)} entries) -> {run_root}"
+            f"({tally.written}/{total} files) -> {run_root}"
         )
         return run_id

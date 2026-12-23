@@ -56,6 +56,7 @@ from typing import TYPE_CHECKING, ClassVar, Final, Literal, cast
 
 from mosaic.core.annotations.behavior_events import BEHAVIOR_SERIES
 from mosaic.core.dataset import LinkUnreachableError, unnamed_file_selected
+from mosaic.core.entry import CameraEntry
 from mosaic.core.filter_bounds import TimeWindow
 from mosaic.core.json_object import JSON_OBJECT
 from mosaic.core.label_converter import TracksPlacementRefused
@@ -3905,11 +3906,11 @@ def coverage_against(
     everything means. Reading its entry coverage would report a complete model as
     zero of ninety.
 
-    A media variant is keyed by entry and camera, and an entry is covered when
-    the camera that the variant was made from has a row and a file. The op writes
-    only an entry's consumed camera, and the camera is dropped here. A camera that
-    stops being the consumed one changes the entry's media composition, and the
-    variant then reports that entry as drifted when both compositions are known.
+    A media variant is keyed by entry and camera, and the coverage here by entry. An
+    entry is covered when every camera that the variant's record owes for it has a row
+    and a file. The status is measured over the cameras
+    (:func:`_variant_cameras`), so an entry with only some of them written makes the
+    step ``partial``, though the coverage does not count it.
 
     A predict-frames run is measured over the target's entries in its
     extraction run (:func:`_predicted_entries`), and a select-frames run over
@@ -3925,6 +3926,7 @@ def coverage_against(
             status="absent",
         )
     linked_only: frozenset[Entry] = frozenset()
+    cameras: Coverage[CameraEntry] | None = None
     if isinstance(ref, FeatureRunRef | TracksVariantRef):
         coverage = Coverage[Entry](
             target=target,
@@ -3935,11 +3937,10 @@ def coverage_against(
             entry for entry in coverage.present if entry in record.linked_only
         )
     elif isinstance(ref, MediaVariantRef):
+        held = inv.coverage(ref)
+        cameras = _variant_cameras(held, target)
         coverage = Coverage[Entry](
-            target=target,
-            present=frozenset(
-                (group, sequence) for group, sequence, _ in inv.coverage(ref).present
-            ),
+            target=target, present=_entries_of(held.present) - _entries_of(held.missing)
         )
     elif isinstance(ref, FramePredictionsRef):
         coverage = Coverage[Entry](
@@ -3959,7 +3960,9 @@ def coverage_against(
     # with every entry it was asked for reads complete to an inventory and is
     # short of a scope naming one more. The record's status would then report a
     # step as done while its coverage said two of three.
-    status = reclassify(record, coverage)
+    status = (
+        reclassify(record, coverage) if cameras is None else reclassify(record, cameras)
+    )
     return ArtifactView(
         coverage=coverage,
         status=status,
@@ -3972,6 +3975,37 @@ def coverage_against(
             else frozenset()
         ),
         refit=record.refit,
+    )
+
+
+def _entries_of(cameras: frozenset[CameraEntry]) -> frozenset[Entry]:
+    """Return the entries that *cameras* name."""
+    return frozenset((group, sequence) for group, sequence, _ in cameras)
+
+
+def _variant_cameras(
+    held: Coverage[CameraEntry], target: frozenset[Entry]
+) -> Coverage[CameraEntry]:
+    """Return a media variant's coverage of the cameras of *target*'s entries.
+
+    Args:
+        held: The coverage of the variant's record, whose target is the cameras that
+            the variant owes.
+        target: The entries that the step is planned over.
+
+    Returns:
+        The coverage of the owed cameras. An entry that the record does not name owes
+        one camera without a name, which no variant of it holds.
+    """
+    unnamed = target - _entries_of(held.target)
+    return Coverage(
+        target=frozenset(
+            (group, sequence, camera)
+            for group, sequence, camera in held.target
+            if (group, sequence) in target
+        )
+        | frozenset((group, sequence, "") for group, sequence in unnamed),
+        present=held.present,
     )
 
 
@@ -4310,7 +4344,8 @@ def _reason_for(
 
     A complete step with drift work (:func:`_drift_work`) waits only on its
     parents. Its coverage is whole and is not short. An entry whose file has no
-    row is counted short with the missing ones.
+    row is counted short with the missing ones. A media variant with only some
+    cameras of an entry written is short too, while it covers no entry.
     """
     if base.reason is not None:
         return base.reason
@@ -4333,7 +4368,7 @@ def _reason_for(
     )
     if blocking:
         return DepsIncomplete(blocking=blocking)
-    if coverage.covered and not has_drift_work:
+    if (coverage.covered or view.status == "partial") and not has_drift_work:
         missing = tuple(sorted(coverage.missing | view.unrecorded))
         return CoverageShort(
             covered=len(coverage.covered - view.unrecorded),

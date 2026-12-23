@@ -700,7 +700,7 @@ def test_a_variant_after_another_variant_names_it(with_media: Dataset) -> None:
 def test_a_variant_over_some_entries_reads_complete_for_them(
     with_media: Dataset, sleap_model: Path
 ) -> None:
-    """An entry is covered when its consumed camera has a row and a file."""
+    """An entry is covered when each of its cameras has a row and a file."""
     recipe = _variant_then_sleap(sleap_model)
     variant = plan_pipeline(with_media, recipe).step("pre").run_id
     assert variant is not None

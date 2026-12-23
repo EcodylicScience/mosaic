@@ -562,10 +562,10 @@ def test_an_entry_a_commit_lists_with_no_index_is_reported_once(ds: Dataset) -> 
     assert {item.reason for item in dropped} == {"not_reached"}
 
 
-def test_a_variant_row_of_one_camera_meets_every_camera_the_batch_expects(
+def test_a_variant_row_of_one_camera_meets_that_camera_alone(
     ds: Dataset, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A variant is judged per entry, whatever camera its row names."""
+    """A variant is judged by camera, and the check lists the loss once."""
     cameras = [("g", "s1", "front"), ("g", "s1", "rear")]
     _ = expect_entries(ds, cameras, batch=BATCH_ONE)
     written = write_attempt(
@@ -586,7 +586,7 @@ def test_a_variant_row_of_one_camera_meets_every_camera_the_batch_expects(
 
     dropped = await_on(ds, SteppedClock(), BATCH_ONE)
 
-    assert dropped == ()
+    assert dropped == (DroppedEntry(VARIANT_INDEX, "r", cameras[1], "not_reached"),)
     assert "unaccounted" not in capsys.readouterr().err
 
 

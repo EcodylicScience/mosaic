@@ -1390,11 +1390,15 @@ from tests.helpers.ultralytics import (
     write_ultralytics_predictions,
 )
 from tests.helpers.variants import (
+    CAMERA_CODE_BASES,
     IndexReads,
     add_media_variant,
+    camera_variant_file,
     count_index_reads,
     finish_media_variant,
+    keep_first_camera_of_variant,
     record_variant_recipe,
+    write_two_camera_entry,
 )
 
 __all__ = [
@@ -1754,7 +1758,11 @@ __all__ = [
     "FakeToolPython",
     "FakeUltralytics",
     "GeneratedArchive",
+    "CAMERA_CODE_BASES",
     "IndexReads",
+    "camera_variant_file",
+    "keep_first_camera_of_variant",
+    "write_two_camera_entry",
     "MOTIF_SYNC_UUID",
     "MakeStore",
     "MediaClip",

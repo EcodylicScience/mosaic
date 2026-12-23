@@ -30,14 +30,6 @@ NOT_KEYED_BY_ENTRY: Final = {
 }
 """The families keyed by run, group and sequence whose rows are not entries' rows."""
 
-NOT_JUDGED_BY_CAMERA: Final = {
-    "MediaVariantRow": (
-        "preprocess writes one row per entry, from the first camera a tracker reads. "
-        "The camera column names that camera, and no camera owes a row of its own"
-    ),
-}
-"""The families keyed by camera that owe a row per entry and not one per camera."""
-
 
 @dataclass(frozen=True, slots=True)
 class _KeyedRow(RunIndexRowBase):
@@ -47,14 +39,10 @@ class _KeyedRow(RunIndexRowBase):
 
 
 def _family(
-    keys: tuple[str, ...],
-    *,
-    per_entry: bool,
-    per_camera: bool,
-    name: str = "_KeyedRow",
+    keys: tuple[str, ...], *, per_entry: bool, per_camera: bool
 ) -> RowFamily[_KeyedRow]:
     return RowFamily(
-        name=name,
+        name="_KeyedRow",
         row_cls=_KeyedRow,
         dedup_keys=keys,
         per_entry=per_entry,
@@ -78,11 +66,7 @@ def judging_problems(family: RowFamily[object]) -> list[str]:
     if entry_keyed and family.name not in NOT_KEYED_BY_ENTRY:
         if not family.per_entry:
             problems.append("keys on run, group and sequence and declares neither")
-        elif (
-            "camera" in keys
-            and not family.per_camera
-            and family.name not in NOT_JUDGED_BY_CAMERA
-        ):
+        elif "camera" in keys and not family.per_camera:
             problems.append("keys on camera and does not declare per_camera")
     return problems
 
@@ -118,17 +102,6 @@ def test_a_family_keyed_by_entry_that_declares_neither_is_a_problem() -> None:
     assert judging_problems(family) == [
         "keys on run, group and sequence and declares neither"
     ]
-
-
-def test_a_family_exempt_from_camera_judging_may_key_on_camera_without_it() -> None:
-    family = _family(
-        (*ENTRY_KEY, "camera"),
-        per_entry=True,
-        per_camera=False,
-        name="MediaVariantRow",
-    )
-
-    assert judging_problems(family) == []
 
 
 def test_a_family_keyed_by_camera_that_declares_only_per_entry_is_a_problem() -> None:

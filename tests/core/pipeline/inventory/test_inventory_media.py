@@ -298,6 +298,39 @@ def test_a_finished_variant_holding_every_entry_it_names_reads_complete(
     assert record.drift == ()
 
 
+def test_a_finished_variant_of_one_of_two_cameras_reads_partial(
+    tmp_path: Path,
+) -> None:
+    """A variant owes each camera that the media index lists for an entry it rows.
+
+    ``s2`` has no row, so the variant was not made for it and does not owe it.
+    """
+    ds = make_dataset(tmp_path / "ds")
+    write_media_index(
+        ds,
+        [
+            MediaClip(sequence=sequence, camera=camera, filename=f"{sequence}-{camera}")
+            for sequence in ("s1", "s2")
+            for camera in ("left", "right")
+        ],
+    )
+    _ = add_media_variant(ds, _VARIANT, "s1", camera="left")
+    finish_media_variant(ds, _VARIANT)
+
+    short = _variant(ds)
+    _ = add_media_variant(ds, _VARIANT, "s1", camera="right")
+    finish_media_variant(ds, _VARIANT)
+    whole = _variant(ds)
+
+    assert short is not None
+    assert short.status == "partial"
+    assert short.coverage.missing == frozenset({("", "s1", "right")})
+    assert short.rows == frozenset({("", "s1", "left")})
+    assert whole is not None
+    assert whole.status == "complete"
+    assert whole.coverage.target == frozenset({("", "s1", "left"), ("", "s1", "right")})
+
+
 def test_a_variant_still_writing_reads_partial_until_it_finishes(
     tmp_path: Path,
 ) -> None:
