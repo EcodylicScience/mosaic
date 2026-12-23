@@ -77,9 +77,9 @@ _REAR_IDX_DESCRIPTION = (
 )
 
 _OUTPUT_COL_DESCRIPTION = (
-    "The column the heading is written to. Defaults to the library's own "
-    "orientation column, the name a downstream feature reading ANGLE "
-    "already expects."
+    "The column the heading is written to. Defaults to ANGLE, the library's "
+    "orientation column. speed-angvel cannot read this output, which has no "
+    "positions. For angular velocity, write ANGLE with derive-columns."
 )
 
 
@@ -92,6 +92,10 @@ class HeadingFeature:
     the metadata columns. The heading is in radians about the +x axis, measured
     in image coordinates where ``y`` increases downward -- so a positive angle
     turns clockwise on screen, matching the frame the keypoints themselves are in.
+
+    ``speed-angvel`` cannot read this output, which has no positions. For its
+    angular velocity, write ``ANGLE`` with a ``derive-columns`` step, which
+    passes the positions through.
 
     Field documentation is on
     :class:`~mosaic.behavior.feature_library.heading.HeadingFeature.Params`.

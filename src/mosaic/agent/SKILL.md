@@ -649,6 +649,9 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   rows that matched none. Input 0 loses nothing.
 - Velocity, speed and heading angle come from features. The `mosaic_v1` schema refuses
   them in a tracks table. Run `speed-angvel`, or `heading` with its method chosen.
+  `speed-angvel` writes `angvel` only over a table with an `ANGLE` column. Without one,
+  write it with `derive-columns`, as `arctan2` of the front keypoint minus the rear one.
+  `speed-angvel` refuses the output of `heading`, which has no positions.
 - Keypoints are optional. Features defined on keypoints refuse a table without them.
 - `track-subsample` with `method: kmeans` or `clips` clusters each row's pose in the
   animal's own frame and refuses a table without keypoints, or with fewer finite rows

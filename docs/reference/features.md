@@ -125,7 +125,7 @@ Per-frame body heading derived from pose keypoints.
 | `method` | `"two_point"` \| `"pca"` | `"two_point"` |  | Which method derives the heading. two_point points from rear_idx toward front_idx, a determined direction. pca takes the first principal component of every keypoint, an axis whose sign is arbitrary. |
 | `front_idx` | `integer` | `0` |  | The keypoint index of the forward landmark, such as the head, snout or rostrum. The index is the number in the keypoint's column name, so 3 is poseX3 and poseY3, and a table without that pair refuses. Used when method is two_point. |
 | `rear_idx` | `integer` | `1` |  | The keypoint index of the rearward landmark, such as the tail base or abdomen. The index is the number in the keypoint's column name, so 1 is poseX1 and poseY1, and a table without that pair refuses. Used when method is two_point. |
-| `output_col` | `string` | `"ANGLE"` |  | The column the heading is written to. Defaults to the library's own orientation column, the name a downstream feature reading ANGLE already expects. |
+| `output_col` | `string` | `"ANGLE"` |  | The column the heading is written to. Defaults to ANGLE, the library's orientation column. speed-angvel cannot read this output, which has no positions. For angular velocity, write ANGLE with derive-columns. |
 
 ### `hidra`
 
@@ -748,11 +748,11 @@ Smooth a classifier's class probabilities along consecutive frames.
 
 Version `0.3` &middot; `mosaic.behavior.feature_library.speed_angvel.SpeedAngvel` &middot; Track spaces `image_px`, `plane_cm`
 
-Per-sequence feature computing translational speed and angular velocity.
+Speed; angular velocity only with an ANGLE column (add one with derive-columns).
 
 | Parameter | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- |
-| `step_size` | `integer` \| `None` | `null` |  | The additional row step for speed_step and angvel_step, computed beside the one-row difference. Unset, neither column is emitted. The step is a row lag and its speed divides by the seconds the lag spans, so on a table with uneven time steps the lag spans uneven time and the run warns. [frames] |
+| `step_size` | `integer` \| `None` | `null` |  | The additional row step for speed_step and angvel_step, computed beside the one-row difference. Unset, neither column is emitted. angvel_step also needs an ANGLE column in the input. The step is a row lag and its speed divides by the seconds the lag spans, so on a table with uneven time steps the lag spans uneven time and the run warns. [frames] |
 | `smooth_window` | `integer` \| `None` | `null` |  | The window Savitzky-Golay smoothing (polyorder 1) averages speed over to produce speed_smooth. Unset, speed_smooth is not emitted. Smoothing raises when the window is 0 or 1. A series (an individual's rows, cut by segment_col and max_step_s) with fewer rows than the window is smoothed with the largest odd window that fits, and one with fewer than 3 rows keeps its unsmoothed speed. The window counts rows, not seconds, and the filter assumes evenly spaced rows: on a table with uneven time steps it spans uneven time and the run warns. Run resample-tracks first for even spacing, or set max_step_s to cut the series at a long step. [frames] |
 | `segment_col` | `string` \| `None` | `null` |  | The column that cuts each individual's rows into series. A new series starts at every row whose value in this column differs from the individual's previous row, so a value that comes back after another starts a third series. A step, a multi-row step and the smoothing never reach across the start of a series, and a missing value equals another missing value. Unset, a column does not cut the rows. |
 | `max_step_s` | `number` \| `None` | `null` |  | The longest step between consecutive rows that gets a value. A longer step gets no value, and its later row starts a new series. Unset, a step has no longest. [s] |

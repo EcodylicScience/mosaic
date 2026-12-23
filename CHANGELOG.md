@@ -8,6 +8,15 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: parameter and feature texts say what the code does
+
+No run id, recipe hash, entry name, index column or golden line moves. No behavior
+changes.
+
+- Changed: the summary, output list and `step_size` description of `speed-angvel` say
+  that `angvel` and `angvel_step` need an `ANGLE` column in the input. `derive-columns`
+  can write one. `heading` says that `speed-angvel` cannot read its output.
+
 ## Unreleased: an arhmm fit refuses constant input, and a weekly check of external tool releases
 
 No run id, recipe hash, entry name, index column or golden line moves, and `arhmm`

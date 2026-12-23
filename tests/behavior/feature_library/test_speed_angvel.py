@@ -68,6 +68,15 @@ def test_unset_params_difference_every_step_of_an_id() -> None:
     )
 
 
+def test_a_table_without_an_angle_column_gets_no_angular_velocity() -> None:
+    table = _rows(["A", "A", "A"]).drop(columns="ANGLE")
+
+    out = SpeedAngvel(params={"step_size": 2}).apply(table)
+
+    assert {"speed", "speed_step"} <= set(out.columns)
+    assert not {"angvel", "angvel_step"} & set(out.columns)
+
+
 def test_an_a_b_a_sequence_has_no_speed_across_either_switch() -> None:
     table = _rows(["A", "A", "A", "B", "B", "B", "A", "A", "A"])
 

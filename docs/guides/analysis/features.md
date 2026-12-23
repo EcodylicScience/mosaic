@@ -38,7 +38,8 @@ caching](../../concepts/reproducibility.md).
 [The features reference](../../reference/features.md) is the complete list with every
 parameter, generated from the registry. Grouped by the question they answer:
 
-**Individual.** `speed-angvel` (speed and angular velocity),
+**Individual.** `speed-angvel` (speed, and angular velocity where the input has an
+`ANGLE` column, which a [`derive-columns`](#row-arithmetic) step can write),
 `heading` (body orientation from keypoints, under a method you name),
 `keypoint-kinematics` (smoothed speed and acceleration of every keypoint, distances
 between keypoints, and with `heading` each keypoint's velocity and position in the

@@ -34,7 +34,8 @@ from .registry import register_feature
 
 _STEP_SIZE_DESCRIPTION = (
     "The additional row step for speed_step and angvel_step, computed "
-    "beside the one-row difference. Unset, neither column is emitted. The "
+    "beside the one-row difference. Unset, neither column is emitted. "
+    "angvel_step also needs an ANGLE column in the input. The "
     "step is a row lag and its speed divides by the seconds the lag spans, "
     "so on a table with uneven time steps the lag spans uneven time and the "
     "run "
@@ -158,7 +159,7 @@ def _series_starts(
 @register_feature
 class SpeedAngvel:
     """
-    Per-sequence feature computing translational speed and angular velocity.
+    Speed; angular velocity only with an ANGLE column (add one with derive-columns).
 
     Outputs (per frame):
       - speed: displacement magnitude between consecutive frames divided by dt,
@@ -166,14 +167,25 @@ class SpeedAngvel:
         at, so an individual's first row, and the first row of every series,
         has none)
       - vx / vy: the signed components of that same displacement over dt
-      - angvel: wrapped heading difference (rad) divided by dt
+      - angvel: wrapped heading difference (rad) divided by dt, only when the
+        input has an ANGLE column
       - speed_step / angvel_step: same, but using a configurable step_size
-        (omitted if step_size is None)
+        (omitted if step_size is None; angvel_step also needs ANGLE)
       - speed_smooth: Savitzky-Golay smoothed speed (polyorder=1), only present
         when smooth_window is set in Params. The window counts rows, so on a
         table whose ``time`` steps are uneven it spans uneven seconds and the
         run warns, naming the largest step. ``step_size`` is a row lag and warns
         the same way.
+
+    Turning:
+      ``angvel`` and ``angvel_step`` are computed from ``ANGLE``, the body angle
+      in radians. Over a table without that column the run succeeds, writes no
+      turning column and gives no warning. A ``derive-columns`` step above this
+      one can write it and pass the positions through: name the column ``ANGLE``
+      and compute ``arctan2`` of the front keypoint minus the rear one, such as
+      ``arctan2(poseY0 - poseY1, poseX0 - poseX1)`` with keypoint 0 in front and
+      keypoint 1 behind. ``heading`` cannot feed this feature, because its output
+      has no positions.
 
     Time-delta (dt) computation:
       Speed and angular velocity divide by the seconds between the rows, read
