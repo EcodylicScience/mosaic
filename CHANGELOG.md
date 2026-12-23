@@ -8,6 +8,33 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: examples in `Declared`, and a plan that names the columns a step will lack
+
+No run id, recipe hash, op version, feature version, entry name, index column or golden
+line moves.
+
+- Added: `Declared(..., examples=[...])` suggests values for a parameter, and the built-in
+  steps state their examples there. The published schemas keep the same `examples`.
+- Fixed: a feature definition can subclass a built-in feature whose params have examples,
+  such as `EgocentricCrop` or `PairFacing`, without declaring the parent's fields again.
+  The guide on writing a feature lists the built-ins that can be extended. The others stay
+  refused for other reasons, such as validators or references to runs.
+- Changed: the sidecar of a definition records the examples of its parameters, written or
+  inherited, at format version 4, which an older mosaic refuses. A sidecar without
+  examples or labels keeps its bytes and its earlier version. A stored definition still
+  loads when mosaic adds or changes an inherited example.
+- Changed: the refusal of `Field(examples=...)` in a feature definition now says to use
+  `Declared(..., examples=[...])`.
+- Added: a plan cautions at a step whose output will or may lack a column that follows
+  from a column of its input, such as `angvel` and `angvel_step` of `speed-angvel` or
+  `nn_delta_angle` of `nearest-neighbor` over tracks without `ANGLE`. The caution names
+  the missing columns and, where a `derive-columns` step can write the input column, says
+  so. It never refuses the plan, and `validate_recipe` does not report it.
+- Added: the detail of a step type (MCP `describe_step_types` with names, and the CLI's
+  step type detail) lists in `conditional_provides` the output columns that depend on a
+  param or on an input column, each with its condition. `provides` keeps its meaning, and
+  a step type without such columns omits the field.
+
 ## Unreleased: a wait finds files that network storage keeps hidden
 
 No run id, recipe hash, entry name, index column, record format or golden line moves.
