@@ -49,7 +49,7 @@ from mosaic.core.pipeline.tracks_identity import (
     write_tracks_variant,
 )
 from mosaic.core.pipeline.tracks_index import (
-    read_camera,
+    TracksCameras,
     read_carries_tracklets,
     read_first_frame,
     tracks_index_path,
@@ -315,6 +315,7 @@ class AssignArenasOp(Op[AssignArenasParams]):
         ctx.state_entries(source_entries(rows), [(tracks_index_path(ds), variant)])
 
         failed: list[str] = []
+        cameras = TracksCameras(ds)
         for done, (_, row) in enumerate(rows.iterrows(), start=1):
             ctx.check_cancel()
             group = text_cell(row.get("group", ""))
@@ -370,7 +371,7 @@ class AssignArenasOp(Op[AssignArenasParams]):
                     first_frame=built_from.first_frame,
                     consumed_composition=built_from.consumed_composition,
                     carries_tracklets=read_carries_tracklets(row),
-                    camera=read_camera(row),
+                    camera=cameras.of(row),
                     output_digest=written_digest,
                 )
                 if any(report.dropped.values()):

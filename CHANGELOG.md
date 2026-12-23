@@ -27,22 +27,33 @@ run that names a camera has a run id of its own.
 - A run whose scope names an entry without the named camera fails that entry with
   `camera_absent`. An unscoped run leaves such entries out, and says so when no entry
   holds the camera.
+- Changed: a tracker, an `infer-*` op, `mosaic prerequisites` and a pipeline plan route
+  only the camera that they read of each entry. Another camera of the entry, such as one
+  that awaits an analysis transcode, no longer blocks or fails it, and an unscoped run
+  leaves out an entry that lacks the camera whatever the state of its other cameras. A
+  routing error of an entry of several cameras names the camera. `preprocess` and
+  `extract-frames` read every camera, as before.
 - Fixed: `mosaic track --set key=value` keeps the text typed for a parameter that takes
   a string and no number, so `--set camera=23739656` names the camera. Before, a number
   or `true` was read as one and refused. In `--params` JSON, quote such a value.
-- Added: `camera_required` and `camera_absent` are refusal reasons (`RefusalReason`),
-  with the details `group`, `sequence`, `cameras` and `camera`. `camera_required` also
-  refuses a step that places coordinates on video and knows no one camera for them.
-  `camera_absent` also refuses such a step when the media index no longer lists the
-  camera of its coordinates.
+- Added: `camera_required`, `camera_absent` and `camera_unknown` are refusal reasons
+  (`RefusalReason`), with the details `group`, `sequence`, `cameras` and `camera`.
+  `camera_unknown` refuses a step that places coordinates on video when no single camera
+  is known for them on an entry of several. `camera_absent` also refuses such a step
+  when the media index no longer lists the camera of its coordinates.
 - Added: `mosaic prerequisites` and `plan_prerequisites` read `camera`, and refuse with
   the new `RefusalCause` members `camera_required` and `camera_absent`. An unscoped plan
   leaves out the entries without the named camera.
 - Added: a `camera` column in the tracks index and in every tracker run index, blank
-  when the run named none and for a converted table. An op that derives a variant copies
-  its source's cell. An older index is read with the column blank.
-- Changed: a tracks row with a blank camera on an entry of several cameras has an
-  unknown camera. `mosaic measure-tracks` does not establish its `media_frames`.
+  when the run named none and for a converted table. An op that derives a variant writes
+  its source's camera. An older index is read with the column blank.
+- Changed: a tracks row on an entry of several cameras has an unknown camera when
+  neither its cell nor its variant's record names one. `mosaic measure-tracks` does not
+  establish its `media_frames`.
+- A release of mosaic without the `camera` column drops the cells of that column when
+  it writes the tracks index. The camera of such a row is then read from its variant's
+  `params.json`, and for a table made from another from the table it was made from, so
+  no run needs to be repeated.
 
 ### `preprocess` writes every camera
 
@@ -110,8 +121,21 @@ run that names a camera has a run id of its own.
 - Removed: `mosaic.core.pipeline.consumed_camera`, with `one_camera_per_entry`,
   `consumed_cameras`, `first_cameras` and `ConsumedMedia`. `resolve_entry_media` and
   `ResolvedEntryMedia` moved to `mosaic.core.pipeline.entry_cameras`, which also has
-  `camera_read`, `cameras_read`, `CamerasRead`, `CameraRequired`, `CameraAbsent` and
+  `camera_read`, `cameras_read`, `CamerasRead`, `route_cameras_read`, `CamerasRouted`,
+  `NamesCamera`, `unlisted_entry_error`, `CameraRequired`, `CameraAbsent` and
   `CameraUnknown`.
+- Added: `Dataset.media_scope`, which returns a `MediaScope` of unrouted `ScopeCamera`
+  values that are routed one at a time.
+- Changed: `build_work_items` takes a `MediaScope` and no `unrouted` argument, and
+  `unrouted_failures` takes a `CamerasRouted`, where it took the dataset and a mapping
+  of errors.
+- Changed: `BackfillReads.camera(entry, camera)` (`core.pipeline.tracks_axis`) replaces
+  `BackfillReads.scope(entry)`. It returns the one camera to read, routed, or its
+  `CameraRequired` or `CameraAbsent`, or `None` when its media does not resolve, where
+  `scope` returned every camera.
+- Added: `TracksCameras` (`core.pipeline.tracks_index`), whose `of(row)` returns the
+  camera of a tracks row, or `""` when it is unknown. Read a row's camera through it and
+  not from the `camera` cell, which an older release can have dropped.
 - Removed: the `RefusalCause` member `multi_camera_variant`.
 - Changed: `write_tracks_row`, `TracksRowDraft` (which `write_tracks_rows` takes),
   `publish_tracks_table` and the tracker bridges (`bridge_npz_to_tracks`,

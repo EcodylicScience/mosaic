@@ -51,6 +51,7 @@ from __future__ import annotations
 
 import json
 import shlex
+from collections import Counter
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, ClassVar, Final, Literal, cast
 
@@ -61,6 +62,7 @@ from mosaic.core.filter_bounds import TimeWindow
 from mosaic.core.json_object import JSON_OBJECT
 from mosaic.core.label_converter import TracksPlacementRefused
 from mosaic.core.media.facts_columns import AnalysisDerivativeMissingError
+from mosaic.core.pipeline.entry_cameras import route_cameras_read
 from mosaic.core.scope import Scope
 from mosaic.core.wording import and_listed
 
@@ -203,8 +205,6 @@ from .wire import Problem
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Iterable, Mapping, Sequence
-
-    from mosaic_media import MediaProbeError
 
     from mosaic.core.dataset import Dataset
     from mosaic.core.json_value import JsonValue
@@ -3772,13 +3772,14 @@ def _untranscoded_media_problems(
     """A problem at *step*'s ``after`` for its entries awaiting an analysis transcode.
 
     An op whose declaration sets ``reads_media``
-    (:class:`~.compatibility.ConsumerDecl`) routes each entry through
-    :meth:`~mosaic.core.dataset.Dataset.resolve_media_scope`, and an entry whose
-    media requires an analysis transcode resolves to its analysis derivative.
-    The plan routes the planned entries the same way and reports the entries
-    refused with
-    :class:`~mosaic.core.media.facts_columns.AnalysisDerivativeMissingError`.
-    The run reports every other routing failure.
+    (:class:`~.compatibility.ConsumerDecl`) reads one camera of each entry, and a
+    camera whose media requires an analysis transcode resolves to its analysis
+    derivative. The plan chooses and routes that camera as the run does
+    (:func:`~mosaic.core.pipeline.entry_cameras.route_cameras_read`) and reports
+    the entries refused with
+    :class:`~mosaic.core.media.facts_columns.AnalysisDerivativeMissingError`,
+    naming the camera of an entry of several. The run reports every other
+    routing failure, and every entry that it cannot read at one camera.
 
     The check is skipped for a step that names a media variant in ``media``,
     which it reads in place of the derivative. It is skipped for a step with a
@@ -3795,19 +3796,28 @@ def _untranscoded_media_problems(
     entries = planned_step.spec.entries.entry_pairs
     if not entries:
         return []
-    unrouted: dict[Entry, MediaProbeError] = {}
+    camera = step.params.get("camera", "")
+    shared: dict[Entry, FileNotFoundError] = {}
     try:
-        _ = ds.resolve_media_scope(sorted(entries), errors=unrouted)
+        media = ds.media_scope(sorted(entries), shared=shared)
     except FileNotFoundError:
         return []
-    awaiting = sorted(
-        entry
-        for entry, error in unrouted.items()
-        if isinstance(error, AnalysisDerivativeMissingError)
+    decided = route_cameras_read(
+        media, camera if isinstance(camera, str) else "", scoped=True
     )
+    held = Counter(item.entry for item in media.cameras)
+    awaiting: dict[Entry, str] = {}
+    for key, error in decided.unrouted.items():
+        if not isinstance(error, AnalysisDerivativeMissingError):
+            continue
+        read = decided.named[key]
+        several = held[read.entry] > 1
+        awaiting[read.entry] = f" camera {read.camera}" if several else ""
     if not awaiting:
         return []
-    named = ", ".join(str(entry) for entry in awaiting[:MISSING_SAMPLE])
+    named = ", ".join(
+        f"{entry}{awaiting[entry]}" for entry in sorted(awaiting)[:MISSING_SAMPLE]
+    )
     if len(awaiting) > MISSING_SAMPLE:
         named += f" and {len(awaiting) - MISSING_SAMPLE} more"
     counted = (

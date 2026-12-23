@@ -221,10 +221,8 @@ def test_a_variant_item_describes_the_file_the_tool_reads(tmp_path: Path) -> Non
     ds = _dataset(tmp_path)
     variant = _variant(ds)
 
-    (plain,) = build_work_items(ds, ds.resolve_media_scope(None), kind="trex").items
-    built = build_work_items(
-        ds, ds.resolve_media_scope(None), kind="trex", media=variant
-    )
+    (plain,) = build_work_items(ds, ds.media_scope(None), kind="trex").items
+    built = build_work_items(ds, ds.media_scope(None), kind="trex", media=variant)
 
     assert built.failures == ()
     (item,) = built.items
@@ -497,7 +495,7 @@ def test_a_trex_variant_run_does_not_reuse_the_entry_conversion(
 
     variant_file = media_variant_path(ds, variant, "", "s", "")
     assert trex.sources[1] == [variant_file]
-    scope = ds.resolve_media_scope(None)
+    scope = ds.media_scope(None)
     (plain,) = build_work_items(ds, scope, kind="trex").items
     (item,) = build_work_items(ds, scope, kind="trex", media=variant).items
     settings = trex_runs.phase_settings(
@@ -1041,7 +1039,7 @@ def test_an_inference_marker_records_the_variant_file_s_identity(
 
     marker = read_phase_marker(infer_run_root(ds, kind, run_id) / "s", "infer")
     assert marker is not None
-    scope = ds.resolve_media_scope(None)
+    scope = ds.media_scope(None)
     (item,) = build_work_items(ds, scope, kind="trex", media=variant).items
     (plain,) = build_work_items(ds, scope, kind="trex").items
     assert marker.source_uid == item.source_uid

@@ -142,7 +142,7 @@ def test_no_entries_read_nothing_from_the_media_index(
         raise AssertionError("the media index was read for no entry")
 
     monkeypatch.setattr(ds, "read_media_index", refuse)
-    monkeypatch.setattr(ds, "resolve_media_scope", refuse)
+    monkeypatch.setattr(ds, "media_scope", refuse)
 
     assert entry_media_scales(ds, {}) == {}
     assert entry_media_scale_cells(ds, {}) == {}

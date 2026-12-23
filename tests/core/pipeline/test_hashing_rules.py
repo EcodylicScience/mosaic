@@ -208,6 +208,7 @@ def test_every_feature_declares_consumed_roots() -> None:
 _MEDIA_ACCESSORS = (
     "resolve_media",
     "resolve_media_scope",
+    "media_scope",
     "MultiVideoReader",
     "open_frame_reader",
     "sequence_video",

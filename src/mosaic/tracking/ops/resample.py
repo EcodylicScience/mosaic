@@ -60,7 +60,7 @@ from mosaic.core.pipeline.tracks_identity import (
 )
 from mosaic.core.pipeline.tracks_index import (
     TracksRowDraft,
-    read_camera,
+    TracksCameras,
     read_carries_tracklets,
     tracks_index_path,
 )
@@ -314,6 +314,7 @@ class ResampleTracksOp(Op[ResampleTracksParams]):
             cancel_check=ctx.check_cancel,
         )
         ref = dataset_ref(ds, ctx.parallel.mode)
+        cameras = TracksCameras(ds)
         try:
             for index, (_, row) in enumerate(rows.iterrows()):
                 ctx.check_cancel()
@@ -334,6 +335,7 @@ class ResampleTracksOp(Op[ResampleTracksParams]):
                     overwrite,
                     written.get(make_entry_key(*entry)),
                     ctx.execution_id,
+                    cameras.of(row),
                 )
             pool.finish()
             for lost in committer.flush():
@@ -382,6 +384,7 @@ def resample_one_entry(
     overwrite: bool,
     recorded: WrittenTable | None,
     execution_id: str,
+    camera: str,
 ) -> ResampledEntry:
     """Re-grid one source table and stage it, leaving its publication to the caller.
 
@@ -448,7 +451,7 @@ def resample_one_entry(
                 consumed_source_roots=("tracks",),
                 records_media=False,
                 carries_tracklets=read_carries_tracklets(row),
-                camera=read_camera(row),
+                camera=camera,
                 table_digest=staged_table_digest(staged),
                 output_digest=staged_file_digest(staged),
                 consumed_composition=built_from.consumed_composition,

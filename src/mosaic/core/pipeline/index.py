@@ -49,6 +49,7 @@ if TYPE_CHECKING:
     from mosaic.core.pipeline.arena_index import ArenaLookup
     from mosaic.core.pipeline.fit_scope import FitScope
     from mosaic.core.pipeline.inventory.params import RunParams
+    from mosaic.core.pipeline.tracks_index import TracksCameras
 
 
 class DatasetRoots(Protocol):
@@ -873,7 +874,7 @@ class DriftReads:
         self._recorded: dict[Entry, dict[str, str]] | None = None
         self._fit_states: dict[FitReference, str] = {}
         self._upstream_params: dict[tuple[str, str], RunParams | None] = {}
-        self._variant_records: dict[str, str] = {}
+        self._camera_reader: TracksCameras | None = None
         self._listed: dict[Entry, set[str]] | None = None
         self._series: tuple[RunParams, SeriesNow] | None = None
 
@@ -992,7 +993,7 @@ class DriftReads:
         key = tuple(sorted(set(variants)))
         names = self._cameras.get(key)
         if names is None:
-            names = tracks_camera_names(self._ds, key)
+            names = tracks_camera_names(self._ds, key, self._tracks_cameras_reader())
             self._cameras[key] = names
         return names
 
@@ -1023,28 +1024,17 @@ class DriftReads:
         # The entries that hold an unlabeled row, under no labeled variant.
         if entry in self.tracks_entries(()):
             return set()
-        records = {self._recorded_variant_camera(variant) for variant in wanted}
+        reader = self._tracks_cameras_reader()
+        records = {reader.recorded(variant) for variant in wanted}
         return set() if "" in records else records
 
-    def _recorded_variant_camera(self, variant: str) -> str:
-        """The camera that the ``params.json`` of *variant* names, or ``""``.
+    def _tracks_cameras_reader(self) -> TracksCameras:
+        """The reader of each tracks row's camera, shared by every question."""
+        from .tracks_index import TracksCameras
 
-        Read from the first dataset of the tracks lookup that holds a readable
-        record of the variant.
-        """
-        from .tracks_identity import read_tracks_variant, recorded_camera
-
-        camera = self._variant_records.get(variant)
-        if camera is None:
-            camera = ""
-            for linked in self._ds.lookup_order("tracks"):
-                root = linked.dataset.get_root("tracks")
-                sidecar = read_tracks_variant(root, variant)
-                if sidecar is not None:
-                    camera = recorded_camera(sidecar)
-                    break
-            self._variant_records[variant] = camera
-        return camera
+        if self._camera_reader is None:
+            self._camera_reader = TracksCameras(self._ds)
+        return self._camera_reader
 
     def _listed_cameras(self, entry: Entry) -> set[str]:
         """The cameras that the media index lists for *entry*, read once."""

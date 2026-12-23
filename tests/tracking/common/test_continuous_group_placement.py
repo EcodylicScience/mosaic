@@ -159,7 +159,7 @@ class TestTheWorkItem:
         self, recording: Dataset
     ) -> None:
         built = build_work_items(
-            recording, recording.resolve_media_scope([_SECOND]), kind="sleap"
+            recording, recording.media_scope([_SECOND]), kind="sleap"
         )
 
         (item,) = built.items
@@ -173,7 +173,7 @@ class TestTheWorkItem:
 
         built = build_work_items(
             recording,
-            recording.resolve_media_scope([_SECOND]),
+            recording.media_scope([_SECOND]),
             kind="sleap",
             media=variant,
         )
@@ -192,7 +192,7 @@ class TestAnUnplaceableSequence:
         self, unplaceable: Dataset
     ) -> None:
         built = build_work_items(
-            unplaceable, unplaceable.resolve_media_scope(None), kind="sleap"
+            unplaceable, unplaceable.media_scope(None), kind="sleap"
         )
 
         assert [item.key for item in built.items] == ["solo"]
@@ -275,7 +275,7 @@ class TestAnUnreadableVariantBesideAnUnplaceableSequence:
         params = SleapParams(model_paths=[str(sleap_model)], media=variant)
         built = build_work_items(
             recording,
-            recording.resolve_media_scope([_SECOND, ("", "solo")]),
+            recording.media_scope([_SECOND, ("", "solo")]),
             kind="sleap",
             media=variant,
         )

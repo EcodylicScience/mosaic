@@ -113,7 +113,7 @@ own environments.
   A feature that places its input's coordinates on video (the crops and the overlay)
   declares `set_mixed_cameras` (`ReadsEntryVideo`), takes the same map, and reads the
   camera that `camera_of_coordinates` (`core/pipeline/entry_cameras.py`) returns. An
-  entry of several cameras without one known camera is refused
+  entry of several cameras without one known camera is refused with `camera_unknown`
   (`tests/behavior/visualization_library/test_media_camera.py`).
 
 ## Relating individuals

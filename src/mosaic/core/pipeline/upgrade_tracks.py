@@ -50,7 +50,7 @@ from .tracks_identity import (
     write_tracks_variant,
 )
 from .tracks_index import (
-    read_camera,
+    TracksCameras,
     read_carries_tracklets,
     read_tracks_index,
     write_tracks_row,
@@ -138,6 +138,7 @@ def upgrade_trex_tables(ds: Dataset, *, apply: bool = False) -> UpgradeReport:
     report = UpgradeReport(target_variant=target)
 
     index = read_tracks_index(ds)
+    cameras = TracksCameras(ds)
     for _, series in index.iterrows():
         row: dict[str, object] = {str(k): v for k, v in series.items()}
         group = text_cell(row.get("group", ""))
@@ -224,7 +225,7 @@ def upgrade_trex_tables(ds: Dataset, *, apply: bool = False) -> UpgradeReport:
             source=path,
             consumed_source_roots=("tracks",),
             carries_tracklets=read_carries_tracklets(row),
-            camera=read_camera(row),
+            camera=cameras.of(row),
             output_digest=written_digest,
         )
         outcome("upgraded", f"rescaled by 1/{cm_per_pixel}")

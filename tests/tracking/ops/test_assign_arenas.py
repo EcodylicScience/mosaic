@@ -36,6 +36,7 @@ from mosaic.core.pipeline.tracks_index import (
 from mosaic.core.pipeline.writers import write_parquet_atomic
 from mosaic.core.scope import Scope
 from tests.helpers import (
+    record_variant_camera,
     MediaClip,
     drop_table_terms,
     logged_events,
@@ -333,6 +334,19 @@ class TestAssignArenasOp:
         rows = _assigned_rows(ds).set_index("sequence")
         assert rows.loc["s1", "camera"] == "cam1"
         assert rows.loc["s2", "camera"] == ""
+
+    def test_a_blank_source_cell_takes_the_camera_that_its_record_names(
+        self, tmp_path: Path
+    ) -> None:
+        ds = make_dataset(tmp_path / "ds")
+        _seed(ds, princeton_table("s1", frames=range(0, 4), id_of=_ids(0)), None)
+        record_variant_camera(ds, SOURCE, "cam1")
+        ds.set_continuous_groups(["rec"])
+        _ = ds.set_arena_layout(princeton_layout(), group="rec")
+
+        _ = run_op(ds, "assign-arenas", {}, track=False)
+
+        assert _assigned_rows(ds).set_index("sequence").loc["s1", "camera"] == "cam1"
 
     def test_the_variant_keeps_its_source_s_frame_axis(self, dataset: Dataset) -> None:
         _ = run_op(dataset, "assign-arenas", {}, track=False)

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pandas as pd
 
@@ -24,6 +25,8 @@ from mosaic.core.pipeline.index_commit import stamp_with_overlay
 from mosaic.core.pipeline.index_stamp import IndexStamp
 from mosaic.core.pipeline.parquet_reader import ParquetFooterMemo
 from mosaic.core.pipeline.process_liveness import snapshot_liveness
+from mosaic.core.pipeline.tracks_identity import VariantSidecar
+from mosaic.core.pipeline.tracks_index import TracksCameras
 from mosaic.runlog import (
     TERMINAL_STATUSES,
     RunLogSnapshot,
@@ -35,6 +38,10 @@ from mosaic.runlog import (
     record_text,
     run_log_dir,
 )
+
+
+if TYPE_CHECKING:
+    from mosaic.core.dataset import Dataset
 
 
 __all__ = ["IndexReader"]
@@ -55,6 +62,16 @@ class IndexReader:
         self._frames: dict[Path, pd.DataFrame] = {}
         self._stamps: dict[Path, IndexStamp] = {}
         self._attempts: dict[Path, dict[str, bool]] = {}
+        self._sidecars: dict[Path, VariantSidecar | None] = {}
+        self._cameras: dict[Path, TracksCameras] = {}
+
+    def tracks_cameras(self, ds: Dataset) -> TracksCameras:
+        """The camera reader of *ds*, which reads each variant record once."""
+        held = self._cameras.get(ds.base_dir)
+        if held is None:
+            held = TracksCameras(ds, self._sidecars)
+            self._cameras[ds.base_dir] = held
+        return held
 
     def frame(self, path: Path, reader: Callable[[], pd.DataFrame]) -> pd.DataFrame:
         """The frame at *path*, read once per instance.

@@ -346,7 +346,7 @@ def test_a_media_variant_holds_a_divisions_frames(divided: Dataset) -> None:
 def test_a_tracker_work_item_and_the_runner_read_a_divisions_chunks(
     divided: Dataset,
 ) -> None:
-    scope = divided.resolve_media_scope([("rec", token) for token in TOKENS])
+    scope = divided.media_scope([("rec", token) for token in TOKENS])
     items = build_work_items(divided, scope, kind="ultralytics").items
 
     assert [item.video_windows for item in items] == [(window,) for window in WINDOWS]

@@ -1,10 +1,12 @@
 """The cameras of multi-camera entries that the tracks of a dataset cover.
 
-A tracker or ``infer-*`` row of the tracks index names the camera it was read at, and
-a blank cell is an unknown camera. Two summaries follow from the tracks index and the
-media index: the cameras that no such row names, and the entries that hold such a row
-with a blank camera. Single-camera entries, and nameless entries, each camera of which
-is its own stem-labeled entry, are in neither.
+A tracker or ``infer-*`` row of the tracks index names the camera it was read at, in
+its cell or else in its variant's record
+(:class:`~mosaic.core.pipeline.tracks_index.TracksCameras`). A row that neither
+names, called blank here, is of unknown camera. Two summaries follow from the tracks
+index and the media index: the cameras that no such row names, and the entries that
+hold a blank row. Single-camera entries, and nameless entries, each camera of which is
+its own stem-labeled entry, are in neither.
 
 A blank row is resolved when every camera that the media index lists for its entry has
 a row on that entry in a variant of the same recipe
@@ -25,11 +27,12 @@ from mosaic.core.helpers import is_nameless_entry
 from mosaic.core.pipeline.arena_index import media_cameras
 from mosaic.core.pipeline.index_csv import index_records
 from mosaic.core.pipeline.tracking_roots import TRACKING_ROOTS
-from mosaic.core.pipeline.tracks_identity import (
-    read_tracks_variant,
-    recipe_without_camera,
+from mosaic.core.pipeline.tracks_identity import recipe_without_camera
+from mosaic.core.pipeline.tracks_index import (
+    TracksCameras,
+    read_tracks_index,
+    tracks_index_path,
 )
-from mosaic.core.pipeline.tracks_index import read_tracks_index, tracks_index_path
 
 from .media import noted_media_index
 from .model import CamerasUnknown
@@ -71,8 +74,9 @@ def resolved_pairs(ds: Dataset) -> frozenset[tuple[str, str, str]]:
     entries = _multi_camera_entries(ds)
     if not entries:
         return frozenset()
-    rows = _tracked_rows(read_tracks_index(ds), entries)
-    return _resolved(ds.get_root("tracks"), rows, entries)
+    cameras = TracksCameras(ds)
+    rows = _tracked_rows(read_tracks_index(ds), entries, cameras)
+    return _resolved(ds.get_root("tracks"), rows, entries, cameras)
 
 
 def camera_summaries(
@@ -109,6 +113,7 @@ def camera_summaries(
     if not entries:
         return frozenset(), ()
 
+    read_cameras = reader.tracks_cameras(ds)
     own: list[_TrackedRow] = []
     tracked: set[CameraEntry] = set()
     seen: set[tuple[str, Entry]] = set()
@@ -116,7 +121,7 @@ def camera_summaries(
         frame = reader.frame(
             tracks_index_path(dataset), lambda d=dataset: read_tracks_index(d)
         )
-        rows = _tracked_rows(frame, entries)
+        rows = _tracked_rows(frame, entries, read_cameras)
         if not link_id:
             own = rows
         tracked.update(
@@ -132,7 +137,7 @@ def camera_summaries(
         for camera in cameras
         if (*entry, camera) not in tracked
     )
-    resolved = _resolved(ds.get_root("tracks"), own, entries)
+    resolved = _resolved(ds.get_root("tracks"), own, entries, read_cameras)
     blank: dict[Entry, set[str]] = {}
     for row in own:
         if not row.camera:
@@ -172,15 +177,16 @@ def _tracks_entries(producer: str) -> bool:
 
 
 def _tracked_rows(
-    frame: pd.DataFrame, entries: Mapping[Entry, set[str]]
+    frame: pd.DataFrame,
+    entries: Mapping[Entry, set[str]],
+    cameras: TracksCameras,
 ) -> list[_TrackedRow]:
     """Return the tracker and ``infer-*`` rows of *frame* on one of *entries*."""
     if frame.empty:
         return []
-    columns = ["run_id", "group", "sequence", "producer", "camera"]
     return [
-        _TrackedRow(record["run_id"], entry, record["camera"])
-        for record in index_records(frame.loc[:, columns])
+        _TrackedRow(record["run_id"], entry, cameras.of(record))
+        for record in index_records(frame)
         if (entry := (record["group"], record["sequence"])) in entries
         and _tracks_entries(record["producer"])
     ]
@@ -190,6 +196,7 @@ def _resolved(
     tracks_root: Path,
     rows: Sequence[_TrackedRow],
     entries: Mapping[Entry, set[str]],
+    cameras: TracksCameras,
 ) -> frozenset[tuple[str, str, str]]:
     """Return the blank rows of *rows* that :func:`resolved_pairs` defines as resolved.
 
@@ -204,7 +211,7 @@ def _resolved(
 
     @cache
     def recipe(variant: str) -> tuple[str, str, dict[str, object]] | None:
-        sidecar = read_tracks_variant(tracks_root, variant)
+        sidecar = cameras.sidecar(tracks_root, variant)
         return None if sidecar is None else recipe_without_camera(variant, sidecar)
 
     resolved: set[tuple[str, str, str]] = set()

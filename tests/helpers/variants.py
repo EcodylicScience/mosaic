@@ -21,9 +21,9 @@ import numpy as np
 import numpy.typing as npt
 import pandas as pd
 import pytest
-from mosaic_media import MediaFacts, MediaProbeError
+from mosaic_media import MediaFacts
 
-from mosaic.core.dataset import Dataset, MediaRows, ResolvedScopeEntry
+from mosaic.core.dataset import Dataset, MediaRows, MediaScope
 from mosaic.core.entry import Entry
 from mosaic.core.media.facts_columns import store_facts
 from mosaic.core.media.preprocess import Placement
@@ -224,7 +224,7 @@ class IndexReads:
 def count_index_reads(monkeypatch: pytest.MonkeyPatch) -> IndexReads:
     """Count every read of the three indexes from now on, and return the counts."""
     reads = IndexReads()
-    resolve_media_scope = Dataset.resolve_media_scope
+    media_scope = Dataset.media_scope
     read_media_rows = Dataset.read_media_rows
     read_variants = preprocess_index.read_media_variant_index
     read_compositions = sequence_index.read_entry_compositions
@@ -234,13 +234,10 @@ def count_index_reads(monkeypatch: pytest.MonkeyPatch) -> IndexReads:
         entries: Iterable[Entry] | None,
         index_filename: str = "index.csv",
         *,
-        errors: dict[Entry, MediaProbeError] | None = None,
         shared: dict[Entry, FileNotFoundError] | None = None,
-    ) -> list[ResolvedScopeEntry]:
+    ) -> MediaScope:
         reads.media_scopes += 1
-        return resolve_media_scope(
-            ds, entries, index_filename, errors=errors, shared=shared
-        )
+        return media_scope(ds, entries, index_filename, shared=shared)
 
     def rows(ds: Dataset, index_filename: str = "index.csv") -> MediaRows:
         reads.media_rows += 1
@@ -258,7 +255,7 @@ def count_index_reads(monkeypatch: pytest.MonkeyPatch) -> IndexReads:
         reads.compositions += 1
         return read_compositions(ds, entries, roots)
 
-    monkeypatch.setattr(Dataset, "resolve_media_scope", scope)
+    monkeypatch.setattr(Dataset, "media_scope", scope)
     monkeypatch.setattr(Dataset, "read_media_rows", rows)
     monkeypatch.setattr(preprocess_index, "read_media_variant_index", variants)
     monkeypatch.setattr(sequence_index, "read_entry_compositions", compositions)

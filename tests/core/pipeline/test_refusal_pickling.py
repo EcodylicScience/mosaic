@@ -20,6 +20,7 @@ from mosaic.core.pipeline.entry_claim import RunRootHeld
 from mosaic.core.pipeline.entry_cameras import (
     CameraAbsent,
     CameraRequired,
+    CameraUnknown,
     camera_read,
 )
 from mosaic.core.pipeline.error_kind import ClassifiedError
@@ -164,6 +165,17 @@ def test_a_camera_refusal_survives_pickle_with_its_entry_and_cameras(
     assert restored.reason == error.reason
     assert str(restored) == str(error)
     assert restored.error_json("track") == error.error_json("track")
+
+
+def test_an_unknown_camera_survives_pickle_with_its_reason() -> None:
+    error = CameraUnknown("A", "one", ["b", "a"], reader="overlay")
+
+    restored = _round_trip(error)
+
+    assert type(restored) is CameraUnknown
+    assert restored.reason == "camera_unknown"
+    assert (restored.cameras, restored.camera) == (["a", "b"], "")
+    assert restored.error_json("draw") == error.error_json("draw")
 
 
 def test_a_plain_refusal_survives_pickle() -> None:

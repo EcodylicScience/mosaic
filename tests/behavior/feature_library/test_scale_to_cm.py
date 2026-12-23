@@ -1270,11 +1270,18 @@ def test_a_deleted_variant_leaves_the_camera_unknown(
     assert DISAGREEING in capsys.readouterr().err
 
 
-def test_a_blank_row_stays_blank_whatever_the_record_names(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("recorded", "cameras"),
+    [("right", {"right"}), ("", set[str]())],
+    ids=["named", "unnamed"],
+)
+def test_a_blank_row_reads_the_camera_that_its_record_names(
+    tmp_path: Path, recorded: str, cameras: set[str]
+) -> None:
     ds = _cameras(tmp_path, "")
-    _record(ds, "right")
+    _record(ds, recorded)
 
-    assert DriftReads(ds).variant_cameras((VARIANT,), SEQ_A) == set()
+    assert DriftReads(ds).variant_cameras((VARIANT,), SEQ_A) == cameras
 
 
 @pytest.mark.parametrize(

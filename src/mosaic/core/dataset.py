@@ -10,6 +10,7 @@ import multiprocessing
 import os
 import re
 import sys
+from collections import Counter
 from collections.abc import Collection, Hashable, Iterator, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
@@ -1719,6 +1720,43 @@ class ResolvedScopeEntry:
     sequence: str
     camera: str
     resolved: ResolvedMedia
+
+
+@dataclass(frozen=True)
+class ScopeCamera:
+    """One camera of a media scope, before its media is routed.
+
+    Attributes:
+        group: The entry's group.
+        sequence: The sequence that a media scope reports, the first file's stem
+            for a nameless entry.
+        camera: The camera, ``""`` for single-camera media.
+        entry: The ``(group, sequence)`` pair as indexed, which a run's scope
+            names.
+    """
+
+    group: str
+    sequence: str
+    camera: str
+    entry: Entry
+
+
+@dataclass(frozen=True)
+class MediaScope:
+    """The cameras of a media scope, each routed on request.
+
+    A reader of one camera of an entry chooses it from :attr:`cameras` and routes
+    that one, so another camera whose media cannot be routed does not fail it.
+
+    Attributes:
+        cameras: The cameras, in ``(group, sequence, camera)`` order.
+        route: Return one of :attr:`cameras` with its media. It raises the
+            ``MediaProbeError`` that :meth:`Dataset.resolve_media_scope` records
+            for the camera's entry.
+    """
+
+    cameras: tuple[ScopeCamera, ...]
+    route: Callable[[ScopeCamera], ResolvedScopeEntry]
 
 
 @dataclass(frozen=True)
@@ -11367,84 +11405,119 @@ class Dataset:
                 cannot be found, or a matched row's stored measurement cannot
                 be reconstructed.
         """
-        # Media-index resolution is a Dataset concern, so a scoped enumeration lives
-        # here as a method (mirroring resolve_media) rather than as a free function in
-        # a consumer package: the read-and-route logic stays in one layer instead of
-        # being duplicated upward.
+        scope = self.media_scope(entries, index_filename, shared=shared)
+        resolved_entries: list[tuple[Entry, ResolvedScopeEntry]] = []
+        failed: dict[Entry, MediaProbeError] = {}
+        for camera in scope.cameras:
+            if camera.entry in failed:
+                continue
+            try:
+                resolved_entries.append((camera.entry, scope.route(camera)))
+            except MediaProbeError as exc:
+                if errors is None:
+                    raise
+                failed[camera.entry] = exc
+        if errors is not None:
+            errors.update(failed)
+        return [media for entry, media in resolved_entries if entry not in failed]
+
+    def media_scope(
+        self,
+        entries: Iterable[Entry] | None,
+        index_filename: str = "index.csv",
+        *,
+        shared: dict[Entry, FileNotFoundError] | None = None,
+    ) -> MediaScope:
+        """Enumerate the scoped cameras, and route each one only when asked.
+
+        Args:
+            entries: The ``(group, sequence)`` pairs, or ``None`` for every
+                indexed entry.
+            index_filename: The originals index to read.
+            shared: As :meth:`resolve_media_scope` takes it.
+
+        Returns:
+            The cameras of the scope, from one read of the index. Routing a
+            camera of an entry that holds several raises an error that names the
+            camera.
+
+        Raises:
+            FileNotFoundError: If the originals index does not exist.
+        """
         df = self._load_media_index(index_filename)
         if shared is None:
             scoped = self._scoped_media_rows(df, entries)
         else:
             scoped = self._owned_media_rows(df, entries, shared)
+        blocks = {
+            ScopeCamera(
+                block.group, block.sequence_label, block.camera, block.entry
+            ): block
+            for block in scoped
+        }
+        held = Counter(block.entry for block in scoped)
 
         route_derivatives, derivative_df = self.media_routing_context(index_filename)
-        resolved_entries: list[tuple[Entry, ResolvedScopeEntry]] = []
-        failed: dict[Entry, MediaProbeError] = {}
         divided: dict[tuple[str, str], _MemberPlacement] = {}
         # One verdict per recording, so that placing its n sequences reads its
         # rows once rather than n times.
         verdicts: dict[
             str, dict[str, OrderFacts] | UnplacedSequence | MediaProbeError
         ] = {}
-        for block in scoped:
-            if block.entry in failed:
-                continue
-            try:
-                resolved = self._resolve_matched_rows(
-                    block.group,
-                    block.sequence,
-                    block.rows,
-                    route_derivatives,
-                    derivative_df,
-                )
-                if self.recording_kind(block.group) == "divided":
-                    if block.group not in verdicts:
-                        try:
-                            verdicts[block.group] = _recording_divided(
-                                block.group, df[df["group"] == block.group]
-                            )
-                        except MediaProbeError as exc:
-                            verdicts[block.group] = exc
-                    verdict = verdicts[block.group]
-                    if isinstance(verdict, MediaProbeError):
-                        raise verdict
-                    placement = _division_placement(block.group, verdict, block.rows)
-                    time_offset: float | None = None
-                    if isinstance(placement, int) and not isinstance(
-                        verdict, UnplacedSequence
-                    ):
-                        found = verdict.get(block.sequence)
-                        time_offset = None if found is None else found.time_offset
-                    if placement is None:
-                        place = (block.group, block.camera)
-                        if place not in divided:
-                            divided[place] = self._member_placement(
-                                df, *place, (route_derivatives, derivative_df)
-                            )
-                        placement = divided[place].place(block.sequence, resolved.facts)
-                    resolved = dataclasses.replace(
-                        resolved, placement=placement, time_offset=time_offset
-                    )
-                else:
-                    unplaced = _undeclared_division(block.group, block.rows)
-                    if unplaced is not None:
-                        resolved = dataclasses.replace(resolved, placement=unplaced)
-            except MediaProbeError as exc:
-                if errors is None:
-                    raise
-                failed[block.entry] = exc
-                continue
-            resolved_entries.append(
-                (
-                    block.entry,
-                    ResolvedScopeEntry(
-                        block.group, block.sequence_label, block.camera, resolved
-                    ),
-                )
+
+        def place(block: _ScopedMediaRows) -> ResolvedMedia:
+            resolved = self._resolve_matched_rows(
+                block.group,
+                block.sequence,
+                block.rows,
+                route_derivatives,
+                derivative_df,
             )
-        if errors is not None:
-            errors.update(failed)
-        return [media for entry, media in resolved_entries if entry not in failed]
+            if self.recording_kind(block.group) != "divided":
+                unplaced = _undeclared_division(block.group, block.rows)
+                if unplaced is None:
+                    return resolved
+                return dataclasses.replace(resolved, placement=unplaced)
+            if block.group not in verdicts:
+                try:
+                    verdicts[block.group] = _recording_divided(
+                        block.group, df[df["group"] == block.group]
+                    )
+                except MediaProbeError as exc:
+                    verdicts[block.group] = exc
+            verdict = verdicts[block.group]
+            if isinstance(verdict, MediaProbeError):
+                raise verdict
+            placement = _division_placement(block.group, verdict, block.rows)
+            time_offset: float | None = None
+            if isinstance(placement, int) and not isinstance(verdict, UnplacedSequence):
+                found = verdict.get(block.sequence)
+                time_offset = None if found is None else found.time_offset
+            if placement is None:
+                member = (block.group, block.camera)
+                if member not in divided:
+                    divided[member] = self._member_placement(
+                        df, *member, (route_derivatives, derivative_df)
+                    )
+                placement = divided[member].place(block.sequence, resolved.facts)
+            return dataclasses.replace(
+                resolved, placement=placement, time_offset=time_offset
+            )
+
+        def route(camera: ScopeCamera) -> ResolvedScopeEntry:
+            block = blocks[camera]
+            try:
+                resolved = place(block)
+            except MediaProbeError as exc:
+                if held[block.entry] == 1:
+                    raise
+                message = f"camera {block.camera or '<unnamed>'}: {exc}"
+                raise type(exc)(message) from exc
+            return ResolvedScopeEntry(
+                block.group, block.sequence_label, block.camera, resolved
+            )
+
+        return MediaScope(tuple(blocks), route)
 
     def division_facts(self, entries: Iterable[Entry]) -> dict[Entry, OrderFacts]:
         """Return what the division row of each of *entries* records.

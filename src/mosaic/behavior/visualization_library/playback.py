@@ -21,7 +21,7 @@ from mosaic.core.pipeline.index import (
 from mosaic.core.pipeline.tracks_index import (
     AmbiguousTracksVariant,
     entry_tracks_row,
-    read_camera,
+    TracksCameras,
 )
 from mosaic.core.revision_labels import LabelInput
 from mosaic.core.pipeline.track_space import require_pixel_positions
@@ -137,7 +137,7 @@ def _drawn_camera(
         raise ValueError(message) from ambiguous
     if row.empty:
         return None
-    return read_camera(row.iloc[0])
+    return TracksCameras(ds).of(row.iloc[0])
 
 
 def _cameras_behind(

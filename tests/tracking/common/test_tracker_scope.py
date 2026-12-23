@@ -68,7 +68,7 @@ def _dataset(tmp_path: Path, clips: list[MediaClip]) -> Dataset:
 
 
 def _items(ds: Dataset, *, kind: str) -> list[TrackerWorkItem]:
-    return list(build_work_items(ds, ds.resolve_media_scope(None), kind=kind).items)
+    return list(build_work_items(ds, ds.media_scope(None), kind=kind).items)
 
 
 _TWO_CAMERAS = [
@@ -277,7 +277,7 @@ class TestCameras:
     ) -> None:
         ds = _two_camera_dataset(tmp_path)
 
-        built = build_work_items(ds, ds.resolve_media_scope(None), kind=TREX)
+        built = build_work_items(ds, ds.media_scope(None), kind=TREX)
 
         assert [item.key for item in built.items] == ["solo"]
         (failure,) = built.failures
@@ -303,7 +303,7 @@ class TestCameras:
         ds = _two_camera_dataset(tmp_path)
 
         built = build_work_items(
-            ds, ds.resolve_media_scope(None), kind=TREX, camera="cam1", scoped=True
+            ds, ds.media_scope(None), kind=TREX, camera="cam1", scoped=True
         )
 
         (item,) = (item for item in built.items if item.key == "multi")
@@ -317,7 +317,7 @@ class TestCameras:
         ds = _two_camera_dataset(tmp_path)
 
         built = build_work_items(
-            ds, ds.resolve_media_scope(None), kind=TREX, camera="cam1", scoped=True
+            ds, ds.media_scope(None), kind=TREX, camera="cam1", scoped=True
         )
 
         assert [item.key for item in built.items] == ["multi"]
@@ -332,7 +332,7 @@ class TestCameras:
         ds = _two_camera_dataset(tmp_path)
 
         built = build_work_items(
-            ds, ds.resolve_media_scope(None), kind=TREX, camera="cam1", scoped=False
+            ds, ds.media_scope(None), kind=TREX, camera="cam1", scoped=False
         )
 
         assert [item.key for item in built.items] == ["multi"]
@@ -361,7 +361,7 @@ class TestCameras:
 
         built = build_work_items(
             ds,
-            ds.resolve_media_scope([("", "multi")]),
+            ds.media_scope([("", "multi")]),
             kind=TREX,
             media=_VARIANT,
             camera="cam1",
@@ -377,9 +377,9 @@ class TestCameras:
         self, tmp_path: Path
     ) -> None:
         ds = _two_camera_dataset(tmp_path)
-        required = build_work_items(ds, ds.resolve_media_scope(None), kind=TREX)
+        required = build_work_items(ds, ds.media_scope(None), kind=TREX)
         absent = build_work_items(
-            ds, ds.resolve_media_scope(None), kind=TREX, camera="cam1", scoped=True
+            ds, ds.media_scope(None), kind=TREX, camera="cam1", scoped=True
         )
 
         with job_context(ds, kind=TREX, target=TREX, execution_id=_ATTEMPT) as job:

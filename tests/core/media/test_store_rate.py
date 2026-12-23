@@ -238,7 +238,7 @@ def test_the_variant_command_of_a_nameless_entry_names_its_indexed_key(
     (entry,) = ds.resolve_media_scope(None)
 
     with pytest.raises(JoinedSourceMismatchError) as refused:
-        _ = build_work_items(ds, [entry], kind="trex")
+        _ = build_work_items(ds, ds.media_scope(None), kind="trex")
 
     assert (entry.group, entry.sequence) == ("", "s0")
     assert printed_scope_files(ds, str(refused.value)) == entry.resolved.paths
@@ -296,7 +296,7 @@ def test_the_variant_the_refusal_names_is_made_and_read(
     table.to_csv(index, index=False)
 
     with pytest.raises(JoinedSourceMismatchError) as refused:
-        _ = build_work_items(ds, ds.resolve_media_scope(None), kind="sleap")
+        _ = build_work_items(ds, ds.media_scope(None), kind="sleap")
     argv = printed_command_words(str(refused.value), manifest=ds.manifest_path)[1:]
 
     result = CliRunner().invoke(app, [*argv, "--json"])
@@ -304,6 +304,6 @@ def test_the_variant_the_refusal_names_is_made_and_read(
     assert result.exit_code == 0, result.output
     variant = str(json.loads(result.stdout)["run_id"])
     (item,) = build_work_items(
-        ds, ds.resolve_media_scope(None), kind="sleap", media=variant
+        ds, ds.media_scope(None), kind="sleap", media=variant
     ).items
     assert item.source_facts[0].frame_count == 60

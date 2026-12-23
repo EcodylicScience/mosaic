@@ -184,4 +184,4 @@ def test_a_run_that_refuses_every_entry_fails_with_one_error_for_each(
 def test_the_inference_loop_reads_the_camera_through_the_one_rule() -> None:
     """Read from the parsed body, which fails when the loop stops asking the rule."""
     called = names_called_by(infer_module, "_run_inference_op")
-    assert "cameras_read" in called
+    assert "route_cameras_read" in called

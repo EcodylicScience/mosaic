@@ -49,6 +49,8 @@ from mosaic.core.pipeline.types import Result
 from tests.helpers import (
     CAMERA_CODE_BASES,
     add_labels,
+    drop_camera_column,
+    record_variant_camera,
     entry_error_lines,
     latest_events,
     make_dataset,
@@ -471,6 +473,50 @@ def test_the_overlay_colored_by_ground_truth_draws_the_camera_of_its_tracks(
     assert _camera_drawn(dataset, _video(dataset, result)) == "right"
 
 
+# --- cells dropped by an older write --------------------------------------------
+
+
+def _tracked_then_dropped(ds: Dataset, camera: str) -> None:
+    """Track ``s`` and ``t`` of *camera* into ``_RIGHT``, then drop the column."""
+    record_variant_camera(ds, _RIGHT, camera)
+    _add_variants(ds, camera)
+    drop_camera_column(ds)
+
+
+@pytest.mark.parametrize("camera", ["left", "right"])
+def test_a_crop_over_dropped_cells_cuts_from_the_recorded_camera(
+    dataset: Dataset, camera: str
+) -> None:
+    _tracked_then_dropped(dataset, camera)
+
+    result = run_feature(dataset, _crop(), tracks_run_id=_RIGHT)
+
+    assert not result.failed_entries
+    assert _cropped_codes(dataset, result, "s") == _codes_of(camera)
+
+
+def test_an_overlay_over_dropped_cells_draws_the_recorded_camera(
+    dataset: Dataset,
+) -> None:
+    _tracked_then_dropped(dataset, "right")
+
+    result = _render(dataset)
+
+    assert not result.failed_entries
+    assert _camera_drawn(dataset, _video(dataset, result)) == "right"
+
+
+def test_play_video_over_dropped_cells_draws_the_recorded_camera(
+    dataset: Dataset, tmp_path: Path
+) -> None:
+    _tracked_then_dropped(dataset, "right")
+
+    written = _play(dataset, tmp_path / "out.mp4")
+
+    assert written is not None
+    assert _camera_drawn(dataset, written) == "right"
+
+
 # --- play_video ----------------------------------------------------------------
 
 
@@ -522,9 +568,10 @@ def test_play_video_refuses_an_unlabeled_row_of_several_cameras(
 ) -> None:
     _add_variants(dataset, "", sequences=("s",))
 
-    with pytest.raises(CameraUnknown, match="mosaic reconcile"):
+    with pytest.raises(CameraUnknown, match="mosaic reconcile") as refused:
         _ = _play(dataset, tmp_path / "out.mp4", camera=asked)
 
+    assert refused.value.reason == "camera_unknown"
     assert not (tmp_path / "out.mp4").exists()
 
 
@@ -612,6 +659,7 @@ def test_play_video_draws_the_labels_of_its_camera_only(
         assert play() == out
         assert _camera_drawn(dataset, out) == "right"
         return
-    with pytest.raises(CameraUnknown, match="Read inputs of one camera"):
+    with pytest.raises(CameraUnknown, match="Read inputs of one camera") as refused:
         _ = play()
+    assert refused.value.reason == "camera_unknown"
     assert not out.exists()

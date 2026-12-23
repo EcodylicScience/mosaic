@@ -614,6 +614,7 @@ def _variant_records(
     if frame.empty or "run_id" not in frame.columns:
         return []
     records: list[ArtifactRecord[Entry]] = []
+    cameras = reader.tracks_cameras(ds)
     findings = frame_axis_findings(frame)
     on_disk = _tables_on_disk(ds, frame)
     for run_id, run_rows in run_records(frame).items():
@@ -641,7 +642,7 @@ def _variant_records(
                 run_id=run_id,
                 coverage=coverage,
                 status=_status_for(coverage, rows, files, drift, finished),
-                camera=shared_camera(row.get("camera", "") for row in run_rows),
+                camera=shared_camera(cameras.of(row) for row in run_rows),
                 index_path=index_path,
                 rows=rows,
                 orphan_rows=_orphan_rows(coverage, rows, files),

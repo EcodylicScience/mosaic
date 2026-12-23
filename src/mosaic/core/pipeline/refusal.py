@@ -89,6 +89,7 @@ type RefusalReason = Literal[
     "index_unverified",
     "camera_required",
     "camera_absent",
+    "camera_unknown",
 ]
 """The reasons a :class:`Refusal` can name. A closed set on purpose.
 
@@ -187,12 +188,14 @@ is ``unmatched`` or ``regressed``, and ``command`` is the
 up. The verb wrote nothing. ``camera_required`` is an entry of several cameras that a
 tracker or an ``infer-*`` op reads with no ``camera`` parameter set, and
 ``camera_absent`` an entry that lacks the camera the parameter names, where the run's
-scope names the entry. ``camera_required`` is also an entry of several cameras whose
-coordinates have no one known camera, which a step that places them on video refuses,
-and ``camera_absent`` a camera of coordinates that the media index no longer lists.
-Each is one entry's failure, not the run's: its ``group``,
-``sequence``, ``cameras`` (sorted) and ``camera`` details name the entry, its cameras
-and the camera asked for.
+scope names the entry. A step that places coordinates on video refuses an entry of
+several cameras with ``camera_unknown`` when no single camera is known for the
+coordinates: none is recorded, or its inputs come from more than one. It refuses with
+``camera_absent`` when the media index no longer lists the camera of the coordinates.
+Each of the three is one entry's failure, not the run's: its ``group``, ``sequence``,
+``cameras`` (sorted) and ``camera`` details name the entry, its cameras and, for
+``camera_absent``, the camera that the entry lacks. ``camera`` is ``""`` for the
+other two.
 
 Not every error that declines work is a :class:`Refusal`. The rest exit 1 and
 name no reason: among them a tracker's refusal of an entry's media before its

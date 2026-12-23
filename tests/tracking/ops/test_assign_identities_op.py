@@ -44,6 +44,7 @@ from tests.helpers import (
     copy_of,
     entry_tables,
     make_dataset,
+    record_variant_camera,
     replace_before_first_read,
     run_killed_after_rowing,
     seed_entry,
@@ -1037,3 +1038,16 @@ def test_a_copy_reads_its_sources_tables_and_their_appearance_through_the_link(
             _output(copy, params, sequence), _output(source, params, sequence)
         )
     assert not read_tracks_index(copy).empty
+
+
+def test_a_blank_source_cell_takes_the_camera_that_its_record_names(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    seed_standard(ds)
+    record_variant_camera(ds, ASSIGN_SOURCE, "cam1")
+    params = _params()
+
+    _ = _run(ds, params)
+
+    assert set(_output_rows(ds, params)["camera"]) == {"cam1"}

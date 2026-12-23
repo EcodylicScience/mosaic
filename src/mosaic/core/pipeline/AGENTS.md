@@ -894,9 +894,14 @@ are in `graph/AGENTS.md`.
   `camera`, so no producer leaves the cell out. A tracker and an `infer-*` op
   pass `params.camera`, the camera that the variant's record owns
   (`recorded_camera`, which `index_tracks_variant` writes). An op that derives a
-  variant copies `read_camera` of its source row, and a conversion writes `""`. A blank
-  cell is unknown and never a camera of its own
+  variant copies the camera of its source row, and a conversion writes `""`
   (`tests/tracking/common/test_camera_cells.py`).
+- `TracksCameras` is the only reader of a tracks row's camera. A release without
+  the column drops it when it writes the index, so a blank cell reads the variant's
+  record, and a row made from another table reads that table's row, found by
+  `source_abs_path`. A camera that none of these names is unknown and never a camera
+  of its own (`tests/core/pipeline/test_dropped_camera_cells.py`). The read is
+  outside every id, drift comparison and composition.
 - `frame_axis_verdict` is the one rule separating a frame-axis mismatch from a known
   tail shortfall. The `backfill_*` passes behind `mosaic measure-tracks` document their
   rules in their docstrings. The lock discipline of the three cell passes is in

@@ -25,15 +25,15 @@ from mosaic_media.transcode import TranscodeError
 from pydantic import ValidationError
 
 from mosaic.core.entry import Entry
-from mosaic.core.helpers import is_nameless_entry, make_entry_key
+from mosaic.core.helpers import is_nameless_entry
 from mosaic.core.media.facts_columns import AnalysisDerivativeMissingError
 from mosaic.core.params import Params
 from mosaic.core.pipeline.entry_cameras import (
     CameraAbsent,
     CameraRequired,
-    ResolvedEntryMedia,
-    cameras_read,
     resolve_entry_media,
+    route_cameras_read,
+    unlisted_entry_error,
 )
 from mosaic.core.pipeline.joined_export import (
     EntryJoinMissingError,
@@ -247,7 +247,7 @@ def plan_prerequisites(
 
     A tracker or an ``infer-*`` op is answered for the camera that its run reads
     of each entry, the one that its ``camera`` names
-    (:func:`~mosaic.core.pipeline.entry_cameras.cameras_read`). An entry of
+    (:func:`~mosaic.core.pipeline.entry_cameras.route_cameras_read`). An entry of
     several cameras is refused with ``camera_required`` when ``camera`` is unset.
     An entry that lacks the named camera is refused with ``camera_absent`` when
     *entries* names it, and left out of an unscoped plan. The run labels each
@@ -349,11 +349,11 @@ def plan_prerequisites(
         camera = _requested(params, "camera", "one camera of each entry")
 
     shared: dict[Entry, FileNotFoundError] = {}
-    resolved = resolve_entry_media(ds, scope, shared=shared)
     draft = _Draft()
-    reads = _camera_reads(
-        ds, kind, resolved, camera, scoped=scope is not None, draft=draft
-    )
+    if kind in (_EXTRACT_FRAMES, PREPROCESS_KIND):
+        reads = _every_camera(ds, scope, shared=shared, draft=draft)
+    else:
+        reads = _one_camera(ds, scope, camera, shared=shared, draft=draft)
     if recipe is not None:
         _ = _fit(ds, kind, recipe, reads, draft)
     elif kind == _EXTRACT_FRAMES:
@@ -445,16 +445,17 @@ def _listed_scope(
     return listed_entries(listed, scope)[0]
 
 
-def _camera_reads(
+def _every_camera(
     ds: Dataset,
-    kind: str,
-    resolved: Mapping[Entry, ResolvedEntryMedia],
-    camera: str,
+    scope: list[Entry] | None,
     *,
-    scoped: bool,
+    shared: dict[Entry, FileNotFoundError],
     draft: _Draft,
 ) -> list[_CameraRead]:
-    """Return each camera that *kind* reads, and refuse each entry left without one.
+    """Return every camera of *scope*, as an op that reads them all reads them.
+
+    An entry with a camera that cannot be routed is refused whole, as the op's
+    run fails it.
 
     A read's run entry is the entry that a run's scope names for its camera
     (:func:`~mosaic.tracking.common.scope.run_entries`). An unscoped plan labels
@@ -463,34 +464,77 @@ def _camera_reads(
 
     Args:
         ds: The dataset.
-        kind: The op that reads the cameras.
-        resolved: Each entry's cameras, or why it has none.
-        camera: The ``camera`` of a tracking op's params, ``""`` when unset.
-        scoped: Whether the plan's scope names its entries.
+        scope: The plan's entries, or ``None`` for every indexed entry.
+        shared: As ``resolve_entry_media`` takes it.
         draft: The plan that each refusal is added to.
     """
+    resolved = resolve_entry_media(ds, scope, shared=shared)
     cameras = [
         (entry, item)
         for entry, media in resolved.items()
         if isinstance(media, list)
         for item in media
     ]
-    run_entry_of = {
-        item.resolved.row_keys[0]: run_entry
-        for (_, item), run_entry in zip(cameras, run_entries(ds, cameras), strict=True)
-    }
-    camera_counts = Counter(run_entry_of.values())
+    named = run_entries(ds, cameras)
+    camera_counts = Counter(named)
     for entry, media in resolved.items():
         if not isinstance(media, list):
             draft.refusals.append(_unresolved(entry, media))
-    if kind not in (_EXTRACT_FRAMES, PREPROCESS_KIND):
-        cameras = _cameras_read(cameras, camera, scoped=scoped, draft=draft)
-    reads: list[_CameraRead] = []
-    for entry, item in cameras:
-        run_entry = run_entry_of[item.resolved.row_keys[0]]
-        several = camera_counts[run_entry] > 1
-        reads.append(_CameraRead(entry, item, run_entry, several))
-    return reads
+    return [
+        _CameraRead(entry, item, run_entry, camera_counts[run_entry] > 1)
+        for (entry, item), run_entry in zip(cameras, named, strict=True)
+    ]
+
+
+def _one_camera(
+    ds: Dataset,
+    scope: list[Entry] | None,
+    camera: str,
+    *,
+    shared: dict[Entry, FileNotFoundError],
+    draft: _Draft,
+) -> list[_CameraRead]:
+    """Return the camera that a tracker or an ``infer-*`` run reads of each entry.
+
+    The run chooses the camera of each entry and routes only that one
+    (:func:`~mosaic.core.pipeline.entry_cameras.route_cameras_read`). A scoped
+    plan names each entry as given, and an unscoped plan by the label that its
+    run names it by.
+
+    Args:
+        ds: The dataset.
+        scope: The plan's entries, or ``None`` for every indexed entry.
+        camera: The ``camera`` of the params, ``""`` when unset.
+        shared: As ``Dataset.media_scope`` takes it.
+        draft: The plan that each refusal is added to.
+    """
+    try:
+        media = ds.media_scope(scope, shared=shared)
+    except FileNotFoundError as error:
+        draft.refusals.extend(_unresolved(entry, error) for entry in scope or ())
+        return []
+    decided = route_cameras_read(media, camera, scoped=scope is not None)
+    names = {
+        key: item.entry if scope is not None else (item.group, item.sequence)
+        for key, item in decided.named.items()
+    }
+    for key, refusal in decided.refused.items():
+        draft.refusals.append(_camera_refusal(names[key], refusal))
+    for key, error in decided.unrouted.items():
+        refusal = _unresolved(names[key], error, decided.named[key].camera)
+        draft.refusals.append(refusal)
+    listed = {item.entry for item in media.cameras}
+    draft.refusals.extend(
+        _unresolved(entry, unlisted_entry_error(entry))
+        for entry in scope or ()
+        if entry not in listed and entry not in shared
+    )
+    held = Counter(item.entry for item in media.cameras)
+    return [
+        _CameraRead(names[key], item, run_entry, held[run_entry] > 1)
+        for key, item in decided.read.items()
+        for run_entry in (decided.named[key].entry,)
+    ]
 
 
 def indexed_entries(
@@ -516,10 +560,7 @@ def indexed_entries(
         *entries* that it cannot name, each sorted.
     """
     given = set(entries)
-    labels = {
-        entry: {(camera.group, camera.sequence) for camera in media}
-        for entry, media in _nameless_cameras(ds).items()
-    }
+    labels = _nameless_labels(ds)
     labeled = {label for named in labels.values() for label in named}
     keys = {entry for entry, named in labels.items() if named <= given}
     covered = {label for key in keys for label in labels[key]}
@@ -528,11 +569,8 @@ def indexed_entries(
     return tuple(sorted(keys | as_given)), tuple(sorted(unnamed))
 
 
-def _nameless_cameras(ds: Dataset) -> dict[Entry, list[ResolvedScopeEntry]]:
-    """Return each nameless entry's cameras.
-
-    A nameless entry whose media does not resolve is left out.
-    """
+def _nameless_labels(ds: Dataset) -> dict[Entry, set[Entry]]:
+    """Return the labels of each nameless entry's cameras. Nothing is routed."""
     try:
         indexed = ds.resolve_scope(Scope(groups=[""])).entries
     except FileNotFoundError:
@@ -540,44 +578,10 @@ def _nameless_cameras(ds: Dataset) -> dict[Entry, list[ResolvedScopeEntry]]:
     nameless = sorted(entry for entry in indexed if is_nameless_entry(*entry))
     if not nameless:
         return {}
-    return {
-        entry: media
-        for entry, media in resolve_entry_media(ds, nameless).items()
-        if isinstance(media, list)
-    }
-
-
-def _cameras_read(
-    cameras: Sequence[tuple[Entry, ResolvedScopeEntry]],
-    camera: str,
-    *,
-    scoped: bool,
-    draft: _Draft,
-) -> list[tuple[Entry, ResolvedScopeEntry]]:
-    """Return the cameras that a tracker or an ``infer-*`` run reads, of *cameras*.
-
-    The run reads one camera of each entry that it resolves
-    (:func:`~mosaic.core.pipeline.entry_cameras.cameras_read`).
-
-    Args:
-        cameras: Each resolved camera, with the entry that the plan names it by.
-        camera: The ``camera`` of the params, ``""`` when unset.
-        scoped: Whether the plan's scope names its entries.
-        draft: The plan that each refusal is added to.
-    """
-    decided = cameras_read([item for _, item in cameras], camera, scoped=scoped)
-    read: list[tuple[Entry, ResolvedScopeEntry]] = []
-    refused: set[tuple[Entry, str]] = set()
-    for entry, item in cameras:
-        key = make_entry_key(item.group, item.sequence)
-        refusal = decided.refused.get(key)
-        if refusal is None:
-            if decided.read.get(key) is item:
-                read.append((entry, item))
-        elif (entry, key) not in refused:
-            refused.add((entry, key))
-            draft.refusals.append(_camera_refusal(entry, refusal))
-    return read
+    labels: dict[Entry, set[Entry]] = {}
+    for camera in ds.media_scope(nameless).cameras:
+        labels.setdefault(camera.entry, set()).add((camera.group, camera.sequence))
+    return labels
 
 
 def _camera_refusal(
@@ -776,9 +780,7 @@ def _codec_variant(
     variant = preprocess_identity(recipe).run_id
     unread_reads = [read for read, _ in unread]
     failures = preprocess_entry_failures(ds, recipe, _scoped_entries(unread_reads))
-    run_writes = any(
-        (read.run_entry, read.camera.camera) not in failures for read in unread_reads
-    )
+    run_writes = any(_failure(failures, read) is None for read in unread_reads)
     if run_writes or len(_lacking_reads(ds, variant, unread_reads)[0]) < len(unread):
         return variant, [*readable, *unread_reads]
     for read, codecs in unread:
@@ -787,9 +789,9 @@ def _codec_variant(
             f"{_label(kind, read.entry)} is handed {handed}, which {kind} never "
             f"reads, and the H.264 variant of its media cannot be written. "
         )
-        draft.refusals.append(
-            _unfit(read, failures[(read.run_entry, read.camera.camera)], context)
-        )
+        failure = _failure(failures, read)
+        if failure is not None:
+            draft.refusals.append(_unfit(read, failure, context))
     return "", readable
 
 
@@ -941,7 +943,7 @@ def _fit(
     covered: list[_CameraRead] = []
     upstream: list[_CameraRead] = []
     for read in reads:
-        failure = failures.get((read.run_entry, read.camera.camera))
+        failure = _failure(failures, read)
         if failure is None:
             covered.append(read)
         elif recipe.media and isinstance(
@@ -957,6 +959,19 @@ def _fit(
     return [*covered, *made], after
 
 
+def _failure(
+    failures: Mapping[tuple[Entry, str], Exception], read: _CameraRead
+) -> Exception | None:
+    """Return what a ``preprocess`` run over *read*'s entry fails its camera with.
+
+    An entry with a camera that cannot be routed fails whole, under the camera
+    ``""``.
+    """
+    return failures.get((read.run_entry, read.camera.camera)) or failures.get(
+        (read.run_entry, "")
+    )
+
+
 def _unfit(read: _CameraRead, failure: Exception, context: str = "") -> EntryRefusal:
     """Return the refusal of *read*, which a run of a recipe fails with *failure*.
 
@@ -965,6 +980,8 @@ def _unfit(read: _CameraRead, failure: Exception, context: str = "") -> EntryRef
     cause: RefusalCause
     if isinstance(failure, PreprocessRefused):
         cause = "preprocess_refused"
+    elif isinstance(failure, AnalysisDerivativeMissingError):
+        cause = "needs_analysis_transcode"
     elif isinstance(failure, MediaProbeError):
         cause = "unjoinable"
     else:
@@ -988,7 +1005,7 @@ def _refusal(
 
 
 def _unresolved(
-    entry: Entry, error: FileNotFoundError | MediaProbeError
+    entry: Entry, error: FileNotFoundError | MediaProbeError, camera: str = ""
 ) -> EntryRefusal:
     """Return the refusal of an entry whose media does not resolve."""
     cause: RefusalCause
@@ -998,7 +1015,7 @@ def _unresolved(
         cause = "needs_analysis_transcode"
     else:
         cause = "unresolved_media"
-    return EntryRefusal(entry[0], entry[1], "", cause, str(error))
+    return EntryRefusal(entry[0], entry[1], camera, cause, str(error))
 
 
 def _run_order(run: PrerequisiteRun) -> tuple[str, tuple[Entry, ...]]:

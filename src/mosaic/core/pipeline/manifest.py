@@ -60,7 +60,7 @@ from .track_universe import carries_z, current_run_id, is_track_shaped
 from .tracks_index import (
     FrameExtents,
     frame_extents_of,
-    read_camera,
+    TracksCameras,
     read_variant_rows,
     select_variant_rows,
     tracks_compositions,
@@ -1103,7 +1103,8 @@ def _tables_on_disk(
     named = df.loc[:, ["abs_path", "group", "sequence", "std_format", "run_id"]]
     rows = list(named.itertuples(index=False, name=None))
     paths = ds.resolve_paths(str(row[0]) for row in rows)
-    cameras = [read_camera(row) for row in index_records(df.loc[:, ["camera"]])]
+    reader = TracksCameras(ds)
+    cameras = [reader.of(row) for row in index_records(df)]
     for path, (_, group, sequence, schema, variant), camera in zip(
         paths, rows, cameras, strict=True
     ):

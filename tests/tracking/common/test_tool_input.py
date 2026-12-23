@@ -262,7 +262,7 @@ def test_a_tool_reads_the_store_of_a_nameless_entry_through_its_export(
 ) -> None:
     ds, entry = _nameless_store(tmp_path)
     export = add_transcode_derivative(ds, "", target="analysis")
-    (item,) = build_work_items(ds, [entry], kind="trex").items
+    (item,) = build_work_items(ds, ds.media_scope(None), kind="trex").items
 
     refuse_unreadable_entry(ds, entry, kind="ultralytics")
     assert resolve_tool_inputs(ds, item, kind="trex") == (export,)
@@ -282,11 +282,12 @@ def test_a_codec_refusal_names_a_nameless_entry_by_its_indexed_key(
     _ = add_media_variant(ds, variant, "rec")
     file.unlink()
     write_cfr_mp4(file)
-    scope = ds.resolve_media_scope(None)
-    (item,) = build_work_items(ds, scope, kind="litpose", media=variant).items
+    (entry,) = ds.resolve_media_scope(None)
+    (item,) = build_work_items(
+        ds, ds.media_scope(None), kind="litpose", media=variant
+    ).items
 
     with pytest.raises(ToolCodecError) as refused:
         _ = resolve_tool_inputs(ds, item, kind="litpose")
 
-    (entry,) = scope
     assert printed_scope_files(ds, str(refused.value)) == entry.resolved.paths

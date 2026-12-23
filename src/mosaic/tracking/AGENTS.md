@@ -58,10 +58,12 @@ extraction, and mosaic's side of the external Ultralytics and POLO environments.
   `media` parameter, reconcilable index, golden identity, shared model resolver,
   declared decoder.
 - A tracker resolves its scope through `resolve_work_items` (`common/scope.py`), and an
-  `infer-*` op resolves it with `resolve_media_scope(errors=...)` and
-  `unrouted_failures`. An entry whose media cannot be routed (it requires an analysis
-  transcode and has no derivative) fails alone as a lost entry
-  (`tests/tracking/common/test_unrouted_entries.py`). Frame extraction is not a tracker
+  `infer-*` op takes `Dataset.media_scope` through `route_cameras_read`
+  (`core/pipeline/entry_cameras.py`). Both choose the camera of an entry first and route
+  only that one. A camera read that cannot be routed (it requires an analysis transcode
+  and has no derivative) fails its entry alone as a lost entry
+  (`tests/tracking/common/test_unrouted_entries.py`,
+  `tests/tracking/test_camera_routing.py`). Frame extraction is not a tracker
   and keeps the refusal before it samples.
 - Set `output_schema` on the row. The field has no default, and
   `tests/core/pipeline/test_tracking_roots.py` checks that each row names a registered
@@ -272,8 +274,8 @@ extraction, and mosaic's side of the external Ultralytics and POLO environments.
 
 - One tracks file per `(variant, group, sequence)` (`tracks_table_path`). A tracker or
   `infer-*` op reads one camera of each entry, the one its `camera` param names, through
-  `cameras_read` (`core/pipeline/entry_cameras.py`), called from `build_work_items`
-  (`common/scope.py`) and the inference ops. `camera` is an identity term, so two
+  `route_cameras_read` (`core/pipeline/entry_cameras.py`), called from
+  `build_work_items` (`common/scope.py`) and the inference ops. `camera` is an identity term, so two
   cameras are two run ids and two variants, each on the frame axis of its camera (its
   frame index from 0, `media_frames`, `first_frame` and `time_offset`). An entry of
   several cameras with `camera` unset fails alone with `camera_required`, and a scoped
@@ -285,7 +287,8 @@ extraction, and mosaic's side of the external Ultralytics and POLO environments.
   `tests/tracking/ops/test_infer_camera.py`). `preprocess` and `extract-frames` read
   every camera.
 - Two indexed entries can share an entry key, and their outputs one path. A consumer
-  that writes by key passes `shared` to `Dataset.resolve_media_scope`, which keeps the
+  that writes by key passes `shared` to `Dataset.resolve_media_scope` or
+  `Dataset.media_scope`, which keep the
   entry that sorts first by `(group, sequence)` and records the other there, over every
   indexed entry, before scope and routing. Trackers, the inference ops, `preprocess`,
   `extract-frames` and the prerequisites plan do

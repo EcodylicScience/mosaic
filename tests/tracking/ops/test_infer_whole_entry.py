@@ -102,7 +102,7 @@ def _recorded_source_uid(ds: Dataset, kind: str, run_id: str) -> str:
 
 def _tracker_source_uid(ds: Dataset) -> str:
     """The identity that a tracker's work item gives the entry."""
-    (item,) = build_work_items(ds, ds.resolve_media_scope(None), kind="trex").items
+    (item,) = build_work_items(ds, ds.media_scope(None), kind="trex").items
     return item.source_uid
 
 

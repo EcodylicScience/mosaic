@@ -174,7 +174,9 @@ class TestCamerasRead:
         assert list(result.read) == ["A__one", "B__one"]
 
     def test_an_empty_scope_reads_nothing(self) -> None:
-        result = cameras_read([], "x", scoped=True)
+        empty: list[ResolvedScopeEntry] = []
+
+        result = cameras_read(empty, "x", scoped=True)
 
         assert (result.read, result.refused, result.skipped) == ({}, {}, ())
 
@@ -225,10 +227,10 @@ class TestTheRefusalsTravel:
         assert recorded["cameras"] == ["a", "b"]
         assert json.loads(str(second["error"]))["reason"] == "camera_absent"
 
-    def test_both_reasons_are_refusal_reasons(self) -> None:
+    def test_every_camera_reason_is_a_refusal_reason(self) -> None:
         members = RefusalReason.__value__.__args__
 
-        assert {"camera_required", "camera_absent"} <= set(members)
+        assert {"camera_required", "camera_absent", "camera_unknown"} <= set(members)
 
 
 def test_the_entry_that_sorts_first_owns_an_entry_key() -> None:

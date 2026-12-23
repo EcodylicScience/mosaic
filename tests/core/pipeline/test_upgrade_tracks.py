@@ -26,7 +26,7 @@ from mosaic.core.pipeline.tracks_index import read_tracks_index, write_tracks_ro
 from mosaic.core.pipeline.upgrade_tracks import upgrade_trex_tables
 from mosaic.core.pipeline.writers import write_parquet_atomic
 
-from tests.helpers import make_dataset
+from tests.helpers import make_dataset, record_variant_camera
 
 
 def _legacy_trex_table(
@@ -169,6 +169,22 @@ def test_the_upgraded_row_answers_tracklets_as_its_source_does(
     index = read_tracks_index(ds)
     row = index[index["run_id"] == report.target_variant].iloc[0]
     assert str(row["carries_tracklets"]) == cell
+
+
+def test_a_blank_source_cell_takes_the_camera_that_its_record_names(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "dataset", name="upgrade", save=False)
+    _ = _legacy_trex_table(
+        ds, "seq_a", cm_per_pixel=0.5, pixels=np.linspace(0.0, 10.0, 4)
+    )
+    record_variant_camera(ds, "convert-trex_npz.0.1-aaaaaaaaaa", "cam1")
+
+    report = upgrade_trex_tables(ds, apply=True)
+
+    index = read_tracks_index(ds)
+    row = index[index["run_id"] == report.target_variant].iloc[0]
+    assert str(row["camera"]) == "cam1"
 
 
 def test_a_table_without_a_calibration_is_refused_not_assumed(tmp_path: Path) -> None:

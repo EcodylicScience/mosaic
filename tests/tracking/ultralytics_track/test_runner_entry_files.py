@@ -672,7 +672,7 @@ def test_a_one_file_tracker_is_handed_each_divisions_export(
         for row in ds.read_media_index()
     ]
 
-    items = build_work_items(ds, ds.resolve_media_scope(entries), kind=kind).items
+    items = build_work_items(ds, ds.media_scope(entries), kind=kind).items
     handed = [resolve_tool_inputs(ds, item, kind=kind) for item in items]
 
     assert handed == [(export,) for export in exports]

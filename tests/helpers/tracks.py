@@ -38,6 +38,7 @@ from mosaic.core.pipeline.index_commit import (
 from mosaic.core.pipeline.raw_companions import CompanionRecord, companions_cell
 from mosaic.core.pipeline.rows_file import frame_cells
 from mosaic.core.pipeline.tracks_identity import (
+    write_tracks_variant,
     convert_variant_payload,
     converter_op,
     tracks_run_id,
@@ -2410,3 +2411,30 @@ def move_raw_composition(
         lambda _base: IndexBuild(frame, None),
         dataset_dir=ds.base_dir,
     )
+
+
+def record_variant_camera(dataset: Dataset, run_id: str, camera: str) -> None:
+    """Write the ``params.json`` of the variant *run_id*, naming *camera*.
+
+    An empty *camera* writes a record that names none, as a run with no camera
+    parameter does.
+    """
+    producer, version = run_id.split(".", 1)
+    _ = write_tracks_variant(
+        dataset.get_root("tracks"),
+        run_id,
+        producer,
+        version.rsplit("-", 1)[0],
+        {"camera": camera} if camera else {},
+    )
+
+
+def drop_camera_column(dataset: Dataset, root: str = "tracks") -> None:
+    """Rewrite the index of *root* without its ``camera`` column.
+
+    This is the index that a release without the column leaves behind when it
+    writes one.
+    """
+    path = dataset.get_root(root) / "index.csv"
+    frame = pd.read_csv(path, dtype=str, keep_default_na=False)
+    frame.drop(columns="camera").to_csv(path, index=False)

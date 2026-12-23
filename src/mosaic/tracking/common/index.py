@@ -125,7 +125,9 @@ class TrackerRunRowBase(RunIndexRowBase):
     """The camera that the run's params name, or ``""`` when they name none.
 
     Copied from the run's params at the write, as the tracks row of the entry copies
-    it. A blank cell is unknown and never a camera of its own.
+    it. A release without the column drops it when it writes the index, and the
+    inventory then reads the camera of that tracks row. A blank cell is unknown and
+    never a camera of its own.
     """
     output_digest: str = ""
     """The listing digest of the row's directory, each file's relative path and size.
@@ -294,11 +296,15 @@ def tracker_run_records(
         cameras_by_run: dict[str, set[str]] = {}
         finished_by_run: dict[str, str] = {}
         started_by_run: dict[str, str] = {}
+        cameras = reader.tracks_cameras(ds)
         for record in index_records(frame):
             run_id = record.get("run_id", "")
             entry = (record.get("group", ""), record.get("sequence", ""))
             rows_by_run.setdefault(run_id, set()).add(entry)
-            cameras_by_run.setdefault(run_id, set()).add(record.get("camera", ""))
+            # A blank cell reads the camera of the tracks row that the run wrote.
+            cameras_by_run.setdefault(run_id, set()).add(
+                record.get("camera", "") or cameras.of_producer_run(kind, run_id, entry)
+            )
             started_by_run.setdefault(run_id, record.get("started_at", ""))
             if record.get("finished_at", ""):
                 finished_by_run.setdefault(run_id, record.get("finished_at", ""))

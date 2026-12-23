@@ -1317,8 +1317,10 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
   fails it with `camera_absent`, and an unscoped run leaves it out. Each camera gives a
   run id and a tracks variant of its own, on its own frames, so name the variant that a
   feature reads with `tracks_run_id` (`--tracks-run-id`). The overlay, the crops,
-  `scale-to-cm` and `hidra` use the camera of the tracks. `preprocess` and
-  `extract-frames` write every camera
+  `scale-to-cm` and `hidra` use the camera of the tracks. The overlay and the crops
+  fail such an entry with `camera_unknown` when no single camera is known for its
+  coordinates, and the message says what to change. `preprocess` and `extract-frames`
+  write every camera
   (https://ecodylicscience.github.io/mosaic/concepts/tracks/#several-cameras).
 - TRex detects with YOLO unless `detect_type` says otherwise, and refuses that without
   a `detect_model`, a `train-pose` or `train-points` run id or weights path. State

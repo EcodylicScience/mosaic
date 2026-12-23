@@ -18,14 +18,12 @@ from pathlib import Path
 from typing import Protocol
 
 import pytest
-from mosaic_media import MediaProbeError
 
 import mosaic.tracking.litpose.dataset_runs as litpose_runs
 import mosaic.tracking.sleap.dataset_runs as sleap_runs
 import mosaic.tracking.trex.dataset_runs as trex_runs
 import mosaic.tracking.ultralytics_track.dataset_runs as ultralytics_runs
 from mosaic.core.dataset import Dataset
-from mosaic.core.entry import Entry
 from mosaic.core.pipeline.expected_entries import read_expected_entries
 from mosaic.core.pipeline.index_commit import forget_pending
 from mosaic.core.pipeline.ops import run_op
@@ -200,10 +198,7 @@ def unroutable(tmp_path: Path) -> Dataset:
 
 
 def test_the_work_items_name_the_entry_that_cannot_be_routed(mixed: Dataset) -> None:
-    unrouted: dict[Entry, MediaProbeError] = {}
-    scope = mixed.resolve_media_scope(None, errors=unrouted)
-
-    built = build_work_items(mixed, scope, kind="sleap", unrouted=unrouted)
+    built = build_work_items(mixed, mixed.media_scope(None), kind="sleap")
 
     assert [item.key for item in built.items] == ["vid1"]
     (failure,) = built.failures
@@ -292,10 +287,7 @@ def test_a_nameless_entry_that_cannot_be_routed_is_named_as_the_scope_names_it(
     write_media_index(
         ds, [MediaClip(sequence="", filename="clipA.mp4", rotation=90), "vid1"]
     )
-    unrouted: dict[Entry, MediaProbeError] = {}
-    scope = ds.resolve_media_scope(None, errors=unrouted)
-
-    built = build_work_items(ds, scope, kind="sleap", unrouted=unrouted)
+    built = build_work_items(ds, ds.media_scope(None), kind="sleap")
 
     (failure,) = built.failures
     assert (failure.group, failure.sequence) == ("", "clipA")

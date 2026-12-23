@@ -167,7 +167,7 @@ def test_work_items_read_each_index_once_for_their_scope(
     )
     for sequence in sequences:
         _ = add_media_variant(ds, _VARIANT, sequence)
-    scope = ds.resolve_media_scope(None)
+    scope = ds.media_scope(None)
     reads = count_index_reads(monkeypatch)
 
     built = build_work_items(ds, scope, kind="sleap", media=_VARIANT)
@@ -190,7 +190,7 @@ def test_entries_that_the_variant_lacks_are_named_in_one_read_of_the_media_index
             for sequence in sequences
         ],
     )
-    scope = ds.resolve_media_scope(None)
+    scope = ds.media_scope(None)
     reads = count_index_reads(monkeypatch)
 
     built = build_work_items(ds, scope, kind="sleap", media=_VARIANT)

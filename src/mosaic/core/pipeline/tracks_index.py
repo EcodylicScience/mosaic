@@ -157,6 +157,7 @@ __all__ = [
     "FrameAxisVerdict",
     "FrameTailShortfall",
     "AmbiguousTracksVariant",
+    "TracksCameras",
     "TailAllowance",
     "frame_axis_findings",
     "frame_axis_mismatches",
@@ -166,7 +167,6 @@ __all__ = [
     "index_tracks_variant",
     "legacy_view",
     "media_drift",
-    "read_camera",
     "read_first_frame",
     "read_frames_read",
     "read_ids_per_frame",
@@ -350,10 +350,11 @@ class TracksIndexRow(RunIndexRowBase):
     ``camera`` is the camera that the table was read at: the camera that a tracker's
     or an inference op's params name, copied from the variant's record
     (:func:`recorded_camera`), which owns it. An op that derives a variant from
-    another copies its source row's cell. Blank for a conversion, a pooled or fused
-    table, a run that named no camera and a row written before the column. A blank
-    cell is unknown and not a camera of its own. It is outside ``dedup_keys`` and
-    every composition.
+    another writes its source row's camera. Blank for a conversion, a pooled or fused
+    table, a run that named no camera and a row written before the column. A release
+    without the column also leaves it blank on the rows it writes, so
+    :class:`TracksCameras` reads it. It is outside ``dedup_keys`` and every
+    composition.
 
     ``appearance_abs_path`` is the root-relative path of the row's appearance
     table, the per-instance vectors that sit beside the tracks table. Blank for
@@ -1585,16 +1586,6 @@ def read_first_frame(row: CellRow) -> int | None:
     ):
         return None
     return 0
-
-
-def read_camera(row: CellRow) -> str:
-    """Return the camera that one row's table was read at, or ``""``.
-
-    The only reader of the cell, for an op that derives a variant from the table
-    and copies the camera onto its own row. A blank cell and a row written before
-    the column both read ``""``.
-    """
-    return text_cell(row.get(_CAMERA))
 
 
 def read_carries_tracklets(row: CellRow) -> bool | None:
@@ -3320,11 +3311,121 @@ def tracks_compositions(
     return {entry: "|".join(sorted(d)) for entry, d in per_entry.items()}
 
 
-def tracks_camera_names(ds: Dataset, variants: Iterable[str]) -> dict[Entry, set[str]]:
+class TracksCameras:
+    """The camera that each tracks row of one dataset was read at, for one pass.
+
+    A row names its camera in its ``camera`` cell. A release without the column
+    leaves it out when it writes the index, so a blank cell reads the camera that
+    the record of the row's variant names (:func:`recorded_camera`). The record of
+    a variant that was made from another names none, so a blank row of one reads
+    the camera of the row that it was made from. A row for which none of these
+    names a camera is of unknown camera.
+
+    An instance reads each record at most once and writes nothing.
+    """
+
+    def __init__(
+        self, ds: Dataset, sidecars: dict[Path, VariantSidecar | None] | None = None
+    ) -> None:
+        """Read the cameras of the tracks rows of *ds*.
+
+        Args:
+            ds: The dataset whose rows are asked about, its own and linked.
+            sidecars: The records already read, keyed by variant directory, which
+                the instances of one pass share.
+        """
+        self._ds = ds
+        self._sidecars: dict[Path, VariantSidecar | None] = (
+            {} if sidecars is None else sidecars
+        )
+        self._rows: dict[tuple[str, str, str], dict[str, str]] | None = None
+        self._runs: dict[tuple[str, str, str, str], dict[str, str]] | None = None
+
+    def sidecar(self, tracks_root: Path, variant: str) -> VariantSidecar | None:
+        """The record of *variant* under *tracks_root*, ``None`` if unreadable."""
+        directory = tracks_variant_root(tracks_root, variant)
+        if directory not in self._sidecars:
+            self._sidecars[directory] = read_tracks_variant(tracks_root, variant)
+        return self._sidecars[directory]
+
+    def recorded(self, variant: str) -> str:
+        """The camera that the record of *variant* names, or ``""``.
+
+        Read from the first dataset of the tracks lookup that holds a readable
+        record of the variant.
+        """
+        if not variant:
+            return ""
+        for linked in self._ds.lookup_order("tracks"):
+            sidecar = self.sidecar(linked.dataset.get_root("tracks"), variant)
+            if sidecar is not None:
+                return recorded_camera(sidecar)
+        return ""
+
+    def of(self, row: CellRow) -> str:
+        """The camera of the tracks *row*, or ``""`` when it is unknown."""
+        seen: set[str] = set()
+        while True:
+            variant = text_cell(row.get("run_id"))
+            if camera := text_cell(row.get(_CAMERA)) or self.recorded(variant):
+                return camera
+            seen.add(variant)
+            source = _source_variant(row)
+            if not source or source in seen:
+                return ""
+            entry = (text_cell(row.get("group")), text_cell(row.get("sequence")))
+            made_from = self._row(source, entry)
+            if made_from is None:
+                return self.recorded(source)
+            row = made_from
+
+    def of_producer_run(self, producer: str, run_id: str, entry: Entry) -> str:
+        """The camera of the row that the run *run_id* of *producer* wrote.
+
+        ``""`` when no row of *entry* names that run, or its camera is unknown.
+        """
+        if self._runs is None:
+            self._runs = {
+                (
+                    row["producer"],
+                    row["producer_run_id"],
+                    row["group"],
+                    row["sequence"],
+                ): row
+                for row in index_records(tracks_rows(self._ds))
+            }
+        row = self._runs.get((producer, run_id, *entry))
+        return "" if row is None else self.of(row)
+
+    def _row(self, variant: str, entry: Entry) -> dict[str, str] | None:
+        """The tracks row of *variant* and *entry*, from the index read once."""
+        if self._rows is None:
+            self._rows = {
+                (row["run_id"], row["group"], row["sequence"]): row
+                for row in index_records(tracks_rows(self._ds))
+            }
+        return self._rows.get((variant, *entry))
+
+
+def _source_variant(row: CellRow) -> str:
+    """The variant of the tracks table that *row*'s table was made from, or ``""``.
+
+    A row made from another records that table under ``tracks/<variant>/``.
+    """
+    if "tracks" not in text_cell(row.get("consumed_source_roots")).split(","):
+        return ""
+    source = text_cell(row.get("source_abs_path"))
+    return Path(source).parent.name if source else ""
+
+
+def tracks_camera_names(
+    ds: Dataset, variants: Iterable[str], cameras: TracksCameras | None = None
+) -> dict[Entry, set[str]]:
     """Per entry that has a row in *variants*, the cameras that those rows name.
 
-    A blank cell names no camera, so an entry whose rows are all blank maps to an
-    empty set.
+    Each row's camera is read by :class:`TracksCameras`, so an entry whose rows
+    are all of unknown camera maps to an empty set. *cameras* is the reader of the
+    caller's pass.
     """
     wanted = {variant for variant in variants if variant}
     if not wanted:
@@ -3332,13 +3433,12 @@ def tracks_camera_names(ds: Dataset, variants: Iterable[str]) -> dict[Entry, set
     index = tracks_rows(ds)
     if index.empty:
         return {}
+    reader = TracksCameras(ds) if cameras is None else cameras
     named: dict[Entry, set[str]] = {}
-    for row in index_records(index.loc[:, ["run_id", "group", "sequence", _CAMERA]]):
-        if row["run_id"] not in wanted:
-            continue
-        cameras = named.setdefault((row["group"], row["sequence"]), set())
-        if camera := read_camera(row):
-            cameras.add(camera)
+    for row in index_records(index[index["run_id"].isin(wanted)]):
+        held = named.setdefault((row["group"], row["sequence"]), set())
+        if camera := reader.of(row):
+            held.add(camera)
     return named
 
 

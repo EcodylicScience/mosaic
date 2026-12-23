@@ -66,7 +66,7 @@ from mosaic.core.pipeline.tracks_identity import (
     write_tracks_variant,
 )
 from mosaic.core.pipeline.tracks_index import (
-    read_camera,
+    TracksCameras,
     read_first_frame,
     read_frames_read,
     read_known_tail_loss,
@@ -786,6 +786,7 @@ class AssignIdentitiesOp(Op[AssignIdentitiesParams]):
         try:
             reading = _read_sources(ds, params, scope)
             scoped = reading.scoped
+            cameras = TracksCameras(ds)
             prototyped = _reference_prototypes(params.references, reading.sources)
 
             ctx.set_total(len(scoped))
@@ -832,6 +833,7 @@ class AssignIdentitiesOp(Op[AssignIdentitiesParams]):
                                 prototyped.found,
                                 params,
                                 built_from=built_from,
+                                camera=cameras.of(each.row),
                                 variant=variant,
                                 producer_run_id=identity.run_id,
                                 on_entry_rowed=ctx.entry_rowed,
@@ -868,6 +870,7 @@ class AssignIdentitiesOp(Op[AssignIdentitiesParams]):
         params: AssignIdentitiesParams,
         *,
         built_from: WrittenTable,
+        camera: str,
         variant: str,
         producer_run_id: str,
         on_entry_rowed: Callable[[str], None],
@@ -911,6 +914,6 @@ class AssignIdentitiesOp(Op[AssignIdentitiesParams]):
             first_frame=built_from.first_frame,
             consumed_composition=built_from.consumed_composition,
             carries_tracklets=True,
-            camera=read_camera(each.row),
+            camera=camera,
             output_digest=written_digest,
         )

@@ -430,8 +430,9 @@ def test_a_linked_blank_row_is_not_listed_as_unknown(tmp_path: Path) -> None:
 
 
 def test_an_own_row_shadows_a_linked_row_of_its_variant(tmp_path: Path) -> None:
+    """The record names no camera, so the own blank row hides the linked cell."""
     source, copy = _linked_pair(tmp_path)
-    run_id = _variant(source, "trex", ("g", "s"), camera="left")
+    run_id = _variant(source, "trex", ("g", "s"), row_camera="left")
     add_tracks_table(copy, run_id, track_table("g", "s"))
 
     assert _cameras(inventory(copy)) == [("g", "s", "left"), ("g", "s", "right")]
@@ -533,6 +534,16 @@ def _count[**P, T](
 
 
 def _counted_reads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Record the index and media reads, and the record reads of the cameras.
+
+    The media drift of a variant reads its record too, and is left out.
+    """
+
+    def no_drift(ds: Dataset, rows: object) -> tuple[tuple[str, str], ...]:
+        del ds, rows
+        return ()
+
+    monkeypatch.setattr(scan_module, "media_drift", no_drift)
     calls: list[str] = []
     _count(
         monkeypatch,
@@ -546,7 +557,7 @@ def _counted_reads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     _count(
         monkeypatch,
         calls,
-        cameras_module,
+        tracks_index_module,
         "read_tracks_variant",
         read_tracks_variant,
     )
@@ -572,16 +583,21 @@ def test_one_read_of_each_index_serves_the_records_and_both_summaries(
 
 
 @pytest.mark.parametrize("cameras", [("",), ("left", "right")])
-def test_no_record_is_read_without_a_blank_row_that_may_be_resolved(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cameras: tuple[str, ...]
+@pytest.mark.parametrize(("row_camera", "reads"), [("left", 0), ("", 1)])
+def test_a_record_is_read_once_and_only_for_a_blank_row(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cameras: tuple[str, ...],
+    row_camera: str,
+    reads: int,
 ) -> None:
     ds = _dataset(tmp_path, ("g", "s", cameras))
-    _ = _variant(ds, "trex", ("g", "s"))
+    _ = _variant(ds, "trex", ("g", "s"), row_camera=row_camera)
     calls = _counted_reads(monkeypatch)
 
-    _ = inventory(ds)
+    _ = inventory(ds, kinds=["tracks-variant"])
 
-    assert "read_tracks_variant" not in calls
+    assert calls.count("read_tracks_variant") == reads
 
 
 def test_the_summaries_write_nothing(tmp_path: Path) -> None:

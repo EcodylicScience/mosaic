@@ -16,7 +16,9 @@ With ``camera`` unset a run reads an entry's only camera, whatever its value, an
 refuses an entry of several with :class:`CameraRequired`. With ``camera`` set it
 reads that camera, and refuses an entry that lacks it with :class:`CameraAbsent`
 when the run's scope names the entry. An unscoped run covers the entries that hold
-the camera and skips the rest.
+the camera and skips the rest. A run chooses the camera from every camera that the
+index lists and then routes that one (:func:`route_cameras_read`), so another camera
+whose media cannot be routed neither blocks nor fails it.
 
 Two entries of the media index can share an entry key, and their outputs one path,
 as ``(a, b__c)`` and ``(a__b, c)`` do, or a nameless entry whose file is ``b.mp4``
@@ -31,7 +33,9 @@ path from two entries.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol
+
+from mosaic_media import MediaProbeError
 
 from mosaic.core.helpers import is_nameless_entry, make_entry_key
 from mosaic.core.pipeline.refusal import Refusal
@@ -40,9 +44,7 @@ from mosaic.core.pipeline.run_commands import MANIFEST_PLACEHOLDER
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
 
-    from mosaic_media import MediaProbeError
-
-    from mosaic.core.dataset import Dataset, ResolvedScopeEntry
+    from mosaic.core.dataset import Dataset, MediaScope, ResolvedScopeEntry, ScopeCamera
     from mosaic.core.entry import Entry
     from mosaic.core.pipeline.refusal import RefusalReason
 
@@ -51,14 +53,18 @@ __all__ = [
     "CameraRequired",
     "CameraUnknown",
     "CamerasRead",
+    "CamerasRouted",
+    "NamesCamera",
     "ResolvedEntryMedia",
     "camera_of_coordinates",
     "camera_read",
     "cameras_read",
     "entry_key_owners",
     "resolve_entry_media",
+    "route_cameras_read",
     "shared_key_error",
     "unheld_camera_clause",
+    "unlisted_entry_error",
 ]
 
 type ResolvedEntryMedia = list[ResolvedScopeEntry] | FileNotFoundError | MediaProbeError
@@ -72,7 +78,8 @@ class _CameraRefused(Refusal):
         group: The entry's group.
         sequence: The entry's sequence.
         cameras: The entry's cameras, sorted.
-        camera: The camera the run asked for, ``""`` when it asked for none.
+        camera: The camera that the entry lacks, ``""`` when the refusal is not of an
+            absent camera.
     """
 
     def __init__(
@@ -166,13 +173,14 @@ class CameraUnknown(_CameraRefused):
         else:
             rest = (
                 f"no camera is known for the coordinates that {reader} reads: a "
-                "tracks row or a run behind them records none. Run `mosaic "
+                "tracks row or a run behind them records none, and no variant "
+                "record names one. Run `mosaic "
                 f"reconcile -m {MANIFEST_PLACEHOLDER} --apply`, or track the entry "
                 "again with the camera parameter set and read those tracks"
             )
         super().__init__(
             head + rest,
-            reason="camera_required",
+            reason="camera_unknown",
             group=group,
             sequence=sequence,
             cameras=names,
@@ -180,8 +188,27 @@ class CameraUnknown(_CameraRefused):
         )
 
 
+class NamesCamera(Protocol):
+    """One camera of a media scope, routed or not."""
+
+    @property
+    def group(self) -> str:
+        """The entry's group."""
+        ...
+
+    @property
+    def sequence(self) -> str:
+        """The sequence that the media scope reports."""
+        ...
+
+    @property
+    def camera(self) -> str:
+        """The camera, ``""`` for single-camera media."""
+        ...
+
+
 @dataclass(frozen=True)
-class CamerasRead:
+class CamerasRead[C: NamesCamera]:
     """What :func:`cameras_read` decided for each entry key of a scope.
 
     Each key is one ``make_entry_key(group, sequence)``, in the order its first
@@ -194,8 +221,30 @@ class CamerasRead:
             camera it names.
     """
 
-    read: dict[str, ResolvedScopeEntry]
+    read: dict[str, C]
     refused: dict[str, CameraRequired | CameraAbsent]
+    skipped: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class CamerasRouted:
+    """What :func:`route_cameras_read` decided, with the camera read routed.
+
+    Each key is as in :class:`CamerasRead`.
+
+    Attributes:
+        read: The routed camera read of each key that has one.
+        unrouted: The error of each key whose camera read cannot be routed.
+        refused: The refusal of each key that has no camera to read.
+        named: The camera that names each key of the three: the camera read, and
+            of a refused key its first.
+        skipped: As :attr:`CamerasRead.skipped`.
+    """
+
+    read: dict[str, ResolvedScopeEntry]
+    unrouted: dict[str, MediaProbeError]
+    refused: dict[str, CameraRequired | CameraAbsent]
+    named: dict[str, ScopeCamera]
     skipped: tuple[str, ...]
 
 
@@ -232,16 +281,16 @@ def shared_key_error(entry: Entry, key: str, owner: Entry) -> FileNotFoundError:
     return FileNotFoundError(message)
 
 
-def camera_read(
-    cameras: Sequence[ResolvedScopeEntry], camera: str
-) -> ResolvedScopeEntry | CameraRequired | CameraAbsent:
+def camera_read[C: NamesCamera](
+    cameras: Sequence[C], camera: str
+) -> C | CameraRequired | CameraAbsent:
     """Return the camera that a run reads of one entry, or the refusal that says why.
 
     With *camera* unset the entry's only camera is read, whatever its value. With
     *camera* set that camera is read.
 
     Args:
-        cameras: The entry's resolved cameras, one entry key's worth, not empty.
+        cameras: The entry's cameras, one entry key's worth, not empty.
         camera: The ``camera`` parameter of the run, ``""`` when unset.
 
     Returns:
@@ -316,12 +365,12 @@ def camera_of_coordinates(
     return asked
 
 
-def cameras_read(
-    scope: Iterable[ResolvedScopeEntry],
+def cameras_read[C: NamesCamera](
+    scope: Iterable[C],
     camera: str,
     *,
     scoped: bool,
-) -> CamerasRead:
+) -> CamerasRead[C]:
     """Return the camera that a run reads of each entry key of *scope*.
 
     The cameras group under ``make_entry_key(group, sequence)`` of the resolved
@@ -329,7 +378,7 @@ def cameras_read(
     Those cameras stay separate keys, each read as an entry of one camera.
 
     Args:
-        scope: What ``Dataset.resolve_media_scope`` returned.
+        scope: The cameras of a media scope, routed or not.
         camera: The ``camera`` parameter of the run, ``""`` when unset.
         scoped: Whether the run's scope names its entries. An unscoped run with
             *camera* set skips an entry that lacks the camera, and a scoped run
@@ -338,7 +387,7 @@ def cameras_read(
     Returns:
         The camera read, the refusal, or the skip of each entry key.
     """
-    read: dict[str, ResolvedScopeEntry] = {}
+    read: dict[str, C] = {}
     refused: dict[str, CameraRequired | CameraAbsent] = {}
     skipped: list[str] = []
     for entry, cameras in _cameras_by_entry(scope).items():
@@ -353,22 +402,58 @@ def cameras_read(
     return CamerasRead(read=read, refused=refused, skipped=tuple(skipped))
 
 
+def route_cameras_read(
+    scope: MediaScope, camera: str, *, scoped: bool
+) -> CamerasRouted:
+    """Choose the camera that a run reads of each entry key, then route that one.
+
+    The choice is made from every camera that the index lists, so a camera that
+    cannot be routed changes neither which camera is read nor which entries are
+    refused, and fails only the run that reads it.
+
+    Args:
+        scope: What ``Dataset.media_scope`` returned.
+        camera: The ``camera`` parameter of the run, ``""`` when unset.
+        scoped: Whether the run's scope names its entries.
+    """
+    decided = cameras_read(scope.cameras, camera, scoped=scoped)
+    named = dict(decided.read)
+    for item in scope.cameras:
+        key = make_entry_key(item.group, item.sequence)
+        if key in decided.refused:
+            _ = named.setdefault(key, item)
+    read: dict[str, ResolvedScopeEntry] = {}
+    unrouted: dict[str, MediaProbeError] = {}
+    for key, chosen in decided.read.items():
+        try:
+            read[key] = scope.route(chosen)
+        except MediaProbeError as exc:
+            unrouted[key] = exc
+    return CamerasRouted(read, unrouted, decided.refused, named, decided.skipped)
+
+
+def unlisted_entry_error(entry: Entry) -> FileNotFoundError:
+    """Return the error of *entry*, for which the media index lists no media."""
+    message = f"{make_entry_key(*entry)}: the media index does not list it"
+    return FileNotFoundError(message)
+
+
 def unheld_camera_clause(
-    scope: Iterable[ResolvedScopeEntry], camera: str, decided: CamerasRead
+    scope: Iterable[NamesCamera], camera: str, decided: CamerasRouted
 ) -> str:
     """Return what a run that skips every entry for lack of *camera* says of it.
 
     Args:
         scope: What *decided* was read from, every entry of an unscoped run.
         camera: The ``camera`` parameter of the run.
-        decided: What :func:`cameras_read` decided.
+        decided: What :func:`route_cameras_read` decided.
 
     Returns:
         A clause that follows "No media entries match the given scope" and names
         *camera* and the cameras of *scope*, or ``""`` when the run reads an entry
         or skips none.
     """
-    if decided.read or not decided.skipped:
+    if decided.read or decided.unrouted or not decided.skipped:
         return ""
     names = _listed(sorted({media.camera for media in scope}))
     return f": no entry holds camera {camera!r}, and the indexed cameras are {names}"
@@ -432,16 +517,15 @@ def resolve_entry_media(
         elif entry in failed:
             resolved[entry] = failed[entry]
         else:
-            message = f"{make_entry_key(*entry)}: the media index does not list it"
-            resolved[entry] = FileNotFoundError(message)
+            resolved[entry] = unlisted_entry_error(entry)
     return resolved
 
 
-def _cameras_by_entry(
-    scope: Iterable[ResolvedScopeEntry],
-) -> dict[Entry, list[ResolvedScopeEntry]]:
-    """Group a resolved scope's cameras under their ``(group, sequence)`` label."""
-    cameras: dict[Entry, list[ResolvedScopeEntry]] = {}
+def _cameras_by_entry[C: NamesCamera](
+    scope: Iterable[C],
+) -> dict[Entry, list[C]]:
+    """Group a scope's cameras under their ``(group, sequence)`` label."""
+    cameras: dict[Entry, list[C]] = {}
     for media in scope:
         cameras.setdefault((media.group, media.sequence), []).append(media)
     return cameras

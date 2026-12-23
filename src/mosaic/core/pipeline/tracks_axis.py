@@ -79,7 +79,12 @@ from mosaic.core.track_converter import (
 )
 
 if TYPE_CHECKING:
-    from mosaic.core.dataset import Dataset, ResolvedScopeEntry
+    from mosaic.core.dataset import (
+        Dataset,
+        MediaScope,
+        ResolvedScopeEntry,
+        ScopeCamera,
+    )
     from mosaic.core.entry import Entry
 
 __all__ = [
@@ -150,7 +155,8 @@ class BackfillReads:
         self._entries: Final = tuple(dict.fromkeys(entries))
         self._compositions: Mapping[Entry, str] | None = None
         self._scope_read = False
-        self._scope: Mapping[Entry, tuple[ResolvedScopeEntry, ...]] | None = None
+        self._scope: MediaScope | None = None
+        self._cameras: dict[Entry, list[ScopeCamera]] | None = None
         self._sidecars: Final[dict[str, VariantSidecar | None]] = {}
         self._lookups: Final[dict[str, VariantLookup]] = {}
 
@@ -165,25 +171,41 @@ class BackfillReads:
             consumed_media, self._current_compositions().get(entry, "")
         )
 
-    def scope(self, entry: Entry) -> tuple[ResolvedScopeEntry, ...] | None:
-        """*entry*'s media, one item for each camera, or ``None`` without a media index.
+    def camera(
+        self, entry: Entry, camera: str
+    ) -> ResolvedScopeEntry | CameraRequired | CameraAbsent | None:
+        """The media of the one camera of *entry* that a run reading *camera* read.
 
-        An entry whose media cannot be routed has no items.
+        Only that camera is routed (:func:`~mosaic.core.pipeline.entry_cameras.camera_read`).
+
+        Returns:
+            The camera, or the refusal when the entry has no such camera.
+            ``None`` without a media index, without media of the entry, or when
+            the camera cannot be routed.
         """
         if not self._scope_read:
             self._scope_read = True
             try:
-                resolved = self._ds.resolve_media_scope(self._entries, errors={})
+                self._scope = self._ds.media_scope(self._entries)
             except FileNotFoundError:
-                resolved = None
-            if resolved is not None:
-                by_entry: dict[Entry, list[ResolvedScopeEntry]] = {}
-                for item in resolved:
-                    by_entry.setdefault((item.group, item.sequence), []).append(item)
-                self._scope = {key: tuple(items) for key, items in by_entry.items()}
+                self._scope = None
         if self._scope is None:
             return None
-        return self._scope.get(entry, ())
+        if self._cameras is None:
+            self._cameras = {}
+            for item in self._scope.cameras:
+                label = (item.group, item.sequence)
+                self._cameras.setdefault(label, []).append(item)
+        cameras = self._cameras.get(entry)
+        if not cameras:
+            return None
+        chosen = camera_read(cameras, camera)
+        if isinstance(chosen, (CameraRequired, CameraAbsent)):
+            return chosen
+        try:
+            return self._scope.route(chosen)
+        except MediaProbeError:
+            return None
 
     def sidecar(self, variant: str) -> VariantSidecar | None:
         """The record of tracks variant *variant*, or ``None`` when it has none."""
@@ -258,13 +280,10 @@ def recorded_media_frames(
     entry_key = (group, sequence)
     if reads.media_changed(entry_key, consumed_media):
         return "not-established"
-    scope = reads.scope(entry_key)
-    if not scope:
-        return "not-established"
     # The camera the run named, or the only one the entry holds. A record that
     # names none on an entry of several does not say which was read.
-    entry = camera_read(scope, recorded_camera(sidecar))
-    if isinstance(entry, (CameraRequired, CameraAbsent)):
+    entry = reads.camera(entry_key, recorded_camera(sidecar))
+    if entry is None or isinstance(entry, (CameraRequired, CameraAbsent)):
         return "not-established"
     media = recorded_media(sidecar)
     # The axis is read for its length alone, which counts the sequence's media
