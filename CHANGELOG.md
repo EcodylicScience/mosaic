@@ -8,6 +8,28 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: a wait finds files that network storage keeps hidden
+
+No run id, recipe hash, entry name, index column, record format or golden line moves.
+The visibility limit, the refusals and their codes are unchanged.
+
+- Fixed: on an NFS mount that two servers serve, a new file can stay hidden from another
+  machine until its folder changes. A commit could then refuse with `rows_not_visible`,
+  or a following job with `parent_uncommitted`, although the file was there. A command
+  that writes a dataset now creates and removes a temporary file in the folders it waits
+  on, first after 120 seconds, or half the visibility limit when that is sooner.
+- Fixed: a commit placed long after its jobs ended does this once at its start. It no
+  longer reads a hidden rows file as missing, which raised `RowsFileCorrupt` or finished
+  without the rows of a killed job. A commit of one job that was killed now also lists
+  the entries it did not reach when the record of its expected entries was hidden.
+- Changed: a `mosaic runs commit --expect-tasks` that has rows to commit takes at least
+  15 seconds at the default limit. A `mosaic runs commit` of one job that has no record of
+  expected entries also waits up to 15 seconds before it goes on. A late commit can wait
+  up to 15 seconds longer before it gives up on the missing rows file of a job that has
+  ended. A job that commits its own rows as it ends does not wait.
+- Unchanged: read-only commands, dry runs and `mosaic pipeline input-size` do not write.
+  Folders outside the dataset's directory are left alone.
+
 ## Unreleased: an edge fill limit of 0 fills nothing
 
 No run id, recipe hash, entry name, index column or golden line moves.

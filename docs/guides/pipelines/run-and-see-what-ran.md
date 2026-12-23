@@ -334,7 +334,7 @@ run (`state`), and its children pin that run. `declined` means the step passed t
 checks and was left unwritten, because an attempt would compute or refuse it or the step
 already has a run-log. `not_attempted` means the step has entries to compute, its inputs
 are not ready or it is an op. For either outcome, `reason` names the cause and the
-scheduler runs the step. `settle` does not compute and writes nothing unless it settles.
+scheduler runs the step. `settle` does not compute and leaves no file unless it settles.
 Do not call it for a step that runs with `--overwrite`. `mosaic --version` prints the
 installed release. A scheduler can check it before calling `settle`.
 

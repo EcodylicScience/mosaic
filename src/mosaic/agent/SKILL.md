@@ -2209,6 +2209,12 @@ project directory, or `mosaic agent install --desktop` for Claude Desktop
   and boot or its run-log is closed, else after the holder's liveness window.
   It skips the entry as `held_by` only past that window plus the visibility
   limit, and skips at once an entry that a job of another batch holds.
+- **A file that stays not visible**: on some network storage, such as an NFS
+  mount that two servers serve, a new file stays hidden until its folder
+  changes, and a longer visibility limit does not help. A job or a commit
+  repairs this while it waits. A read-only verb or a dry run cannot. Propose
+  creating and removing any file in that file's folder, which the user runs,
+  then run the verb again.
 - **A file that holds an older generation**: a job that plans waits for the
   newer version, up to the visibility limit, then refuses `parent_uncommitted`
   with the state `regressed` (a sizing verb, `index_unverified`), or raises

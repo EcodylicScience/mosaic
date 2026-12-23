@@ -422,6 +422,19 @@ seconds unless `MOSAIC_VISIBILITY_LIMIT_SECONDS` sets another. Set it from the l
 site shows. Past the limit a commit or a following job refuses, and the same command run
 again continues.
 
+On some network storage, such as an NFS mount that two servers serve, a new file can
+stay hidden from a machine until its folder changes, and a longer limit does not help. A
+command that writes the dataset, such as a job, `mosaic runs commit` or `mosaic
+reconcile --apply`, repairs this itself: while it waits, it creates and removes a
+temporary file in the folders it reads. A `mosaic runs commit --expect-tasks` that has
+rows to commit therefore takes at least 15 seconds at the default limit, and so
+does one of a single job that recorded no expected entries. A read-only command, a dry
+run and `mosaic pipeline input-size` do not write, and cannot repair it. When one of them
+reports that a file is not visible, create and remove any file in that file's folder, on
+a machine that mounts the dataset, then run the command again. If the folder itself is
+missing, use its parent. Folders outside the dataset's directory, such as those of a
+linked dataset, need the same step, also for a job.
+
 What a commit reports. Once every attempt of the batch is committed, it judges each
 entry of the batch's record (above) in every index the batch writes. An entry is
 accounted for by a committed row, by a failure an attempt recorded (`entry_error`), or

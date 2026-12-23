@@ -327,6 +327,46 @@ are in `graph/AGENTS.md`.
   dataset that has seen one attempt-mode commit has tracked indexes and every writer of
   them, shared mode included, commits generations
   (`tests/core/pipeline/test_generation_fence.py`).
+- **A wait changes directories only for a writer.** On an NFS mount served by two
+  servers, a file written through one can stay unseen through the other until its
+  directory changes, past any limit. Inside `directory_changes_allowed(base_dir)`,
+  `wait_until` creates and removes a `.visibility-*.tmp` file (`change_directories`) in
+  `directories` and in those `also_changed` returns, first after 120 s or half the limit
+  when that is sooner, and again at that interval. A limit of 0 disables the changes. A
+  caller whose look refreshes directories itself names them in `also_changed`. A
+  directory that this host does not see is changed in its nearest existing parent. The
+  wait does not create directories, and a refused change does not fail it. Changes stay
+  at or below `base_dir`, which excludes a linked dataset. The permission is off by
+  default. A new writer that waits outside an attempt enters
+  `directory_changes_allowed(base_dir)`. A reader does not: read-only verbs, dry runs
+  and sizing calls, `step_input_size` and its parent waits included, must not write.
+  These enter it: a tracked attempt (`job_context`, and `run_op` for the scope and
+  target it reads before the attempt opens), the commit (`commit_batch`,
+  `commit_tasks`), an index write or repair through the fence (`generations._settled`),
+  the re-read of an expected-entries record whose name is taken, the waits of a pipeline
+  step before its attempt opens (`graph/step.py`, which includes the call of `pipeline
+  settle` that records a step), the body of `mosaic run`, and
+  `Dataset.reconcile(apply=True)`. A thread started inside the context and a pool worker
+  do not have it. Code that empties a run root unlinks with `missing_ok=True`, because a
+  waiter may remove its file under it (`tests/core/pipeline/test_visibility.py`,
+  `test_verified_view.py`,
+  `test_view_sidecars.py`, `graph/test_parent_commits.py`, `test_claim_liveness.py`,
+  `tests/cli/test_cli_read_only.py`; the hidden file is `hidden_until_changed` in
+  `tests/helpers/shared_fs.py`, checked by `tests/meta/test_shared_fs.py`).
+- **A commit placed late changes the batch's directories before it accepts a loss.** A
+  commit of attempts other than its own changes `.mosaic/rows/<batch>/` and the run-log
+  directory once at its start. A change settles after 15 s, or a quarter of the limit
+  when that is sooner. When a look first finds an attempt's deadline passed, the attempt
+  is held until the latest change at that moment has settled. Later changes do not move
+  the hold, so slow looks cannot postpone a commit without end. During the hold the
+  commit does not take a rows file that is missing, short or without a reported count.
+  A process dead on this host is still taken at once. `commit_tasks` does not resolve the
+  tasks of an array before the opening change has settled, which lets it see a hidden
+  rerun of a failed task. A batch of one with no record is taken to have none only from
+  a look that began once the opening change had settled, so it can wait up to 15 s for
+  a hidden record. A record that is found ends the wait at once. A limit of 0 skips the
+  change and the hold
+  (`tests/core/pipeline/test_commit_wait.py`, `test_commit_tasks.py`).
 - **A shared-mode index on a network mount is tracked at its first write.**
   `_dataset_of_shared_index` (`index_commit.py`) tracks an untracked index when
   `_mount_is_shared` reads the mount of its directory (`mount_of`) as any type
