@@ -376,6 +376,9 @@ def param_rows(
             rows.append(
                 ParamRow(
                     path=path,
+                    descriptive_name=str(
+                        spec.get("x-mosaic-descriptive-name", "") or ""
+                    ),
                     type=(
                         _result_type(spec, models)
                         if is_result

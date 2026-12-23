@@ -47,8 +47,10 @@ from mosaic.core.pipeline.graph import (
     QUARANTINE_AFTER,
     CoverageShortfall,
     FileFailureStore,
+    ParamRow,
     RequestStatusWire,
     Recipe,
+    StepTypeDetail,
     ValidationReport,
     catalog_index,
     load_request,
@@ -843,7 +845,8 @@ def test_a_listing_of_every_step_type_stays_under_five_thousand_characters(
     assert len(every.model_dump_json()) < 5000
 
 
-def test_every_step_type_detail_stays_under_its_budget(backend: LocalBackend) -> None:
+def _every_step_type_detail(backend: LocalBackend) -> list[StepTypeDetail]:
+    """Every step type of the catalog, described by name."""
     every = _call(backend, "describe_step_types", StepTypes, limit=100)
     names = _listed(every)
     while every.next_cursor is not None:
@@ -852,20 +855,48 @@ def test_every_step_type_detail_stays_under_its_budget(backend: LocalBackend) ->
         )
         names.extend(_listed(every))
 
-    over = {
-        name: size
+    assert len(names) > 50
+    return [
+        _call(backend, "describe_step_types", StepTypes, names=[name]).details[0]
         for name in names
-        if (
-            size := len(
-                _call(backend, "describe_step_types", StepTypes, names=[name])
-                .details[0]
-                .model_dump_json()
-            )
-        )
-        > MAX_STEP_TYPE_DETAIL_CHARS
+    ]
+
+
+def _over_budget(details: list[StepTypeDetail]) -> dict[str, int]:
+    """The size of each detail that is over the budget, by step type."""
+    return {
+        detail.name: size
+        for detail in details
+        if (size := len(detail.model_dump_json())) > MAX_STEP_TYPE_DETAIL_CHARS
     }
 
-    assert len(names) > 50
+
+def test_every_step_type_detail_stays_under_its_budget(backend: LocalBackend) -> None:
+    over = _over_budget(_every_step_type_detail(backend))
+
+    assert not over, f"step types over {MAX_STEP_TYPE_DETAIL_CHARS} characters: {over}"
+
+
+def test_every_detail_stays_under_its_budget_with_the_longest_names(
+    backend: LocalBackend,
+) -> None:
+    longest = "x" * 40
+    labeled = [
+        detail.model_copy(
+            update={
+                "params": tuple(
+                    ParamRow.model_validate(
+                        {**row.model_dump(), "descriptive_name": longest}
+                    )
+                    for row in detail.params
+                )
+            }
+        )
+        for detail in _every_step_type_detail(backend)
+    ]
+
+    over = _over_budget(labeled)
+
     assert not over, f"step types over {MAX_STEP_TYPE_DETAIL_CHARS} characters: {over}"
 
 

@@ -370,13 +370,15 @@ def _is_unset(value: object) -> bool:
 class ParamRow(GraphModel):
     """One params field of a step type, as a table row.
 
-    A dump leaves out ``required``, ``constructed``, ``constraints`` and
-    ``reference`` when they are false, empty or ``None``, so a row without one
-    reads as that.
+    A dump leaves out ``descriptive_name``, ``required``, ``constructed``,
+    ``constraints`` and ``reference`` when they are false, empty or ``None``, so a
+    row without one reads as that.
 
     Attributes:
         path: The field's name, dotted through the models that hold it:
             ``fit.perplexity``.
+        descriptive_name: The label a person reads in place of the field's name,
+            empty for a field without one.
         type: Its type, written out: ``integer | null``, ``list of string``, or
             the model a list or union of models holds.
         required: Whether a recipe must set it.
@@ -391,6 +393,7 @@ class ParamRow(GraphModel):
     """
 
     path: str
+    descriptive_name: str = Field(default="", exclude_if=_is_unset)
     type: str
     required: bool = Field(default=False, exclude_if=_is_unset)
     constructed: bool = Field(default=False, exclude_if=_is_unset)

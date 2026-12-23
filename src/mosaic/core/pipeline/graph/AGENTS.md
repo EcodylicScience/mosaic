@@ -961,8 +961,10 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
 - `step_type_detail` extends an index row with one `ParamRow` per wired params
   field, nested models as dotted paths, and gives the compacted schema only under
   `detail="schema"`. Unwired fields stay in that schema and on the reference pages.
-  The CLI and the MCP print it, and mosaic-api reads `CatalogEntry` and
-  `EditorCatalog`, which it leaves unchanged (`test_pipeline_step_type_detail.py`).
+  A row carries its field's descriptive name, read off the schema key, and leaves it
+  out of a dump when there is none. The CLI and the MCP print the detail, and
+  mosaic-api reads `CatalogEntry` and `EditorCatalog`, which `step_type_detail` leaves
+  unchanged (`test_pipeline_step_type_detail.py`).
 - `param_table.py` reads rows off a JSON Schema with the standard library only,
   because `agent/mcp/spec.py` imports its schema walker. The docs generator
   renders its parameter tables with the same helpers and Markdown markup, so a

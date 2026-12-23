@@ -121,8 +121,9 @@ speed: Annotated[
 
 Write two to five words in sentence case, at most 40 characters, without the unit or a
 closing period. A client shows the field's name for an unlabeled field or where it does
-not support the key. The parameter tables of `mosaic features describe` and of the MCP
-server list field names.
+not support the key. The parameter table of `mosaic features describe` adds a `name`
+column when a field has a label, and a param row of the MCP server then has a
+`descriptive_name`.
 
 `focus_parameters` names the top-level fields that a person sets first, at most five, in
 the order to show them. A name that the class does not have is left out of the schema

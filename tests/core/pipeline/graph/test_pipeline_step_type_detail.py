@@ -289,6 +289,31 @@ def test_the_rows_leave_out_an_unwired_field_and_the_rows_of_its_model() -> None
     assert properties["inert"]["x-mosaic-unwired"] == "nothing reads it"
 
 
+class _LabeledInner(DeclaredModel):
+    depth: Annotated[int, Declared("how deep", descriptive_name="Inner depth")] = 1
+    width: Annotated[int, Declared("how wide")] = 1
+
+
+class _Labeled(Params):
+    size: Annotated[int, Declared("how large", descriptive_name="Sample size")] = 1
+    plain: Annotated[int, Declared("no label")] = 1
+    inner: Annotated[_LabeledInner, Declared("a nested model")] = _LabeledInner()
+
+
+def test_a_row_carries_its_field_s_descriptive_name_nested_ones_included() -> None:
+    rows = {row.path: row for row in param_rows(_Labeled.model_json_schema())}
+
+    assert {path: row.descriptive_name for path, row in rows.items()} == {
+        "size": "Sample size",
+        "plain": "",
+        "inner": "",
+        "inner.depth": "Inner depth",
+        "inner.width": "",
+    }
+    assert rows["size"].model_dump()["descriptive_name"] == "Sample size"
+    assert "descriptive_name" not in rows["plain"].model_dump()
+
+
 def test_the_reference_text_of_an_unwired_field_keeps_its_note() -> None:
     schema = _WithUnwired.model_json_schema()
 

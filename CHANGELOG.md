@@ -60,6 +60,12 @@ No run id, recipe hash, entry name, index column or golden line moves.
   without `ClassVar`, with a `params_metadata` finding.
 - Changed: a parameter table of the reference pages has a "Name" column where one of its
   fields has a label, and a model's focus list is named above its table.
+- Added: a param row of `describe_step_types` and of `mosaic features describe --json`
+  has a `descriptive_name` where its field has a label. The table of
+  `mosaic features describe` and `mosaic pipeline catalog <name>` adds a `name` column
+  when a row has one.
+- Changed: `MAX_STEP_TYPE_DETAIL_CHARS`, the most characters of one step type's detail,
+  is 17,000 instead of 16,000.
 
 ## Unreleased: media index scopes that list files, and a reorder that touches only a sequence's own files
 

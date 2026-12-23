@@ -70,7 +70,8 @@ def render_step_type_detail(detail: StepTypeDetail) -> None:
     """Print a step type's facts, a table of its params, and any schema.
 
     A default reads ``required`` for a field a recipe must set and
-    ``constructed`` for one whose default the model builds.
+    ``constructed`` for one whose default the model builds. The table has a
+    ``name`` column when a param has a descriptive name.
     """
     facts: dict[str, object] = {}
     for key in _STEP_TYPE_HEADER:
@@ -86,10 +87,14 @@ def render_step_type_detail(detail: StepTypeDetail) -> None:
     if not detail.params:
         typer.echo("No params.")
     else:
+        columns = ["path", "type", "default", "constraints", "description"]
+        if any(row.descriptive_name for row in detail.params):
+            columns.insert(1, "name")
         render_table(
             [
                 {
                     "path": row.path,
+                    "name": row.descriptive_name,
                     "type": row.type,
                     "default": (
                         "required"
@@ -103,7 +108,7 @@ def render_step_type_detail(detail: StepTypeDetail) -> None:
                 }
                 for row in detail.params
             ],
-            ["path", "type", "default", "constraints", "description"],
+            columns,
         )
     if detail.params_schema is not None:
         typer.echo("")

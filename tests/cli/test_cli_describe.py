@@ -1,4 +1,8 @@
-"""``mosaic describe``: a dataset's manifest fields, counts, track schemas and frame rates."""
+"""``mosaic describe``: a dataset's manifest fields, counts, track schemas and frame rates.
+
+Also the params table of ``mosaic features describe``, which shows a ``name`` column
+for the descriptive names when a field of the step type has one.
+"""
 
 from __future__ import annotations
 
@@ -16,8 +20,11 @@ from mosaic.core.selections import save_selection
 from mosaic.tracking import dataset_inventory
 from tests.helpers import (
     DIVISION_CREATED_UTC,
+    MINIMAL_NAME,
+    MINIMAL_SOURCE,
     MediaClip,
     add_tracks_variant,
+    defined_dataset,
     invoke_ok,
     make_dataset,
     store_dataset,
@@ -27,6 +34,26 @@ from tests.helpers import (
 )
 
 VARIANT = "convert-trex.0.2-1111111111"
+LABELED_SOURCE = (
+    MINIMAL_SOURCE.replace(
+        "from pathlib import Path\n",
+        "from pathlib import Path\nfrom typing import Annotated\n",
+    )
+    .replace(
+        "        scale: float = 1.0\n",
+        "        scale: Annotated[\n"
+        "            float,\n"
+        "            Declared('The factor.', descriptive_name='Sample scale'),\n"
+        "        ] = 1.0\n"
+        "        offset: float = 0.0\n",
+    )
+    .replace(
+        "from mosaic.core.params import Params as ParamsBase\n",
+        "from mosaic.core.params import Declared\n"
+        "from mosaic.core.params import Params as ParamsBase\n",
+    )
+)
+"""``MINIMAL_SOURCE`` with one field that has a descriptive name, and one without."""
 
 
 @pytest.fixture
@@ -239,3 +266,44 @@ def test_the_plain_output_with_raw_names_a_missing_source(
     assert "missing_source_paths: 1" in result.stdout
     assert "tracks\tgone\t" in result.stdout
     assert not (tmp_path / "unmounted").exists()
+
+
+def _params_table(tmp_path: Path, source: str) -> list[list[str]]:
+    """The params table that ``features describe`` prints for *source*, by cell."""
+    dataset = defined_dataset(tmp_path, {MINIMAL_NAME: source})
+    manifest = str(dataset.manifest_path)
+
+    result = invoke_ok(
+        ["features", "describe", f"def:{MINIMAL_NAME}", "--manifest", manifest]
+    )
+
+    lines = result.stdout.split("\n\n", 1)[1].splitlines()
+    return [line.split("\t") for line in lines]
+
+
+@pytest.mark.usefixtures("fresh_definitions")
+def test_the_params_table_names_each_field_that_has_a_descriptive_name(
+    tmp_path: Path,
+) -> None:
+    header, scale, offset = _params_table(tmp_path, LABELED_SOURCE)
+
+    assert header == [
+        "path",
+        "name",
+        "type",
+        "default",
+        "constraints",
+        "description",
+    ]
+    assert scale[:3] == ["scale", "Sample scale", "number"]
+    assert offset[:3] == ["offset", "", "number"]
+
+
+@pytest.mark.usefixtures("fresh_definitions")
+def test_the_params_table_has_no_name_column_without_a_descriptive_name(
+    tmp_path: Path,
+) -> None:
+    header, scale = _params_table(tmp_path, MINIMAL_SOURCE)
+
+    assert header == ["path", "type", "default", "constraints", "description"]
+    assert scale[:2] == ["scale", "number"]

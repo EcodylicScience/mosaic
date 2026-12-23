@@ -411,7 +411,7 @@ needs to choose its next call, and the server refuses a result above a budget.
 | --- | --- |
 | Any read tool | 40,000 characters |
 | `describe_step_types` search | Each step type by category, name to summary. A page of the whole catalog stays under 5,000 characters by shortening every summary |
-| `describe_step_types` with `names` | Up to 8 step types, each a params table of at most about 16,000 characters |
+| `describe_step_types` with `names` | Up to 8 step types, each a params table of at most about 17,000 characters |
 | `preview_output` | 5 rows and 40 columns by default (`limit`, `max_columns`), the identity and bookkeeping columns first. A summary has no default bound: about 265 characters per group and column, so about 150 groups of one column fit, and `mann_whitney` adds about 190 characters per pair and column with one short key, and about 230 with three, more for longer key text (66 pairs at its limit of 12 groups, so 12,700 to 15,000 per column) and `kruskal` a small row per column. `mosaic summarize` and `summarize_run` return a larger one whole |
 | `get_inventory` listing | No params, and 5 missing entries per artifact. A `ref` returns one artifact with its params |
 | `plan_recipe` | 3 missing entries per step. About 900 characters per step, so a plan of about 40 steps or more needs `limit` (and `cursor`) to be read a page of steps at a time |

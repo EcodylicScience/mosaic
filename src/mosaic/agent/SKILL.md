@@ -1259,8 +1259,9 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
     five words in sentence case, at most 40 characters, without the unit or a closing
     period. It is for a client that draws a form: the params schema publishes it as
     `x-mosaic-descriptive-name`, and a client without support for it shows the field's
-    name. The parameter tables of `mosaic features describe` and of the MCP server list
-    field names. The label is part of the source, and adding one makes a new version, as
+    name. The parameter table of `mosaic features describe` adds a `name` column when a
+    field has a label, and a param row of the MCP server then has a `descriptive_name`.
+    The label is part of the source, and adding one makes a new version, as
     any edit does. A label inherited from a toolkit `Params` appears only in versions
     defined after the toolkit has it. A sidecar with a label has format version 4, which
     an older toolkit refuses;

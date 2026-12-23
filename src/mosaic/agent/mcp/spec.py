@@ -269,12 +269,13 @@ LISTING_MISSING_SAMPLE: Final = 5
 MAX_DESCRIBED_STEP_TYPES: Final = 8
 """The most step types one ``describe_step_types`` call describes by name."""
 
-MAX_STEP_TYPE_DETAIL_CHARS: Final = 16_000
+MAX_STEP_TYPE_DETAIL_CHARS: Final = 17_000
 """The most characters of JSON that one step type's detail takes.
 
-Not enforced per call. A test measures every step type of the catalog, and the
-largest, ``vame``, takes just under 16,000, so a field added to every detail
-needs room made in its parameter descriptions first.
+Not enforced per call. A test measures every step type of the catalog, and
+measures each again with a 40-character descriptive name, the longest a field
+may have, on every param row. A field added to every detail needs room under
+the budget, or room made in the parameter descriptions first.
 """
 
 MAX_STEP_TYPE_LISTING_CHARS: Final = 4_500
