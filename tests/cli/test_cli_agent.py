@@ -4,11 +4,16 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shlex
 import sys
 from pathlib import Path
+from typing import Final
 
 import pytest
 import yaml
+from typer.core import TyperGroup, TyperOption
+from typer.main import get_command
 from typer.testing import CliRunner
 
 from mosaic.agent import (
@@ -17,6 +22,7 @@ from mosaic.agent import (
     MCP_CONFIG,
     SKILL_DIRECTORY,
     Installation,
+    find_installation,
     guide_text,
     mcp_server_entry,
     server_command,
@@ -31,6 +37,9 @@ from tests.helpers import TWO_CARDS, install_fake_nvidia_smi, make_dataset, run_
 
 runner = CliRunner()
 
+CONSOLIDATE: Final = Path(".claude") / "skills" / "consolidate-into-mosaic" / "SKILL.md"
+"""Where the consolidation skill goes, relative to the project directory."""
+
 
 def served_manifest(base: Path) -> str:
     """The manifest of a dataset made in ``base / "named"``, as ``--dataset`` names it."""
@@ -44,6 +53,64 @@ def frontmatter(text: str) -> dict[str, object]:
     assert separator, "the frontmatter is never closed"
     parsed: dict[str, object] = yaml.safe_load(header)
     return parsed
+
+
+def code_spans(markdown: str) -> list[str]:
+    """The inline code spans of *markdown*, each joined onto one line."""
+    return [" ".join(span.split()) for span in re.findall(r"`([^`]+)`", markdown)]
+
+
+def unknown_cli_names(markdown: str) -> list[str]:
+    """The commands and options *markdown* names that the ``mosaic`` CLI does not have.
+
+    A span starting with ``mosaic `` is walked through the command tree, and its
+    options are looked up on the command it reaches. A span that starts with an
+    option must name one that a command of the other spans has.
+    """
+    unknown: list[str] = []
+    named_options: set[str] = set()
+    bare_options: list[str] = []
+    for span in code_spans(markdown):
+        words = shlex.split(span.partition("|")[0])
+        if words and words[0].startswith("-") and len(words[0]) > 1:
+            bare_options.append(words[0])
+        if len(words) < 2 or words[0] != "mosaic":
+            continue
+        command = get_command(app)
+        rest = words[1:]
+        while isinstance(command, TyperGroup) and rest and rest[0][0] != "-":
+            if rest[0] not in command.commands:
+                unknown.append(span)
+                break
+            command = command.commands[rest.pop(0)]
+        else:
+            options = {
+                name
+                for parameter in command.params
+                if isinstance(parameter, TyperOption)
+                for name in parameter.opts
+            }
+            named_options |= options
+            unknown += [
+                f"{span}: {word}"
+                for word in rest
+                if word.startswith("-") and word.partition("=")[0] not in options
+            ]
+    unknown += [option for option in bare_options if option not in named_options]
+    return unknown
+
+
+@pytest.mark.parametrize(
+    "markdown",
+    [
+        "`mosaic nothing`",
+        "`mosaic notes nothing -m dataset.yaml`",
+        "`mosaic features list --nothing word`",
+        "`mosaic features list` and `--nothing`",
+    ],
+)
+def test_the_cli_name_check_finds_a_name_that_is_not_there(markdown: str) -> None:
+    assert unknown_cli_names(markdown)
 
 
 def test_python_dash_m_mosaic_runs_the_cli() -> None:
@@ -154,6 +221,60 @@ class TestInstall:
         assert str(tmp_path / SKILL_DIRECTORY) in result.output
         assert "To remove" in result.output
 
+    def test_the_stub_and_the_pointer_have_the_guide_read_in_parts(
+        self, tmp_path: Path
+    ) -> None:
+        result = runner.invoke(app, ["agent", "install", str(tmp_path)])
+        assert result.exit_code == 0, result.output
+        for path in (tmp_path / SKILL_DIRECTORY / "SKILL.md", tmp_path / "CLAUDE.md"):
+            text = path.read_text(encoding="utf-8")
+            assert "agent guide | grep -n '^## '" in text, path
+            assert "in parts" in text, path
+            assert "follow the guide it prints" not in text, path
+
+    def test_it_writes_the_consolidation_skill(self, tmp_path: Path) -> None:
+        result = runner.invoke(app, ["agent", "install", str(tmp_path)])
+        assert result.exit_code == 0, result.output
+        path = tmp_path / CONSOLIDATE
+        text = path.read_text(encoding="utf-8")
+        fields = frontmatter(text)
+        assert fields["name"] == path.parent.name
+        assert isinstance(fields["description"], str) and fields["description"]
+        assert f"created: {path.resolve()}" in result.output
+        assert str(path.parent.resolve()) in result.output.split("To remove", 1)[1]
+        installation = find_installation(Path.cwd())
+        assert shlex.join(installation.mosaic_command) in text
+        assert shlex.join(installation.interpreter_command) in text
+
+    def test_a_second_run_replaces_the_consolidation_skill(
+        self, tmp_path: Path
+    ) -> None:
+        path = tmp_path / CONSOLIDATE
+        assert runner.invoke(app, ["agent", "install", str(tmp_path)]).exit_code == 0
+        written = path.read_text(encoding="utf-8")
+        unchanged = runner.invoke(app, ["agent", "install", str(tmp_path)])
+        assert f"unchanged: {path.resolve()}" in unchanged.output
+        _ = path.write_text("stale", encoding="utf-8")
+        updated = runner.invoke(app, ["agent", "install", str(tmp_path)])
+        assert f"updated: {path.resolve()}" in updated.output
+        assert path.read_text(encoding="utf-8") == written
+
+    def test_the_pointer_block_names_the_consolidation_skill(
+        self, tmp_path: Path
+    ) -> None:
+        assert runner.invoke(app, ["agent", "install", str(tmp_path)]).exit_code == 0
+        text = (tmp_path / "CLAUDE.md").read_text(encoding="utf-8")
+        block = text[text.index(BLOCK_BEGIN) : text.index(BLOCK_END)]
+        assert f"`{CONSOLIDATE.as_posix()}`" in block
+
+    def test_the_consolidation_skill_names_only_commands_the_cli_has(
+        self, tmp_path: Path
+    ) -> None:
+        assert runner.invoke(app, ["agent", "install", str(tmp_path)]).exit_code == 0
+        text = (tmp_path / CONSOLIDATE).read_text(encoding="utf-8")
+        assert "`mosaic pipeline run " in " ".join(text.split())
+        assert unknown_cli_names(text) == []
+
     def test_a_stub_without_a_script_names_one_command(self, tmp_path: Path) -> None:
         installation = Installation(
             executable=None,
@@ -220,6 +341,7 @@ class TestInstall:
         assert (tmp_path / SKILL_DIRECTORY / "SKILL.md").is_file()
         assert agents.read_text(encoding="utf-8") == "# Agents\n"
         assert not (tmp_path / "CLAUDE.md").exists()
+        assert (tmp_path / CONSOLIDATE).is_file()
 
     def test_no_memory_names_an_earlier_block_for_removal(self, tmp_path: Path) -> None:
         assert runner.invoke(app, ["agent", "install", str(tmp_path)]).exit_code == 0

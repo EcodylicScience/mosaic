@@ -3,8 +3,10 @@
 The guide is ``SKILL.md`` in this package, shipped as package data. An agent
 reads it from the installed mosaic, and nothing copies it into a project.
 :func:`install_agent_files` writes a stub skill and a short pointer that both
-tell the agent to run ``mosaic agent guide``, which prints :func:`guide_text`
-and :func:`find_installation`'s paths. Given the datasets to serve, it also
+tell the agent to read what ``mosaic agent guide`` prints, which is
+:func:`guide_text` and :func:`find_installation`'s paths. It also writes the
+skill ``consolidate-into-mosaic``, packaged beside the guide, with the
+installation's ``mosaic`` command put into it. Given the datasets to serve, it also
 registers ``mosaic agent serve`` as an MCP server in a project's ``.mcp.json``,
 the project configuration that Claude Code reads.
 """
@@ -54,6 +56,15 @@ SITE_URL: Final = "https://ecodylicscience.github.io/mosaic/"
 
 SKILL_DIRECTORY: Final = Path(".claude") / "skills" / "mosaic"
 """Where the stub skill goes, relative to the project directory."""
+
+_CONSOLIDATE_NAME: Final = "consolidate-into-mosaic"
+"""The skill for consolidating an analysis, and the folder it goes into."""
+
+_CONSOLIDATE_PATH: Final = SKILL_DIRECTORY.parent / _CONSOLIDATE_NAME / "SKILL.md"
+"""Where that skill goes, relative to the project directory."""
+
+_GUIDE_SECTIONS: Final = " | grep -n '^## '"
+"""What lists the guide's sections, appended to the command that prints it."""
 
 AGENT_FILES: Final = ("CLAUDE.md", "AGENTS.md")
 """The agent memory files that receive the pointer block, when they exist."""
@@ -205,11 +216,24 @@ def _enclosing_manifest(directory: Path) -> Path | None:
     return None
 
 
+def _consolidate_skill(installation: Installation) -> str:
+    """The consolidation skill, told which command ``mosaic`` is here."""
+    packaged = files(__name__).joinpath(f"{_CONSOLIDATE_NAME}.md")
+    text = packaged.read_text(encoding="utf-8")
+    note = f"`mosaic` below stands for `{shlex.join(installation.mosaic_command)}`"
+    note += ", which works where its environment is not active."
+    if installation.executable is not None:
+        fallback = shlex.join(installation.interpreter_command)
+        note += f"\nIf that command is not found, use `{fallback}`."
+    head, separator, tail = text.partition("\n## ")
+    return f"{head.rstrip()}\n\n{note}\n{separator}{tail}"
+
+
 def skill_stub(installation: Installation) -> str:
     """The stub ``SKILL.md`` written into a project.
 
-    It holds no guidance of its own. It tells the agent to print the guide from
-    the installed mosaic, which keeps the guidance matched to the installation.
+    It holds no guidance of its own. It tells the agent to read the guide, in
+    parts, from the installed mosaic, which keeps the guidance matched to the installation.
 
     Args:
         installation: The mosaic the stub points at.
@@ -230,17 +254,20 @@ def skill_stub(installation: Installation) -> str:
         "",
         "# mosaic",
         "",
-        "Before importing mosaic or running the mosaic CLI, run this command and",
-        "follow the guide it prints:",
+        "Before importing mosaic or running the mosaic CLI, read the guide of the",
+        "installed mosaic. It is long, and a tool cuts it when it is printed whole,",
+        "so list its sections first:",
         "",
         "```bash",
-        installation.guide_command,
+        f"{installation.guide_command}{_GUIDE_SECTIONS}",
         "```",
+        "",
+        "Then read the sections your task needs, in parts, and follow them.",
         "",
     ]
     if installation.executable is not None:
         lines += [
-            "If that command is not found, run this one instead:",
+            "If that command is not found, use this one in its place:",
             "",
             "```bash",
             installation.fallback_command,
@@ -268,8 +295,12 @@ def pointer_block(installation: Installation) -> str:
     return "\n".join(
         [
             BLOCK_BEGIN,
-            "This project uses mosaic. Before importing mosaic or running its CLI, run",
-            f"`{installation.guide_command}` and follow the guide it prints.",
+            "This project uses mosaic. Before importing mosaic or running its CLI, list",
+            "the sections of its guide with",
+            f"`{installation.guide_command}{_GUIDE_SECTIONS}`",
+            "and read the ones your task needs, in parts.",
+            "To consolidate an analysis into mosaic, or to pick up one that a dataset",
+            f"holds, read `{_CONSOLIDATE_PATH.as_posix()}`.",
             BLOCK_END,
         ]
     )
@@ -320,7 +351,9 @@ def install_agent_files(
 ) -> list[AgentFileWrite]:
     """Point the agents working in *directory* at the mosaic guide.
 
-    Writes the stub skill to ``<directory>/.claude/skills/mosaic/SKILL.md``. With
+    Writes the stub skill to ``<directory>/.claude/skills/mosaic/SKILL.md`` and
+    the consolidation skill to
+    ``<directory>/.claude/skills/consolidate-into-mosaic/SKILL.md``. With
     *memory*, puts the pointer block in every agent memory file in *directory*,
     creating ``CLAUDE.md`` when none exists. With *mcp_datasets*, sets mosaic's
     server entry of ``.mcp.json`` (:func:`with_mcp_server`). A second call
@@ -335,7 +368,7 @@ def install_agent_files(
             MCP server serves. ``None`` leaves ``.mcp.json`` alone.
 
     Returns:
-        Every file written or checked, the skill first and ``.mcp.json`` last.
+        Every file written or checked, the skills first and ``.mcp.json`` last.
 
     Raises:
         NotADirectoryError: If *directory* is not an existing directory.
@@ -345,7 +378,11 @@ def install_agent_files(
     if not directory.is_dir():
         raise NotADirectoryError(directory)
     skill_path = directory / SKILL_DIRECTORY / "SKILL.md"
-    contents = [(skill_path, skill_stub(installation))]
+    consolidate_path = directory / _CONSOLIDATE_PATH
+    contents = [
+        (skill_path, skill_stub(installation)),
+        (consolidate_path, _consolidate_skill(installation)),
+    ]
     if memory:
         present = [
             directory / name for name in AGENT_FILES if (directory / name).is_file()
@@ -364,7 +401,8 @@ def install_agent_files(
                 with_mcp_server(_read(config), entry, config_name=MCP_CONFIG),
             )
         )
-    skill_path.parent.mkdir(parents=True, exist_ok=True)
+    for path in (skill_path, consolidate_path):
+        path.parent.mkdir(parents=True, exist_ok=True)
     return [_write(path, text) for path, text in contents]
 
 

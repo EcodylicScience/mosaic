@@ -87,6 +87,9 @@ In a project directory:
 mosaic agent install --mcp --dataset ~/mosaic-examples/calms21/calms21
 ```
 
+The command also writes the project files that
+[`mosaic agent install`](agents.md#files-the-install-writes) writes.
+
 Claude Code passes its shell's environment to the server. For CalMS21, export the trust
 setting in the shell that starts Claude Code, before it starts:
 

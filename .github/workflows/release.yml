@@ -129,6 +129,7 @@ jobs:
 
           required = [
               "mosaic/agent/SKILL.md",
+              "mosaic/agent/consolidate-into-mosaic.md",
               "mosaic/tracking/litpose/templates/config_default.yaml",
           ]
           cards = sorted(glob.glob("src/mosaic/core/help_cards/*.yaml"))

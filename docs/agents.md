@@ -14,24 +14,50 @@ it matched to the version you have. Its source is
 ## Files the install writes
 
 `mosaic agent install [directory]` works in `directory`, or in the current directory
-when you name none, and writes two things:
+when you name none, and writes three things:
 
-- `.claude/skills/mosaic/SKILL.md`, a short skill that tells the agent to run
-  `mosaic agent guide` and follow the guide. It names your `mosaic` executable by
-  its full path, which works in a shell where your environment is not active.
-- A block of two lines in `CLAUDE.md` and `AGENTS.md`, pointing at the same command.
-  Each file that exists gets the block, and `CLAUDE.md` is created when neither does.
-  `--no-memory` skips this step.
+- `.claude/skills/mosaic/SKILL.md`, a short skill that tells the agent to read the
+  guide that `mosaic agent guide` prints, section by section. It names your `mosaic`
+  executable by its full path, which works in a shell where your environment is not
+  active.
+- `.claude/skills/consolidate-into-mosaic/SKILL.md`, the skill for
+  [consolidating an analysis](#consolidate-an-analysis). It names the same executable.
+- A short block in `CLAUDE.md` and `AGENTS.md`, pointing at the guide and at the second
+  skill, since not every agent loads skills by itself. Each file that exists gets the
+  block, and `CLAUDE.md` is created when neither does. `--no-memory` skips this step.
 
-The command prints each file it wrote. Running it again replaces the skill and the
+The command prints each file it wrote. Running it again replaces the skills and the
 block and adds nothing beside them. Run it again after you move or rebuild your mosaic
 environment, which changes the path of the executable.
 
 ## Removal
 
-Delete the `.claude/skills/mosaic/` directory, and the lines from
+Delete the `.claude/skills/mosaic/` and `.claude/skills/consolidate-into-mosaic/`
+directories, and the lines from
 `<!-- mosaic-agent-guide:begin -->` to `<!-- mosaic-agent-guide:end -->` in
 `CLAUDE.md` and `AGENTS.md`.
+
+## Consolidate an analysis
+
+Explore your data as you like, in Python or with the agent. When something is worth
+keeping, say:
+
+> consolidate this analysis into mosaic
+
+In a later session, in the same project, say:
+
+> pick up the analysis in this dataset
+
+The dataset then holds the feature definitions for what mosaic had no step for, a
+recipe in `recipes/`, saved selections of the recordings, the computed results, and
+notes with the run command, the result, how it was checked and what was tried. The
+original scripts and report are copied into a folder of the dataset.
+
+What the agent did not move stays outside, and the notes list it. So do your raw
+recordings if the dataset only points at them, and the mosaic environment itself.
+
+An agent that can run commands on your files needs only `mosaic agent install` for
+this. The MCP server below is for assistants that cannot.
 
 ## Tools for an MCP client
 

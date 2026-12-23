@@ -25,7 +25,6 @@ from mosaic.agent import (
     MCP_CONFIG,
     MCP_SERVER_NAME,
     SITE_URL,
-    SKILL_DIRECTORY,
     Installation,
     find_installation,
     guide_text,
@@ -101,7 +100,7 @@ def install_command(
         bool,
         typer.Option(
             "--no-memory",
-            help="Write the skill only, and leave CLAUDE.md and AGENTS.md alone.",
+            help="Write the skills only, and leave CLAUDE.md and AGENTS.md alone.",
         ),
     ] = False,
     mcp: Annotated[
@@ -159,8 +158,10 @@ def install_command(
 ) -> None:
     """Point a project's AI coding agents at `mosaic agent guide`.
 
-    Writes .claude/skills/mosaic/SKILL.md, and a marked block in CLAUDE.md and
-    AGENTS.md (creating CLAUDE.md when neither exists). With --mcp, also writes
+    Writes the skills .claude/skills/mosaic/SKILL.md and
+    .claude/skills/consolidate-into-mosaic/SKILL.md, and a marked block in
+    CLAUDE.md and AGENTS.md (creating CLAUDE.md when neither exists). The second
+    skill is for keeping a finished analysis in a dataset. With --mcp, also writes
     the `mosaic` server entry of .mcp.json, which Claude Code reads, and keeps
     the file's other servers. Running it again replaces what it wrote.
 
@@ -201,11 +202,14 @@ def install_command(
 
     for entry in written:
         typer.echo(f"{entry.action}: {entry.path}")
-    removal = f"To remove, delete {target / SKILL_DIRECTORY}"
+    skills = [
+        str(entry.path.parent) for entry in written if entry.path.name == "SKILL.md"
+    ]
+    removal = f"To remove, delete the directories {' and '.join(skills)}"
     blocks = _files_with_block(target)
     if blocks:
         names = ", ".join(str(path) for path in blocks)
-        removal += f" and the lines from {BLOCK_BEGIN} to {BLOCK_END} in {names}"
+        removal += f", and the lines from {BLOCK_BEGIN} to {BLOCK_END} in {names}"
     if mcp:
         removal += f", and the {MCP_SERVER_NAME} entry of {target / MCP_CONFIG}"
     typer.echo("")

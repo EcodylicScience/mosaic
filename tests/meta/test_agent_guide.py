@@ -158,10 +158,13 @@ def built_wheel(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 @pytest.mark.slow
-def test_the_wheel_ships_the_guide_and_no_developer_guide(built_wheel: Path) -> None:
+def test_the_wheel_ships_the_guide_the_skill_and_no_developer_guide(
+    built_wheel: Path,
+) -> None:
     with zipfile.ZipFile(built_wheel) as archive:
         names = archive.namelist()
     assert "mosaic/agent/SKILL.md" in names
+    assert "mosaic/agent/consolidate-into-mosaic.md" in names
     developer_guides = [
         name for name in names if Path(name).name in {"CLAUDE.md", "AGENTS.md"}
     ]

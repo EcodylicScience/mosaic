@@ -1553,6 +1553,9 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
 
 ## Pipelines and inventory
 
+- To consolidate a finished analysis into a dataset, or to pick up one that a dataset
+  holds, follow the skill `consolidate-into-mosaic`, which `mosaic agent install` writes
+  to `.claude/skills/consolidate-into-mosaic/SKILL.md`.
 - A recipe is a JSON file of steps
   (https://ecodylicscience.github.io/mosaic/guides/pipelines/chain-steps/). Run
   `mosaic pipeline validate`, then `plan`, then `run`. From Python,

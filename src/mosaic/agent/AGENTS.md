@@ -1,7 +1,8 @@
 # mosaic.agent
 
 This package serves the agents of mosaic's users. `SKILL.md` is the guide that
-`mosaic agent guide` prints, and `__init__.py` installs it into a project. `mcp/` is
+`mosaic agent guide` prints, `consolidate-into-mosaic.md` is the skill for keeping a
+finished analysis in a dataset, and `__init__.py` installs both into a project. `mcp/` is
 the MCP server behind `mosaic agent serve`. The user documentation is
 `docs/agents.md`.
 

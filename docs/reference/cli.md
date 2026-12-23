@@ -1950,8 +1950,10 @@ $ mosaic agent guide [OPTIONS]
 
 Point a project's AI coding agents at `mosaic agent guide`.
 
-Writes .claude/skills/mosaic/SKILL.md, and a marked block in CLAUDE.md and
-AGENTS.md (creating CLAUDE.md when neither exists). With --mcp, also writes
+Writes the skills .claude/skills/mosaic/SKILL.md and
+.claude/skills/consolidate-into-mosaic/SKILL.md, and a marked block in
+CLAUDE.md and AGENTS.md (creating CLAUDE.md when neither exists). The second
+skill is for keeping a finished analysis in a dataset. With --mcp, also writes
 the `mosaic` server entry of .mcp.json, which Claude Code reads, and keeps
 the file's other servers. Running it again replaces what it wrote.
 
@@ -1972,7 +1974,7 @@ $ mosaic agent install [OPTIONS] [directory]
 
 **Options**:
 
-* `--no-memory`: Write the skill only, and leave CLAUDE.md and AGENTS.md alone.
+* `--no-memory`: Write the skills only, and leave CLAUDE.md and AGENTS.md alone.
 * `--mcp`: Also register `mosaic agent serve` in the project's .mcp.json.
 * `--dataset <path>`: With --mcp or --desktop, a dataset the server serves: its manifest or its directory. Repeatable. Defaults to the datasets in and below the project directory, else the one enclosing it.
 * `--desktop`: Register `mosaic agent serve` in Claude Desktop's claude_desktop_config.json instead of writing project files. Restart Claude Desktop afterward.

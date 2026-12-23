@@ -116,7 +116,7 @@ their `--src-format`, and `mosaic convert-tracks` standardizes them.
 | [**Documentation**](https://ecodylicscience.github.io/mosaic/) | What mosaic is, and where everything lives |
 | [**Install**](https://ecodylicscience.github.io/mosaic/installation/) | The environment, the extras, and the tools that run in their own environment |
 | [**Reference**](https://ecodylicscience.github.io/mosaic/reference/) | Every feature, op, CLI command and track format — generated from the code |
-| [**AI coding agents**](https://ecodylicscience.github.io/mosaic/agents/) | Run `mosaic agent install` to give an agent the mosaic guide |
+| [**AI coding agents**](https://ecodylicscience.github.io/mosaic/agents/) | Run `mosaic agent install` to give an agent the mosaic guide and to consolidate analyses |
 
 Five worked examples live in [`notebooks/`](https://github.com/EcodylicScience/mosaic/tree/main/notebooks)
 in the repository, not in the pip package. Each fetches its own data from Hugging Face,

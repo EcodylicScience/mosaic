@@ -8,6 +8,19 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: `mosaic agent install` writes a skill for consolidating an analysis
+
+No run id, recipe hash, op version, feature version, entry name, index column or golden
+line moves.
+
+- Added: `mosaic agent install` writes the skill
+  `.claude/skills/consolidate-into-mosaic/SKILL.md`, which turns a finished analysis into
+  feature definitions, a saved recipe and notes in a dataset, and picks one up again. The
+  block in `CLAUDE.md` and `AGENTS.md` names it. Run the command again in a project to
+  get it.
+- Changed: the stub skill and the block tell an agent to list the sections of the guide
+  and read it in parts, because a tool cuts the whole guide.
+
 ## Unreleased: a scope that names what the dataset lacks is refused
 
 No run id, recipe hash, entry name, index column or golden line moves.
