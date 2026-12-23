@@ -252,6 +252,7 @@ def scored_in_a_worker(
         dependency_lookups={},
         manifest_path=None,
         tracklets=None,
+        tracks_cameras={},
     )
     outcome = FeatureWorker(build).run(task)
     return written_by_worker(task, outcome)

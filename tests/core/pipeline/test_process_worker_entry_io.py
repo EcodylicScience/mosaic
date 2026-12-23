@@ -34,6 +34,7 @@ def test_a_process_worker_that_binds_its_dataset_creates_no_root(
         dependency_lookups={},
         manifest_path=ds.manifest_path,
         tracklets=None,
+        tracks_cameras={},
     )
 
     process_worker_base(build)

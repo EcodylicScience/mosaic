@@ -71,7 +71,13 @@ result = ds.run_feature(hidra)
   from nose to tail base. A value applies to every entry. Left unset, each entry takes
   the reciprocal of the `cm_per_pixel` recorded for its media, which suits a dataset of
   several rigs, and an entry whose media records none fails while the others run.
-  Record one with `ds.set_media_calibration(...)`. The media scale is not part of the
+  Record one with `ds.set_media_calibration(...)`. Where a sequence has several cameras,
+  the scale is that of the camera the tracks were made from, whether `hidra` reads the
+  tracks or another feature's output over them, such as `trajectory-smooth`. Where the
+  tracks name no one camera, as for converted tracks, inputs of two cameras, or one
+  input that names a camera beside one that names none, every camera must record one
+  scale. A camera that the tracks name and that the media no longer lists for the
+  sequence is refused, whatever the other inputs name. The media scale is not part of the
   run id. Each row records the scale its entry read, so after you change or clear it,
   the next run predicts that entry again under the same run id and the inventory
   reports the run `complete-but-drifted`. A run from before the toolkit recorded it

@@ -205,6 +205,7 @@ from .pipeline._utils import (
 )
 from .pipeline.id_tags import read_id_tags
 from .pipeline.input_join import InputJoin
+from .pipeline.media_scale import CameraScalesDisagree
 from .pipeline.placement import FrameBound, place_converted
 from .pipeline.appearance import recorded_appearance_path
 from .pipeline.scan_claim import ScanClaim, Unclaimed
@@ -10023,9 +10024,10 @@ class Dataset:
                 sequences passes them once.
 
         Raises:
-            ValueError: If one camera's rows record two scales, or *camera* is
-                ``None`` and the sequence's cameras record different scales. One
-                camera of one sequence has one scale.
+            ValueError: If one camera's rows record two scales. One camera of one
+                sequence has one scale.
+            CameraScalesDisagree: If *camera* is ``None`` and the sequence's
+                cameras record different scales. A ``ValueError``.
         """
         by_camera: dict[str, set[str]] = {}
         for row in self.read_media_index() if rows is None else rows:
@@ -10055,7 +10057,7 @@ class Dataset:
                 f"{sequence!r}) record different cm_per_pixel values. Pass "
                 "camera= to read one of them."
             )
-            raise ValueError(message)
+            raise CameraScalesDisagree(message, by_camera)
         scale = next(iter(scales), "")
         return float(scale) if scale else None
 

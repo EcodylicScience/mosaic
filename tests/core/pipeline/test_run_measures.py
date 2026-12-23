@@ -800,6 +800,7 @@ def _build_of(feature: ParallelFeature, run_root: Path) -> FeatureBuild:
         dependency_lookups={},
         manifest_path=None,
         tracklets=None,
+        tracks_cameras={},
     )
 
 

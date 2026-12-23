@@ -152,6 +152,11 @@ class ResolvedScope:
     for consumers that place coordinates on video, which must ask the space of
     the table they were handed rather than of whichever row an index lookup
     meets first. Never hashed."""
+    tracks_cameras: Mapping[Entry, str] = field(default_factory=dict[Entry, str])
+    """The camera each in-scope entry's tracks row records, keyed like
+    ``tracks_schemas``; ``""`` for a blank cell. ``run_feature`` passes these to
+    ``DriftReads.input_cameras`` as the cameras of the run's ``tracks`` input.
+    Never hashed."""
     track_spaces: frozenset[TrackSpace] = frozenset()
     """The :data:`~mosaic.core.spaces.TrackSpace` of every track-shaped table this
     run reads: the recorded schema's space for a ``"tracks"`` input, and

@@ -521,6 +521,32 @@ def entry_clips(
     ]
 
 
+def write_calibrated_cameras(
+    dataset: Dataset,
+    scales: Mapping[str, float],
+    sequences: Sequence[str] = ("seq_a",),
+) -> None:
+    """Index one clip of each camera that *scales* names, and calibrate each camera.
+
+    Every sequence of *sequences* holds the same cameras, and each camera records
+    its ``cm_per_pixel`` on every sequence. The media index is written anew.
+    """
+    write_media_index(
+        dataset,
+        [
+            MediaClip(
+                sequence=sequence,
+                camera=camera,
+                filename=f"{sequence}-{camera}.mp4",
+            )
+            for sequence in sequences
+            for camera in scales
+        ],
+    )
+    for camera, scale in scales.items():
+        _ = dataset.set_media_calibration(scale, camera=camera)
+
+
 def write_media_index(
     dataset: Dataset,
     rows: Sequence[str | MediaClip],

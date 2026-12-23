@@ -7,7 +7,10 @@ pixels cannot be wrong about that claim.
 The scale comes from one of two places. An explicit ``cm_per_pixel`` is hashed,
 so two scales passed that way are two addressable results. Without it, the scale
 is read from the media row of the video it describes. It is a property of the
-camera and the rig. A dataset that mixes rigs records a different value per row.
+camera and the rig, so the row read is that of the camera of the entry's tracks,
+directly or behind a feature input. Where the tracks name no one camera, every camera
+of the entry must record one scale. A named camera that the media no longer lists
+for the entry is refused. A dataset that mixes rigs records a different value per row.
 That scale enters no run identifier. Each row records the scale its entry read in
 ``consumed_media_scale``, and a run compares it with the scale the media records now
 as it compares a composition. After
@@ -80,7 +83,10 @@ from .media_scale import entry_cm_per_pixel
 from .registry import register_feature
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from mosaic.core.dataset import Dataset
+    from mosaic.core.entry import Entry
     from mosaic.core.pipeline._utils import ResolvedScope
     from mosaic.core.spaces import TrackSpace
 
@@ -242,10 +248,15 @@ class ScaleToCm:
         self.inputs = inputs
         self.params = self.Params.from_overrides(params)
         self._ds: Dataset | None = None
+        self._tracks_cameras: Mapping[Entry, str] = {}
 
     def bind_dataset(self, ds: Dataset) -> None:
         """Called by ``run_feature`` before any apply, and in each worker."""
         self._ds = ds
+
+    def set_tracks_cameras(self, by_entry: Mapping[Entry, str]) -> None:
+        """Called by ``run_feature``, with the camera of the tracks behind an entry."""
+        self._tracks_cameras = by_entry
 
     def output_track_space(self) -> TrackSpace | None:
         """``plane_cm`` in ``convert`` mode, whose output holds centimeters in place."""
@@ -314,7 +325,7 @@ class ScaleToCm:
         An explicit parameter wins, because a caller who states a scale has said
         something the dataset does not know. Otherwise it comes from the media
         rows for this sequence, which is where a calibration belongs: those of
-        the camera that a tracker reads, the first by name.
+        the camera of the sequence's tracks.
         """
         p = self.params
         if p.cm_per_pixel is not None:
@@ -325,5 +336,9 @@ class ScaleToCm:
             return float(p.cm_per_pixel)
 
         return entry_cm_per_pixel(
-            self._ds, df, feature=self.name, override="cm_per_pixel="
+            self._ds,
+            df,
+            feature=self.name,
+            override="cm_per_pixel=",
+            tracks_cameras=self._tracks_cameras,
         )

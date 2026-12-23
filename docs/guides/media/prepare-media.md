@@ -294,7 +294,11 @@ on the media row of each of its sequences. A sequence that a later scan adds to 
 divided recording, such as the next hour of a store, takes the scale of its camera's
 earlier sequences. `ds.media_calibration(group, sequence)` reads a sequence's scale and
 refuses when its cameras record different scales. Pass `camera=` to read one of them.
-`scale-to-cm` reads the camera that a tracker reads, the first by name.
+`scale-to-cm` and `hidra` read the scale of the camera that the sequence's tracks were
+made from, also through another feature's output. Where the tracks name no one camera,
+or only some of the inputs name one, every camera of the sequence must record one scale.
+A camera that the tracks name and that the media no longer lists for the sequence is
+refused, whatever the other inputs name.
 
 ```python
 from mosaic.behavior.feature_library import ScaleToCm

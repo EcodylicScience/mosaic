@@ -47,6 +47,8 @@ from tests.helpers import (
     add_tracks_variant,
     isolate_tool_location,
     make_dataset,
+    set_tracks_cell,
+    write_calibrated_cameras,
     mirrored_rows,
     drifted_sequences,
     result_outputs,
@@ -372,6 +374,47 @@ def _calibrated_dataset(
         if scale is not None:
             _ = dataset.set_media_calibration(scale, sequence=sequence)
     return dataset
+
+
+def test_an_unset_scale_is_the_one_of_the_camera_the_tracks_row_records(
+    tmp_path: Path, fake: _FakePredict, placement: dict[str, object]
+) -> None:
+    dataset = make_dataset(tmp_path / "dataset")
+    write_calibrated_cameras(dataset, {"left": 0.05, "right": 0.1}, ("s1",))
+    add_tracks_variant(
+        dataset, _VARIANT, "s1", n_rows=20, keypoints=3, std_format="mosaic_v1"
+    )
+    set_tracks_cell(dataset, "camera", "right")
+
+    result = run_feature(
+        dataset, HidraFeature(params=_params(placement, pix_per_cm=None))
+    )
+
+    assert result.failed_entries == ()
+    assert [m["pix_per_cm"].tolist() for m in fake.metadata] == [[pytest.approx(10.0)]]
+    assert drifted_sequences(dataset, result) == ()
+
+
+def test_an_unset_scale_over_a_feature_input_is_the_one_of_the_tracks_camera(
+    tmp_path: Path, fake: _FakePredict, placement: dict[str, object]
+) -> None:
+    dataset = make_dataset(tmp_path / "dataset")
+    write_calibrated_cameras(dataset, {"left": 0.05, "right": 0.1}, ("s1",))
+    add_tracks_variant(
+        dataset, _VARIANT, "s1", n_rows=20, keypoints=3, std_format="mosaic_v1"
+    )
+    set_tracks_cell(dataset, "camera", "right")
+    storage, run_id = _stored_producer(dataset, TrajectorySmooth(), record=True)
+    inputs = HidraFeature.Inputs((Result(feature=storage, run_id=run_id),))
+
+    result = run_feature(
+        dataset,
+        HidraFeature(inputs=inputs, params=_params(placement, pix_per_cm=None)),
+    )
+
+    assert result.failed_entries == ()
+    assert [m["pix_per_cm"].tolist() for m in fake.metadata] == [[pytest.approx(10.0)]]
+    assert drifted_sequences(dataset, result) == ()
 
 
 def test_an_unset_scale_is_the_reciprocal_of_each_entrys_media_calibration(

@@ -106,6 +106,10 @@ own environments.
   declares `reads_media_scale(scope)` (`ReadsMediaScale`,
   `core/pipeline/types/feature.py`) and reads it through
   `core/pipeline/media_scale.py` (`tests/behavior/feature_library/test_scale_to_cm.py`).
+  The scale is that of the camera of the tracks behind the entry, and of every camera,
+  which must then agree, where they name no one camera. A named camera that the media
+  index does not list for the entry is refused. A feature takes the map through
+  `set_tracks_cameras` (`SetsTracksCameras`), which process workers call.
 
 ## Relating individuals
 

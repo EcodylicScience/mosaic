@@ -14,7 +14,12 @@ from mosaic.core.pipeline.media_scale import (
     media_scale_cell,
 )
 
-from tests.helpers import MediaClip, make_dataset, observed, write_media_index
+from tests.helpers import (
+    make_dataset,
+    observed,
+    write_calibrated_cameras,
+    write_media_index,
+)
 
 SEQ_A = ("", "seq_a")
 SEQ_B = ("", "seq_b")
@@ -38,26 +43,60 @@ def test_each_entry_reads_its_own_scale_and_an_uncalibrated_one_reads_none(
 ) -> None:
     ds = _two_entries(tmp_path)
 
-    assert entry_media_scales(ds, [SEQ_A, SEQ_B]) == {SEQ_A: 0.25, SEQ_B: None}
-    assert entry_media_scale_cells(ds, [SEQ_A, SEQ_B]) == {
+    assert entry_media_scales(ds, {SEQ_A: None, SEQ_B: None}) == {
+        SEQ_A: 0.25,
+        SEQ_B: None,
+    }
+    assert entry_media_scale_cells(ds, {SEQ_A: None, SEQ_B: None}) == {
         SEQ_A: "cm_per_pixel=0.25",
         SEQ_B: MEDIA_SCALE_UNRECORDED,
     }
 
 
-def test_the_scale_is_the_one_of_the_camera_a_tracker_reads(tmp_path: Path) -> None:
+def _two_cameras(tmp_path: Path, left: float = 0.25, right: float = 0.5) -> Dataset:
     ds = make_dataset(tmp_path / "dataset", name="scale")
-    write_media_index(
-        ds,
-        [
-            MediaClip(sequence="seq_a", camera=camera, filename=f"{camera}.mp4")
-            for camera in ("right", "left")
-        ],
-    )
-    _ = ds.set_media_calibration(0.25, camera="left")
-    _ = ds.set_media_calibration(0.5, camera="right")
+    write_calibrated_cameras(ds, {"left": left, "right": right})
+    return ds
 
-    assert entry_media_scales(ds, [SEQ_A]) == {SEQ_A: 0.25}
+
+@pytest.mark.parametrize(("camera", "scale"), [("left", 0.25), ("right", 0.5)])
+def test_the_scale_is_the_one_of_the_camera_the_tracks_row_records(
+    tmp_path: Path, camera: str, scale: float
+) -> None:
+    ds = _two_cameras(tmp_path)
+
+    assert entry_media_scales(ds, {SEQ_A: camera}) == {SEQ_A: scale}
+
+
+def test_no_recorded_camera_reads_every_camera_and_refuses_two_scales(
+    tmp_path: Path,
+) -> None:
+    ds = _two_cameras(tmp_path)
+
+    scale = entry_media_scales(ds, {SEQ_A: None})[SEQ_A]
+
+    assert isinstance(scale, ValueError)
+    assert "record different cm_per_pixel" in str(scale)
+    assert entry_media_scale_cells(ds, {SEQ_A: None}) == {SEQ_A: MEDIA_SCALE_UNRECORDED}
+
+
+def test_no_recorded_camera_reads_the_scale_that_every_camera_records(
+    tmp_path: Path,
+) -> None:
+    ds = _two_cameras(tmp_path, left=0.25, right=0.25)
+
+    assert entry_media_scales(ds, {SEQ_A: None}) == {SEQ_A: 0.25}
+
+
+def test_a_recorded_camera_that_the_media_no_longer_lists_records_no_scale(
+    tmp_path: Path,
+) -> None:
+    ds = _two_cameras(tmp_path, left=0.25, right=0.25)
+
+    assert entry_media_scales(ds, {SEQ_A: "gone"}) == {SEQ_A: None}
+    assert entry_media_scale_cells(ds, {SEQ_A: "gone"}) == {
+        SEQ_A: MEDIA_SCALE_UNRECORDED
+    }
 
 
 def test_an_entry_the_media_does_not_list_reads_every_cameras_scale(
@@ -65,7 +104,7 @@ def test_an_entry_the_media_does_not_list_reads_every_cameras_scale(
 ) -> None:
     ds = _two_entries(tmp_path)
 
-    scales = entry_media_scales(ds, [("", "seq_gone")])
+    scales = entry_media_scales(ds, {("", "seq_gone"): None})
 
     assert scales == {("", "seq_gone"): None}
 
@@ -86,10 +125,10 @@ def test_the_media_index_is_read_once_however_many_entries_are_asked(
         Dataset, "read_media_index", observed(Dataset.read_media_index, count)
     )
 
-    _ = entry_media_scales(ds, entries[:1])
+    _ = entry_media_scales(ds, dict.fromkeys(entries[:1]))
     one_entry = len(reads)
     reads.clear()
-    _ = entry_media_scales(ds, entries)
+    _ = entry_media_scales(ds, dict.fromkeys(entries))
 
     assert len(reads) == one_entry
 
@@ -105,5 +144,5 @@ def test_no_entries_read_nothing_from_the_media_index(
     monkeypatch.setattr(ds, "read_media_index", refuse)
     monkeypatch.setattr(ds, "resolve_media_scope", refuse)
 
-    assert entry_media_scales(ds, []) == {}
-    assert entry_media_scale_cells(ds, []) == {}
+    assert entry_media_scales(ds, {}) == {}
+    assert entry_media_scale_cells(ds, {}) == {}

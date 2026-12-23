@@ -166,7 +166,7 @@ def shared_key_error(entry: Entry, key: str, owner: Entry) -> FileNotFoundError:
     """Return the error that fails *entry*, whose *key* the entry *owner* owns.
 
     The remedy renames *entry*. After a rename of *owner* instead, the output that
-    *owner* wrote under *key* would be read as that of *entry*.
+    *owner* wrote under *key* could be read as that of *entry*.
     """
     message = (
         f"{entry!r} shares the output name {key} with {owner!r}, which is indexed "

@@ -219,7 +219,11 @@ from .tag_reads import (
     tag_compositions,
 )
 from .tracks_identity import converted_format
-from .media_scale import MEDIA_SCALE_UNRECORDED, entry_media_scale_cells
+from .media_scale import (
+    MEDIA_SCALE_UNRECORDED,
+    entry_media_scale_cells,
+    scale_cameras,
+)
 from .tracks_index import tracklets_by_entry, tracks_compositions
 from .types.data_config import META_COLS
 from .ops import IdentityDeferred
@@ -231,6 +235,7 @@ from .types.feature import (
     ReadsTags,
     ResumesFits,
     SetsTracklets,
+    SetsTracksCameras,
 )
 from mosaic.core.entry import Entry, parse_entry_key
 from .types import (
@@ -910,6 +915,12 @@ def _close_feature(feature: Feature) -> None:
 # --- Process worker ---
 
 
+def _hand_tracks_cameras(feature: object, cameras: Mapping[Entry, str]) -> None:
+    """Call ``set_tracks_cameras`` with a copy of *cameras* when *feature* has it."""
+    if isinstance(feature, SetsTracksCameras):
+        feature.set_tracks_cameras(dict(cameras))
+
+
 def _hand_tracklets(feature: object, tracklets: Mapping[Entry, bool | None]) -> None:
     """Call ``set_tracklets`` with a copy of *tracklets* when *feature* declares it."""
     if isinstance(feature, SetsTracklets):
@@ -936,6 +947,8 @@ class FeatureBuild:
             ``None`` binds nothing.
         tracklets: Each entry's ``carries_tracklets`` answer, handed to a feature
             that declares ``set_tracklets``. ``None`` hands it an empty map.
+        tracks_cameras: The camera of the tracks behind each entry, handed to a
+            feature that declares ``set_tracks_cameras``.
     """
 
     module_name: str
@@ -947,6 +960,7 @@ class FeatureBuild:
     dependency_lookups: dict[str, DependencyLookup]
     manifest_path: str | None
     tracklets: Mapping[Entry, bool | None] | None
+    tracks_cameras: Mapping[Entry, str]
 
     @classmethod
     def of(
@@ -958,6 +972,7 @@ class FeatureBuild:
         dependency_lookups: Mapping[str, DependencyLookup],
         manifest_path: Path | None,
         tracklets: Mapping[Entry, bool | None] | None,
+        tracks_cameras: Mapping[Entry, str],
     ) -> FeatureBuild:
         """The build of the run's *feature*, its state loaded from *state_root*."""
         return cls(
@@ -970,6 +985,7 @@ class FeatureBuild:
             dependency_lookups=dict(dependency_lookups),
             manifest_path=None if manifest_path is None else str(manifest_path),
             tracklets=tracklets,
+            tracks_cameras=dict(tracks_cameras),
         )
 
 
@@ -986,7 +1002,8 @@ def _built_feature(build: FeatureBuild) -> Feature:
 
     A feature that declares ``set_tracklets`` is handed the build's tracklets,
     the map ``run_feature`` built once for the run, before ``load_state``.
-    ``None`` hands it an empty map.
+    ``None`` hands it an empty map. One that declares ``set_tracks_cameras``
+    is handed the build's tracks cameras then too.
 
     A fitting definition given a model is narrowed to an apply, as the run's own
     instance is.
@@ -1030,6 +1047,7 @@ def _built_feature(build: FeatureBuild) -> Feature:
 
             feature.bind_dataset(open_dataset(build.manifest_path, ensure_roots=False))
         _hand_tracklets(feature, build.tracklets if build.tracklets is not None else {})
+        _hand_tracks_cameras(feature, build.tracks_cameras)
         feature.load_state(
             Path(build.run_root),
             {name: Path(path) for name, path in build.artifact_paths.items()},
@@ -4073,6 +4091,22 @@ def _run_feature_impl(
         tracklets = tracklets_by_entry(ds, resolved.tracks_variants, resolved.entries)
     _hand_tracklets(feature, tracklets)
 
+    # The camera of the tracks behind each entry, for a run whose feature reads a
+    # media scale. Any other run reads no upstream record for it.
+    reads_media_scale = isinstance(
+        feature, ReadsMediaScale
+    ) and feature.reads_media_scale(resolved)
+    scale_cameras_of: dict[Entry, str] = {}
+    if reads_media_scale:
+        scale_cameras_of = DriftReads(ds).input_cameras(
+            {
+                entry: {camera} if camera else set()
+                for entry, camera in resolved.tracks_cameras.items()
+            },
+            resolved.feature_inputs,
+        )
+    _hand_tracks_cameras(feature, scale_cameras_of)
+
     # Resolve dependencies
     artifact_paths, dependency_lookups = _resolve_dependencies(
         ds,
@@ -4474,6 +4508,7 @@ def _run_feature_impl(
                 dependency_lookups=dependency_lookups,
                 manifest_path=ds.manifest_path,
                 tracklets=tracklets,
+                tracks_cameras=scale_cameras_of,
             )
 
         # The cell each row records: the digest of each fit the run read, and
@@ -4511,12 +4546,11 @@ def _run_feature_impl(
 
         # The media scale each entry reads, for a run whose feature reads one, read
         # once for every entry of the run. Any other run records a blank cell.
-        reads_media_scale = isinstance(
-            feature, ReadsMediaScale
-        ) and feature.reads_media_scale(resolved)
         scale_cells: dict[Entry, str] = {}
         if reads_media_scale:
-            scale_cells = entry_media_scale_cells(ds, list(input_files))
+            scale_cells = entry_media_scale_cells(
+                ds, scale_cameras(input_files, scale_cameras_of)
+            )
 
         def media_scale_now(entry: Entry) -> str:
             """The cell of *entry*: the media scale it reads now, blank if none."""
@@ -4524,7 +4558,8 @@ def _run_feature_impl(
                 return ""
             cell = scale_cells.get(entry)
             if cell is None:
-                cell = entry_media_scale_cells(ds, [entry])[entry]
+                cameras = scale_cameras([entry], scale_cameras_of)
+                cell = entry_media_scale_cells(ds, cameras)[entry]
                 scale_cells[entry] = cell
             return cell
 

@@ -1055,8 +1055,26 @@ are in `graph/AGENTS.md`.
   `cm_per_pixel=unrecorded` when the media records none or two. `run_feature` compares it
   with `entry_media_scale_cells` through `cached_entry_disposition`, so a recalibrated
   or cleared entry recomputes under its run id and a cleared one is refused by the
-  feature. A blank cell is a row that read none, an explicit scale or a row that
-  predates the column. `drifted_entries` compares only a non-blank cell, because a read
+  feature. The scale is that of the camera of the tracks behind the entry, which
+  `run_feature` and `drifted_entries` both take from `DriftReads.input_cameras`: the
+  cameras of the `tracks` rows the run reads, and, through each feature input, of the
+  rows its upstream runs read, over inputs alone (`RunParams.input_runs`), track-shaped
+  or not. Every path that supplies an entry's data counts. A blank cell, an upstream run
+  whose `params.json` is lost, unreadable or older than `_resolved`, and an input that
+  names no run are of unknown camera. A named camera that the media index does not
+  list for the entry is kept, whatever the other paths name, and refused (the first in
+  sorted order of two). Otherwise one named camera over all paths is read, and none,
+  two, or a named one beside an unknown path reads every camera, whose scales must
+  agree. Within one `tracks` input a blank row loses to a named one across
+  the recorded variants. A run records labeled variants only, so an entry with no row
+  of them and an unlabeled row is of unknown camera. Where no recorded variant has a
+  row for the entry and no unlabeled row holds it, as after its tables are deleted and
+  reindexed, the `camera` of each variant's `params.json` answers
+  (`DriftReads.variant_cameras`), and all of them must name one. An unlabeled row that
+  was itself deleted and reindexed away leaves nothing to say which kind of row the
+  entry had, so the records answer. A `params.json` goes only with its variant
+  directory, after which the camera is unknown. A blank scale cell is a row that read
+  none, an explicit scale or a row that predates the column. `drifted_entries` compares only a non-blank cell, because a read
   does not import the feature. A row that predates the column therefore gains its cell
   only when `run_feature` or `mosaic run` is called on its feature directly: the
   inventory, `plan_pipeline` and a recipe or `Pipeline` rerun read it as current and

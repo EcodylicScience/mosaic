@@ -457,6 +457,71 @@ def test_a_row_whose_media_has_changed_since_its_run_keeps_its_value(
     assert (len(done.written), len(done.cleared)) == (0, 0)
 
 
+def _two_cameras(tmp_path: Path) -> Dataset:
+    """One entry whose ``right`` camera holds more frames than its ``left``."""
+    ds = make_dataset(tmp_path / "ds")
+    write_media_index(
+        ds,
+        [
+            MediaClip(
+                sequence="vid1",
+                camera=camera,
+                filename=f"{camera}.mp4",
+                video_uuid=f"uid-{camera}",
+                frame_count=frames,
+            )
+            for camera, frames in (("left", _FRAMES), ("right", 2 * _FRAMES))
+        ],
+    )
+    return ds
+
+
+def test_a_row_of_a_named_camera_is_filled_with_that_cameras_frames(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _two_cameras(tmp_path)
+    _trex(camera="right")(ds, tmp_path, monkeypatch)
+    _blank_media_frames(ds)
+
+    done = backfill_media_frames(ds)
+
+    assert _recorded(ds) == 2 * _FRAMES
+    assert len(done.not_established) == 0
+
+
+def test_a_row_that_names_no_camera_of_a_two_camera_entry_is_not_established(
+    tmp_path: Path,
+) -> None:
+    ds = _two_cameras(tmp_path)
+    _ = add_counted_row(ds, "trex", media_frames=999)
+
+    done = backfill_media_frames(ds)
+
+    assert _recorded(ds) == 999
+    assert (len(done.written), len(done.cleared)) == (0, 0)
+    assert len(done.not_established) == 1
+
+
+def test_a_row_of_a_camera_that_the_media_no_longer_lists_is_not_established(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One camera is left, and it is not the one that the run read."""
+    ds = _two_cameras(tmp_path)
+    _trex(camera="right")(ds, tmp_path, monkeypatch)
+    set_tracks_cell(ds, "media_frames", "999")
+    # A blank media cell is unknown, so the changed media is not what answers.
+    set_tracks_cell(ds, "consumed_media_composition", "")
+    write_media_index(
+        ds,
+        [MediaClip(sequence="vid1", camera="left", filename="left.mp4")],
+    )
+
+    done = backfill_media_frames(ds)
+
+    assert _recorded(ds) == 999
+    assert len(done.not_established) == 1
+
+
 def test_a_row_is_reported_not_established_only_when_it_holds_a_value(
     tmp_path: Path,
 ) -> None:

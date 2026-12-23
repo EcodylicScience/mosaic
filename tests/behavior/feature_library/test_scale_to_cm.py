@@ -15,37 +15,56 @@ refuses, because ``1.0`` is a scale rather than an absence.
 
 from __future__ import annotations
 
+import json
+from collections.abc import Callable
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 import pandas as pd
 import pytest
 
+from mosaic.behavior.feature_library.roi_occupancy import RoiOccupancy
 from mosaic.behavior.feature_library.scale_to_cm import ScaleToCm
+from mosaic.behavior.feature_library.speed_angvel import SpeedAngvel
+from mosaic.behavior.feature_library.trajectory_smooth import TrajectorySmooth
 from mosaic.cli._features import build_feature
 from mosaic.core.dataset import Dataset
+from mosaic.core.manifest import DatasetLink
 from mosaic.core.pipeline.column_contract import (
     MissingInputColumns,
     check_input_columns,
 )
 from mosaic.core.pipeline.graph import Recipe, plan_pipeline, run_pipeline
-from mosaic.core.pipeline.index import feature_index, feature_index_path
+from mosaic.core.pipeline.index import (
+    DriftReads,
+    feature_index,
+    feature_index_path,
+)
 from mosaic.core.pipeline.inventory import FeatureRunRef, inventory
 from mosaic.core.pipeline.pipeline import FeatureStep, Pipeline
 from mosaic.core.pipeline.run import AllEntriesFailed, run_feature
-from mosaic.core.pipeline.types import Result
+from mosaic.core.pipeline.tracks_identity import write_tracks_variant
+from mosaic.core.pipeline.tracks_index import tracks_camera_names
+from mosaic.core.pipeline.types import Feature, Result
+from mosaic.core.regions import CircleShape, Roi
+from mosaic.core.scope import Scope
 
 from tests.helpers import (
     CARRIED_LENGTH_COLUMNS,
     CARRIED_UNSCALED_COLUMNS,
     MediaClip,
     add_media_sequence,
+    add_tracks_table,
     add_tracks_variant,
     carried_length_table,
     drifted_sequences,
     make_dataset,
     output_mtimes,
     result_outputs,
+    result_run_root,
+    track_table,
+    write_calibrated_cameras,
     write_media_index,
 )
 
@@ -175,24 +194,18 @@ def test_an_explicit_scale_overrides_the_recorded_one(tmp_path: Path) -> None:
     assert out["X_cm"].to_numpy() == pytest.approx(np.linspace(0.0, 10.0, 4))
 
 
-def test_the_scale_is_the_one_of_the_camera_a_tracker_reads(tmp_path: Path) -> None:
-    """Of two cameras with two scales, a tracker reads the first, ``left``."""
+def test_the_scale_is_the_one_of_the_camera_the_tracks_row_records(
+    tmp_path: Path,
+) -> None:
     ds = make_dataset(tmp_path / "dataset", name="scale")
-    write_media_index(
-        ds,
-        [
-            MediaClip(sequence="seq_a", camera=camera, filename=f"{camera}.mp4")
-            for camera in ("right", "left")
-        ],
-    )
-    _ = ds.set_media_calibration(0.25, camera="left")
-    _ = ds.set_media_calibration(0.5, camera="right")
+    write_calibrated_cameras(ds, {"left": 0.25, "right": 0.5})
 
     feature = ScaleToCm()
     feature.bind_dataset(ds)
+    feature.set_tracks_cameras({("", "seq_a"): "right"})
     out = feature.apply(_table())
 
-    assert out["X_cm"].to_numpy() == pytest.approx(np.linspace(0.0, 2.5, 4))
+    assert out["X_cm"].to_numpy() == pytest.approx(np.linspace(0.0, 5.0, 4))
 
 
 def test_running_unbound_without_a_scale_says_so() -> None:
@@ -602,3 +615,795 @@ def test_a_feature_reading_a_row_without_the_cell_is_not_recomputed(
     _ = run_pipeline(ds, recipe)
 
     assert _stems(ds, speed_id) == before
+
+
+# --- the camera of the tracks row ---------------------------------------------
+
+SEQ_A = ("", "seq_a")
+OTHER_VARIANT = "convert-trex.0.2-2222222222"
+SCALES = {"left": 0.25, "right": 0.5}
+
+
+def _add_row(
+    ds: Dataset, camera: str, *, variant: str = VARIANT, sequence: str = "seq_a"
+) -> None:
+    add_tracks_table(
+        ds,
+        variant,
+        track_table("", sequence, n_rows=20, n_ids=2),
+        std_format="mosaic_v1",
+        camera=camera,
+    )
+
+
+def _cameras(tmp_path: Path, camera: str, scales: dict[str, float] = SCALES) -> Dataset:
+    """One tracks row that records *camera*, over media of the cameras of *scales*."""
+    ds = make_dataset(tmp_path / "dataset", name="scale")
+    write_calibrated_cameras(ds, scales)
+    _add_row(ds, camera)
+    return ds
+
+
+def _scale_cell(ds: Dataset, result: Result[str]) -> str:
+    assert result.run_id is not None
+    rows = feature_index(feature_index_path(ds, result.feature)).read(
+        run_id=result.run_id
+    )
+    return str(rows.set_index("sequence").loc["seq_a", "consumed_media_scale"])
+
+
+@pytest.mark.parametrize("mode", ["thread", "process"])
+def test_a_run_reads_records_and_compares_the_scale_of_the_rows_camera(
+    tmp_path: Path, mode: Literal["thread", "process"]
+) -> None:
+    ds = _cameras(tmp_path, "right")
+
+    first = run_feature(
+        ds,
+        ScaleToCm(params=CONVERT),
+        parallel_workers=2,
+        parallel_mode=mode,
+    )
+    before = output_mtimes(ds, first)
+    second = _convert(ds)
+
+    assert first.failed_entries == ()
+    source = track_table("", "seq_a", n_rows=20, n_ids=2)["X"].max()
+    assert _widest(ds, first, "seq_a") == pytest.approx(0.5 * source)
+    assert _scale_cell(ds, first) == "cm_per_pixel=0.5"
+    assert drifted_sequences(ds, first) == ()
+    assert output_mtimes(ds, second) == before
+
+    _ = ds.set_media_calibration(0.125, camera="left")
+    assert drifted_sequences(ds, first) == ()
+    _ = ds.set_media_calibration(0.75, camera="right")
+    assert drifted_sequences(ds, first) == ("seq_a",)
+
+
+DISAGREEING = (
+    "scale-to-cm: the cameras ['left', 'right'] of sequence ('', 'seq_a') record "
+    "different cm_per_pixel values, and no one camera is established for this input. "
+    "Pass cm_per_pixel= to state the scale."
+)
+
+
+def test_a_blank_row_over_cameras_that_disagree_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ds = _cameras(tmp_path, "")
+
+    with pytest.raises(AllEntriesFailed):
+        _ = _convert(ds)
+
+    printed = capsys.readouterr().err
+    assert f"(,seq_a): {DISAGREEING}\n" in printed
+
+
+@pytest.mark.parametrize(
+    ("camera", "named"),
+    [("left", "camera 'left' of sequence"), ("", "Sequence")],
+    ids=["named-camera", "unnamed-camera"],
+)
+def test_a_camera_that_records_two_scales_is_told_to_correct_them(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], camera: str, named: str
+) -> None:
+    ds = make_dataset(tmp_path / "dataset", name="scale")
+    write_media_index(
+        ds,
+        [
+            MediaClip(
+                sequence="seq_a",
+                camera=camera,
+                filename=f"clip{order}.mp4",
+                video_order=order,
+            )
+            for order in (0, 1)
+        ],
+    )
+    index = ds.get_root(ds.resolve_media_root()) / "index.csv"
+    rows = pd.read_csv(index, dtype=str, keep_default_na=False)
+    rows["cm_per_pixel"] = ["0.25", "0.5"]
+    rows.to_csv(index, index=False)
+    _add_row(ds, camera)
+
+    with pytest.raises(AllEntriesFailed):
+        _ = _convert(ds)
+
+    printed = capsys.readouterr().err
+    assert (
+        f"(,seq_a): scale-to-cm: {named} ('', 'seq_a') records 2 different "
+        "cm_per_pixel values (['0.25', '0.5']). One camera of one sequence has one "
+        "scale. Correct it with Dataset.set_media_calibration(...).\n"
+    ) in printed
+
+
+def test_a_blank_row_over_cameras_that_agree_reads_their_scale(tmp_path: Path) -> None:
+    ds = _cameras(tmp_path, "", {"left": 0.25, "right": 0.25})
+
+    result = _convert(ds)
+
+    assert _scale_cell(ds, result) == "cm_per_pixel=0.25"
+    assert drifted_sequences(ds, result) == ()
+
+    _ = ds.set_media_calibration(0.5, camera="right")
+    assert drifted_sequences(ds, result) == ("seq_a",)
+
+
+def test_a_camera_that_the_media_no_longer_lists_is_drifted_and_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ds = _cameras(tmp_path, "right", {"left": 0.5, "right": 0.5})
+    first = _convert(ds)
+
+    write_calibrated_cameras(ds, {"left": 0.5})
+
+    assert drifted_sequences(ds, first) == ("seq_a",)
+    with pytest.raises(AllEntriesFailed):
+        _ = _convert(ds)
+    assert "camera 'right' of sequence" in capsys.readouterr().err
+
+
+def test_the_selected_variant_decides_the_camera_of_the_scale(tmp_path: Path) -> None:
+    ds = _cameras(tmp_path, "left")
+    _add_row(ds, "right", variant=OTHER_VARIANT)
+
+    result = run_feature(ds, ScaleToCm(params=CONVERT), tracks_run_id=OTHER_VARIANT)
+
+    assert _scale_cell(ds, result) == "cm_per_pixel=0.5"
+    assert drifted_sequences(ds, result) == ()
+
+
+def test_recorded_variants_that_name_two_cameras_of_an_entry_read_as_drifted(
+    tmp_path: Path,
+) -> None:
+    """The run read one row of the entry, and its variants now hold two."""
+    ds = make_dataset(tmp_path / "dataset", name="scale")
+    write_calibrated_cameras(ds, SCALES, ("seq_a", "seq_b"))
+    _add_row(ds, "right")
+    _add_row(ds, "left", variant=OTHER_VARIANT, sequence="seq_b")
+    result = _convert(ds)
+    assert drifted_sequences(ds, result) == ()
+
+    _add_row(ds, "left", variant=OTHER_VARIANT)
+
+    assert drifted_sequences(ds, result) == ("seq_a",)
+    assert tracks_camera_names(ds, (VARIANT, OTHER_VARIANT)) == {
+        SEQ_A: {"left", "right"},
+        ("", "seq_b"): {"left"},
+    }
+
+
+def test_a_blank_row_does_not_veto_the_camera_that_another_variant_names(
+    tmp_path: Path,
+) -> None:
+    ds = _cameras(tmp_path, "right")
+    _add_row(ds, "", variant=OTHER_VARIANT)
+
+    names = tracks_camera_names(ds, (VARIANT, OTHER_VARIANT))
+    assert names == {SEQ_A: {"right"}}
+    assert DriftReads(ds).input_cameras(names, ()) == {SEQ_A: "right"}
+
+
+def test_a_linked_row_reads_the_scale_of_its_camera(tmp_path: Path) -> None:
+    source = make_dataset(tmp_path / "source", name="source")
+    _add_row(source, "right")
+    ds = make_dataset(tmp_path / "dataset", name="scale")
+    write_calibrated_cameras(ds, SCALES)
+    _ = ds.add_link(DatasetLink(id="source", path=str(source.base_dir)))
+
+    result = _convert(ds)
+
+    assert result.failed_entries == ()
+    assert _scale_cell(ds, result) == "cm_per_pixel=0.5"
+    assert drifted_sequences(ds, result) == ()
+
+
+# --- the camera of the tracks behind a feature input --------------------------
+
+
+def _stored(
+    ds: Dataset,
+    feature: Feature,
+    tracks_run_id: str | None = None,
+    scope: Scope | None = None,
+) -> Result[str]:
+    """A stored run of *feature*, named as a downstream input names it."""
+    produced = run_feature(ds, feature, tracks_run_id=tracks_run_id, scope=scope)
+    assert produced.run_id is not None
+    return Result(feature=produced.feature, run_id=produced.run_id)
+
+
+def _over(*upstream: Result[str], **params: object) -> ScaleToCm:
+    """``scale-to-cm`` reading *upstream*, converting by the media scale."""
+    return ScaleToCm(
+        inputs=ScaleToCm.Inputs(upstream),
+        params={**CONVERT, **params},
+    )
+
+
+def _smoothed(ds: Dataset, result: Result[str] | None = None) -> Result[str]:
+    if result is None:
+        return _stored(ds, TrajectorySmooth())
+    inputs = TrajectorySmooth.Inputs((result,))
+    return _stored(ds, TrajectorySmooth(inputs=inputs))
+
+
+@pytest.mark.parametrize("mode", ["thread", "process"])
+def test_a_feature_input_reads_the_scale_of_the_tracks_camera(
+    tmp_path: Path, mode: Literal["thread", "process"]
+) -> None:
+    ds = _cameras(tmp_path, "right")
+    feature = _over(_smoothed(ds))
+
+    first = run_feature(ds, feature, parallel_workers=2, parallel_mode=mode)
+    before = output_mtimes(ds, first)
+    second = run_feature(ds, feature)
+
+    assert first.failed_entries == ()
+    assert _scale_cell(ds, first) == "cm_per_pixel=0.5"
+    assert drifted_sequences(ds, first) == ()
+    assert output_mtimes(ds, second) == before
+
+    _ = ds.set_media_calibration(0.125, camera="left")
+    assert drifted_sequences(ds, first) == ()
+    _ = ds.set_media_calibration(0.75, camera="right")
+    assert drifted_sequences(ds, first) == ("seq_a",)
+
+
+def test_an_input_three_runs_deep_reads_the_scale_of_the_tracks_camera(
+    tmp_path: Path,
+) -> None:
+    ds = _cameras(tmp_path, "right")
+    deep = _smoothed(ds, _smoothed(ds, _smoothed(ds)))
+
+    result = run_feature(ds, _over(deep))
+
+    assert _scale_cell(ds, result) == "cm_per_pixel=0.5"
+    assert drifted_sequences(ds, result) == ()
+
+
+def test_an_input_that_is_not_track_shaped_keeps_the_camera(tmp_path: Path) -> None:
+    ds = _cameras(tmp_path, "right")
+    disc = Roi(name="disc", shape=CircleShape(cx=50.0, cy=50.0, r=10.0))
+    occupancy = _stored(
+        ds, RoiOccupancy(params={"rois": [disc.model_dump(mode="json")]})
+    )
+
+    result = run_feature(ds, _over(occupancy, mode="derive", columns=["dist_disc"]))
+
+    assert result.failed_entries == ()
+    assert _scale_cell(ds, result) == "cm_per_pixel=0.5"
+    assert drifted_sequences(ds, result) == ()
+
+
+def test_a_camera_gone_from_the_media_is_refused_through_a_feature_input(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """One camera is left, and it is not the one of the tracks."""
+    ds = _cameras(tmp_path, "right", {"left": 0.5, "right": 0.5})
+    feature = _over(_smoothed(ds))
+    first = run_feature(ds, feature)
+
+    write_calibrated_cameras(ds, {"left": 0.25})
+
+    assert drifted_sequences(ds, first) == ("seq_a",)
+    with pytest.raises(AllEntriesFailed):
+        _ = run_feature(ds, feature)
+    assert "camera 'right' of sequence" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("second_variant", "second_camera", "scale"),
+    [(OTHER_VARIANT, "left", None), (OTHER_VARIANT, "right", "cm_per_pixel=0.5")],
+    ids=["two-cameras", "one-camera"],
+)
+def test_two_inputs_read_a_camera_only_when_they_name_one(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    second_variant: str,
+    second_camera: str,
+    scale: str | None,
+) -> None:
+    ds = _cameras(tmp_path, "right")
+    _add_row(ds, second_camera, variant=second_variant)
+    positions = _stored(ds, TrajectorySmooth(), tracks_run_id=VARIANT)
+    speeds = _stored(ds, SpeedAngvel(), tracks_run_id=second_variant)
+    feature = _over(positions, speeds)
+
+    if scale is None:
+        with pytest.raises(AllEntriesFailed):
+            _ = run_feature(ds, feature)
+        assert f"(,seq_a): {DISAGREEING}\n" in capsys.readouterr().err
+    else:
+        result = run_feature(ds, feature)
+        assert _scale_cell(ds, result) == scale
+        assert drifted_sequences(ds, result) == ()
+
+
+def test_each_upstream_run_speaks_for_the_entries_it_holds(tmp_path: Path) -> None:
+    """Both variants hold both entries, and each run read one of them."""
+    ds = make_dataset(tmp_path / "dataset", name="scale")
+    for sequence in ("seq_a", "seq_b"):
+        _add_row(ds, "right", sequence=sequence)
+        _add_row(ds, "left", variant=OTHER_VARIANT, sequence=sequence)
+    first = _stored(
+        ds,
+        TrajectorySmooth(),
+        tracks_run_id=VARIANT,
+        scope=Scope(sequences=["seq_a"]),
+    )
+    second = _stored(
+        ds,
+        TrajectorySmooth(),
+        tracks_run_id=OTHER_VARIANT,
+        scope=Scope(sequences=["seq_b"]),
+    )
+    runs = [(first.feature, first.run_id), (second.feature, second.run_id)]
+
+    cameras = DriftReads(ds).input_cameras(
+        {}, [(feature, run_id or "") for feature, run_id in runs]
+    )
+
+    assert cameras == {("", "seq_a"): "right", ("", "seq_b"): "left"}
+
+
+def test_a_linked_upstream_run_gives_its_camera(tmp_path: Path) -> None:
+    source = make_dataset(tmp_path / "source", name="source")
+    write_calibrated_cameras(source, SCALES)
+    _add_row(source, "right")
+    upstream = _smoothed(source)
+    ds = make_dataset(tmp_path / "dataset", name="scale")
+    write_calibrated_cameras(ds, SCALES)
+    _ = ds.add_link(DatasetLink(id="source", path=str(source.base_dir)))
+
+    result = run_feature(ds, _over(upstream))
+
+    assert _scale_cell(ds, result) == "cm_per_pixel=0.5"
+    assert drifted_sequences(ds, result) == ()
+
+
+def _record_missing(path: Path) -> None:
+    path.unlink()
+
+
+def _record_unreadable(path: Path) -> None:
+    _ = path.write_text("{")
+
+
+def _record_predating(path: Path) -> None:
+    """As a release wrote it before a run recorded the variants it read."""
+    document = json.loads(path.read_text())
+    del document["_resolved"]
+    _ = path.write_text(json.dumps(document))
+
+
+unknown_origins = pytest.mark.parametrize(
+    "forget",
+    [_record_missing, _record_unreadable, _record_predating],
+    ids=["no-record", "unreadable-record", "older-record"],
+)
+
+
+def _forgotten(
+    ds: Dataset,
+    forget: Callable[[Path], None],
+    tracks_run_id: str | None = None,
+) -> Result[str]:
+    upstream = _stored(ds, TrajectorySmooth(), tracks_run_id=tracks_run_id)
+    forget(result_run_root(ds, upstream) / "params.json")
+    return upstream
+
+
+@unknown_origins
+def test_an_input_of_unknown_origin_reads_every_camera(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    forget: Callable[[Path], None],
+) -> None:
+    ds = _cameras(tmp_path, "right")
+    upstream = _forgotten(ds, forget)
+
+    with pytest.raises(AllEntriesFailed):
+        _ = run_feature(ds, _over(upstream))
+
+    assert f"(,seq_a): {DISAGREEING}\n" in capsys.readouterr().err
+
+
+@unknown_origins
+def test_an_input_of_unknown_origin_keeps_a_single_camera_dataset_as_it_was(
+    tmp_path: Path, forget: Callable[[Path], None]
+) -> None:
+    ds = _cameras(tmp_path, "", {"left": 0.25})
+    upstream = _forgotten(ds, forget)
+
+    result = run_feature(ds, _over(upstream))
+
+    assert _scale_cell(ds, result) == "cm_per_pixel=0.25"
+    assert drifted_sequences(ds, result) == ()
+
+
+def _record(ds: Dataset, camera: str, variant: str = VARIANT) -> None:
+    """The ``params.json`` of *variant*, naming *camera* when it is set."""
+    params = {"camera": camera} if camera else {}
+    _ = write_tracks_variant(
+        ds.get_root("tracks"), variant, "convert-trex", "0.2", params
+    )
+
+
+def _delete_tables(ds: Dataset) -> None:
+    """Delete every tracks table of *ds* and drop its rows, keeping the records."""
+    for table in ds.get_root("tracks").glob("*/*.parquet"):
+        table.unlink()
+    assert ds.reindex("tracks", dry_run=False)
+
+
+def _speeds_of_unknown_origin(ds: Dataset) -> Result[str]:
+    speeds = _stored(ds, SpeedAngvel(), tracks_run_id=OTHER_VARIANT)
+    (result_run_root(ds, speeds) / "params.json").unlink()
+    return speeds
+
+
+def _speeds_of_a_blank_row(ds: Dataset) -> Result[str]:
+    return _stored(ds, SpeedAngvel(), tracks_run_id=OTHER_VARIANT)
+
+
+second_inputs_of_no_camera = pytest.mark.parametrize(
+    "second",
+    [_speeds_of_unknown_origin, _speeds_of_a_blank_row],
+    ids=["no-record", "blank-row"],
+)
+
+
+def _named_and_unnamed(
+    ds: Dataset, second: Callable[[Dataset], Result[str]]
+) -> ScaleToCm:
+    """Positions traced to the row of *ds*, and speeds traced to no camera."""
+    _add_row(ds, "", variant=OTHER_VARIANT)
+    positions = _stored(ds, TrajectorySmooth(), tracks_run_id=VARIANT)
+    return _over(positions, second(ds))
+
+
+@second_inputs_of_no_camera
+def test_an_input_of_no_camera_beside_a_named_one_reads_every_camera(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    second: Callable[[Dataset], Result[str]],
+) -> None:
+    ds = _cameras(tmp_path, "right")
+    feature = _named_and_unnamed(ds, second)
+
+    with pytest.raises(AllEntriesFailed):
+        _ = run_feature(ds, feature)
+
+    assert f"(,seq_a): {DISAGREEING}\n" in capsys.readouterr().err
+
+
+@second_inputs_of_no_camera
+def test_the_scan_compares_every_camera_for_an_input_of_no_camera(
+    tmp_path: Path, second: Callable[[Dataset], Result[str]]
+) -> None:
+    ds = _cameras(tmp_path, "right", {"left": 0.5, "right": 0.5})
+    result = run_feature(ds, _named_and_unnamed(ds, second))
+    assert drifted_sequences(ds, result) == ()
+
+    _ = ds.set_media_calibration(0.25, camera="left")
+
+    assert drifted_sequences(ds, result) == ("seq_a",)
+
+
+def test_a_blank_tracks_input_beside_a_named_feature_input_reads_every_camera(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ds = _cameras(tmp_path, "right", {"left": 0.5, "right": 0.5})
+    _add_row(ds, "", variant=OTHER_VARIANT)
+    speeds = _stored(ds, SpeedAngvel(), tracks_run_id=VARIANT)
+    feature = ScaleToCm(inputs=ScaleToCm.Inputs(("tracks", speeds)), params=CONVERT)
+    result = run_feature(ds, feature, tracks_run_id=OTHER_VARIANT)
+    assert drifted_sequences(ds, result) == ()
+
+    _ = ds.set_media_calibration(0.25, camera="left")
+
+    assert drifted_sequences(ds, result) == ("seq_a",)
+    with pytest.raises(AllEntriesFailed):
+        _ = run_feature(ds, feature, tracks_run_id=OTHER_VARIANT)
+    assert f"(,seq_a): {DISAGREEING}\n" in capsys.readouterr().err
+
+
+def test_each_input_of_an_upstream_run_counts(tmp_path: Path) -> None:
+    """One input of the run, whose own run joined a named and an unnamed one."""
+    ds = _cameras(tmp_path, "right")
+    _add_row(ds, "", variant=OTHER_VARIANT)
+    positions = _stored(ds, TrajectorySmooth(), tracks_run_id=VARIANT)
+    speeds = _speeds_of_a_blank_row(ds)
+    joined = _stored(ds, _over(positions, speeds, cm_per_pixel=0.1))
+
+    cameras = DriftReads(ds).input_cameras({}, [(joined.feature, joined.run_id or "")])
+
+    assert cameras == {}
+
+
+def test_an_upstream_input_that_names_no_run_is_of_no_camera(tmp_path: Path) -> None:
+    ds = _cameras(tmp_path, "right")
+    positions = _smoothed(ds)
+    speeds = _stored(ds, SpeedAngvel(), tracks_run_id=VARIANT)
+    joined = _stored(ds, _over(positions, speeds, cm_per_pixel=0.1))
+    record = result_run_root(ds, joined) / "params.json"
+    document = json.loads(record.read_text())
+    del document["_resolved"]
+    del document["_inputs"][1]["run_id"]
+    _ = record.write_text(json.dumps(document))
+
+    cameras = DriftReads(ds).input_cameras({}, [(joined.feature, joined.run_id or "")])
+
+    assert cameras == {}
+
+
+def test_one_listed_camera_refuses_a_gone_camera_beside_an_unnamed_input(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ds = _cameras(tmp_path, "right", {"left": 0.5, "right": 0.5})
+    feature = _named_and_unnamed(ds, _speeds_of_unknown_origin)
+
+    write_calibrated_cameras(ds, {"left": 0.25})
+
+    with pytest.raises(AllEntriesFailed):
+        _ = run_feature(ds, feature)
+    assert "camera 'right' of sequence" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("gone", "listed"),
+    [("right", "left"), ("left", "right")],
+    ids=["gone-sorts-last", "gone-sorts-first"],
+)
+def test_a_gone_camera_beside_a_listed_one_is_drifted_and_refused(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    gone: str,
+    listed: str,
+) -> None:
+    """Two inputs name two cameras, and the media keeps one of them."""
+    ds = _cameras(tmp_path, gone, {"left": 0.5, "right": 0.5})
+    _add_row(ds, listed, variant=OTHER_VARIANT)
+    positions = _stored(ds, TrajectorySmooth(), tracks_run_id=VARIANT)
+    speeds = _stored(ds, SpeedAngvel(), tracks_run_id=OTHER_VARIANT)
+    feature = _over(positions, speeds)
+    result = run_feature(ds, feature)
+    assert drifted_sequences(ds, result) == ()
+
+    write_calibrated_cameras(ds, {listed: 0.5})
+
+    assert drifted_sequences(ds, result) == ("seq_a",)
+    with pytest.raises(AllEntriesFailed):
+        _ = run_feature(ds, feature)
+    assert f"camera {gone!r} of sequence" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "named",
+    [{"zed", "right"}, {"zed", "left", "right"}],
+    ids=["two-gone", "two-gone-beside-a-listed-one"],
+)
+def test_the_first_of_two_gone_cameras_in_sorted_order_is_kept(
+    tmp_path: Path, named: set[str]
+) -> None:
+    ds = _cameras(tmp_path, "left", {"left": 0.5})
+
+    assert DriftReads(ds).input_cameras({SEQ_A: named}, ()) == {SEQ_A: "right"}
+
+
+# --- the variant's record, where the tracks index holds no row ----------------
+
+
+def test_a_finished_chain_stays_current_after_its_tracks_are_deleted(
+    tmp_path: Path,
+) -> None:
+    ds = _cameras(tmp_path, "right")
+    _record(ds, "right")
+    positions = _smoothed(ds)
+    feature = _over(positions)
+    first = run_feature(ds, feature)
+    before = output_mtimes(ds, first)
+
+    _delete_tables(ds)
+
+    assert drifted_sequences(ds, first) == ()
+    second = run_feature(ds, feature)
+    assert output_mtimes(ds, second) == before
+    derived = run_feature(ds, _over(positions, mode="derive", columns=["X"]))
+    assert _scale_cell(ds, derived) == "cm_per_pixel=0.5"
+
+    _ = ds.set_media_calibration(0.75, camera="right")
+    assert drifted_sequences(ds, first) == ("seq_a",)
+
+
+def test_the_record_of_a_linked_variant_gives_its_camera(tmp_path: Path) -> None:
+    source = make_dataset(tmp_path / "source", name="source")
+    write_calibrated_cameras(source, SCALES)
+    _add_row(source, "right")
+    _record(source, "right")
+    upstream = _smoothed(source)
+    _delete_tables(source)
+    ds = make_dataset(tmp_path / "dataset", name="scale")
+    write_calibrated_cameras(ds, SCALES)
+    _ = ds.add_link(DatasetLink(id="source", path=str(source.base_dir)))
+
+    result = run_feature(ds, _over(upstream))
+
+    assert _scale_cell(ds, result) == "cm_per_pixel=0.5"
+
+
+def test_a_deleted_variant_leaves_the_camera_unknown(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ds = _cameras(tmp_path, "right")
+    _record(ds, "right")
+    feature = _over(_smoothed(ds))
+    first = run_feature(ds, feature)
+
+    _delete_tables(ds)
+    (ds.get_root("tracks") / VARIANT / "params.json").unlink()
+
+    assert drifted_sequences(ds, first) == ("seq_a",)
+    with pytest.raises(AllEntriesFailed):
+        _ = run_feature(ds, feature)
+    assert DISAGREEING in capsys.readouterr().err
+
+
+def test_a_blank_row_stays_blank_whatever_the_record_names(tmp_path: Path) -> None:
+    ds = _cameras(tmp_path, "")
+    _record(ds, "right")
+
+    assert DriftReads(ds).variant_cameras((VARIANT,), SEQ_A) == set()
+
+
+@pytest.mark.parametrize(
+    ("records", "cameras"),
+    [
+        (("right", "right"), {"right"}),
+        (("right", "left"), {"left", "right"}),
+        (("right", ""), set[str]()),
+    ],
+    ids=["one-camera", "two-cameras", "one-unrecorded"],
+)
+def test_without_a_row_every_consumed_variant_must_record_the_camera(
+    tmp_path: Path, records: tuple[str, str], cameras: set[str]
+) -> None:
+    """Which of them held the entry is not recorded."""
+    ds = _cameras(tmp_path, "right")
+    _record(ds, records[0])
+    _record(ds, records[1], variant=OTHER_VARIANT)
+    _delete_tables(ds)
+
+    found = DriftReads(ds).variant_cameras((VARIANT, OTHER_VARIANT), SEQ_A)
+
+    assert found == cameras
+
+
+def test_a_record_is_not_read_for_an_entry_that_another_variant_holds(
+    tmp_path: Path,
+) -> None:
+    ds = _cameras(tmp_path, "right")
+    _record(ds, "left", variant=OTHER_VARIANT)
+
+    found = DriftReads(ds).variant_cameras((VARIANT, OTHER_VARIANT), SEQ_A)
+
+    assert found == {"right"}
+
+
+def _beside_an_unlabeled_row(tmp_path: Path, scales: dict[str, float]) -> Dataset:
+    """``seq_a`` over the cameras of *scales* with an unlabeled tracks row.
+
+    ``seq_b`` has two cameras and a row of a variant whose record names ``right``.
+    """
+    ds = make_dataset(tmp_path / "dataset", name="scale")
+    cameras = {"seq_a": tuple(scales), "seq_b": ("left", "right")}
+    write_media_index(
+        ds,
+        [
+            MediaClip(
+                sequence=sequence, camera=camera, filename=f"{sequence}-{camera}.mp4"
+            )
+            for sequence, held in cameras.items()
+            for camera in held
+        ],
+    )
+    for camera, scale in scales.items():
+        _ = ds.set_media_calibration(scale, sequence="seq_a", camera=camera)
+    for camera in cameras["seq_b"]:
+        _ = ds.set_media_calibration(0.5, sequence="seq_b", camera=camera)
+    _add_row(ds, "", variant="")
+    _add_row(ds, "right", sequence="seq_b")
+    _record(ds, "right")
+    return ds
+
+
+def _converting(ds: Dataset) -> ScaleToCm:
+    return ScaleToCm(params=CONVERT)
+
+
+def _converting_smoothed(ds: Dataset) -> ScaleToCm:
+    return _over(_smoothed(ds))
+
+
+unlabeled_chains = pytest.mark.parametrize(
+    "chain", [_converting, _converting_smoothed], ids=["tracks", "feature-input"]
+)
+
+
+@unlabeled_chains
+def test_an_unlabeled_row_takes_no_camera_from_another_variants_record(
+    tmp_path: Path, chain: Callable[[Dataset], ScaleToCm]
+) -> None:
+    """The entry has a row, which the variants that the run recorded do not hold."""
+    ds = _beside_an_unlabeled_row(tmp_path, {"left": 0.25})
+
+    result = run_feature(ds, chain(ds))
+
+    assert result.failed_entries == ()
+    assert _scale_cell(ds, result) == "cm_per_pixel=0.25"
+    assert drifted_sequences(ds, result) == ()
+
+
+@unlabeled_chains
+def test_an_unlabeled_row_over_cameras_that_disagree_is_refused(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    chain: Callable[[Dataset], ScaleToCm],
+) -> None:
+    ds = _beside_an_unlabeled_row(tmp_path, {"left": 0.25, "right": 0.5})
+
+    result = run_feature(ds, chain(ds))
+
+    assert result.failed_entries == ("seq_a",)
+    assert f"(,seq_a): {DISAGREEING}\n" in capsys.readouterr().err
+
+
+@unlabeled_chains
+def test_the_scan_compares_every_camera_behind_an_unlabeled_row(
+    tmp_path: Path, chain: Callable[[Dataset], ScaleToCm]
+) -> None:
+    ds = _beside_an_unlabeled_row(tmp_path, {"left": 0.5, "right": 0.5})
+    result = run_feature(ds, chain(ds))
+    assert result.failed_entries == ()
+    assert drifted_sequences(ds, result) == ()
+
+    _ = ds.set_media_calibration(0.25, sequence="seq_a", camera="left")
+
+    assert drifted_sequences(ds, result) == ("seq_a",)
+
+
+def test_a_run_that_states_its_scale_walks_no_input(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _cameras(tmp_path, "right")
+    upstream = _smoothed(ds)
+
+    def refuse(*args: object) -> object:
+        raise AssertionError("a run that reads no media scale walked its inputs")
+
+    monkeypatch.setattr(DriftReads, "input_cameras", refuse)
+    result = run_feature(ds, _over(upstream, cm_per_pixel=0.1))
+
+    assert result.failed_entries == ()
+    assert drifted_sequences(ds, result) == ()

@@ -13,6 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+import pandas as pd
 import pytest
 
 from mosaic.core.dataset import Dataset
@@ -29,6 +30,7 @@ from mosaic.core.pipeline.tracks_index import (
 )
 from mosaic.core.scope import Scope
 from mosaic.runlog import reduce_run_log, run_log_path
+from mosaic.tracking.common.index import tracker_index_path
 from tests.helpers import (
     TRACKER_RUNS,
     MediaClip,
@@ -323,3 +325,13 @@ def test_renaming_the_refused_entry_lets_both_entries_run(
         ds, "", new_name
     )
     assert media_composition_for(ds, "", new_name) != row["consumed_media_composition"]
+    runs = pd.read_csv(tracker_index_path(ds, "trex"), dtype=str, keep_default_na=False)
+    videos = {
+        (str(found["group"]), str(found["sequence"])): ds.resolve_path(
+            str(found["video_abs_path"])
+        )
+        for found in runs.to_dict("records")
+    }
+    assert sorted(videos) == sorted([owner, ("", new_name)])
+    assert videos[("", new_name)] == source / renamed
+    assert videos[owner].name == pair.clips[0].filename

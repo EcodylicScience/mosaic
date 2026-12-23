@@ -49,6 +49,7 @@ from mosaic.core.scope import Scope
 from tests.helpers import (
     MockDataset,
     add_track_sequences,
+    add_tracks_table,
     make_dataset,
     record_path_calls,
     track_table,
@@ -1659,3 +1660,23 @@ def test_a_neighbor_is_merged_as_the_declaration_says(tmp_path: Path) -> None:
     assert declared.loc[declared["frame"] < 10, "turn"].isna().sum() == 3
     assert sorted(undeclared["frame"])[:2] == [0, 1]
     assert undeclared["frame"].lt(10).sum() == 2
+
+
+def test_the_resolved_scope_holds_each_entrys_tracks_camera(tmp_path: Path) -> None:
+    """One cell per entry that every input holds, a blank cell kept as blank."""
+    ds = make_dataset(tmp_path / "dataset")
+    for sequence, camera in (("seq_a", "right"), ("seq_b", ""), ("seq_c", "left")):
+        add_tracks_table(
+            ds,
+            "trex.0.1-0123456789",
+            track_table("", sequence),
+            std_format="mosaic_v1",
+            camera=camera,
+        )
+    run_id = _setup_feature(ds, "nn", [("", "seq_a"), ("", "seq_b")])
+
+    _, scope = build_manifest(
+        ds, Inputs(("tracks", Result(feature="nn", run_id=run_id)))
+    )
+
+    assert scope.tracks_cameras == {("", "seq_a"): "right", ("", "seq_b"): ""}

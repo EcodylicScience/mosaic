@@ -40,7 +40,7 @@ import json
 import logging
 import os
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, ClassVar, Final, Literal, Self, final
@@ -49,7 +49,7 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from mosaic.core.entry import make_entry_key
+from mosaic.core.entry import Entry, make_entry_key
 from mosaic.core.individuals import id_arenas, individual_pairs
 from mosaic.core.params import HASH_EXCLUDE, Declared, Params
 from mosaic.core.pose_columns import keypoint_labels
@@ -614,6 +614,7 @@ class HidraFeature:
         self.cancel_token: CancelToken | None = None
         self._ds: Dataset | None = None
         self._scope: ResolvedScope | None = None
+        self._tracks_cameras: Mapping[Entry, str] = {}
         self._run_root: Path | None = None
         self._provenance: str | None = None
 
@@ -624,6 +625,10 @@ class HidraFeature:
     def set_scope(self, scope: ResolvedScope) -> None:
         """Called by ``run_feature``, with the spaces of the tracks it reads."""
         self._scope = scope
+
+    def set_tracks_cameras(self, by_entry: Mapping[Entry, str]) -> None:
+        """Called by ``run_feature``, with the camera of the tracks behind an entry."""
+        self._tracks_cameras = by_entry
 
     def load_state(
         self,
@@ -739,7 +744,11 @@ class HidraFeature:
             raise HidraInputError(message)
         try:
             cm_per_pixel = entry_cm_per_pixel(
-                self._ds, df, feature=self.name, override="pix_per_cm="
+                self._ds,
+                df,
+                feature=self.name,
+                override="pix_per_cm=",
+                tracks_cameras=self._tracks_cameras,
             )
         except ValueError as error:
             raise HidraInputError(str(error)) from error

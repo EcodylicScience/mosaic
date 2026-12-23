@@ -296,7 +296,7 @@ class MediaDerivativeRef:
 
 @dataclass(frozen=True, slots=True)
 class MediaVariantRef:
-    """One media variant: ``media/preprocess/<run_id>/``, one file per entry."""
+    """One media variant: ``media/preprocess/<run_id>/``, a file per entry camera."""
 
     kind: ClassVar[ArtifactKind] = "media-variant"
     run_id: str

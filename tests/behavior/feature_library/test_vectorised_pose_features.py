@@ -1003,6 +1003,7 @@ def test_orientation_rel_applies_in_a_worker_process_with_its_scale_loaded_there
         dependency_lookups={"scale": lookup},
         manifest_path=None,
         tracklets=None,
+        tracks_cameras={},
     )
 
     with concurrent.futures.ProcessPoolExecutor(

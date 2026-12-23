@@ -48,7 +48,11 @@ from mosaic_media.probe.ffprobe import read_header
 
 from mosaic.core.params import Params
 from mosaic.core.pipeline.composition import compositions_disagree
-from mosaic.core.pipeline.consumed_camera import one_camera_per_entry
+from mosaic.core.pipeline.entry_cameras import (
+    CameraAbsent,
+    CameraRequired,
+    camera_read,
+)
 from mosaic.core.pipeline.media_input import MediaInputParams
 from mosaic.core.pipeline.ops import OPS
 from mosaic.core.pipeline.placement import EntryAxis
@@ -62,6 +66,7 @@ from mosaic.core.pipeline.tracking_roots import TRACKING_ROOTS
 from mosaic.core.pipeline.tracks_identity import (
     converted_format,
     read_tracks_variant,
+    recorded_camera,
     recorded_media,
     recorded_op_params,
 )
@@ -254,12 +259,13 @@ def recorded_media_frames(
     if reads.media_changed(entry_key, consumed_media):
         return "not-established"
     scope = reads.scope(entry_key)
-    if scope is None:
+    if not scope:
         return "not-established"
-    kept = one_camera_per_entry(producer, scope, report_skipped=False)
-    if len(kept) != 1:
+    # The camera the run named, or the only one the entry holds. A record that
+    # names none on an entry of several does not say which was read.
+    entry = camera_read(scope, recorded_camera(sidecar))
+    if isinstance(entry, (CameraRequired, CameraAbsent)):
         return "not-established"
-    (entry,) = kept
     media = recorded_media(sidecar)
     # The axis is read for its length alone, which counts the sequence's media
     # whatever frame the sequence starts at on its recording's axis.

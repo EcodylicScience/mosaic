@@ -110,6 +110,7 @@ class Feature(Protocol):
     - ``set_scope(resolved)``: passes the run's chosen tracks variant to a
       feature that resolves tracks itself.
     - ``set_tracklets(by_entry)``: see :class:`SetsTracklets`.
+    - ``set_tracks_cameras(by_entry)``: see :class:`SetsTracksCameras`.
     - ``tag_read()``: see :class:`ReadsTags`.
     - ``output_track_space()``: see :class:`DeclaresOutputTrackSpace`.
     - ``progress_callback`` and ``cancel_token``: attributes that a trainer sets
@@ -311,6 +312,21 @@ class SetsTracklets(Protocol):
     """
 
     def set_tracklets(self, by_entry: Mapping[Entry, bool | None]) -> None: ...
+
+
+@runtime_checkable
+class SetsTracksCameras(Protocol):
+    """Declares the ``set_tracks_cameras`` hook of a feature that reads by camera.
+
+    ``run_feature`` calls it once per run, before any ``apply``, with the camera
+    of the tracks behind each entry (``DriftReads.input_cameras``): the camera that
+    its tracks row records, and for a feature input that of the rows its upstream
+    runs read. An entry with no one named camera has no item. Empty for a run that
+    reads no media scale. A process worker calls it on the instance it builds, with
+    the same map.
+    """
+
+    def set_tracks_cameras(self, by_entry: Mapping[Entry, str]) -> None: ...
 
 
 @runtime_checkable

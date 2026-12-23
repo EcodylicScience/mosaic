@@ -3300,6 +3300,28 @@ def tracks_compositions(
     return {entry: "|".join(sorted(d)) for entry, d in per_entry.items()}
 
 
+def tracks_camera_names(ds: Dataset, variants: Iterable[str]) -> dict[Entry, set[str]]:
+    """Per entry that has a row in *variants*, the cameras that those rows name.
+
+    A blank cell names no camera, so an entry whose rows are all blank maps to an
+    empty set.
+    """
+    wanted = {variant for variant in variants if variant}
+    if not wanted:
+        return {}
+    index = tracks_rows(ds)
+    if index.empty:
+        return {}
+    named: dict[Entry, set[str]] = {}
+    for row in index_records(index.loc[:, ["run_id", "group", "sequence", _CAMERA]]):
+        if row["run_id"] not in wanted:
+            continue
+        cameras = named.setdefault((row["group"], row["sequence"]), set())
+        if camera := read_camera(row):
+            cameras.add(camera)
+    return named
+
+
 def _numbered_composition(row: CellRow) -> str:
     """Return one row's source composition, with what its table was timed and placed by.
 

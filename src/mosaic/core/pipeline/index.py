@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Protocol
@@ -10,7 +11,10 @@ import pandas as pd
 from mosaic.core.entry import Entry, entry_token, make_entry_key
 from mosaic.core.pipeline.cache_disposition import cached_entry_disposition
 from mosaic.core.pipeline.composition import input_part, join_input_cells
-from mosaic.core.pipeline.media_scale import entry_media_scale_cells
+from mosaic.core.pipeline.media_scale import (
+    entry_media_scale_cells,
+    scale_cameras,
+)
 from mosaic.core.pipeline.dataset_indexes import (
     feature_storages,
     register_reconcilable_index,
@@ -848,11 +852,14 @@ class DriftReads:
         ] = {}
         self._runs: dict[str, dict[str, pd.DataFrame]] = {}
         self._tracks: dict[tuple[str, ...], dict[Entry, str]] = {}
+        self._cameras: dict[tuple[str, ...], dict[Entry, set[str]]] = {}
         self._held: dict[tuple[str, ...], frozenset[Entry]] = {}
         self._arena_lookup: ArenaLookup | None = None
         self._recorded: dict[Entry, dict[str, str]] | None = None
         self._fit_states: dict[FitReference, str] = {}
         self._upstream_params: dict[tuple[str, str], RunParams | None] = {}
+        self._variant_records: dict[str, str] = {}
+        self._listed: dict[Entry, set[str]] | None = None
         self._series: tuple[RunParams, SeriesNow] | None = None
 
     @property
@@ -962,6 +969,155 @@ class DriftReads:
             cells = tracks_compositions(self._ds, key)
             self._tracks[key] = cells
         return cells
+
+    def tracks_camera_names(self, variants: Iterable[str]) -> dict[Entry, set[str]]:
+        """What ``tracks_index.tracks_camera_names`` returns, read once per set."""
+        from .tracks_index import tracks_camera_names
+
+        key = tuple(sorted(set(variants)))
+        names = self._cameras.get(key)
+        if names is None:
+            names = tracks_camera_names(self._ds, key)
+            self._cameras[key] = names
+        return names
+
+    def variant_cameras(self, variants: Iterable[str], entry: Entry) -> set[str]:
+        """The cameras of the tracks that one ``tracks`` input read of *entry*.
+
+        The rows of *variants* name them, and a blank row beside a named one does
+        not count, because an input reads one row per entry. A run records
+        labeled variants only, so an entry with no row of them and an unlabeled
+        row was read from that row, and no camera is known for it. Where the
+        entry has neither, as after its tables are deleted and the dataset
+        reindexed, the record of each variant names them. Which variant held the
+        entry is not recorded, so every one must then name a camera. An unlabeled
+        row that was deleted and reindexed away leaves nothing to say which kind
+        of row the entry had, so the records answer for it too.
+
+        Args:
+            variants: The tracks variants that the input's run recorded.
+            entry: The ``(group, sequence)`` it read.
+
+        Returns:
+            The cameras, empty when the input's camera is unknown.
+        """
+        wanted = {variant for variant in variants if variant}
+        rows = self.tracks_camera_names(wanted)
+        if entry in rows:
+            return set(rows[entry])
+        # The entries that hold an unlabeled row, under no labeled variant.
+        if entry in self.tracks_entries(()):
+            return set()
+        records = {self._recorded_variant_camera(variant) for variant in wanted}
+        return set() if "" in records else records
+
+    def _recorded_variant_camera(self, variant: str) -> str:
+        """The camera that the ``params.json`` of *variant* names, or ``""``.
+
+        Read from the first dataset of the tracks lookup that holds a readable
+        record of the variant.
+        """
+        from .tracks_identity import read_tracks_variant, recorded_camera
+
+        camera = self._variant_records.get(variant)
+        if camera is None:
+            camera = ""
+            for linked in self._ds.lookup_order("tracks"):
+                root = linked.dataset.get_root("tracks")
+                sidecar = read_tracks_variant(root, variant)
+                if sidecar is not None:
+                    camera = recorded_camera(sidecar)
+                    break
+            self._variant_records[variant] = camera
+        return camera
+
+    def _listed_cameras(self, entry: Entry) -> set[str]:
+        """The cameras that the media index lists for *entry*, read once."""
+        from mosaic.core.media.facts_columns import read_link_cell
+
+        if self._listed is None:
+            self._listed = {}
+            for row in self._ds.read_media_index():
+                key = (read_link_cell(row, "group"), read_link_cell(row, "sequence"))
+                self._listed.setdefault(key, set()).add(read_link_cell(row, "camera"))
+        return self._listed.get(entry, set())
+
+    def input_cameras(
+        self,
+        direct: Mapping[Entry, AbstractSet[str]],
+        feature_inputs: Iterable[tuple[str, str]],
+    ) -> dict[Entry, str]:
+        """The camera of the tracks that each entry of a run's inputs was made from.
+
+        What ``run_feature`` and the drift scan read a media scale by. A feature
+        input is followed back through the inputs of its run, whatever its output
+        holds. Every path that supplies an entry's data counts: the run's
+        ``tracks`` input, the ``tracks`` input of each run behind a feature input
+        (:meth:`variant_cameras`), each input of a run that had several, and an
+        input of unknown origin. The origin is unknown for a run without a
+        readable ``params.json``, one written before it recorded the variants it
+        read, and an input that names no run. A run supplies the entries that its
+        index rows hold.
+
+        Args:
+            direct: Per entry that the run's ``tracks`` input supplies, the
+                cameras of its rows, empty when the camera is unknown.
+            feature_inputs: The ``(storage, run_id)`` of each feature input.
+
+        Returns:
+            Per entry one camera. A camera that a path names and that the media
+            index does not list for the entry is kept, whatever the other paths
+            name, so that the run refuses it instead of reading another camera's
+            scale. Of two such cameras the first in sorted order is kept.
+            Otherwise the one camera that the paths name is kept. The entry is
+            left out, and every camera of it is read, when they name two or none,
+            or when one path names a camera and another is of unknown origin.
+        """
+        from .inventory.params import RunParams, linked_run_params, upstream_runs
+
+        named: dict[Entry, set[str]] = {}
+        unknown: set[Entry] = set()
+
+        def supply(entry: Entry, cameras: AbstractSet[str]) -> None:
+            if cameras:
+                named.setdefault(entry, set()).update(cameras)
+            else:
+                unknown.add(entry)
+
+        for entry, cameras in direct.items():
+            supply(entry, cameras)
+        for run, params in upstream_runs(
+            self._ds,
+            feature_inputs,
+            self._upstream_params,
+            read_params=linked_run_params(self._ds),
+            follow=RunParams.input_runs,
+        ):
+            if params is None:
+                for entry in self.tracks_reads(*run):
+                    supply(entry, set())
+                continue
+            sources = params.input_sources()
+            unnamed = any(
+                isinstance(source, tuple) and not source[1] for source in sources
+            )
+            reads_tracks = "tracks" in sources
+            if not (unnamed or reads_tracks):
+                continue
+            variants = params.consumed_tracks_variants()
+            for entry in self.tracks_reads(*run):
+                if unnamed:
+                    supply(entry, set())
+                if reads_tracks:
+                    supply(entry, self.variant_cameras(variants, entry))
+        read: dict[Entry, str] = {}
+        for entry, cameras in named.items():
+            unlisted = sorted(cameras - self._listed_cameras(entry))
+            if unlisted:
+                read[entry] = unlisted[0]
+            elif len(cameras) == 1 and entry not in unknown:
+                (read[entry],) = cameras
+        return read
 
     def recorded_compositions(self) -> dict[Entry, dict[str, str]]:
         """Every entry's :func:`~.sequence_index.recorded_compositions`, read once."""
@@ -1233,16 +1389,23 @@ def drifted_entries(
     )
 
     neighbors_of = _neighbors_now(shared, run_params, recorded_reads, entries)
-    scales_now = entry_media_scale_cells(
-        ds,
-        [
-            entry
-            for entry in entries
-            if entry in held
-            and entry in recorded_reads
-            and recorded_reads[entry].media_scale
-        ],
-    )
+    scaled = [
+        entry
+        for entry in entries
+        if entry in held
+        and entry in recorded_reads
+        and recorded_reads[entry].media_scale
+    ]
+    cameras: dict[Entry, str] = {}
+    if scaled and run_params:
+        direct: dict[Entry, set[str]] = {}
+        if "tracks" in run_params.input_sources():
+            variants = run_params.variant_ids()[0]
+            direct = {
+                entry: shared.variant_cameras(variants, entry) for entry in scaled
+            }
+        cameras = shared.input_cameras(direct, run_params.input_runs())
+    scales_now = entry_media_scale_cells(ds, scale_cameras(scaled, cameras))
     drifted: list[tuple[str, str]] = []
     for entry in entries:
         if entry not in held:

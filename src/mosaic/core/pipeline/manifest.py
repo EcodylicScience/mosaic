@@ -36,7 +36,7 @@ from .index import (
     missing_outputs_error,
     readable_feature_storages,
 )
-from .index_csv import filter_index_rows
+from .index_csv import filter_index_rows, index_records
 from .series_layout import (
     SeriesInput,
     SeriesLayout,
@@ -60,6 +60,7 @@ from .track_universe import carries_z, current_run_id, is_track_shaped
 from .tracks_index import (
     FrameExtents,
     frame_extents_of,
+    read_camera,
     read_variant_rows,
     select_variant_rows,
     tracks_compositions,
@@ -142,6 +143,9 @@ class ResolvedInput:
         tracks_schemas: The schema each entry in ``entries`` records, for the
             tracks resolver only. What ``ResolvedScope.tracks_schemas`` is
             narrowed from.
+        tracks_cameras: The camera each of those rows records, for the tracks
+            resolver only. What ``ResolvedScope.tracks_cameras`` is narrowed
+            from.
         tracks_compositions: Per entry, each upstream row's
             ``consumed_tracks_composition``, for the feature resolver only.
             Covers every resolvable entry, so a neighbor outside the scope
@@ -162,6 +166,7 @@ class ResolvedInput:
     path_map_all: dict[tuple[str, str], tuple[Path, LoadSpec]]
     tracks_variants: tuple[str, ...] = ()
     tracks_schemas: dict[tuple[str, str], str] = field(default_factory=dict)
+    tracks_cameras: Mapping[Entry, str] = field(default_factory=dict[Entry, str])
     tracks_compositions: Mapping[tuple[str, str], str] = field(
         default_factory=dict[tuple[str, str], str]
     )
@@ -389,6 +394,7 @@ def build_manifest(
 
     variants: tuple[str, ...] = ()
     tracks_schemas: dict[tuple[str, str], str] = {}
+    tracks_cameras: Mapping[Entry, str] = {}
     result_spaces: set[TrackSpace] = set()
     # ``None`` marks the tracks input, whose spaces are read from the schemas of
     # the entries that survive the intersection.
@@ -406,6 +412,7 @@ def build_manifest(
             input_result = _resolve_tracks(ds, tracks_run_id, selector, on_missing_run)
             variants = input_result.tracks_variants
             tracks_schemas = input_result.tracks_schemas
+            tracks_cameras = input_result.tracks_cameras
             per_input_spaces.append(None)
             per_input_tracks.append(None)
             per_input_sources.append(None)
@@ -496,6 +503,11 @@ def build_manifest(
         tracks_variants=variants,
         compositions=compositions,
         tracks_schemas=shared_schemas,
+        tracks_cameras={
+            entry: camera
+            for entry, camera in tracks_cameras.items()
+            if entry in shared_entries
+        },
         track_spaces=frozenset(result_spaces) | schema_spaces(shared_schemas.values()),
         input_track_spaces=tuple(
             schema_spaces(shared_schemas.values()) if spaces is None else spaces
@@ -1076,6 +1088,7 @@ class _TracksTable:
     path: Path
     schema: str
     variant: str
+    camera: str
 
 
 def _tables_on_disk(
@@ -1090,7 +1103,10 @@ def _tables_on_disk(
     named = df.loc[:, ["abs_path", "group", "sequence", "std_format", "run_id"]]
     rows = list(named.itertuples(index=False, name=None))
     paths = ds.resolve_paths(str(row[0]) for row in rows)
-    for path, (_, group, sequence, schema, variant) in zip(paths, rows, strict=True):
+    cameras = [read_camera(row) for row in index_records(df.loc[:, ["camera"]])]
+    for path, (_, group, sequence, schema, variant), camera in zip(
+        paths, rows, cameras, strict=True
+    ):
         if not path.exists():
             missing.append(path)
             continue
@@ -1100,6 +1116,7 @@ def _tables_on_disk(
                 path=path,
                 schema=text_cell(schema),
                 variant=str(variant),
+                camera=camera,
             )
         )
     return tables, missing
@@ -1185,11 +1202,13 @@ def _resolve_tracks(
     all_entries: list[tuple[str, str]] = []
     resolved_variants: set[str] = set()
     schema_by_entry: dict[tuple[str, str], str] = {}
+    camera_by_entry: dict[tuple[str, str], str] = {}
     tables, missing = _tables_on_disk(ds, df)
     for table in tables:
         path_map_all[table.entry] = (table.path, ParquetLoadSpec())
         all_entries.append(table.entry)
         schema_by_entry[table.entry] = table.schema
+        camera_by_entry[table.entry] = table.camera
         # Collected here, off the *unscoped* rows, and deliberately not below
         # in the narrowing loop -- see the note in the docstring.
         if table.variant:
@@ -1224,6 +1243,7 @@ def _resolve_tracks(
         path_map_all,
         tuple(sorted(resolved_variants)),
         {entry: schema_by_entry[entry] for entry in scoped},
+        {entry: camera_by_entry[entry] for entry in scoped},
     )
 
 

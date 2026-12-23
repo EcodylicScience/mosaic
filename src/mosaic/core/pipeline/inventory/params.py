@@ -516,6 +516,19 @@ class RunParams(BaseModel):
             sources.append((feature, pins.get(f"inputs[{position}]") or run_id))
         return tuple(sources)
 
+    def input_runs(self) -> tuple[RunKey, ...]:
+        """The feature runs that :meth:`input_sources` names with a run id.
+
+        The runs whose output this run read as data, unlike
+        :meth:`upstream_references`, which also names the fits and references
+        that its params read.
+        """
+        return tuple(
+            source
+            for source in self.input_sources()
+            if isinstance(source, tuple) and source[1]
+        )
+
     def fit_references(self) -> tuple[FitReference, ...]:
         """The pinned fits the run read, as its ``_fit_references`` names them.
 
@@ -886,6 +899,7 @@ def upstream_runs(
     cache: dict[RunKey, RunParams | None] | None = None,
     *,
     read_params: RunParamsReader | None = None,
+    follow: Callable[[RunParams], Iterable[RunKey]] | None = None,
 ) -> Iterator[tuple[RunKey, RunParams | None]]:
     """Yield each run of *starts* and every feature run upstream of them, once.
 
@@ -906,6 +920,9 @@ def upstream_runs(
             included, where a caller holding a dataset passes
             :func:`linked_run_params`. Without one each is read from the
             ``features`` root of *ds*.
+        follow: Names the runs that a run leads to, such as
+            :meth:`RunParams.input_runs` for the data it read. ``None`` follows
+            every upstream reference.
 
     Yields:
         ``(run, params)`` for each run reached.
@@ -926,8 +943,10 @@ def upstream_runs(
             )
         params = params_of[node]
         yield node, params
-        if params is not None:
-            pending.extend(sorted(params.upstream_references()[0]))
+        if params is None:
+            continue
+        leads_to = params.upstream_references()[0] if follow is None else follow(params)
+        pending.extend(sorted(leads_to))
 
 
 @dataclass(frozen=True, slots=True)
