@@ -120,8 +120,13 @@ class MyGlobalFeature:
     class Params(Params):
         """Global feature template parameters."""
 
-        random_state: Annotated[int, Declared(_RANDOM_STATE_DESCRIPTION)] = 42
-        model: Annotated[DefinitionModel | None, Declared(_MODEL_DESCRIPTION)] = None
+        random_state: Annotated[
+            int, Declared(_RANDOM_STATE_DESCRIPTION, descriptive_name="Random seed")
+        ] = 42
+        model: Annotated[
+            DefinitionModel | None,
+            Declared(_MODEL_DESCRIPTION, descriptive_name="Trained model to use"),
+        ] = None
 
     def __init__(
         self,

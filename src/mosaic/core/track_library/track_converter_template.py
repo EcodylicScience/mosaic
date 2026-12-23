@@ -64,7 +64,11 @@ class MyFormatParams(TimedTrackConvertParams):
 
     # Diagnostics only, so it is excluded from identity -- flipping it must
     # not mint a second variant.
-    debug: Annotated[bool, HASH_EXCLUDE, Declared(_DEBUG_DESCRIPTION)] = False
+    debug: Annotated[
+        bool,
+        HASH_EXCLUDE,
+        Declared(_DEBUG_DESCRIPTION, descriptive_name="Print debugging details"),
+    ] = False
 
     # Optional. A format that can write a row for every frame and individual its
     # file records declares this with the default that suits it, and drops it from

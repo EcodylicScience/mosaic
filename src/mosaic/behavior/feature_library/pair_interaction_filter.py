@@ -6,7 +6,7 @@ angular thresholds.  Applies morphological filtering to remove noise and
 enforces a minimum interaction duration.
 
 Typical use cases:
-  - Detecting face-to-face interactions (distance + facing criterion)
+  - Detecting interactions on opposite headings (distance + heading test)
   - Proximity-based pair detection (distance only, ``require_facing=False``)
   - Pre-filtering for expensive downstream processing (e.g. interaction crops)
 
@@ -77,8 +77,9 @@ def _check_interaction_conditions(
 
     Both positions are shifted forward in their respective orientation
     directions before computing distance.  The angular test checks whether
-    the individuals are roughly facing each other (inverse orientation
-    difference < threshold).
+    the two headings are roughly opposite (inverse orientation difference <
+    threshold). It does not compare positions, so it also accepts a back-to-back
+    pair, for which the forward shift makes the distance check stricter.
     """
     # Shift positions forward along each individual's heading
     x_a_shifted = x_a + np.cos(orient_a) * shift_dist
@@ -161,13 +162,15 @@ _MAX_DIST_DESCRIPTION = (
 )
 
 _REQUIRE_FACING_DESCRIPTION = (
-    "Require the pair to also face each other, using "
-    "max_inv_orientation_diff_deg. False filters on distance alone."
+    "Also require the two headings to be roughly opposite, within "
+    "max_inv_orientation_diff_deg. Positions do not enter this test, so it also "
+    "accepts a back-to-back pair. shift_dist makes the distance check stricter "
+    "for such a pair. False filters on distance alone."
 )
 
 _MAX_INV_ORIENTATION_DIFF_DEG_DESCRIPTION = (
-    "The maximum inverse-orientation angle for a pair to count as "
-    "facing. Ignored when require_facing is false."
+    "A pair passes require_facing when its two headings deviate from "
+    "opposite by less than this angle. Ignored when require_facing is false."
 )
 
 _MIN_RUN_FRAMES_DESCRIPTION = (
@@ -324,33 +327,87 @@ class PairInteractionFilter:
         pass
 
     class Params(Params):
-        shift_dist: Annotated[float, Declared(_SHIFT_DIST_DESCRIPTION, unit="px")] = (
-            15.0
-        )
-        max_dist: Annotated[float, Declared(_MAX_DIST_DESCRIPTION, unit="px")] = 40.0
-        require_facing: Annotated[bool, Declared(_REQUIRE_FACING_DESCRIPTION)] = True
+        shift_dist: Annotated[
+            float,
+            Declared(
+                _SHIFT_DIST_DESCRIPTION,
+                unit="px",
+                descriptive_name="Forward shift along heading",
+            ),
+        ] = 15.0
+        max_dist: Annotated[
+            float,
+            Declared(
+                _MAX_DIST_DESCRIPTION,
+                unit="px",
+                descriptive_name="Maximum interaction distance",
+            ),
+        ] = 40.0
+        require_facing: Annotated[
+            bool,
+            Declared(
+                _REQUIRE_FACING_DESCRIPTION,
+                descriptive_name="Require opposite headings",
+            ),
+        ] = True
         max_inv_orientation_diff_deg: Annotated[
             float,
-            Declared(_MAX_INV_ORIENTATION_DIFF_DEG_DESCRIPTION, unit="deg"),
+            Declared(
+                _MAX_INV_ORIENTATION_DIFF_DEG_DESCRIPTION,
+                unit="deg",
+                descriptive_name="Maximum deviation from opposite headings",
+            ),
         ] = 80.0
         min_run_frames: Annotated[
-            int, Declared(_MIN_RUN_FRAMES_DESCRIPTION, unit="frames")
+            int,
+            Declared(
+                _MIN_RUN_FRAMES_DESCRIPTION,
+                unit="frames",
+                descriptive_name="Minimum segment length",
+            ),
         ] = 250
         frame_padding: Annotated[
-            int, Declared(_FRAME_PADDING_DESCRIPTION, unit="frames")
+            int,
+            Declared(
+                _FRAME_PADDING_DESCRIPTION,
+                unit="frames",
+                descriptive_name="Padding around segments",
+            ),
         ] = 10
         morphological_structure_size: Annotated[
-            int, Declared(_MORPHOLOGICAL_STRUCTURE_SIZE_DESCRIPTION, unit="frames")
+            int,
+            Declared(
+                _MORPHOLOGICAL_STRUCTURE_SIZE_DESCRIPTION,
+                unit="frames",
+                descriptive_name="Interaction mask smoothing length",
+            ),
         ] = 25
-        px_scale: Annotated[float, Declared(_PX_SCALE_DESCRIPTION)] = 1.0
-        use_pixel_coords: Annotated[bool, Declared(_USE_PIXEL_COORDS_DESCRIPTION)] = (
-            True
-        )
+        px_scale: Annotated[
+            float,
+            Declared(
+                _PX_SCALE_DESCRIPTION, descriptive_name="Pixel distance scale factor"
+            ),
+        ] = 1.0
+        use_pixel_coords: Annotated[
+            bool,
+            Declared(
+                _USE_PIXEL_COORDS_DESCRIPTION, descriptive_name="Use pixel coordinates"
+            ),
+        ] = True
         pose_head_index: Annotated[
-            int | None, Declared(_POSE_HEAD_INDEX_DESCRIPTION, keypoint="index")
+            int | None,
+            Declared(
+                _POSE_HEAD_INDEX_DESCRIPTION,
+                keypoint="index",
+                descriptive_name="Position keypoint index",
+            ),
         ] = None
         position_columns: Annotated[
-            tuple[str, str] | None, Declared(_POSITION_COLUMNS_DESCRIPTION)
+            tuple[str, str] | None,
+            Declared(
+                _POSITION_COLUMNS_DESCRIPTION,
+                descriptive_name="X and Y position columns",
+            ),
         ] = None
 
         @model_validator(mode="after")

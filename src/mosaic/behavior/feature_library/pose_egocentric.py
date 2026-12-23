@@ -435,32 +435,69 @@ class PoseEgocentric:
         origin: Annotated[
             list[KeypointRef],
             Field(min_length=1),
-            Declared(_ORIGIN_DESCRIPTION, keypoint="either"),
+            Declared(
+                _ORIGIN_DESCRIPTION,
+                keypoint="either",
+                descriptive_name="Origin keypoints",
+            ),
         ]
         lateral: Annotated[
             tuple[KeypointRef, KeypointRef] | None,
-            Declared(_LATERAL_DESCRIPTION, keypoint="either"),
+            Declared(
+                _LATERAL_DESCRIPTION,
+                keypoint="either",
+                descriptive_name="Left-right keypoint pair",
+            ),
         ] = None
         heading: Annotated[
             tuple[KeypointRef, KeypointRef] | None,
-            Declared(_HEADING_DESCRIPTION, keypoint="either"),
+            Declared(
+                _HEADING_DESCRIPTION,
+                keypoint="either",
+                descriptive_name="Heading keypoint pair",
+            ),
         ] = None
         keypoint_names: Annotated[
-            list[str] | None, Declared(_KEYPOINT_NAMES_DESCRIPTION, keypoint="name")
+            list[str] | None,
+            Declared(
+                _KEYPOINT_NAMES_DESCRIPTION,
+                keypoint="name",
+                descriptive_name="Keypoint names",
+            ),
         ] = None
         keypoints: Annotated[
             list[KeypointRef] | None,
             Field(min_length=1),
-            Declared(_KEYPOINTS_DESCRIPTION, keypoint="either"),
+            Declared(
+                _KEYPOINTS_DESCRIPTION,
+                keypoint="either",
+                descriptive_name="Keypoints to use",
+            ),
         ] = None
         scale_by: Annotated[
             tuple[_KeypointGroup, _KeypointGroup] | None,
-            Declared(_SCALE_BY_DESCRIPTION, keypoint="either"),
+            Declared(
+                _SCALE_BY_DESCRIPTION,
+                keypoint="either",
+                descriptive_name="Keypoint groups for scaling",
+            ),
         ] = None
         max_gap: Annotated[
-            int, Field(ge=0), Declared(_MAX_GAP_DESCRIPTION, unit="frames")
+            int,
+            Field(ge=0),
+            Declared(
+                _MAX_GAP_DESCRIPTION,
+                unit="frames",
+                descriptive_name="Maximum gap length",
+            ),
         ] = 0
-        context: Annotated[bool, Declared(_CONTEXT_DESCRIPTION)] = False
+        context: Annotated[
+            bool,
+            Declared(
+                _CONTEXT_DESCRIPTION,
+                descriptive_name="Write body position and direction",
+            ),
+        ] = False
 
         @model_validator(mode="after")
         def _check_references(self) -> Self:

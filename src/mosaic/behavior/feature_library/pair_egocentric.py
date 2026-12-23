@@ -214,21 +214,46 @@ class PairEgocentricFeatures:
 
     class Params(Params):
         interpolation: Annotated[
-            InterpolationConfig, Declared(INTERPOLATION_CONFIG_DESCRIPTION)
+            InterpolationConfig,
+            Declared(
+                INTERPOLATION_CONFIG_DESCRIPTION,
+                descriptive_name="Gap interpolation settings",
+            ),
         ] = Field(default_factory=InterpolationConfig)
         sampling: Annotated[
-            SamplingConfig, Declared(SAMPLING_WITH_SMOOTHING_DESCRIPTION)
+            SamplingConfig,
+            Declared(
+                SAMPLING_WITH_SMOOTHING_DESCRIPTION,
+                descriptive_name="Smoothing settings",
+            ),
         ] = Field(default_factory=SamplingConfig)
-        pose: Annotated[PoseConfig, Declared(POSE_CONFIG_DESCRIPTION)] = Field(
-            default_factory=PoseConfig
-        )
-        neck_idx: Annotated[int, Declared(_NECK_IDX_DESCRIPTION, keypoint="index")] = 3
+        pose: Annotated[
+            PoseConfig,
+            Declared(POSE_CONFIG_DESCRIPTION, descriptive_name="Keypoint settings"),
+        ] = Field(default_factory=PoseConfig)
+        neck_idx: Annotated[
+            int,
+            Declared(
+                _NECK_IDX_DESCRIPTION,
+                keypoint="index",
+                descriptive_name="Neck keypoint index",
+            ),
+        ] = 3
         tail_base_idx: Annotated[
-            int, Declared(_TAIL_BASE_IDX_DESCRIPTION, keypoint="index")
+            int,
+            Declared(
+                _TAIL_BASE_IDX_DESCRIPTION,
+                keypoint="index",
+                descriptive_name="Tail base keypoint index",
+            ),
         ] = 6
         center_mode: Annotated[
             Literal["mean"] | Annotated[int, Field(ge=0)],
-            Declared(_CENTER_MODE_DESCRIPTION, keypoint="index"),
+            Declared(
+                _CENTER_MODE_DESCRIPTION,
+                keypoint="index",
+                descriptive_name="Center point method",
+            ),
         ] = "mean"
 
     def __init__(

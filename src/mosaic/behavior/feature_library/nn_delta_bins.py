@@ -274,42 +274,84 @@ class NearestNeighborDeltaBins:
         pass
 
     class Params(Params):
-        nbins: Annotated[int, Declared(_NBINS_DESCRIPTION)] = Field(default=45, gt=0)
-        binmax: Annotated[float, Declared(_BINMAX_DESCRIPTION)] = Field(
-            default=14.0, gt=0
-        )
-        max_for_avg: Annotated[float, Declared(_MAX_FOR_AVG_DESCRIPTION)] = Field(
-            default=5.0, gt=0
-        )
-        antisymm: Annotated[bool, Declared(_ANTISYMM_DESCRIPTION)] = True
+        nbins: Annotated[
+            int, Declared(_NBINS_DESCRIPTION, descriptive_name="Number of bin edges")
+        ] = Field(default=45, gt=0)
+        binmax: Annotated[
+            float,
+            Declared(_BINMAX_DESCRIPTION, descriptive_name="Maximum offset for bins"),
+        ] = Field(default=14.0, gt=0)
+        max_for_avg: Annotated[
+            float,
+            Declared(
+                _MAX_FOR_AVG_DESCRIPTION, descriptive_name="Maximum offset for averages"
+            ),
+        ] = Field(default=5.0, gt=0)
+        antisymm: Annotated[
+            bool,
+            Declared(
+                _ANTISYMM_DESCRIPTION, descriptive_name="Mirror the turn response"
+            ),
+        ] = True
         focal_category_col: Annotated[
-            str | None, Declared(_FOCAL_CATEGORY_COL_DESCRIPTION)
+            str | None,
+            Declared(
+                _FOCAL_CATEGORY_COL_DESCRIPTION,
+                descriptive_name="Focal category column",
+            ),
         ] = "Focal_fish"
         neighbor_category_col: Annotated[
-            str, Declared(_NEIGHBOR_CATEGORY_COL_DESCRIPTION)
+            str,
+            Declared(
+                _NEIGHBOR_CATEGORY_COL_DESCRIPTION,
+                descriptive_name="Neighbor category column",
+            ),
         ] = "neighbor_focal"
-        group_size_col: Annotated[str, Declared(_GROUP_SIZE_COL_DESCRIPTION)] = (
-            "group_size"
-        )
-        exp_col: Annotated[str, Declared(_EXP_COL_DESCRIPTION)] = "Exp"
-        trial_col: Annotated[str, Declared(_TRIAL_COL_DESCRIPTION)] = "Trial"
-        category_specs: Annotated[list, Declared(_CATEGORY_SPECS_DESCRIPTION)] = Field(
-            default_factory=list
-        )
-        exclude_cols: Annotated[list[str], Declared(_EXCLUDE_COLS_DESCRIPTION)] = Field(
-            default_factory=list
-        )
+        group_size_col: Annotated[
+            str,
+            Declared(_GROUP_SIZE_COL_DESCRIPTION, descriptive_name="Group size column"),
+        ] = "group_size"
+        exp_col: Annotated[
+            str,
+            Declared(
+                _EXP_COL_DESCRIPTION, descriptive_name="Experimental condition column"
+            ),
+        ] = "Exp"
+        trial_col: Annotated[
+            str, Declared(_TRIAL_COL_DESCRIPTION, descriptive_name="Trial column")
+        ] = "Trial"
+        category_specs: Annotated[
+            list,
+            Declared(
+                _CATEGORY_SPECS_DESCRIPTION, descriptive_name="Derived category columns"
+            ),
+        ] = Field(default_factory=list)
+        exclude_cols: Annotated[
+            list[str],
+            Declared(
+                _EXCLUDE_COLS_DESCRIPTION,
+                descriptive_name="Columns flagging excluded rows",
+            ),
+        ] = Field(default_factory=list)
         start_time: Annotated[
-            float | None, Declared(_START_TIME_DESCRIPTION, unit="s")
+            float | None,
+            Declared(_START_TIME_DESCRIPTION, unit="s", descriptive_name="Start time"),
         ] = None
-        end_time: Annotated[float | None, Declared(_END_TIME_DESCRIPTION, unit="s")] = (
-            None
-        )
-        nonfocal_flag_col: Annotated[str, Declared(_NONFOCAL_FLAG_COL_DESCRIPTION)] = (
-            "Focal_fish"
-        )
+        end_time: Annotated[
+            float | None,
+            Declared(_END_TIME_DESCRIPTION, unit="s", descriptive_name="End time"),
+        ] = None
+        nonfocal_flag_col: Annotated[
+            str,
+            Declared(
+                _NONFOCAL_FLAG_COL_DESCRIPTION, descriptive_name="Nonfocal flag column"
+            ),
+        ] = "Focal_fish"
         nonfocal_flag_value: Annotated[
-            bool, Declared(_NONFOCAL_FLAG_VALUE_DESCRIPTION)
+            bool,
+            Declared(
+                _NONFOCAL_FLAG_VALUE_DESCRIPTION, descriptive_name="Nonfocal flag value"
+            ),
         ] = False
 
     def __init__(

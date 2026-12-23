@@ -199,7 +199,8 @@ class IndividualWavelet:
 
     class Params(WaveletParams):
         series: Annotated[
-            Literal["entry", "recording"], Declared(_SERIES_DESCRIPTION)
+            Literal["entry", "recording"],
+            Declared(_SERIES_DESCRIPTION, descriptive_name="Span of each series"),
         ] = "entry"
 
         @override

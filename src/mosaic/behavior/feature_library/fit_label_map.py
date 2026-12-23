@@ -152,16 +152,28 @@ class FitLabelMap:
         pass
 
     class Params(Params):
-        labels: Annotated[GroundTruthLabelsSource, Declared(_LABELS_DESCRIPTION)] = (
-            Field(default_factory=GroundTruthLabelsSource)
-        )
-        prediction_column: Annotated[str, Declared(_PREDICTION_COLUMN_DESCRIPTION)] = (
-            "cluster"
-        )
+        labels: Annotated[
+            GroundTruthLabelsSource,
+            Declared(_LABELS_DESCRIPTION, descriptive_name="Labels to use"),
+        ] = Field(default_factory=GroundTruthLabelsSource)
+        prediction_column: Annotated[
+            str,
+            Declared(
+                _PREDICTION_COLUMN_DESCRIPTION, descriptive_name="Prediction column"
+            ),
+        ] = "cluster"
         perspective: Annotated[
-            int | Literal["pooled"] | None, Declared(_PERSPECTIVE_DESCRIPTION)
+            int | Literal["pooled"] | None,
+            Declared(
+                _PERSPECTIVE_DESCRIPTION, descriptive_name="Pair perspective to use"
+            ),
         ] = None
-        weighting: Annotated[Weighting, Declared(_WEIGHTING_DESCRIPTION)] = "count"
+        weighting: Annotated[
+            Weighting,
+            Declared(
+                _WEIGHTING_DESCRIPTION, descriptive_name="Cluster class assignment rule"
+            ),
+        ] = "count"
 
     def __init__(
         self, inputs: FitLabelMap.Inputs, params: dict[str, object] | None = None

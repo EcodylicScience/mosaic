@@ -626,24 +626,38 @@ class LabelStatistics:
         # dict override into a factory's default, and a ResultColumn's keys
         # merged into a GroundTruthLabelsSource's validate as neither -- which
         # is the dict every process worker and every recipe hands in.
-        labels: Annotated[LabelsSourceSpec, Declared(_LABELS_DESCRIPTION)] = (
-            GroundTruthLabelsSource()
-        )
-        states: Annotated[list[str | int] | None, Declared(_STATES_DESCRIPTION)] = None
+        labels: Annotated[
+            LabelsSourceSpec,
+            Declared(_LABELS_DESCRIPTION, descriptive_name="Labels to use"),
+        ] = GroundTruthLabelsSource()
+        states: Annotated[
+            list[str | int] | None,
+            Declared(_STATES_DESCRIPTION, descriptive_name="States to report"),
+        ] = None
         # allow_inf_nan: an infinite rate passes gt=0 and makes every duration
         # zero and every presence zero minutes long.
         fps: Annotated[
             float | None,
             Field(gt=0.0, allow_inf_nan=False),
-            Declared(_FPS_DESCRIPTION, unit="fps"),
+            Declared(_FPS_DESCRIPTION, unit="fps", descriptive_name="Frame rate"),
         ] = None
         min_bout_frames: Annotated[
-            int, Field(ge=1), Declared(_MIN_BOUT_FRAMES_DESCRIPTION, unit="frames")
+            int,
+            Field(ge=1),
+            Declared(
+                _MIN_BOUT_FRAMES_DESCRIPTION,
+                unit="frames",
+                descriptive_name="Minimum bout length",
+            ),
         ] = 1
-        ignore: Annotated[list[str | int], Declared(_IGNORE_DESCRIPTION)] = Field(
-            default_factory=list[str | int]
-        )
-        subgroup_col: Annotated[str | None, Declared(_SUBGROUP_COL_DESCRIPTION)] = None
+        ignore: Annotated[
+            list[str | int],
+            Declared(_IGNORE_DESCRIPTION, descriptive_name="Labels to ignore"),
+        ] = Field(default_factory=list[str | int])
+        subgroup_col: Annotated[
+            str | None,
+            Declared(_SUBGROUP_COL_DESCRIPTION, descriptive_name="Subgroup column"),
+        ] = None
 
         @override
         def identity_dump(self) -> dict[str, object]:

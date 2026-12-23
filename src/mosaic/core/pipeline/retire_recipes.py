@@ -51,8 +51,13 @@ _MANAGER_DESCRIPTION = (
 class RetireRecipesParams(Params):
     """Parameters of one approved retirement."""
 
-    retirement: Annotated[RetirementSpec, Declared(_RETIREMENT_DESCRIPTION)]
-    manager: Annotated[str, Declared(_MANAGER_DESCRIPTION)] = ""
+    retirement: Annotated[
+        RetirementSpec,
+        Declared(_RETIREMENT_DESCRIPTION, descriptive_name="Approved retirement plan"),
+    ]
+    manager: Annotated[
+        str, Declared(_MANAGER_DESCRIPTION, descriptive_name="Manager to act for")
+    ] = ""
 
 
 @register_op

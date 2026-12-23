@@ -329,46 +329,78 @@ class XgboostFeature(FitReporting):
 
     class Params(GlobalModelParams[XgboostModelArtifact, LabeledTemplatesRef]):
         templates: Annotated[
-            LabeledTemplatesRef | None, Declared(_TEMPLATES_DESCRIPTION)
+            LabeledTemplatesRef | None,
+            Declared(_TEMPLATES_DESCRIPTION, descriptive_name="Templates to fit on"),
         ] = None
-        model: Annotated[XgboostModelArtifact | None, Declared(_MODEL_DESCRIPTION)] = (
-            Field(default_factory=XgboostModelArtifact)
-        )
+        model: Annotated[
+            XgboostModelArtifact | None,
+            Declared(_MODEL_DESCRIPTION, descriptive_name="Trained model to use"),
+        ] = Field(default_factory=XgboostModelArtifact)
         strategy: Annotated[
-            Literal["multiclass", "one_vs_rest"], Declared(_STRATEGY_DESCRIPTION)
+            Literal["multiclass", "one_vs_rest"],
+            Declared(_STRATEGY_DESCRIPTION, descriptive_name="Multiclass strategy"),
         ] = "multiclass"
         decision_threshold: DecisionThreshold = None
-        default_class: Annotated[int, Declared(DEFAULT_CLASS_DESCRIPTION)]
+        default_class: Annotated[
+            int, Declared(DEFAULT_CLASS_DESCRIPTION, descriptive_name="Fallback class")
+        ]
         class_weight: Annotated[
             Literal["balanced"] | Mapping[int, float] | None,
-            Declared(_CLASS_WEIGHT_DESCRIPTION),
+            Declared(_CLASS_WEIGHT_DESCRIPTION, descriptive_name="Class weighting"),
         ] = "balanced"
-        use_smote: Annotated[bool, Declared(_USE_SMOTE_DESCRIPTION)] = False
+        use_smote: Annotated[
+            bool,
+            Declared(_USE_SMOTE_DESCRIPTION, descriptive_name="Oversample with SMOTE"),
+        ] = False
         undersample_ratio: Annotated[
-            float | None, Declared(_UNDERSAMPLE_RATIO_DESCRIPTION)
+            float | None,
+            Declared(
+                _UNDERSAMPLE_RATIO_DESCRIPTION, descriptive_name="Undersampling ratio"
+            ),
         ] = None
         max_rows_per_class: Annotated[
-            int | None, Declared(_MAX_ROWS_PER_CLASS_DESCRIPTION)
+            int | None,
+            Declared(
+                _MAX_ROWS_PER_CLASS_DESCRIPTION,
+                descriptive_name="Maximum training rows per class",
+            ),
         ] = Field(default=None, ge=1)
-        n_estimators: Annotated[int, Declared(_N_ESTIMATORS_DESCRIPTION)] = Field(
-            default=100, ge=1
-        )
-        max_depth: Annotated[int, Declared(_MAX_DEPTH_DESCRIPTION)] = Field(
-            default=6, ge=1
-        )
-        learning_rate: Annotated[float, Declared(_LEARNING_RATE_DESCRIPTION)] = Field(
-            default=0.1, gt=0
-        )
-        subsample: Annotated[float, Declared(_SUBSAMPLE_DESCRIPTION)] = Field(
-            default=0.8, gt=0, le=1
-        )
-        colsample_bytree: Annotated[float, Declared(_COLSAMPLE_BYTREE_DESCRIPTION)] = (
-            Field(default=0.8, gt=0, le=1)
-        )
-        random_state: Annotated[int, Declared(_RANDOM_STATE_DESCRIPTION)] = 42
-        cv_folds: Annotated[int | None, Declared(_CV_FOLDS_DESCRIPTION)] = Field(
-            default=None, ge=2
-        )
+        n_estimators: Annotated[
+            int,
+            Declared(
+                _N_ESTIMATORS_DESCRIPTION, descriptive_name="Number of boosting rounds"
+            ),
+        ] = Field(default=100, ge=1)
+        max_depth: Annotated[
+            int, Declared(_MAX_DEPTH_DESCRIPTION, descriptive_name="Maximum tree depth")
+        ] = Field(default=6, ge=1)
+        learning_rate: Annotated[
+            float,
+            Declared(_LEARNING_RATE_DESCRIPTION, descriptive_name="Learning rate"),
+        ] = Field(default=0.1, gt=0)
+        subsample: Annotated[
+            float,
+            Declared(
+                _SUBSAMPLE_DESCRIPTION, descriptive_name="Fraction of rows per round"
+            ),
+        ] = Field(default=0.8, gt=0, le=1)
+        colsample_bytree: Annotated[
+            float,
+            Declared(
+                _COLSAMPLE_BYTREE_DESCRIPTION,
+                descriptive_name="Fraction of columns per tree",
+            ),
+        ] = Field(default=0.8, gt=0, le=1)
+        random_state: Annotated[
+            int, Declared(_RANDOM_STATE_DESCRIPTION, descriptive_name="Random seed")
+        ] = 42
+        cv_folds: Annotated[
+            int | None,
+            Declared(
+                _CV_FOLDS_DESCRIPTION,
+                descriptive_name="Number of cross-validation folds",
+            ),
+        ] = Field(default=None, ge=2)
         cv_seed: CvSeed = 0
         cv_unit: CvUnit = "sequence"
         cv_blocks_per_sequence: CvBlocksPerSequence = None
@@ -376,12 +408,17 @@ class XgboostFeature(FitReporting):
         cv_group_by: CvGroupBy = None
         cv_continuous_groups: CvContinuousGroups = ()
         # Not HASH_EXCLUDE: a GPU histogram build need not give the model a CPU one does.
-        device: Annotated[Literal["cpu", "cuda"], Declared(_DEVICE_DESCRIPTION)] = "cpu"
+        device: Annotated[
+            Literal["cpu", "cuda"],
+            Declared(_DEVICE_DESCRIPTION, descriptive_name="Compute device"),
+        ] = "cpu"
         # HASH_EXCLUDE: the threads of a fit change its time and not its model. One
         # fit predicted identically at 1, 2 and 4 threads.
-        n_jobs: Annotated[int | None, HASH_EXCLUDE, Declared(_N_JOBS_DESCRIPTION)] = (
-            Field(default=None, ge=1)
-        )
+        n_jobs: Annotated[
+            int | None,
+            HASH_EXCLUDE,
+            Declared(_N_JOBS_DESCRIPTION, descriptive_name="Number of CPU threads"),
+        ] = Field(default=None, ge=1)
 
         @field_validator("class_weight")
         @classmethod

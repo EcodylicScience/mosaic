@@ -165,32 +165,57 @@ class PrepareEmbeddingDataParams(Params):
     """
 
     sleap_run_id: Annotated[
-        str, Field(min_length=1), Declared(_SLEAP_RUN_ID_DESCRIPTION)
+        str,
+        Field(min_length=1),
+        Declared(_SLEAP_RUN_ID_DESCRIPTION, descriptive_name="SLEAP tracking run"),
     ]
     train_entries: Annotated[
-        list[EntryRef], Field(min_length=1), Declared(_TRAIN_ENTRIES_DESCRIPTION)
+        list[EntryRef],
+        Field(min_length=1),
+        Declared(_TRAIN_ENTRIES_DESCRIPTION, descriptive_name="Training entries"),
     ]
     val_entries: Annotated[
-        list[EntryRef], Field(min_length=1), Declared(_VAL_ENTRIES_DESCRIPTION)
+        list[EntryRef],
+        Field(min_length=1),
+        Declared(_VAL_ENTRIES_DESCRIPTION, descriptive_name="Validation entries"),
     ]
     window_frames: Annotated[
-        int, Field(ge=1), Declared(_WINDOW_FRAMES_DESCRIPTION, unit="frames")
+        int,
+        Field(ge=1),
+        Declared(
+            _WINDOW_FRAMES_DESCRIPTION, unit="frames", descriptive_name="Window length"
+        ),
     ] = 300
     frames_per_window: Annotated[
-        int, Field(ge=1), Declared(_FRAMES_PER_WINDOW_DESCRIPTION)
+        int,
+        Field(ge=1),
+        Declared(
+            _FRAMES_PER_WINDOW_DESCRIPTION, descriptive_name="Frames sampled per window"
+        ),
     ] = 16
     min_tracks_present: Annotated[
-        int, Field(ge=2), Declared(_MIN_TRACKS_PRESENT_DESCRIPTION)
+        int,
+        Field(ge=2),
+        Declared(
+            _MIN_TRACKS_PRESENT_DESCRIPTION, descriptive_name="Minimum tracks per frame"
+        ),
     ] = 2
     split_tracks_at_gap: Annotated[
         int | None,
         Field(ge=1),
-        Declared(_SPLIT_TRACKS_AT_GAP_DESCRIPTION, unit="frames"),
+        Declared(
+            _SPLIT_TRACKS_AT_GAP_DESCRIPTION,
+            unit="frames",
+            descriptive_name="Maximum gap within track",
+        ),
     ] = None
     val_windows_per_entry: Annotated[
         int | None,
         Field(ge=1),
-        Declared(_VAL_WINDOWS_PER_ENTRY_DESCRIPTION),
+        Declared(
+            _VAL_WINDOWS_PER_ENTRY_DESCRIPTION,
+            descriptive_name="Validation windows per entry",
+        ),
     ] = 60
 
     @field_validator("train_entries", "val_entries", check_fields=False)

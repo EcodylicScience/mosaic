@@ -46,13 +46,17 @@ class MaskStep(MediaStep):
     moves_pixels: ClassVar[bool] = False
     appearance: ClassVar[bool] = False
 
-    step: Annotated[Literal["mask"], Declared(STEP_DESCRIPTION)] = "mask"
+    step: Annotated[
+        Literal["mask"], Declared(STEP_DESCRIPTION, descriptive_name="Step type")
+    ] = "mask"
     polygon: Annotated[
         list[tuple[int, int]],
         Field(min_length=3),
-        Declared(_POLYGON_DESCRIPTION, unit="px"),
+        Declared(_POLYGON_DESCRIPTION, unit="px", descriptive_name="Polygon vertices"),
     ]
-    keep: Annotated[bool, Declared(_KEEP_DESCRIPTION)] = True
+    keep: Annotated[
+        bool, Declared(_KEEP_DESCRIPTION, descriptive_name="Keep inside of polygon")
+    ] = True
 
     def place(self, placement: Placement) -> Placement:
         """Return *placement* unchanged, once the polygon is known to cover a pixel.

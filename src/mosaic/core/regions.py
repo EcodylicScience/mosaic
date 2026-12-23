@@ -98,13 +98,25 @@ class CircleShape(DeclaredModel):
 
     model_config: ClassVar[ConfigDict] = ConfigDict(extra="forbid", frozen=True)
 
-    kind: Annotated[Literal["circle"], Declared("The shape's kind.")] = "circle"
-    cx: Annotated[Coordinate, Declared("The x coordinate of the center.")]
-    cy: Annotated[Coordinate, Declared("The y coordinate of the center.")]
+    kind: Annotated[
+        Literal["circle"], Declared("The shape's kind.", descriptive_name="Shape type")
+    ] = "circle"
+    cx: Annotated[
+        Coordinate,
+        Declared(
+            "The x coordinate of the center.", descriptive_name="Center x coordinate"
+        ),
+    ]
+    cy: Annotated[
+        Coordinate,
+        Declared(
+            "The y coordinate of the center.", descriptive_name="Center y coordinate"
+        ),
+    ]
     r: Annotated[
         float,
         Field(gt=0.0, allow_inf_nan=False),
-        Declared("The radius, above zero."),
+        Declared("The radius, above zero.", descriptive_name="Circle radius"),
     ]
 
 
@@ -113,18 +125,33 @@ class RingShape(DeclaredModel):
 
     model_config: ClassVar[ConfigDict] = ConfigDict(extra="forbid", frozen=True)
 
-    kind: Annotated[Literal["ring"], Declared("The shape's kind.")] = "ring"
-    cx: Annotated[Coordinate, Declared("The x coordinate of the center.")]
-    cy: Annotated[Coordinate, Declared("The y coordinate of the center.")]
+    kind: Annotated[
+        Literal["ring"], Declared("The shape's kind.", descriptive_name="Shape type")
+    ] = "ring"
+    cx: Annotated[
+        Coordinate,
+        Declared(
+            "The x coordinate of the center.", descriptive_name="Center x coordinate"
+        ),
+    ]
+    cy: Annotated[
+        Coordinate,
+        Declared(
+            "The y coordinate of the center.", descriptive_name="Center y coordinate"
+        ),
+    ]
     r_inner: Annotated[
         float,
         Field(ge=0.0, allow_inf_nan=False),
-        Declared("The radius of the hole, below the outer radius."),
+        Declared(
+            "The radius of the hole, below the outer radius.",
+            descriptive_name="Inner radius",
+        ),
     ]
     r_outer: Annotated[
         float,
         Field(gt=0.0, allow_inf_nan=False),
-        Declared("The radius of the outer edge."),
+        Declared("The radius of the outer edge.", descriptive_name="Outer radius"),
     ]
 
     @model_validator(mode="after")
@@ -149,11 +176,23 @@ class RectShape(DeclaredModel):
 
     model_config: ClassVar[ConfigDict] = ConfigDict(extra="forbid", frozen=True)
 
-    kind: Annotated[Literal["rect"], Declared("The shape's kind.")] = "rect"
-    x0: Annotated[Coordinate, Declared("The left edge, below the right edge.")]
-    y0: Annotated[Coordinate, Declared("The top edge, above the bottom edge.")]
-    x1: Annotated[Coordinate, Declared("The right edge.")]
-    y1: Annotated[Coordinate, Declared("The bottom edge.")]
+    kind: Annotated[
+        Literal["rect"], Declared("The shape's kind.", descriptive_name="Shape type")
+    ] = "rect"
+    x0: Annotated[
+        Coordinate,
+        Declared("The left edge, below the right edge.", descriptive_name="Left edge"),
+    ]
+    y0: Annotated[
+        Coordinate,
+        Declared("The top edge, above the bottom edge.", descriptive_name="Top edge"),
+    ]
+    x1: Annotated[
+        Coordinate, Declared("The right edge.", descriptive_name="Right edge")
+    ]
+    y1: Annotated[
+        Coordinate, Declared("The bottom edge.", descriptive_name="Bottom edge")
+    ]
 
     @model_validator(mode="after")
     def _check_extent(self) -> Self:
@@ -233,14 +272,17 @@ class PolygonShape(DeclaredModel):
 
     model_config: ClassVar[ConfigDict] = ConfigDict(extra="forbid", frozen=True)
 
-    kind: Annotated[Literal["polygon"], Declared("The shape's kind.")] = "polygon"
+    kind: Annotated[
+        Literal["polygon"], Declared("The shape's kind.", descriptive_name="Shape type")
+    ] = "polygon"
     vertices: Annotated[
         tuple[tuple[Coordinate, Coordinate], ...],
         Field(min_length=MIN_VERTICES, max_length=MAX_VERTICES),
         Declared(
             "The outline's vertices as (x, y) pairs, 3 to 256 of them. The last "
             "vertex joins the first. The outline has an area and no two "
-            "non-adjacent edges touch."
+            "non-adjacent edges touch.",
+            descriptive_name="Polygon vertices",
         ),
     ]
 
@@ -285,23 +327,28 @@ class Roi(DeclaredModel):
         Declared(
             "The region's name, a lowercase identifier of at most 32 characters "
             "that is not none. It names the in_<name> and dist_<name> columns "
-            "and a value of roi."
+            "and a value of roi.",
+            descriptive_name="Name in the output",
         ),
     ]
-    shape: Annotated[Shape, Declared("The region's geometry.")]
+    shape: Annotated[
+        Shape, Declared("The region's geometry.", descriptive_name="Region shape")
+    ]
     placement: Annotated[
         Placement,
         Declared(
             "What the shape's coordinates are measured from: source pixels "
             "(absolute) or offsets from an anchor of the arena's boundary, in "
-            "boundary units (arena)."
+            "boundary units (arena).",
+            descriptive_name="Reference for coordinates",
         ),
     ] = "absolute"
     anchor: Annotated[
         Anchor,
         Declared(
             "The point of the arena's boundary that an arena-placed shape is "
-            "offset from. Left at center for an absolute shape."
+            "offset from. Left at center for an absolute shape.",
+            descriptive_name="Anchor point on arena",
         ),
     ] = "center"
 

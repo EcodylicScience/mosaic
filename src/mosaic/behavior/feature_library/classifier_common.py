@@ -266,7 +266,10 @@ CV_SEED_DESCRIPTION: Final = (
 )
 
 DecisionThreshold = Annotated[
-    float | Mapping[int, float] | None, Declared(DECISION_THRESHOLD_DESCRIPTION)
+    float | Mapping[int, float] | None,
+    Declared(
+        DECISION_THRESHOLD_DESCRIPTION, descriptive_name="Class probability threshold"
+    ),
 ]
 """The type of a classifier's ``decision_threshold`` parameter."""
 
@@ -281,11 +284,16 @@ class ThresholdsArtifact(ParquetArtifact):
 
 TunedDecisionThreshold = Annotated[
     float | Mapping[int, float] | ThresholdsArtifact | None,
-    Declared(TUNED_DECISION_THRESHOLD_DESCRIPTION),
+    Declared(
+        TUNED_DECISION_THRESHOLD_DESCRIPTION,
+        descriptive_name="Class probability threshold",
+    ),
 ]
 """The type of a ``decision_threshold`` that may also name a ``tune-threshold`` run."""
 
-CvSeed = Annotated[int, Declared(CV_SEED_DESCRIPTION)]
+CvSeed = Annotated[
+    int, Declared(CV_SEED_DESCRIPTION, descriptive_name="Random seed for folds")
+]
 """The type of a classifier's ``cv_seed`` parameter."""
 
 CV_UNIT_DESCRIPTION: Final = (
@@ -318,16 +326,30 @@ CV_GAP_FRAMES_DESCRIPTION: Final = (
     "own blocks."
 )
 
-CvUnit = Annotated[Literal["sequence", "block"], Declared(CV_UNIT_DESCRIPTION)]
+CvUnit = Annotated[
+    Literal["sequence", "block"],
+    Declared(CV_UNIT_DESCRIPTION, descriptive_name="Unit held out in cross-validation"),
+]
 """The type of a classifier's ``cv_unit`` parameter."""
 
 CvBlocksPerSequence = Annotated[
-    int | None, Field(ge=2), Declared(CV_BLOCKS_PER_SEQUENCE_DESCRIPTION)
+    int | None,
+    Field(ge=2),
+    Declared(
+        CV_BLOCKS_PER_SEQUENCE_DESCRIPTION,
+        descriptive_name="Cross-validation blocks per sequence",
+    ),
 ]
 """The type of a classifier's ``cv_blocks_per_sequence`` parameter."""
 
 CvGapFrames = Annotated[
-    int, Field(ge=0), Declared(CV_GAP_FRAMES_DESCRIPTION, unit="frames")
+    int,
+    Field(ge=0),
+    Declared(
+        CV_GAP_FRAMES_DESCRIPTION,
+        unit="frames",
+        descriptive_name="Margin around held-out blocks",
+    ),
 ]
 """The type of a classifier's ``cv_gap_frames`` parameter."""
 
@@ -368,7 +390,9 @@ def _canonical_group_by(
 CvGroupBy = Annotated[
     dict[str, str | list[str]] | None,
     AfterValidator(_canonical_group_by),
-    Declared(CV_GROUP_BY_DESCRIPTION),
+    Declared(
+        CV_GROUP_BY_DESCRIPTION, descriptive_name="Groups of entries kept together"
+    ),
 ]
 """The type of a classifier's ``cv_group_by`` parameter."""
 
@@ -388,7 +412,10 @@ def _canonical_groups(value: Iterable[str]) -> tuple[str, ...]:
 CvContinuousGroups = Annotated[
     tuple[str, ...],
     AfterValidator(_canonical_groups),
-    Declared(CV_CONTINUOUS_GROUPS_DESCRIPTION),
+    Declared(
+        CV_CONTINUOUS_GROUPS_DESCRIPTION,
+        descriptive_name="Continuous groups in cross-validation",
+    ),
 ]
 """The type of a classifier's ``cv_continuous_groups`` parameter."""
 

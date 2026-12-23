@@ -172,31 +172,72 @@ class UltralyticsParams(TrackerOpParams, MediaInputParams):
     # imports Ultralytics and so cannot read one at the call site:
     # tracker_defaults transcribes them and the preflight diffs the
     # transcription against the release the external environment holds.
-    model_path: Annotated[str, Declared(_MODEL_PATH_DESCRIPTION)]
-    task: Annotated[ModelTask, Declared(_TASK_DESCRIPTION)] = "pose"
-    tracker: Annotated[TrackerName, Declared(_TRACKER_DESCRIPTION)] = "bytetrack"
+    model_path: Annotated[
+        str, Declared(_MODEL_PATH_DESCRIPTION, descriptive_name="Trained model to use")
+    ]
+    task: Annotated[
+        ModelTask, Declared(_TASK_DESCRIPTION, descriptive_name="Model task")
+    ] = "pose"
+    tracker: Annotated[
+        TrackerName,
+        Declared(_TRACKER_DESCRIPTION, descriptive_name="Tracking algorithm"),
+    ] = "bytetrack"
     tracker_overrides: Annotated[
-        TrackerConfig | None, Declared(_TRACKER_OVERRIDES_DESCRIPTION)
+        TrackerConfig | None,
+        Declared(_TRACKER_OVERRIDES_DESCRIPTION, descriptive_name="Tracker settings"),
     ] = None
-    conf: Annotated[float, Field(gt=0.0, le=1.0), Declared(_CONF_DESCRIPTION)] = 0.1
+    conf: Annotated[
+        float,
+        Field(gt=0.0, le=1.0),
+        Declared(_CONF_DESCRIPTION, descriptive_name="Minimum detection confidence"),
+    ] = 0.1
     iou: IouThreshold = 0.7
-    imgsz: Annotated[ImageSize, Declared(_IMGSZ_DESCRIPTION, unit="px")] = FROM_TRAINING
+    imgsz: Annotated[
+        ImageSize,
+        Declared(_IMGSZ_DESCRIPTION, unit="px", descriptive_name="Model input size"),
+    ] = FROM_TRAINING
     max_det: MaxDetections = 300
-    classes: Annotated[list[int] | None, Declared(_CLASSES_DESCRIPTION)] = None
+    classes: Annotated[
+        list[int] | None,
+        Declared(_CLASSES_DESCRIPTION, descriptive_name="Classes to include"),
+    ] = None
     agnostic_nms: AgnosticNms = False
-    start_frame: Annotated[int, Field(ge=0), Declared(_START_FRAME_DESCRIPTION)] = 0
-    end_frame: Annotated[int | None, Field(ge=0), Declared(_END_FRAME_DESCRIPTION)] = (
-        None
-    )
-    frame_step: Annotated[int, Field(ge=1), Declared(_FRAME_STEP_DESCRIPTION)] = 1
+    start_frame: Annotated[
+        int,
+        Field(ge=0),
+        Declared(_START_FRAME_DESCRIPTION, descriptive_name="Start frame"),
+    ] = 0
+    end_frame: Annotated[
+        int | None,
+        Field(ge=0),
+        Declared(_END_FRAME_DESCRIPTION, descriptive_name="End frame"),
+    ] = None
+    frame_step: Annotated[
+        int,
+        Field(ge=1),
+        Declared(
+            _FRAME_STEP_DESCRIPTION, descriptive_name="Step between processed frames"
+        ),
+    ] = 1
 
     # Execution: where and how it ran, never what it produced.
-    device: Annotated[str, HASH_EXCLUDE, Declared(_DEVICE_DESCRIPTION)] = "0"
+    device: Annotated[
+        str,
+        HASH_EXCLUDE,
+        Declared(_DEVICE_DESCRIPTION, descriptive_name="Compute device"),
+    ] = "0"
     precision: InferencePrecision = "fp32"
     batch_size: Annotated[
-        int, Field(ge=1), HASH_EXCLUDE, Declared(_BATCH_SIZE_DESCRIPTION)
+        int,
+        Field(ge=1),
+        HASH_EXCLUDE,
+        Declared(_BATCH_SIZE_DESCRIPTION, descriptive_name="Batch size"),
     ] = 8
-    prefetch: Annotated[bool, HASH_EXCLUDE, Declared(_PREFETCH_DESCRIPTION)] = True
+    prefetch: Annotated[
+        bool,
+        HASH_EXCLUDE,
+        Declared(_PREFETCH_DESCRIPTION, descriptive_name="Decode frames in background"),
+    ] = True
 
     @field_validator("tracker_overrides", mode="before", check_fields=False)
     @classmethod

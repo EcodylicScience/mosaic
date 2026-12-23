@@ -46,23 +46,32 @@ class Result(DeclaredModel, Generic[F]):
     caching/determinism) unperturbed.
     """
 
-    feature: Annotated[F, Declared(_FEATURE_DESCRIPTION)]
-    run_id: Annotated[str | None, Declared(_RUN_ID_DESCRIPTION)] = None
-    execution_id: Annotated[str | None, Declared(_EXECUTION_ID_DESCRIPTION)] = Field(
-        default=None, exclude=True
-    )
-    cache_hit: Annotated[bool, Declared(_CACHE_HIT_DESCRIPTION)] = Field(
-        default=False, exclude=True
-    )
+    feature: Annotated[
+        F, Declared(_FEATURE_DESCRIPTION, descriptive_name="Source feature")
+    ]
+    run_id: Annotated[
+        str | None, Declared(_RUN_ID_DESCRIPTION, descriptive_name="Source run")
+    ] = None
+    execution_id: Annotated[
+        str | None,
+        Declared(_EXECUTION_ID_DESCRIPTION, descriptive_name="Execution attempt ID"),
+    ] = Field(default=None, exclude=True)
+    cache_hit: Annotated[
+        bool, Declared(_CACHE_HIT_DESCRIPTION, descriptive_name="Served from cache")
+    ] = Field(default=False, exclude=True)
     failed_entries: Annotated[
-        tuple[str, ...], Declared(_FAILED_ENTRIES_DESCRIPTION)
+        tuple[str, ...],
+        Declared(_FAILED_ENTRIES_DESCRIPTION, descriptive_name="Entries that failed"),
     ] = Field(default=(), exclude=True)
     # Declared last so the generated per-feature params tables in
     # ``docs/reference/features.md`` gain one appended row each rather than
     # shifting every existing one.
-    entries_written: Annotated[int, Declared(_ENTRIES_WRITTEN_DESCRIPTION)] = Field(
-        default=0, exclude=True
-    )
+    entries_written: Annotated[
+        int,
+        Declared(
+            _ENTRIES_WRITTEN_DESCRIPTION, descriptive_name="Number of entries written"
+        ),
+    ] = Field(default=0, exclude=True)
 
     def use_latest(self) -> Self:
         """Return a copy with run_id=None (resolves to latest run)."""
@@ -149,7 +158,9 @@ class ResultColumn(Result[str]):
     """Reference to a column in a feature's standard parquet output."""
 
     feature: str = ""
-    column: Annotated[str, Declared(_COLUMN_DESCRIPTION)]
+    column: Annotated[
+        str, Declared(_COLUMN_DESCRIPTION, descriptive_name="Column to use")
+    ]
 
     def from_result(self, result: Result[str]) -> Self:
         """Return a copy with feature and run_id set from another Result."""

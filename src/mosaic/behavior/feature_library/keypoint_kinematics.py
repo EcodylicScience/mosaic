@@ -230,31 +230,57 @@ class KeypointKinematics:
         """Keypoint-kinematics parameters."""
 
         keypoint_names: Annotated[
-            list[str] | None, Declared(KEYPOINT_NAMES_DESCRIPTION, keypoint="name")
+            list[str] | None,
+            Declared(
+                KEYPOINT_NAMES_DESCRIPTION,
+                keypoint="name",
+                descriptive_name="Keypoint names",
+            ),
         ] = None
         keypoints: Annotated[
-            list[int | str] | None, Declared(_KEYPOINTS_DESCRIPTION, keypoint="either")
+            list[int | str] | None,
+            Declared(
+                _KEYPOINTS_DESCRIPTION,
+                keypoint="either",
+                descriptive_name="Keypoints to use",
+            ),
         ] = None
-        fps: Annotated[float | None, Declared(FPS_DESCRIPTION, unit="fps")] = Field(
-            default=None, gt=0
-        )
-        window: Annotated[int, Declared(WINDOW_DESCRIPTION, unit="frames")] = Field(
-            default=7, ge=3
-        )
-        polyorder: Annotated[int, Declared(_POLYORDER_DESCRIPTION)] = Field(
-            default=2, ge=2
-        )
+        fps: Annotated[
+            float | None,
+            Declared(FPS_DESCRIPTION, unit="fps", descriptive_name="Frame rate"),
+        ] = Field(default=None, gt=0)
+        window: Annotated[
+            int,
+            Declared(
+                WINDOW_DESCRIPTION, unit="frames", descriptive_name="Window length"
+            ),
+        ] = Field(default=7, ge=3)
+        polyorder: Annotated[
+            int, Declared(_POLYORDER_DESCRIPTION, descriptive_name="Polynomial order")
+        ] = Field(default=2, ge=2)
         distances: Annotated[
             list[tuple[int | str, int | str]],
-            Declared(_DISTANCES_DESCRIPTION, keypoint="either"),
+            Declared(
+                _DISTANCES_DESCRIPTION,
+                keypoint="either",
+                descriptive_name="Keypoint pairs to measure",
+            ),
         ] = Field(default_factory=list)
         normalize_by: Annotated[
             tuple[int | str, int | str] | None,
-            Declared(_NORMALIZE_BY_DESCRIPTION, keypoint="either"),
+            Declared(
+                _NORMALIZE_BY_DESCRIPTION,
+                keypoint="either",
+                descriptive_name="Keypoint pair for scaling",
+            ),
         ] = None
         heading: Annotated[
             tuple[int | str, int | str] | None,
-            Declared(_HEADING_DESCRIPTION, keypoint="either"),
+            Declared(
+                _HEADING_DESCRIPTION,
+                keypoint="either",
+                descriptive_name="Heading keypoint pair",
+            ),
         ] = None
 
         @model_validator(mode="after")

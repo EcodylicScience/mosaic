@@ -416,13 +416,17 @@ class ValueBins(DeclaredModel):
     other value outside the edges is in no bin.
     """
 
-    column: Annotated[str, Declared(_COLUMN_DESCRIPTION)]
+    column: Annotated[
+        str, Declared(_COLUMN_DESCRIPTION, descriptive_name="Column to use")
+    ]
     edges: Annotated[
         list[_EdgeNumber] | dict[Literal["linspace", "arange"], list[_EdgeNumber]],
-        Declared(_EDGES_DESCRIPTION),
+        Declared(_EDGES_DESCRIPTION, descriptive_name="Bin edges"),
     ]
     closed_last: Annotated[
-        bool, Field(strict=True), Declared(_CLOSED_LAST_DESCRIPTION)
+        bool,
+        Field(strict=True),
+        Declared(_CLOSED_LAST_DESCRIPTION, descriptive_name="Include last upper edge"),
     ] = True
 
     @model_validator(mode="after")
@@ -566,42 +570,78 @@ class AggregateParams(Params):
     hold both rows of a pair.
     """
 
-    columns: Annotated[list[str], Declared(_COLUMNS_DESCRIPTION)] = Field(min_length=1)
-    aggs: Annotated[list[Aggregation], Declared(_AGGS_DESCRIPTION)] = Field(
-        default_factory=lambda: ["mean"], min_length=1
-    )
-    filter_expr: Annotated[str | None, Declared(_FILTER_EXPR_DESCRIPTION)] = None
-    threshold: Annotated[float | None, Declared(_THRESHOLD_DESCRIPTION)] = None
-    threshold_op: Annotated[ThresholdOp, Declared(_THRESHOLD_OP_DESCRIPTION)] = ">"
-    transform: Annotated[Literal["none", "abs"], Declared(_TRANSFORM_DESCRIPTION)] = (
-        "none"
-    )
+    columns: Annotated[
+        list[str], Declared(_COLUMNS_DESCRIPTION, descriptive_name="Columns to use")
+    ] = Field(min_length=1)
+    aggs: Annotated[
+        list[Aggregation],
+        Declared(_AGGS_DESCRIPTION, descriptive_name="Aggregations to compute"),
+    ] = Field(default_factory=lambda: ["mean"], min_length=1)
+    filter_expr: Annotated[
+        str | None,
+        Declared(_FILTER_EXPR_DESCRIPTION, descriptive_name="Row filter expression"),
+    ] = None
+    threshold: Annotated[
+        float | None,
+        Declared(_THRESHOLD_DESCRIPTION, descriptive_name="Comparison threshold"),
+    ] = None
+    threshold_op: Annotated[
+        ThresholdOp,
+        Declared(
+            _THRESHOLD_OP_DESCRIPTION, descriptive_name="Comparison with threshold"
+        ),
+    ] = ">"
+    transform: Annotated[
+        Literal["none", "abs"],
+        Declared(
+            _TRANSFORM_DESCRIPTION, descriptive_name="Transform before aggregation"
+        ),
+    ] = "none"
     subgroup_col: Annotated[
-        str | list[str] | None, Declared(_SUBGROUP_COL_DESCRIPTION)
+        str | list[str] | None,
+        Declared(_SUBGROUP_COL_DESCRIPTION, descriptive_name="Subgroup column"),
     ] = None
     bin_s: Annotated[
-        float | None, Declared(_BIN_S_DESCRIPTION, unit="s"), Field(gt=0)
+        float | None,
+        Declared(_BIN_S_DESCRIPTION, unit="s", descriptive_name="Time bin length"),
+        Field(gt=0),
     ] = None
-    keep_columns: Annotated[list[str], Declared(_KEEP_COLUMNS_DESCRIPTION)] = Field(
-        default_factory=list
-    )
-    categories: Annotated[list[str] | None, Declared(_CATEGORIES_DESCRIPTION)] = Field(
-        default=None, min_length=1
-    )
-    order_col: Annotated[str, Declared(_ORDER_COL_DESCRIPTION)] = C.time_col
-    subsets: Annotated[dict[str, str] | None, Declared(_SUBSETS_DESCRIPTION)] = Field(
-        default=None, min_length=1
-    )
-    value_bins: Annotated[list[ValueBins] | None, Declared(_VALUE_BINS_DESCRIPTION)] = (
-        Field(default=None, min_length=1)
-    )
-    dense: Annotated[bool, Declared(_DENSE_DESCRIPTION)] = False
+    keep_columns: Annotated[
+        list[str],
+        Declared(_KEEP_COLUMNS_DESCRIPTION, descriptive_name="Columns to keep"),
+    ] = Field(default_factory=list)
+    categories: Annotated[
+        list[str] | None,
+        Declared(
+            _CATEGORIES_DESCRIPTION, descriptive_name="Values with a share column"
+        ),
+    ] = Field(default=None, min_length=1)
+    order_col: Annotated[
+        str,
+        Declared(
+            _ORDER_COL_DESCRIPTION, descriptive_name="Order column for first pass"
+        ),
+    ] = C.time_col
+    subsets: Annotated[
+        dict[str, str] | None,
+        Declared(_SUBSETS_DESCRIPTION, descriptive_name="Named row subsets"),
+    ] = Field(default=None, min_length=1)
+    value_bins: Annotated[
+        list[ValueBins] | None,
+        Declared(_VALUE_BINS_DESCRIPTION, descriptive_name="Bins of column values"),
+    ] = Field(default=None, min_length=1)
+    dense: Annotated[
+        bool, Declared(_DENSE_DESCRIPTION, descriptive_name="Write empty bins")
+    ] = False
     quantiles: Annotated[
         list[Annotated[float, Field(ge=0, le=1)]] | None,
-        Declared(_QUANTILES_DESCRIPTION),
+        Declared(_QUANTILES_DESCRIPTION, descriptive_name="Quantiles to compute"),
     ] = Field(default=None, min_length=1)
     quantile_method: Annotated[
-        QuantileMethod, Declared(_QUANTILE_METHOD_DESCRIPTION)
+        QuantileMethod,
+        Declared(
+            _QUANTILE_METHOD_DESCRIPTION, descriptive_name="Quantile calculation method"
+        ),
     ] = "linear"
 
     @field_validator(
@@ -906,7 +946,9 @@ class PairAggregateParams(AggregateParams):
     of them. ``share`` and the other aggregations read every row.
     """
 
-    pairs: Annotated[PairRule, Declared(_PAIRS_DESCRIPTION)] = "auto"
+    pairs: Annotated[
+        PairRule, Declared(_PAIRS_DESCRIPTION, descriptive_name="Pair rows to read")
+    ] = "auto"
 
     def pair_read(self) -> PairRead:
         """The rows ``reduce_column`` reads: ``once``, or every ordered pair row.

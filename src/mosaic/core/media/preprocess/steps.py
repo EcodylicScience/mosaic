@@ -57,7 +57,9 @@ class GrayscaleStep(MediaStep):
     moves_pixels: ClassVar[bool] = False
     appearance: ClassVar[bool] = True
 
-    step: Annotated[Literal["grayscale"], Declared(STEP_DESCRIPTION)] = "grayscale"
+    step: Annotated[
+        Literal["grayscale"], Declared(STEP_DESCRIPTION, descriptive_name="Step type")
+    ] = "grayscale"
 
     def place(self, placement: Placement) -> Placement:
         """Return *placement* unchanged. Gray pixels stay where they were."""
@@ -81,15 +83,23 @@ class AdjustStep(MediaStep):
     moves_pixels: ClassVar[bool] = False
     appearance: ClassVar[bool] = True
 
-    step: Annotated[Literal["adjust"], Declared(STEP_DESCRIPTION)] = "adjust"
+    step: Annotated[
+        Literal["adjust"], Declared(STEP_DESCRIPTION, descriptive_name="Step type")
+    ] = "adjust"
     brightness: Annotated[
-        float, Field(ge=-255.0, le=255.0), Declared(_BRIGHTNESS_DESCRIPTION)
+        float,
+        Field(ge=-255.0, le=255.0),
+        Declared(_BRIGHTNESS_DESCRIPTION, descriptive_name="Brightness change"),
     ] = 0.0
     contrast: Annotated[
-        float, Field(gt=0.0, allow_inf_nan=False), Declared(_CONTRAST_DESCRIPTION)
+        float,
+        Field(gt=0.0, allow_inf_nan=False),
+        Declared(_CONTRAST_DESCRIPTION, descriptive_name="Contrast factor"),
     ] = 1.0
     gamma: Annotated[
-        float, Field(gt=0.0, allow_inf_nan=False), Declared(_GAMMA_DESCRIPTION)
+        float,
+        Field(gt=0.0, allow_inf_nan=False),
+        Declared(_GAMMA_DESCRIPTION, descriptive_name="Gamma correction"),
     ] = 1.0
 
     def place(self, placement: Placement) -> Placement:
@@ -126,12 +136,18 @@ class ClaheStep(MediaStep):
     moves_pixels: ClassVar[bool] = False
     appearance: ClassVar[bool] = True
 
-    step: Annotated[Literal["clahe"], Declared(STEP_DESCRIPTION)] = "clahe"
+    step: Annotated[
+        Literal["clahe"], Declared(STEP_DESCRIPTION, descriptive_name="Step type")
+    ] = "clahe"
     clip_limit: Annotated[
-        float, Field(gt=0.0, allow_inf_nan=False), Declared(_CLIP_LIMIT_DESCRIPTION)
+        float,
+        Field(gt=0.0, allow_inf_nan=False),
+        Declared(_CLIP_LIMIT_DESCRIPTION, descriptive_name="CLAHE clip limit"),
     ] = 2.0
     tile_grid_size: Annotated[
-        int, Field(ge=1), Declared(_TILE_GRID_SIZE_DESCRIPTION)
+        int,
+        Field(ge=1),
+        Declared(_TILE_GRID_SIZE_DESCRIPTION, descriptive_name="CLAHE tiles per side"),
     ] = 8
 
     def place(self, placement: Placement) -> Placement:

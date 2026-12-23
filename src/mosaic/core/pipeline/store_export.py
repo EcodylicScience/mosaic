@@ -159,7 +159,10 @@ class StoreExportParams(Params):
     :meth:`StoreExportOp.target` writes.
     """
 
-    av1_crf: Annotated[int, Declared(_AV1_CRF_DESCRIPTION)] = ANALYSIS_ENCODING.quality
+    av1_crf: Annotated[
+        int,
+        Declared(_AV1_CRF_DESCRIPTION, descriptive_name="AV1 compression level (CRF)"),
+    ] = ANALYSIS_ENCODING.quality
 
 
 def export_recipe_hash(params: StoreExportParams) -> str:

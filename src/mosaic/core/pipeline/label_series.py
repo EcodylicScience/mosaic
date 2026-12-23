@@ -84,13 +84,19 @@ TAG_TABLE_KEY: Final = "dataset"
 class LabelRevisionRef(Params):
     """One revision of a label series, and which saved state of it to read."""
 
-    key: Annotated[str, Declared("The revision's key in its label series.")]
+    key: Annotated[
+        str,
+        Declared(
+            "The revision's key in its label series.", descriptive_name="Key to read"
+        ),
+    ]
     origin_uuid: Annotated[
         str,
         Declared(
             "The manifest uuid of the dataset the revision was saved in. Needed "
             "only when two datasets' revisions share a key; empty matches the "
-            "one that has it."
+            "one that has it.",
+            descriptive_name="Source dataset identifier",
         ),
     ] = ""
     revision: Annotated[
@@ -99,7 +105,8 @@ class LabelRevisionRef(Params):
         Declared(
             "Which revision to read. Left unset, the latest one indexed when the "
             "run is named. The number selects and is recorded; only the content "
-            "it resolves to enters the run identifier."
+            "it resolves to enters the run identifier.",
+            descriptive_name="Revision number",
         ),
     ] = None
 

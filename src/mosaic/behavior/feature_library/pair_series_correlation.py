@@ -181,18 +181,26 @@ class PairSeriesCorrelation:
         pass
 
     class Params(Params):
-        value_column: Annotated[str, Declared(_VALUE_COLUMN_DESCRIPTION)] = (
-            C.orientation_col
-        )
+        value_column: Annotated[
+            str,
+            Declared(_VALUE_COLUMN_DESCRIPTION, descriptive_name="Column to analyze"),
+        ] = C.orientation_col
         method: Annotated[
-            Literal["pearson", "circular"], Declared(_METHOD_DESCRIPTION)
+            Literal["pearson", "circular"],
+            Declared(_METHOD_DESCRIPTION, descriptive_name="Correlation method"),
         ] = "pearson"
-        max_lag_s: Annotated[float | None, Declared(_MAX_LAG_DESCRIPTION, unit="s")] = (
-            Field(default=None, gt=0.0)
-        )
-        min_samples: Annotated[int, Declared(_MIN_SAMPLES_DESCRIPTION)] = Field(
-            default=10, ge=3
-        )
+        max_lag_s: Annotated[
+            float | None,
+            Declared(
+                _MAX_LAG_DESCRIPTION, unit="s", descriptive_name="Maximum time lag"
+            ),
+        ] = Field(default=None, gt=0.0)
+        min_samples: Annotated[
+            int,
+            Declared(
+                _MIN_SAMPLES_DESCRIPTION, descriptive_name="Minimum number of frames"
+            ),
+        ] = Field(default=10, ge=3)
 
     def __init__(
         self,

@@ -229,28 +229,50 @@ class PairKeypoints:
         """Pair-keypoints parameters."""
 
         keypoint_names: Annotated[
-            list[str] | None, Declared(KEYPOINT_NAMES_DESCRIPTION, keypoint="name")
+            list[str] | None,
+            Declared(
+                KEYPOINT_NAMES_DESCRIPTION,
+                keypoint="name",
+                descriptive_name="Keypoint names",
+            ),
         ] = None
         keypoints: Annotated[
-            list[int | str] | None, Declared(_KEYPOINTS_DESCRIPTION, keypoint="either")
+            list[int | str] | None,
+            Declared(
+                _KEYPOINTS_DESCRIPTION,
+                keypoint="either",
+                descriptive_name="Keypoints to use",
+            ),
         ] = None
         heading: Annotated[
             tuple[int | str, int | str],
-            Declared(_HEADING_DESCRIPTION, keypoint="either"),
+            Declared(
+                _HEADING_DESCRIPTION,
+                keypoint="either",
+                descriptive_name="Heading keypoint pair",
+            ),
         ]
         inter_distances: Annotated[
             list[tuple[int | str, int | str]],
-            Declared(_INTER_DISTANCES_DESCRIPTION, keypoint="either"),
+            Declared(
+                _INTER_DISTANCES_DESCRIPTION,
+                keypoint="either",
+                descriptive_name="Keypoint pairs between individuals",
+            ),
         ] = Field(default_factory=list)
-        fps: Annotated[float | None, Declared(FPS_DESCRIPTION, unit="fps")] = Field(
-            default=None, gt=0
-        )
-        window: Annotated[int, Declared(WINDOW_DESCRIPTION, unit="frames")] = Field(
-            default=7, ge=3
-        )
-        polyorder: Annotated[int, Declared(_POLYORDER_DESCRIPTION)] = Field(
-            default=2, ge=1
-        )
+        fps: Annotated[
+            float | None,
+            Declared(FPS_DESCRIPTION, unit="fps", descriptive_name="Frame rate"),
+        ] = Field(default=None, gt=0)
+        window: Annotated[
+            int,
+            Declared(
+                WINDOW_DESCRIPTION, unit="frames", descriptive_name="Window length"
+            ),
+        ] = Field(default=7, ge=3)
+        polyorder: Annotated[
+            int, Declared(_POLYORDER_DESCRIPTION, descriptive_name="Polynomial order")
+        ] = Field(default=2, ge=1)
 
         @model_validator(mode="after")
         def _check(self) -> Self:

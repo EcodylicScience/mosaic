@@ -154,7 +154,8 @@ class RebuildLmtEventsParams(Params):
         str,
         Declared(
             "The commit of the lmt-analysis checkout that rebuilds the events, as "
-            "40 lowercase hex digits. The checkout has to be at this commit."
+            "40 lowercase hex digits. The checkout has to be at this commit.",
+            descriptive_name="Commit of lmt-analysis",
         ),
     ]
     builders: Annotated[
@@ -164,7 +165,8 @@ class RebuildLmtEventsParams(Params):
             "BuildEventStop. A builder reads the events of those before it. Unset "
             "runs the builders of the checkout's rebuild script. A partial list "
             "rebuilds only the listed builders' events, and the copy keeps the "
-            "source's other events."
+            "source's other events.",
+            descriptive_name="Event builders to run",
         ),
     ] = None
 

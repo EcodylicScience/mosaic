@@ -541,57 +541,139 @@ class KpmsFeature:
         pass
 
     class Params(Params):
-        model: Annotated[KpmsModelArtifact | None, Declared(_MODEL_DESCRIPTION)] = None
+        model: Annotated[
+            KpmsModelArtifact | None,
+            Declared(_MODEL_DESCRIPTION, descriptive_name="Trained model to use"),
+        ] = None
         # Where the interpreter lives, not what it computes: the same model on
         # two machines resolves through two different paths. Folding that into
         # the identity would mint a second run_id for byte-identical output and
         # recompute a full fit for nothing. HASH_EXCLUDE: dropped from the
         # run_id hash, still recorded in params.json.
         kpms_python: Annotated[
-            str | None, HASH_EXCLUDE, Declared(_KPMS_PYTHON_DESCRIPTION)
+            str | None,
+            HASH_EXCLUDE,
+            Declared(
+                _KPMS_PYTHON_DESCRIPTION,
+                descriptive_name="Path to keypoint-moseq Python",
+            ),
         ] = None
-        pose: Annotated[PoseConfig, Declared(POSE_CONFIG_DESCRIPTION)] = Field(
-            default_factory=PoseConfig
-        )
+        pose: Annotated[
+            PoseConfig,
+            Declared(POSE_CONFIG_DESCRIPTION, descriptive_name="Keypoint settings"),
+        ] = Field(default_factory=PoseConfig)
         anterior_bodyparts: Annotated[
-            list[str], Declared(_ANTERIOR_BODYPARTS_DESCRIPTION, keypoint="name")
+            list[str],
+            Declared(
+                _ANTERIOR_BODYPARTS_DESCRIPTION,
+                keypoint="name",
+                descriptive_name="Front body parts",
+            ),
         ] = Field(min_length=1)
         posterior_bodyparts: Annotated[
-            list[str], Declared(_POSTERIOR_BODYPARTS_DESCRIPTION, keypoint="name")
+            list[str],
+            Declared(
+                _POSTERIOR_BODYPARTS_DESCRIPTION,
+                keypoint="name",
+                descriptive_name="Rear body parts",
+            ),
         ] = Field(min_length=1)
-        fps: Annotated[int, Declared(_FPS_DESCRIPTION, unit="fps")] = 30
+        fps: Annotated[
+            int, Declared(_FPS_DESCRIPTION, unit="fps", descriptive_name="Frame rate")
+        ] = 30
         num_iters_ar: Annotated[
-            int, Declared(_NUM_ITERS_AR_DESCRIPTION, unit="iterations")
+            int,
+            Declared(
+                _NUM_ITERS_AR_DESCRIPTION,
+                unit="iterations",
+                descriptive_name="Length of AR-only stage",
+            ),
         ] = Field(default=50, ge=1)
         num_iters_full: Annotated[
-            int, Declared(_NUM_ITERS_FULL_DESCRIPTION, unit="iterations")
+            int,
+            Declared(
+                _NUM_ITERS_FULL_DESCRIPTION,
+                unit="iterations",
+                descriptive_name="Length of full-model stage",
+            ),
         ] = Field(default=500, ge=1)
-        kappa_ar: Annotated[float | None, Declared(_KAPPA_AR_DESCRIPTION)] = None
-        kappa_full: Annotated[float | None, Declared(_KAPPA_FULL_DESCRIPTION)] = None
-        latent_dim: Annotated[int, Declared(_LATENT_DIM_DESCRIPTION)] = Field(
-            default=10, ge=1
-        )
-        location_aware: Annotated[bool, Declared(_LOCATION_AWARE_DESCRIPTION)] = False
+        kappa_ar: Annotated[
+            float | None,
+            Declared(
+                _KAPPA_AR_DESCRIPTION, descriptive_name="Stickiness in AR-only stage"
+            ),
+        ] = None
+        kappa_full: Annotated[
+            float | None,
+            Declared(
+                _KAPPA_FULL_DESCRIPTION,
+                descriptive_name="Stickiness in full-model stage",
+            ),
+        ] = None
+        latent_dim: Annotated[
+            int,
+            Declared(
+                _LATENT_DIM_DESCRIPTION, descriptive_name="Number of latent dimensions"
+            ),
+        ] = Field(default=10, ge=1)
+        location_aware: Annotated[
+            bool,
+            Declared(
+                _LOCATION_AWARE_DESCRIPTION,
+                descriptive_name="Learn from centroid movement",
+            ),
+        ] = False
         outlier_scale_factor: Annotated[
-            float, Declared(_OUTLIER_SCALE_FACTOR_DESCRIPTION)
+            float,
+            Declared(
+                _OUTLIER_SCALE_FACTOR_DESCRIPTION,
+                descriptive_name="Outlier distance multiplier",
+            ),
         ] = Field(default=6.0, gt=0)
-        remove_outliers: Annotated[bool, Declared(_REMOVE_OUTLIERS_DESCRIPTION)] = True
+        remove_outliers: Annotated[
+            bool,
+            Declared(
+                _REMOVE_OUTLIERS_DESCRIPTION,
+                descriptive_name="Interpolate outlier keypoints",
+            ),
+        ] = True
         mixed_map_iters: Annotated[
-            int | None, Declared(_MIXED_MAP_ITERS_DESCRIPTION, unit="iterations")
+            int | None,
+            Declared(
+                _MIXED_MAP_ITERS_DESCRIPTION,
+                unit="iterations",
+                descriptive_name="Number of mixed-map passes",
+            ),
         ] = None
         parallel_message_passing: Annotated[
-            bool | None, Declared(_PARALLEL_MESSAGE_PASSING_DESCRIPTION)
+            bool | None,
+            Declared(
+                _PARALLEL_MESSAGE_PASSING_DESCRIPTION,
+                descriptive_name="Use parallel message passing",
+            ),
         ] = None
         downsample_rate: Annotated[
-            int | None, Declared(_DOWNSAMPLE_RATE_DESCRIPTION)
+            int | None,
+            Declared(
+                _DOWNSAMPLE_RATE_DESCRIPTION, descriptive_name="Downsampling factor"
+            ),
         ] = Field(default=None, ge=1)
         save_every_n_iters: Annotated[
             int,
             HASH_EXCLUDE,
-            Declared(_SAVE_EVERY_N_ITERS_DESCRIPTION, unit="iterations"),
+            Declared(
+                _SAVE_EVERY_N_ITERS_DESCRIPTION,
+                unit="iterations",
+                descriptive_name="Interval between checkpoints",
+            ),
         ] = Field(default=25, ge=1)
         num_iters_apply: Annotated[
-            int, Declared(_NUM_ITERS_APPLY_DESCRIPTION, unit="iterations")
+            int,
+            Declared(
+                _NUM_ITERS_APPLY_DESCRIPTION,
+                unit="iterations",
+                descriptive_name="Resampling length on new tracks",
+            ),
         ] = Field(default=500, ge=1)
 
         @model_validator(mode="after")

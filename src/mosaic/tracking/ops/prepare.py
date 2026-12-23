@@ -157,16 +157,23 @@ class PrepareTrainingDataParams(Params):
     sets: Annotated[
         tuple[KeypointSetRef, ...],
         Field(min_length=1),
-        Declared("The annotation sets to train on, merged into one dataset."),
+        Declared(
+            "The annotation sets to train on, merged into one dataset.",
+            descriptive_name="Annotation sets to train on",
+        ),
     ]
-    target: Annotated[PrepareTarget, Declared("Which trainer's layout to write.")] = (
-        "yolo-pose"
-    )
+    target: Annotated[
+        PrepareTarget,
+        Declared(
+            "Which trainer's layout to write.", descriptive_name="Training software"
+        ),
+    ] = "yolo-pose"
     pose: Annotated[
         int | str | None,
         Declared(
             "Which pose to train, by its id or its name. Left unset, every set "
-            "must hold exactly one pose. One dataset has one keypoint layout."
+            "must hold exactly one pose. One dataset has one keypoint layout.",
+            descriptive_name="Pose to use",
         ),
     ] = None
     class_by: Annotated[
@@ -174,14 +181,16 @@ class PrepareTrainingDataParams(Params):
         Declared(
             "alias makes each alias a class, and refuses an object of the pose "
             "without one. Unset, the pose is the one class. sleap and litpose "
-            "train one class."
+            "train one class.",
+            descriptive_name="Source of classes",
         ),
     ] = None
     track_by: Annotated[
         AliasRole | None,
         Declared(
             "sleap only: alias gives each object its alias as its track, which "
-            "is what a SLEAP identity model learns."
+            "is what a SLEAP identity model learns.",
+            descriptive_name="Source of track names",
         ),
     ] = None
     bbox: Annotated[
@@ -189,24 +198,34 @@ class PrepareTrainingDataParams(Params):
         Declared(
             "How a box the annotator did not draw is derived from its keypoints. "
             "Unset, each set's own padding: the box the annotator saw. A drawn "
-            "box is used as drawn."
+            "box is used as drawn.",
+            descriptive_name="Bounding box settings",
         ),
     ] = None
     point_index: Annotated[
         int,
         Field(ge=0),
         Declared(
-            "polo only: which keypoint of each instance is the point.", keypoint="index"
+            "polo only: which keypoint of each instance is the point.",
+            keypoint="index",
+            descriptive_name="Keypoint used as point",
         ),
     ] = 0
     radius: Annotated[
         float,
         Field(gt=0),
-        Declared("polo only: the detection radius.", unit="px"),
+        Declared(
+            "polo only: the detection radius.",
+            unit="px",
+            descriptive_name="Detection radius",
+        ),
     ] = 100.0
     split: Annotated[
         tuple[float, float, float],
-        Declared("Train, validation and test fractions."),
+        Declared(
+            "Train, validation and test fractions.",
+            descriptive_name="Training, validation, test fractions",
+        ),
     ] = (0.8, 0.15, 0.05)
     split_by: Annotated[
         SplitBy,
@@ -218,7 +237,8 @@ class PrepareTrainingDataParams(Params):
             "not seen. sequence keeps one sequence's "
             "frames together, and the sequences of a divided recording can "
             "straddle the split. group keeps a whole sequence_groups label "
-            "together. frame splits image by image, and its scores are optimistic."
+            "together. frame splits image by image, and its scores are optimistic.",
+            descriptive_name="What stays in one split",
         ),
     ] = "recording"
     sequence_groups: Annotated[
@@ -227,24 +247,32 @@ class PrepareTrainingDataParams(Params):
             "group only: the group each sequence belongs to, keyed by sequence "
             "name or by '<origin_uuid>:<group>:<sequence>', each part "
             "percent-encoded, where names repeat. A sequence not listed is a group "
-            "of its own."
+            "of its own.",
+            descriptive_name="Group of each sequence",
         ),
     ] = Field(default_factory=dict)
     holdout: Annotated[
         tuple[KeypointSetRef, ...],
         Declared(
             "Annotation sets kept out of training for evaluation. Every frame of sets "
-            "that shares a split_by unit with a hold-out frame is left out."
+            "that shares a split_by unit with a hold-out frame is left out.",
+            descriptive_name="Annotation sets held out",
         ),
     ] = ()
-    seed: Annotated[int, Declared("Random seed for the split assignment.")] = 42
+    seed: Annotated[
+        int,
+        Declared(
+            "Random seed for the split assignment.", descriptive_name="Random seed"
+        ),
+    ] = 42
     # Execution knob: how images are placed, never what the dataset holds.
     symlink_images: Annotated[
         bool,
         HASH_EXCLUDE,
         Declared(
             "Symlink images instead of copying them. Off by default: a symlinked "
-            "tree stops being reproducible the moment a source dataset moves."
+            "tree stops being reproducible the moment a source dataset moves.",
+            descriptive_name="Link images without copying",
         ),
     ] = False
 

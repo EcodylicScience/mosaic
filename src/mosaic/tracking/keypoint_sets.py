@@ -57,12 +57,19 @@ __all__ = [
 class KeypointSetRef(Params):
     """One annotation set, and which saved state of it to read."""
 
-    set_key: Annotated[str, Declared("The set's key in the keypoints label series.")]
+    set_key: Annotated[
+        str,
+        Declared(
+            "The set's key in the keypoints label series.",
+            descriptive_name="Keypoint set key",
+        ),
+    ]
     origin_uuid: Annotated[
         str,
         Declared(
             "The manifest uuid of the dataset the set was saved in. Needed only "
-            "when two datasets' sets share a key; empty matches the one that has it."
+            "when two datasets' sets share a key; empty matches the one that has it.",
+            descriptive_name="Source dataset identifier",
         ),
     ] = ""
     revision: Annotated[
@@ -71,7 +78,8 @@ class KeypointSetRef(Params):
         Declared(
             "Which revision to read. Left unset, the latest one indexed when the "
             "run is named. The number selects and is recorded; only the content "
-            "it resolves to enters the run identifier."
+            "it resolves to enters the run identifier.",
+            descriptive_name="Revision number",
         ),
     ] = None
 

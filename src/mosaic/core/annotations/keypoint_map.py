@@ -197,9 +197,15 @@ class KeypointMapParams(DeclaredModel):
     keypoints: Annotated[
         dict[str, str | StrictInt],
         Declared(
-            "Target keypoint name to source keypoint name or index.", keypoint="either"
+            "Target keypoint name to source keypoint name or index.",
+            keypoint="either",
+            descriptive_name="Keypoint mapping",
         ),
     ] = Field(default_factory=dict)
     by_name: Annotated[
-        bool, Declared("Map every target name that is also a source name to it.")
+        bool,
+        Declared(
+            "Map every target name that is also a source name to it.",
+            descriptive_name="Match keypoints by name",
+        ),
     ] = True

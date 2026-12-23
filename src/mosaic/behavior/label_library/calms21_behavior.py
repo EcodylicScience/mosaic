@@ -132,8 +132,12 @@ class CalMS21BehaviorParams(LabelConvertParams):
     base) is entry policy and is not.
     """
 
-    resident_id: Annotated[int, Declared(_RESIDENT_ID_DESCRIPTION)] = 0
-    intruder_id: Annotated[int, Declared(_INTRUDER_ID_DESCRIPTION)] = 1
+    resident_id: Annotated[
+        int, Declared(_RESIDENT_ID_DESCRIPTION, descriptive_name="ID of the resident")
+    ] = 0
+    intruder_id: Annotated[
+        int, Declared(_INTRUDER_ID_DESCRIPTION, descriptive_name="ID of the intruder")
+    ] = 1
 
 
 class CalMS21BehaviorConverter(LabelConverter[CalMS21BehaviorParams]):

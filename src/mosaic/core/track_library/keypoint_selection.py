@@ -55,11 +55,16 @@ Keypoints = Annotated[
     list[str] | None,
     Field(min_length=1),
     AfterValidator(_distinct),
-    Declared(KEYPOINTS_DESCRIPTION, keypoint="name"),
+    Declared(
+        KEYPOINTS_DESCRIPTION, keypoint="name", descriptive_name="Keypoints to use"
+    ),
 ]
 """The ``keypoints`` param: a non-empty list of distinct names, or ``None`` for all."""
 
-Aliases = Annotated[dict[str, str], Declared(ALIASES_DESCRIPTION)]
+Aliases = Annotated[
+    dict[str, str],
+    Declared(ALIASES_DESCRIPTION, descriptive_name="New names for keypoints"),
+]
 """The ``aliases`` param: renames from a name in the file to its name here."""
 
 

@@ -172,8 +172,28 @@ _TRACK_BUFFER_DESCRIPTION = (
 )
 
 _MATCH_THRESH_DESCRIPTION = (
-    "The similarity a detection and a track must reach to be associated in the "
-    "first pass. Tune it with the detector's quality."
+    "The highest cost at which the first pass associates a detection with a "
+    "track. The cost is 1 minus their overlap. With fuse_score, the overlap is "
+    "first multiplied by the detection confidence. Raising it accepts weaker "
+    "matches."
+)
+
+_DIRECTION_COST_MATCH_THRESH_DESCRIPTION = (
+    _MATCH_THRESH_DESCRIPTION
+    + " The first-pass cost also adds the direction term weighted by inertia. "
+    "The recovery pass uses the same limit, without that term."
+)
+
+_APPEARANCE_COST_SENTENCE = (
+    " With with_reid, the appearance cost replaces the cost where it is lower."
+)
+
+_BOTSORT_MATCH_THRESH_DESCRIPTION = (
+    _MATCH_THRESH_DESCRIPTION + _APPEARANCE_COST_SENTENCE
+)
+
+_DEEPOCSORT_MATCH_THRESH_DESCRIPTION = (
+    _DIRECTION_COST_MATCH_THRESH_DESCRIPTION + _APPEARANCE_COST_SENTENCE
 )
 
 _FUSE_SCORE_DESCRIPTION = (
@@ -270,9 +290,22 @@ _TAI_NEW_TRACK_THRESH_DESCRIPTION = (
     "initialization to start a new track from it."
 )
 
+_PENALTY_FREE_TRACK_HIGH_THRESH_DESCRIPTION = (
+    "A detection at or above this confidence is matched without the penalty_p "
+    "cost. Only such a detection can start a new track, and it must also score "
+    "above new_track_thresh."
+)
+
+_PENALIZED_TRACK_LOW_THRESH_DESCRIPTION = (
+    "A detection at or below this confidence is discarded. One between this and "
+    "track_high_thresh is matched in the same pass as the confident ones, with "
+    "penalty_p added to its cost."
+)
+
 _ITERATIVE_MATCH_THRESH_DESCRIPTION = (
-    "The similarity the first iteration of the assignment accepts. Each later "
-    "iteration lowers it by reduce_step."
+    "The cost below which the first iteration of the assignment associates a "
+    "detection with a track. Each later iteration lowers it by reduce_step. "
+    "Raising it accepts weaker matches."
 )
 
 _LOST_MATCH_THR_DESCRIPTION = (
@@ -280,11 +313,17 @@ _LOST_MATCH_THR_DESCRIPTION = (
     "the relaxed second pass; a value above match_thresh suits long occlusions."
 )
 
-_IOU_WEIGHT_DESCRIPTION = "The weight the overlap distance gets in the cost matrix."
+_IOU_WEIGHT_DESCRIPTION = (
+    "The weight the overlap distance gets in the cost matrix. It is not applied "
+    "where re-identification is off or a pair lacks an appearance embedding; "
+    "the overlap distance then enters unweighted."
+)
 
 _REID_WEIGHT_DESCRIPTION = (
-    "The weight the appearance cosine distance gets in the cost matrix. It "
-    "falls back to the overlap distance where re-identification is off."
+    "The weight the appearance cosine distance gets in the cost matrix. It is "
+    "not applied where re-identification is off or a pair lacks an appearance "
+    "embedding; the unweighted overlap distance then takes the place of both "
+    "weighted terms."
 )
 
 _CONF_WEIGHT_DESCRIPTION = "The weight the confidence distance gets in the cost matrix."
@@ -344,60 +383,198 @@ class BytetrackConfig(_BackendConfig):
     """
 
     tracker_type: Annotated[
-        Literal["bytetrack"], Declared(_TRACKER_TYPE_DESCRIPTION)
+        Literal["bytetrack"],
+        Declared(_TRACKER_TYPE_DESCRIPTION, descriptive_name="Tracking algorithm"),
     ] = "bytetrack"
-    track_high_thresh: Annotated[float, Declared(_TRACK_HIGH_THRESH_DESCRIPTION)] = 0.25
-    track_low_thresh: Annotated[float, Declared(_TRACK_LOW_THRESH_DESCRIPTION)] = 0.1
-    new_track_thresh: Annotated[float, Declared(_NEW_TRACK_THRESH_DESCRIPTION)] = 0.25
-    track_buffer: Annotated[int, Declared(_TRACK_BUFFER_DESCRIPTION, unit="frames")] = (
-        30
-    )
-    match_thresh: Annotated[float, Declared(_MATCH_THRESH_DESCRIPTION)] = 0.8
-    fuse_score: Annotated[bool, Declared(_FUSE_SCORE_DESCRIPTION)] = True
+    track_high_thresh: Annotated[
+        float,
+        Declared(
+            _TRACK_HIGH_THRESH_DESCRIPTION,
+            descriptive_name="Minimum confidence for first matching",
+        ),
+    ] = 0.25
+    track_low_thresh: Annotated[
+        float,
+        Declared(
+            _TRACK_LOW_THRESH_DESCRIPTION,
+            descriptive_name="Minimum confidence to keep detections",
+        ),
+    ] = 0.1
+    new_track_thresh: Annotated[
+        float,
+        Declared(
+            _NEW_TRACK_THRESH_DESCRIPTION,
+            descriptive_name="Minimum confidence for new tracks",
+        ),
+    ] = 0.25
+    track_buffer: Annotated[
+        int,
+        Declared(
+            _TRACK_BUFFER_DESCRIPTION,
+            unit="frames",
+            descriptive_name="Lifetime of lost tracks",
+        ),
+    ] = 30
+    match_thresh: Annotated[
+        float,
+        Declared(_MATCH_THRESH_DESCRIPTION, descriptive_name="Maximum matching cost"),
+    ] = 0.8
+    fuse_score: Annotated[
+        bool,
+        Declared(
+            _FUSE_SCORE_DESCRIPTION, descriptive_name="Weight similarity by confidence"
+        ),
+    ] = True
 
 
 class BotsortConfig(_BackendConfig):
     """BoT-SORT: ByteTrack association plus camera motion and appearance."""
 
-    tracker_type: Annotated[Literal["botsort"], Declared(_TRACKER_TYPE_DESCRIPTION)] = (
-        "botsort"
-    )
-    track_high_thresh: Annotated[float, Declared(_TRACK_HIGH_THRESH_DESCRIPTION)] = 0.25
-    track_low_thresh: Annotated[float, Declared(_TRACK_LOW_THRESH_DESCRIPTION)] = 0.1
-    new_track_thresh: Annotated[float, Declared(_NEW_TRACK_THRESH_DESCRIPTION)] = 0.25
-    track_buffer: Annotated[int, Declared(_TRACK_BUFFER_DESCRIPTION, unit="frames")] = (
-        30
-    )
-    match_thresh: Annotated[float, Declared(_MATCH_THRESH_DESCRIPTION)] = 0.8
-    fuse_score: Annotated[bool, Declared(_FUSE_SCORE_DESCRIPTION)] = True
-    gmc_method: Annotated[GmcMethod, Declared(_GMC_METHOD_DESCRIPTION)] = (
-        "sparseOptFlow"
-    )
-    proximity_thresh: Annotated[float, Declared(_PROXIMITY_THRESH_DESCRIPTION)] = 0.5
-    appearance_thresh: Annotated[float, Declared(_APPEARANCE_THRESH_DESCRIPTION)] = 0.8
-    with_reid: Annotated[bool, Declared(_WITH_REID_DESCRIPTION)] = False
-    model: Annotated[ReidCheckpoint, Declared(_REID_MODEL_DESCRIPTION)] = "auto"
+    tracker_type: Annotated[
+        Literal["botsort"],
+        Declared(_TRACKER_TYPE_DESCRIPTION, descriptive_name="Tracking algorithm"),
+    ] = "botsort"
+    track_high_thresh: Annotated[
+        float,
+        Declared(
+            _TRACK_HIGH_THRESH_DESCRIPTION,
+            descriptive_name="Minimum confidence for first matching",
+        ),
+    ] = 0.25
+    track_low_thresh: Annotated[
+        float,
+        Declared(
+            _TRACK_LOW_THRESH_DESCRIPTION,
+            descriptive_name="Minimum confidence to keep detections",
+        ),
+    ] = 0.1
+    new_track_thresh: Annotated[
+        float,
+        Declared(
+            _NEW_TRACK_THRESH_DESCRIPTION,
+            descriptive_name="Minimum confidence for new tracks",
+        ),
+    ] = 0.25
+    track_buffer: Annotated[
+        int,
+        Declared(
+            _TRACK_BUFFER_DESCRIPTION,
+            unit="frames",
+            descriptive_name="Lifetime of lost tracks",
+        ),
+    ] = 30
+    match_thresh: Annotated[
+        float,
+        Declared(
+            _BOTSORT_MATCH_THRESH_DESCRIPTION, descriptive_name="Maximum matching cost"
+        ),
+    ] = 0.8
+    fuse_score: Annotated[
+        bool,
+        Declared(
+            _FUSE_SCORE_DESCRIPTION, descriptive_name="Weight similarity by confidence"
+        ),
+    ] = True
+    gmc_method: Annotated[
+        GmcMethod,
+        Declared(
+            _GMC_METHOD_DESCRIPTION,
+            descriptive_name="Camera motion compensation method",
+        ),
+    ] = "sparseOptFlow"
+    proximity_thresh: Annotated[
+        float,
+        Declared(
+            _PROXIMITY_THRESH_DESCRIPTION,
+            descriptive_name="Minimum overlap for appearance matching",
+        ),
+    ] = 0.5
+    appearance_thresh: Annotated[
+        float,
+        Declared(
+            _APPEARANCE_THRESH_DESCRIPTION,
+            descriptive_name="Minimum appearance similarity",
+        ),
+    ] = 0.8
+    with_reid: Annotated[
+        bool, Declared(_WITH_REID_DESCRIPTION, descriptive_name="Match by appearance")
+    ] = False
+    model: Annotated[
+        ReidCheckpoint,
+        Declared(_REID_MODEL_DESCRIPTION, descriptive_name="Appearance model"),
+    ] = "auto"
 
 
 class OcsortConfig(_BackendConfig):
     """OC-SORT: ByteTrack association plus observation-centric velocity."""
 
-    tracker_type: Annotated[Literal["ocsort"], Declared(_TRACKER_TYPE_DESCRIPTION)] = (
-        "ocsort"
-    )
-    track_high_thresh: Annotated[float, Declared(_TRACK_HIGH_THRESH_DESCRIPTION)] = 0.25
+    tracker_type: Annotated[
+        Literal["ocsort"],
+        Declared(_TRACKER_TYPE_DESCRIPTION, descriptive_name="Tracking algorithm"),
+    ] = "ocsort"
+    track_high_thresh: Annotated[
+        float,
+        Declared(
+            _TRACK_HIGH_THRESH_DESCRIPTION,
+            descriptive_name="Minimum confidence for first matching",
+        ),
+    ] = 0.25
     track_low_thresh: Annotated[
-        float, Declared(_OBSERVATION_CENTRIC_TRACK_LOW_THRESH_DESCRIPTION)
+        float,
+        Declared(
+            _OBSERVATION_CENTRIC_TRACK_LOW_THRESH_DESCRIPTION,
+            descriptive_name="Minimum confidence to keep detections",
+        ),
     ] = 0.1
-    new_track_thresh: Annotated[float, Declared(_NEW_TRACK_THRESH_DESCRIPTION)] = 0.25
-    track_buffer: Annotated[int, Declared(_TRACK_BUFFER_DESCRIPTION, unit="frames")] = (
-        30
-    )
-    match_thresh: Annotated[float, Declared(_MATCH_THRESH_DESCRIPTION)] = 0.8
-    fuse_score: Annotated[bool, Declared(_FUSE_SCORE_DESCRIPTION)] = True
-    delta_t: Annotated[int, Declared(_DELTA_T_DESCRIPTION, unit="frames")] = 3
-    inertia: Annotated[float, Declared(_INERTIA_DESCRIPTION)] = 0.2
-    use_byte: Annotated[bool, Declared(_USE_BYTE_DESCRIPTION)] = False
+    new_track_thresh: Annotated[
+        float,
+        Declared(
+            _NEW_TRACK_THRESH_DESCRIPTION,
+            descriptive_name="Minimum confidence for new tracks",
+        ),
+    ] = 0.25
+    track_buffer: Annotated[
+        int,
+        Declared(
+            _TRACK_BUFFER_DESCRIPTION,
+            unit="frames",
+            descriptive_name="Lifetime of lost tracks",
+        ),
+    ] = 30
+    match_thresh: Annotated[
+        float,
+        Declared(
+            _DIRECTION_COST_MATCH_THRESH_DESCRIPTION,
+            descriptive_name="Maximum matching cost",
+        ),
+    ] = 0.8
+    fuse_score: Annotated[
+        bool,
+        Declared(
+            _FUSE_SCORE_DESCRIPTION, descriptive_name="Weight similarity by confidence"
+        ),
+    ] = True
+    delta_t: Annotated[
+        int,
+        Declared(
+            _DELTA_T_DESCRIPTION,
+            unit="frames",
+            descriptive_name="Look-back for velocity direction",
+        ),
+    ] = 3
+    inertia: Annotated[
+        float,
+        Declared(
+            _INERTIA_DESCRIPTION, descriptive_name="Weight of direction consistency"
+        ),
+    ] = 0.2
+    use_byte: Annotated[
+        bool,
+        Declared(
+            _USE_BYTE_DESCRIPTION,
+            descriptive_name="Match low-confidence detections too",
+        ),
+    ] = False
 
 
 class DeepocsortConfig(_BackendConfig):
@@ -409,99 +586,346 @@ class DeepocsortConfig(_BackendConfig):
     """
 
     tracker_type: Annotated[
-        Literal["deepocsort"], Declared(_TRACKER_TYPE_DESCRIPTION)
+        Literal["deepocsort"],
+        Declared(_TRACKER_TYPE_DESCRIPTION, descriptive_name="Tracking algorithm"),
     ] = "deepocsort"
-    track_high_thresh: Annotated[float, Declared(_TRACK_HIGH_THRESH_DESCRIPTION)] = 0.3
+    track_high_thresh: Annotated[
+        float,
+        Declared(
+            _TRACK_HIGH_THRESH_DESCRIPTION,
+            descriptive_name="Minimum confidence for first matching",
+        ),
+    ] = 0.3
     track_low_thresh: Annotated[
-        float, Declared(_OBSERVATION_CENTRIC_TRACK_LOW_THRESH_DESCRIPTION)
+        float,
+        Declared(
+            _OBSERVATION_CENTRIC_TRACK_LOW_THRESH_DESCRIPTION,
+            descriptive_name="Minimum confidence to keep detections",
+        ),
     ] = 0.1
-    new_track_thresh: Annotated[float, Declared(_NEW_TRACK_THRESH_DESCRIPTION)] = 0.3
-    track_buffer: Annotated[int, Declared(_TRACK_BUFFER_DESCRIPTION, unit="frames")] = (
-        30
-    )
-    match_thresh: Annotated[float, Declared(_MATCH_THRESH_DESCRIPTION)] = 0.8
-    fuse_score: Annotated[bool, Declared(_FUSE_SCORE_DESCRIPTION)] = True
-    delta_t: Annotated[int, Declared(_DELTA_T_DESCRIPTION, unit="frames")] = 3
-    inertia: Annotated[float, Declared(_INERTIA_DESCRIPTION)] = 0.2
-    use_byte: Annotated[bool, Declared(_USE_BYTE_DESCRIPTION)] = False
-    gmc_method: Annotated[GmcMethod, Declared(_GMC_METHOD_DESCRIPTION)] = "none"
-    with_reid: Annotated[bool, Declared(_WITH_REID_DESCRIPTION)] = False
-    model: Annotated[ReidCheckpoint, Declared(_REID_MODEL_DESCRIPTION)] = "auto"
-    proximity_thresh: Annotated[float, Declared(_PROXIMITY_THRESH_DESCRIPTION)] = 0.5
-    appearance_thresh: Annotated[float, Declared(_APPEARANCE_THRESH_DESCRIPTION)] = 0.9
-    alpha_fixed_emb: Annotated[float, Declared(_ALPHA_FIXED_EMB_DESCRIPTION)] = 0.95
+    new_track_thresh: Annotated[
+        float,
+        Declared(
+            _NEW_TRACK_THRESH_DESCRIPTION,
+            descriptive_name="Minimum confidence for new tracks",
+        ),
+    ] = 0.3
+    track_buffer: Annotated[
+        int,
+        Declared(
+            _TRACK_BUFFER_DESCRIPTION,
+            unit="frames",
+            descriptive_name="Lifetime of lost tracks",
+        ),
+    ] = 30
+    match_thresh: Annotated[
+        float,
+        Declared(
+            _DEEPOCSORT_MATCH_THRESH_DESCRIPTION,
+            descriptive_name="Maximum matching cost",
+        ),
+    ] = 0.8
+    fuse_score: Annotated[
+        bool,
+        Declared(
+            _FUSE_SCORE_DESCRIPTION, descriptive_name="Weight similarity by confidence"
+        ),
+    ] = True
+    delta_t: Annotated[
+        int,
+        Declared(
+            _DELTA_T_DESCRIPTION,
+            unit="frames",
+            descriptive_name="Look-back for velocity direction",
+        ),
+    ] = 3
+    inertia: Annotated[
+        float,
+        Declared(
+            _INERTIA_DESCRIPTION, descriptive_name="Weight of direction consistency"
+        ),
+    ] = 0.2
+    use_byte: Annotated[
+        bool,
+        Declared(
+            _USE_BYTE_DESCRIPTION,
+            descriptive_name="Match low-confidence detections too",
+        ),
+    ] = False
+    gmc_method: Annotated[
+        GmcMethod,
+        Declared(
+            _GMC_METHOD_DESCRIPTION,
+            descriptive_name="Camera motion compensation method",
+        ),
+    ] = "none"
+    with_reid: Annotated[
+        bool, Declared(_WITH_REID_DESCRIPTION, descriptive_name="Match by appearance")
+    ] = False
+    model: Annotated[
+        ReidCheckpoint,
+        Declared(_REID_MODEL_DESCRIPTION, descriptive_name="Appearance model"),
+    ] = "auto"
+    proximity_thresh: Annotated[
+        float,
+        Declared(
+            _PROXIMITY_THRESH_DESCRIPTION,
+            descriptive_name="Minimum overlap for appearance matching",
+        ),
+    ] = 0.5
+    appearance_thresh: Annotated[
+        float,
+        Declared(
+            _APPEARANCE_THRESH_DESCRIPTION,
+            descriptive_name="Minimum appearance similarity",
+        ),
+    ] = 0.9
+    alpha_fixed_emb: Annotated[
+        float,
+        Declared(
+            _ALPHA_FIXED_EMB_DESCRIPTION, descriptive_name="Appearance averaging factor"
+        ),
+    ] = 0.95
 
 
 class FasttrackConfig(_BackendConfig):
     """FastTracker: ByteTrack association plus explicit occlusion handling."""
 
     tracker_type: Annotated[
-        Literal["fasttrack"], Declared(_TRACKER_TYPE_DESCRIPTION)
+        Literal["fasttrack"],
+        Declared(_TRACKER_TYPE_DESCRIPTION, descriptive_name="Tracking algorithm"),
     ] = "fasttrack"
-    track_high_thresh: Annotated[float, Declared(_TRACK_HIGH_THRESH_DESCRIPTION)] = 0.25
-    track_low_thresh: Annotated[float, Declared(_TRACK_LOW_THRESH_DESCRIPTION)] = 0.1
-    new_track_thresh: Annotated[float, Declared(_NEW_TRACK_THRESH_DESCRIPTION)] = 0.25
-    track_buffer: Annotated[int, Declared(_TRACK_BUFFER_DESCRIPTION, unit="frames")] = (
-        30
-    )
-    match_thresh: Annotated[float, Declared(_MATCH_THRESH_DESCRIPTION)] = 0.8
-    fuse_score: Annotated[bool, Declared(_FUSE_SCORE_DESCRIPTION)] = True
+    track_high_thresh: Annotated[
+        float,
+        Declared(
+            _TRACK_HIGH_THRESH_DESCRIPTION,
+            descriptive_name="Minimum confidence for first matching",
+        ),
+    ] = 0.25
+    track_low_thresh: Annotated[
+        float,
+        Declared(
+            _TRACK_LOW_THRESH_DESCRIPTION,
+            descriptive_name="Minimum confidence to keep detections",
+        ),
+    ] = 0.1
+    new_track_thresh: Annotated[
+        float,
+        Declared(
+            _NEW_TRACK_THRESH_DESCRIPTION,
+            descriptive_name="Minimum confidence for new tracks",
+        ),
+    ] = 0.25
+    track_buffer: Annotated[
+        int,
+        Declared(
+            _TRACK_BUFFER_DESCRIPTION,
+            unit="frames",
+            descriptive_name="Lifetime of lost tracks",
+        ),
+    ] = 30
+    match_thresh: Annotated[
+        float,
+        Declared(_MATCH_THRESH_DESCRIPTION, descriptive_name="Maximum matching cost"),
+    ] = 0.8
+    fuse_score: Annotated[
+        bool,
+        Declared(
+            _FUSE_SCORE_DESCRIPTION, descriptive_name="Weight similarity by confidence"
+        ),
+    ] = True
     reset_velocity_offset_occ: Annotated[
-        int, Declared(_RESET_VELOCITY_OFFSET_OCC_DESCRIPTION, unit="frames")
+        int,
+        Declared(
+            _RESET_VELOCITY_OFFSET_OCC_DESCRIPTION,
+            unit="frames",
+            descriptive_name="Velocity look-back at occlusion",
+        ),
     ] = 5
     reset_pos_offset_occ: Annotated[
-        int, Declared(_RESET_POS_OFFSET_OCC_DESCRIPTION, unit="frames")
+        int,
+        Declared(
+            _RESET_POS_OFFSET_OCC_DESCRIPTION,
+            unit="frames",
+            descriptive_name="Position look-back at occlusion",
+        ),
     ] = 3
-    enlarge_bbox_occ: Annotated[float, Declared(_ENLARGE_BBOX_OCC_DESCRIPTION)] = 1.1
-    dampen_motion_occ: Annotated[float, Declared(_DAMPEN_MOTION_OCC_DESCRIPTION)] = 0.5
+    enlarge_bbox_occ: Annotated[
+        float,
+        Declared(
+            _ENLARGE_BBOX_OCC_DESCRIPTION,
+            descriptive_name="Box enlargement during occlusion",
+        ),
+    ] = 1.1
+    dampen_motion_occ: Annotated[
+        float,
+        Declared(
+            _DAMPEN_MOTION_OCC_DESCRIPTION,
+            descriptive_name="Velocity kept during occlusion",
+        ),
+    ] = 0.5
     active_occ_to_lost_thresh: Annotated[
-        int, Declared(_ACTIVE_OCC_TO_LOST_THRESH_DESCRIPTION, unit="frames")
+        int,
+        Declared(
+            _ACTIVE_OCC_TO_LOST_THRESH_DESCRIPTION,
+            unit="frames",
+            descriptive_name="Maximum occlusion of active track",
+        ),
     ] = 10
-    occ_cover_thresh: Annotated[float, Declared(_OCC_COVER_THRESH_DESCRIPTION)] = 0.7
+    occ_cover_thresh: Annotated[
+        float,
+        Declared(
+            _OCC_COVER_THRESH_DESCRIPTION,
+            descriptive_name="Minimum covered area for occlusion",
+        ),
+    ] = 0.7
     occ_reappear_window: Annotated[
-        int, Declared(_OCC_REAPPEAR_WINDOW_DESCRIPTION, unit="frames")
+        int,
+        Declared(
+            _OCC_REAPPEAR_WINDOW_DESCRIPTION,
+            unit="frames",
+            descriptive_name="Maximum time to reappear",
+        ),
     ] = 40
-    init_iou_suppress: Annotated[float, Declared(_INIT_IOU_SUPPRESS_DESCRIPTION)] = 0.7
+    init_iou_suppress: Annotated[
+        float,
+        Declared(
+            _INIT_IOU_SUPPRESS_DESCRIPTION,
+            descriptive_name="Overlap that blocks new tracks",
+        ),
+    ] = 0.7
 
 
 class TracktrackConfig(_BackendConfig):
     """TrackTrack: a weighted multi-cue cost solved by iterative assignment.
 
     The one backend that is not ByteTrack-derived. Four of its thresholds
-    differ from every other table's and it declares no ``fuse_score``, and its
-    ``new_track_thresh`` and ``match_thresh`` mean something else here --
-    track-aware initialization and the first iteration of the assignment.
+    differ from every other table's and it declares no ``fuse_score``. Its
+    ``track_high_thresh``, ``track_low_thresh``, ``new_track_thresh`` and
+    ``match_thresh`` mean something else here -- the confidence without a
+    penalty, the discard before a single main association, track-aware
+    initialization and the first iteration of the assignment.
     """
 
     tracker_type: Annotated[
-        Literal["tracktrack"], Declared(_TRACKER_TYPE_DESCRIPTION)
+        Literal["tracktrack"],
+        Declared(_TRACKER_TYPE_DESCRIPTION, descriptive_name="Tracking algorithm"),
     ] = "tracktrack"
-    track_high_thresh: Annotated[float, Declared(_TRACK_HIGH_THRESH_DESCRIPTION)] = 0.6
-    track_low_thresh: Annotated[float, Declared(_TRACK_LOW_THRESH_DESCRIPTION)] = 0.25
-    new_track_thresh: Annotated[float, Declared(_TAI_NEW_TRACK_THRESH_DESCRIPTION)] = (
-        0.7
-    )
-    track_buffer: Annotated[int, Declared(_TRACK_BUFFER_DESCRIPTION, unit="frames")] = (
-        30
-    )
-    match_thresh: Annotated[float, Declared(_ITERATIVE_MATCH_THRESH_DESCRIPTION)] = 0.7
-    lost_match_thr: Annotated[float, Declared(_LOST_MATCH_THR_DESCRIPTION)] = 0.0
-    iou_weight: Annotated[float, Declared(_IOU_WEIGHT_DESCRIPTION)] = 0.5
-    reid_weight: Annotated[float, Declared(_REID_WEIGHT_DESCRIPTION)] = 0.5
-    conf_weight: Annotated[float, Declared(_CONF_WEIGHT_DESCRIPTION)] = 0.1
-    angle_weight: Annotated[float, Declared(_ANGLE_WEIGHT_DESCRIPTION)] = 0.05
-    penalty_p: Annotated[float, Declared(_PENALTY_P_DESCRIPTION)] = 0.2
-    penalty_q: Annotated[float, Declared(_PENALTY_Q_DESCRIPTION)] = 0.4
-    reduce_step: Annotated[float, Declared(_REDUCE_STEP_DESCRIPTION)] = 0.05
-    tai_thr: Annotated[float, Declared(_TAI_THR_DESCRIPTION)] = 0.55
+    track_high_thresh: Annotated[
+        float,
+        Declared(
+            _PENALTY_FREE_TRACK_HIGH_THRESH_DESCRIPTION,
+            descriptive_name="Minimum confidence without penalty",
+        ),
+    ] = 0.6
+    track_low_thresh: Annotated[
+        float,
+        Declared(
+            _PENALIZED_TRACK_LOW_THRESH_DESCRIPTION,
+            descriptive_name="Minimum confidence to keep detections",
+        ),
+    ] = 0.25
+    new_track_thresh: Annotated[
+        float,
+        Declared(
+            _TAI_NEW_TRACK_THRESH_DESCRIPTION,
+            descriptive_name="Minimum confidence for new tracks",
+        ),
+    ] = 0.7
+    track_buffer: Annotated[
+        int,
+        Declared(
+            _TRACK_BUFFER_DESCRIPTION,
+            unit="frames",
+            descriptive_name="Lifetime of lost tracks",
+        ),
+    ] = 30
+    match_thresh: Annotated[
+        float,
+        Declared(
+            _ITERATIVE_MATCH_THRESH_DESCRIPTION,
+            descriptive_name="Maximum matching cost",
+        ),
+    ] = 0.7
+    lost_match_thr: Annotated[
+        float,
+        Declared(
+            _LOST_MATCH_THR_DESCRIPTION, descriptive_name="Maximum cost for lost tracks"
+        ),
+    ] = 0.0
+    iou_weight: Annotated[
+        float,
+        Declared(
+            _IOU_WEIGHT_DESCRIPTION, descriptive_name="Weight of overlap distance"
+        ),
+    ] = 0.5
+    reid_weight: Annotated[
+        float,
+        Declared(
+            _REID_WEIGHT_DESCRIPTION, descriptive_name="Weight of appearance distance"
+        ),
+    ] = 0.5
+    conf_weight: Annotated[
+        float,
+        Declared(
+            _CONF_WEIGHT_DESCRIPTION, descriptive_name="Weight of confidence distance"
+        ),
+    ] = 0.1
+    angle_weight: Annotated[
+        float,
+        Declared(
+            _ANGLE_WEIGHT_DESCRIPTION,
+            descriptive_name="Weight of corner-angle distance",
+        ),
+    ] = 0.05
+    penalty_p: Annotated[
+        float,
+        Declared(
+            _PENALTY_P_DESCRIPTION,
+            descriptive_name="Penalty for low-confidence detections",
+        ),
+    ] = 0.2
+    penalty_q: Annotated[
+        float,
+        Declared(
+            _PENALTY_Q_DESCRIPTION, descriptive_name="Penalty for recovered detections"
+        ),
+    ] = 0.4
+    reduce_step: Annotated[
+        float,
+        Declared(
+            _REDUCE_STEP_DESCRIPTION,
+            descriptive_name="Decrease in maximum matching cost",
+        ),
+    ] = 0.05
+    tai_thr: Annotated[
+        float,
+        Declared(
+            _TAI_THR_DESCRIPTION, descriptive_name="Overlap that blocks new tracks"
+        ),
+    ] = 0.55
     min_track_len: Annotated[
-        int, Declared(_MIN_TRACK_LEN_DESCRIPTION, unit="frames")
+        int,
+        Declared(
+            _MIN_TRACK_LEN_DESCRIPTION,
+            unit="frames",
+            descriptive_name="Track length before confirmation",
+        ),
     ] = 3
-    gmc_method: Annotated[GmcMethod, Declared(_GMC_METHOD_DESCRIPTION)] = (
-        "sparseOptFlow"
-    )
-    with_reid: Annotated[bool, Declared(_WITH_REID_DESCRIPTION)] = False
-    model: Annotated[ReidCheckpoint, Declared(_REID_MODEL_DESCRIPTION)] = "auto"
+    gmc_method: Annotated[
+        GmcMethod,
+        Declared(
+            _GMC_METHOD_DESCRIPTION,
+            descriptive_name="Camera motion compensation method",
+        ),
+    ] = "sparseOptFlow"
+    with_reid: Annotated[
+        bool, Declared(_WITH_REID_DESCRIPTION, descriptive_name="Match by appearance")
+    ] = False
+    model: Annotated[
+        ReidCheckpoint,
+        Declared(_REID_MODEL_DESCRIPTION, descriptive_name="Appearance model"),
+    ] = "auto"
 
 
 _ConfigModel: TypeAlias = (

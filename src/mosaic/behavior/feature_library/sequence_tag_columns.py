@@ -114,11 +114,13 @@ class SequenceTagColumns:
         pass
 
     class Params(Params):
-        fields: Annotated[list[str], Declared(_FIELDS_DESCRIPTION)] = Field(
-            default_factory=list
-        )
+        fields: Annotated[
+            list[str],
+            Declared(_FIELDS_DESCRIPTION, descriptive_name="Fields to add as columns"),
+        ] = Field(default_factory=list)
         field_renames: Annotated[
-            dict[str, str] | None, Declared(_FIELD_RENAMES_DESCRIPTION)
+            dict[str, str] | None,
+            Declared(_FIELD_RENAMES_DESCRIPTION, descriptive_name="New column names"),
         ] = None
 
     def __init__(

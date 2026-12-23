@@ -41,12 +41,12 @@ Version `0.1` &middot; `mosaic.core.media.preprocess.steps.AdjustStep`
 
 Scale, offset and gamma-correct every pixel value through one lookup table.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `step` | `"adjust"` | `"adjust"` |  | The step's name, which selects this step in a list of steps. |
-| `brightness` | `number` | `0.0` | >= `-255.0`, <= `255.0` | The level added to every scaled pixel value, from -255 to 255. Zero leaves the values unchanged. |
-| `contrast` | `number` | `1.0` | > `0.0` | The factor that every pixel value is scaled by before the brightness is added. One leaves the contrast unchanged. |
-| `gamma` | `number` | `1.0` | > `0.0` | The gamma applied after brightness and contrast, as 255 * (v / 255) ** (1 / gamma). Above one brightens the mid-tones, and one leaves them unchanged. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `step` | Step type | `"adjust"` | `"adjust"` |  | The step's name, which selects this step in a list of steps. |
+| `brightness` | Brightness change | `number` | `0.0` | >= `-255.0`, <= `255.0` | The level added to every scaled pixel value, from -255 to 255. Zero leaves the values unchanged. |
+| `contrast` | Contrast factor | `number` | `1.0` | > `0.0` | The factor that every pixel value is scaled by before the brightness is added. One leaves the contrast unchanged. |
+| `gamma` | Gamma correction | `number` | `1.0` | > `0.0` | The gamma applied after brightness and contrast, as 255 * (v / 255) ** (1 / gamma). Above one brightens the mid-tones, and one leaves them unchanged. |
 
 ## `clahe`
 
@@ -54,11 +54,11 @@ Version `0.1` &middot; `mosaic.core.media.preprocess.steps.ClaheStep`
 
 Equalize contrast locally, tile by tile, with a limit on the contrast gained.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `step` | `"clahe"` | `"clahe"` |  | The step's name, which selects this step in a list of steps. |
-| `clip_limit` | `number` | `2.0` | > `0.0` | The contrast limit of the equalization. Higher equalizes harder and amplifies more noise. |
-| `tile_grid_size` | `integer` | `8` | >= `1` | The number of tiles along each side of the image. Each tile is equalized on a histogram of its pixels alone. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `step` | Step type | `"clahe"` | `"clahe"` |  | The step's name, which selects this step in a list of steps. |
+| `clip_limit` | CLAHE clip limit | `number` | `2.0` | > `0.0` | The contrast limit of the equalization. Higher equalizes harder and amplifies more noise. |
+| `tile_grid_size` | CLAHE tiles per side | `integer` | `8` | >= `1` | The number of tiles along each side of the image. Each tile is equalized on a histogram of its pixels alone. |
 
 ## `crop`
 
@@ -66,13 +66,13 @@ Version `0.1` &middot; `mosaic.core.media.preprocess.crop.CropStep`
 
 Cut the image down to a rectangle given in source coordinates.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `step` | `"crop"` | `"crop"` |  | The step's name, which selects this step in a list of steps. |
-| `x` | `integer` | _required_ | >= `0` | The source column of the rectangle's left edge. [px] |
-| `y` | `integer` | _required_ | >= `0` | The source row of the rectangle's top edge. [px] |
-| `width` | `integer` | _required_ | >= `4` | The rectangle's width. Even, because the variant is encoded as yuv420p, and at least the AV1 encoder's minimum. [px] |
-| `height` | `integer` | _required_ | >= `4` | The rectangle's height. Even, because the variant is encoded as yuv420p, and at least the AV1 encoder's minimum. [px] |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `step` | Step type | `"crop"` | `"crop"` |  | The step's name, which selects this step in a list of steps. |
+| `x` | Left edge | `integer` | _required_ | >= `0` | The source column of the rectangle's left edge. [px] |
+| `y` | Top edge | `integer` | _required_ | >= `0` | The source row of the rectangle's top edge. [px] |
+| `width` | Crop width | `integer` | _required_ | >= `4` | The rectangle's width. Even, because the variant is encoded as yuv420p, and at least the AV1 encoder's minimum. [px] |
+| `height` | Crop height | `integer` | _required_ | >= `4` | The rectangle's height. Even, because the variant is encoded as yuv420p, and at least the AV1 encoder's minimum. [px] |
 
 ## `decimate`
 
@@ -80,10 +80,10 @@ Version `0.1` &middot; `mosaic.core.media.preprocess.frames.DecimateStep`
 
 Keep every n-th frame, where n is ``every``, starting with the first.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `step` | `"decimate"` | `"decimate"` |  | The step's name, which selects this step in a list of steps. |
-| `every` | `integer` | _required_ | >= `2` | Keep one frame in this many, starting with the first. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `step` | Step type | `"decimate"` | `"decimate"` |  | The step's name, which selects this step in a list of steps. |
+| `every` | Keep every Nth frame | `integer` | _required_ | >= `2` | Keep one frame in this many, starting with the first. |
 
 ## `grayscale`
 
@@ -91,9 +91,9 @@ Version `0.1` &middot; `mosaic.core.media.preprocess.steps.GrayscaleStep`
 
 Convert a BGR frame to gray. The frames stay gray through later steps.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `step` | `"grayscale"` | `"grayscale"` |  | The step's name, which selects this step in a list of steps. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `step` | Step type | `"grayscale"` | `"grayscale"` |  | The step's name, which selects this step in a list of steps. |
 
 ## `mask`
 
@@ -101,11 +101,11 @@ Version `0.1` &middot; `mosaic.core.media.preprocess.mask.MaskStep`
 
 Fill the pixels on one side of a polygon with black.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `step` | `"mask"` | `"mask"` |  | The step's name, which selects this step in a list of steps. |
-| `polygon` | list of tuple of (`integer`, `integer`) | _required_ | min items `3` | The polygon's vertices as (x, y) source coordinates, at least three. It may extend outside the image but may not lie wholly outside it. [px] |
-| `keep` | `boolean` | `true` |  | Keep the pixels inside the polygon and black out the rest. False blacks out the inside instead. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `step` | Step type | `"mask"` | `"mask"` |  | The step's name, which selects this step in a list of steps. |
+| `polygon` | Polygon vertices | list of tuple of (`integer`, `integer`) | _required_ | min items `3` | The polygon's vertices as (x, y) source coordinates, at least three. It may extend outside the image but may not lie wholly outside it. [px] |
+| `keep` | Keep inside of polygon | `boolean` | `true` |  | Keep the pixels inside the polygon and black out the rest. False blacks out the inside instead. |
 
 ## `trim`
 
@@ -113,8 +113,8 @@ Version `0.1` &middot; `mosaic.core.media.preprocess.frames.TrimStep`
 
 Keep the frames from ``start`` up to, not including, ``stop``.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `step` | `"trim"` | `"trim"` |  | The step's name, which selects this step in a list of steps. |
-| `start` | `integer` | _required_ | >= `0` | The first source frame of the range kept. |
-| `stop` | `integer` | _required_ |  | The source frame that the kept range stops before. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `step` | Step type | `"trim"` | `"trim"` |  | The step's name, which selects this step in a list of steps. |
+| `start` | Start frame | `integer` | _required_ | >= `0` | The first source frame of the range kept. |
+| `stop` | End frame | `integer` | _required_ |  | The source frame that the kept range stops before. |

@@ -128,15 +128,27 @@ class LmtEventsParams(LabelConvertParams):
     """What an event conversion chooses: the vocabulary and the quality events."""
 
     extra_event_names: Annotated[
-        list[str], Declared(_EXTRA_EVENT_NAMES_DESCRIPTION)
+        list[str],
+        Declared(_EXTRA_EVENT_NAMES_DESCRIPTION, descriptive_name="Extra event names"),
     ] = []
-    skip_event_names: Annotated[list[str], Declared(_SKIP_EVENT_NAMES_DESCRIPTION)] = []
-    quality_events: Annotated[list[str], Declared(_QUALITY_EVENTS_DESCRIPTION)] = [
+    skip_event_names: Annotated[
+        list[str],
+        Declared(_SKIP_EVENT_NAMES_DESCRIPTION, descriptive_name="Event names to skip"),
+    ] = []
+    quality_events: Annotated[
+        list[str],
+        Declared(_QUALITY_EVENTS_DESCRIPTION, descriptive_name="Quality event names"),
+    ] = [
         "Flickering",
         "Detection",
         "Undetected",
     ]
-    rebuild_run_id: Annotated[str | None, Declared(REBUILD_RUN_ID_DESCRIPTION)] = None
+    rebuild_run_id: Annotated[
+        str | None,
+        Declared(
+            REBUILD_RUN_ID_DESCRIPTION, descriptive_name="Run with rebuilt events"
+        ),
+    ] = None
 
     @field_validator("rebuild_run_id", check_fields=False)
     @classmethod

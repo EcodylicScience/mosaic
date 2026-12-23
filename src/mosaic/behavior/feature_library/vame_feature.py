@@ -596,115 +596,323 @@ class VameFeature:
         pass
 
     class Params(Params):
-        model: Annotated[VameModelArtifact | None, Declared(_MODEL_DESCRIPTION)] = None
+        model: Annotated[
+            VameModelArtifact | None,
+            Declared(_MODEL_DESCRIPTION, descriptive_name="Trained model to use"),
+        ] = None
         # Two machines run one model from interpreters at two paths.
         vame_python: Annotated[
-            str | None, HASH_EXCLUDE, Declared(_VAME_PYTHON_DESCRIPTION)
+            str | None,
+            HASH_EXCLUDE,
+            Declared(_VAME_PYTHON_DESCRIPTION, descriptive_name="Path to VAME Python"),
         ] = None
-        device: Annotated[Device, HASH_EXCLUDE, Declared(_DEVICE_DESCRIPTION)] = "auto"
-        pose: Annotated[PoseConfig, Declared(POSE_CONFIG_DESCRIPTION)] = Field(
-            default_factory=PoseConfig
-        )
+        device: Annotated[
+            Device,
+            HASH_EXCLUDE,
+            Declared(_DEVICE_DESCRIPTION, descriptive_name="Compute device"),
+        ] = "auto"
+        pose: Annotated[
+            PoseConfig,
+            Declared(POSE_CONFIG_DESCRIPTION, descriptive_name="Keypoint settings"),
+        ] = Field(default_factory=PoseConfig)
         centered_reference_keypoint: Annotated[
-            int | str, Declared(_CENTERED_REFERENCE_DESCRIPTION, keypoint="either")
+            int | str,
+            Declared(
+                _CENTERED_REFERENCE_DESCRIPTION,
+                keypoint="either",
+                descriptive_name="Keypoint at the origin",
+            ),
         ]
         orientation_reference_keypoint: Annotated[
-            int | str, Declared(_ORIENTATION_REFERENCE_DESCRIPTION, keypoint="either")
+            int | str,
+            Declared(
+                _ORIENTATION_REFERENCE_DESCRIPTION,
+                keypoint="either",
+                descriptive_name="Keypoint for orientation",
+            ),
         ]
 
         # Preprocessing
         run_lowconf_cleaning: Annotated[
-            bool, Declared(_RUN_LOWCONF_CLEANING_DESCRIPTION)
+            bool,
+            Declared(
+                _RUN_LOWCONF_CLEANING_DESCRIPTION,
+                descriptive_name="Replace low-confidence points",
+            ),
         ] = True
-        pose_confidence: Annotated[float, Declared(_POSE_CONFIDENCE_DESCRIPTION)] = 0.99
+        pose_confidence: Annotated[
+            float,
+            Declared(
+                _POSE_CONFIDENCE_DESCRIPTION,
+                descriptive_name="Minimum keypoint confidence",
+            ),
+        ] = 0.99
         run_outlier_cleaning: Annotated[
-            bool, Declared(_RUN_OUTLIER_CLEANING_DESCRIPTION)
+            bool,
+            Declared(
+                _RUN_OUTLIER_CLEANING_DESCRIPTION,
+                descriptive_name="Replace outlier points",
+            ),
         ] = True
-        iqr_factor: Annotated[int, Declared(_IQR_FACTOR_DESCRIPTION)] = 4
+        iqr_factor: Annotated[
+            int,
+            Declared(
+                _IQR_FACTOR_DESCRIPTION,
+                descriptive_name="Interquartile range multiplier",
+            ),
+        ] = 4
         run_savgol_filtering: Annotated[
-            bool, Declared(_RUN_SAVGOL_FILTERING_DESCRIPTION)
+            bool,
+            Declared(
+                _RUN_SAVGOL_FILTERING_DESCRIPTION,
+                descriptive_name="Apply Savitzky-Golay smoothing",
+            ),
         ] = True
         savgol_length: Annotated[
-            int, Declared(_SAVGOL_LENGTH_DESCRIPTION, unit="frames")
+            int,
+            Declared(
+                _SAVGOL_LENGTH_DESCRIPTION,
+                unit="frames",
+                descriptive_name="Savitzky-Golay window length",
+            ),
         ] = 5
-        savgol_order: Annotated[SavgolOrder, Declared(_SAVGOL_ORDER_DESCRIPTION)] = 2
-        run_rescaling: Annotated[bool, Declared(_RUN_RESCALING_DESCRIPTION)] = False
+        savgol_order: Annotated[
+            SavgolOrder,
+            Declared(_SAVGOL_ORDER_DESCRIPTION, descriptive_name="Polynomial order"),
+        ] = 2
+        run_rescaling: Annotated[
+            bool,
+            Declared(
+                _RUN_RESCALING_DESCRIPTION,
+                descriptive_name="Rescale positions by body size",
+            ),
+        ] = False
 
         # Sessions
         max_gap_frames: Annotated[
-            int, Declared(_MAX_GAP_FRAMES_DESCRIPTION, unit="frames")
+            int,
+            Declared(
+                _MAX_GAP_FRAMES_DESCRIPTION,
+                unit="frames",
+                descriptive_name="Maximum gap length",
+            ),
         ] = Field(default=30, ge=0)
 
         # Train set
-        test_fraction: Annotated[TestFraction, Declared(_TEST_FRACTION_DESCRIPTION)] = (
-            0.1
-        )
-        split_mode: Annotated[SplitMode, Declared(_SPLIT_MODE_DESCRIPTION)] = "mode_2"
+        test_fraction: Annotated[
+            TestFraction,
+            Declared(
+                _TEST_FRACTION_DESCRIPTION,
+                descriptive_name="Fraction held out for testing",
+            ),
+        ] = 0.1
+        split_mode: Annotated[
+            SplitMode,
+            Declared(
+                _SPLIT_MODE_DESCRIPTION, descriptive_name="Test data selection method"
+            ),
+        ] = "mode_2"
 
         # Training
-        random_state: Annotated[int, Declared(_RANDOM_STATE_DESCRIPTION)] = 42
-        zdims: Annotated[int, Declared(_ZDIMS_DESCRIPTION)] = Field(default=30, ge=1)
-        time_window: Annotated[
-            int, Declared(_TIME_WINDOW_DESCRIPTION, unit="frames")
+        random_state: Annotated[
+            int, Declared(_RANDOM_STATE_DESCRIPTION, descriptive_name="Random seed")
+        ] = 42
+        zdims: Annotated[
+            int,
+            Declared(
+                _ZDIMS_DESCRIPTION, descriptive_name="Number of latent dimensions"
+            ),
         ] = Field(default=30, ge=1)
-        max_epochs: Annotated[int, Declared(_MAX_EPOCHS_DESCRIPTION, unit="epochs")] = (
-            500
-        )
+        time_window: Annotated[
+            int,
+            Declared(
+                _TIME_WINDOW_DESCRIPTION,
+                unit="frames",
+                descriptive_name="Encoder window length",
+            ),
+        ] = Field(default=30, ge=1)
+        max_epochs: Annotated[
+            int,
+            Declared(
+                _MAX_EPOCHS_DESCRIPTION,
+                unit="epochs",
+                descriptive_name="Maximum training length",
+            ),
+        ] = 500
         model_convergence: Annotated[
-            int, Declared(_MODEL_CONVERGENCE_DESCRIPTION, unit="epochs")
+            int,
+            Declared(
+                _MODEL_CONVERGENCE_DESCRIPTION,
+                unit="epochs",
+                descriptive_name="Maximum training without saving",
+            ),
         ] = 50
-        batch_size: Annotated[BatchSize, Declared(_BATCH_SIZE_DESCRIPTION)] = 256
-        beta: Annotated[float, Declared(_BETA_DESCRIPTION)] = 1.0
-        learning_rate: Annotated[float, Declared(_LEARNING_RATE_DESCRIPTION)] = 5e-4
+        batch_size: Annotated[
+            BatchSize, Declared(_BATCH_SIZE_DESCRIPTION, descriptive_name="Batch size")
+        ] = 256
+        beta: Annotated[
+            float, Declared(_BETA_DESCRIPTION, descriptive_name="Weight of KL loss")
+        ] = 1.0
+        learning_rate: Annotated[
+            float,
+            Declared(_LEARNING_RATE_DESCRIPTION, descriptive_name="Learning rate"),
+        ] = 5e-4
         prediction_decoder: Annotated[
-            bool, Declared(_PREDICTION_DECODER_DESCRIPTION)
+            bool,
+            Declared(
+                _PREDICTION_DECODER_DESCRIPTION,
+                descriptive_name="Train a prediction decoder",
+            ),
         ] = True
         prediction_steps: Annotated[
-            PredictionSteps, Declared(_PREDICTION_STEPS_DESCRIPTION, unit="frames")
+            PredictionSteps,
+            Declared(
+                _PREDICTION_STEPS_DESCRIPTION,
+                unit="frames",
+                descriptive_name="Prediction length after window",
+            ),
         ] = 15
-        noise: Annotated[bool, Declared(_NOISE_DESCRIPTION)] = False
-        scheduler: Annotated[bool, Declared(_SCHEDULER_DESCRIPTION)] = True
+        noise: Annotated[
+            bool,
+            Declared(
+                _NOISE_DESCRIPTION, descriptive_name="Add noise to training input"
+            ),
+        ] = False
+        scheduler: Annotated[
+            bool,
+            Declared(
+                _SCHEDULER_DESCRIPTION,
+                descriptive_name="Lower learning rate on plateau",
+            ),
+        ] = True
         scheduler_step_size: Annotated[
-            int, Declared(_SCHEDULER_STEP_SIZE_DESCRIPTION, unit="epochs")
+            int,
+            Declared(
+                _SCHEDULER_STEP_SIZE_DESCRIPTION,
+                unit="epochs",
+                descriptive_name="Wait before lowering learning rate",
+            ),
         ] = 100
-        scheduler_gamma: Annotated[float, Declared(_SCHEDULER_GAMMA_DESCRIPTION)] = 0.2
-        softplus: Annotated[bool, Declared(_SOFTPLUS_DESCRIPTION)] = False
+        scheduler_gamma: Annotated[
+            float,
+            Declared(
+                _SCHEDULER_GAMMA_DESCRIPTION,
+                descriptive_name="Learning rate reduction factor",
+            ),
+        ] = 0.2
+        softplus: Annotated[
+            bool,
+            Declared(
+                _SOFTPLUS_DESCRIPTION, descriptive_name="Apply softplus to log-variance"
+            ),
+        ] = False
         steps_per_epoch: Annotated[
-            StepsPerEpoch | None, Declared(_STEPS_PER_EPOCH_DESCRIPTION)
+            StepsPerEpoch | None,
+            Declared(
+                _STEPS_PER_EPOCH_DESCRIPTION,
+                descriptive_name="Training batches per epoch",
+            ),
         ] = None
         hidden_size_layer_1: Annotated[
-            int, Declared(_HIDDEN_SIZE_LAYER_1_DESCRIPTION)
+            int,
+            Declared(
+                _HIDDEN_SIZE_LAYER_1_DESCRIPTION,
+                descriptive_name="Encoder hidden units",
+            ),
         ] = 256
-        dropout_encoder: Annotated[float, Declared(_DROPOUT_ENCODER_DESCRIPTION)] = 0.0
-        hidden_size_rec: Annotated[int, Declared(_HIDDEN_SIZE_REC_DESCRIPTION)] = 256
-        hidden_size_pred: Annotated[int, Declared(_HIDDEN_SIZE_PRED_DESCRIPTION)] = 256
+        dropout_encoder: Annotated[
+            float,
+            Declared(
+                _DROPOUT_ENCODER_DESCRIPTION, descriptive_name="Encoder dropout rate"
+            ),
+        ] = 0.0
+        hidden_size_rec: Annotated[
+            int,
+            Declared(
+                _HIDDEN_SIZE_REC_DESCRIPTION,
+                descriptive_name="Reconstruction decoder hidden units",
+            ),
+        ] = 256
+        hidden_size_pred: Annotated[
+            int,
+            Declared(
+                _HIDDEN_SIZE_PRED_DESCRIPTION,
+                descriptive_name="Prediction decoder hidden units",
+            ),
+        ] = 256
         mse_reconstruction_reduction: Annotated[
-            LossReduction, Declared(_MSE_RECONSTRUCTION_REDUCTION_DESCRIPTION)
+            LossReduction,
+            Declared(
+                _MSE_RECONSTRUCTION_REDUCTION_DESCRIPTION,
+                descriptive_name="Reconstruction loss reduction",
+            ),
         ] = "sum"
         mse_prediction_reduction: Annotated[
-            LossReduction, Declared(_MSE_PREDICTION_REDUCTION_DESCRIPTION)
+            LossReduction,
+            Declared(
+                _MSE_PREDICTION_REDUCTION_DESCRIPTION,
+                descriptive_name="Prediction loss reduction",
+            ),
         ] = "sum"
-        kmeans_loss: Annotated[int, Declared(_KMEANS_LOSS_DESCRIPTION)] = 30
-        kmeans_lambda: Annotated[float, Declared(_KMEANS_LAMBDA_DESCRIPTION)] = 0.1
+        kmeans_loss: Annotated[
+            int,
+            Declared(
+                _KMEANS_LOSS_DESCRIPTION,
+                descriptive_name="Singular values in cluster loss",
+            ),
+        ] = 30
+        kmeans_lambda: Annotated[
+            float,
+            Declared(
+                _KMEANS_LAMBDA_DESCRIPTION, descriptive_name="Weight of cluster loss"
+            ),
+        ] = 0.1
         anneal_function: Annotated[
-            AnnealFunction, Declared(_ANNEAL_FUNCTION_DESCRIPTION)
+            AnnealFunction,
+            Declared(
+                _ANNEAL_FUNCTION_DESCRIPTION, descriptive_name="KL weight schedule"
+            ),
         ] = "linear"
-        kl_start: Annotated[KlStart, Declared(_KL_START_DESCRIPTION, unit="epochs")] = 2
+        kl_start: Annotated[
+            KlStart,
+            Declared(
+                _KL_START_DESCRIPTION,
+                unit="epochs",
+                descriptive_name="Last epoch without KL loss",
+            ),
+        ] = 2
         annealtime: Annotated[
-            AnnealTime, Declared(_ANNEALTIME_DESCRIPTION, unit="epochs")
+            AnnealTime,
+            Declared(
+                _ANNEALTIME_DESCRIPTION,
+                unit="epochs",
+                descriptive_name="KL annealing time",
+            ),
         ] = 4
 
         # Throughput and scratch space
         embed_batch_size: Annotated[
-            int, HASH_EXCLUDE, Declared(_EMBED_BATCH_SIZE_DESCRIPTION)
+            int,
+            HASH_EXCLUDE,
+            Declared(
+                _EMBED_BATCH_SIZE_DESCRIPTION, descriptive_name="Embedding batch size"
+            ),
         ] = Field(default=64, ge=1)
         embed_chunk_frames: Annotated[
             int,
             HASH_EXCLUDE,
-            Declared(_EMBED_CHUNK_FRAMES_DESCRIPTION, unit="frames"),
+            Declared(
+                _EMBED_CHUNK_FRAMES_DESCRIPTION,
+                unit="frames",
+                descriptive_name="Maximum embedding chunk length",
+            ),
         ] = Field(default=50_000, ge=1)
         scratch_dir: Annotated[
-            str | None, HASH_EXCLUDE, Declared(_SCRATCH_DIR_DESCRIPTION)
+            str | None,
+            HASH_EXCLUDE,
+            Declared(
+                _SCRATCH_DIR_DESCRIPTION, descriptive_name="Temporary files folder"
+            ),
         ] = None
 
         @model_validator(mode="after")

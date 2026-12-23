@@ -137,9 +137,14 @@ class SdannceMatParams(TimedTrackConvertParams):
     meters_per_unit: Annotated[
         float,
         Field(gt=0.0, allow_inf_nan=False),
-        Declared(_METERS_PER_UNIT_DESCRIPTION),
+        Declared(
+            _METERS_PER_UNIT_DESCRIPTION, descriptive_name="Meters per coordinate unit"
+        ),
     ] = 0.001
-    axes: Annotated[WorldAxes, Declared(_AXES_DESCRIPTION)] = ("x", "y", "z")
+    axes: Annotated[
+        WorldAxes,
+        Declared(_AXES_DESCRIPTION, descriptive_name="Axis mapping to world frame"),
+    ] = ("x", "y", "z")
 
 
 def _read_struct(path: Path) -> Mapping[object, object]:

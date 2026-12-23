@@ -114,6 +114,32 @@ No run id, recipe hash, entry name, index column or existing golden line moves.
   the unit of the offsets.
 - Unchanged: the `occupancy` metric of `nn-delta-bins`.
 
+## Unreleased: labels for most parameters, and corrected parameter descriptions
+
+No run id, recipe hash, entry name, index column or golden line moves. No behavior,
+default or unit changes. The labels are listed under "descriptive names and focus lists
+for parameters" below.
+
+- Fixed: the description of `match_thresh` of every Ultralytics tracker said that it is
+  a similarity that must be reached. It is the highest cost of an association, 1 minus
+  the overlap, so raising it accepts weaker matches. Check a value that was tuned by
+  the old text, which pointed the other way.
+- Fixed: `reid_weight` and `iou_weight` of `tracktrack` say that they are not applied
+  without re-identification or an appearance embedding.
+- Fixed: `track_high_thresh` and `track_low_thresh` of `tracktrack` had the texts of
+  the other trackers. It matches detections between the two in the same pass as the
+  confident ones, with `penalty_p` added to their cost, and discards those at or below
+  the low one. `track_high_thresh` is labeled "Minimum confidence without penalty".
+- Fixed: `require_facing` and `max_inv_orientation_diff_deg` of
+  `pair-interaction-filter` say that only the two headings are compared, so the heading
+  test also accepts a back-to-back pair. `shift_dist` makes the distance check stricter
+  for such a pair.
+- Fixed: `linear_interp_limit` and `edge_fill_limit` of the pair features'
+  `interpolation` say that a long gap is partly filled from both sides, and that a
+  value still missing in a kept row takes the column's median.
+- Fixed: `arhmm` `series` says that a missing value reads as 0, which is the column mean
+  only with `standardize`.
+
 ## Unreleased: one tracks variant for each camera, and media variants that hold every camera
 
 No existing run id, recipe hash, entry name or golden line moves. A tracker or `infer-*`
@@ -314,8 +340,6 @@ No run id, recipe hash, entry name, index column or golden line moves.
   `describe_step_types` and `mosaic features describe` lacked. A definition already
   stored loads as before and keeps its sidecar, without that text.
 
-## Unreleased: a reworded description no longer refuses a stored feature definition
-
 ## Unreleased: reworded toolkit text no longer refuses a stored feature definition
 
 No run id, recipe hash, entry name, index column or golden line moves.
@@ -334,8 +358,12 @@ No run id, recipe hash, entry name, index column or golden line moves.
 
 - Added: `Declared(..., descriptive_name=...)` gives a parameter a label for a client
   that draws a form, published in the params schema as `x-mosaic-descriptive-name`. A
-  client without support for it shows the field's name. Of the shipped parameters, only
-  `camera` of the trackers and the `infer-*` ops has a label so far.
+  client without support for it shows the field's name.
+- Added: labels on the parameters of most features, label and track converters, media
+  steps and tracking operations. The rest follow. Among the modules with unlabeled
+  parameters are the crop and overlay visualizations, `pair-facing`, `temporal-stack`,
+  `scale-to-cm`, `hidra`, the movement and identity features, and the training,
+  inference and conversion ops.
 - Added: `Params.focus_parameters` lists the fields that a person sets first, published
   as `x-mosaic-focus-parameters`. A focus list is not yet set on any feature.
 - Changed: a feature definition that records a label is written at sidecar format
@@ -343,6 +371,12 @@ No run id, recipe hash, entry name, index column or golden line moves.
   as before. The loader leaves the label out when it compares a loaded class with its
   stored sidecar, and a toolkit that adds or rewords a label does not make a stored
   definition fail with `definition_mismatch`.
+- Changed: a new definition also records the labels of the toolkit fields that its
+  params, or a model of its own, inherit, such as from a subclass of
+  `SamplingConfig`, and is then written at format version 4. A toolkit model used as
+  it is, such as `PoseConfig`, records none. mosaic 0.22.0 through 0.32.0, the
+  releases that read definitions, refuse format version 4. Definitions stored before
+  keep their sidecars.
 - Refused: a feature definition that sets `focus_parameters` in its file, with or
   without `ClassVar`, with a `params_metadata` finding.
 - Changed: a parameter table of the reference pages has a "Name" column where one of its

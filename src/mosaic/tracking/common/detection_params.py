@@ -70,10 +70,17 @@ def _one_image_size_error(
         raise PydanticCustomError("image_size", _IMAGE_SIZE_REFUSAL) from error
 
 
-IouThreshold: TypeAlias = Annotated[Probability, Declared(_IOU_DESCRIPTION)]
+IouThreshold: TypeAlias = Annotated[
+    Probability,
+    Declared(_IOU_DESCRIPTION, descriptive_name="Maximum overlap between detections"),
+]
 """Ultralytics' ``iou``. Its shipped default is 0.7."""
 
-MaxDetections: TypeAlias = Annotated[int, Field(gt=0), Declared(_MAX_DET_DESCRIPTION)]
+MaxDetections: TypeAlias = Annotated[
+    int,
+    Field(gt=0),
+    Declared(_MAX_DET_DESCRIPTION, descriptive_name="Maximum detections per frame"),
+]
 """Ultralytics' ``max_det``. Its shipped default is 300."""
 
 IMAGE_SIZE_AUTO_NOTE = (
@@ -89,17 +96,25 @@ ImageSize: TypeAlias = Annotated[
 the size recorded with the model's mosaic training, and 640 without that record. A
 field declares its own description."""
 
-AgnosticNms: TypeAlias = Annotated[bool, Declared(_AGNOSTIC_NMS_DESCRIPTION)]
+AgnosticNms: TypeAlias = Annotated[
+    bool,
+    Declared(
+        _AGNOSTIC_NMS_DESCRIPTION, descriptive_name="Suppress overlaps across classes"
+    ),
+]
 """Ultralytics' ``agnostic_nms``. Its shipped default is False."""
 
 DistanceOverRadiusThreshold: TypeAlias = Annotated[
-    float | None, Declared(_DOR_DESCRIPTION)
+    float | None,
+    Declared(_DOR_DESCRIPTION, descriptive_name="Distance-over-radius threshold"),
 ]
 """POLO's ``dor``. Unset reads the checkpoint's ``train_args.dor``. The type
 declares no bound. A field adds its own."""
 
 InferencePrecision: TypeAlias = Annotated[
-    Precision, HASH_EXCLUDE, Declared(_PRECISION_DESCRIPTION)
+    Precision,
+    HASH_EXCLUDE,
+    Declared(_PRECISION_DESCRIPTION, descriptive_name="Numerical precision"),
 ]
 """fp32 or fp16, which the runner spells ``half`` or ``quantize`` as the
 installed release takes it. Out of identity, as the device is."""

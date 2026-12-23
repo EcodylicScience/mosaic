@@ -273,8 +273,13 @@ class Carry(DeclaredModel):
     the same column under its own name are one entry.
     """
 
-    column: Annotated[str, Declared(_CARRY_COLUMN_DESCRIPTION)]
-    name: Annotated[str | None, Declared(_CARRY_NAME_DESCRIPTION)] = None
+    column: Annotated[
+        str, Declared(_CARRY_COLUMN_DESCRIPTION, descriptive_name="Column to use")
+    ]
+    name: Annotated[
+        str | None,
+        Declared(_CARRY_NAME_DESCRIPTION, descriptive_name="Name in the output"),
+    ] = None
 
     @model_validator(mode="before")
     @classmethod
@@ -400,12 +405,17 @@ class TracktorParams(TrackConvertParams):
     """
 
     first_frame: Annotated[
-        int, Field(ge=0), Declared(_FIRST_FRAME_DESCRIPTION, unit="frames")
+        int,
+        Field(ge=0),
+        Declared(
+            _FIRST_FRAME_DESCRIPTION, unit="frames", descriptive_name="First frame kept"
+        ),
     ] = 62
     keep_empty_frames: KeepEmptyFrames = False
-    carry: Annotated[list[Carry], Declared(_CARRY_DESCRIPTION)] = Field(
-        default_factory=list
-    )
+    carry: Annotated[
+        list[Carry],
+        Declared(_CARRY_DESCRIPTION, descriptive_name="Extra columns to write"),
+    ] = Field(default_factory=list)
 
     @field_validator("carry", check_fields=False)
     @classmethod

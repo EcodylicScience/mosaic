@@ -257,26 +257,53 @@ class RoiOccupancy:
         pass
 
     class Params(Params):
-        rois: Annotated[list[RoiName | Roi], Declared(_ROIS_DESCRIPTION)] = Field(
-            default_factory=list
-        )
-        priority: Annotated[list[RoiName] | None, Declared(_PRIORITY_DESCRIPTION)] = (
-            None
-        )
-        boundary: Annotated[BoundaryMode, Declared(_BOUNDARY_DESCRIPTION)] = "arena"
+        rois: Annotated[
+            list[RoiName | Roi],
+            Declared(_ROIS_DESCRIPTION, descriptive_name="Regions of interest"),
+        ] = Field(default_factory=list)
+        priority: Annotated[
+            list[RoiName] | None,
+            Declared(_PRIORITY_DESCRIPTION, descriptive_name="Region priority order"),
+        ] = None
+        boundary: Annotated[
+            BoundaryMode,
+            Declared(
+                _BOUNDARY_DESCRIPTION, descriptive_name="Source of arena boundary"
+            ),
+        ] = "arena"
         estimate_shape: Annotated[
-            EstimateShape, Declared(_ESTIMATE_SHAPE_DESCRIPTION)
+            EstimateShape,
+            Declared(
+                _ESTIMATE_SHAPE_DESCRIPTION, descriptive_name="Estimated boundary shape"
+            ),
         ] = "circle"
         estimate_quantile: Annotated[
-            float, Declared(_ESTIMATE_QUANTILE_DESCRIPTION)
+            float,
+            Declared(
+                _ESTIMATE_QUANTILE_DESCRIPTION,
+                descriptive_name="Fraction trimmed at each end",
+            ),
         ] = Field(default=0.0, ge=0.0, lt=0.5)
-        center_distance: Annotated[bool, Declared(_CENTER_DISTANCE_DESCRIPTION)] = False
-        center_angle: Annotated[bool, Declared(_CENTER_ANGLE_DESCRIPTION)] = False
+        center_distance: Annotated[
+            bool,
+            Declared(
+                _CENTER_DISTANCE_DESCRIPTION, descriptive_name="Write center distance"
+            ),
+        ] = False
+        center_angle: Annotated[
+            bool,
+            Declared(_CENTER_ANGLE_DESCRIPTION, descriptive_name="Write center angle"),
+        ] = False
         angle_center: Annotated[
-            tuple[float, float] | None, Declared(_ANGLE_CENTER_DESCRIPTION)
+            tuple[float, float] | None,
+            Declared(_ANGLE_CENTER_DESCRIPTION, descriptive_name="Angle center point"),
         ] = None
-        x_col: Annotated[str, Declared(_X_COL_DESCRIPTION)] = C.x_col
-        y_col: Annotated[str, Declared(_Y_COL_DESCRIPTION)] = C.y_col
+        x_col: Annotated[
+            str, Declared(_X_COL_DESCRIPTION, descriptive_name="X position column")
+        ] = C.x_col
+        y_col: Annotated[
+            str, Declared(_Y_COL_DESCRIPTION, descriptive_name="Y position column")
+        ] = C.y_col
 
         @override
         def identity_dump(self) -> dict[str, object]:

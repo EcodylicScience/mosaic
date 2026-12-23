@@ -313,7 +313,10 @@ _TRACKS_NAMED_DESCRIPTION = (
 class SleapConvertParams(TimedTrackConvertParams):
     """Parameters for the SLEAP analysis-HDF5 converter."""
 
-    tracks_named: Annotated[bool | None, Declared(_TRACKS_NAMED_DESCRIPTION)] = None
+    tracks_named: Annotated[
+        bool | None,
+        Declared(_TRACKS_NAMED_DESCRIPTION, descriptive_name="Tracks are named"),
+    ] = None
     keep_empty_frames: KeepEmptyFrames = False
 
     @override

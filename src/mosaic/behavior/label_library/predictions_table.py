@@ -89,8 +89,13 @@ class PredictionsTableParams(LabelConvertParams):
     ``files`` and ``class_ids`` change the labels, so both are hashed.
     """
 
-    files: Annotated[str, Declared(_FILES_DESCRIPTION)] = "*"
-    class_ids: Annotated[dict[str, int] | None, Declared(_CLASS_IDS_DESCRIPTION)] = None
+    files: Annotated[
+        str, Declared(_FILES_DESCRIPTION, descriptive_name="File path pattern")
+    ] = "*"
+    class_ids: Annotated[
+        dict[str, int] | None,
+        Declared(_CLASS_IDS_DESCRIPTION, descriptive_name="ID of each class"),
+    ] = None
 
     @field_validator("class_ids")
     @classmethod

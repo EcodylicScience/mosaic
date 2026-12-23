@@ -165,7 +165,7 @@ def test_a_name_close_to_nothing_points_to_the_list(as_json: bool) -> None:
         assert envelope.message.endswith("lists all cards.")
 
 
-_DESCRIBED_COLUMNS = ["path", "type", "default", "constraints", "description"]
+_DESCRIBED_COLUMNS = ["path", "name", "type", "default", "constraints", "description"]
 
 
 @pytest.mark.parametrize(

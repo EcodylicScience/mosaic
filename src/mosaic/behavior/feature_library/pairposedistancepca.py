@@ -264,24 +264,63 @@ class PairPoseDistancePCA:
 
     class Params(Params):
         interpolation: Annotated[
-            InterpolationConfig, Declared(INTERPOLATION_CONFIG_DESCRIPTION)
+            InterpolationConfig,
+            Declared(
+                INTERPOLATION_CONFIG_DESCRIPTION,
+                descriptive_name="Gap interpolation settings",
+            ),
         ] = Field(default_factory=InterpolationConfig)
-        pose: Annotated[PoseConfig, Declared(POSE_CONFIG_DESCRIPTION)] = Field(
-            default_factory=PoseConfig
-        )
-        include_intra_A: Annotated[bool, Declared(_INCLUDE_INTRA_A_DESCRIPTION)] = True
-        include_intra_B: Annotated[bool, Declared(_INCLUDE_INTRA_B_DESCRIPTION)] = True
-        include_inter: Annotated[bool, Declared(_INCLUDE_INTER_DESCRIPTION)] = True
-        duplicate_perspective: Annotated[
-            bool, Declared(_DUPLICATE_PERSPECTIVE_DESCRIPTION)
+        pose: Annotated[
+            PoseConfig,
+            Declared(POSE_CONFIG_DESCRIPTION, descriptive_name="Keypoint settings"),
+        ] = Field(default_factory=PoseConfig)
+        include_intra_A: Annotated[
+            bool,
+            Declared(
+                _INCLUDE_INTRA_A_DESCRIPTION,
+                descriptive_name="Include distances within focal",
+            ),
         ] = True
-        n_components: Annotated[int, Declared(_N_COMPONENTS_DESCRIPTION)] = 6
-        dimensions: Annotated[Dimensions, Declared(_DIMENSIONS_DESCRIPTION)] = 2
-        batch_size: Annotated[int, Declared(_BATCH_SIZE_DESCRIPTION)] = Field(
-            default=5000, gt=0
-        )
+        include_intra_B: Annotated[
+            bool,
+            Declared(
+                _INCLUDE_INTRA_B_DESCRIPTION,
+                descriptive_name="Include distances within partner",
+            ),
+        ] = True
+        include_inter: Annotated[
+            bool,
+            Declared(
+                _INCLUDE_INTER_DESCRIPTION,
+                descriptive_name="Include distances between individuals",
+            ),
+        ] = True
+        duplicate_perspective: Annotated[
+            bool,
+            Declared(
+                _DUPLICATE_PERSPECTIVE_DESCRIPTION,
+                descriptive_name="Write both pair perspectives",
+            ),
+        ] = True
+        n_components: Annotated[
+            int,
+            Declared(
+                _N_COMPONENTS_DESCRIPTION,
+                descriptive_name="Number of principal components",
+            ),
+        ] = 6
+        dimensions: Annotated[
+            Dimensions,
+            Declared(
+                _DIMENSIONS_DESCRIPTION, descriptive_name="Number of spatial dimensions"
+            ),
+        ] = 2
+        batch_size: Annotated[
+            int, Declared(_BATCH_SIZE_DESCRIPTION, descriptive_name="Batch size")
+        ] = Field(default=5000, gt=0)
         model: Annotated[
-            PairPoseDistancePCAModelArtifact | None, Declared(_MODEL_DESCRIPTION)
+            PairPoseDistancePCAModelArtifact | None,
+            Declared(_MODEL_DESCRIPTION, descriptive_name="Trained model to use"),
         ] = None
 
         @override

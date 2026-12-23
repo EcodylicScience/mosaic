@@ -24,30 +24,30 @@ Version `0.5` &middot; `mosaic.behavior.feature_library.approach_avoidance.Appro
 
 Approach-avoidance events between every pair of individuals in a sequence.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `interpolation` | `InterpolationConfig` | _constructed_ |  | Interpolation settings applied to position and orientation gaps before computing distances and velocities. |
-| `velocity_units` | `"per_frame"` \| `"per_second"` | `"per_frame"` |  | The time unit a computed speed is expressed in before comparing it against a velocity threshold. Per second divides each displacement by the seconds between its two rows, read from the time column. |
-| `angle_units` | `"radians"` \| `"degrees"` \| `"auto"` | `"radians"` |  | Unit of the orientation column, read when orientation_gate_cos is set. auto detects radians or degrees from the value range. |
-| `consecutive_frame_delta` | `number` | `1.0` |  | The expected frame step between consecutive rows. A velocity is left unset where the actual step does not match it. [frames] |
-| `distance_threshold` | `number` | `200.0` | > `0` | Maximum inter-animal distance, in position units, for a frame to be AA-eligible. |
-| `approacher_velocity_threshold` | `number` | `5.0` | >= `0` | Minimum speed of the approaching animal, in position units per frame or per second as velocity_units selects. |
-| `avoider_velocity_threshold` | `number` | `5.0` | >= `0` | Minimum speed of the avoiding animal, in position units per frame or per second as velocity_units selects. |
-| `cos_approacher_threshold` | `number` | `0.8` | >= `-1`, <= `1` | Minimum cosine between the approacher's velocity and the direction toward its partner. |
-| `cos_avoider_threshold` | `number` | `0.5` | >= `-1`, <= `1` | Minimum cosine between the avoider's velocity and the direction away from its partner. |
-| `min_event_length` | `integer` | `10` | >= `1` | Length of the trailing window checked for qualifying rows. [frames] |
-| `min_event_count` | `integer` | `5` | >= `1` | Minimum count of qualifying rows within the min_event_length window required for a candidate row to count as part of an event. Values above min_event_length are silently clamped down to it. [frames] |
-| `orientation_gate_cos` | `number` \| `None` | `0.8660254037844386` |  | Unset, the orientation gate does not apply. Set, the approacher's body orientation must align with its velocity to at least this cosine, and a table with no orientation column raises. The default is cos(30 degrees). |
-| `smooth_window_sec` | `number` \| `None` | `null` |  | Unset, thresholds apply framewise. Set, average distance, speed and cosine metrics over this many seconds before thresholding. The window is a whole number of rows at the frame rate measured from the time column, so a table that steps unevenly is warned about. [s] |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `interpolation` | Gap interpolation settings | `InterpolationConfig` | _constructed_ |  | Interpolation settings applied to position and orientation gaps before computing distances and velocities. |
+| `velocity_units` | Time unit of speed | `"per_frame"` \| `"per_second"` | `"per_frame"` |  | The time unit a computed speed is expressed in before comparing it against a velocity threshold. Per second divides each displacement by the seconds between its two rows, read from the time column. |
+| `angle_units` | Unit of orientation column | `"radians"` \| `"degrees"` \| `"auto"` | `"radians"` |  | Unit of the orientation column, read when orientation_gate_cos is set. auto detects radians or degrees from the value range. |
+| `consecutive_frame_delta` | Expected step between rows | `number` | `1.0` |  | The expected frame step between consecutive rows. A velocity is left unset where the actual step does not match it. [frames] |
+| `distance_threshold` | Maximum distance between individuals | `number` | `200.0` | > `0` | Maximum inter-animal distance, in position units, for a frame to be AA-eligible. |
+| `approacher_velocity_threshold` | Minimum speed of approacher | `number` | `5.0` | >= `0` | Minimum speed of the approaching animal, in position units per frame or per second as velocity_units selects. |
+| `avoider_velocity_threshold` | Minimum speed of avoider | `number` | `5.0` | >= `0` | Minimum speed of the avoiding animal, in position units per frame or per second as velocity_units selects. |
+| `cos_approacher_threshold` | Minimum approach direction cosine | `number` | `0.8` | >= `-1`, <= `1` | Minimum cosine between the approacher's velocity and the direction toward its partner. |
+| `cos_avoider_threshold` | Minimum avoidance direction cosine | `number` | `0.5` | >= `-1`, <= `1` | Minimum cosine between the avoider's velocity and the direction away from its partner. |
+| `min_event_length` | Event window length | `integer` | `10` | >= `1` | Length of the trailing window checked for qualifying rows. [frames] |
+| `min_event_count` | Minimum qualifying rows per window | `integer` | `5` | >= `1` | Minimum count of qualifying rows within the min_event_length window required for a candidate row to count as part of an event. Values above min_event_length are silently clamped down to it. [frames] |
+| `orientation_gate_cos` | Minimum body-velocity alignment cosine | `number` \| `None` | `0.8660254037844386` |  | Unset, the orientation gate does not apply. Set, the approacher's body orientation must align with its velocity to at least this cosine, and a table with no orientation column raises. The default is cos(30 degrees). |
+| `smooth_window_sec` | Smoothing window length | `number` \| `None` | `null` |  | Unset, thresholds apply framewise. Set, average distance, speed and cosine metrics over this many seconds before thresholding. The window is a whole number of rows at the frame rate measured from the time column, so a table that steps unevenly is warned about. [s] |
 
 ??? note "`InterpolationConfig`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `linear_interp_limit` | `integer` | `10` | >= `1` | Maximum run of consecutive missing values filled by linear interpolation. [frames] |
-    | `edge_fill_limit` | `integer` | `3` | >= `0` | Maximum run of consecutive missing values forward-filled, then back-filled, after interpolation leaves them unresolved. [frames] |
-    | `max_missing_fraction` | `number` | `0.1` | >= `0.0`, <= `1.0` | Fraction of missing columns above which a row is dropped entirely. |
-    | `keep_untracked_frames` | `boolean` | `false` |  | Keep the frames where one animal of a pair is untracked after cleaning, which a pair feature otherwise drops. A kept frame holds the untracked animal's values interpolated linearly between its tracked frames, and held at its nearest tracked value before the first and after the last. Each animal also gets a 0 or 1 tracked column: 1 where it is tracked and 0 where its values are interpolated. The time of a kept frame is the tracked animal's. A frame where neither animal is tracked has no row. Unset, the frames are dropped and the field leaves the run's identity. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `linear_interp_limit` | Interpolation reach from each side | `integer` | `10` | >= `1` | How far linear interpolation reaches into a gap, a run of missing rows, from each side. A gap of up to twice this length is filled whole. A longer gap is filled this far from each end. A gap at the start or end of a track is filled this far from its one side, with the nearest value. [frames] |
+    | `edge_fill_limit` | Fill reach after interpolation | `integer` | `3` | >= `0` | How many more rows, on each side of what interpolation left missing, take a copy of the adjacent filled value. This applies inside long gaps and at the ends of a track. A value still missing after that, in a row that max_missing_fraction keeps, takes the median of its column over that track. [frames] |
+    | `max_missing_fraction` | Maximum missing fraction per row | `number` | `0.1` | >= `0.0`, <= `1.0` | Fraction of missing columns above which a row is dropped entirely. |
+    | `keep_untracked_frames` | Keep frames missing one individual | `boolean` | `false` |  | Keep the frames where one animal of a pair is untracked after cleaning, which a pair feature otherwise drops. A kept frame holds the untracked animal's values interpolated linearly between its tracked frames, and held at its nearest tracked value before the first and after the last. Each animal also gets a 0 or 1 tracked column: 1 where it is tracked and 0 where its values are interpolated. The time of a kept frame is the tracked animal's. A frame where neither animal is tracked has no row. Unset, the frames are dropped and the field leaves the run's identity. |
 
 ### `attention-target`
 
@@ -55,9 +55,9 @@ Version `0.3` &middot; `mosaic.behavior.feature_library.attention_target.Attenti
 
 Per-frame attention target with group-membership labeling.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `id_group_map` | `object` \| `None` | `null` |  | Maps each individual id, as a string, to a group label. Unset, focal_group and target_group are always NA and attention_type is none (no facing target) or unknown (a target was picked but its group label is missing). |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `id_group_map` | Group of each individual | `object` \| `None` | `null` |  | Maps each individual id, as a string, to a group label. Unset, focal_group and target_group are always NA and attention_type is none (no facing target) or unknown (a target was picked but its group label is missing). |
 
 ### `body-length`
 
@@ -65,17 +65,17 @@ Version `0.2` &middot; `mosaic.behavior.feature_library.body_length.BodyLength` 
 
 Body length of each individual, per frame and as a pooled statistic.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `source` | `"keypoints"` \| `"column"` | `"keypoints"` |  | Where the length comes from. keypoints sums the distances between consecutive keypoints of the chain that keypoints names, a polyline that follows a bent body. column reads a per-row length a tracker already measured, from the column that column names. |
-| `keypoints` | list of (`integer` \| `string`) \| `None` | `null` |  | The chain of keypoints the length runs along, from the front of the body to the back, each by index or by name. An index is the number in the keypoint's column name, so 3 is poseX3 and poseY3, and a table without that keypoint refuses. Unset, every keypoint in the table's order. A frame where any keypoint of the chain is missing has no length. Read when source is keypoints. |
-| `keypoint_names` | list of `string` \| `None` | `null` |  | Names for the table's keypoints, listed by the number in the keypoint's column name, so that keypoints can name them. Its length is one past the highest keypoint number the table carries. |
-| `column` | `string` | `"body_length"` | min length `1` | The column holding a length already measured per row, read when source is column. |
-| `statistic` | `"median"` \| `"mean"` \| `"percentile"` | `"median"` |  | The statistic of the lengths that body_length reports. median is np.median, mean is np.mean, and percentile is np.percentile with linear interpolation at the value of percentile. |
-| `percentile` | `number` \| `None` | `null` |  | The percentile, from 0 to 100, that statistic computes. Required with statistic percentile and refused with any other. |
-| `per` | `"id"` \| `"sequence"` | `"id"` |  | The rows one reported value pools. id pools each individual's rows. sequence pools every row of the entry, so every individual records the same value. |
-| `dimensions` | `2` \| `3` | `2` |  | The dimensions each segment is measured in. 2 reads poseX and poseY and refuses a table with a Z axis. 3 reads poseX, poseY and poseZ of every keypoint of the chain and refuses a table without them, as a world-frame table (mosaic_world_v1) carries them. Needs source: keypoints. |
-| `segment_statistic` | `boolean` | `false` |  | Apply statistic to each segment of the chain over the rows where that segment is finite, and report the sum of those statistics in chain order, so a row missing one keypoint still counts for the segments it has. body_length_frame and the rows written stay those with a finite, positive full-chain length. Needs source: keypoints. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `source` | Source of body length | `"keypoints"` \| `"column"` | `"keypoints"` |  | Where the length comes from. keypoints sums the distances between consecutive keypoints of the chain that keypoints names, a polyline that follows a bent body. column reads a per-row length a tracker already measured, from the column that column names. |
+| `keypoints` | Keypoints to use | list of (`integer` \| `string`) \| `None` | `null` |  | The chain of keypoints the length runs along, from the front of the body to the back, each by index or by name. An index is the number in the keypoint's column name, so 3 is poseX3 and poseY3, and a table without that keypoint refuses. Unset, every keypoint in the table's order. A frame where any keypoint of the chain is missing has no length. Read when source is keypoints. |
+| `keypoint_names` | Keypoint names | list of `string` \| `None` | `null` |  | Names for the table's keypoints, listed by the number in the keypoint's column name, so that keypoints can name them. Its length is one past the highest keypoint number the table carries. |
+| `column` | Column to use | `string` | `"body_length"` | min length `1` | The column holding a length already measured per row, read when source is column. |
+| `statistic` | Statistic to compute | `"median"` \| `"mean"` \| `"percentile"` | `"median"` |  | The statistic of the lengths that body_length reports. median is np.median, mean is np.mean, and percentile is np.percentile with linear interpolation at the value of percentile. |
+| `percentile` | Percentile to compute | `number` \| `None` | `null` |  | The percentile, from 0 to 100, that statistic computes. Required with statistic percentile and refused with any other. |
+| `per` | Rows pooled per value | `"id"` \| `"sequence"` | `"id"` |  | The rows one reported value pools. id pools each individual's rows. sequence pools every row of the entry, so every individual records the same value. |
+| `dimensions` | Number of spatial dimensions | `2` \| `3` | `2` |  | The dimensions each segment is measured in. 2 reads poseX and poseY and refuses a table with a Z axis. 3 reads poseX, poseY and poseZ of every keypoint of the chain and refuses a table without them, as a world-frame table (mosaic_world_v1) carries them. Needs source: keypoints. |
+| `segment_statistic` | Compute statistic per segment | `boolean` | `false` |  | Apply statistic to each segment of the chain over the rows where that segment is finite, and report the sum of those statistics in chain order, so a row missing one keypoint still counts for the segments it has. body_length_frame and the rows written stay those with a finite, positive full-chain length. Needs source: keypoints. |
 
 ### `body-scale`
 
@@ -91,16 +91,16 @@ Version `0.1` &middot; `mosaic.behavior.feature_library.derive_columns.DeriveCol
 
 Add columns computed from row arithmetic over the table's columns.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `columns` | list of `DerivedColumn` | _required_ | min items `1` | The columns to add, in the order they are computed. A later entry may read an earlier one, and no entry may read a column that a later entry writes. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `columns` | Columns to add | list of `DerivedColumn` | _required_ | min items `1` | The columns to add, in the order they are computed. A later entry may read an earlier one, and no entry may read a column that a later entry writes. |
 
 ??? note "`DerivedColumn`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `name` | `string` | _required_ | min length `1`, matches `^[A-Za-z_][A-Za-z0-9_]*$` | The name of the new column: letters, digits and underscores, not starting with a digit. It cannot repeat, be pi, nan or inf, be a metadata column (group, sequence, frame, time, id, id1, id2, perspective, arena), or name a column the input has. |
-    | `expr` | `string` | _required_ |  | The expression that computes the column from the input's columns and from the columns of earlier entries, as in 'speed * 30 / 100'. Checked when the step is declared. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `name` | Name in the output | `string` | _required_ | min length `1`, matches `^[A-Za-z_][A-Za-z0-9_]*$` | The name of the new column: letters, digits and underscores, not starting with a digit. It cannot repeat, be pi, nan or inf, be a metadata column (group, sequence, frame, time, id, id1, id2, perspective, arena), or name a column the input has. |
+    | `expr` | Expression for the column | `string` | _required_ |  | The expression that computes the column from the input's columns and from the columns of earlier entries, as in 'speed * 30 / 100'. Checked when the step is declared. |
 
 ### `ffgroups`
 
@@ -108,11 +108,11 @@ Version `0.1` &middot; `mosaic.behavior.feature_library.ffgroups.FFGroups` &midd
 
 Per-sequence fission-fusion grouping metrics.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `distance_cutoff` | `number` | `50.0` | > `0` | The pairwise distance, in position units, below which two individuals are linked. A group is a connected component of those links. |
-| `window_size` | `integer` | `5` | >= `1` | The sliding-window size for smoothing the pairwise distance matrix before thresholding. Must be an odd number. [frames] |
-| `min_event_duration` | `integer` | `1` | >= `1` | The minimum span, last frame minus first, of a stable subgroup's contiguous run for it to be registered as an event. It affects only the event column, which is -1 outside an event. group_membership and group_size are not filtered by it. [frames] |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `distance_cutoff` | Maximum linking distance | `number` | `50.0` | > `0` | The pairwise distance, in position units, below which two individuals are linked. A group is a connected component of those links. |
+| `window_size` | Window length | `integer` | `5` | >= `1` | The sliding-window size for smoothing the pairwise distance matrix before thresholding. Must be an odd number. [frames] |
+| `min_event_duration` | Minimum event duration | `integer` | `1` | >= `1` | The minimum span, last frame minus first, of a stable subgroup's contiguous run for it to be registered as an event. It affects only the event column, which is -1 outside an event. group_membership and group_size are not filtered by it. [frames] |
 
 ### `heading`
 
@@ -120,12 +120,12 @@ Version `0.2` &middot; `mosaic.behavior.feature_library.heading.HeadingFeature` 
 
 Per-frame body heading derived from pose keypoints.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `method` | `"two_point"` \| `"pca"` | `"two_point"` |  | Which method derives the heading, which is written in radians about the +x axis. Where y increases downward, as in image coordinates, a positive angle turns clockwise on screen. two_point points from rear_idx toward front_idx, a determined direction. pca takes the first principal component of every keypoint, an axis whose sign is arbitrary. |
-| `front_idx` | `integer` | `0` |  | The keypoint index of the forward landmark, such as the head, snout or rostrum. The index is the number in the keypoint's column name, so 3 is poseX3 and poseY3, and a table without that pair refuses. Used when method is two_point. |
-| `rear_idx` | `integer` | `1` |  | The keypoint index of the rearward landmark, such as the tail base or abdomen. The index is the number in the keypoint's column name, so 1 is poseX1 and poseY1, and a table without that pair refuses. Used when method is two_point. |
-| `output_col` | `string` | `"ANGLE"` |  | The column the heading is written to. Defaults to ANGLE, the library's orientation column. speed-angvel cannot read this output, which has no positions. For angular velocity, write ANGLE with derive-columns. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `method` | Heading method | `"two_point"` \| `"pca"` | `"two_point"` |  | Which method derives the heading, which is written in radians about the +x axis. Where y increases downward, as in image coordinates, a positive angle turns clockwise on screen. two_point points from rear_idx toward front_idx, a determined direction. pca takes the first principal component of every keypoint, an axis whose sign is arbitrary. |
+| `front_idx` | Front keypoint index | `integer` | `0` |  | The keypoint index of the forward landmark, such as the head, snout or rostrum. The index is the number in the keypoint's column name, so 3 is poseX3 and poseY3, and a table without that pair refuses. Used when method is two_point. |
+| `rear_idx` | Rear keypoint index | `integer` | `1` |  | The keypoint index of the rearward landmark, such as the tail base or abdomen. The index is the number in the keypoint's column name, so 1 is poseX1 and poseY1, and a table without that pair refuses. Used when method is two_point. |
+| `output_col` | Output column name | `string` | `"ANGLE"` |  | The column the heading is written to. Defaults to ANGLE, the library's orientation column. speed-angvel cannot read this output, which has no positions. For angular velocity, write ANGLE with derive-columns. |
 
 ### `hidra`
 
@@ -157,14 +157,14 @@ HiDRA's pretrained mouse social-behavior heads, per frame and ordered pair.
 
 ??? note "`PoseConfig`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `pose_n` | `integer` | `7` |  | Total number of pose keypoints per individual, before any subset selection by pose_indices. |
-    | `pose_indices` | list of `integer` \| `None` | `null` |  | The keypoints to use, each the number in its column name. Unset uses the numbers 0 to pose_n - 1. |
-    | `x_prefix` | `string` | `"poseX"` |  | Column name prefix for a keypoint's X coordinate, followed by its index. |
-    | `y_prefix` | `string` | `"poseY"` |  | Column name prefix for a keypoint's Y coordinate, followed by its index. |
-    | `confidence_prefix` | `string` | `"poseP"` |  | Column name prefix for a keypoint's confidence score, followed by its index. |
-    | `keypoint_names` | list of `string` \| `None` | `null` |  | Human-readable name of each keypoint, listed by column number. Its length must equal pose_n when set. Unset, a feature that needs names generates them (kp0, kp1, ...). |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `pose_n` | Number of keypoints | `integer` | `7` |  | Total number of pose keypoints per individual, before any subset selection by pose_indices. |
+    | `pose_indices` | Keypoint indices to use | list of `integer` \| `None` | `null` |  | The keypoints to use, each the number in its column name. Unset uses the numbers 0 to pose_n - 1. |
+    | `x_prefix` | Prefix of X columns | `string` | `"poseX"` |  | Column name prefix for a keypoint's X coordinate, followed by its index. |
+    | `y_prefix` | Prefix of Y columns | `string` | `"poseY"` |  | Column name prefix for a keypoint's Y coordinate, followed by its index. |
+    | `confidence_prefix` | Prefix of confidence columns | `string` | `"poseP"` |  | Column name prefix for a keypoint's confidence score, followed by its index. |
+    | `keypoint_names` | Keypoint names | list of `string` \| `None` | `null` |  | Human-readable name of each keypoint, listed by column number. Its length must equal pose_n when set. Unset, a feature that needs names generates them (kp0, kp1, ...). |
 
 ### `individual-wavelet`
 
@@ -172,19 +172,19 @@ Version `0.3` &middot; `mosaic.behavior.feature_library.individual_wavelet.Indiv
 
 CWT spectrograms of numeric columns of each individual. The columns are those ``cols`` names, else the ``pc_prefix`` columns, else every numeric feature column. A pair model reads them through a join to its pair rows.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `f_min` | `number` | `0.2` | > `0` | Minimum frequency of the CWT frequency band. [Hz] |
-| `f_max` | `number` | `5.0` | > `0` | Maximum frequency of the CWT frequency band. [Hz] |
-| `n_freq` | `integer` | `25` | > `0` | Number of frequency bins, dyadically spaced between f_min and f_max. |
-| `wavelet` | `string` | `"cmor1.5-1.0"` |  | Name of the PyWavelets continuous wavelet used for the CWT. It applies under method pywt only. |
-| `log_floor` | `number` | `-3.0` |  | Minimum value the log-power spectrogram is clamped to, or the log amplitude under method motionmapper. |
-| `pc_prefix` | `string` | `"PC"` |  | Column-name prefix used to auto-detect principal-component input columns, for example PC0 and PC1. |
-| `cols` | list of `string` \| `None` | `null` |  | Explicit input column names for the CWT. Unset, columns are auto-detected via pc_prefix, falling back to every numeric feature column when none match. |
-| `method` | `"pywt"` \| `"motionmapper"` | `"pywt"` |  | The transform. pywt is the PyWavelets wavelet named by wavelet, with its float32 log power. motionmapper is the Morlet wavelet of Berman et al. 2014 with omega0, its normalized amplitude by FFT convolution padded as edge says, and the float64 log amplitude. |
-| `omega0` | `number` \| `None` | `null` |  | Central angular frequency of the Morlet wavelet. Required with method motionmapper and only then. Berman et al. 2014 use 5. |
-| `edge` | `"zero"` \| `"reflect"` | `"zero"` |  | How motionmapper pads each series at its two ends before the convolution. zero pads with zeros, the linear convolution of a finite series (Berman et al. 2014, eq. C1). reflect mirrors the series about its end samples (numpy.pad mode reflect). The rule changes only rows within about eight scales of an end. Applies under method motionmapper only. |
-| `series` | `"entry"` \| `"recording"` | `"entry"` |  | What a series is. entry places each individual's rows on the frames from its first to its last within one entry. recording places them on the frame axis of the whole recording part that holds the entry, from the part's first frame to its last: a frame where the individual has no row, before its first row and after its last included, is missing, a coefficient whose wavelet support covers a missing frame is blank, and the part's two ends are padded as edge says. A coefficient then depends only on the frames within its support, so the values do not depend on where the recording was cut into entries. It reads the entries beside an entry up to the half support of the wavelet at f_min, and refuses a table without frame, a part whose frames restart across its entries or whose entries step differently, and overlap_frames. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `f_min` | Minimum frequency | `number` | `0.2` | > `0` | Minimum frequency of the CWT frequency band. [Hz] |
+| `f_max` | Maximum frequency | `number` | `5.0` | > `0` | Maximum frequency of the CWT frequency band. [Hz] |
+| `n_freq` | Number of frequency bins | `integer` | `25` | > `0` | Number of frequency bins, dyadically spaced between f_min and f_max. |
+| `wavelet` | PyWavelets wavelet name | `string` | `"cmor1.5-1.0"` |  | Name of the PyWavelets continuous wavelet used for the CWT. It applies under method pywt only. |
+| `log_floor` | Minimum log value | `number` | `-3.0` |  | Minimum value the log-power spectrogram is clamped to, or the log amplitude under method motionmapper. |
+| `pc_prefix` | Prefix of principal component columns | `string` | `"PC"` |  | Column-name prefix used to auto-detect principal-component input columns, for example PC0 and PC1. |
+| `cols` | Columns to use | list of `string` \| `None` | `null` |  | Explicit input column names for the CWT. Unset, columns are auto-detected via pc_prefix, falling back to every numeric feature column when none match. |
+| `method` | Wavelet transform method | `"pywt"` \| `"motionmapper"` | `"pywt"` |  | The transform. pywt is the PyWavelets wavelet named by wavelet, with its float32 log power. motionmapper is the Morlet wavelet of Berman et al. 2014 with omega0, its normalized amplitude by FFT convolution padded as edge says, and the float64 log amplitude. |
+| `omega0` | Morlet central angular frequency | `number` \| `None` | `null` |  | Central angular frequency of the Morlet wavelet. Required with method motionmapper and only then. Berman et al. 2014 use 5. |
+| `edge` | Edge padding method | `"zero"` \| `"reflect"` | `"zero"` |  | How motionmapper pads each series at its two ends before the convolution. zero pads with zeros, the linear convolution of a finite series (Berman et al. 2014, eq. C1). reflect mirrors the series about its end samples (numpy.pad mode reflect). The rule changes only rows within about eight scales of an end. Applies under method motionmapper only. |
+| `series` | Span of each series | `"entry"` \| `"recording"` | `"entry"` |  | What a series is. entry places each individual's rows on the frames from its first to its last within one entry. recording places them on the frame axis of the whole recording part that holds the entry, from the part's first frame to its last: a frame where the individual has no row, before its first row and after its last included, is missing, a coefficient whose wavelet support covers a missing frame is blank, and the part's two ends are padded as edge says. A coefficient then depends only on the frames within its support, so the values do not depend on where the recording was cut into entries. It reads the entries beside an entry up to the half support of the wavelet at f_min, and refuses a table without frame, a part whose frames restart across its entries or whose entries step differently, and overlap_frames. |
 
 ### `keypoint-kinematics`
 
@@ -192,16 +192,16 @@ Version `0.3` &middot; `mosaic.behavior.feature_library.keypoint_kinematics.Keyp
 
 Per-keypoint smoothed speed and acceleration, and inter-keypoint distances.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `keypoint_names` | list of `string` \| `None` | `null` |  | A name for each keypoint, listed by the number in the keypoint's column name: the name at position 3 is the keypoint of poseX3 and poseY3. Used in the output column names, and accepted wherever a parameter refers to a keypoint. Its length is one past the highest keypoint number the table carries, so a table numbered from 1 leaves position 0 a placeholder. Unset, keypoint k is labeled kp{k} and is referred to by its index. |
-| `keypoints` | list of (`integer` \| `string`) \| `None` | `null` |  | The keypoints to report speed and acceleration for, by index or by name. With heading set, they also get the four own-frame columns. An index is the number in the keypoint's column name, so 3 is poseX3 and poseY3, and a table without that keypoint refuses. Unset, every keypoint the table carries. An empty list reports none, for a run that wants only distances. |
-| `fps` | `number` \| `None` | `null` |  | The recording's frame rate, which sets the time step of every derivative. Unset, it is measured from the time column as the frame span over the time span, a table whose time column cannot give one is refused, and a table whose steps are uneven is warned about, because the fit reads its rows as evenly spaced. [fps] |
-| `window` | `integer` | `7` | >= `3` | The Savitzky-Golay window length: odd, and larger than polyorder. It is also the longest gap in a keypoint's track that is linearly interpolated before filtering. A longer gap ends the stretch the filter runs over. [frames] |
-| `polyorder` | `integer` | `2` | >= `2` | The order of the polynomial fitted in each window. At least 2, because acceleration is the fit's second derivative and a lower order would report it as zero everywhere. |
-| `distances` | list of (tuple of (`integer` \| `string`, `integer` \| `string`)) | _constructed_ |  | Keypoint pairs, by index or by name, whose separation is reported on every row as dist__{a}__{b}. Euclidean over the table's two or three axes, and measured on the unsmoothed positions. |
-| `normalize_by` | tuple of (`integer` \| `string`, `integer` \| `string`) \| `None` | `null` |  | A keypoint pair whose median separation over each individual's rows in the sequence divides every distance, speed, vertical velocity, acceleration, own-frame velocity and own-frame position, making them independent of body size. Unset, they stay in the table's units. An individual on which the pair is never seen reports NaN throughout. |
-| `heading` | tuple of (`integer` \| `string`, `integer` \| `string`) \| `None` | `null` |  | A keypoint pair (neck, tail base), by index or by name, that sets each row's body frame: the heading points from tail base to neck, and the body center is their midpoint. Set, every reported keypoint also gets vx__{kp} and vy__{kp}, its velocity along the heading and along the heading's left-hand normal, and ego_x__{kp} and ego_y__{kp}, its position from the body center along the same two axes. Positive y is 90 degrees counterclockwise from the heading in a y-up frame. On a 3D table the heading is projected on the XY plane and the rotation is about Z; vz__{kp} stays the vertical velocity. The four columns are NaN on a row where either keypoint of the pair is missing or the two coincide in the plane. Unset, none of them is written. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `keypoint_names` | Keypoint names | list of `string` \| `None` | `null` |  | A name for each keypoint, listed by the number in the keypoint's column name: the name at position 3 is the keypoint of poseX3 and poseY3. Used in the output column names, and accepted wherever a parameter refers to a keypoint. Its length is one past the highest keypoint number the table carries, so a table numbered from 1 leaves position 0 a placeholder. Unset, keypoint k is labeled kp{k} and is referred to by its index. |
+| `keypoints` | Keypoints to use | list of (`integer` \| `string`) \| `None` | `null` |  | The keypoints to report speed and acceleration for, by index or by name. With heading set, they also get the four own-frame columns. An index is the number in the keypoint's column name, so 3 is poseX3 and poseY3, and a table without that keypoint refuses. Unset, every keypoint the table carries. An empty list reports none, for a run that wants only distances. |
+| `fps` | Frame rate | `number` \| `None` | `null` |  | The recording's frame rate, which sets the time step of every derivative. Unset, it is measured from the time column as the frame span over the time span, a table whose time column cannot give one is refused, and a table whose steps are uneven is warned about, because the fit reads its rows as evenly spaced. [fps] |
+| `window` | Window length | `integer` | `7` | >= `3` | The Savitzky-Golay window length: odd, and larger than polyorder. It is also the longest gap in a keypoint's track that is linearly interpolated before filtering. A longer gap ends the stretch the filter runs over. [frames] |
+| `polyorder` | Polynomial order | `integer` | `2` | >= `2` | The order of the polynomial fitted in each window. At least 2, because acceleration is the fit's second derivative and a lower order would report it as zero everywhere. |
+| `distances` | Keypoint pairs to measure | list of (tuple of (`integer` \| `string`, `integer` \| `string`)) | _constructed_ |  | Keypoint pairs, by index or by name, whose separation is reported on every row as dist__{a}__{b}. Euclidean over the table's two or three axes, and measured on the unsmoothed positions. |
+| `normalize_by` | Keypoint pair for scaling | tuple of (`integer` \| `string`, `integer` \| `string`) \| `None` | `null` |  | A keypoint pair whose median separation over each individual's rows in the sequence divides every distance, speed, vertical velocity, acceleration, own-frame velocity and own-frame position, making them independent of body size. Unset, they stay in the table's units. An individual on which the pair is never seen reports NaN throughout. |
+| `heading` | Heading keypoint pair | tuple of (`integer` \| `string`, `integer` \| `string`) \| `None` | `null` |  | A keypoint pair (neck, tail base), by index or by name, that sets each row's body frame: the heading points from tail base to neck, and the body center is their midpoint. Set, every reported keypoint also gets vx__{kp} and vy__{kp}, its velocity along the heading and along the heading's left-hand normal, and ego_x__{kp} and ego_y__{kp}, its position from the body center along the same two axes. Positive y is 90 degrees counterclockwise from the heading in a y-up frame. On a 3D table the heading is projected on the XY plane and the rotation is about Z; vz__{kp} stays the vertical velocity. The four columns are NaN on a row where either keypoint of the pair is missing or the two coincide in the plane. Unset, none of them is written. |
 
 ### `label-predictions`
 
@@ -209,29 +209,29 @@ Version `0.1` &middot; `mosaic.behavior.feature_library.label_predictions.LabelP
 
 Read a label kind of predictions onto the rows of one input.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `predictions` | `PredictionsLabelsSource` | _constructed_ |  | The label kind of predictions read onto the rows, predictions unless set, resolved from labels/<kind>/index.csv, where a {step: <id>} reference names a convert-labels step and pins the variant it writes. |
-| `missing_predictions` | `"null"` \| `"error"` | `"null"` |  | What an entry without a file of the variant writes: null writes its rows without a prediction, and error fails the entry. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `predictions` | Predictions to read | `PredictionsLabelsSource` | _constructed_ |  | The label kind of predictions read onto the rows, predictions unless set, resolved from labels/<kind>/index.csv, where a {step: <id>} reference names a convert-labels step and pins the variant it writes. |
+| `missing_predictions` | Treatment of entries without predictions | `"null"` \| `"error"` | `"null"` |  | What an entry without a file of the variant writes: null writes its rows without a prediction, and error fails the entry. |
 
 ??? note "`LabelRevisionRef`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `key` | `string` | _required_ |  | The revision's key in its label series. |
-    | `origin_uuid` | `string` | `""` |  | The manifest uuid of the dataset the revision was saved in. Needed only when two datasets' revisions share a key; empty matches the one that has it. |
-    | `revision` | `integer` \| `None` | `null` |  | Which revision to read. Left unset, the latest one indexed when the run is named. The number selects and is recorded; only the content it resolves to enters the run identifier. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `key` | Key to read | `string` | _required_ |  | The revision's key in its label series. |
+    | `origin_uuid` | Source dataset identifier | `string` | `""` |  | The manifest uuid of the dataset the revision was saved in. Needed only when two datasets' revisions share a key; empty matches the one that has it. |
+    | `revision` | Revision number | `integer` \| `None` | `null` |  | Which revision to read. Left unset, the latest one indexed when the run is named. The number selects and is recorded; only the content it resolves to enters the run identifier. |
 
 ??? note "`PredictionsLabelsSource`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `kind` | `string` | `"predictions"` | min length `1` | Which labels/<kind> subdirectory the predictions resolve to. Defaults to predictions; another kind resolves the same way, through labels/<kind>/index.csv. |
-    | `remap` | `object` \| `None` | `null` |  | Maps a class id of the label file to the id every reader sees, as {file_id: id}. |
-    | `mask` | list of `integer` \| `None` | `null` |  | Class ids whose frames are unlabeled, so no step trains on or scores them. |
-    | `behavior` | `string` \| `None` | `null` |  | label-predictions reads no behavior and refuses one. Leave it unset. |
-    | `revisions` | list of `LabelRevisionRef` \| `None` | `null` |  | Revisions of the behavior label series to read in place of labels/<kind>, by scoring key. Each is read at its own revision, else at the revision the plan records for its key, else the latest one indexed. Needs a feature that declares the behavior root. |
-    | `categories` | list of `integer` \| `None` | `null` |  | The interval categories of the revisions that the reader learns, by API id. Unset reads every interval category. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `kind` | Label kind | `string` | `"predictions"` | min length `1` | Which labels/<kind> subdirectory the predictions resolve to. Defaults to predictions; another kind resolves the same way, through labels/<kind>/index.csv. |
+    | `remap` | Class ID replacements | `object` \| `None` | `null` |  | Maps a class id of the label file to the id every reader sees, as {file_id: id}. |
+    | `mask` | Classes treated as unlabeled | list of `integer` \| `None` | `null` |  | Class ids whose frames are unlabeled, so no step trains on or scores them. |
+    | `behavior` | Behavior to read | `string` \| `None` | `null` |  | label-predictions reads no behavior and refuses one. Leave it unset. |
+    | `revisions` | Label revisions to read | list of `LabelRevisionRef` \| `None` | `null` |  | Revisions of the behavior label series to read in place of labels/<kind>, by scoring key. Each is read at its own revision, else at the revision the plan records for its key, else the latest one indexed. Needs a feature that declares the behavior root. |
+    | `categories` | Interval categories to read | list of `integer` \| `None` | `null` |  | The interval categories of the revisions that the reader learns, by API id. Unset reads every interval category. |
 
 ### `local-order-metrics`
 
@@ -239,29 +239,29 @@ Version `0.1` &middot; `mosaic.behavior.feature_library.local_order_metrics.Loca
 
 Per-(frame, id) local order parameters (Tunstrom et al. 2013, Fig 7B/D).
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `radius` | `number` | _required_ | > `0` | The neighborhood radius, in the unit radius_units selects. mosaic tracks record no physical scale, and this field has no default. |
-| `radius_units` | `"position"` \| `"body_scale"` | `"position"` |  | How radius is interpreted. Known values are position and body_scale. position reads radius directly in X/Y units. body_scale multiplies it by the sequence's mean body-scale output, the median pairwise distance among an individual's finite keypoints rather than a fixed body length. |
-| `body_scale` | `BodyScaleResult` \| `None` | `null` |  | Reference to the upstream body-scale run. Required when radius_units is body_scale, and left unset when radius_units is position so no dependency is resolved. |
-| `heading_source` | `"auto"` \| `"orientation"` \| `"velocity"` | `"auto"` |  | Which signal defines each individual's heading. Known values are auto, orientation and velocity. auto uses the ANGLE column when it contains a finite value, falling back to a velocity-derived heading otherwise. orientation requires a usable ANGLE column and raises otherwise. velocity always derives heading from motion. |
-| `n_shells` | `integer` | `6` | >= `1` | The number of concentric shells the group is divided into about its center of mass. |
-| `n_peripheral` | `integer` | `5` | >= `1` | How many of the most peripheral individuals define the group's outer radius, by their median distance to center. |
-| `min_neighbors` | `integer` | `1` | >= `0` | The minimum number of heading-valid neighbors within the disc for the local order metrics to be finite for that individual. Only neighbors with a usable heading count, excluding one with a valid position alone. Below the minimum, local polarization is NaN instead of a value computed over the focal individual alone. |
-| `subgroup_col` | `string` \| `None` | `null` |  | Confine every disc, centroid, group outer radius and shell to rows sharing this column's value. Unset, one neighborhood spans the whole frame. May not name a metadata or emitted column. |
-| `filter_expr` | `string` \| `None` | `null` |  | A pandas DataFrame.query expression selecting which rows remain. Applied after headings are computed. An excluded row does not change its successor's heading. |
-| `exclude_cols` | list of `string` | _constructed_ |  | Boolean columns whose truthy rows are dropped, applied after headings are computed like filter_expr. A name absent from the input is ignored. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `radius` | Neighborhood radius | `number` | _required_ | > `0` | The neighborhood radius, in the unit radius_units selects. mosaic tracks record no physical scale, and this field has no default. |
+| `radius_units` | Unit of the radius | `"position"` \| `"body_scale"` | `"position"` |  | How radius is interpreted. Known values are position and body_scale. position reads radius directly in X/Y units. body_scale multiplies it by the sequence's mean body-scale output, the median pairwise distance among an individual's finite keypoints rather than a fixed body length. |
+| `body_scale` | Body scale run | `BodyScaleResult` \| `None` | `null` |  | Reference to the upstream body-scale run. Required when radius_units is body_scale, and left unset when radius_units is position so no dependency is resolved. |
+| `heading_source` | Source of heading | `"auto"` \| `"orientation"` \| `"velocity"` | `"auto"` |  | Which signal defines each individual's heading. Known values are auto, orientation and velocity. auto uses the ANGLE column when it contains a finite value, falling back to a velocity-derived heading otherwise. orientation requires a usable ANGLE column and raises otherwise. velocity always derives heading from motion. |
+| `n_shells` | Number of concentric shells | `integer` | `6` | >= `1` | The number of concentric shells the group is divided into about its center of mass. |
+| `n_peripheral` | Number of peripheral individuals | `integer` | `5` | >= `1` | How many of the most peripheral individuals define the group's outer radius, by their median distance to center. |
+| `min_neighbors` | Minimum number of neighbors | `integer` | `1` | >= `0` | The minimum number of heading-valid neighbors within the disc for the local order metrics to be finite for that individual. Only neighbors with a usable heading count, excluding one with a valid position alone. Below the minimum, local polarization is NaN instead of a value computed over the focal individual alone. |
+| `subgroup_col` | Subgroup column | `string` \| `None` | `null` |  | Confine every disc, centroid, group outer radius and shell to rows sharing this column's value. Unset, one neighborhood spans the whole frame. May not name a metadata or emitted column. |
+| `filter_expr` | Row filter expression | `string` \| `None` | `null` |  | A pandas DataFrame.query expression selecting which rows remain. Applied after headings are computed. An excluded row does not change its successor's heading. |
+| `exclude_cols` | Columns flagging excluded rows | list of `string` | _constructed_ |  | Boolean columns whose truthy rows are dropped, applied after headings are computed like filter_expr. A name absent from the input is ignored. |
 
 ??? note "`BodyScaleResult`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `feature` | `string` | `"body-scale"` |  | Feature name whose output to consume. |
-    | `run_id` | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
-    | `execution_id` | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
-    | `cache_hit` | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
-    | `failed_entries` | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
-    | `entries_written` | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `feature` | Source feature | `string` | `"body-scale"` |  | Feature name whose output to consume. |
+    | `run_id` | Source run | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
+    | `execution_id` | Execution attempt ID | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
+    | `cache_hit` | Served from cache | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
+    | `failed_entries` | Entries that failed | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
+    | `entries_written` | Number of entries written | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
 
 ### `movement-filter-interpolate`
 
@@ -309,25 +309,25 @@ Version `0.2` &middot; `mosaic.behavior.feature_library.neighbor_delta_response.
 
 Change in a focal individual's position, heading and speed, by each neighbor.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `x_col` | `string` | `"X"` |  | The x position of the focal and the neighbor, read for the offsets, the frame grid and the windowed delta. |
-| `y_col` | `string` | `"Y"` |  | The y position of the focal and the neighbor, read for the offsets, the frame grid and the windowed delta. |
-| `delta_response` | `boolean` | `true` |  | Write the focal's windowed delta: dx, dy, dt, dangle and dspeed. When False they are not computed, the window no longer limits the rows, and a non-default diff_numframes, wrap_angle, divide_dangle_by_frames or scale_dangle_by_fps is refused. |
-| `reference_cols` | list of `string` \| `None` | `null` |  | Two columns [vx, vy], a vector per focal row that sets the frame of neighbor_x (along it) and neighbor_y (to its left) in place of the heading. Unset, the frame follows the heading column. A focal row whose vector is zero or missing has no frame, and its rows are left out. |
-| `response_cols` | list of `string` \| `None` | `null` |  | Two columns [ax, ay] of the focal's own row, projected on the frame as response_par and response_perp. A focal row where either is not finite is left out. |
-| `partner_cols` | list of `string` \| `None` | `null` |  | Two columns [vx, vy] of the neighbor's row in the same frame, projected on the focal's frame as partner_par and partner_perp, with their norm as partner_norm. They are NaN where the neighbor has no value. With time_shuffle they move with the neighbor's position. |
-| `neighbor_columns` | list of `string` | _constructed_ |  | Numeric columns written for the focal as <column>, from its own row, and for the neighbor as neighbor_<column>, from its row in the same frame. Both are float64, and neighbor_<column> is NaN where the neighbor has no value. With time_shuffle the neighbor's values move with its position. A column whose output name the feature already writes is refused. |
-| `speed_col` | `string` | `"SPEED"` |  | The focal individual's speed column. Falls back to speed when absent. |
-| `focal_col` | `string` | `"Focal_fish"` |  | The column flagging a focal individual. Passed through for the focal and looked up for the neighbor as neighbor_focal when present, the category columns nn-delta-bins splits by. |
-| `diff_numframes` | `integer` | `4` | >= `1` | How far ahead the response delta is measured. [frames] |
-| `max_neighbor_rank` | `integer` \| `None` | `null` |  | Keep only the neighbors this close in rank, 1 being the nearest in that frame. 1 reproduces the nearest-neighbor pairing of nn-delta-response. Unset, every neighbor. |
-| `wrap_angle` | `boolean` | `true` |  | Wrap the heading difference to [-pi, pi]. When False, the raw difference is kept. |
-| `divide_dangle_by_frames` | `boolean` | `true` |  | Divide the heading change by the number of frames it spans. When False, the raw windowed difference is kept. |
-| `scale_dangle_by_fps` | `boolean` | `true` |  | Multiply the heading change by the window's own frame rate, its frames over the seconds between its two rows (the time column). Together with divide_dangle_by_frames this gives radians per second, whatever frames the track dropped. |
-| `time_shuffle` | `boolean` | `false` |  | Shift each neighbor's trajectory in time, circularly over the sequence and by its own random offset, before placing it in the focal's frame: the chance-level control of a neighbor map. The focal's own movement is not shifted. |
-| `shuffle_seed` | `integer` | `0` |  | Seed of the shuffle offsets, combined with the group and sequence so that each sequence draws its own offsets and every run draws the same. |
-| `shuffle_min_shift` | `integer` | `300` | >= `1` | The smallest time shift of a shuffled neighbor, in either direction. A sequence spanning no more than twice this shift refuses to shuffle. [frames] |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `x_col` | X position column | `string` | `"X"` |  | The x position of the focal and the neighbor, read for the offsets, the frame grid and the windowed delta. |
+| `y_col` | Y position column | `string` | `"Y"` |  | The y position of the focal and the neighbor, read for the offsets, the frame grid and the windowed delta. |
+| `delta_response` | Write focal movement change | `boolean` | `true` |  | Write the focal's windowed delta: dx, dy, dt, dangle and dspeed. When False they are not computed, the window no longer limits the rows, and a non-default diff_numframes, wrap_angle, divide_dangle_by_frames or scale_dangle_by_fps is refused. |
+| `reference_cols` | Reference vector columns | list of `string` \| `None` | `null` |  | Two columns [vx, vy], a vector per focal row that sets the frame of neighbor_x (along it) and neighbor_y (to its left) in place of the heading. Unset, the frame follows the heading column. A focal row whose vector is zero or missing has no frame, and its rows are left out. |
+| `response_cols` | Focal response vector columns | list of `string` \| `None` | `null` |  | Two columns [ax, ay] of the focal's own row, projected on the frame as response_par and response_perp. A focal row where either is not finite is left out. |
+| `partner_cols` | Neighbor vector columns | list of `string` \| `None` | `null` |  | Two columns [vx, vy] of the neighbor's row in the same frame, projected on the focal's frame as partner_par and partner_perp, with their norm as partner_norm. They are NaN where the neighbor has no value. With time_shuffle they move with the neighbor's position. |
+| `neighbor_columns` | Columns copied for each pair | list of `string` | _constructed_ |  | Numeric columns written for the focal as <column>, from its own row, and for the neighbor as neighbor_<column>, from its row in the same frame. Both are float64, and neighbor_<column> is NaN where the neighbor has no value. With time_shuffle the neighbor's values move with its position. A column whose output name the feature already writes is refused. |
+| `speed_col` | Speed column | `string` | `"SPEED"` |  | The focal individual's speed column. Falls back to speed when absent. |
+| `focal_col` | Focal flag column | `string` | `"Focal_fish"` |  | The column flagging a focal individual. Passed through for the focal and looked up for the neighbor as neighbor_focal when present, the category columns nn-delta-bins splits by. |
+| `diff_numframes` | Response time lag | `integer` | `4` | >= `1` | How far ahead the response delta is measured. [frames] |
+| `max_neighbor_rank` | Maximum neighbor rank | `integer` \| `None` | `null` |  | Keep only the neighbors this close in rank, 1 being the nearest in that frame. 1 reproduces the nearest-neighbor pairing of nn-delta-response. Unset, every neighbor. |
+| `wrap_angle` | Wrap turn angle | `boolean` | `true` |  | Wrap the heading difference to [-pi, pi]. When False, the raw difference is kept. |
+| `divide_dangle_by_frames` | Divide turn by frame count | `boolean` | `true` |  | Divide the heading change by the number of frames it spans. When False, the raw windowed difference is kept. |
+| `scale_dangle_by_fps` | Multiply turn by frame rate | `boolean` | `true` |  | Multiply the heading change by the window's own frame rate, its frames over the seconds between its two rows (the time column). Together with divide_dangle_by_frames this gives radians per second, whatever frames the track dropped. |
+| `time_shuffle` | Shift neighbors in time | `boolean` | `false` |  | Shift each neighbor's trajectory in time, circularly over the sequence and by its own random offset, before placing it in the focal's frame: the chance-level control of a neighbor map. The focal's own movement is not shifted. |
+| `shuffle_seed` | Random seed for shuffle | `integer` | `0` |  | Seed of the shuffle offsets, combined with the group and sequence so that each sequence draws its own offsets and every run draws the same. |
+| `shuffle_min_shift` | Minimum time shift | `integer` | `300` | >= `1` | The smallest time shift of a shuffled neighbor, in either direction. A sequence spanning no more than twice this shift refuses to shuffle. [frames] |
 
 ### `nn-delta-response`
 
@@ -335,22 +335,22 @@ Version `0.4` &middot; `mosaic.behavior.feature_library.nn_delta_response.Neares
 
 Change in a focal individual's position, heading and speed, by its nearest neighbor.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `speed_col` | `string` | `"SPEED"` |  | The focal individual's speed column. Falls back to speed when absent. |
-| `nn_id_col` | `string` | `"nn_id"` |  | The nearest neighbor's id column. Falls back to nn_fishID when absent. |
-| `nn_dx_ego_col` | `string` | `"nn_delta_x_ego"` |  | The column that records the neighbor's x offset in the focal's ego frame. |
-| `nn_dy_ego_col` | `string` | `"nn_delta_y_ego"` |  | The column that records the neighbor's y offset in the focal's ego frame. |
-| `nn_dx_world_col` | `string` | `"nn_delta_x"` |  | The column that records the neighbor's x offset in the world frame, rotated into the ego frame when either nn_dx_ego_col or nn_dy_ego_col is absent. |
-| `nn_dy_world_col` | `string` | `"nn_delta_y"` |  | The column that records the neighbor's y offset in the world frame, rotated into the ego frame when either nn_dx_ego_col or nn_dy_ego_col is absent. |
-| `focal_col` | `string` | `"Focal_fish"` |  | The column flagging a focal individual. Used to look up whether each row's nearest neighbor is itself focal, published as neighbor_focal, and passed through to the output when present. |
-| `diff_numframes` | `integer` | `4` | >= `1` | How far ahead the response delta is measured, unless diff_numframes_col overrides it for a row. [frames] |
-| `diff_numframes_col` | `string` \| `None` | `null` |  | The column that records a per-row lag in frames, used instead of diff_numframes wherever it rounds to a finite whole number of frames of at least one. Unset, or naming a column the table does not have, every row uses diff_numframes. Expresses a speed-adjusted delay (tau_i = tau_ref * S_ref / S_group) that one scalar cannot vary per entry. |
-| `emit_backward` | `boolean` | `false` |  | Also emit the backward window: dx_back and dy_back, computed as the position at t minus the position at t-tau. A row with no valid backward window gets NaN instead of being dropped. |
-| `wrap_angle` | `boolean` | `true` |  | Wrap the heading difference to [-pi, pi]. When False, the raw difference is kept. |
-| `divide_dangle_by_frames` | `boolean` | `true` |  | Divide the heading change by the number of frames it spans. When False, the raw windowed difference is kept. |
-| `scale_dangle_by_fps` | `boolean` | `true` |  | Multiply the heading change by the window's own frame rate, its frames over the seconds between its two rows (the time column). Together with divide_dangle_by_frames this gives radians per second, whatever frames the track dropped. |
-| `tag_cols` | list of `string` | _constructed_ |  | Extra columns passed through unchanged on the focal row, and looked up for the neighbor as neighbor_<tag_col> when the column exists on the full table. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `speed_col` | Speed column | `string` | `"SPEED"` |  | The focal individual's speed column. Falls back to speed when absent. |
+| `nn_id_col` | Nearest neighbor ID column | `string` | `"nn_id"` |  | The nearest neighbor's id column. Falls back to nn_fishID when absent. |
+| `nn_dx_ego_col` | Egocentric neighbor X column | `string` | `"nn_delta_x_ego"` |  | The column that records the neighbor's x offset in the focal's ego frame. |
+| `nn_dy_ego_col` | Egocentric neighbor Y column | `string` | `"nn_delta_y_ego"` |  | The column that records the neighbor's y offset in the focal's ego frame. |
+| `nn_dx_world_col` | World-frame neighbor X column | `string` | `"nn_delta_x"` |  | The column that records the neighbor's x offset in the world frame, rotated into the ego frame when either nn_dx_ego_col or nn_dy_ego_col is absent. |
+| `nn_dy_world_col` | World-frame neighbor Y column | `string` | `"nn_delta_y"` |  | The column that records the neighbor's y offset in the world frame, rotated into the ego frame when either nn_dx_ego_col or nn_dy_ego_col is absent. |
+| `focal_col` | Focal flag column | `string` | `"Focal_fish"` |  | The column flagging a focal individual. Used to look up whether each row's nearest neighbor is itself focal, published as neighbor_focal, and passed through to the output when present. |
+| `diff_numframes` | Response time lag | `integer` | `4` | >= `1` | How far ahead the response delta is measured, unless diff_numframes_col overrides it for a row. [frames] |
+| `diff_numframes_col` | Response time lag column | `string` \| `None` | `null` |  | The column that records a per-row lag in frames, used instead of diff_numframes wherever it rounds to a finite whole number of frames of at least one. Unset, or naming a column the table does not have, every row uses diff_numframes. Expresses a speed-adjusted delay (tau_i = tau_ref * S_ref / S_group) that one scalar cannot vary per entry. |
+| `emit_backward` | Write backward movement change | `boolean` | `false` |  | Also emit the backward window: dx_back and dy_back, computed as the position at t minus the position at t-tau. A row with no valid backward window gets NaN instead of being dropped. |
+| `wrap_angle` | Wrap turn angle | `boolean` | `true` |  | Wrap the heading difference to [-pi, pi]. When False, the raw difference is kept. |
+| `divide_dangle_by_frames` | Divide turn by frame count | `boolean` | `true` |  | Divide the heading change by the number of frames it spans. When False, the raw windowed difference is kept. |
+| `scale_dangle_by_fps` | Multiply turn by frame rate | `boolean` | `true` |  | Multiply the heading change by the window's own frame rate, its frames over the seconds between its two rows (the time column). Together with divide_dangle_by_frames this gives radians per second, whatever frames the track dropped. |
+| `tag_cols` | Extra columns to copy | list of `string` | _constructed_ |  | Extra columns passed through unchanged on the focal row, and looked up for the neighbor as neighbor_<tag_col> when the column exists on the full table. |
 
 ### `orientation-rel`
 
@@ -358,22 +358,22 @@ Version `0.3` &middot; `mosaic.behavior.feature_library.orientation_relative.Ori
 
 Orientation-aware relative features between animal pairs, order-agnostic to pose points.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `scale` | `BodyScaleResult` | _constructed_ |  | Reference to the upstream body-scale run whose per-sequence mean scale normalizes distances into scale-free units. Where the dependency does not resolve, each row falls back to the focal individual's median pairwise keypoint distance in that frame. |
-| `nearest_k` | `integer` | `3` | >= `1` | Number of nearest pose-point distances to emit per pair. |
-| `quantiles` | list of `number` | `[0.25, 0.5, 0.75]` |  | Quantiles of the scale-normalized distance from each of the other individual's keypoints to the focal individual's centroid. Rotating into the focal's body frame changes each point's direction but not this distance, which depends only on scale. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `scale` | Body scale run | `BodyScaleResult` | _constructed_ |  | Reference to the upstream body-scale run whose per-sequence mean scale normalizes distances into scale-free units. Where the dependency does not resolve, each row falls back to the focal individual's median pairwise keypoint distance in that frame. |
+| `nearest_k` | Number of nearest distances | `integer` | `3` | >= `1` | Number of nearest pose-point distances to emit per pair. |
+| `quantiles` | Quantiles to compute | list of `number` | `[0.25, 0.5, 0.75]` |  | Quantiles of the scale-normalized distance from each of the other individual's keypoints to the focal individual's centroid. Rotating into the focal's body frame changes each point's direction but not this distance, which depends only on scale. |
 
 ??? note "`BodyScaleResult`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `feature` | `string` | `"body-scale"` |  | Feature name whose output to consume. |
-    | `run_id` | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
-    | `execution_id` | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
-    | `cache_hit` | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
-    | `failed_entries` | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
-    | `entries_written` | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `feature` | Source feature | `string` | `"body-scale"` |  | Feature name whose output to consume. |
+    | `run_id` | Source run | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
+    | `execution_id` | Execution attempt ID | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
+    | `cache_hit` | Served from cache | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
+    | `failed_entries` | Entries that failed | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
+    | `entries_written` | Number of entries written | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
 
 ### `pair-egocentric`
 
@@ -381,40 +381,40 @@ Version `0.3` &middot; `mosaic.behavior.feature_library.pair_egocentric.PairEgoc
 
 Egocentric and kinematic features of every pair, from pose keypoints.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `interpolation` | `InterpolationConfig` | _constructed_ |  | Interpolation settings for missing pose data. |
-| `sampling` | `SamplingConfig` | _constructed_ |  | Smoothing settings. |
-| `pose` | `PoseConfig` | _constructed_ |  | Pose keypoint configuration: indices and column prefixes. |
-| `neck_idx` | `integer` | `3` |  | The keypoint index of the neck, the number in its column name. Paired with tail_base_idx to compute heading. The direction runs from the tail-base to the neck, the direction the animal faces. It must name a selected keypoint, one listed in pose.pose_indices when that is set and one from 0 to pose.pose_n - 1 otherwise. |
-| `tail_base_idx` | `integer` | `6` |  | The keypoint index of the tail base, the number in its column name. Paired with neck_idx to compute heading. The direction runs from the tail-base to the neck, the direction the animal faces. It must name a selected keypoint, one listed in pose.pose_indices when that is set and one from 0 to pose.pose_n - 1 otherwise. |
-| `center_mode` | `"mean"` \| `integer` | `"mean"` |  | How the animal's center point is computed from its pose keypoints. mean averages every selected keypoint. An integer centers the animal on one keypoint, read as neck_idx is: it must name a selected keypoint, one listed in pose.pose_indices when that is set and one from 0 to pose.pose_n - 1 otherwise. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `interpolation` | Gap interpolation settings | `InterpolationConfig` | _constructed_ |  | Interpolation settings for missing pose data. |
+| `sampling` | Smoothing settings | `SamplingConfig` | _constructed_ |  | Smoothing settings. |
+| `pose` | Keypoint settings | `PoseConfig` | _constructed_ |  | Pose keypoint configuration: indices and column prefixes. |
+| `neck_idx` | Neck keypoint index | `integer` | `3` |  | The keypoint index of the neck, the number in its column name. Paired with tail_base_idx to compute heading. The direction runs from the tail-base to the neck, the direction the animal faces. It must name a selected keypoint, one listed in pose.pose_indices when that is set and one from 0 to pose.pose_n - 1 otherwise. |
+| `tail_base_idx` | Tail base keypoint index | `integer` | `6` |  | The keypoint index of the tail base, the number in its column name. Paired with neck_idx to compute heading. The direction runs from the tail-base to the neck, the direction the animal faces. It must name a selected keypoint, one listed in pose.pose_indices when that is set and one from 0 to pose.pose_n - 1 otherwise. |
+| `center_mode` | Center point method | `"mean"` \| `integer` | `"mean"` |  | How the animal's center point is computed from its pose keypoints. mean averages every selected keypoint. An integer centers the animal on one keypoint, read as neck_idx is: it must name a selected keypoint, one listed in pose.pose_indices when that is set and one from 0 to pose.pose_n - 1 otherwise. |
 
 ??? note "`InterpolationConfig`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `linear_interp_limit` | `integer` | `10` | >= `1` | Maximum run of consecutive missing values filled by linear interpolation. [frames] |
-    | `edge_fill_limit` | `integer` | `3` | >= `0` | Maximum run of consecutive missing values forward-filled, then back-filled, after interpolation leaves them unresolved. [frames] |
-    | `max_missing_fraction` | `number` | `0.1` | >= `0.0`, <= `1.0` | Fraction of missing columns above which a row is dropped entirely. |
-    | `keep_untracked_frames` | `boolean` | `false` |  | Keep the frames where one animal of a pair is untracked after cleaning, which a pair feature otherwise drops. A kept frame holds the untracked animal's values interpolated linearly between its tracked frames, and held at its nearest tracked value before the first and after the last. Each animal also gets a 0 or 1 tracked column: 1 where it is tracked and 0 where its values are interpolated. The time of a kept frame is the tracked animal's. A frame where neither animal is tracked has no row. Unset, the frames are dropped and the field leaves the run's identity. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `linear_interp_limit` | Interpolation reach from each side | `integer` | `10` | >= `1` | How far linear interpolation reaches into a gap, a run of missing rows, from each side. A gap of up to twice this length is filled whole. A longer gap is filled this far from each end. A gap at the start or end of a track is filled this far from its one side, with the nearest value. [frames] |
+    | `edge_fill_limit` | Fill reach after interpolation | `integer` | `3` | >= `0` | How many more rows, on each side of what interpolation left missing, take a copy of the adjacent filled value. This applies inside long gaps and at the ends of a track. A value still missing after that, in a row that max_missing_fraction keeps, takes the median of its column over that track. [frames] |
+    | `max_missing_fraction` | Maximum missing fraction per row | `number` | `0.1` | >= `0.0`, <= `1.0` | Fraction of missing columns above which a row is dropped entirely. |
+    | `keep_untracked_frames` | Keep frames missing one individual | `boolean` | `false` |  | Keep the frames where one animal of a pair is untracked after cleaning, which a pair feature otherwise drops. A kept frame holds the untracked animal's values interpolated linearly between its tracked frames, and held at its nearest tracked value before the first and after the last. Each animal also gets a 0 or 1 tracked column: 1 where it is tracked and 0 where its values are interpolated. The time of a kept frame is the tracked animal's. A frame where neither animal is tracked has no row. Unset, the frames are dropped and the field leaves the run's identity. |
 
 ??? note "`PoseConfig`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `pose_n` | `integer` | `7` |  | Total number of pose keypoints per individual, before any subset selection by pose_indices. |
-    | `pose_indices` | list of `integer` \| `None` | `null` |  | The keypoints to use, each the number in its column name. Unset uses the numbers 0 to pose_n - 1. |
-    | `x_prefix` | `string` | `"poseX"` |  | Column name prefix for a keypoint's X coordinate, followed by its index. |
-    | `y_prefix` | `string` | `"poseY"` |  | Column name prefix for a keypoint's Y coordinate, followed by its index. |
-    | `confidence_prefix` | `string` | `"poseP"` |  | Column name prefix for a keypoint's confidence score, followed by its index. |
-    | `keypoint_names` | list of `string` \| `None` | `null` |  | Human-readable name of each keypoint, listed by column number. Its length must equal pose_n when set. Unset, a feature that needs names generates them (kp0, kp1, ...). |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `pose_n` | Number of keypoints | `integer` | `7` |  | Total number of pose keypoints per individual, before any subset selection by pose_indices. |
+    | `pose_indices` | Keypoint indices to use | list of `integer` \| `None` | `null` |  | The keypoints to use, each the number in its column name. Unset uses the numbers 0 to pose_n - 1. |
+    | `x_prefix` | Prefix of X columns | `string` | `"poseX"` |  | Column name prefix for a keypoint's X coordinate, followed by its index. |
+    | `y_prefix` | Prefix of Y columns | `string` | `"poseY"` |  | Column name prefix for a keypoint's Y coordinate, followed by its index. |
+    | `confidence_prefix` | Prefix of confidence columns | `string` | `"poseP"` |  | Column name prefix for a keypoint's confidence score, followed by its index. |
+    | `keypoint_names` | Keypoint names | list of `string` \| `None` | `null` |  | Human-readable name of each keypoint, listed by column number. Its length must equal pose_n when set. Unset, a feature that needs names generates them (kp0, kp1, ...). |
 
 ??? note "`SamplingConfig`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `smooth_win` | `integer` | `0` | >= `0` | Length of the moving-average window applied to smooth position and angle values before feature computation. A value of 1 or less disables smoothing. [frames] |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `smooth_win` | Smoothing window length | `integer` | `0` | >= `0` | Length of the moving-average window applied to smooth position and angle values before feature computation. A value of 1 or less disables smoothing. [frames] |
 
 ### `pair-facing`
 
@@ -439,19 +439,19 @@ Version `0.3` &middot; `mosaic.behavior.feature_library.pair_interaction_filter.
 
 Detect pairwise interaction segments from trajectory data.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `shift_dist` | `number` | `15.0` |  | Distance each individual is shifted forward along its heading before the distance check runs. 0 uses raw positions with no shift. [px] |
-| `max_dist` | `number` | `40.0` |  | The maximum distance between the shifted positions for a pair to count as interacting. [px] |
-| `require_facing` | `boolean` | `true` |  | Require the pair to also face each other, using max_inv_orientation_diff_deg. False filters on distance alone. |
-| `max_inv_orientation_diff_deg` | `number` | `80.0` |  | The maximum inverse-orientation angle for a pair to count as facing. Ignored when require_facing is false. [deg] |
-| `min_run_frames` | `integer` | `250` |  | The minimum length a continuous run meeting the interaction criteria needs to count as a segment. [frames] |
-| `frame_padding` | `integer` | `10` |  | Padding added before and after each detected segment. [frames] |
-| `morphological_structure_size` | `integer` | `25` |  | Length of the structuring element used to close and open the per-frame interaction mask before segment extraction. 0 disables morphological filtering. [frames] |
-| `px_scale` | `number` | `1.0` |  | Scale factor applied to shift_dist and max_dist, for videos recorded at a different pixel resolution. |
-| `use_pixel_coords` | `boolean` | `true` |  | Use pixel-coordinate columns for the distance calculation. With pose_head_index set, reads that pose keypoint (poseX<i>/poseY<i>). Otherwise reads x_pixels/y_pixels where the table has them and X/Y where it does not, without a message, so a table that lacks the pixel columns is measured on X/Y. False always reads X/Y. Ignored while position_columns is set, and refused as False beside it. |
-| `pose_head_index` | `integer` \| `None` | `null` |  | Pose keypoint index used as the position for the distance calculation, together with use_pixel_coords. The index is the number in the keypoint's column name: i reads poseX<i> and poseY<i>, and a table without that pair refuses. Unset, x_pixels/y_pixels or X/Y is read instead. Refused beside position_columns. |
-| `position_columns` | tuple of (`string`, `string`) \| `None` | `null` |  | The two columns, x then y, that give each individual's position for the distance calculation, as ['X#head', 'Y#head'] for the head point that a TRex track keeps beside its body centroid in X/Y. Both columns are read as named: a table that lacks either is refused, with no fallback to X/Y. Unset, the columns follow use_pixel_coords and pose_head_index. Refused beside pose_head_index or use_pixel_coords set False. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `shift_dist` | Forward shift along heading | `number` | `15.0` |  | Distance each individual is shifted forward along its heading before the distance check runs. 0 uses raw positions with no shift. [px] |
+| `max_dist` | Maximum interaction distance | `number` | `40.0` |  | The maximum distance between the shifted positions for a pair to count as interacting. [px] |
+| `require_facing` | Require opposite headings | `boolean` | `true` |  | Also require the two headings to be roughly opposite, within max_inv_orientation_diff_deg. Positions do not enter this test, so it also accepts a back-to-back pair. shift_dist makes the distance check stricter for such a pair. False filters on distance alone. |
+| `max_inv_orientation_diff_deg` | Maximum deviation from opposite headings | `number` | `80.0` |  | A pair passes require_facing when its two headings deviate from opposite by less than this angle. Ignored when require_facing is false. [deg] |
+| `min_run_frames` | Minimum segment length | `integer` | `250` |  | The minimum length a continuous run meeting the interaction criteria needs to count as a segment. [frames] |
+| `frame_padding` | Padding around segments | `integer` | `10` |  | Padding added before and after each detected segment. [frames] |
+| `morphological_structure_size` | Interaction mask smoothing length | `integer` | `25` |  | Length of the structuring element used to close and open the per-frame interaction mask before segment extraction. 0 disables morphological filtering. [frames] |
+| `px_scale` | Pixel distance scale factor | `number` | `1.0` |  | Scale factor applied to shift_dist and max_dist, for videos recorded at a different pixel resolution. |
+| `use_pixel_coords` | Use pixel coordinates | `boolean` | `true` |  | Use pixel-coordinate columns for the distance calculation. With pose_head_index set, reads that pose keypoint (poseX<i>/poseY<i>). Otherwise reads x_pixels/y_pixels where the table has them and X/Y where it does not, without a message, so a table that lacks the pixel columns is measured on X/Y. False always reads X/Y. Ignored while position_columns is set, and refused as False beside it. |
+| `pose_head_index` | Position keypoint index | `integer` \| `None` | `null` |  | Pose keypoint index used as the position for the distance calculation, together with use_pixel_coords. The index is the number in the keypoint's column name: i reads poseX<i> and poseY<i>, and a table without that pair refuses. Unset, x_pixels/y_pixels or X/Y is read instead. Refused beside position_columns. |
+| `position_columns` | X and Y position columns | tuple of (`string`, `string`) \| `None` | `null` |  | The two columns, x then y, that give each individual's position for the distance calculation, as ['X#head', 'Y#head'] for the head point that a TRex track keeps beside its body centroid in X/Y. Both columns are read as named: a table that lacks either is refused, with no fallback to X/Y. Unset, the columns follow use_pixel_coords and pose_head_index. Refused beside pose_head_index or use_pixel_coords set False. |
 
 ### `pair-keypoints`
 
@@ -459,15 +459,15 @@ Version `0.4` &middot; `mosaic.behavior.feature_library.pair_keypoints.PairKeypo
 
 Each partner keypoint's position and velocity in the focal's body frame.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `keypoint_names` | list of `string` \| `None` | `null` |  | A name for each keypoint, listed by the number in the keypoint's column name: the name at position 3 is the keypoint of poseX3 and poseY3. Used in the output column names, and accepted wherever a parameter refers to a keypoint. Its length is one past the highest keypoint number the table carries, so a table numbered from 1 leaves position 0 a placeholder. Unset, keypoint k is labeled kp{k} and is referred to by its index. |
-| `keypoints` | list of (`integer` \| `string`) \| `None` | `null` |  | The partner keypoints to place in the focal's body frame, by index or by name. An index is the number in the keypoint's column name, so 3 is poseX3 and poseY3, and a table without that keypoint refuses. Unset, every keypoint the table carries. An empty list places none, for a run that wants only inter_distances. |
-| `heading` | tuple of (`integer` \| `string`, `integer` \| `string`) | _required_ | min items `2`, max items `2` | The focal's keypoint pair (neck, tail base), by index or by name, that sets each row's body frame: the heading points from tail base to neck, and the body center is their midpoint. Every partner_ column is measured along the heading (x) and along its left-hand normal (y); positive y is 90 degrees counterclockwise from the heading in a y-up frame. A row where either keypoint of the focal's pair is missing, or the two coincide, has no body frame, and its partner_ columns are NaN. |
-| `inter_distances` | list of (tuple of (`integer` \| `string`, `integer` \| `string`)) | _constructed_ |  | Keypoint pairs (a, b), by index or by name, whose separation is reported on every row as inter_dist__{a}__{b}: from the focal's keypoint a to the partner's keypoint b, on the unsmoothed positions. The order matters, so (a, b) and (b, a) are two distances, and (a, a) is the distance between the two animals' keypoint a. |
-| `fps` | `number` \| `None` | `null` |  | The recording's frame rate, which sets the time step of every derivative. Unset, it is measured from the time column as the frame span over the time span, a table whose time column cannot give one is refused, and a table whose steps are uneven is warned about, because the fit reads its rows as evenly spaced. [fps] |
-| `window` | `integer` | `7` | >= `3` | The Savitzky-Golay window length: odd, and larger than polyorder. It is also the longest gap in a keypoint's track that is linearly interpolated before filtering. A longer gap ends the stretch the filter runs over. [frames] |
-| `polyorder` | `integer` | `2` | >= `1` | The order of the polynomial fitted in each window. At least 1, because only the velocity, the fit's first derivative, is taken. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `keypoint_names` | Keypoint names | list of `string` \| `None` | `null` |  | A name for each keypoint, listed by the number in the keypoint's column name: the name at position 3 is the keypoint of poseX3 and poseY3. Used in the output column names, and accepted wherever a parameter refers to a keypoint. Its length is one past the highest keypoint number the table carries, so a table numbered from 1 leaves position 0 a placeholder. Unset, keypoint k is labeled kp{k} and is referred to by its index. |
+| `keypoints` | Keypoints to use | list of (`integer` \| `string`) \| `None` | `null` |  | The partner keypoints to place in the focal's body frame, by index or by name. An index is the number in the keypoint's column name, so 3 is poseX3 and poseY3, and a table without that keypoint refuses. Unset, every keypoint the table carries. An empty list places none, for a run that wants only inter_distances. |
+| `heading` | Heading keypoint pair | tuple of (`integer` \| `string`, `integer` \| `string`) | _required_ | min items `2`, max items `2` | The focal's keypoint pair (neck, tail base), by index or by name, that sets each row's body frame: the heading points from tail base to neck, and the body center is their midpoint. Every partner_ column is measured along the heading (x) and along its left-hand normal (y); positive y is 90 degrees counterclockwise from the heading in a y-up frame. A row where either keypoint of the focal's pair is missing, or the two coincide, has no body frame, and its partner_ columns are NaN. |
+| `inter_distances` | Keypoint pairs between individuals | list of (tuple of (`integer` \| `string`, `integer` \| `string`)) | _constructed_ |  | Keypoint pairs (a, b), by index or by name, whose separation is reported on every row as inter_dist__{a}__{b}: from the focal's keypoint a to the partner's keypoint b, on the unsmoothed positions. The order matters, so (a, b) and (b, a) are two distances, and (a, a) is the distance between the two animals' keypoint a. |
+| `fps` | Frame rate | `number` \| `None` | `null` |  | The recording's frame rate, which sets the time step of every derivative. Unset, it is measured from the time column as the frame span over the time span, a table whose time column cannot give one is refused, and a table whose steps are uneven is warned about, because the fit reads its rows as evenly spaced. [fps] |
+| `window` | Window length | `integer` | `7` | >= `3` | The Savitzky-Golay window length: odd, and larger than polyorder. It is also the longest gap in a keypoint's track that is linearly interpolated before filtering. A longer gap ends the stretch the filter runs over. [frames] |
+| `polyorder` | Polynomial order | `integer` | `2` | >= `1` | The order of the polynomial fitted in each window. At least 1, because only the velocity, the fit's first derivative, is taken. |
 
 ### `pair-posedistance-pca`
 
@@ -475,58 +475,58 @@ Version `0.4` &middot; `mosaic.behavior.feature_library.pairposedistancepca.Pair
 
 Principal components of the pose distances between every pair, per frame.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `interpolation` | `InterpolationConfig` | _constructed_ |  | Interpolation settings for missing pose data. |
-| `pose` | `PoseConfig` | _constructed_ |  | Pose keypoint configuration: indices and column prefixes. |
-| `include_intra_A` | `boolean` | `true` |  | Include the pairwise distances between the focal individual's own keypoints. |
-| `include_intra_B` | `boolean` | `true` |  | Include the pairwise distances between the other individual's own keypoints. |
-| `include_inter` | `boolean` | `true` |  | Include the pairwise distances between the focal individual's keypoints and the other individual's keypoints. |
-| `duplicate_perspective` | `boolean` | `true` |  | Emit each pair twice, once with each individual as id1, the focal one. False emits only the row set with the lower-id individual as id1. |
-| `n_components` | `integer` | `6` |  | The number of principal components the PCA retains. |
-| `dimensions` | `2` \| `3` | `2` |  | The number of axes the distances are measured in. 2 reads poseX{k} and poseY{k}. 3 also reads poseZ{k} of each selected keypoint and measures distances in 3D. 2 refuses a world-frame table and 3 a planar one. |
-| `batch_size` | `integer` | `5000` | > `0` | How many pair-frames are read per batch. duplicate_perspective doubles the rows each IncrementalPCA partial_fit or transform call receives. |
-| `model` | `PairPoseDistancePCAModelArtifact` \| `None` | `null` |  | The model.joblib of a pair-posedistance-pca run to apply, such as a fit step scoped to the training groups. Unset, the feature fits a basis on the entries in its scope. Set, nothing is fitted, the entries in scope leave the run id, and n_components, pose, dimensions, include_intra_A, include_intra_B and include_inter must equal the fit's. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `interpolation` | Gap interpolation settings | `InterpolationConfig` | _constructed_ |  | Interpolation settings for missing pose data. |
+| `pose` | Keypoint settings | `PoseConfig` | _constructed_ |  | Pose keypoint configuration: indices and column prefixes. |
+| `include_intra_A` | Include distances within focal | `boolean` | `true` |  | Include the pairwise distances between the focal individual's own keypoints. |
+| `include_intra_B` | Include distances within partner | `boolean` | `true` |  | Include the pairwise distances between the other individual's own keypoints. |
+| `include_inter` | Include distances between individuals | `boolean` | `true` |  | Include the pairwise distances between the focal individual's keypoints and the other individual's keypoints. |
+| `duplicate_perspective` | Write both pair perspectives | `boolean` | `true` |  | Emit each pair twice, once with each individual as id1, the focal one. False emits only the row set with the lower-id individual as id1. |
+| `n_components` | Number of principal components | `integer` | `6` |  | The number of principal components the PCA retains. |
+| `dimensions` | Number of spatial dimensions | `2` \| `3` | `2` |  | The number of axes the distances are measured in. 2 reads poseX{k} and poseY{k}. 3 also reads poseZ{k} of each selected keypoint and measures distances in 3D. 2 refuses a world-frame table and 3 a planar one. |
+| `batch_size` | Batch size | `integer` | `5000` | > `0` | How many pair-frames are read per batch. duplicate_perspective doubles the rows each IncrementalPCA partial_fit or transform call receives. |
+| `model` | Trained model to use | `PairPoseDistancePCAModelArtifact` \| `None` | `null` |  | The model.joblib of a pair-posedistance-pca run to apply, such as a fit step scoped to the training groups. Unset, the feature fits a basis on the entries in its scope. Set, nothing is fitted, the entries in scope leave the run id, and n_components, pose, dimensions, include_intra_A, include_intra_B and include_inter must equal the fit's. |
 
 ??? note "`InterpolationConfig`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `linear_interp_limit` | `integer` | `10` | >= `1` | Maximum run of consecutive missing values filled by linear interpolation. [frames] |
-    | `edge_fill_limit` | `integer` | `3` | >= `0` | Maximum run of consecutive missing values forward-filled, then back-filled, after interpolation leaves them unresolved. [frames] |
-    | `max_missing_fraction` | `number` | `0.1` | >= `0.0`, <= `1.0` | Fraction of missing columns above which a row is dropped entirely. |
-    | `keep_untracked_frames` | `boolean` | `false` |  | Keep the frames where one animal of a pair is untracked after cleaning, which a pair feature otherwise drops. A kept frame holds the untracked animal's values interpolated linearly between its tracked frames, and held at its nearest tracked value before the first and after the last. Each animal also gets a 0 or 1 tracked column: 1 where it is tracked and 0 where its values are interpolated. The time of a kept frame is the tracked animal's. A frame where neither animal is tracked has no row. Unset, the frames are dropped and the field leaves the run's identity. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `linear_interp_limit` | Interpolation reach from each side | `integer` | `10` | >= `1` | How far linear interpolation reaches into a gap, a run of missing rows, from each side. A gap of up to twice this length is filled whole. A longer gap is filled this far from each end. A gap at the start or end of a track is filled this far from its one side, with the nearest value. [frames] |
+    | `edge_fill_limit` | Fill reach after interpolation | `integer` | `3` | >= `0` | How many more rows, on each side of what interpolation left missing, take a copy of the adjacent filled value. This applies inside long gaps and at the ends of a track. A value still missing after that, in a row that max_missing_fraction keeps, takes the median of its column over that track. [frames] |
+    | `max_missing_fraction` | Maximum missing fraction per row | `number` | `0.1` | >= `0.0`, <= `1.0` | Fraction of missing columns above which a row is dropped entirely. |
+    | `keep_untracked_frames` | Keep frames missing one individual | `boolean` | `false` |  | Keep the frames where one animal of a pair is untracked after cleaning, which a pair feature otherwise drops. A kept frame holds the untracked animal's values interpolated linearly between its tracked frames, and held at its nearest tracked value before the first and after the last. Each animal also gets a 0 or 1 tracked column: 1 where it is tracked and 0 where its values are interpolated. The time of a kept frame is the tracked animal's. A frame where neither animal is tracked has no row. Unset, the frames are dropped and the field leaves the run's identity. |
 
 ??? note "`JoblibLoadSpec`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `kind` | `"joblib"` | `"joblib"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
-    | `key` | `string` \| `None` | `null` |  | Dict key extracted from the loaded object. Unset returns the object as loaded. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `kind` | File format | `"joblib"` | `"joblib"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
+    | `key` | Key to read | `string` \| `None` | `null` |  | Dict key extracted from the loaded object. Unset returns the object as loaded. |
 
 ??? note "`PairPoseDistancePCAModelArtifact`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `feature` | `string` | `"pair-posedistance-pca"` |  | Feature name whose output to consume. |
-    | `run_id` | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
-    | `execution_id` | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
-    | `cache_hit` | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
-    | `failed_entries` | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
-    | `entries_written` | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
-    | `load` | `JoblibLoadSpec` | _constructed_ |  | How to load the matched files. |
-    | `pattern` | `string` | `"model.joblib"` |  | Glob pattern. Auto-derived from load.kind when empty. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `feature` | Source feature | `string` | `"pair-posedistance-pca"` |  | Feature name whose output to consume. |
+    | `run_id` | Source run | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
+    | `execution_id` | Execution attempt ID | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
+    | `cache_hit` | Served from cache | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
+    | `failed_entries` | Entries that failed | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
+    | `entries_written` | Number of entries written | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
+    | `load` | File loading settings | `JoblibLoadSpec` | _constructed_ |  | How to load the matched files. |
+    | `pattern` | File name pattern | `string` | `"model.joblib"` |  | Glob pattern. Auto-derived from load.kind when empty. |
 
 ??? note "`PoseConfig`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `pose_n` | `integer` | `7` |  | Total number of pose keypoints per individual, before any subset selection by pose_indices. |
-    | `pose_indices` | list of `integer` \| `None` | `null` |  | The keypoints to use, each the number in its column name. Unset uses the numbers 0 to pose_n - 1. |
-    | `x_prefix` | `string` | `"poseX"` |  | Column name prefix for a keypoint's X coordinate, followed by its index. |
-    | `y_prefix` | `string` | `"poseY"` |  | Column name prefix for a keypoint's Y coordinate, followed by its index. |
-    | `confidence_prefix` | `string` | `"poseP"` |  | Column name prefix for a keypoint's confidence score, followed by its index. |
-    | `keypoint_names` | list of `string` \| `None` | `null` |  | Human-readable name of each keypoint, listed by column number. Its length must equal pose_n when set. Unset, a feature that needs names generates them (kp0, kp1, ...). |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `pose_n` | Number of keypoints | `integer` | `7` |  | Total number of pose keypoints per individual, before any subset selection by pose_indices. |
+    | `pose_indices` | Keypoint indices to use | list of `integer` \| `None` | `null` |  | The keypoints to use, each the number in its column name. Unset uses the numbers 0 to pose_n - 1. |
+    | `x_prefix` | Prefix of X columns | `string` | `"poseX"` |  | Column name prefix for a keypoint's X coordinate, followed by its index. |
+    | `y_prefix` | Prefix of Y columns | `string` | `"poseY"` |  | Column name prefix for a keypoint's Y coordinate, followed by its index. |
+    | `confidence_prefix` | Prefix of confidence columns | `string` | `"poseP"` |  | Column name prefix for a keypoint's confidence score, followed by its index. |
+    | `keypoint_names` | Keypoint names | list of `string` \| `None` | `null` |  | Human-readable name of each keypoint, listed by column number. Its length must equal pose_n when set. Unset, a feature that needs names generates them (kp0, kp1, ...). |
 
 ### `pair-position`
 
@@ -534,25 +534,25 @@ Version `0.2` &middot; `mosaic.behavior.feature_library.pair_position.PairPositi
 
 Egocentric and kinematic features of every pair, from position and heading.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `interpolation` | `InterpolationConfig` | _constructed_ |  | Interpolation settings for missing position data. |
-| `sampling` | `SamplingConfig` | _constructed_ |  | Smoothing settings. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `interpolation` | Gap interpolation settings | `InterpolationConfig` | _constructed_ |  | Interpolation settings for missing position data. |
+| `sampling` | Smoothing settings | `SamplingConfig` | _constructed_ |  | Smoothing settings. |
 
 ??? note "`InterpolationConfig`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `linear_interp_limit` | `integer` | `10` | >= `1` | Maximum run of consecutive missing values filled by linear interpolation. [frames] |
-    | `edge_fill_limit` | `integer` | `3` | >= `0` | Maximum run of consecutive missing values forward-filled, then back-filled, after interpolation leaves them unresolved. [frames] |
-    | `max_missing_fraction` | `number` | `0.1` | >= `0.0`, <= `1.0` | Fraction of missing columns above which a row is dropped entirely. |
-    | `keep_untracked_frames` | `boolean` | `false` |  | Keep the frames where one animal of a pair is untracked after cleaning, which a pair feature otherwise drops. A kept frame holds the untracked animal's values interpolated linearly between its tracked frames, and held at its nearest tracked value before the first and after the last. Each animal also gets a 0 or 1 tracked column: 1 where it is tracked and 0 where its values are interpolated. The time of a kept frame is the tracked animal's. A frame where neither animal is tracked has no row. Unset, the frames are dropped and the field leaves the run's identity. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `linear_interp_limit` | Interpolation reach from each side | `integer` | `10` | >= `1` | How far linear interpolation reaches into a gap, a run of missing rows, from each side. A gap of up to twice this length is filled whole. A longer gap is filled this far from each end. A gap at the start or end of a track is filled this far from its one side, with the nearest value. [frames] |
+    | `edge_fill_limit` | Fill reach after interpolation | `integer` | `3` | >= `0` | How many more rows, on each side of what interpolation left missing, take a copy of the adjacent filled value. This applies inside long gaps and at the ends of a track. A value still missing after that, in a row that max_missing_fraction keeps, takes the median of its column over that track. [frames] |
+    | `max_missing_fraction` | Maximum missing fraction per row | `number` | `0.1` | >= `0.0`, <= `1.0` | Fraction of missing columns above which a row is dropped entirely. |
+    | `keep_untracked_frames` | Keep frames missing one individual | `boolean` | `false` |  | Keep the frames where one animal of a pair is untracked after cleaning, which a pair feature otherwise drops. A kept frame holds the untracked animal's values interpolated linearly between its tracked frames, and held at its nearest tracked value before the first and after the last. Each animal also gets a 0 or 1 tracked column: 1 where it is tracked and 0 where its values are interpolated. The time of a kept frame is the tracked animal's. A frame where neither animal is tracked has no row. Unset, the frames are dropped and the field leaves the run's identity. |
 
 ??? note "`SamplingConfig`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `smooth_win` | `integer` | `0` | >= `0` | Length of the moving-average window applied to smooth position and angle values before feature computation. A value of 1 or less disables smoothing. [frames] |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `smooth_win` | Smoothing window length | `integer` | `0` | >= `0` | Length of the moving-average window applied to smooth position and angle values before feature computation. A value of 1 or less disables smoothing. [frames] |
 
 ### `pair-wavelet`
 
@@ -560,18 +560,18 @@ Version `0.4` &middot; `mosaic.behavior.feature_library.pair_wavelet.PairWavelet
 
 CWT spectrograms of numeric columns of pair rows. The columns are those ``cols`` names, else the ``pc_prefix`` columns, else every numeric feature column. It is the spectral stage of a behavioral map that follows the approach of Berman et al. (2014), MotionMapper.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `f_min` | `number` | `0.2` | > `0` | Minimum frequency of the CWT frequency band. [Hz] |
-| `f_max` | `number` | `5.0` | > `0` | Maximum frequency of the CWT frequency band. [Hz] |
-| `n_freq` | `integer` | `25` | > `0` | Number of frequency bins, dyadically spaced between f_min and f_max. |
-| `wavelet` | `string` | `"cmor1.5-1.0"` |  | Name of the PyWavelets continuous wavelet used for the CWT. It applies under method pywt only. |
-| `log_floor` | `number` | `-3.0` |  | Minimum value the log-power spectrogram is clamped to, or the log amplitude under method motionmapper. |
-| `pc_prefix` | `string` | `"PC"` |  | Column-name prefix used to auto-detect principal-component input columns, for example PC0 and PC1. |
-| `cols` | list of `string` \| `None` | `null` |  | Explicit input column names for the CWT. Unset, columns are auto-detected via pc_prefix, falling back to every numeric feature column when none match. |
-| `method` | `"pywt"` \| `"motionmapper"` | `"pywt"` |  | The transform. pywt is the PyWavelets wavelet named by wavelet, with its float32 log power. motionmapper is the Morlet wavelet of Berman et al. 2014 with omega0, its normalized amplitude by FFT convolution padded as edge says, and the float64 log amplitude. |
-| `omega0` | `number` \| `None` | `null` |  | Central angular frequency of the Morlet wavelet. Required with method motionmapper and only then. Berman et al. 2014 use 5. |
-| `edge` | `"zero"` \| `"reflect"` | `"zero"` |  | How motionmapper pads each series at its two ends before the convolution. zero pads with zeros, the linear convolution of a finite series (Berman et al. 2014, eq. C1). reflect mirrors the series about its end samples (numpy.pad mode reflect). The rule changes only rows within about eight scales of an end. Applies under method motionmapper only. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `f_min` | Minimum frequency | `number` | `0.2` | > `0` | Minimum frequency of the CWT frequency band. [Hz] |
+| `f_max` | Maximum frequency | `number` | `5.0` | > `0` | Maximum frequency of the CWT frequency band. [Hz] |
+| `n_freq` | Number of frequency bins | `integer` | `25` | > `0` | Number of frequency bins, dyadically spaced between f_min and f_max. |
+| `wavelet` | PyWavelets wavelet name | `string` | `"cmor1.5-1.0"` |  | Name of the PyWavelets continuous wavelet used for the CWT. It applies under method pywt only. |
+| `log_floor` | Minimum log value | `number` | `-3.0` |  | Minimum value the log-power spectrogram is clamped to, or the log amplitude under method motionmapper. |
+| `pc_prefix` | Prefix of principal component columns | `string` | `"PC"` |  | Column-name prefix used to auto-detect principal-component input columns, for example PC0 and PC1. |
+| `cols` | Columns to use | list of `string` \| `None` | `null` |  | Explicit input column names for the CWT. Unset, columns are auto-detected via pc_prefix, falling back to every numeric feature column when none match. |
+| `method` | Wavelet transform method | `"pywt"` \| `"motionmapper"` | `"pywt"` |  | The transform. pywt is the PyWavelets wavelet named by wavelet, with its float32 log power. motionmapper is the Morlet wavelet of Berman et al. 2014 with omega0, its normalized amplitude by FFT convolution padded as edge says, and the float64 log amplitude. |
+| `omega0` | Morlet central angular frequency | `number` \| `None` | `null` |  | Central angular frequency of the Morlet wavelet. Required with method motionmapper and only then. Berman et al. 2014 use 5. |
+| `edge` | Edge padding method | `"zero"` \| `"reflect"` | `"zero"` |  | How motionmapper pads each series at its two ends before the convolution. zero pads with zeros, the linear convolution of a finite series (Berman et al. 2014, eq. C1). reflect mirrors the series about its end samples (numpy.pad mode reflect). The rule changes only rows within about eight scales of an end. Applies under method motionmapper only. |
 
 ### `pair-world`
 
@@ -579,12 +579,12 @@ Version `0.4` &middot; `mosaic.behavior.feature_library.pair_world.PairWorld` &m
 
 Per-frame geometry of every pair of individuals, in the world frame.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `front` | `integer` \| `string` | _required_ |  | The keypoint at the front of the heading, by index or by name, such as the head. An index is the number in the keypoint's column name, so 3 is poseX3 and poseY3. The focal's heading is front minus rear. |
-| `rear` | `integer` \| `string` | _required_ |  | The keypoint at the rear of the heading, by index or by name, such as the pectoral point. An index is the number in the keypoint's column name, so 3 is poseX3 and poseY3. It must differ from front. |
-| `position` | `integer` \| `string` \| `None` | `null` |  | The keypoint each individual's position is read from, by index or by name. An index is the number in the keypoint's column name, so 3 is poseX3 and poseY3. Unset, the body center X/Y/Z. |
-| `keypoint_names` | list of `string` \| `None` | `null` |  | A name for each keypoint, listed by the number in the keypoint's column name, so that front, rear and position may name keypoints rather than number them. Its length is one past the highest keypoint number the table carries. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `front` | Front keypoint | `integer` \| `string` | _required_ |  | The keypoint at the front of the heading, by index or by name, such as the head. An index is the number in the keypoint's column name, so 3 is poseX3 and poseY3. The focal's heading is front minus rear. |
+| `rear` | Rear keypoint | `integer` \| `string` | _required_ |  | The keypoint at the rear of the heading, by index or by name, such as the pectoral point. An index is the number in the keypoint's column name, so 3 is poseX3 and poseY3. It must differ from front. |
+| `position` | Position keypoint | `integer` \| `string` \| `None` | `null` |  | The keypoint each individual's position is read from, by index or by name. An index is the number in the keypoint's column name, so 3 is poseX3 and poseY3. Unset, the body center X/Y/Z. |
+| `keypoint_names` | Keypoint names | list of `string` \| `None` | `null` |  | A name for each keypoint, listed by the number in the keypoint's column name, so that front, rear and position may name keypoints rather than number them. Its length is one past the highest keypoint number the table carries. |
 
 ### `pose-egocentric`
 
@@ -592,16 +592,16 @@ Version `0.2` &middot; `mosaic.behavior.feature_library.pose_egocentric.PoseEgoc
 
 Per-frame keypoints in each individual's own body frame.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `origin` | list of (`integer` \| `string`) | _required_ | min items `1` | The keypoints whose mean is the body frame's origin, by index or by name, such as both hips. Every one must be present on a row for the origin to be defined there: a mean of whichever happen to be detected moves the origin from row to row, and that movement would read as a change of posture. |
-| `lateral` | tuple of (`integer` \| `string`, `integer` \| `string`) \| `None` | `null` |  | The (left, right) keypoint pair, by index or by name. The horizontal part of left minus right is the subject's left, the body frame's +Y, and forward is +Y cross up. Left and right are the subject's own, not the camera's. Over a 2D table, left is the side that is up on screen when the body faces screen right, so in a mirrored view (a camera below the arena, or a flipped image) forward points backward. Set exactly one of lateral and heading. |
-| `heading` | tuple of (`integer` \| `string`, `integer` \| `string`) \| `None` | `null` |  | The (front, rear) keypoint pair, by index or by name, such as head and tail base on a midline skeleton. The horizontal part of front minus rear is forward, the body frame's +X, and the subject's left is up cross +X. Over a 2D table, left is the side that is up on screen when the body faces screen right, so in a mirrored view (a camera below the arena, or a flipped image) ego_y is the subject's right. Set exactly one of lateral and heading. |
-| `keypoint_names` | list of `string` \| `None` | `null` |  | A name for each keypoint, listed by the number in the keypoint's column name, so that origin, lateral, heading, keypoints and scale_by may name keypoints rather than number them. Its length is one past the highest keypoint number the table carries. Output columns are numbered by the keypoint's column number whether or not names are given. |
-| `keypoints` | list of (`integer` \| `string`) \| `None` | `null` |  | Which keypoints to express in the body frame and emit, by index or by name. An index is the number in the keypoint's column name, and keypoint k is emitted as ego_x{k}, ego_y{k} and, over a 3D table, ego_z{k}. Unset, every keypoint the table carries. |
-| `scale_by` | tuple of (list of (`integer` \| `string`), list of (`integer` \| `string`)) \| `None` | `null` |  | Two keypoint groups, such as the hips and the shoulders. Set, the egocentric coordinates are divided by the median distance between the two groups' centroids, taken per individual and per sequence, so that posture compares across body sizes. Unset, they stay in the table's length unit. |
-| `max_gap` | `integer` | `0` | >= `0` | The longest run of undefined values filled by linear interpolation, per individual and per output column, after the body frame is computed. A longer run stays undefined throughout, and a run at either end of an individual's track is never filled. 0 fills nothing. arhmm replaces an undefined value with zero, which it then fits as a pose, so a run meant for it usually wants this set. [frames] |
-| `context` | `boolean` | `false` |  | Also emit body_yaw and origin_x/y, and origin_z over a 3D table: where the body frame sits and which way it faces. body_yaw turns from stored +x toward stored +y: counterclockwise seen from above over a 3D table, clockwise on screen over a 2D one. They are context, not posture, and a model fitted on every numeric column (arhmm, the template features) would fit them as posture; body_yaw jumps by 2 pi where it wraps. Off by default for that reason. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `origin` | Origin keypoints | list of (`integer` \| `string`) | _required_ | min items `1` | The keypoints whose mean is the body frame's origin, by index or by name, such as both hips. Every one must be present on a row for the origin to be defined there: a mean of whichever happen to be detected moves the origin from row to row, and that movement would read as a change of posture. |
+| `lateral` | Left-right keypoint pair | tuple of (`integer` \| `string`, `integer` \| `string`) \| `None` | `null` |  | The (left, right) keypoint pair, by index or by name. The horizontal part of left minus right is the subject's left, the body frame's +Y, and forward is +Y cross up. Left and right are the subject's own, not the camera's. Over a 2D table, left is the side that is up on screen when the body faces screen right, so in a mirrored view (a camera below the arena, or a flipped image) forward points backward. Set exactly one of lateral and heading. |
+| `heading` | Heading keypoint pair | tuple of (`integer` \| `string`, `integer` \| `string`) \| `None` | `null` |  | The (front, rear) keypoint pair, by index or by name, such as head and tail base on a midline skeleton. The horizontal part of front minus rear is forward, the body frame's +X, and the subject's left is up cross +X. Over a 2D table, left is the side that is up on screen when the body faces screen right, so in a mirrored view (a camera below the arena, or a flipped image) ego_y is the subject's right. Set exactly one of lateral and heading. |
+| `keypoint_names` | Keypoint names | list of `string` \| `None` | `null` |  | A name for each keypoint, listed by the number in the keypoint's column name, so that origin, lateral, heading, keypoints and scale_by may name keypoints rather than number them. Its length is one past the highest keypoint number the table carries. Output columns are numbered by the keypoint's column number whether or not names are given. |
+| `keypoints` | Keypoints to use | list of (`integer` \| `string`) \| `None` | `null` |  | Which keypoints to express in the body frame and emit, by index or by name. An index is the number in the keypoint's column name, and keypoint k is emitted as ego_x{k}, ego_y{k} and, over a 3D table, ego_z{k}. Unset, every keypoint the table carries. |
+| `scale_by` | Keypoint groups for scaling | tuple of (list of (`integer` \| `string`), list of (`integer` \| `string`)) \| `None` | `null` |  | Two keypoint groups, such as the hips and the shoulders. Set, the egocentric coordinates are divided by the median distance between the two groups' centroids, taken per individual and per sequence, so that posture compares across body sizes. Unset, they stay in the table's length unit. |
+| `max_gap` | Maximum gap length | `integer` | `0` | >= `0` | The longest run of undefined values filled by linear interpolation, per individual and per output column, after the body frame is computed. A longer run stays undefined throughout, and a run at either end of an individual's track is never filled. 0 fills nothing. arhmm replaces an undefined value with zero, which it then fits as a pose, so a run meant for it usually wants this set. [frames] |
+| `context` | Write body position and direction | `boolean` | `false` |  | Also emit body_yaw and origin_x/y, and origin_z over a 3D table: where the body frame sits and which way it faces. body_yaw turns from stored +x toward stored +y: counterclockwise seen from above over a 3D table, clockwise on screen over a 2D one. They are context, not posture, and a model fitted on every numeric column (arhmm, the template features) would fit them as posture; body_yaw jumps by 2 pi where it wraps. Off by default for that reason. |
 
 ### `roi-occupancy`
 
@@ -609,63 +609,63 @@ Version `0.1` &middot; `mosaic.behavior.feature_library.roi_occupancy.RoiOccupan
 
 Per-frame membership of each region of interest, and the distance to it.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `rois` | list of (`string` \| `Roi`) | _constructed_ |  | The regions of interest. A name is a region stored on the row's arena; an object is a region defined here. Each name is unique, and names the in_<name> and dist_<name> columns. Left empty only with center_angle, which then runs alone and writes no region column. |
-| `priority` | list of `string` \| `None` | `null` |  | The order in which roi names a row's region when it lies in several. Lists exactly the names of rois. Unset, the order of rois. |
-| `boundary` | `"arena"` \| `"estimate"` | `"arena"` |  | Where an arena's boundary comes from: its layout's boundary, else its region (arena), or a fit to the positions (estimate). |
-| `estimate_shape` | `"circle"` \| `"rect"` | `"circle"` |  | The shape that boundary estimate fits. Left at circle unless boundary is estimate. |
-| `estimate_quantile` | `number` | `0.0` | >= `0.0`, < `0.5` | The share of positions that the estimate trims at each end of each axis, from 0 up to but excluding 0.5. Left at 0 unless boundary is estimate. |
-| `center_distance` | `boolean` | `false` |  | Write arena_center_dist, the distance in pixels from the boundary's center, and arena_radius_norm, that distance as a fraction of the wall's along the same ray: 0 at the center, 1 on the wall. On a concave polygon a position past a notch reads above 1; use a circle or rect boundary, or regions, where that matters. Without rois, center_angle must also be true. |
-| `center_angle` | `boolean` | `false` |  | Write arena_center_angle, the angle in radians from the center to the position, in [-pi, pi], and arena_center_angle_step, its change since the id's row on the previous frame, wrapped into [-pi, pi] only where the difference falls outside it. A step is NaN on an id's first row, after a missing frame, where either angle is NaN, and on every row of an entry whose ids restart each frame. |
-| `angle_center` | tuple of (`number`, `number`) \| `None` | `null` |  | The point in source pixels, as [x, y], that center_angle measures about. Unset, the center of the row's arena boundary, or of the fitted boundary under boundary estimate. Needs center_angle. When other params read the arena layout, a row of no arena is left out and its angle is NaN. |
-| `x_col` | `string` | `"X"` |  | The column of each row's x position, such as a keypoint's. |
-| `y_col` | `string` | `"Y"` |  | The column of each row's y position, such as a keypoint's. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `rois` | Regions of interest | list of (`string` \| `Roi`) | _constructed_ |  | The regions of interest. A name is a region stored on the row's arena; an object is a region defined here. Each name is unique, and names the in_<name> and dist_<name> columns. Left empty only with center_angle, which then runs alone and writes no region column. |
+| `priority` | Region priority order | list of `string` \| `None` | `null` |  | The order in which roi names a row's region when it lies in several. Lists exactly the names of rois. Unset, the order of rois. |
+| `boundary` | Source of arena boundary | `"arena"` \| `"estimate"` | `"arena"` |  | Where an arena's boundary comes from: its layout's boundary, else its region (arena), or a fit to the positions (estimate). |
+| `estimate_shape` | Estimated boundary shape | `"circle"` \| `"rect"` | `"circle"` |  | The shape that boundary estimate fits. Left at circle unless boundary is estimate. |
+| `estimate_quantile` | Fraction trimmed at each end | `number` | `0.0` | >= `0.0`, < `0.5` | The share of positions that the estimate trims at each end of each axis, from 0 up to but excluding 0.5. Left at 0 unless boundary is estimate. |
+| `center_distance` | Write center distance | `boolean` | `false` |  | Write arena_center_dist, the distance in pixels from the boundary's center, and arena_radius_norm, that distance as a fraction of the wall's along the same ray: 0 at the center, 1 on the wall. On a concave polygon a position past a notch reads above 1; use a circle or rect boundary, or regions, where that matters. Without rois, center_angle must also be true. |
+| `center_angle` | Write center angle | `boolean` | `false` |  | Write arena_center_angle, the angle in radians from the center to the position, in [-pi, pi], and arena_center_angle_step, its change since the id's row on the previous frame, wrapped into [-pi, pi] only where the difference falls outside it. A step is NaN on an id's first row, after a missing frame, where either angle is NaN, and on every row of an entry whose ids restart each frame. |
+| `angle_center` | Angle center point | tuple of (`number`, `number`) \| `None` | `null` |  | The point in source pixels, as [x, y], that center_angle measures about. Unset, the center of the row's arena boundary, or of the fitted boundary under boundary estimate. Needs center_angle. When other params read the arena layout, a row of no arena is left out and its angle is NaN. |
+| `x_col` | X position column | `string` | `"X"` |  | The column of each row's x position, such as a keypoint's. |
+| `y_col` | Y position column | `string` | `"Y"` |  | The column of each row's y position, such as a keypoint's. |
 
 ??? note "`CircleShape`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `kind` | `"circle"` | `"circle"` |  | The shape's kind. |
-    | `cx` | `number` | _required_ |  | The x coordinate of the center. |
-    | `cy` | `number` | _required_ |  | The y coordinate of the center. |
-    | `r` | `number` | _required_ | > `0.0` | The radius, above zero. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `kind` | Shape type | `"circle"` | `"circle"` |  | The shape's kind. |
+    | `cx` | Center x coordinate | `number` | _required_ |  | The x coordinate of the center. |
+    | `cy` | Center y coordinate | `number` | _required_ |  | The y coordinate of the center. |
+    | `r` | Circle radius | `number` | _required_ | > `0.0` | The radius, above zero. |
 
 ??? note "`PolygonShape`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `kind` | `"polygon"` | `"polygon"` |  | The shape's kind. |
-    | `vertices` | list of tuple of (`number`, `number`) | _required_ | min items `3`, max items `256` | The outline's vertices as (x, y) pairs, 3 to 256 of them. The last vertex joins the first. The outline has an area and no two non-adjacent edges touch. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `kind` | Shape type | `"polygon"` | `"polygon"` |  | The shape's kind. |
+    | `vertices` | Polygon vertices | list of tuple of (`number`, `number`) | _required_ | min items `3`, max items `256` | The outline's vertices as (x, y) pairs, 3 to 256 of them. The last vertex joins the first. The outline has an area and no two non-adjacent edges touch. |
 
 ??? note "`RectShape`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `kind` | `"rect"` | `"rect"` |  | The shape's kind. |
-    | `x0` | `number` | _required_ |  | The left edge, below the right edge. |
-    | `y0` | `number` | _required_ |  | The top edge, above the bottom edge. |
-    | `x1` | `number` | _required_ |  | The right edge. |
-    | `y1` | `number` | _required_ |  | The bottom edge. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `kind` | Shape type | `"rect"` | `"rect"` |  | The shape's kind. |
+    | `x0` | Left edge | `number` | _required_ |  | The left edge, below the right edge. |
+    | `y0` | Top edge | `number` | _required_ |  | The top edge, above the bottom edge. |
+    | `x1` | Right edge | `number` | _required_ |  | The right edge. |
+    | `y1` | Bottom edge | `number` | _required_ |  | The bottom edge. |
 
 ??? note "`RingShape`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `kind` | `"ring"` | `"ring"` |  | The shape's kind. |
-    | `cx` | `number` | _required_ |  | The x coordinate of the center. |
-    | `cy` | `number` | _required_ |  | The y coordinate of the center. |
-    | `r_inner` | `number` | _required_ | >= `0.0` | The radius of the hole, below the outer radius. |
-    | `r_outer` | `number` | _required_ | > `0.0` | The radius of the outer edge. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `kind` | Shape type | `"ring"` | `"ring"` |  | The shape's kind. |
+    | `cx` | Center x coordinate | `number` | _required_ |  | The x coordinate of the center. |
+    | `cy` | Center y coordinate | `number` | _required_ |  | The y coordinate of the center. |
+    | `r_inner` | Inner radius | `number` | _required_ | >= `0.0` | The radius of the hole, below the outer radius. |
+    | `r_outer` | Outer radius | `number` | _required_ | > `0.0` | The radius of the outer edge. |
 
 ??? note "`Roi`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `name` | `string` | _required_ | matches `^[a-z][a-z0-9_]{0,31}$` | The region's name, a lowercase identifier of at most 32 characters that is not none. It names the in_<name> and dist_<name> columns and a value of roi. |
-    | `shape` | `CircleShape` \| `RingShape` \| `RectShape` \| `PolygonShape` | _required_ |  | The region's geometry. |
-    | `placement` | `"absolute"` \| `"arena"` | `"absolute"` |  | What the shape's coordinates are measured from: source pixels (absolute) or offsets from an anchor of the arena's boundary, in boundary units (arena). |
-    | `anchor` | `"center"` \| `"top"` \| `"bottom"` \| `"left"` \| `"right"` \| `"top_left"` \| `"top_right"` \| `"bottom_left"` \| `"bottom_right"` | `"center"` |  | The point of the arena's boundary that an arena-placed shape is offset from. Left at center for an absolute shape. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `name` | Name in the output | `string` | _required_ | matches `^[a-z][a-z0-9_]{0,31}$` | The region's name, a lowercase identifier of at most 32 characters that is not none. It names the in_<name> and dist_<name> columns and a value of roi. |
+    | `shape` | Region shape | `CircleShape` \| `RingShape` \| `RectShape` \| `PolygonShape` | _required_ |  | The region's geometry. |
+    | `placement` | Reference for coordinates | `"absolute"` \| `"arena"` | `"absolute"` |  | What the shape's coordinates are measured from: source pixels (absolute) or offsets from an anchor of the arena's boundary, in boundary units (arena). |
+    | `anchor` | Anchor point on arena | `"center"` \| `"top"` \| `"bottom"` \| `"left"` \| `"right"` \| `"top_left"` \| `"top_right"` \| `"bottom_left"` \| `"bottom_right"` | `"center"` |  | The point of the arena's boundary that an arena-placed shape is offset from. Left at center for an absolute shape. |
 
 ### `scale-to-bl`
 
@@ -673,24 +673,24 @@ Version `0.2` &middot; `mosaic.behavior.feature_library.scale_to_bl.ScaleToBodyL
 
 Convert every length-bearing column into body lengths.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `length` | `number` \| `None` | `null` |  | The body length to divide by, in the units of the input positions. A value that is not positive raises. Unset, the length is read from the body-length run that body_length references. |
-| `body_length` | `BodyLengthResult` \| `None` | `null` |  | Reference to the upstream body-length run. The sequence's length is the median, over its individuals, of their body_length. Read when length is unset. |
-| `mode` | `"derive"` \| `"convert"` | `"derive"` |  | derive emits only the scaled columns, each under its own name plus suffix, alongside the metadata. convert returns the whole table with every length column converted in place, under its own name. |
-| `suffix` | `string` | `"_bl"` |  | Appended to each scaled column's name in derive mode. Names nothing in convert mode, which refuses a non-default value. |
-| `columns` | list of `string` \| `None` | `null` |  | Replace the length-bearing classifier with exactly these columns, scaling every one whether or not it is length-bearing. A name absent from the table raises. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `length` | Body length | `number` \| `None` | `null` |  | The body length to divide by, in the units of the input positions. A value that is not positive raises. Unset, the length is read from the body-length run that body_length references. |
+| `body_length` | Body length run | `BodyLengthResult` \| `None` | `null` |  | Reference to the upstream body-length run. The sequence's length is the median, over its individuals, of their body_length. Read when length is unset. |
+| `mode` | Output table type | `"derive"` \| `"convert"` | `"derive"` |  | derive emits only the scaled columns, each under its own name plus suffix, alongside the metadata. convert returns the whole table with every length column converted in place, under its own name. |
+| `suffix` | Suffix for scaled columns | `string` | `"_bl"` |  | Appended to each scaled column's name in derive mode. Names nothing in convert mode, which refuses a non-default value. |
+| `columns` | Columns to use | list of `string` \| `None` | `null` |  | Replace the length-bearing classifier with exactly these columns, scaling every one whether or not it is length-bearing. A name absent from the table raises. |
 
 ??? note "`BodyLengthResult`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `feature` | `string` | `"body-length"` |  | Feature name whose output to consume. |
-    | `run_id` | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
-    | `execution_id` | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
-    | `cache_hit` | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
-    | `failed_entries` | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
-    | `entries_written` | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `feature` | Source feature | `string` | `"body-length"` |  | Feature name whose output to consume. |
+    | `run_id` | Source run | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
+    | `execution_id` | Execution attempt ID | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
+    | `cache_hit` | Served from cache | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
+    | `failed_entries` | Entries that failed | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
+    | `entries_written` | Number of entries written | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
 
 ### `scale-to-cm`
 
@@ -711,38 +711,38 @@ Version `0.1` &middot; `mosaic.behavior.feature_library.smooth_probabilities.Smo
 
 Smooth a classifier's class probabilities along consecutive frames.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `method` | `"gaussian"` \| `"median"` \| `"none"` | `"gaussian"` |  | How each class probability is smoothed along consecutive frames: gaussian convolves it with a Gaussian of sigma frames, median takes the median of window frames, and none leaves it as it is. |
-| `sigma` | `number` | `2.0` | > `0.0` | The standard deviation, in frames, of the Gaussian that method gaussian smooths with. |
-| `window` | `integer` | `5` | >= `3` | The odd number of frames whose median method median takes, at least 3. |
-| `min_bout_frames` | `integer` | `1` | >= `1` | The fewest frames a run of one predicted class keeps, a shorter run taking the class of the neighbor run whose class has the higher mean probability over it; 1 merges nothing. |
-| `decision_threshold` | `number` \| `object` \| `ThresholdsArtifact` \| `None` | `null` |  | Unset, the predicted class is the class with the highest probability. A float applies one probability threshold to every class, and a mapping from class to threshold applies a per-class one. A probability under its class's threshold counts as 0, so a mapping that omits a class gives that class threshold 0, which it always clears. Any row where no class clears its threshold is assigned default_class. To predict the positive class of a binary problem from probability t up, give the other class threshold 1.0: {"0": 1.0, "1": t}. {"1": t} alone changes nothing for a t under 0.5, because class 0 still wins wherever its probability is the higher. A {step: <id>} reference names a tune-threshold step and applies the thresholds it saved, which keep default_class out of the competition for a row. Give default_class the value that step has. That step reads a classifier run, so a classifier cannot name its own tuning. |
-| `default_class` | `integer` | _required_ |  | The class assigned to a row where decision_threshold is set and no class clears its threshold. A mapping that omits a class gives it threshold 0, so only a class listed with a threshold above 0 can fail to claim a row. A row with no probabilities takes it too, whether or not decision_threshold is set. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `method` | Smoothing method | `"gaussian"` \| `"median"` \| `"none"` | `"gaussian"` |  | How each class probability is smoothed along consecutive frames: gaussian convolves it with a Gaussian of sigma frames, median takes the median of window frames, and none leaves it as it is. |
+| `sigma` | Smoothing standard deviation | `number` | `2.0` | > `0.0` | The standard deviation, in frames, of the Gaussian that method gaussian smooths with. |
+| `window` | Window length | `integer` | `5` | >= `3` | The odd number of frames whose median method median takes, at least 3. |
+| `min_bout_frames` | Minimum bout length | `integer` | `1` | >= `1` | The fewest frames a run of one predicted class keeps, a shorter run taking the class of the neighbor run whose class has the higher mean probability over it; 1 merges nothing. |
+| `decision_threshold` | Class probability threshold | `number` \| `object` \| `ThresholdsArtifact` \| `None` | `null` |  | Unset, the predicted class is the class with the highest probability. A float applies one probability threshold to every class, and a mapping from class to threshold applies a per-class one. A probability under its class's threshold counts as 0, so a mapping that omits a class gives that class threshold 0, which it always clears. Any row where no class clears its threshold is assigned default_class. To predict the positive class of a binary problem from probability t up, give the other class threshold 1.0: {"0": 1.0, "1": t}. {"1": t} alone changes nothing for a t under 0.5, because class 0 still wins wherever its probability is the higher. A {step: <id>} reference names a tune-threshold step and applies the thresholds it saved, which keep default_class out of the competition for a row. Give default_class the value that step has. That step reads a classifier run, so a classifier cannot name its own tuning. |
+| `default_class` | Fallback class | `integer` | _required_ |  | The class assigned to a row where decision_threshold is set and no class clears its threshold. A mapping that omits a class gives it threshold 0, so only a class listed with a threshold above 0 can fail to claim a row. A row with no probabilities takes it too, whether or not decision_threshold is set. |
 
 ??? note "`ParquetLoadSpec`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `kind` | `"parquet"` | `"parquet"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
-    | `transpose` | `boolean` | `false` |  | Transpose the loaded table after column filtering. |
-    | `columns` | list of `string` \| `None` | `null` |  | Column names read from the file. Unset reads every column, and numeric_only then filters the result. |
-    | `drop_columns` | list of `string` \| `None` | `null` |  | Column names dropped after loading. A name absent from the file is ignored. |
-    | `numeric_only` | `boolean` | `true` |  | Keep only numeric-dtype columns. Ignored when columns is set. |
-    | `frame_column` | `string` \| `None` | `null` |  | Column that becomes the table's index, read even when columns does not list it. It leaves the table's values before drop_columns, numeric_only and transpose apply. A file without it is refused. Unset keeps the table's own index. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `kind` | File format | `"parquet"` | `"parquet"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
+    | `transpose` | Swap rows and columns | `boolean` | `false` |  | Transpose the loaded table after column filtering. |
+    | `columns` | Columns to use | list of `string` \| `None` | `null` |  | Column names read from the file. Unset reads every column, and numeric_only then filters the result. |
+    | `drop_columns` | Columns to drop | list of `string` \| `None` | `null` |  | Column names dropped after loading. A name absent from the file is ignored. |
+    | `numeric_only` | Keep only numeric columns | `boolean` | `true` |  | Keep only numeric-dtype columns. Ignored when columns is set. |
+    | `frame_column` | Column used as index | `string` \| `None` | `null` |  | Column that becomes the table's index, read even when columns does not list it. It leaves the table's values before drop_columns, numeric_only and transpose apply. A file without it is refused. Unset keeps the table's own index. |
 
 ??? note "`ThresholdsArtifact`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `feature` | `string` | `"tune-threshold"` |  | Feature name whose output to consume. |
-    | `run_id` | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
-    | `execution_id` | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
-    | `cache_hit` | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
-    | `failed_entries` | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
-    | `entries_written` | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
-    | `load` | `ParquetLoadSpec` | _constructed_ |  | How to load the matched files. |
-    | `pattern` | `string` | `"thresholds.parquet"` |  | Glob pattern. Auto-derived from load.kind when empty. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `feature` | Source feature | `string` | `"tune-threshold"` |  | Feature name whose output to consume. |
+    | `run_id` | Source run | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
+    | `execution_id` | Execution attempt ID | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
+    | `cache_hit` | Served from cache | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
+    | `failed_entries` | Entries that failed | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
+    | `entries_written` | Number of entries written | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
+    | `load` | File loading settings | `ParquetLoadSpec` | _constructed_ |  | How to load the matched files. |
+    | `pattern` | File name pattern | `string` | `"thresholds.parquet"` |  | Glob pattern. Auto-derived from load.kind when empty. |
 
 ### `speed-angvel`
 
@@ -750,12 +750,12 @@ Version `0.3` &middot; `mosaic.behavior.feature_library.speed_angvel.SpeedAngvel
 
 Speed; angular velocity only with an ANGLE column (add one with derive-columns).
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `step_size` | `integer` \| `None` | `null` |  | The additional row step for speed_step and angvel_step, computed beside the one-row difference. Unset, neither column is emitted. angvel_step also needs an ANGLE column in the input. The step is a row lag and its speed divides by the seconds the lag spans, so on a table with uneven time steps the lag spans uneven time and the run warns. [frames] |
-| `smooth_window` | `integer` \| `None` | `null` |  | The window Savitzky-Golay smoothing (polyorder 1) averages speed over to produce speed_smooth. Unset, speed_smooth is not emitted. Smoothing raises when the window is 0 or 1. A series (an individual's rows, cut by segment_col and max_step_s) with fewer rows than the window is smoothed with the largest odd window that fits, and one with fewer than 3 rows keeps its unsmoothed speed. The window counts rows, not seconds, and the filter assumes evenly spaced rows: on a table with uneven time steps it spans uneven time and the run warns. Run resample-tracks first for even spacing, or set max_step_s to cut the series at a long step. [frames] |
-| `segment_col` | `string` \| `None` | `null` |  | The column that cuts each individual's rows into series. A new series starts at every row whose value in this column differs from the individual's previous row, so a value that comes back after another starts a third series. A step, a multi-row step and the smoothing never reach across the start of a series, and a missing value equals another missing value. Unset, a column does not cut the rows. |
-| `max_step_s` | `number` \| `None` | `null` |  | The longest step between consecutive rows that gets a value. A longer step gets no value, and its later row starts a new series. Unset, a step has no longest. [s] |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `step_size` | Row lag for multi-step speed | `integer` \| `None` | `null` |  | The additional row step for speed_step and angvel_step, computed beside the one-row difference. Unset, neither column is emitted. angvel_step also needs an ANGLE column in the input. The step is a row lag and its speed divides by the seconds the lag spans, so on a table with uneven time steps the lag spans uneven time and the run warns. [frames] |
+| `smooth_window` | Speed smoothing window | `integer` \| `None` | `null` |  | The window Savitzky-Golay smoothing (polyorder 1) averages speed over to produce speed_smooth. Unset, speed_smooth is not emitted. Smoothing raises when the window is 0 or 1. A series (an individual's rows, cut by segment_col and max_step_s) with fewer rows than the window is smoothed with the largest odd window that fits, and one with fewer than 3 rows keeps its unsmoothed speed. The window counts rows, not seconds, and the filter assumes evenly spaced rows: on a table with uneven time steps it spans uneven time and the run warns. Run resample-tracks first for even spacing, or set max_step_s to cut the series at a long step. [frames] |
+| `segment_col` | Segment column | `string` \| `None` | `null` |  | The column that cuts each individual's rows into series. A new series starts at every row whose value in this column differs from the individual's previous row, so a value that comes back after another starts a third series. A step, a multi-row step and the smoothing never reach across the start of a series, and a missing value equals another missing value. Unset, a column does not cut the rows. |
+| `max_step_s` | Maximum time step | `number` \| `None` | `null` |  | The longest step between consecutive rows that gets a value. A longer step gets no value, and its later row starts a new series. Unset, a step has no longest. [s] |
 
 ### `temporal-stack`
 
@@ -779,14 +779,14 @@ Build temporal context windows over the series of each individual or pair.
 
 ??? note "`NNResult`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `feature` | `string` | `"nearest-neighbor"` |  | Feature name whose output to consume. |
-    | `run_id` | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
-    | `execution_id` | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
-    | `cache_hit` | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
-    | `failed_entries` | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
-    | `entries_written` | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `feature` | Source feature | `string` | `"nearest-neighbor"` |  | Feature name whose output to consume. |
+    | `run_id` | Source run | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
+    | `execution_id` | Execution attempt ID | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
+    | `cache_hit` | Served from cache | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
+    | `failed_entries` | Entries that failed | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
+    | `entries_written` | Number of entries written | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
 
 ### `track-subsample`
 
@@ -794,27 +794,27 @@ Version `0.5` &middot; `mosaic.behavior.feature_library.track_subsample.TrackSub
 
 Subsample tracks rows for downstream per-row features.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `method` | `"kmeans"` \| `"uniform"` \| `"clips"` | `"kmeans"` |  | How rows are chosen. kmeans clusters the rows (one row per animal and frame) in body-canonical pose space and keeps the row closest to each cluster centroid, so a frame can keep some of its animals and not others. uniform picks frames at constant stride and keeps every row of each. clips picks seeds via kmeans and takes clip_len consecutive frames of the seed's animal from each. kmeans and clips need the pose keypoints and refuse a table without them; uniform reads no pose. |
-| `target_frames` | `integer` | `300` | >= `1` | The target output row count per sequence. For method=kmeans it counts rows, so a table with several animals per frame keeps that many animal rows. For method=clips this is n_clips * clip_len, where the number of clips is target_frames // clip_len, and fewer clips come out when the seeds fall too close for disjoint clips. For method=uniform it counts distinct values of the frame column, not rows: a table with no more of them is returned whole, and every row of a kept value is kept. [frames] |
-| `clip_len` | `integer` | `8` | >= `2` | The clip length, for method=clips. Ignored otherwise. [frames] |
-| `pose` | `PoseConfig` | _constructed_ |  | Pose keypoint configuration: indices and column prefixes. |
-| `front_idx` | `integer` | `0` |  | The keypoint index of the forward landmark, such as the head or snout. The index is the number in the keypoint's column name, so 0 is poseX0 and poseY0, and a table without that pair refuses. kmeans and clips orient each row from rear_idx toward front_idx, and ignore an ANGLE column. Ignored for method=uniform. |
-| `rear_idx` | `integer` | `1` |  | The keypoint index of the rearward landmark, such as the tail base. The index is the number in the keypoint's column name, so 1 is poseX1 and poseY1, and a table without that pair refuses. Ignored for method=uniform. |
-| `seed` | `integer` | `42` |  | The random seed for k-means. |
-| `drop_nan` | `boolean` | `true` |  | Keep rows with a non-finite required column out of the output. The required columns are X, Y and the pose keypoints below pose.pose_n, each where the table has it. kmeans and uniform drop those rows before choosing, and so before returning an input of at most target_frames rows (uniform: frames) whole. clips returns whole, less those rows, only a table in which no animal has clip_len rows. Otherwise it starts a clip only where its clip_len rows of one animal are all finite and on consecutive frames. kmeans and clips refuse a table with no finite row, and clips one with no such start. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `method` | Row selection method | `"kmeans"` \| `"uniform"` \| `"clips"` | `"kmeans"` |  | How rows are chosen. kmeans clusters the rows (one row per animal and frame) in body-canonical pose space and keeps the row closest to each cluster centroid, so a frame can keep some of its animals and not others. uniform picks frames at constant stride and keeps every row of each. clips picks seeds via kmeans and takes clip_len consecutive frames of the seed's animal from each. kmeans and clips need the pose keypoints and refuse a table without them; uniform reads no pose. |
+| `target_frames` | Target output size per sequence | `integer` | `300` | >= `1` | The target output row count per sequence. For method=kmeans it counts rows, so a table with several animals per frame keeps that many animal rows. For method=clips this is n_clips * clip_len, where the number of clips is target_frames // clip_len, and fewer clips come out when the seeds fall too close for disjoint clips. For method=uniform it counts distinct values of the frame column, not rows: a table with no more of them is returned whole, and every row of a kept value is kept. [frames] |
+| `clip_len` | Clip length | `integer` | `8` | >= `2` | The clip length, for method=clips. Ignored otherwise. [frames] |
+| `pose` | Keypoint settings | `PoseConfig` | _constructed_ |  | Pose keypoint configuration: indices and column prefixes. |
+| `front_idx` | Front keypoint index | `integer` | `0` |  | The keypoint index of the forward landmark, such as the head or snout. The index is the number in the keypoint's column name, so 0 is poseX0 and poseY0, and a table without that pair refuses. kmeans and clips orient each row from rear_idx toward front_idx, and ignore an ANGLE column. Ignored for method=uniform. |
+| `rear_idx` | Rear keypoint index | `integer` | `1` |  | The keypoint index of the rearward landmark, such as the tail base. The index is the number in the keypoint's column name, so 1 is poseX1 and poseY1, and a table without that pair refuses. Ignored for method=uniform. |
+| `seed` | Random seed | `integer` | `42` |  | The random seed for k-means. |
+| `drop_nan` | Drop rows with missing values | `boolean` | `true` |  | Keep rows with a non-finite required column out of the output. The required columns are X, Y and the pose keypoints below pose.pose_n, each where the table has it. kmeans and uniform drop those rows before choosing, and so before returning an input of at most target_frames rows (uniform: frames) whole. clips returns whole, less those rows, only a table in which no animal has clip_len rows. Otherwise it starts a clip only where its clip_len rows of one animal are all finite and on consecutive frames. kmeans and clips refuse a table with no finite row, and clips one with no such start. |
 
 ??? note "`PoseConfig`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `pose_n` | `integer` | `7` |  | Total number of pose keypoints per individual, before any subset selection by pose_indices. |
-    | `pose_indices` | list of `integer` \| `None` | `null` |  | The keypoints to use, each the number in its column name. Unset uses the numbers 0 to pose_n - 1. |
-    | `x_prefix` | `string` | `"poseX"` |  | Column name prefix for a keypoint's X coordinate, followed by its index. |
-    | `y_prefix` | `string` | `"poseY"` |  | Column name prefix for a keypoint's Y coordinate, followed by its index. |
-    | `confidence_prefix` | `string` | `"poseP"` |  | Column name prefix for a keypoint's confidence score, followed by its index. |
-    | `keypoint_names` | list of `string` \| `None` | `null` |  | Human-readable name of each keypoint, listed by column number. Its length must equal pose_n when set. Unset, a feature that needs names generates them (kp0, kp1, ...). |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `pose_n` | Number of keypoints | `integer` | `7` |  | Total number of pose keypoints per individual, before any subset selection by pose_indices. |
+    | `pose_indices` | Keypoint indices to use | list of `integer` \| `None` | `null` |  | The keypoints to use, each the number in its column name. Unset uses the numbers 0 to pose_n - 1. |
+    | `x_prefix` | Prefix of X columns | `string` | `"poseX"` |  | Column name prefix for a keypoint's X coordinate, followed by its index. |
+    | `y_prefix` | Prefix of Y columns | `string` | `"poseY"` |  | Column name prefix for a keypoint's Y coordinate, followed by its index. |
+    | `confidence_prefix` | Prefix of confidence columns | `string` | `"poseP"` |  | Column name prefix for a keypoint's confidence score, followed by its index. |
+    | `keypoint_names` | Keypoint names | list of `string` \| `None` | `null` |  | Human-readable name of each keypoint, listed by column number. Its length must equal pose_n when set. Unset, a feature that needs names generates them (kp0, kp1, ...). |
 
 ### `trajectory-smooth`
 
@@ -822,18 +822,18 @@ Version `0.4` &middot; `mosaic.behavior.feature_library.trajectory_smooth.Trajec
 
 Per-sequence feature that smooths and interpolates trajectory positions.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `speed_threshold` | `number` \| `None` | `null` |  | Unset, no frame is flagged bad. Set, a frame is flagged when its displacement from the previous row exceeds this speed times the seconds between the two rows, read from the time column, so a long gap allows a long move. In the unit of the X and Y position columns per second. Only the X, Y position is tested, so a keypoint that jumps alone is not flagged. [units/s] |
-| `interpolate_centroid` | `boolean` | `true` |  | Replace a bad frame's centroid position with linear interpolation between the nearest good frames, at the time of each frame (the frame's row position when the table has no time column), extending from the nearest good value at a sequence edge. Every remaining gap in each column is filled the same way. |
-| `interpolate_pose` | `boolean` | `false` |  | Replace a bad frame's pose keypoint positions with linear interpolation between the nearest good frames, at the time of each frame (the frame's row position when the table has no time column), extending from the nearest good value at a sequence edge. Every remaining gap in each column is filled the same way. |
-| `expand_frames` | `integer` | `2` |  | How many rows on each side of a speed-flagged row the bad flag extends. Rows, not seconds: on a table with uneven time steps the same count spans uneven time, and the run warns. [frames] |
-| `savgol_window` | `integer` \| `None` | `null` |  | Unset, no Savitzky-Golay smoothing is applied. Set, smooths centroid and pose positions regardless of the interpolation settings, for an id with at least this many rows. Must exceed savgol_polyorder. An odd value keeps the filter window centered. Rows, not seconds, and the filter assumes evenly spaced rows: on a table with uneven time steps the window spans uneven time and the run warns. Run resample-tracks first for even spacing. [frames] |
-| `savgol_polyorder` | `integer` | `2` |  | The polynomial order of the Savitzky-Golay filter. |
-| `long_run_frames` | `integer` | `30` |  | A filled centroid run of more rows than this is marked long_interp. Rows, not seconds: on a table with uneven time steps a run of this length spans uneven time. [frames] |
-| `angle_columns` | list of `string` | `[]` |  | Angle columns, in radians, smoothed on their unit vector so a heading that crosses +-pi is smoothed as the small turn it is: the running median and the Savitzky-Golay filter act on the cosine and the sine, and the angle is read back wrapped to (-pi, pi]. With interpolate_pose a missing or bad row is filled first, along the shorter turn between the nearest good rows. Empty, every angle column passes through unchanged. [rad] |
-| `position_columns` | tuple of (`string`, `string`) \| `None` | `null` |  | One more x and y column pair, in the unit of the pose keypoints, filled and smoothed as the keypoints are: filled with interpolate_pose, then the running median and the Savitzky-Golay filter. For a tracker's extra point, such as TRex's X#head and Y#head. Unset, those columns pass through unchanged. |
-| `median_window` | `integer` \| `None` | `null` |  | Unset, no running median is applied. Set, a centered running median over this many rows removes short spikes from the centroid, the pose keypoints, position_columns and angle_columns before the Savitzky-Golay filter. The median reads only the finite rows of its window. An odd value keeps the window centered. Rows, not seconds. [frames] |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `speed_threshold` | Maximum plausible speed | `number` \| `None` | `null` |  | Unset, no frame is flagged bad. Set, a frame is flagged when its displacement from the previous row exceeds this speed times the seconds between the two rows, read from the time column, so a long gap allows a long move. In the unit of the X and Y position columns per second. Only the X, Y position is tested, so a keypoint that jumps alone is not flagged. [units/s] |
+| `interpolate_centroid` | Interpolate bad centroid positions | `boolean` | `true` |  | Replace a bad frame's centroid position with linear interpolation between the nearest good frames, at the time of each frame (the frame's row position when the table has no time column), extending from the nearest good value at a sequence edge. Every remaining gap in each column is filled the same way. |
+| `interpolate_pose` | Interpolate bad keypoint positions | `boolean` | `false` |  | Replace a bad frame's pose keypoint positions with linear interpolation between the nearest good frames, at the time of each frame (the frame's row position when the table has no time column), extending from the nearest good value at a sequence edge. Every remaining gap in each column is filled the same way. |
+| `expand_frames` | Rows flagged on each side | `integer` | `2` |  | How many rows on each side of a speed-flagged row the bad flag extends. Rows, not seconds: on a table with uneven time steps the same count spans uneven time, and the run warns. [frames] |
+| `savgol_window` | Savitzky-Golay window length | `integer` \| `None` | `null` |  | Unset, no Savitzky-Golay smoothing is applied. Set, smooths centroid and pose positions regardless of the interpolation settings, for an id with at least this many rows. Must exceed savgol_polyorder. An odd value keeps the filter window centered. Rows, not seconds, and the filter assumes evenly spaced rows: on a table with uneven time steps the window spans uneven time and the run warns. Run resample-tracks first for even spacing. [frames] |
+| `savgol_polyorder` | Polynomial order | `integer` | `2` |  | The polynomial order of the Savitzky-Golay filter. |
+| `long_run_frames` | Long interpolation threshold | `integer` | `30` |  | A filled centroid run of more rows than this is marked long_interp. Rows, not seconds: on a table with uneven time steps a run of this length spans uneven time. [frames] |
+| `angle_columns` | Angle columns to smooth | list of `string` | `[]` |  | Angle columns, in radians, smoothed on their unit vector so a heading that crosses +-pi is smoothed as the small turn it is: the running median and the Savitzky-Golay filter act on the cosine and the sine, and the angle is read back wrapped to (-pi, pi]. With interpolate_pose a missing or bad row is filled first, along the shorter turn between the nearest good rows. Empty, every angle column passes through unchanged. [rad] |
+| `position_columns` | X and Y position columns | tuple of (`string`, `string`) \| `None` | `null` |  | One more x and y column pair, in the unit of the pose keypoints, filled and smoothed as the keypoints are: filled with interpolate_pose, then the running median and the Savitzky-Golay filter. For a tracker's extra point, such as TRex's X#head and Y#head. Unset, those columns pass through unchanged. |
+| `median_window` | Median filter window length | `integer` \| `None` | `null` |  | Unset, no running median is applied. Set, a centered running median over this many rows removes short spikes from the centroid, the pose keypoints, position_columns and angle_columns before the Savitzky-Golay filter. The median reads only the finite rows of its window. An odd value keeps the window centered. Rows, not seconds. [frames] |
 
 ### `visual-network`
 
@@ -841,22 +841,22 @@ Version `0.2` &middot; `mosaic.behavior.feature_library.visual_network.VisualNet
 
 Per-frame visibility between individuals, by 2-D ray casting.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `head_index` | `integer` | `0` | >= `0` | The pose keypoint index of the head. Without eyes, every ray is cast from it. |
-| `tail_index` | `integer` | `-1` | >= `-1` | The pose keypoint index of the tail tip, a corner of the default outline. -1 means the highest keypoint index the table carries. |
-| `left_eye_index` | `integer` \| `None` | `null` |  | The pose keypoint index of the left eye, on the negative side of the heading in image coordinates. Set with right_eye_index or not at all. Unset, one viewpoint at the head sees the union of both eyes' fields, and the default outline is the head-to-tail segment. |
-| `right_eye_index` | `integer` \| `None` | `null` |  | The pose keypoint index of the right eye, on the positive side of the heading in image coordinates. Set with left_eye_index or not at all. |
-| `outline_indices` | list of `integer` \| `None` | `null` |  | The pose keypoint indices of a closed body outline, in order, replacing the default outline. A viewpoint ignores its own outline's segments that end at it. Two indices make one segment. |
-| `heading_source` | `"ANGLE"` \| `"keypoints"` | `"ANGLE"` |  | Where the heading comes from: the ANGLE column, in radians in image coordinates, or keypoints, the direction from heading_back_index to the head. |
-| `heading_back_index` | `integer` | `2` | >= `0` | The pose keypoint index the heading points away from, when heading_source is keypoints. |
-| `n_rays` | `integer` | `1000` | >= `8` | The rays each eye casts around the full circle. One ray spans 360 / n_rays degrees, the resolution of angular_size_deg. |
-| `blind_angle_deg` | `number` | `25.0` | >= `0.0`, <= `360.0` | The width of the blind wedge behind the individual. [deg] |
-| `binocular_overlap_deg` | `number` | `12.5` | >= `0.0`, <= `180.0` | How far past the heading each eye's field reaches into the other side. [deg] |
-| `min_rays` | `integer` | `1` | >= `1` | The fewest rays that make a target visible. |
-| `include_hidden` | `boolean` | `false` |  | Whether to write every ordered pair of one arena present in a frame, with a visible column, instead of the visible pairs alone. Set it for a consumer that expects every pair, such as temporal-stack or frame-aggregate. |
-| `x_prefix` | `string` | `"poseX"` |  | The column name prefix for pose X coordinates. |
-| `y_prefix` | `string` | `"poseY"` |  | The column name prefix for pose Y coordinates. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `head_index` | Head keypoint index | `integer` | `0` | >= `0` | The pose keypoint index of the head. Without eyes, every ray is cast from it. |
+| `tail_index` | Tail keypoint index | `integer` | `-1` | >= `-1` | The pose keypoint index of the tail tip, a corner of the default outline. -1 means the highest keypoint index the table carries. |
+| `left_eye_index` | Left eye keypoint index | `integer` \| `None` | `null` |  | The pose keypoint index of the left eye, on the negative side of the heading in image coordinates. Set with right_eye_index or not at all. Unset, one viewpoint at the head sees the union of both eyes' fields, and the default outline is the head-to-tail segment. |
+| `right_eye_index` | Right eye keypoint index | `integer` \| `None` | `null` |  | The pose keypoint index of the right eye, on the positive side of the heading in image coordinates. Set with left_eye_index or not at all. |
+| `outline_indices` | Body outline keypoint indices | list of `integer` \| `None` | `null` |  | The pose keypoint indices of a closed body outline, in order, replacing the default outline. A viewpoint ignores its own outline's segments that end at it. Two indices make one segment. |
+| `heading_source` | Source of heading | `"ANGLE"` \| `"keypoints"` | `"ANGLE"` |  | Where the heading comes from: the ANGLE column, in radians in image coordinates, or keypoints, the direction from heading_back_index to the head. |
+| `heading_back_index` | Rear heading keypoint index | `integer` | `2` | >= `0` | The pose keypoint index the heading points away from, when heading_source is keypoints. |
+| `n_rays` | Number of rays per eye | `integer` | `1000` | >= `8` | The rays each eye casts around the full circle. One ray spans 360 / n_rays degrees, the resolution of angular_size_deg. |
+| `blind_angle_deg` | Blind angle behind individual | `number` | `25.0` | >= `0.0`, <= `360.0` | The width of the blind wedge behind the individual. [deg] |
+| `binocular_overlap_deg` | Binocular overlap per eye | `number` | `12.5` | >= `0.0`, <= `180.0` | How far past the heading each eye's field reaches into the other side. [deg] |
+| `min_rays` | Minimum rays for visibility | `integer` | `1` | >= `1` | The fewest rays that make a target visible. |
+| `include_hidden` | Include hidden pairs | `boolean` | `false` |  | Whether to write every ordered pair of one arena present in a frame, with a visible column, instead of the visible pairs alone. Set it for a consumer that expects every pair, such as temporal-stack or frame-aggregate. |
+| `x_prefix` | Prefix of X columns | `string` | `"poseX"` |  | The column name prefix for pose X coordinates. |
+| `y_prefix` | Prefix of Y columns | `string` | `"poseY"` |  | The column name prefix for pose Y coordinates. |
 
 ## Per-sequence summary
 
@@ -866,19 +866,19 @@ Version `0.3` &middot; `mosaic.behavior.feature_library.collective_motion_metric
 
 Per-frame group-level collective-motion metrics (Tunstrom et al. 2013).
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `heading_source` | `"auto"` \| `"orientation"` \| `"velocity"` | `"auto"` |  | Where each unit heading comes from. auto uses the ANGLE column when it has at least one finite value, falling back to the direction of travel otherwise -- what simulation output with no body orientation needs. orientation raises when no usable ANGLE column is present. velocity always uses the direction of travel. |
-| `subgroup_col` | `string` \| `None` | `null` |  | The column partitioning each frame into subgroups, typically event from ffgroups. Prefer it over group_membership, whose per-frame connected-component label assigns no identity across frames. Using group_membership instead differences two possibly disjoint sets of animals in centroid_speed and group_angvel. Unset, metrics are computed over the whole group. |
-| `area_method` | `"convex_hull"` \| `"alpha_shape"` \| `"none"` | `"convex_hull"` |  | How area and density are computed. none skips both. |
-| `alpha` | `number` \| `None` | `null` |  | The circumradius cutoff for the alpha shape, in the input's position units. Required when area_method is alpha_shape. |
-| `min_individuals` | `integer` | `3` | >= `1` | Below this count of individuals, the relational metrics are NaN and state is Undefined. The default of 3 rather than 2 accounts for N=2, where the two radial vectors are antiparallel by construction. Rotation contains no information there, yet still feeds the classifier. |
-| `max_frame_gap` | `integer` \| `None` | `null` |  | Steps wider than this yield NaN velocity instead of averaging across a gap the shoal reorganized over. A velocity divides by the seconds the step lasts, read from the time column, whatever the gap. Unset, every step is accepted. [frames] |
-| `min_group_speed` | `number` | `0.0` | >= `0` | centroid_heading is NaN at or below this speed. A mill's centroid is stationary by definition, and arctan2(0, 0) returns 0 (due east) with no error, which the threshold guards against. |
-| `speed_col` | `string` \| `None` | `null` |  | The per-individual speed column averaged into mean_speed. Worth setting under subgroup_col, where frame-aggregate cannot express a per-subgroup mean. Unset, mean_speed is not emitted. |
-| `filter_expr` | `string` \| `None` | `null` |  | A DataFrame.query expression applied first, before every other computation. The way to drop event == -1, the pooled non-event pseudo-group from ffgroups: that sentinel is an integer, which exclude_cols cannot express. |
-| `exclude_cols` | list of `string` | _constructed_ |  | Boolean columns whose truthy rows are dropped after filter_expr and before every other computation. One bad position moves the centroid, and with it every radial vector, the covariance and the hull. A name absent from the input is skipped rather than raising. |
-| `hull_perimeter` | `boolean` | `false` |  | Write hull_perimeter, the perimeter of the convex hull of each group's finite positions, whatever area_method says. The points keep the order of their ids, which Qhull's last bit depends on, and repeated positions stay. NaN below three distinct positions. It does not follow min_individuals: it is written whenever three distinct positions exist. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `heading_source` | Source of heading | `"auto"` \| `"orientation"` \| `"velocity"` | `"auto"` |  | Where each unit heading comes from. auto uses the ANGLE column when it has at least one finite value, falling back to the direction of travel otherwise -- what simulation output with no body orientation needs. orientation raises when no usable ANGLE column is present. velocity always uses the direction of travel. |
+| `subgroup_col` | Subgroup column | `string` \| `None` | `null` |  | The column partitioning each frame into subgroups, typically event from ffgroups. Prefer it over group_membership, whose per-frame connected-component label assigns no identity across frames. Using group_membership instead differences two possibly disjoint sets of animals in centroid_speed and group_angvel. Unset, metrics are computed over the whole group. |
+| `area_method` | Area calculation method | `"convex_hull"` \| `"alpha_shape"` \| `"none"` | `"convex_hull"` |  | How area and density are computed. none skips both. |
+| `alpha` | Alpha shape radius | `number` \| `None` | `null` |  | The circumradius cutoff for the alpha shape, in the input's position units. Required when area_method is alpha_shape. |
+| `min_individuals` | Minimum number of individuals | `integer` | `3` | >= `1` | Below this count of individuals, the relational metrics are NaN and state is Undefined. The default of 3 rather than 2 accounts for N=2, where the two radial vectors are antiparallel by construction. Rotation contains no information there, yet still feeds the classifier. |
+| `max_frame_gap` | Maximum gap for velocity | `integer` \| `None` | `null` |  | Steps wider than this yield NaN velocity instead of averaging across a gap the shoal reorganized over. A velocity divides by the seconds the step lasts, read from the time column, whatever the gap. Unset, every step is accepted. [frames] |
+| `min_group_speed` | Minimum speed for group heading | `number` | `0.0` | >= `0` | centroid_heading is NaN at or below this speed. A mill's centroid is stationary by definition, and arctan2(0, 0) returns 0 (due east) with no error, which the threshold guards against. |
+| `speed_col` | Speed column | `string` \| `None` | `null` |  | The per-individual speed column averaged into mean_speed. Worth setting under subgroup_col, where frame-aggregate cannot express a per-subgroup mean. Unset, mean_speed is not emitted. |
+| `filter_expr` | Row filter expression | `string` \| `None` | `null` |  | A DataFrame.query expression applied first, before every other computation. The way to drop event == -1, the pooled non-event pseudo-group from ffgroups: that sentinel is an integer, which exclude_cols cannot express. |
+| `exclude_cols` | Columns flagging excluded rows | list of `string` | _constructed_ |  | Boolean columns whose truthy rows are dropped after filter_expr and before every other computation. One bad position moves the centroid, and with it every radial vector, the covariance and the hull. A name absent from the input is skipped rather than raising. |
+| `hull_perimeter` | Write convex hull perimeter | `boolean` | `false` |  | Write hull_perimeter, the perimeter of the convex hull of each group's finite positions, whatever area_method says. The points keep the order of their ids, which Qhull's last bit depends on, and repeated positions stay. NaN below three distinct positions. It does not follow min_individuals: it is written whenever three distinct positions exist. |
 
 ### `evaluate-labels`
 
@@ -886,65 +886,65 @@ Version `0.3` &middot; `mosaic.behavior.feature_library.evaluate_labels.Evaluate
 
 Score a run's predictions or clusters against ground-truth labels.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `labels` | `GroundTruthLabelsSource` | _constructed_ |  | The ground-truth labels to score against, resolved from labels/<kind>/index.csv. A {step: <id>} reference names a convert-labels step and pins the variant it writes. |
-| `mode` | `"classifier"` \| `"clusters"` | `"classifier"` |  | classifier scores predicted classes. clusters scores a clustering, mapped to classes through label_map, or through the majority class of each cluster among the scored rows when label_map is unset. |
-| `prediction_column` | `string` | `"predicted_label"` |  | The column holding each row's prediction: a class in classifier mode, a cluster in clusters mode. |
-| `probability_prefix` | `string` | `"prob_"` |  | The prefix of the per-class probability columns that perspective 'mean_probabilities' averages, as prob_<class>. |
-| `perspective` | `integer` \| `"pooled"` \| `"mean_probabilities"` \| `None` | `null` |  | Which rows of a pair output to score: the rows of one perspective, 'pooled' for both, or 'mean_probabilities' to average a pair's two rows. Unset scores the rows as they are, and refuses rows of more than one perspective. |
-| `unpredicted` | `"miss"` \| `"skip"` | `"miss"` |  | What a labeled row with no prediction counts as: a labeled row of the label file that the input holds no row for, such as a frame an upstream feature dropped, or holds with no prediction. miss counts it as a false negative of its labeled class and as a hit or a false positive of no class. skip leaves it out of the score, which rewards a model for dropping the frames it finds hard. A labeled entry that the step's scope names and no input holds counts in full. Under mean_probabilities a pair is one row whichever direction the label names. In clusters mode a missed row has no cluster: it is a miss of its class in the scores through the label map, and is left out of the majority map and of the cluster agreement scores. |
-| `missing_label` | `"drop"` \| `"error"` | `"drop"` |  | What an entry with no label file does: drop leaves it out of the score, error fails the run. |
-| `classes` | list of `integer` \| `None` | `null` |  | The classes to report, in order. Unset reports every class a row holds or is predicted as. |
-| `average_over` | list of `integer` \| `None` | `null` |  | The classes macro_f1 averages over, such as every behavior but other. Unset averages over every class a scored row holds. |
-| `label_map` | `LabelMapRef` \| `None` | `null` |  | In clusters mode, a cluster to class map fitted on other entries by fit-label-map, as {step: <id>}. |
-| `metrics` | list of `"average_precision"` | _constructed_ |  | Further scores to report. average_precision adds each class's step-wise average precision and its mean over average_over, ranked by the probability_prefix columns over the scored rows; a labeled row with no prediction ranks last. Needs classifier mode and an input with probability columns. Empty reports the scores that need no probabilities. |
-| `bootstrap` | `integer` | `0` | >= `0` | The number of resamples of entries behind the report's intervals on accuracy, macro F1, kappa, per-class F1 and, when metrics asks for it, average precision, with 0 computing none. |
-| `bootstrap_seed` | `integer` | `0` |  | The random seed of the bootstrap, left at 0 when bootstrap is 0. |
-| `bootstrap_confidence` | `number` | `0.95` |  | The width of the bootstrap intervals, between 0 and 1 exclusive, left at 0.95 when bootstrap is 0. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `labels` | Labels to use | `GroundTruthLabelsSource` | _constructed_ |  | The ground-truth labels to score against, resolved from labels/<kind>/index.csv. A {step: <id>} reference names a convert-labels step and pins the variant it writes. |
+| `mode` | Type of prediction scored | `"classifier"` \| `"clusters"` | `"classifier"` |  | classifier scores predicted classes. clusters scores a clustering, mapped to classes through label_map, or through the majority class of each cluster among the scored rows when label_map is unset. |
+| `prediction_column` | Prediction column | `string` | `"predicted_label"` |  | The column holding each row's prediction: a class in classifier mode, a cluster in clusters mode. |
+| `probability_prefix` | Prefix of probability columns | `string` | `"prob_"` |  | The prefix of the per-class probability columns that perspective 'mean_probabilities' averages, as prob_<class>. |
+| `perspective` | Pair perspective to use | `integer` \| `"pooled"` \| `"mean_probabilities"` \| `None` | `null` |  | Which rows of a pair output to score: the rows of one perspective, 'pooled' for both, or 'mean_probabilities' to average a pair's two rows. Unset scores the rows as they are, and refuses rows of more than one perspective. |
+| `unpredicted` | Treatment of unpredicted rows | `"miss"` \| `"skip"` | `"miss"` |  | What a labeled row with no prediction counts as: a labeled row of the label file that the input holds no row for, such as a frame an upstream feature dropped, or holds with no prediction. miss counts it as a false negative of its labeled class and as a hit or a false positive of no class. skip leaves it out of the score, which rewards a model for dropping the frames it finds hard. A labeled entry that the step's scope names and no input holds counts in full. Under mean_probabilities a pair is one row whichever direction the label names. In clusters mode a missed row has no cluster: it is a miss of its class in the scores through the label map, and is left out of the majority map and of the cluster agreement scores. |
+| `missing_label` | Treatment of unlabeled entries | `"drop"` \| `"error"` | `"drop"` |  | What an entry with no label file does: drop leaves it out of the score, error fails the run. |
+| `classes` | Classes to include | list of `integer` \| `None` | `null` |  | The classes to report, in order. Unset reports every class a row holds or is predicted as. |
+| `average_over` | Classes averaged in macro F1 | list of `integer` \| `None` | `null` |  | The classes macro_f1 averages over, such as every behavior but other. Unset averages over every class a scored row holds. |
+| `label_map` | Map from clusters to classes | `LabelMapRef` \| `None` | `null` |  | In clusters mode, a cluster to class map fitted on other entries by fit-label-map, as {step: <id>}. |
+| `metrics` | Extra scores to report | list of `"average_precision"` | _constructed_ |  | Further scores to report. average_precision adds each class's step-wise average precision and its mean over average_over, ranked by the probability_prefix columns over the scored rows; a labeled row with no prediction ranks last. Needs classifier mode and an input with probability columns. Empty reports the scores that need no probabilities. |
+| `bootstrap` | Number of bootstrap resamples | `integer` | `0` | >= `0` | The number of resamples of entries behind the report's intervals on accuracy, macro F1, kappa, per-class F1 and, when metrics asks for it, average precision, with 0 computing none. |
+| `bootstrap_seed` | Random seed for bootstrap | `integer` | `0` |  | The random seed of the bootstrap, left at 0 when bootstrap is 0. |
+| `bootstrap_confidence` | Bootstrap confidence level | `number` | `0.95` |  | The width of the bootstrap intervals, between 0 and 1 exclusive, left at 0.95 when bootstrap is 0. |
 
 ??? note "`GroundTruthLabelsSource`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `kind` | `string` | `"behavior"` | min length `1` | Which labels/<kind> subdirectory the ground-truth labels resolve to, through labels/<kind>/index.csv. Defaults to behavior. |
-    | `remap` | `object` \| `None` | `null` |  | Maps a class id of the label file to the id every reader sees, as {file_id: id}. |
-    | `mask` | list of `integer` \| `None` | `null` |  | Class ids whose frames are unlabeled, so no step trains on or scores them. |
-    | `behavior` | `string` \| `None` | `null` |  | The behavior of a multi_label_v1 file to read as 1, 0 or unlabeled. |
-    | `revisions` | list of `LabelRevisionRef` \| `None` | `null` |  | Revisions of the behavior label series to read in place of labels/<kind>, by scoring key. Each is read at its own revision, else at the revision the plan records for its key, else the latest one indexed. Needs a feature that declares the behavior root. |
-    | `categories` | list of `integer` \| `None` | `null` |  | The interval categories of the revisions that the reader learns, by API id. Unset reads every interval category. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `kind` | Label kind | `string` | `"behavior"` | min length `1` | Which labels/<kind> subdirectory the ground-truth labels resolve to, through labels/<kind>/index.csv. Defaults to behavior. |
+    | `remap` | Class ID replacements | `object` \| `None` | `null` |  | Maps a class id of the label file to the id every reader sees, as {file_id: id}. |
+    | `mask` | Classes treated as unlabeled | list of `integer` \| `None` | `null` |  | Class ids whose frames are unlabeled, so no step trains on or scores them. |
+    | `behavior` | Behavior to read | `string` \| `None` | `null` |  | The behavior of a multi_label_v1 file to read as 1, 0 or unlabeled. |
+    | `revisions` | Label revisions to read | list of `LabelRevisionRef` \| `None` | `null` |  | Revisions of the behavior label series to read in place of labels/<kind>, by scoring key. Each is read at its own revision, else at the revision the plan records for its key, else the latest one indexed. Needs a feature that declares the behavior root. |
+    | `categories` | Interval categories to read | list of `integer` \| `None` | `null` |  | The interval categories of the revisions that the reader learns, by API id. Unset reads every interval category. |
 
 ??? note "`LabelMapRef`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `feature` | `string` | `""` |  | Feature name whose output to consume. |
-    | `run_id` | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
-    | `execution_id` | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
-    | `cache_hit` | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
-    | `failed_entries` | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
-    | `entries_written` | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
-    | `load` | `ParquetLoadSpec` | _constructed_ |  | How to load the matched files. |
-    | `pattern` | `string` | `"label_map.parquet"` |  | Glob pattern. Auto-derived from load.kind when empty. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `feature` | Source feature | `string` | `""` |  | Feature name whose output to consume. |
+    | `run_id` | Source run | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
+    | `execution_id` | Execution attempt ID | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
+    | `cache_hit` | Served from cache | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
+    | `failed_entries` | Entries that failed | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
+    | `entries_written` | Number of entries written | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
+    | `load` | File loading settings | `ParquetLoadSpec` | _constructed_ |  | How to load the matched files. |
+    | `pattern` | File name pattern | `string` | `"label_map.parquet"` |  | Glob pattern. Auto-derived from load.kind when empty. |
 
 ??? note "`LabelRevisionRef`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `key` | `string` | _required_ |  | The revision's key in its label series. |
-    | `origin_uuid` | `string` | `""` |  | The manifest uuid of the dataset the revision was saved in. Needed only when two datasets' revisions share a key; empty matches the one that has it. |
-    | `revision` | `integer` \| `None` | `null` |  | Which revision to read. Left unset, the latest one indexed when the run is named. The number selects and is recorded; only the content it resolves to enters the run identifier. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `key` | Key to read | `string` | _required_ |  | The revision's key in its label series. |
+    | `origin_uuid` | Source dataset identifier | `string` | `""` |  | The manifest uuid of the dataset the revision was saved in. Needed only when two datasets' revisions share a key; empty matches the one that has it. |
+    | `revision` | Revision number | `integer` \| `None` | `null` |  | Which revision to read. Left unset, the latest one indexed when the run is named. The number selects and is recorded; only the content it resolves to enters the run identifier. |
 
 ??? note "`ParquetLoadSpec`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `kind` | `"parquet"` | `"parquet"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
-    | `transpose` | `boolean` | `false` |  | Transpose the loaded table after column filtering. |
-    | `columns` | list of `string` \| `None` | `null` |  | Column names read from the file. Unset reads every column, and numeric_only then filters the result. |
-    | `drop_columns` | list of `string` \| `None` | `null` |  | Column names dropped after loading. A name absent from the file is ignored. |
-    | `numeric_only` | `boolean` | `true` |  | Keep only numeric-dtype columns. Ignored when columns is set. |
-    | `frame_column` | `string` \| `None` | `null` |  | Column that becomes the table's index, read even when columns does not list it. It leaves the table's values before drop_columns, numeric_only and transpose apply. A file without it is refused. Unset keeps the table's own index. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `kind` | File format | `"parquet"` | `"parquet"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
+    | `transpose` | Swap rows and columns | `boolean` | `false` |  | Transpose the loaded table after column filtering. |
+    | `columns` | Columns to use | list of `string` \| `None` | `null` |  | Column names read from the file. Unset reads every column, and numeric_only then filters the result. |
+    | `drop_columns` | Columns to drop | list of `string` \| `None` | `null` |  | Column names dropped after loading. A name absent from the file is ignored. |
+    | `numeric_only` | Keep only numeric columns | `boolean` | `true` |  | Keep only numeric-dtype columns. Ignored when columns is set. |
+    | `frame_column` | Column used as index | `string` \| `None` | `null` |  | Column that becomes the table's index, read even when columns does not list it. It leaves the table's values before drop_columns, numeric_only and transpose apply. A file without it is refused. Unset keeps the table's own index. |
 
 ### `event-response`
 
@@ -952,36 +952,36 @@ Version `0.2` &middot; `mosaic.behavior.feature_library.event_response.EventResp
 
 Per-sequence feature measuring a value around each event, per individual.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `value_column` | `string` | `"speed"` |  | The column measured around each onset, such as the speed column of speed-angvel. |
-| `onset_column` | `string` \| `None` | `null` |  | A column whose rising edge is an onset: each row where it is active after a row where it is not. The first row of an individual has no row before it, so it is never an onset. A null is not active. Give exactly one of onset_column, labels and onset_times. |
-| `onset_value` | `string` \| `number` \| `boolean` \| `None` | `null` |  | The value of onset_column that means active, such as Y for Tracktor's stimuli column. Unset, a boolean column is active where true and a numeric column where it is not 0. A column of text needs it. |
-| `labels` | `GroundTruthLabelsSource` \| `None` | `null` |  | A label kind of the dataset whose runs of onset_classes are the events. An individual's label follows each of its rows, and its remap and mask apply before onset_classes. The first row of an individual is never an onset. Give exactly one of onset_column, labels and onset_times. |
-| `onset_classes` | list of `integer` \| `None` | `null` |  | The label classes that count as an event, after the labels' remap. Each run of rows labeled with one of them starts an event at its first row. Only with labels. |
-| `onset_times` | list of `number` \| `None` | `null` |  | The onset times, in the units of the time column. Every individual has a row for every time, numbered in ascending order. Give exactly one of onset_column, labels and onset_times. [s] |
-| `baseline_s` | `number` | `10.0` | > `0.0` | The length of the window before each onset whose mean is the baseline. It holds the rows whose time is at or after the onset minus this and before the onset. [s] |
-| `response_s` | `number` | `30.0` | > `0.0` | The length of the window from each onset over which the minimum, the mean and the recovery are measured. It holds the rows whose time is at or after the onset and before the onset plus this. A window that runs past the end of the table holds the rows there are. [s] |
-| `recover_fraction` | `number` | `0.9` | > `0.0` | The fraction of the baseline that the value must return to. The latency is the time from the onset to the first row after the response window's minimum whose value is at or above that level. A response whose minimum is at or above the level recovers at latency 0. One that does not return has a NaN latency and recovered false, and one with no baseline or no response rows has a NaN latency and a null recovered. recovery_time_s is the latency when recovered is true and the time observed without recovering, the censored time, when it is false. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `value_column` | Column to analyze | `string` | `"speed"` |  | The column measured around each onset, such as the speed column of speed-angvel. |
+| `onset_column` | Event onset column | `string` \| `None` | `null` |  | A column whose rising edge is an onset: each row where it is active after a row where it is not. The first row of an individual has no row before it, so it is never an onset. A null is not active. Give exactly one of onset_column, labels and onset_times. |
+| `onset_value` | Value marking event active | `string` \| `number` \| `boolean` \| `None` | `null` |  | The value of onset_column that means active, such as Y for Tracktor's stimuli column. Unset, a boolean column is active where true and a numeric column where it is not 0. A column of text needs it. |
+| `labels` | Labels to use | `GroundTruthLabelsSource` \| `None` | `null` |  | A label kind of the dataset whose runs of onset_classes are the events. An individual's label follows each of its rows, and its remap and mask apply before onset_classes. The first row of an individual is never an onset. Give exactly one of onset_column, labels and onset_times. |
+| `onset_classes` | Label classes of events | list of `integer` \| `None` | `null` |  | The label classes that count as an event, after the labels' remap. Each run of rows labeled with one of them starts an event at its first row. Only with labels. |
+| `onset_times` | Event onset times | list of `number` \| `None` | `null` |  | The onset times, in the units of the time column. Every individual has a row for every time, numbered in ascending order. Give exactly one of onset_column, labels and onset_times. [s] |
+| `baseline_s` | Baseline window length | `number` | `10.0` | > `0.0` | The length of the window before each onset whose mean is the baseline. It holds the rows whose time is at or after the onset minus this and before the onset. [s] |
+| `response_s` | Response window length | `number` | `30.0` | > `0.0` | The length of the window from each onset over which the minimum, the mean and the recovery are measured. It holds the rows whose time is at or after the onset and before the onset plus this. A window that runs past the end of the table holds the rows there are. [s] |
+| `recover_fraction` | Recovery fraction of baseline | `number` | `0.9` | > `0.0` | The fraction of the baseline that the value must return to. The latency is the time from the onset to the first row after the response window's minimum whose value is at or above that level. A response whose minimum is at or above the level recovers at latency 0. One that does not return has a NaN latency and recovered false, and one with no baseline or no response rows has a NaN latency and a null recovered. recovery_time_s is the latency when recovered is true and the time observed without recovering, the censored time, when it is false. |
 
 ??? note "`GroundTruthLabelsSource`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `kind` | `string` | `"behavior"` | min length `1` | Which labels/<kind> subdirectory the ground-truth labels resolve to, through labels/<kind>/index.csv. Defaults to behavior. |
-    | `remap` | `object` \| `None` | `null` |  | Maps a class id of the label file to the id every reader sees, as {file_id: id}. |
-    | `mask` | list of `integer` \| `None` | `null` |  | Class ids whose frames are unlabeled, so no step trains on or scores them. |
-    | `behavior` | `string` \| `None` | `null` |  | The behavior of a multi_label_v1 file to read as 1, 0 or unlabeled. |
-    | `revisions` | list of `LabelRevisionRef` \| `None` | `null` |  | Revisions of the behavior label series to read in place of labels/<kind>, by scoring key. Each is read at its own revision, else at the revision the plan records for its key, else the latest one indexed. Needs a feature that declares the behavior root. |
-    | `categories` | list of `integer` \| `None` | `null` |  | The interval categories of the revisions that the reader learns, by API id. Unset reads every interval category. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `kind` | Label kind | `string` | `"behavior"` | min length `1` | Which labels/<kind> subdirectory the ground-truth labels resolve to, through labels/<kind>/index.csv. Defaults to behavior. |
+    | `remap` | Class ID replacements | `object` \| `None` | `null` |  | Maps a class id of the label file to the id every reader sees, as {file_id: id}. |
+    | `mask` | Classes treated as unlabeled | list of `integer` \| `None` | `null` |  | Class ids whose frames are unlabeled, so no step trains on or scores them. |
+    | `behavior` | Behavior to read | `string` \| `None` | `null` |  | The behavior of a multi_label_v1 file to read as 1, 0 or unlabeled. |
+    | `revisions` | Label revisions to read | list of `LabelRevisionRef` \| `None` | `null` |  | Revisions of the behavior label series to read in place of labels/<kind>, by scoring key. Each is read at its own revision, else at the revision the plan records for its key, else the latest one indexed. Needs a feature that declares the behavior root. |
+    | `categories` | Interval categories to read | list of `integer` \| `None` | `null` |  | The interval categories of the revisions that the reader learns, by API id. Unset reads every interval category. |
 
 ??? note "`LabelRevisionRef`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `key` | `string` | _required_ |  | The revision's key in its label series. |
-    | `origin_uuid` | `string` | `""` |  | The manifest uuid of the dataset the revision was saved in. Needed only when two datasets' revisions share a key; empty matches the one that has it. |
-    | `revision` | `integer` \| `None` | `null` |  | Which revision to read. Left unset, the latest one indexed when the run is named. The number selects and is recorded; only the content it resolves to enters the run identifier. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `key` | Key to read | `string` | _required_ |  | The revision's key in its label series. |
+    | `origin_uuid` | Source dataset identifier | `string` | `""` |  | The manifest uuid of the dataset the revision was saved in. Needed only when two datasets' revisions share a key; empty matches the one that has it. |
+    | `revision` | Revision number | `integer` \| `None` | `null` |  | Which revision to read. Left unset, the latest one indexed when the run is named. The number selects and is recorded; only the content it resolves to enters the run identifier. |
 
 ### `ffgroups-metrics`
 
@@ -989,15 +989,15 @@ Version `0.1` &middot; `mosaic.behavior.feature_library.ffgroups_metrics.FFGroup
 
 Per-sequence summary of focal-individual group metrics.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `group_col` | `string` | `"event"` |  | Name of the column identifying group-membership events, for example the one FFGroups writes. Read only when present in the input. |
-| `speed_col` | `string` | `"speed"` |  | The per-frame speed column. |
-| `time_chunk_sec` | `number` \| `None` | `null` |  | Splits each sequence into chunks of this duration, summarized separately. Unset, each sequence is summarized whole. Takes precedence over frame_chunk when both are set and the input has a time column. [s] |
-| `frame_chunk` | `integer` \| `None` | `null` |  | Splits each sequence into chunks of this size, summarized separately. Unset, each sequence is summarized whole. Ignored when time_chunk_sec is also set and the input has a time column. [frames] |
-| `centroid_heading_col` | `string` | `"centroid_heading"` |  | The centroid-heading column, used to rotate positions into the group's reference frame. Read only when present in the input. |
-| `exclude_cols` | list of `string` | _constructed_ |  | Names of boolean columns whose truthy rows are dropped before computation, for example bad_frame. |
-| `exclude_scope` | `"row"` \| `"frame"` | `"row"` |  | What one flag drops. With row, the flagged row. With frame, every row of the flagged row's frame and arena. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `group_col` | Group event column | `string` | `"event"` |  | Name of the column identifying group-membership events, for example the one FFGroups writes. Read only when present in the input. |
+| `speed_col` | Speed column | `string` | `"speed"` |  | The per-frame speed column. |
+| `time_chunk_sec` | Time chunk length | `number` \| `None` | `null` |  | Splits each sequence into chunks of this duration, summarized separately. Unset, each sequence is summarized whole. Takes precedence over frame_chunk when both are set and the input has a time column. [s] |
+| `frame_chunk` | Frame chunk length | `integer` \| `None` | `null` |  | Splits each sequence into chunks of this size, summarized separately. Unset, each sequence is summarized whole. Ignored when time_chunk_sec is also set and the input has a time column. [frames] |
+| `centroid_heading_col` | Group heading column | `string` | `"centroid_heading"` |  | The centroid-heading column, used to rotate positions into the group's reference frame. Read only when present in the input. |
+| `exclude_cols` | Columns flagging excluded rows | list of `string` | _constructed_ |  | Names of boolean columns whose truthy rows are dropped before computation, for example bad_frame. |
+| `exclude_scope` | Rows excluded per flag | `"row"` \| `"frame"` | `"row"` |  | What one flag drops. With row, the flagged row. With frame, every row of the flagged row's frame and arena. |
 
 ### `frame-aggregate`
 
@@ -1005,33 +1005,33 @@ Version `0.4` &middot; `mosaic.behavior.feature_library.frame_aggregate.FrameAgg
 
 Per-sequence feature reducing multi-id data to one row per frame.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `columns` | list of `string` | _required_ | min items `1` | The names of the columns to aggregate. Each column is reduced by each aggregation in aggs, and the result column is named column followed by agg, joined with an underscore. The share aggregation writes one column per value instead, named `<column>_share_<value>`. |
-| `aggs` | list of (`"mean"` \| `"median"` \| `"min"` \| `"max"` \| `"std"` \| `"sum"` \| `"count"` \| `"duration"` \| `"share"` \| `"first_pass"` \| `"circmean"` \| `"circstd"` \| `"quantile"`) | _constructed_ | min items `1` | The aggregations applied across the rows that the feature reduces together: those of one frame, one entry or one id, as the feature groups them. Known values are mean, median, min, max, std, sum, count, duration, share, first_pass, circmean, circstd and quantile. A null value (NaN, None or NA) is skipped for every mode, and count counts non-null values. With threshold, a null value stays null: it passes no comparison, so mean skips it, count does not count it and duration does not count its seconds. A value that should count, such as a latency capped at its window or a zero, is filled in the feature that produces it, as event-response does with recovery_time_s. duration is the seconds the rows that count last: each row lasts until the next frame of its individual, read from the time column, and a row counts when its value is not null, or, with threshold, when it passes the comparison threshold_op, so a boolean column with threshold 0.5 gives the time it holds. share reads a column of text, categories, booleans or integers and writes a column `<column>_share_<value>` for each value, true or false for a boolean and the decimal integer for a number: the seconds of the rows with that value over the seconds of the rows whose value is not null, so a group's shares sum to 1. A group whose rows are all null gets NaN, and a value the group lacks gets 0. A value must consist of letters, digits, underscores and hyphens. share is refused with threshold and with transform abs. duration and share need a time column, and frame-aggregate takes neither. first_pass is the smallest order_col value among the rows whose value passes the comparison threshold_op against threshold, after transform, or NaN when no row does: a null value passes nothing, infinity passes a comparison it satisfies, and a row with a null order_col value is skipped. It reads every row under any pairs rule, and is refused without threshold. circmean and circstd reduce angles in radians: scipy.stats.circmean(values, high=pi, low=-pi), a value in [-pi, pi), and scipy.stats.circstd(values), each over the group's non-null values in input row order, or NaN when the group has none. They read every row under any pairs rule, and are refused with threshold and with transform abs. quantile writes a column `<column>_quantile_<text>` for each of quantiles, in that order, the numpy.quantile(values, q, method=quantile_method) of the group's non-null values as float64, or NaN when the group has none. The text is q as a percent without trailing zeros and with the point written _: 0.95 gives 95 and 0.995 gives 99_5. It reads every row under any pairs rule, and needs quantiles. |
-| `filter_expr` | `string` \| `None` | `null` |  | A pandas DataFrame.query expression applied before aggregation, for example to drop flagged frames. |
-| `threshold` | `number` \| `None` | `null` |  | Aggregate whether each value passes the comparison threshold_op instead of each raw column. Unset, the raw columns are aggregated. With mean in aggs, the result is the fraction of the rows reduced together that pass. A null value passes no comparison and stays null, so it is left out of that fraction. |
-| `threshold_op` | `">"` \| `">="` \| `"<"` \| `"<="` | `">"` |  | The comparison of each value with threshold: > (greater than), >= (at least), < (less than) or <= (at most). Refused unless threshold is set, except for the default >. |
-| `transform` | `"none"` \| `"abs"` | `"none"` |  | A transform applied to each column before aggregation. Known values are none and abs. abs aggregates the column's absolute value, useful for a magnitude such as angular velocity. |
-| `subgroup_col` | `string` \| list of `string` \| `None` | `null` |  | A column of the input, or a list of them, that splits the rows reduced together into subgroups, one result row per value, or per combination of values for a list, such as a tag column or the event of ffgroups. The output carries each column in the order listed, after arena. Rows whose value is null in any of them belong to no subgroup and are dropped. A list names a column once, and a list of one column is that column. With value_bins set, a column may not be named <column>_bin. Unset, the rows are not split. |
-| `bin_s` | `number` \| `None` | `null` |  | The length in seconds of the time bins. Unset, an entry is reduced whole. Set, each row goes to the bin floor(time / bin_s), anchored at time 0 of the recording's axis, so the bins of two entries or two divisions of one recording line up. A time counts as on a bin edge when its distance from it, in bins, is at most a billionth of the edge's index, or a billionth of a bin if that is more. The output gains bin_start and bin_end, in seconds, after the keys, and has one row per reduced group and bin. A bin that no row starts in is not written, and the blank rows that sequence-aggregate and individual-aggregate write for an entry that the filters leave no row are written for each group in each bin that a row of the group starts in before them. duration and share weigh a row by the seconds of the interval from its time to the next frame of its individual: a row that crosses a bin edge gives each bin the seconds it overlaps, and seconds that fall in a bin where the group has no row starting are dropped. The other aggregations read each row in the bin it starts in. A row without a time is in no bin. Needs a time column, so give the step an input with one, such as tracks. Refused by frame-aggregate, whose rows are one frame each. keep_columns and subgroup_col may not be bin_start or bin_end. [s] |
-| `keep_columns` | list of `string` | _constructed_ |  | Columns of the input to write to the output, after the reduction keys, with one value per output row, such as a strain label. Each must take one value over the rows reduced together, null counting as a value, and the input must have it. A group whose rows disagree, or an input without the column, fails the entry. The names the reduction writes itself (group, sequence, frame, time, id, id1, id2, perspective and arena), a name in columns and any subgroup_col are refused, and with bin_s set, so are bin_start and bin_end, with subsets set, so is subset, and with value_bins set, so is each <column>_bin. |
-| `categories` | list of `string` \| `None` | `null` |  | The values the share aggregation writes a column for, as each value's text: a string as it is, true or false for a boolean, an integer in decimal. Each gives the column `<column>_share_<value>`, in the listed order, and an entry where one does not occur gets 0 for it. A value outside the list fails the entry. Unset, share writes one column per value in the entry, in sorted order, and entries may differ in columns. Set it to read the run as one table. Refused without share in aggs. |
-| `order_col` | `string` | `"time"` |  | The column that first_pass orders the rows of a group by: its value is the smallest value of this column among the rows that pass the threshold, such as the time of the first row above it. The column must be numeric, and a row where it is null is skipped. Refused unless first_pass is in aggs, except for the default time, and first_pass needs a threshold. |
-| `subsets` | `object` \| `None` | `null` |  | Named filters, each in the syntax of filter_expr and applied after it, that each reduce the rows they keep. The output has a row for each group and subset, and a text column subset, after the subgroup columns, holds the subset's name. Subsets may overlap, so a row that two keep counts in both. A name is made of letters, digits, underscores and hyphens, and the order of the mapping does not matter. duration and share weigh a row by the seconds computed before filter_expr and the subsets. A subset that keeps no row of an entry is written as a blank row for each group, so that every entry has a row for each subset. subset may not be a kept or subgroup column, and an input with a subset column is refused. Unset, the rows are not split. |
-| `value_bins` | list of `ValueBins` \| `None` | `null` |  | Bins of the values of numeric columns of the input, as a list in the order of the output's bin keys. Each entry names a column, its edges and closed_last. edges is a list of at least two finite numbers that strictly increase, or a mapping with one key: linspace, with [start, stop, num], read as numpy.linspace, or arange, with [start, stop, step], read as numpy.arange, with at most 10000 edges. Each number may be the text pi or -pi, read as the constant, so {linspace: [-pi, pi, 20]} is numpy.linspace(-pi, pi, 20). A bin holds its lower edge and not its upper, and with closed_last, true by default, the last bin holds its upper edge too, as numpy.histogram does. Without it the last bin is half open, as in numpy.digitize. A row whose value is null, below the first edge, above the last or at the last edge without closed_last is in no bin and is dropped, as a row with a null key is, and with several columns a row needs a bin in each. The output gains a nullable integer column <column>_bin, the 0-based index of the bin, for each entry, after subset and before bin_start. A binned column may also be in columns. duration and share weigh a row by the seconds computed before the bins drop rows. keep_columns and subgroup_col may not be <column>_bin. Unset, the rows are not binned. |
-| `dense` | `boolean` | `false` |  | Write every bin of value_bins, not only the bins that hold a row: a row for every combination of bins crossed with each combination of the other keys that has a row. A cell without rows has 0 for sum, count and duration and NaN for every other aggregation, as a blank row does. For sequence-aggregate and individual-aggregate, an entry that its filters empty is the full grid of bins for each group of its keys. A kept column that takes more than one value across the bins of a group is refused, since an empty cell would have none to write. Refused without value_bins. |
-| `quantiles` | list of `number` \| `None` | `null` |  | The quantiles that the quantile aggregation writes, each a number from 0 to 1, at least one, with no two giving the same column name. Needs quantile in aggs, and quantile needs it. |
-| `quantile_method` | `"inverted_cdf"` \| `"averaged_inverted_cdf"` \| `"closest_observation"` \| `"interpolated_inverted_cdf"` \| `"hazen"` \| `"weibull"` \| `"linear"` \| `"median_unbiased"` \| `"normal_unbiased"` \| `"lower"` \| `"higher"` \| `"midpoint"` \| `"nearest"` | `"linear"` |  | The method of numpy.quantile that the quantile aggregation uses: inverted_cdf, averaged_inverted_cdf, closest_observation, interpolated_inverted_cdf, hazen, weibull, linear, median_unbiased, normal_unbiased, lower, higher, midpoint or nearest. hazen is the method of Octave's prctile. Needs quantile in aggs. |
-| `pairs` | `"auto"` \| `"once"` \| `"each_perspective"` | `"auto"` |  | Which rows of a pair table sum, count and duration read, when the input has a perspective column; the other aggregations read every row. once reads perspective 0, each pair once, and each_perspective reads every ordered pair row. auto is resolved by a recipe's plan: once when every column, and every column of value_bins, is declared symmetric over mirrored rows and neither filter_expr nor subsets is set, every row otherwise. A bin on a column with another value on each row of a pair can keep one row of it. A run outside a plan (mosaic run --feature) has no input chain to resolve and reads every row under auto, which never halves a value without a declaration. Set once there to count each pair once. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `columns` | Columns to use | list of `string` | _required_ | min items `1` | The names of the columns to aggregate. Each column is reduced by each aggregation in aggs, and the result column is named column followed by agg, joined with an underscore. The share aggregation writes one column per value instead, named `<column>_share_<value>`. |
+| `aggs` | Aggregations to compute | list of (`"mean"` \| `"median"` \| `"min"` \| `"max"` \| `"std"` \| `"sum"` \| `"count"` \| `"duration"` \| `"share"` \| `"first_pass"` \| `"circmean"` \| `"circstd"` \| `"quantile"`) | _constructed_ | min items `1` | The aggregations applied across the rows that the feature reduces together: those of one frame, one entry or one id, as the feature groups them. Known values are mean, median, min, max, std, sum, count, duration, share, first_pass, circmean, circstd and quantile. A null value (NaN, None or NA) is skipped for every mode, and count counts non-null values. With threshold, a null value stays null: it passes no comparison, so mean skips it, count does not count it and duration does not count its seconds. A value that should count, such as a latency capped at its window or a zero, is filled in the feature that produces it, as event-response does with recovery_time_s. duration is the seconds the rows that count last: each row lasts until the next frame of its individual, read from the time column, and a row counts when its value is not null, or, with threshold, when it passes the comparison threshold_op, so a boolean column with threshold 0.5 gives the time it holds. share reads a column of text, categories, booleans or integers and writes a column `<column>_share_<value>` for each value, true or false for a boolean and the decimal integer for a number: the seconds of the rows with that value over the seconds of the rows whose value is not null, so a group's shares sum to 1. A group whose rows are all null gets NaN, and a value the group lacks gets 0. A value must consist of letters, digits, underscores and hyphens. share is refused with threshold and with transform abs. duration and share need a time column, and frame-aggregate takes neither. first_pass is the smallest order_col value among the rows whose value passes the comparison threshold_op against threshold, after transform, or NaN when no row does: a null value passes nothing, infinity passes a comparison it satisfies, and a row with a null order_col value is skipped. It reads every row under any pairs rule, and is refused without threshold. circmean and circstd reduce angles in radians: scipy.stats.circmean(values, high=pi, low=-pi), a value in [-pi, pi), and scipy.stats.circstd(values), each over the group's non-null values in input row order, or NaN when the group has none. They read every row under any pairs rule, and are refused with threshold and with transform abs. quantile writes a column `<column>_quantile_<text>` for each of quantiles, in that order, the numpy.quantile(values, q, method=quantile_method) of the group's non-null values as float64, or NaN when the group has none. The text is q as a percent without trailing zeros and with the point written _: 0.95 gives 95 and 0.995 gives 99_5. It reads every row under any pairs rule, and needs quantiles. |
+| `filter_expr` | Row filter expression | `string` \| `None` | `null` |  | A pandas DataFrame.query expression applied before aggregation, for example to drop flagged frames. |
+| `threshold` | Comparison threshold | `number` \| `None` | `null` |  | Aggregate whether each value passes the comparison threshold_op instead of each raw column. Unset, the raw columns are aggregated. With mean in aggs, the result is the fraction of the rows reduced together that pass. A null value passes no comparison and stays null, so it is left out of that fraction. |
+| `threshold_op` | Comparison with threshold | `">"` \| `">="` \| `"<"` \| `"<="` | `">"` |  | The comparison of each value with threshold: > (greater than), >= (at least), < (less than) or <= (at most). Refused unless threshold is set, except for the default >. |
+| `transform` | Transform before aggregation | `"none"` \| `"abs"` | `"none"` |  | A transform applied to each column before aggregation. Known values are none and abs. abs aggregates the column's absolute value, useful for a magnitude such as angular velocity. |
+| `subgroup_col` | Subgroup column | `string` \| list of `string` \| `None` | `null` |  | A column of the input, or a list of them, that splits the rows reduced together into subgroups, one result row per value, or per combination of values for a list, such as a tag column or the event of ffgroups. The output carries each column in the order listed, after arena. Rows whose value is null in any of them belong to no subgroup and are dropped. A list names a column once, and a list of one column is that column. With value_bins set, a column may not be named <column>_bin. Unset, the rows are not split. |
+| `bin_s` | Time bin length | `number` \| `None` | `null` |  | The length in seconds of the time bins. Unset, an entry is reduced whole. Set, each row goes to the bin floor(time / bin_s), anchored at time 0 of the recording's axis, so the bins of two entries or two divisions of one recording line up. A time counts as on a bin edge when its distance from it, in bins, is at most a billionth of the edge's index, or a billionth of a bin if that is more. The output gains bin_start and bin_end, in seconds, after the keys, and has one row per reduced group and bin. A bin that no row starts in is not written, and the blank rows that sequence-aggregate and individual-aggregate write for an entry that the filters leave no row are written for each group in each bin that a row of the group starts in before them. duration and share weigh a row by the seconds of the interval from its time to the next frame of its individual: a row that crosses a bin edge gives each bin the seconds it overlaps, and seconds that fall in a bin where the group has no row starting are dropped. The other aggregations read each row in the bin it starts in. A row without a time is in no bin. Needs a time column, so give the step an input with one, such as tracks. Refused by frame-aggregate, whose rows are one frame each. keep_columns and subgroup_col may not be bin_start or bin_end. [s] |
+| `keep_columns` | Columns to keep | list of `string` | _constructed_ |  | Columns of the input to write to the output, after the reduction keys, with one value per output row, such as a strain label. Each must take one value over the rows reduced together, null counting as a value, and the input must have it. A group whose rows disagree, or an input without the column, fails the entry. The names the reduction writes itself (group, sequence, frame, time, id, id1, id2, perspective and arena), a name in columns and any subgroup_col are refused, and with bin_s set, so are bin_start and bin_end, with subsets set, so is subset, and with value_bins set, so is each <column>_bin. |
+| `categories` | Values with a share column | list of `string` \| `None` | `null` |  | The values the share aggregation writes a column for, as each value's text: a string as it is, true or false for a boolean, an integer in decimal. Each gives the column `<column>_share_<value>`, in the listed order, and an entry where one does not occur gets 0 for it. A value outside the list fails the entry. Unset, share writes one column per value in the entry, in sorted order, and entries may differ in columns. Set it to read the run as one table. Refused without share in aggs. |
+| `order_col` | Order column for first pass | `string` | `"time"` |  | The column that first_pass orders the rows of a group by: its value is the smallest value of this column among the rows that pass the threshold, such as the time of the first row above it. The column must be numeric, and a row where it is null is skipped. Refused unless first_pass is in aggs, except for the default time, and first_pass needs a threshold. |
+| `subsets` | Named row subsets | `object` \| `None` | `null` |  | Named filters, each in the syntax of filter_expr and applied after it, that each reduce the rows they keep. The output has a row for each group and subset, and a text column subset, after the subgroup columns, holds the subset's name. Subsets may overlap, so a row that two keep counts in both. A name is made of letters, digits, underscores and hyphens, and the order of the mapping does not matter. duration and share weigh a row by the seconds computed before filter_expr and the subsets. A subset that keeps no row of an entry is written as a blank row for each group, so that every entry has a row for each subset. subset may not be a kept or subgroup column, and an input with a subset column is refused. Unset, the rows are not split. |
+| `value_bins` | Bins of column values | list of `ValueBins` \| `None` | `null` |  | Bins of the values of numeric columns of the input, as a list in the order of the output's bin keys. Each entry names a column, its edges and closed_last. edges is a list of at least two finite numbers that strictly increase, or a mapping with one key: linspace, with [start, stop, num], read as numpy.linspace, or arange, with [start, stop, step], read as numpy.arange, with at most 10000 edges. Each number may be the text pi or -pi, read as the constant, so {linspace: [-pi, pi, 20]} is numpy.linspace(-pi, pi, 20). A bin holds its lower edge and not its upper, and with closed_last, true by default, the last bin holds its upper edge too, as numpy.histogram does. Without it the last bin is half open, as in numpy.digitize. A row whose value is null, below the first edge, above the last or at the last edge without closed_last is in no bin and is dropped, as a row with a null key is, and with several columns a row needs a bin in each. The output gains a nullable integer column <column>_bin, the 0-based index of the bin, for each entry, after subset and before bin_start. A binned column may also be in columns. duration and share weigh a row by the seconds computed before the bins drop rows. keep_columns and subgroup_col may not be <column>_bin. Unset, the rows are not binned. |
+| `dense` | Write empty bins | `boolean` | `false` |  | Write every bin of value_bins, not only the bins that hold a row: a row for every combination of bins crossed with each combination of the other keys that has a row. A cell without rows has 0 for sum, count and duration and NaN for every other aggregation, as a blank row does. For sequence-aggregate and individual-aggregate, an entry that its filters empty is the full grid of bins for each group of its keys. A kept column that takes more than one value across the bins of a group is refused, since an empty cell would have none to write. Refused without value_bins. |
+| `quantiles` | Quantiles to compute | list of `number` \| `None` | `null` |  | The quantiles that the quantile aggregation writes, each a number from 0 to 1, at least one, with no two giving the same column name. Needs quantile in aggs, and quantile needs it. |
+| `quantile_method` | Quantile calculation method | `"inverted_cdf"` \| `"averaged_inverted_cdf"` \| `"closest_observation"` \| `"interpolated_inverted_cdf"` \| `"hazen"` \| `"weibull"` \| `"linear"` \| `"median_unbiased"` \| `"normal_unbiased"` \| `"lower"` \| `"higher"` \| `"midpoint"` \| `"nearest"` | `"linear"` |  | The method of numpy.quantile that the quantile aggregation uses: inverted_cdf, averaged_inverted_cdf, closest_observation, interpolated_inverted_cdf, hazen, weibull, linear, median_unbiased, normal_unbiased, lower, higher, midpoint or nearest. hazen is the method of Octave's prctile. Needs quantile in aggs. |
+| `pairs` | Pair rows to read | `"auto"` \| `"once"` \| `"each_perspective"` | `"auto"` |  | Which rows of a pair table sum, count and duration read, when the input has a perspective column; the other aggregations read every row. once reads perspective 0, each pair once, and each_perspective reads every ordered pair row. auto is resolved by a recipe's plan: once when every column, and every column of value_bins, is declared symmetric over mirrored rows and neither filter_expr nor subsets is set, every row otherwise. A bin on a column with another value on each row of a pair can keep one row of it. A run outside a plan (mosaic run --feature) has no input chain to resolve and reads every row under auto, which never halves a value without a declaration. Set once there to count each pair once. |
 
 ??? note "`ValueBins`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `column` | `string` | _required_ |  | The numeric column of the input whose values are binned. |
-    | `edges` | list of (`number` \| `"pi"` \| `"-pi"`) \| `object` | _required_ |  | The edges of the bins: a list of at least two finite numbers that strictly increase, or a mapping with the one key linspace, with [start, stop, num], read as numpy.linspace, or arange, with [start, stop, step], read as numpy.arange. A number may be the text pi or -pi. At most 10000 edges, listed or generated. |
-    | `closed_last` | `boolean` | `true` |  | Whether the last bin holds its upper edge, as numpy.histogram does. False leaves the last bin half open, as numpy.digitize does. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `column` | Column to use | `string` | _required_ |  | The numeric column of the input whose values are binned. |
+    | `edges` | Bin edges | list of (`number` \| `"pi"` \| `"-pi"`) \| `object` | _required_ |  | The edges of the bins: a list of at least two finite numbers that strictly increase, or a mapping with the one key linspace, with [start, stop, num], read as numpy.linspace, or arange, with [start, stop, step], read as numpy.arange. A number may be the text pi or -pi. At most 10000 edges, listed or generated. |
+    | `closed_last` | Include last upper edge | `boolean` | `true` |  | Whether the last bin holds its upper edge, as numpy.histogram does. False leaves the last bin half open, as numpy.digitize does. |
 
 ### `individual-aggregate`
 
@@ -1039,32 +1039,32 @@ Version `0.4` &middot; `mosaic.behavior.feature_library.individual_aggregate.Ind
 
 Per-sequence feature reducing the rows of each individual to one row.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `columns` | list of `string` | _required_ | min items `1` | The names of the columns to aggregate. Each column is reduced by each aggregation in aggs, and the result column is named column followed by agg, joined with an underscore. The share aggregation writes one column per value instead, named `<column>_share_<value>`. |
-| `aggs` | list of (`"mean"` \| `"median"` \| `"min"` \| `"max"` \| `"std"` \| `"sum"` \| `"count"` \| `"duration"` \| `"share"` \| `"first_pass"` \| `"circmean"` \| `"circstd"` \| `"quantile"`) | _constructed_ | min items `1` | The aggregations applied across the rows that the feature reduces together: those of one frame, one entry or one id, as the feature groups them. Known values are mean, median, min, max, std, sum, count, duration, share, first_pass, circmean, circstd and quantile. A null value (NaN, None or NA) is skipped for every mode, and count counts non-null values. With threshold, a null value stays null: it passes no comparison, so mean skips it, count does not count it and duration does not count its seconds. A value that should count, such as a latency capped at its window or a zero, is filled in the feature that produces it, as event-response does with recovery_time_s. duration is the seconds the rows that count last: each row lasts until the next frame of its individual, read from the time column, and a row counts when its value is not null, or, with threshold, when it passes the comparison threshold_op, so a boolean column with threshold 0.5 gives the time it holds. share reads a column of text, categories, booleans or integers and writes a column `<column>_share_<value>` for each value, true or false for a boolean and the decimal integer for a number: the seconds of the rows with that value over the seconds of the rows whose value is not null, so a group's shares sum to 1. A group whose rows are all null gets NaN, and a value the group lacks gets 0. A value must consist of letters, digits, underscores and hyphens. share is refused with threshold and with transform abs. duration and share need a time column, and frame-aggregate takes neither. first_pass is the smallest order_col value among the rows whose value passes the comparison threshold_op against threshold, after transform, or NaN when no row does: a null value passes nothing, infinity passes a comparison it satisfies, and a row with a null order_col value is skipped. It reads every row under any pairs rule, and is refused without threshold. circmean and circstd reduce angles in radians: scipy.stats.circmean(values, high=pi, low=-pi), a value in [-pi, pi), and scipy.stats.circstd(values), each over the group's non-null values in input row order, or NaN when the group has none. They read every row under any pairs rule, and are refused with threshold and with transform abs. quantile writes a column `<column>_quantile_<text>` for each of quantiles, in that order, the numpy.quantile(values, q, method=quantile_method) of the group's non-null values as float64, or NaN when the group has none. The text is q as a percent without trailing zeros and with the point written _: 0.95 gives 95 and 0.995 gives 99_5. It reads every row under any pairs rule, and needs quantiles. |
-| `filter_expr` | `string` \| `None` | `null` |  | A pandas DataFrame.query expression applied before aggregation, for example to drop flagged frames. |
-| `threshold` | `number` \| `None` | `null` |  | Aggregate whether each value passes the comparison threshold_op instead of each raw column. Unset, the raw columns are aggregated. With mean in aggs, the result is the fraction of the rows reduced together that pass. A null value passes no comparison and stays null, so it is left out of that fraction. |
-| `threshold_op` | `">"` \| `">="` \| `"<"` \| `"<="` | `">"` |  | The comparison of each value with threshold: > (greater than), >= (at least), < (less than) or <= (at most). Refused unless threshold is set, except for the default >. |
-| `transform` | `"none"` \| `"abs"` | `"none"` |  | A transform applied to each column before aggregation. Known values are none and abs. abs aggregates the column's absolute value, useful for a magnitude such as angular velocity. |
-| `subgroup_col` | `string` \| list of `string` \| `None` | `null` |  | A column of the input, or a list of them, that splits the rows reduced together into subgroups, one result row per value, or per combination of values for a list, such as a tag column or the event of ffgroups. The output carries each column in the order listed, after arena. Rows whose value is null in any of them belong to no subgroup and are dropped. A list names a column once, and a list of one column is that column. With value_bins set, a column may not be named <column>_bin. Unset, the rows are not split. |
-| `bin_s` | `number` \| `None` | `null` |  | The length in seconds of the time bins. Unset, an entry is reduced whole. Set, each row goes to the bin floor(time / bin_s), anchored at time 0 of the recording's axis, so the bins of two entries or two divisions of one recording line up. A time counts as on a bin edge when its distance from it, in bins, is at most a billionth of the edge's index, or a billionth of a bin if that is more. The output gains bin_start and bin_end, in seconds, after the keys, and has one row per reduced group and bin. A bin that no row starts in is not written, and the blank rows that sequence-aggregate and individual-aggregate write for an entry that the filters leave no row are written for each group in each bin that a row of the group starts in before them. duration and share weigh a row by the seconds of the interval from its time to the next frame of its individual: a row that crosses a bin edge gives each bin the seconds it overlaps, and seconds that fall in a bin where the group has no row starting are dropped. The other aggregations read each row in the bin it starts in. A row without a time is in no bin. Needs a time column, so give the step an input with one, such as tracks. Refused by frame-aggregate, whose rows are one frame each. keep_columns and subgroup_col may not be bin_start or bin_end. [s] |
-| `keep_columns` | list of `string` | _constructed_ |  | Columns of the input to write to the output, after the reduction keys, with one value per output row, such as a strain label. Each must take one value over the rows reduced together, null counting as a value, and the input must have it. A group whose rows disagree, or an input without the column, fails the entry. The names the reduction writes itself (group, sequence, frame, time, id, id1, id2, perspective and arena), a name in columns and any subgroup_col are refused, and with bin_s set, so are bin_start and bin_end, with subsets set, so is subset, and with value_bins set, so is each <column>_bin. |
-| `categories` | list of `string` \| `None` | `null` |  | The values the share aggregation writes a column for, as each value's text: a string as it is, true or false for a boolean, an integer in decimal. Each gives the column `<column>_share_<value>`, in the listed order, and an entry where one does not occur gets 0 for it. A value outside the list fails the entry. Unset, share writes one column per value in the entry, in sorted order, and entries may differ in columns. Set it to read the run as one table. Refused without share in aggs. |
-| `order_col` | `string` | `"time"` |  | The column that first_pass orders the rows of a group by: its value is the smallest value of this column among the rows that pass the threshold, such as the time of the first row above it. The column must be numeric, and a row where it is null is skipped. Refused unless first_pass is in aggs, except for the default time, and first_pass needs a threshold. |
-| `subsets` | `object` \| `None` | `null` |  | Named filters, each in the syntax of filter_expr and applied after it, that each reduce the rows they keep. The output has a row for each group and subset, and a text column subset, after the subgroup columns, holds the subset's name. Subsets may overlap, so a row that two keep counts in both. A name is made of letters, digits, underscores and hyphens, and the order of the mapping does not matter. duration and share weigh a row by the seconds computed before filter_expr and the subsets. A subset that keeps no row of an entry is written as a blank row for each group, so that every entry has a row for each subset. subset may not be a kept or subgroup column, and an input with a subset column is refused. Unset, the rows are not split. |
-| `value_bins` | list of `ValueBins` \| `None` | `null` |  | Bins of the values of numeric columns of the input, as a list in the order of the output's bin keys. Each entry names a column, its edges and closed_last. edges is a list of at least two finite numbers that strictly increase, or a mapping with one key: linspace, with [start, stop, num], read as numpy.linspace, or arange, with [start, stop, step], read as numpy.arange, with at most 10000 edges. Each number may be the text pi or -pi, read as the constant, so {linspace: [-pi, pi, 20]} is numpy.linspace(-pi, pi, 20). A bin holds its lower edge and not its upper, and with closed_last, true by default, the last bin holds its upper edge too, as numpy.histogram does. Without it the last bin is half open, as in numpy.digitize. A row whose value is null, below the first edge, above the last or at the last edge without closed_last is in no bin and is dropped, as a row with a null key is, and with several columns a row needs a bin in each. The output gains a nullable integer column <column>_bin, the 0-based index of the bin, for each entry, after subset and before bin_start. A binned column may also be in columns. duration and share weigh a row by the seconds computed before the bins drop rows. keep_columns and subgroup_col may not be <column>_bin. Unset, the rows are not binned. |
-| `dense` | `boolean` | `false` |  | Write every bin of value_bins, not only the bins that hold a row: a row for every combination of bins crossed with each combination of the other keys that has a row. A cell without rows has 0 for sum, count and duration and NaN for every other aggregation, as a blank row does. For sequence-aggregate and individual-aggregate, an entry that its filters empty is the full grid of bins for each group of its keys. A kept column that takes more than one value across the bins of a group is refused, since an empty cell would have none to write. Refused without value_bins. |
-| `quantiles` | list of `number` \| `None` | `null` |  | The quantiles that the quantile aggregation writes, each a number from 0 to 1, at least one, with no two giving the same column name. Needs quantile in aggs, and quantile needs it. |
-| `quantile_method` | `"inverted_cdf"` \| `"averaged_inverted_cdf"` \| `"closest_observation"` \| `"interpolated_inverted_cdf"` \| `"hazen"` \| `"weibull"` \| `"linear"` \| `"median_unbiased"` \| `"normal_unbiased"` \| `"lower"` \| `"higher"` \| `"midpoint"` \| `"nearest"` | `"linear"` |  | The method of numpy.quantile that the quantile aggregation uses: inverted_cdf, averaged_inverted_cdf, closest_observation, interpolated_inverted_cdf, hazen, weibull, linear, median_unbiased, normal_unbiased, lower, higher, midpoint or nearest. hazen is the method of Octave's prctile. Needs quantile in aggs. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `columns` | Columns to use | list of `string` | _required_ | min items `1` | The names of the columns to aggregate. Each column is reduced by each aggregation in aggs, and the result column is named column followed by agg, joined with an underscore. The share aggregation writes one column per value instead, named `<column>_share_<value>`. |
+| `aggs` | Aggregations to compute | list of (`"mean"` \| `"median"` \| `"min"` \| `"max"` \| `"std"` \| `"sum"` \| `"count"` \| `"duration"` \| `"share"` \| `"first_pass"` \| `"circmean"` \| `"circstd"` \| `"quantile"`) | _constructed_ | min items `1` | The aggregations applied across the rows that the feature reduces together: those of one frame, one entry or one id, as the feature groups them. Known values are mean, median, min, max, std, sum, count, duration, share, first_pass, circmean, circstd and quantile. A null value (NaN, None or NA) is skipped for every mode, and count counts non-null values. With threshold, a null value stays null: it passes no comparison, so mean skips it, count does not count it and duration does not count its seconds. A value that should count, such as a latency capped at its window or a zero, is filled in the feature that produces it, as event-response does with recovery_time_s. duration is the seconds the rows that count last: each row lasts until the next frame of its individual, read from the time column, and a row counts when its value is not null, or, with threshold, when it passes the comparison threshold_op, so a boolean column with threshold 0.5 gives the time it holds. share reads a column of text, categories, booleans or integers and writes a column `<column>_share_<value>` for each value, true or false for a boolean and the decimal integer for a number: the seconds of the rows with that value over the seconds of the rows whose value is not null, so a group's shares sum to 1. A group whose rows are all null gets NaN, and a value the group lacks gets 0. A value must consist of letters, digits, underscores and hyphens. share is refused with threshold and with transform abs. duration and share need a time column, and frame-aggregate takes neither. first_pass is the smallest order_col value among the rows whose value passes the comparison threshold_op against threshold, after transform, or NaN when no row does: a null value passes nothing, infinity passes a comparison it satisfies, and a row with a null order_col value is skipped. It reads every row under any pairs rule, and is refused without threshold. circmean and circstd reduce angles in radians: scipy.stats.circmean(values, high=pi, low=-pi), a value in [-pi, pi), and scipy.stats.circstd(values), each over the group's non-null values in input row order, or NaN when the group has none. They read every row under any pairs rule, and are refused with threshold and with transform abs. quantile writes a column `<column>_quantile_<text>` for each of quantiles, in that order, the numpy.quantile(values, q, method=quantile_method) of the group's non-null values as float64, or NaN when the group has none. The text is q as a percent without trailing zeros and with the point written _: 0.95 gives 95 and 0.995 gives 99_5. It reads every row under any pairs rule, and needs quantiles. |
+| `filter_expr` | Row filter expression | `string` \| `None` | `null` |  | A pandas DataFrame.query expression applied before aggregation, for example to drop flagged frames. |
+| `threshold` | Comparison threshold | `number` \| `None` | `null` |  | Aggregate whether each value passes the comparison threshold_op instead of each raw column. Unset, the raw columns are aggregated. With mean in aggs, the result is the fraction of the rows reduced together that pass. A null value passes no comparison and stays null, so it is left out of that fraction. |
+| `threshold_op` | Comparison with threshold | `">"` \| `">="` \| `"<"` \| `"<="` | `">"` |  | The comparison of each value with threshold: > (greater than), >= (at least), < (less than) or <= (at most). Refused unless threshold is set, except for the default >. |
+| `transform` | Transform before aggregation | `"none"` \| `"abs"` | `"none"` |  | A transform applied to each column before aggregation. Known values are none and abs. abs aggregates the column's absolute value, useful for a magnitude such as angular velocity. |
+| `subgroup_col` | Subgroup column | `string` \| list of `string` \| `None` | `null` |  | A column of the input, or a list of them, that splits the rows reduced together into subgroups, one result row per value, or per combination of values for a list, such as a tag column or the event of ffgroups. The output carries each column in the order listed, after arena. Rows whose value is null in any of them belong to no subgroup and are dropped. A list names a column once, and a list of one column is that column. With value_bins set, a column may not be named <column>_bin. Unset, the rows are not split. |
+| `bin_s` | Time bin length | `number` \| `None` | `null` |  | The length in seconds of the time bins. Unset, an entry is reduced whole. Set, each row goes to the bin floor(time / bin_s), anchored at time 0 of the recording's axis, so the bins of two entries or two divisions of one recording line up. A time counts as on a bin edge when its distance from it, in bins, is at most a billionth of the edge's index, or a billionth of a bin if that is more. The output gains bin_start and bin_end, in seconds, after the keys, and has one row per reduced group and bin. A bin that no row starts in is not written, and the blank rows that sequence-aggregate and individual-aggregate write for an entry that the filters leave no row are written for each group in each bin that a row of the group starts in before them. duration and share weigh a row by the seconds of the interval from its time to the next frame of its individual: a row that crosses a bin edge gives each bin the seconds it overlaps, and seconds that fall in a bin where the group has no row starting are dropped. The other aggregations read each row in the bin it starts in. A row without a time is in no bin. Needs a time column, so give the step an input with one, such as tracks. Refused by frame-aggregate, whose rows are one frame each. keep_columns and subgroup_col may not be bin_start or bin_end. [s] |
+| `keep_columns` | Columns to keep | list of `string` | _constructed_ |  | Columns of the input to write to the output, after the reduction keys, with one value per output row, such as a strain label. Each must take one value over the rows reduced together, null counting as a value, and the input must have it. A group whose rows disagree, or an input without the column, fails the entry. The names the reduction writes itself (group, sequence, frame, time, id, id1, id2, perspective and arena), a name in columns and any subgroup_col are refused, and with bin_s set, so are bin_start and bin_end, with subsets set, so is subset, and with value_bins set, so is each <column>_bin. |
+| `categories` | Values with a share column | list of `string` \| `None` | `null` |  | The values the share aggregation writes a column for, as each value's text: a string as it is, true or false for a boolean, an integer in decimal. Each gives the column `<column>_share_<value>`, in the listed order, and an entry where one does not occur gets 0 for it. A value outside the list fails the entry. Unset, share writes one column per value in the entry, in sorted order, and entries may differ in columns. Set it to read the run as one table. Refused without share in aggs. |
+| `order_col` | Order column for first pass | `string` | `"time"` |  | The column that first_pass orders the rows of a group by: its value is the smallest value of this column among the rows that pass the threshold, such as the time of the first row above it. The column must be numeric, and a row where it is null is skipped. Refused unless first_pass is in aggs, except for the default time, and first_pass needs a threshold. |
+| `subsets` | Named row subsets | `object` \| `None` | `null` |  | Named filters, each in the syntax of filter_expr and applied after it, that each reduce the rows they keep. The output has a row for each group and subset, and a text column subset, after the subgroup columns, holds the subset's name. Subsets may overlap, so a row that two keep counts in both. A name is made of letters, digits, underscores and hyphens, and the order of the mapping does not matter. duration and share weigh a row by the seconds computed before filter_expr and the subsets. A subset that keeps no row of an entry is written as a blank row for each group, so that every entry has a row for each subset. subset may not be a kept or subgroup column, and an input with a subset column is refused. Unset, the rows are not split. |
+| `value_bins` | Bins of column values | list of `ValueBins` \| `None` | `null` |  | Bins of the values of numeric columns of the input, as a list in the order of the output's bin keys. Each entry names a column, its edges and closed_last. edges is a list of at least two finite numbers that strictly increase, or a mapping with one key: linspace, with [start, stop, num], read as numpy.linspace, or arange, with [start, stop, step], read as numpy.arange, with at most 10000 edges. Each number may be the text pi or -pi, read as the constant, so {linspace: [-pi, pi, 20]} is numpy.linspace(-pi, pi, 20). A bin holds its lower edge and not its upper, and with closed_last, true by default, the last bin holds its upper edge too, as numpy.histogram does. Without it the last bin is half open, as in numpy.digitize. A row whose value is null, below the first edge, above the last or at the last edge without closed_last is in no bin and is dropped, as a row with a null key is, and with several columns a row needs a bin in each. The output gains a nullable integer column <column>_bin, the 0-based index of the bin, for each entry, after subset and before bin_start. A binned column may also be in columns. duration and share weigh a row by the seconds computed before the bins drop rows. keep_columns and subgroup_col may not be <column>_bin. Unset, the rows are not binned. |
+| `dense` | Write empty bins | `boolean` | `false` |  | Write every bin of value_bins, not only the bins that hold a row: a row for every combination of bins crossed with each combination of the other keys that has a row. A cell without rows has 0 for sum, count and duration and NaN for every other aggregation, as a blank row does. For sequence-aggregate and individual-aggregate, an entry that its filters empty is the full grid of bins for each group of its keys. A kept column that takes more than one value across the bins of a group is refused, since an empty cell would have none to write. Refused without value_bins. |
+| `quantiles` | Quantiles to compute | list of `number` \| `None` | `null` |  | The quantiles that the quantile aggregation writes, each a number from 0 to 1, at least one, with no two giving the same column name. Needs quantile in aggs, and quantile needs it. |
+| `quantile_method` | Quantile calculation method | `"inverted_cdf"` \| `"averaged_inverted_cdf"` \| `"closest_observation"` \| `"interpolated_inverted_cdf"` \| `"hazen"` \| `"weibull"` \| `"linear"` \| `"median_unbiased"` \| `"normal_unbiased"` \| `"lower"` \| `"higher"` \| `"midpoint"` \| `"nearest"` | `"linear"` |  | The method of numpy.quantile that the quantile aggregation uses: inverted_cdf, averaged_inverted_cdf, closest_observation, interpolated_inverted_cdf, hazen, weibull, linear, median_unbiased, normal_unbiased, lower, higher, midpoint or nearest. hazen is the method of Octave's prctile. Needs quantile in aggs. |
 
 ??? note "`ValueBins`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `column` | `string` | _required_ |  | The numeric column of the input whose values are binned. |
-    | `edges` | list of (`number` \| `"pi"` \| `"-pi"`) \| `object` | _required_ |  | The edges of the bins: a list of at least two finite numbers that strictly increase, or a mapping with the one key linspace, with [start, stop, num], read as numpy.linspace, or arange, with [start, stop, step], read as numpy.arange. A number may be the text pi or -pi. At most 10000 edges, listed or generated. |
-    | `closed_last` | `boolean` | `true` |  | Whether the last bin holds its upper edge, as numpy.histogram does. False leaves the last bin half open, as numpy.digitize does. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `column` | Column to use | `string` | _required_ |  | The numeric column of the input whose values are binned. |
+    | `edges` | Bin edges | list of (`number` \| `"pi"` \| `"-pi"`) \| `object` | _required_ |  | The edges of the bins: a list of at least two finite numbers that strictly increase, or a mapping with the one key linspace, with [start, stop, num], read as numpy.linspace, or arange, with [start, stop, step], read as numpy.arange. A number may be the text pi or -pi. At most 10000 edges, listed or generated. |
+    | `closed_last` | Include last upper edge | `boolean` | `true` |  | Whether the last bin holds its upper edge, as numpy.histogram does. False leaves the last bin half open, as numpy.digitize does. |
 
 ### `label-statistics`
 
@@ -1072,45 +1072,45 @@ Version `0.2` &middot; `mosaic.behavior.feature_library.label_statistics.LabelSt
 
 Per-series behavioural statistics of a label sequence: a fingerprint.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `labels` | `ResultColumn` \| `GroundTruthLabelsSource` | `{"kind": "behavior", "remap": null, "mask": null, "behavior": null, "revisions": null, "categories": null}` |  | Where the label sequence comes from. A GroundTruthLabelsSource reads each entry's converted label file from labels/<kind>/, through its segment sidecar when the file carries one. A ResultColumn reads a categorical column of a feature's output: from that feature's run when it names a feature, from this feature's own input when its feature is left empty. |
-| `states` | list of (`string` \| `integer`) \| `None` | `null` |  | The fixed vocabulary of states, which gives every entry the same columns -- a state an entry never shows reads as zero usage and zero bouts rather than as a missing column. An integer names a label id or a numeric column value, a string a label name or a text column value. Required for a ResultColumn source. Unset for ground truth, it is the label file's label_names in file order, less those in ignore, so it can differ between entries whose files were converted with different vocabularies; a file that declares no label_ids has no vocabulary to default to and is refused. A label or value in neither states nor ignore is refused. A label file's quality_label_ids join ignore, unless states names them. |
-| `fps` | `number` \| `None` | `null` |  | The frame rate that converts bout lengths to seconds and bout counts to rates, the same for every row. Unset, each row lasts the seconds to the next row, read from the input's time column, so a bout across dropped frames lasts what the clock says, and an input without a usable time column is refused. [fps] |
-| `min_bout_frames` | `integer` | `1` | >= `1` | The shortest bout kept. A shorter run or segment is dropped before any statistic is taken: it adds to no usage and no coverage, is no bout, and takes part in no transition. A bout's length is its rows times the entry's frame step, so on a table holding every k-th frame a bout of r rows has length r*k. [frames] |
-| `ignore` | list of (`string` \| `integer`) | _constructed_ |  | Labels or values excluded from every statistic, such as a background or an unsure class. Their frames count toward n_frames only, so they lower coverage. Matched as states are, and refused when also listed in states. A label file's quality_label_ids join it, unless states names them. |
-| `subgroup_col` | `string` \| `None` | `null` |  | The column that splits a table without an id into series, one row of statistics per value, such as the event column that ffgroups adds and collective-motion-metrics keeps as its subgroup. A column of another feature's output is joined on frame and this column. Unset, a table without an id is one series. Refused beside an id, which already keys the series. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `labels` | Labels to use | `ResultColumn` \| `GroundTruthLabelsSource` | `{"kind": "behavior", "remap": null, "mask": null, "behavior": null, "revisions": null, "categories": null}` |  | Where the label sequence comes from. A GroundTruthLabelsSource reads each entry's converted label file from labels/<kind>/, through its segment sidecar when the file carries one. A ResultColumn reads a categorical column of a feature's output: from that feature's run when it names a feature, from this feature's own input when its feature is left empty. |
+| `states` | States to report | list of (`string` \| `integer`) \| `None` | `null` |  | The fixed vocabulary of states, which gives every entry the same columns -- a state an entry never shows reads as zero usage and zero bouts rather than as a missing column. An integer names a label id or a numeric column value, a string a label name or a text column value. Required for a ResultColumn source. Unset for ground truth, it is the label file's label_names in file order, less those in ignore, so it can differ between entries whose files were converted with different vocabularies; a file that declares no label_ids has no vocabulary to default to and is refused. A label or value in neither states nor ignore is refused. A label file's quality_label_ids join ignore, unless states names them. |
+| `fps` | Frame rate | `number` \| `None` | `null` |  | The frame rate that converts bout lengths to seconds and bout counts to rates, the same for every row. Unset, each row lasts the seconds to the next row, read from the input's time column, so a bout across dropped frames lasts what the clock says, and an input without a usable time column is refused. [fps] |
+| `min_bout_frames` | Minimum bout length | `integer` | `1` | >= `1` | The shortest bout kept. A shorter run or segment is dropped before any statistic is taken: it adds to no usage and no coverage, is no bout, and takes part in no transition. A bout's length is its rows times the entry's frame step, so on a table holding every k-th frame a bout of r rows has length r*k. [frames] |
+| `ignore` | Labels to ignore | list of (`string` \| `integer`) | _constructed_ |  | Labels or values excluded from every statistic, such as a background or an unsure class. Their frames count toward n_frames only, so they lower coverage. Matched as states are, and refused when also listed in states. A label file's quality_label_ids join it, unless states names them. |
+| `subgroup_col` | Subgroup column | `string` \| `None` | `null` |  | The column that splits a table without an id into series, one row of statistics per value, such as the event column that ffgroups adds and collective-motion-metrics keeps as its subgroup. A column of another feature's output is joined on frame and this column. Unset, a table without an id is one series. Refused beside an id, which already keys the series. |
 
 ??? note "`GroundTruthLabelsSource`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `kind` | `string` | `"behavior"` | min length `1` | Which labels/<kind> subdirectory the ground-truth labels resolve to, through labels/<kind>/index.csv. Defaults to behavior. |
-    | `remap` | `object` \| `None` | `null` |  | Maps a class id of the label file to the id every reader sees, as {file_id: id}. |
-    | `mask` | list of `integer` \| `None` | `null` |  | Class ids whose frames are unlabeled, so no step trains on or scores them. |
-    | `behavior` | `string` \| `None` | `null` |  | The behavior of a multi_label_v1 file to read as 1, 0 or unlabeled. |
-    | `revisions` | list of `LabelRevisionRef` \| `None` | `null` |  | Revisions of the behavior label series to read in place of labels/<kind>, by scoring key. Each is read at its own revision, else at the revision the plan records for its key, else the latest one indexed. Needs a feature that declares the behavior root. |
-    | `categories` | list of `integer` \| `None` | `null` |  | The interval categories of the revisions that the reader learns, by API id. Unset reads every interval category. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `kind` | Label kind | `string` | `"behavior"` | min length `1` | Which labels/<kind> subdirectory the ground-truth labels resolve to, through labels/<kind>/index.csv. Defaults to behavior. |
+    | `remap` | Class ID replacements | `object` \| `None` | `null` |  | Maps a class id of the label file to the id every reader sees, as {file_id: id}. |
+    | `mask` | Classes treated as unlabeled | list of `integer` \| `None` | `null` |  | Class ids whose frames are unlabeled, so no step trains on or scores them. |
+    | `behavior` | Behavior to read | `string` \| `None` | `null` |  | The behavior of a multi_label_v1 file to read as 1, 0 or unlabeled. |
+    | `revisions` | Label revisions to read | list of `LabelRevisionRef` \| `None` | `null` |  | Revisions of the behavior label series to read in place of labels/<kind>, by scoring key. Each is read at its own revision, else at the revision the plan records for its key, else the latest one indexed. Needs a feature that declares the behavior root. |
+    | `categories` | Interval categories to read | list of `integer` \| `None` | `null` |  | The interval categories of the revisions that the reader learns, by API id. Unset reads every interval category. |
 
 ??? note "`LabelRevisionRef`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `key` | `string` | _required_ |  | The revision's key in its label series. |
-    | `origin_uuid` | `string` | `""` |  | The manifest uuid of the dataset the revision was saved in. Needed only when two datasets' revisions share a key; empty matches the one that has it. |
-    | `revision` | `integer` \| `None` | `null` |  | Which revision to read. Left unset, the latest one indexed when the run is named. The number selects and is recorded; only the content it resolves to enters the run identifier. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `key` | Key to read | `string` | _required_ |  | The revision's key in its label series. |
+    | `origin_uuid` | Source dataset identifier | `string` | `""` |  | The manifest uuid of the dataset the revision was saved in. Needed only when two datasets' revisions share a key; empty matches the one that has it. |
+    | `revision` | Revision number | `integer` \| `None` | `null` |  | Which revision to read. Left unset, the latest one indexed when the run is named. The number selects and is recorded; only the content it resolves to enters the run identifier. |
 
 ??? note "`ResultColumn`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `feature` | `string` | `""` |  | Feature name whose output to consume. |
-    | `run_id` | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
-    | `execution_id` | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
-    | `cache_hit` | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
-    | `failed_entries` | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
-    | `entries_written` | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
-    | `column` | `string` | _required_ |  | Column name to extract from the parquet output. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `feature` | Source feature | `string` | `""` |  | Feature name whose output to consume. |
+    | `run_id` | Source run | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
+    | `execution_id` | Execution attempt ID | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
+    | `cache_hit` | Served from cache | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
+    | `failed_entries` | Entries that failed | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
+    | `entries_written` | Number of entries written | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
+    | `column` | Column to use | `string` | _required_ |  | Column name to extract from the parquet output. |
 
 ### `neighbor-map`
 
@@ -1131,23 +1131,23 @@ Version `0.2` &middot; `mosaic.behavior.feature_library.nn_delta_bins.NearestNei
 
 Bin nearest-neighbor response fields (dangle, dspeed) over neighbor position.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `nbins` | `integer` | `45` | > `0` | The count of bin edges spanning -binmax to binmax. The two-dimensional y axis takes one more edge than this. |
-| `binmax` | `number` | `14.0` | > `0` | Maximum absolute neighbor offset spanned by a bin edge, in position units. |
-| `max_for_avg` | `number` | `5.0` | > `0` | Maximum neighbor offset, in position units, used to select rows for the turn response, keeping neighbor_x between 0 and max_for_avg. The speed response uses half this value, keeping neighbor_y within plus or minus max_for_avg / 2. |
-| `antisymm` | `boolean` | `true` |  | Duplicate each row of the turn (dangle) response with its y offset and its dangle negated, which folds that response left-right. The speed (dspeed) response never reads this flag. Its one-dimensional bins select a symmetric band of y offsets, and its two-dimensional bins mirror-duplicate every row with the dspeed value unchanged. |
-| `focal_category_col` | `string` \| `None` | `"Focal_fish"` |  | The column recording the focal animal's category flag. Unset, rows are not split by the focal's category: every row is binned together, with center_category null, and no category column is required. |
-| `neighbor_category_col` | `string` | `"neighbor_focal"` |  | The column recording the neighbor's category flag. |
-| `group_size_col` | `string` | `"group_size"` |  | The column recording the group size. |
-| `exp_col` | `string` | `"Exp"` |  | The column recording the experimental condition identifier. |
-| `trial_col` | `string` | `"Trial"` |  | The column recording the trial identifier. |
-| `category_specs` | list of any | _constructed_ |  | Specs for derived category columns, each a dict with source_col, new_col, quantile (default 0.75) and op, adding a boolean column comparing source_col against its quantile. Any op value other than <= is treated as >, without raising. The specs run in list order before the category columns are read, and a spec may write focal_category_col or neighbor_category_col. A run refuses an entry whose table lacks the source_col of a spec, unless an earlier spec writes it. |
-| `exclude_cols` | list of `string` | _constructed_ |  | Column names whose truthy rows are dropped before computation. A name absent from the table is skipped rather than raising. |
-| `start_time` | `number` \| `None` | `null` |  | Bin only rows whose time is at or after this, a window such as the dark half of a light-dark recording. Read from the time column, which the input must then carry. Unset, from the start. [s] |
-| `end_time` | `number` \| `None` | `null` |  | Bin only rows whose time is before this. Read from the time column, which the input must then carry. Unset, to the end. [s] |
-| `nonfocal_flag_col` | `string` | `"Focal_fish"` |  | Name of the column flagging nonfocal animals, read only when focal_category_col is unset or absent from the table. |
-| `nonfocal_flag_value` | `boolean` | `false` |  | The value in nonfocal_flag_col marking an animal as nonfocal, read under the same condition as nonfocal_flag_col. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `nbins` | Number of bin edges | `integer` | `45` | > `0` | The count of bin edges spanning -binmax to binmax. The two-dimensional y axis takes one more edge than this. |
+| `binmax` | Maximum offset for bins | `number` | `14.0` | > `0` | Maximum absolute neighbor offset spanned by a bin edge, in position units. |
+| `max_for_avg` | Maximum offset for averages | `number` | `5.0` | > `0` | Maximum neighbor offset, in position units, used to select rows for the turn response, keeping neighbor_x between 0 and max_for_avg. The speed response uses half this value, keeping neighbor_y within plus or minus max_for_avg / 2. |
+| `antisymm` | Mirror the turn response | `boolean` | `true` |  | Duplicate each row of the turn (dangle) response with its y offset and its dangle negated, which folds that response left-right. The speed (dspeed) response never reads this flag. Its one-dimensional bins select a symmetric band of y offsets, and its two-dimensional bins mirror-duplicate every row with the dspeed value unchanged. |
+| `focal_category_col` | Focal category column | `string` \| `None` | `"Focal_fish"` |  | The column recording the focal animal's category flag. Unset, rows are not split by the focal's category: every row is binned together, with center_category null, and no category column is required. |
+| `neighbor_category_col` | Neighbor category column | `string` | `"neighbor_focal"` |  | The column recording the neighbor's category flag. |
+| `group_size_col` | Group size column | `string` | `"group_size"` |  | The column recording the group size. |
+| `exp_col` | Experimental condition column | `string` | `"Exp"` |  | The column recording the experimental condition identifier. |
+| `trial_col` | Trial column | `string` | `"Trial"` |  | The column recording the trial identifier. |
+| `category_specs` | Derived category columns | list of any | _constructed_ |  | Specs for derived category columns, each a dict with source_col, new_col, quantile (default 0.75) and op, adding a boolean column comparing source_col against its quantile. Any op value other than <= is treated as >, without raising. The specs run in list order before the category columns are read, and a spec may write focal_category_col or neighbor_category_col. A run refuses an entry whose table lacks the source_col of a spec, unless an earlier spec writes it. |
+| `exclude_cols` | Columns flagging excluded rows | list of `string` | _constructed_ |  | Column names whose truthy rows are dropped before computation. A name absent from the table is skipped rather than raising. |
+| `start_time` | Start time | `number` \| `None` | `null` |  | Bin only rows whose time is at or after this, a window such as the dark half of a light-dark recording. Read from the time column, which the input must then carry. Unset, from the start. [s] |
+| `end_time` | End time | `number` \| `None` | `null` |  | Bin only rows whose time is before this. Read from the time column, which the input must then carry. Unset, to the end. [s] |
+| `nonfocal_flag_col` | Nonfocal flag column | `string` | `"Focal_fish"` |  | Name of the column flagging nonfocal animals, read only when focal_category_col is unset or absent from the table. |
+| `nonfocal_flag_value` | Nonfocal flag value | `boolean` | `false` |  | The value in nonfocal_flag_col marking an animal as nonfocal, read under the same condition as nonfocal_flag_col. |
 
 ### `pair-series-correlation`
 
@@ -1155,12 +1155,12 @@ Version `0.1` &middot; `mosaic.behavior.feature_library.pair_series_correlation.
 
 Per-sequence feature correlating a column between the individuals of a pair.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `value_column` | `string` | `"ANGLE"` |  | The column to correlate between the two individuals of a pair. The default is the body orientation column of the tracks, in radians. |
-| `method` | `"pearson"` \| `"circular"` | `"pearson"` |  | How to correlate the two series. pearson is Pearson's r of the column as written. circular is the Fisher-Lee correlation of two angles in radians, which treats an angle and the same angle plus a turn as one. |
-| `max_lag_s` | `number` \| `None` | `null` |  | The longest lag to search for the largest correlation, in seconds. At a lag, the first individual's value at a frame is paired with the second individual's value that long after it. Unset, only the correlation without a lag is computed and peak_correlation and peak_lag_s are NaN. [s] |
-| `min_samples` | `integer` | `10` | >= `3` | The fewest frames, with a finite value for both individuals, that a correlation needs. A pair with fewer has a NaN correlation, and a lag with fewer is not searched. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `value_column` | Column to analyze | `string` | `"ANGLE"` |  | The column to correlate between the two individuals of a pair. The default is the body orientation column of the tracks, in radians. |
+| `method` | Correlation method | `"pearson"` \| `"circular"` | `"pearson"` |  | How to correlate the two series. pearson is Pearson's r of the column as written. circular is the Fisher-Lee correlation of two angles in radians, which treats an angle and the same angle plus a turn as one. |
+| `max_lag_s` | Maximum time lag | `number` \| `None` | `null` |  | The longest lag to search for the largest correlation, in seconds. At a lag, the first individual's value at a frame is paired with the second individual's value that long after it. Unset, only the correlation without a lag is computed and peak_correlation and peak_lag_s are NaN. [s] |
+| `min_samples` | Minimum number of frames | `integer` | `10` | >= `3` | The fewest frames, with a finite value for both individuals, that a correlation needs. A pair with fewer has a NaN correlation, and a lag with fewer is not searched. |
 
 ### `sequence-aggregate`
 
@@ -1168,33 +1168,33 @@ Version `0.5` &middot; `mosaic.behavior.feature_library.sequence_aggregate.Seque
 
 Per-sequence feature reducing the rows of an entry to one row per group.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `columns` | list of `string` | _required_ | min items `1` | The names of the columns to aggregate. Each column is reduced by each aggregation in aggs, and the result column is named column followed by agg, joined with an underscore. The share aggregation writes one column per value instead, named `<column>_share_<value>`. |
-| `aggs` | list of (`"mean"` \| `"median"` \| `"min"` \| `"max"` \| `"std"` \| `"sum"` \| `"count"` \| `"duration"` \| `"share"` \| `"first_pass"` \| `"circmean"` \| `"circstd"` \| `"quantile"`) | _constructed_ | min items `1` | The aggregations applied across the rows that the feature reduces together: those of one frame, one entry or one id, as the feature groups them. Known values are mean, median, min, max, std, sum, count, duration, share, first_pass, circmean, circstd and quantile. A null value (NaN, None or NA) is skipped for every mode, and count counts non-null values. With threshold, a null value stays null: it passes no comparison, so mean skips it, count does not count it and duration does not count its seconds. A value that should count, such as a latency capped at its window or a zero, is filled in the feature that produces it, as event-response does with recovery_time_s. duration is the seconds the rows that count last: each row lasts until the next frame of its individual, read from the time column, and a row counts when its value is not null, or, with threshold, when it passes the comparison threshold_op, so a boolean column with threshold 0.5 gives the time it holds. share reads a column of text, categories, booleans or integers and writes a column `<column>_share_<value>` for each value, true or false for a boolean and the decimal integer for a number: the seconds of the rows with that value over the seconds of the rows whose value is not null, so a group's shares sum to 1. A group whose rows are all null gets NaN, and a value the group lacks gets 0. A value must consist of letters, digits, underscores and hyphens. share is refused with threshold and with transform abs. duration and share need a time column, and frame-aggregate takes neither. first_pass is the smallest order_col value among the rows whose value passes the comparison threshold_op against threshold, after transform, or NaN when no row does: a null value passes nothing, infinity passes a comparison it satisfies, and a row with a null order_col value is skipped. It reads every row under any pairs rule, and is refused without threshold. circmean and circstd reduce angles in radians: scipy.stats.circmean(values, high=pi, low=-pi), a value in [-pi, pi), and scipy.stats.circstd(values), each over the group's non-null values in input row order, or NaN when the group has none. They read every row under any pairs rule, and are refused with threshold and with transform abs. quantile writes a column `<column>_quantile_<text>` for each of quantiles, in that order, the numpy.quantile(values, q, method=quantile_method) of the group's non-null values as float64, or NaN when the group has none. The text is q as a percent without trailing zeros and with the point written _: 0.95 gives 95 and 0.995 gives 99_5. It reads every row under any pairs rule, and needs quantiles. |
-| `filter_expr` | `string` \| `None` | `null` |  | A pandas DataFrame.query expression applied before aggregation, for example to drop flagged frames. |
-| `threshold` | `number` \| `None` | `null` |  | Aggregate whether each value passes the comparison threshold_op instead of each raw column. Unset, the raw columns are aggregated. With mean in aggs, the result is the fraction of the rows reduced together that pass. A null value passes no comparison and stays null, so it is left out of that fraction. |
-| `threshold_op` | `">"` \| `">="` \| `"<"` \| `"<="` | `">"` |  | The comparison of each value with threshold: > (greater than), >= (at least), < (less than) or <= (at most). Refused unless threshold is set, except for the default >. |
-| `transform` | `"none"` \| `"abs"` | `"none"` |  | A transform applied to each column before aggregation. Known values are none and abs. abs aggregates the column's absolute value, useful for a magnitude such as angular velocity. |
-| `subgroup_col` | `string` \| list of `string` \| `None` | `null` |  | A column of the input, or a list of them, that splits the rows reduced together into subgroups, one result row per value, or per combination of values for a list, such as a tag column or the event of ffgroups. The output carries each column in the order listed, after arena. Rows whose value is null in any of them belong to no subgroup and are dropped. A list names a column once, and a list of one column is that column. With value_bins set, a column may not be named <column>_bin. Unset, the rows are not split. |
-| `bin_s` | `number` \| `None` | `null` |  | The length in seconds of the time bins. Unset, an entry is reduced whole. Set, each row goes to the bin floor(time / bin_s), anchored at time 0 of the recording's axis, so the bins of two entries or two divisions of one recording line up. A time counts as on a bin edge when its distance from it, in bins, is at most a billionth of the edge's index, or a billionth of a bin if that is more. The output gains bin_start and bin_end, in seconds, after the keys, and has one row per reduced group and bin. A bin that no row starts in is not written, and the blank rows that sequence-aggregate and individual-aggregate write for an entry that the filters leave no row are written for each group in each bin that a row of the group starts in before them. duration and share weigh a row by the seconds of the interval from its time to the next frame of its individual: a row that crosses a bin edge gives each bin the seconds it overlaps, and seconds that fall in a bin where the group has no row starting are dropped. The other aggregations read each row in the bin it starts in. A row without a time is in no bin. Needs a time column, so give the step an input with one, such as tracks. Refused by frame-aggregate, whose rows are one frame each. keep_columns and subgroup_col may not be bin_start or bin_end. [s] |
-| `keep_columns` | list of `string` | _constructed_ |  | Columns of the input to write to the output, after the reduction keys, with one value per output row, such as a strain label. Each must take one value over the rows reduced together, null counting as a value, and the input must have it. A group whose rows disagree, or an input without the column, fails the entry. The names the reduction writes itself (group, sequence, frame, time, id, id1, id2, perspective and arena), a name in columns and any subgroup_col are refused, and with bin_s set, so are bin_start and bin_end, with subsets set, so is subset, and with value_bins set, so is each <column>_bin. |
-| `categories` | list of `string` \| `None` | `null` |  | The values the share aggregation writes a column for, as each value's text: a string as it is, true or false for a boolean, an integer in decimal. Each gives the column `<column>_share_<value>`, in the listed order, and an entry where one does not occur gets 0 for it. A value outside the list fails the entry. Unset, share writes one column per value in the entry, in sorted order, and entries may differ in columns. Set it to read the run as one table. Refused without share in aggs. |
-| `order_col` | `string` | `"time"` |  | The column that first_pass orders the rows of a group by: its value is the smallest value of this column among the rows that pass the threshold, such as the time of the first row above it. The column must be numeric, and a row where it is null is skipped. Refused unless first_pass is in aggs, except for the default time, and first_pass needs a threshold. |
-| `subsets` | `object` \| `None` | `null` |  | Named filters, each in the syntax of filter_expr and applied after it, that each reduce the rows they keep. The output has a row for each group and subset, and a text column subset, after the subgroup columns, holds the subset's name. Subsets may overlap, so a row that two keep counts in both. A name is made of letters, digits, underscores and hyphens, and the order of the mapping does not matter. duration and share weigh a row by the seconds computed before filter_expr and the subsets. A subset that keeps no row of an entry is written as a blank row for each group, so that every entry has a row for each subset. subset may not be a kept or subgroup column, and an input with a subset column is refused. Unset, the rows are not split. |
-| `value_bins` | list of `ValueBins` \| `None` | `null` |  | Bins of the values of numeric columns of the input, as a list in the order of the output's bin keys. Each entry names a column, its edges and closed_last. edges is a list of at least two finite numbers that strictly increase, or a mapping with one key: linspace, with [start, stop, num], read as numpy.linspace, or arange, with [start, stop, step], read as numpy.arange, with at most 10000 edges. Each number may be the text pi or -pi, read as the constant, so {linspace: [-pi, pi, 20]} is numpy.linspace(-pi, pi, 20). A bin holds its lower edge and not its upper, and with closed_last, true by default, the last bin holds its upper edge too, as numpy.histogram does. Without it the last bin is half open, as in numpy.digitize. A row whose value is null, below the first edge, above the last or at the last edge without closed_last is in no bin and is dropped, as a row with a null key is, and with several columns a row needs a bin in each. The output gains a nullable integer column <column>_bin, the 0-based index of the bin, for each entry, after subset and before bin_start. A binned column may also be in columns. duration and share weigh a row by the seconds computed before the bins drop rows. keep_columns and subgroup_col may not be <column>_bin. Unset, the rows are not binned. |
-| `dense` | `boolean` | `false` |  | Write every bin of value_bins, not only the bins that hold a row: a row for every combination of bins crossed with each combination of the other keys that has a row. A cell without rows has 0 for sum, count and duration and NaN for every other aggregation, as a blank row does. For sequence-aggregate and individual-aggregate, an entry that its filters empty is the full grid of bins for each group of its keys. A kept column that takes more than one value across the bins of a group is refused, since an empty cell would have none to write. Refused without value_bins. |
-| `quantiles` | list of `number` \| `None` | `null` |  | The quantiles that the quantile aggregation writes, each a number from 0 to 1, at least one, with no two giving the same column name. Needs quantile in aggs, and quantile needs it. |
-| `quantile_method` | `"inverted_cdf"` \| `"averaged_inverted_cdf"` \| `"closest_observation"` \| `"interpolated_inverted_cdf"` \| `"hazen"` \| `"weibull"` \| `"linear"` \| `"median_unbiased"` \| `"normal_unbiased"` \| `"lower"` \| `"higher"` \| `"midpoint"` \| `"nearest"` | `"linear"` |  | The method of numpy.quantile that the quantile aggregation uses: inverted_cdf, averaged_inverted_cdf, closest_observation, interpolated_inverted_cdf, hazen, weibull, linear, median_unbiased, normal_unbiased, lower, higher, midpoint or nearest. hazen is the method of Octave's prctile. Needs quantile in aggs. |
-| `pairs` | `"auto"` \| `"once"` \| `"each_perspective"` | `"auto"` |  | Which rows of a pair table sum, count and duration read, when the input has a perspective column; the other aggregations read every row. once reads perspective 0, each pair once, and each_perspective reads every ordered pair row. auto is resolved by a recipe's plan: once when every column, and every column of value_bins, is declared symmetric over mirrored rows and neither filter_expr nor subsets is set, every row otherwise. A bin on a column with another value on each row of a pair can keep one row of it. A run outside a plan (mosaic run --feature) has no input chain to resolve and reads every row under auto, which never halves a value without a declaration. Set once there to count each pair once. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `columns` | Columns to use | list of `string` | _required_ | min items `1` | The names of the columns to aggregate. Each column is reduced by each aggregation in aggs, and the result column is named column followed by agg, joined with an underscore. The share aggregation writes one column per value instead, named `<column>_share_<value>`. |
+| `aggs` | Aggregations to compute | list of (`"mean"` \| `"median"` \| `"min"` \| `"max"` \| `"std"` \| `"sum"` \| `"count"` \| `"duration"` \| `"share"` \| `"first_pass"` \| `"circmean"` \| `"circstd"` \| `"quantile"`) | _constructed_ | min items `1` | The aggregations applied across the rows that the feature reduces together: those of one frame, one entry or one id, as the feature groups them. Known values are mean, median, min, max, std, sum, count, duration, share, first_pass, circmean, circstd and quantile. A null value (NaN, None or NA) is skipped for every mode, and count counts non-null values. With threshold, a null value stays null: it passes no comparison, so mean skips it, count does not count it and duration does not count its seconds. A value that should count, such as a latency capped at its window or a zero, is filled in the feature that produces it, as event-response does with recovery_time_s. duration is the seconds the rows that count last: each row lasts until the next frame of its individual, read from the time column, and a row counts when its value is not null, or, with threshold, when it passes the comparison threshold_op, so a boolean column with threshold 0.5 gives the time it holds. share reads a column of text, categories, booleans or integers and writes a column `<column>_share_<value>` for each value, true or false for a boolean and the decimal integer for a number: the seconds of the rows with that value over the seconds of the rows whose value is not null, so a group's shares sum to 1. A group whose rows are all null gets NaN, and a value the group lacks gets 0. A value must consist of letters, digits, underscores and hyphens. share is refused with threshold and with transform abs. duration and share need a time column, and frame-aggregate takes neither. first_pass is the smallest order_col value among the rows whose value passes the comparison threshold_op against threshold, after transform, or NaN when no row does: a null value passes nothing, infinity passes a comparison it satisfies, and a row with a null order_col value is skipped. It reads every row under any pairs rule, and is refused without threshold. circmean and circstd reduce angles in radians: scipy.stats.circmean(values, high=pi, low=-pi), a value in [-pi, pi), and scipy.stats.circstd(values), each over the group's non-null values in input row order, or NaN when the group has none. They read every row under any pairs rule, and are refused with threshold and with transform abs. quantile writes a column `<column>_quantile_<text>` for each of quantiles, in that order, the numpy.quantile(values, q, method=quantile_method) of the group's non-null values as float64, or NaN when the group has none. The text is q as a percent without trailing zeros and with the point written _: 0.95 gives 95 and 0.995 gives 99_5. It reads every row under any pairs rule, and needs quantiles. |
+| `filter_expr` | Row filter expression | `string` \| `None` | `null` |  | A pandas DataFrame.query expression applied before aggregation, for example to drop flagged frames. |
+| `threshold` | Comparison threshold | `number` \| `None` | `null` |  | Aggregate whether each value passes the comparison threshold_op instead of each raw column. Unset, the raw columns are aggregated. With mean in aggs, the result is the fraction of the rows reduced together that pass. A null value passes no comparison and stays null, so it is left out of that fraction. |
+| `threshold_op` | Comparison with threshold | `">"` \| `">="` \| `"<"` \| `"<="` | `">"` |  | The comparison of each value with threshold: > (greater than), >= (at least), < (less than) or <= (at most). Refused unless threshold is set, except for the default >. |
+| `transform` | Transform before aggregation | `"none"` \| `"abs"` | `"none"` |  | A transform applied to each column before aggregation. Known values are none and abs. abs aggregates the column's absolute value, useful for a magnitude such as angular velocity. |
+| `subgroup_col` | Subgroup column | `string` \| list of `string` \| `None` | `null` |  | A column of the input, or a list of them, that splits the rows reduced together into subgroups, one result row per value, or per combination of values for a list, such as a tag column or the event of ffgroups. The output carries each column in the order listed, after arena. Rows whose value is null in any of them belong to no subgroup and are dropped. A list names a column once, and a list of one column is that column. With value_bins set, a column may not be named <column>_bin. Unset, the rows are not split. |
+| `bin_s` | Time bin length | `number` \| `None` | `null` |  | The length in seconds of the time bins. Unset, an entry is reduced whole. Set, each row goes to the bin floor(time / bin_s), anchored at time 0 of the recording's axis, so the bins of two entries or two divisions of one recording line up. A time counts as on a bin edge when its distance from it, in bins, is at most a billionth of the edge's index, or a billionth of a bin if that is more. The output gains bin_start and bin_end, in seconds, after the keys, and has one row per reduced group and bin. A bin that no row starts in is not written, and the blank rows that sequence-aggregate and individual-aggregate write for an entry that the filters leave no row are written for each group in each bin that a row of the group starts in before them. duration and share weigh a row by the seconds of the interval from its time to the next frame of its individual: a row that crosses a bin edge gives each bin the seconds it overlaps, and seconds that fall in a bin where the group has no row starting are dropped. The other aggregations read each row in the bin it starts in. A row without a time is in no bin. Needs a time column, so give the step an input with one, such as tracks. Refused by frame-aggregate, whose rows are one frame each. keep_columns and subgroup_col may not be bin_start or bin_end. [s] |
+| `keep_columns` | Columns to keep | list of `string` | _constructed_ |  | Columns of the input to write to the output, after the reduction keys, with one value per output row, such as a strain label. Each must take one value over the rows reduced together, null counting as a value, and the input must have it. A group whose rows disagree, or an input without the column, fails the entry. The names the reduction writes itself (group, sequence, frame, time, id, id1, id2, perspective and arena), a name in columns and any subgroup_col are refused, and with bin_s set, so are bin_start and bin_end, with subsets set, so is subset, and with value_bins set, so is each <column>_bin. |
+| `categories` | Values with a share column | list of `string` \| `None` | `null` |  | The values the share aggregation writes a column for, as each value's text: a string as it is, true or false for a boolean, an integer in decimal. Each gives the column `<column>_share_<value>`, in the listed order, and an entry where one does not occur gets 0 for it. A value outside the list fails the entry. Unset, share writes one column per value in the entry, in sorted order, and entries may differ in columns. Set it to read the run as one table. Refused without share in aggs. |
+| `order_col` | Order column for first pass | `string` | `"time"` |  | The column that first_pass orders the rows of a group by: its value is the smallest value of this column among the rows that pass the threshold, such as the time of the first row above it. The column must be numeric, and a row where it is null is skipped. Refused unless first_pass is in aggs, except for the default time, and first_pass needs a threshold. |
+| `subsets` | Named row subsets | `object` \| `None` | `null` |  | Named filters, each in the syntax of filter_expr and applied after it, that each reduce the rows they keep. The output has a row for each group and subset, and a text column subset, after the subgroup columns, holds the subset's name. Subsets may overlap, so a row that two keep counts in both. A name is made of letters, digits, underscores and hyphens, and the order of the mapping does not matter. duration and share weigh a row by the seconds computed before filter_expr and the subsets. A subset that keeps no row of an entry is written as a blank row for each group, so that every entry has a row for each subset. subset may not be a kept or subgroup column, and an input with a subset column is refused. Unset, the rows are not split. |
+| `value_bins` | Bins of column values | list of `ValueBins` \| `None` | `null` |  | Bins of the values of numeric columns of the input, as a list in the order of the output's bin keys. Each entry names a column, its edges and closed_last. edges is a list of at least two finite numbers that strictly increase, or a mapping with one key: linspace, with [start, stop, num], read as numpy.linspace, or arange, with [start, stop, step], read as numpy.arange, with at most 10000 edges. Each number may be the text pi or -pi, read as the constant, so {linspace: [-pi, pi, 20]} is numpy.linspace(-pi, pi, 20). A bin holds its lower edge and not its upper, and with closed_last, true by default, the last bin holds its upper edge too, as numpy.histogram does. Without it the last bin is half open, as in numpy.digitize. A row whose value is null, below the first edge, above the last or at the last edge without closed_last is in no bin and is dropped, as a row with a null key is, and with several columns a row needs a bin in each. The output gains a nullable integer column <column>_bin, the 0-based index of the bin, for each entry, after subset and before bin_start. A binned column may also be in columns. duration and share weigh a row by the seconds computed before the bins drop rows. keep_columns and subgroup_col may not be <column>_bin. Unset, the rows are not binned. |
+| `dense` | Write empty bins | `boolean` | `false` |  | Write every bin of value_bins, not only the bins that hold a row: a row for every combination of bins crossed with each combination of the other keys that has a row. A cell without rows has 0 for sum, count and duration and NaN for every other aggregation, as a blank row does. For sequence-aggregate and individual-aggregate, an entry that its filters empty is the full grid of bins for each group of its keys. A kept column that takes more than one value across the bins of a group is refused, since an empty cell would have none to write. Refused without value_bins. |
+| `quantiles` | Quantiles to compute | list of `number` \| `None` | `null` |  | The quantiles that the quantile aggregation writes, each a number from 0 to 1, at least one, with no two giving the same column name. Needs quantile in aggs, and quantile needs it. |
+| `quantile_method` | Quantile calculation method | `"inverted_cdf"` \| `"averaged_inverted_cdf"` \| `"closest_observation"` \| `"interpolated_inverted_cdf"` \| `"hazen"` \| `"weibull"` \| `"linear"` \| `"median_unbiased"` \| `"normal_unbiased"` \| `"lower"` \| `"higher"` \| `"midpoint"` \| `"nearest"` | `"linear"` |  | The method of numpy.quantile that the quantile aggregation uses: inverted_cdf, averaged_inverted_cdf, closest_observation, interpolated_inverted_cdf, hazen, weibull, linear, median_unbiased, normal_unbiased, lower, higher, midpoint or nearest. hazen is the method of Octave's prctile. Needs quantile in aggs. |
+| `pairs` | Pair rows to read | `"auto"` \| `"once"` \| `"each_perspective"` | `"auto"` |  | Which rows of a pair table sum, count and duration read, when the input has a perspective column; the other aggregations read every row. once reads perspective 0, each pair once, and each_perspective reads every ordered pair row. auto is resolved by a recipe's plan: once when every column, and every column of value_bins, is declared symmetric over mirrored rows and neither filter_expr nor subsets is set, every row otherwise. A bin on a column with another value on each row of a pair can keep one row of it. A run outside a plan (mosaic run --feature) has no input chain to resolve and reads every row under auto, which never halves a value without a declaration. Set once there to count each pair once. |
 
 ??? note "`ValueBins`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `column` | `string` | _required_ |  | The numeric column of the input whose values are binned. |
-    | `edges` | list of (`number` \| `"pi"` \| `"-pi"`) \| `object` | _required_ |  | The edges of the bins: a list of at least two finite numbers that strictly increase, or a mapping with the one key linspace, with [start, stop, num], read as numpy.linspace, or arange, with [start, stop, step], read as numpy.arange. A number may be the text pi or -pi. At most 10000 edges, listed or generated. |
-    | `closed_last` | `boolean` | `true` |  | Whether the last bin holds its upper edge, as numpy.histogram does. False leaves the last bin half open, as numpy.digitize does. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `column` | Column to use | `string` | _required_ |  | The numeric column of the input whose values are binned. |
+    | `edges` | Bin edges | list of (`number` \| `"pi"` \| `"-pi"`) \| `object` | _required_ |  | The edges of the bins: a list of at least two finite numbers that strictly increase, or a mapping with the one key linspace, with [start, stop, num], read as numpy.linspace, or arange, with [start, stop, step], read as numpy.arange. A number may be the text pi or -pi. At most 10000 edges, listed or generated. |
+    | `closed_last` | Include last upper edge | `boolean` | `true` |  | Whether the last bin holds its upper edge, as numpy.histogram does. False leaves the last bin half open, as numpy.digitize does. |
 
 ### `social-motion-summary`
 
@@ -1202,14 +1202,14 @@ Version `0.4` &middot; `mosaic.behavior.feature_library.social_motion_summary.So
 
 Per-fish summary of social-interaction and locomotor-style metrics.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `speed_col` | `string` | `"speed"` |  | The per-frame speed column. speed_smooth is the better input for the derivative-based metrics, but it exists only when speed-angvel ran with smooth_window set. It is not the default for that reason. |
-| `social_min_group_size` | `integer` | `2` |  | The minimum group_size for a frame to count as social, when group_size is available. |
-| `subgroup_col` | `string` \| `None` | `null` |  | The column that splits the output into one row per id per value, typically group_size from ffgroups. Unset, the output has one row per id. |
-| `compute_burst_coast` | `boolean` | `false` |  | Also emit a burst-and-coast gait summary: kick_rate and burst_coast_ratio. |
-| `exclude_cols` | list of `string` | _constructed_ |  | Names of boolean columns whose truthy rows are left out of every metric, for example unbridgeable from trajectory-smooth. An acceleration or jerk that touches an excluded row is left out too. |
-| `exclude_scope` | `"row"` \| `"frame"` | `"row"` |  | What one flag excludes. With row, the flagged row. With frame, every row of the flagged row's frame and arena. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `speed_col` | Speed column | `string` | `"speed"` |  | The per-frame speed column. speed_smooth is the better input for the derivative-based metrics, but it exists only when speed-angvel ran with smooth_window set. It is not the default for that reason. |
+| `social_min_group_size` | Minimum social group size | `integer` | `2` |  | The minimum group_size for a frame to count as social, when group_size is available. |
+| `subgroup_col` | Subgroup column | `string` \| `None` | `null` |  | The column that splits the output into one row per id per value, typically group_size from ffgroups. Unset, the output has one row per id. |
+| `compute_burst_coast` | Write burst-and-coast summary | `boolean` | `false` |  | Also emit a burst-and-coast gait summary: kick_rate and burst_coast_ratio. |
+| `exclude_cols` | Columns flagging excluded rows | list of `string` | _constructed_ |  | Names of boolean columns whose truthy rows are left out of every metric, for example unbridgeable from trajectory-smooth. An acceleration or jerk that touches an excluded row is left out too. |
+| `exclude_scope` | Rows excluded per flag | `"row"` \| `"frame"` | `"row"` |  | What one flag excludes. With row, the flagged row. With frame, every row of the flagged row's frame and arena. |
 
 ### `track-coverage`
 
@@ -1217,20 +1217,20 @@ Version `0.1` &middot; `mosaic.behavior.feature_library.track_coverage.TrackCove
 
 Summarize, per entry, the frames where animals are present and the gaps.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `rules` | list of `PresenceRule` | _constructed_ | min items `1` | The presence rules, each written as its own set of columns. The default is one rule named xy over X and Y with mode all. Each rule is counted separately over every id of the entry, and an id is present in a frame when one of its rows there passes. A frame without a row finds every id absent. |
-| `gap_quantiles` | list of `number` | _constructed_ |  | Quantiles of the gap lengths of each rule, each a number from 0 to 1 with no two giving the same column name. Each writes `<rule>_gap_quantile_<text>`, the numpy.quantile of the lengths in frames under quantile_method, or NaN without gaps. The text is q as a percent without trailing zeros and with the point written _: 0.95 gives 95 and 0.995 gives 99_5. |
-| `quantile_method` | `"inverted_cdf"` \| `"averaged_inverted_cdf"` \| `"closest_observation"` \| `"interpolated_inverted_cdf"` \| `"hazen"` \| `"weibull"` \| `"linear"` \| `"median_unbiased"` \| `"normal_unbiased"` \| `"lower"` \| `"higher"` \| `"midpoint"` \| `"nearest"` | `"linear"` |  | The method of numpy.quantile for gap_quantiles: inverted_cdf, averaged_inverted_cdf, closest_observation, interpolated_inverted_cdf, hazen, weibull, linear, median_unbiased, normal_unbiased, lower, higher, midpoint or nearest. Needs gap_quantiles. |
-| `gap_thresholds` | list of `integer` | _constructed_ |  | Thresholds in frames, each at least 0 and none listed twice. Each writes `<rule>_gaps_over_<t>`, the number of gaps strictly longer than t frames. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `rules` | Presence rules | list of `PresenceRule` | _constructed_ | min items `1` | The presence rules, each written as its own set of columns. The default is one rule named xy over X and Y with mode all. Each rule is counted separately over every id of the entry, and an id is present in a frame when one of its rows there passes. A frame without a row finds every id absent. |
+| `gap_quantiles` | Gap length quantiles | list of `number` | _constructed_ |  | Quantiles of the gap lengths of each rule, each a number from 0 to 1 with no two giving the same column name. Each writes `<rule>_gap_quantile_<text>`, the numpy.quantile of the lengths in frames under quantile_method, or NaN without gaps. The text is q as a percent without trailing zeros and with the point written _: 0.95 gives 95 and 0.995 gives 99_5. |
+| `quantile_method` | Quantile calculation method | `"inverted_cdf"` \| `"averaged_inverted_cdf"` \| `"closest_observation"` \| `"interpolated_inverted_cdf"` \| `"hazen"` \| `"weibull"` \| `"linear"` \| `"median_unbiased"` \| `"normal_unbiased"` \| `"lower"` \| `"higher"` \| `"midpoint"` \| `"nearest"` | `"linear"` |  | The method of numpy.quantile for gap_quantiles: inverted_cdf, averaged_inverted_cdf, closest_observation, interpolated_inverted_cdf, hazen, weibull, linear, median_unbiased, normal_unbiased, lower, higher, midpoint or nearest. Needs gap_quantiles. |
+| `gap_thresholds` | Gap length thresholds | list of `integer` | _constructed_ |  | Thresholds in frames, each at least 0 and none listed twice. Each writes `<rule>_gaps_over_<t>`, the number of gaps strictly longer than t frames. |
 
 ??? note "`PresenceRule`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `name` | `string` | _required_ | matches `^[A-Za-z0-9_]+$` | The rule's name, letters, digits and underscores. It prefixes the rule's columns, as `<name>_frames_all`, and no two rules share one. |
-    | `columns` | list of `string` | _required_ | min items `1` | The columns the rule reads, at least one. Each is read as float64, a missing value as NaN, and a row passes when its value is finite. |
-    | `mode` | `"all"` \| `"any"` | _required_ |  | all: a row passes when every column is finite. any: a row passes when at least one column is finite. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `name` | Name in the output | `string` | _required_ | matches `^[A-Za-z0-9_]+$` | The rule's name, letters, digits and underscores. It prefixes the rule's columns, as `<name>_frames_all`, and no two rules share one. |
+    | `columns` | Columns to use | list of `string` | _required_ | min items `1` | The columns the rule reads, at least one. Each is read as float64, a missing value as NaN, and a row passes when its value is finite. |
+    | `mode` | Rule for combining columns | `"all"` \| `"any"` | _required_ |  | all: a row passes when every column is finite. any: a row passes when at least one column is finite. |
 
 ## Global (fit once, apply everywhere)
 
@@ -1240,43 +1240,43 @@ Version `0.5` &middot; `mosaic.behavior.feature_library.arhmm.ArHmmFeature` &mid
 
 AR-HMM behavioral syllable discovery as a pipeline feature.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `model` | `ArHmmModelArtifact` \| `None` | `null` |  | The arhmm_model.joblib of an arhmm run to apply, such as a fit step scoped to the training groups. Unset, the model is fit from scratch on the entries in scope. Set, nothing is fitted, the entries in scope leave the run id, and a model that cannot be found is refused. |
-| `pca_dim` | `integer` \| `None` | `null` |  | How many components PCA reduces the feature dimensionality to before fitting. Unset, no PCA is applied. Ignored when it is not smaller than the number of input feature columns. |
-| `n_states` | `integer` | `50` | >= `2` | The maximum number of HMM states. Pruned down after fitting when prune_threshold is greater than zero. |
-| `n_lags` | `integer` | `1` | >= `0` | How many preceding steps enter as autoregressive regressors. A step is one row of the sequence being fit, which is a video frame unless downsample_rate has subsampled it. At 0 nothing is regressed on and each state is a Gaussian with its own mean and covariance, so the model is a sticky Gaussian HMM, for example over the latents of vame. |
-| `sticky_weight` | `number` | `100.0` | >= `0` | The extra pseudo-count added to the diagonal of the transition matrix, encouraging state persistence across frames. |
-| `n_iter` | `integer` | `200` | >= `1` | The ceiling on EM passes per restart. [iterations] |
-| `tol` | `number` | `0.0001` | > `0` | The convergence tolerance on the relative change in log-likelihood between EM iterations. |
-| `n_restarts` | `integer` | `1` | >= `1` | How many random restarts run, keeping the one with the best log-likelihood. |
-| `standardize` | `boolean` | `true` |  | Z-score every feature column before fitting. When False, raw values are used directly. |
-| `downsample_rate` | `integer` \| `None` | `null` |  | The factor every sequence is subsampled by before fitting and inference, upsampled back afterward. Unset, no downsampling is applied. |
-| `prune_threshold` | `number` | `0.01` | >= `0`, <= `1` | The posterior mass fraction below which a fitted state is dropped. |
-| `random_state` | `integer` | `42` |  | The random seed for PCA and model fitting, for reproducible restarts. |
-| `columns` | list of `string` \| `None` | `null` |  | The payload columns to read. Unset, every numeric payload column of the input is read. A name of an identity or bookkeeping column, or of a column that the input lacks, raises. The order and repeats of the names do not change the run. |
-| `backend` | `"auto"` \| `"numpy"` \| `"numba"` | `"auto"` |  | The compute backend for EM and Viterbi decoding. auto uses the numba-compiled path when available and falls back to numpy. numba requests the compiled path but still falls back to numpy if it raises. numpy forces the plain path. |
-| `series` | `"entry"` \| `"recording"` | `"entry"` |  | What a series is. entry reads each individual's rows within one entry, joins a gap by reading a missing value as the column mean, and decodes each entry alone. recording reads each individual's rows across the entries of one recording part, and a run is a stretch of consecutive frames with finite inputs: a missing frame, a non-finite input and a part's end each end a run, nothing is filled, and a run of n_lags rows or fewer, after downsample_rate, is left out of the fit and has no state. Each run is decoded whole, so the states do not depend on where the recording was cut into entries. It refuses a table without frame, a part whose frames restart across its entries or whose entries step differently, and overlap_frames. A pose table with per-keypoint dropouts or dropped frames forms many short runs. resample-tracks puts dropped frames on a regular grid as rows of NaN and does not fill a hole. Fill the holes first, for example with max_gap on pose-egocentric or with movement-filter-interpolate, or keep entry. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `model` | Trained model to use | `ArHmmModelArtifact` \| `None` | `null` |  | The arhmm_model.joblib of an arhmm run to apply, such as a fit step scoped to the training groups. Unset, the model is fit from scratch on the entries in scope. Set, nothing is fitted, the entries in scope leave the run id, and a model that cannot be found is refused. |
+| `pca_dim` | Number of principal components | `integer` \| `None` | `null` |  | How many components PCA reduces the feature dimensionality to before fitting. Unset, no PCA is applied. Ignored when it is not smaller than the number of input feature columns. |
+| `n_states` | Maximum number of states | `integer` | `50` | >= `2` | The maximum number of HMM states. Pruned down after fitting when prune_threshold is greater than zero. |
+| `n_lags` | Number of autoregressive lags | `integer` | `1` | >= `0` | How many preceding steps enter as autoregressive regressors. A step is one row of the sequence being fit, which is a video frame unless downsample_rate has subsampled it. At 0 nothing is regressed on and each state is a Gaussian with its own mean and covariance, so the model is a sticky Gaussian HMM, for example over the latents of vame. |
+| `sticky_weight` | State stickiness weight | `number` | `100.0` | >= `0` | The extra pseudo-count added to the diagonal of the transition matrix, encouraging state persistence across frames. |
+| `n_iter` | Maximum EM passes per restart | `integer` | `200` | >= `1` | The ceiling on EM passes per restart. [iterations] |
+| `tol` | Convergence tolerance | `number` | `0.0001` | > `0` | The convergence tolerance on the relative change in log-likelihood between EM iterations. |
+| `n_restarts` | Number of random restarts | `integer` | `1` | >= `1` | How many random restarts run, keeping the one with the best log-likelihood. |
+| `standardize` | Standardize each column | `boolean` | `true` |  | Z-score every feature column before fitting. When False, raw values are used directly. |
+| `downsample_rate` | Downsampling factor | `integer` \| `None` | `null` |  | The factor every sequence is subsampled by before fitting and inference, upsampled back afterward. Unset, no downsampling is applied. |
+| `prune_threshold` | Minimum state usage fraction | `number` | `0.01` | >= `0`, <= `1` | The posterior mass fraction below which a fitted state is dropped. |
+| `random_state` | Random seed | `integer` | `42` |  | The random seed for PCA and model fitting, for reproducible restarts. |
+| `columns` | Columns to use | list of `string` \| `None` | `null` |  | The payload columns to read. Unset, every numeric payload column of the input is read. A name of an identity or bookkeeping column, or of a column that the input lacks, raises. The order and repeats of the names do not change the run. |
+| `backend` | Software backend | `"auto"` \| `"numpy"` \| `"numba"` | `"auto"` |  | The compute backend for EM and Viterbi decoding. auto uses the numba-compiled path when available and falls back to numpy. numba requests the compiled path but still falls back to numpy if it raises. numpy forces the plain path. |
+| `series` | Span of each series | `"entry"` \| `"recording"` | `"entry"` |  | What a series is. entry reads each individual's rows within one entry, joins a gap by reading a missing value as 0, which is the column mean only while standardize is on, and decodes each entry alone. recording reads each individual's rows across the entries of one recording part, and a run is a stretch of consecutive frames with finite inputs: a missing frame, a non-finite input and a part's end each end a run, nothing is filled, and a run of n_lags rows or fewer, after downsample_rate, is left out of the fit and has no state. Each run is decoded whole, so the states do not depend on where the recording was cut into entries. It refuses a table without frame, a part whose frames restart across its entries or whose entries step differently, and overlap_frames. A pose table with per-keypoint dropouts or dropped frames forms many short runs. resample-tracks puts dropped frames on a regular grid as rows of NaN and does not fill a hole. Fill the holes first, for example with max_gap on pose-egocentric or with movement-filter-interpolate, or keep entry. |
 
 ??? note "`ArHmmModelArtifact`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `feature` | `string` | `"arhmm"` |  | Feature name whose output to consume. |
-    | `run_id` | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
-    | `execution_id` | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
-    | `cache_hit` | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
-    | `failed_entries` | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
-    | `entries_written` | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
-    | `load` | `JoblibLoadSpec` | _constructed_ |  | How to load the matched files. |
-    | `pattern` | `string` | `"arhmm_model.joblib"` |  | Glob pattern. Auto-derived from load.kind when empty. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `feature` | Source feature | `string` | `"arhmm"` |  | Feature name whose output to consume. |
+    | `run_id` | Source run | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
+    | `execution_id` | Execution attempt ID | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
+    | `cache_hit` | Served from cache | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
+    | `failed_entries` | Entries that failed | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
+    | `entries_written` | Number of entries written | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
+    | `load` | File loading settings | `JoblibLoadSpec` | _constructed_ |  | How to load the matched files. |
+    | `pattern` | File name pattern | `string` | `"arhmm_model.joblib"` |  | Glob pattern. Auto-derived from load.kind when empty. |
 
 ??? note "`JoblibLoadSpec`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `kind` | `"joblib"` | `"joblib"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
-    | `key` | `string` \| `None` | `null` |  | Dict key extracted from the loaded object. Unset returns the object as loaded. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `kind` | File format | `"joblib"` | `"joblib"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
+    | `key` | Key to read | `string` \| `None` | `null` |  | Dict key extracted from the loaded object. Unset returns the object as loaded. |
 
 ### `calibrate-probabilities`
 
@@ -1284,31 +1284,31 @@ Version `0.1` &middot; `mosaic.behavior.feature_library.calibrate_probabilities.
 
 Calibrate a cross-validated classifier's class probabilities.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `labels` | `GroundTruthLabelsSource` | _constructed_ |  | The ground-truth labels the maps are fitted against, resolved from labels/<kind>/index.csv. A {step: <id>} reference names a convert-labels step and pins the variant it writes. |
-| `method` | `"platt"` \| `"isotonic"` | `"platt"` |  | The map fitted for each class: platt is a logistic map of the probability's logit, two numbers per class, which suits few labeled rows and a probability that is too confident or too timid. isotonic is the monotone step map of least squared error, which follows any monotone miscalibration and needs many rows. |
-| `normalize` | `boolean` | `true` |  | Divide each row by the sum of its calibrated class probabilities, so that they sum to 1 as a classifier's do. The classes are calibrated one against the rest, so without it a row's probabilities need not sum to 1. A row whose calibrated probabilities are all 0 stays as it is. |
-| `default_class` | `integer` | _required_ |  | The class that predicted_label gives a row with no probabilities. Every other row takes the class of its highest calibrated probability. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `labels` | Labels to use | `GroundTruthLabelsSource` | _constructed_ |  | The ground-truth labels the maps are fitted against, resolved from labels/<kind>/index.csv. A {step: <id>} reference names a convert-labels step and pins the variant it writes. |
+| `method` | Calibration method | `"platt"` \| `"isotonic"` | `"platt"` |  | The map fitted for each class: platt is a logistic map of the probability's logit, two numbers per class, which suits few labeled rows and a probability that is too confident or too timid. isotonic is the monotone step map of least squared error, which follows any monotone miscalibration and needs many rows. |
+| `normalize` | Rescale probabilities to sum 1 | `boolean` | `true` |  | Divide each row by the sum of its calibrated class probabilities, so that they sum to 1 as a classifier's do. The classes are calibrated one against the rest, so without it a row's probabilities need not sum to 1. A row whose calibrated probabilities are all 0 stays as it is. |
+| `default_class` | Fallback class | `integer` | _required_ |  | The class that predicted_label gives a row with no probabilities. Every other row takes the class of its highest calibrated probability. |
 
 ??? note "`GroundTruthLabelsSource`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `kind` | `string` | `"behavior"` | min length `1` | Which labels/<kind> subdirectory the ground-truth labels resolve to, through labels/<kind>/index.csv. Defaults to behavior. |
-    | `remap` | `object` \| `None` | `null` |  | Maps a class id of the label file to the id every reader sees, as {file_id: id}. |
-    | `mask` | list of `integer` \| `None` | `null` |  | Class ids whose frames are unlabeled, so no step trains on or scores them. |
-    | `behavior` | `string` \| `None` | `null` |  | The behavior of a multi_label_v1 file to read as 1, 0 or unlabeled. |
-    | `revisions` | list of `LabelRevisionRef` \| `None` | `null` |  | Revisions of the behavior label series to read in place of labels/<kind>, by scoring key. Each is read at its own revision, else at the revision the plan records for its key, else the latest one indexed. Needs a feature that declares the behavior root. |
-    | `categories` | list of `integer` \| `None` | `null` |  | The interval categories of the revisions that the reader learns, by API id. Unset reads every interval category. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `kind` | Label kind | `string` | `"behavior"` | min length `1` | Which labels/<kind> subdirectory the ground-truth labels resolve to, through labels/<kind>/index.csv. Defaults to behavior. |
+    | `remap` | Class ID replacements | `object` \| `None` | `null` |  | Maps a class id of the label file to the id every reader sees, as {file_id: id}. |
+    | `mask` | Classes treated as unlabeled | list of `integer` \| `None` | `null` |  | Class ids whose frames are unlabeled, so no step trains on or scores them. |
+    | `behavior` | Behavior to read | `string` \| `None` | `null` |  | The behavior of a multi_label_v1 file to read as 1, 0 or unlabeled. |
+    | `revisions` | Label revisions to read | list of `LabelRevisionRef` \| `None` | `null` |  | Revisions of the behavior label series to read in place of labels/<kind>, by scoring key. Each is read at its own revision, else at the revision the plan records for its key, else the latest one indexed. Needs a feature that declares the behavior root. |
+    | `categories` | Interval categories to read | list of `integer` \| `None` | `null` |  | The interval categories of the revisions that the reader learns, by API id. Unset reads every interval category. |
 
 ??? note "`LabelRevisionRef`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `key` | `string` | _required_ |  | The revision's key in its label series. |
-    | `origin_uuid` | `string` | `""` |  | The manifest uuid of the dataset the revision was saved in. Needed only when two datasets' revisions share a key; empty matches the one that has it. |
-    | `revision` | `integer` \| `None` | `null` |  | Which revision to read. Left unset, the latest one indexed when the run is named. The number selects and is recorded; only the content it resolves to enters the run identifier. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `key` | Key to read | `string` | _required_ |  | The revision's key in its label series. |
+    | `origin_uuid` | Source dataset identifier | `string` | `""` |  | The manifest uuid of the dataset the revision was saved in. Needed only when two datasets' revisions share a key; empty matches the one that has it. |
+    | `revision` | Revision number | `integer` \| `None` | `null` |  | Which revision to read. Left unset, the latest one indexed when the run is named. The number selects and is recorded; only the content it resolves to enters the run identifier. |
 
 ### `extract-labeled-templates`
 
@@ -1316,43 +1316,43 @@ Version `0.9` &middot; `mosaic.behavior.feature_library.extract_labeled_template
 
 Extract labeled, split-annotated templates, writing only the sampled rows.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `labels` | `GroundTruthLabelsSource` | _required_ |  | Reference to the per-frame ground-truth labels used to assign a class to every template, resolved from labels/<kind>/index.csv. |
-| `strategy` | `"random"` \| `"farthest_first"` | `"random"` |  | How templates are selected from the candidate pool. random keeps the pool as collected. farthest_first reduces an oversized pool to the target count per class by iterative farthest-point sampling. |
-| `n_per_class` | `integer` \| `object` \| `None` | `null` |  | The number of templates per class. An int applies the same count to every class, and a mapping sets each class's count individually. A mapping value of null (or the string all) takes every labeled frame of that class, and a class the mapping does not list contributes none. Exactly one of n_per_class and n_total must be set. |
-| `n_total` | `integer` \| `None` | `null` |  | The total number of templates, split equally across the classes seen. Each class gets n_total // (number of classes), so the realized total can be lower. Exactly one of n_per_class and n_total must be set. |
-| `pool` | `PoolConfig` | _constructed_ |  | Candidate pool size and per-entry allocation strategy consulted before final template selection. |
-| `test_fraction` | `number` | `0.2` | >= `0.0`, <= `1.0` | Fraction of sequences held out for the test split. |
-| `random_state` | `integer` | `42` |  | The random seed for split assignment and template sampling. |
-| `columns` | list of `string` \| `None` | `null` |  | The payload columns to read. Unset, every numeric payload column of the input is read. A name of an identity or bookkeeping column, or of a column that the input lacks, raises. The order and repeats of the names do not change the run. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `labels` | Labels to use | `GroundTruthLabelsSource` | _required_ |  | Reference to the per-frame ground-truth labels used to assign a class to every template, resolved from labels/<kind>/index.csv. |
+| `strategy` | Template selection method | `"random"` \| `"farthest_first"` | `"random"` |  | How templates are selected from the candidate pool. random keeps the pool as collected. farthest_first reduces an oversized pool to the target count per class by iterative farthest-point sampling. |
+| `n_per_class` | Number of templates per class | `integer` \| `object` \| `None` | `null` |  | The number of templates per class. An int applies the same count to every class, and a mapping sets each class's count individually. A mapping value of null (or the string all) takes every labeled frame of that class, and a class the mapping does not list contributes none. Exactly one of n_per_class and n_total must be set. |
+| `n_total` | Total number of templates | `integer` \| `None` | `null` |  | The total number of templates, split equally across the classes seen. Each class gets n_total // (number of classes), so the realized total can be lower. Exactly one of n_per_class and n_total must be set. |
+| `pool` | Candidate pool settings | `PoolConfig` | _constructed_ |  | Candidate pool size and per-entry allocation strategy consulted before final template selection. |
+| `test_fraction` | Fraction held out for testing | `number` | `0.2` | >= `0.0`, <= `1.0` | Fraction of sequences held out for the test split. |
+| `random_state` | Random seed | `integer` | `42` |  | The random seed for split assignment and template sampling. |
+| `columns` | Columns to use | list of `string` \| `None` | `null` |  | The payload columns to read. Unset, every numeric payload column of the input is read. A name of an identity or bookkeeping column, or of a column that the input lacks, raises. The order and repeats of the names do not change the run. |
 
 ??? note "`GroundTruthLabelsSource`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `kind` | `string` | `"behavior"` | min length `1` | Which labels/<kind> subdirectory the ground-truth labels resolve to, through labels/<kind>/index.csv. Defaults to behavior. |
-    | `remap` | `object` \| `None` | `null` |  | Maps a class id of the label file to the id every reader sees, as {file_id: id}. |
-    | `mask` | list of `integer` \| `None` | `null` |  | Class ids whose frames are unlabeled, so no step trains on or scores them. |
-    | `behavior` | `string` \| `None` | `null` |  | The behavior of a multi_label_v1 file to read as 1, 0 or unlabeled. |
-    | `revisions` | list of `LabelRevisionRef` \| `None` | `null` |  | Revisions of the behavior label series to read in place of labels/<kind>, by scoring key. Each is read at its own revision, else at the revision the plan records for its key, else the latest one indexed. Needs a feature that declares the behavior root. |
-    | `categories` | list of `integer` \| `None` | `null` |  | The interval categories of the revisions that the reader learns, by API id. Unset reads every interval category. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `kind` | Label kind | `string` | `"behavior"` | min length `1` | Which labels/<kind> subdirectory the ground-truth labels resolve to, through labels/<kind>/index.csv. Defaults to behavior. |
+    | `remap` | Class ID replacements | `object` \| `None` | `null` |  | Maps a class id of the label file to the id every reader sees, as {file_id: id}. |
+    | `mask` | Classes treated as unlabeled | list of `integer` \| `None` | `null` |  | Class ids whose frames are unlabeled, so no step trains on or scores them. |
+    | `behavior` | Behavior to read | `string` \| `None` | `null` |  | The behavior of a multi_label_v1 file to read as 1, 0 or unlabeled. |
+    | `revisions` | Label revisions to read | list of `LabelRevisionRef` \| `None` | `null` |  | Revisions of the behavior label series to read in place of labels/<kind>, by scoring key. Each is read at its own revision, else at the revision the plan records for its key, else the latest one indexed. Needs a feature that declares the behavior root. |
+    | `categories` | Interval categories to read | list of `integer` \| `None` | `null` |  | The interval categories of the revisions that the reader learns, by API id. Unset reads every interval category. |
 
 ??? note "`LabelRevisionRef`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `key` | `string` | _required_ |  | The revision's key in its label series. |
-    | `origin_uuid` | `string` | `""` |  | The manifest uuid of the dataset the revision was saved in. Needed only when two datasets' revisions share a key; empty matches the one that has it. |
-    | `revision` | `integer` \| `None` | `null` |  | Which revision to read. Left unset, the latest one indexed when the run is named. The number selects and is recorded; only the content it resolves to enters the run identifier. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `key` | Key to read | `string` | _required_ |  | The revision's key in its label series. |
+    | `origin_uuid` | Source dataset identifier | `string` | `""` |  | The manifest uuid of the dataset the revision was saved in. Needed only when two datasets' revisions share a key; empty matches the one that has it. |
+    | `revision` | Revision number | `integer` \| `None` | `null` |  | Which revision to read. Left unset, the latest one indexed when the run is named. The number selects and is recorded; only the content it resolves to enters the run identifier. |
 
 ??? note "`PoolConfig`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `size` | `integer` \| `None` | `null` |  | Number of candidates collected before selecting the final templates. Unset sets the pool to the target template count, so selection makes no reduction. |
-    | `allocation` | `"reservoir"` \| `"exact"` | `"reservoir"` |  | How the per-entry quota for the pool is computed. reservoir performs weighted reservoir sampling in one pass. exact counts rows first, then samples a second pass with proportional quotas. |
-    | `max_entry_fraction` | `number` \| `None` | `null` |  | Cap on one entry's contribution to the pool, as a fraction of the pool size. Unset applies no cap, so each entry's share is proportional to its row count. The effective cap never drops below one divided by the number of entries seen so far, so the pool can still fill completely. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `size` | Candidate pool size | `integer` \| `None` | `null` |  | Number of candidates collected before selecting the final templates. Unset sets the pool to the target template count, so selection makes no reduction. |
+    | `allocation` | Pool allocation method | `"reservoir"` \| `"exact"` | `"reservoir"` |  | How the per-entry quota for the pool is computed. reservoir performs weighted reservoir sampling in one pass. exact counts rows first, then samples a second pass with proportional quotas. |
+    | `max_entry_fraction` | Maximum pool fraction per entry | `number` \| `None` | `null` |  | Cap on one entry's contribution to the pool, as a fraction of the pool size. Unset applies no cap, so each entry's share is proportional to its row count. The effective cap never drops below one divided by the number of entries seen so far, so the pool can still fill completely. |
 
 ### `extract-templates`
 
@@ -1360,33 +1360,33 @@ Version `0.5` &middot; `mosaic.behavior.feature_library.extract_templates.Extrac
 
 Subsample per-sequence data into a template matrix, writing only the sampled rows.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `strategy` | `"random"` \| `"farthest_first"` | `"random"` |  | The template selection method. random keeps the candidate pool as the templates. farthest_first reduces the pool to n_templates by greedy farthest-point sampling. |
-| `n_templates` | `integer` | _required_ | >= `1` | The number of templates to select. Under farthest_first the candidate pool is reduced to this many. Under random it sets the pool size only when pool.size is unset, and pool.size then decides how many templates are written. |
-| `pool` | `PoolConfig` | _constructed_ |  | The candidate pool's size, allocation strategy, and per-entry caps. |
-| `random_state` | `integer` | `42` |  | The random seed for the feature's random sampling steps. |
-| `pair_filter` | `NNResult` \| `None` | `null` |  | Unset, every row is read. A nearest-neighbor result narrows the input, while it loads, to rows where one individual in the pair is the other's nearest neighbor. On an input without id1/id2 columns, the filter has no effect. |
-| `columns` | list of `string` \| `None` | `null` |  | The payload columns to read. Unset, every numeric payload column of the input is read. A name of an identity or bookkeeping column, or of a column that the input lacks, raises. The order and repeats of the names do not change the run. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `strategy` | Template selection method | `"random"` \| `"farthest_first"` | `"random"` |  | The template selection method. random keeps the candidate pool as the templates. farthest_first reduces the pool to n_templates by greedy farthest-point sampling. |
+| `n_templates` | Number of templates | `integer` | _required_ | >= `1` | The number of templates to select. Under farthest_first the candidate pool is reduced to this many. Under random it sets the pool size only when pool.size is unset, and pool.size then decides how many templates are written. |
+| `pool` | Candidate pool settings | `PoolConfig` | _constructed_ |  | The candidate pool's size, allocation strategy, and per-entry caps. |
+| `random_state` | Random seed | `integer` | `42` |  | The random seed for the feature's random sampling steps. |
+| `pair_filter` | Nearest-neighbor pair filter | `NNResult` \| `None` | `null` |  | Unset, every row is read. A nearest-neighbor result narrows the input, while it loads, to rows where one individual in the pair is the other's nearest neighbor. On an input without id1/id2 columns, the filter has no effect. |
+| `columns` | Columns to use | list of `string` \| `None` | `null` |  | The payload columns to read. Unset, every numeric payload column of the input is read. A name of an identity or bookkeeping column, or of a column that the input lacks, raises. The order and repeats of the names do not change the run. |
 
 ??? note "`NNResult`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `feature` | `string` | `"nearest-neighbor"` |  | Feature name whose output to consume. |
-    | `run_id` | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
-    | `execution_id` | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
-    | `cache_hit` | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
-    | `failed_entries` | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
-    | `entries_written` | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `feature` | Source feature | `string` | `"nearest-neighbor"` |  | Feature name whose output to consume. |
+    | `run_id` | Source run | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
+    | `execution_id` | Execution attempt ID | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
+    | `cache_hit` | Served from cache | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
+    | `failed_entries` | Entries that failed | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
+    | `entries_written` | Number of entries written | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
 
 ??? note "`PoolConfig`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `size` | `integer` \| `None` | `null` |  | Number of candidates collected before selecting the final templates. Unset sets the pool to the target template count, so selection makes no reduction. |
-    | `allocation` | `"reservoir"` \| `"exact"` | `"reservoir"` |  | How the per-entry quota for the pool is computed. reservoir performs weighted reservoir sampling in one pass. exact counts rows first, then samples a second pass with proportional quotas. |
-    | `max_entry_fraction` | `number` \| `None` | `null` |  | Cap on one entry's contribution to the pool, as a fraction of the pool size. Unset applies no cap, so each entry's share is proportional to its row count. The effective cap never drops below one divided by the number of entries seen so far, so the pool can still fill completely. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `size` | Candidate pool size | `integer` \| `None` | `null` |  | Number of candidates collected before selecting the final templates. Unset sets the pool to the target template count, so selection makes no reduction. |
+    | `allocation` | Pool allocation method | `"reservoir"` \| `"exact"` | `"reservoir"` |  | How the per-entry quota for the pool is computed. reservoir performs weighted reservoir sampling in one pass. exact counts rows first, then samples a second pass with proportional quotas. |
+    | `max_entry_fraction` | Maximum pool fraction per entry | `number` \| `None` | `null` |  | Cap on one entry's contribution to the pool, as a fraction of the pool size. Unset applies no cap, so each entry's share is proportional to its row count. The effective cap never drops below one divided by the number of entries seen so far, so the pool can still fill completely. |
 
 ### `feral`
 
@@ -1417,16 +1417,16 @@ FERAL vision-transformer behavior classifier as a pipeline feature.
 
 ??? note "`FeralModelArtifact`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `feature` | `string` | `"feral"` |  | Feature name whose output to consume. |
-    | `run_id` | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
-    | `execution_id` | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
-    | `cache_hit` | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
-    | `failed_entries` | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
-    | `entries_written` | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
-    | `load` | `JoblibLoadSpec` | _constructed_ |  | How to load the matched files. |
-    | `pattern` | `string` | `"feral_model.joblib"` |  | Glob pattern. Auto-derived from load.kind when empty. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `feature` | Source feature | `string` | `"feral"` |  | Feature name whose output to consume. |
+    | `run_id` | Source run | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
+    | `execution_id` | Execution attempt ID | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
+    | `cache_hit` | Served from cache | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
+    | `failed_entries` | Entries that failed | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
+    | `entries_written` | Number of entries written | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
+    | `load` | File loading settings | `JoblibLoadSpec` | _constructed_ |  | How to load the matched files. |
+    | `pattern` | File name pattern | `string` | `"feral_model.joblib"` |  | Glob pattern. Auto-derived from load.kind when empty. |
 
 ??? note "`FeralTrainingConfig`"
 
@@ -1455,53 +1455,53 @@ FERAL vision-transformer behavior classifier as a pipeline feature.
 
 ??? note "`GroundTruthLabelsSource`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `kind` | `string` | `"behavior"` | min length `1` | Which labels/<kind> subdirectory the ground-truth labels resolve to, through labels/<kind>/index.csv. Defaults to behavior. |
-    | `remap` | `object` \| `None` | `null` |  | Maps a class id of the label file to the id every reader sees, as {file_id: id}. |
-    | `mask` | list of `integer` \| `None` | `null` |  | Class ids whose frames are unlabeled, so no step trains on or scores them. |
-    | `behavior` | `string` \| `None` | `null` |  | The behavior of a multi_label_v1 file to read as 1, 0 or unlabeled. |
-    | `revisions` | list of `LabelRevisionRef` \| `None` | `null` |  | Revisions of the behavior label series to read in place of labels/<kind>, by scoring key. Each is read at its own revision, else at the revision the plan records for its key, else the latest one indexed. Needs a feature that declares the behavior root. |
-    | `categories` | list of `integer` \| `None` | `null` |  | The interval categories of the revisions that the reader learns, by API id. Unset reads every interval category. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `kind` | Label kind | `string` | `"behavior"` | min length `1` | Which labels/<kind> subdirectory the ground-truth labels resolve to, through labels/<kind>/index.csv. Defaults to behavior. |
+    | `remap` | Class ID replacements | `object` \| `None` | `null` |  | Maps a class id of the label file to the id every reader sees, as {file_id: id}. |
+    | `mask` | Classes treated as unlabeled | list of `integer` \| `None` | `null` |  | Class ids whose frames are unlabeled, so no step trains on or scores them. |
+    | `behavior` | Behavior to read | `string` \| `None` | `null` |  | The behavior of a multi_label_v1 file to read as 1, 0 or unlabeled. |
+    | `revisions` | Label revisions to read | list of `LabelRevisionRef` \| `None` | `null` |  | Revisions of the behavior label series to read in place of labels/<kind>, by scoring key. Each is read at its own revision, else at the revision the plan records for its key, else the latest one indexed. Needs a feature that declares the behavior root. |
+    | `categories` | Interval categories to read | list of `integer` \| `None` | `null` |  | The interval categories of the revisions that the reader learns, by API id. Unset reads every interval category. |
 
 ??? note "`JoblibLoadSpec`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `kind` | `"joblib"` | `"joblib"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
-    | `key` | `string` \| `None` | `null` |  | Dict key extracted from the loaded object. Unset returns the object as loaded. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `kind` | File format | `"joblib"` | `"joblib"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
+    | `key` | Key to read | `string` \| `None` | `null` |  | Dict key extracted from the loaded object. Unset returns the object as loaded. |
 
 ??? note "`LabelRevisionRef`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `key` | `string` | _required_ |  | The revision's key in its label series. |
-    | `origin_uuid` | `string` | `""` |  | The manifest uuid of the dataset the revision was saved in. Needed only when two datasets' revisions share a key; empty matches the one that has it. |
-    | `revision` | `integer` \| `None` | `null` |  | Which revision to read. Left unset, the latest one indexed when the run is named. The number selects and is recorded; only the content it resolves to enters the run identifier. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `key` | Key to read | `string` | _required_ |  | The revision's key in its label series. |
+    | `origin_uuid` | Source dataset identifier | `string` | `""` |  | The manifest uuid of the dataset the revision was saved in. Needed only when two datasets' revisions share a key; empty matches the one that has it. |
+    | `revision` | Revision number | `integer` \| `None` | `null` |  | Which revision to read. Left unset, the latest one indexed when the run is named. The number selects and is recorded; only the content it resolves to enters the run identifier. |
 
 ??? note "`LabeledTemplatesRef`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `feature` | `string` | `""` |  | Feature name whose output to consume. |
-    | `run_id` | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
-    | `execution_id` | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
-    | `cache_hit` | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
-    | `failed_entries` | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
-    | `entries_written` | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
-    | `load` | `ParquetLoadSpec` | _constructed_ |  | How to load the matched files. |
-    | `pattern` | `string` | `"templates.parquet"` |  | Glob pattern. Auto-derived from load.kind when empty. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `feature` | Source feature | `string` | `""` |  | Feature name whose output to consume. |
+    | `run_id` | Source run | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
+    | `execution_id` | Execution attempt ID | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
+    | `cache_hit` | Served from cache | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
+    | `failed_entries` | Entries that failed | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
+    | `entries_written` | Number of entries written | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
+    | `load` | File loading settings | `ParquetLoadSpec` | _constructed_ |  | How to load the matched files. |
+    | `pattern` | File name pattern | `string` | `"templates.parquet"` |  | Glob pattern. Auto-derived from load.kind when empty. |
 
 ??? note "`ParquetLoadSpec`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `kind` | `"parquet"` | `"parquet"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
-    | `transpose` | `boolean` | `false` |  | Transpose the loaded table after column filtering. |
-    | `columns` | list of `string` \| `None` | `null` |  | Column names read from the file. Unset reads every column, and numeric_only then filters the result. |
-    | `drop_columns` | list of `string` \| `None` | `null` |  | Column names dropped after loading. A name absent from the file is ignored. |
-    | `numeric_only` | `boolean` | `true` |  | Keep only numeric-dtype columns. Ignored when columns is set. |
-    | `frame_column` | `string` \| `None` | `null` |  | Column that becomes the table's index, read even when columns does not list it. It leaves the table's values before drop_columns, numeric_only and transpose apply. A file without it is refused. Unset keeps the table's own index. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `kind` | File format | `"parquet"` | `"parquet"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
+    | `transpose` | Swap rows and columns | `boolean` | `false` |  | Transpose the loaded table after column filtering. |
+    | `columns` | Columns to use | list of `string` \| `None` | `null` |  | Column names read from the file. Unset reads every column, and numeric_only then filters the result. |
+    | `drop_columns` | Columns to drop | list of `string` \| `None` | `null` |  | Column names dropped after loading. A name absent from the file is ignored. |
+    | `numeric_only` | Keep only numeric columns | `boolean` | `true` |  | Keep only numeric-dtype columns. Ignored when columns is set. |
+    | `frame_column` | Column used as index | `string` \| `None` | `null` |  | Column that becomes the table's index, read even when columns does not list it. It leaves the table's values before drop_columns, numeric_only and transpose apply. A file without it is refused. Unset keeps the table's own index. |
 
 ### `fit-label-map`
 
@@ -1509,31 +1509,31 @@ Version `0.2` &middot; `mosaic.behavior.feature_library.fit_label_map.FitLabelMa
 
 Map each cluster to the behavior class its labeled rows favor.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `labels` | `GroundTruthLabelsSource` | _constructed_ |  | The ground-truth labels the map is fitted on, resolved from labels/<kind>/index.csv. A {step: <id>} reference names a convert-labels step and pins the variant it writes. |
-| `prediction_column` | `string` | `"cluster"` |  | The column holding each row's cluster. |
-| `perspective` | `integer` \| `"pooled"` \| `None` | `null` |  | Which rows of a pair output to fit on: the rows of one perspective, or 'pooled' for both. Unset fits on the rows as they are, and refuses rows of more than one perspective. |
-| `weighting` | `"count"` \| `"class_balanced"` | `"count"` |  | How a cluster picks its class. count takes the class with the most rows in the cluster, which follows prevalence and can leave a rare class with no cluster. class_balanced takes the class whose rows the cluster holds the largest share of. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `labels` | Labels to use | `GroundTruthLabelsSource` | _constructed_ |  | The ground-truth labels the map is fitted on, resolved from labels/<kind>/index.csv. A {step: <id>} reference names a convert-labels step and pins the variant it writes. |
+| `prediction_column` | Prediction column | `string` | `"cluster"` |  | The column holding each row's cluster. |
+| `perspective` | Pair perspective to use | `integer` \| `"pooled"` \| `None` | `null` |  | Which rows of a pair output to fit on: the rows of one perspective, or 'pooled' for both. Unset fits on the rows as they are, and refuses rows of more than one perspective. |
+| `weighting` | Cluster class assignment rule | `"count"` \| `"class_balanced"` | `"count"` |  | How a cluster picks its class. count takes the class with the most rows in the cluster, which follows prevalence and can leave a rare class with no cluster. class_balanced takes the class whose rows the cluster holds the largest share of. |
 
 ??? note "`GroundTruthLabelsSource`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `kind` | `string` | `"behavior"` | min length `1` | Which labels/<kind> subdirectory the ground-truth labels resolve to, through labels/<kind>/index.csv. Defaults to behavior. |
-    | `remap` | `object` \| `None` | `null` |  | Maps a class id of the label file to the id every reader sees, as {file_id: id}. |
-    | `mask` | list of `integer` \| `None` | `null` |  | Class ids whose frames are unlabeled, so no step trains on or scores them. |
-    | `behavior` | `string` \| `None` | `null` |  | The behavior of a multi_label_v1 file to read as 1, 0 or unlabeled. |
-    | `revisions` | list of `LabelRevisionRef` \| `None` | `null` |  | Revisions of the behavior label series to read in place of labels/<kind>, by scoring key. Each is read at its own revision, else at the revision the plan records for its key, else the latest one indexed. Needs a feature that declares the behavior root. |
-    | `categories` | list of `integer` \| `None` | `null` |  | The interval categories of the revisions that the reader learns, by API id. Unset reads every interval category. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `kind` | Label kind | `string` | `"behavior"` | min length `1` | Which labels/<kind> subdirectory the ground-truth labels resolve to, through labels/<kind>/index.csv. Defaults to behavior. |
+    | `remap` | Class ID replacements | `object` \| `None` | `null` |  | Maps a class id of the label file to the id every reader sees, as {file_id: id}. |
+    | `mask` | Classes treated as unlabeled | list of `integer` \| `None` | `null` |  | Class ids whose frames are unlabeled, so no step trains on or scores them. |
+    | `behavior` | Behavior to read | `string` \| `None` | `null` |  | The behavior of a multi_label_v1 file to read as 1, 0 or unlabeled. |
+    | `revisions` | Label revisions to read | list of `LabelRevisionRef` \| `None` | `null` |  | Revisions of the behavior label series to read in place of labels/<kind>, by scoring key. Each is read at its own revision, else at the revision the plan records for its key, else the latest one indexed. Needs a feature that declares the behavior root. |
+    | `categories` | Interval categories to read | list of `integer` \| `None` | `null` |  | The interval categories of the revisions that the reader learns, by API id. Unset reads every interval category. |
 
 ??? note "`LabelRevisionRef`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `key` | `string` | _required_ |  | The revision's key in its label series. |
-    | `origin_uuid` | `string` | `""` |  | The manifest uuid of the dataset the revision was saved in. Needed only when two datasets' revisions share a key; empty matches the one that has it. |
-    | `revision` | `integer` \| `None` | `null` |  | Which revision to read. Left unset, the latest one indexed when the run is named. The number selects and is recorded; only the content it resolves to enters the run identifier. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `key` | Key to read | `string` | _required_ |  | The revision's key in its label series. |
+    | `origin_uuid` | Source dataset identifier | `string` | `""` |  | The manifest uuid of the dataset the revision was saved in. Needed only when two datasets' revisions share a key; empty matches the one that has it. |
+    | `revision` | Revision number | `integer` \| `None` | `null` |  | Which revision to read. Left unset, the latest one indexed when the run is named. The number selects and is recorded; only the content it resolves to enters the run identifier. |
 
 ### `global-identity-dinov2-temporal`
 
@@ -1563,23 +1563,23 @@ Train a DINOv2 + temporal identity model from individual sequences.
 
 ??? note "`DinoV2TemporalIdentityArtifact`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `feature` | `string` | `"global-identity-dinov2-temporal"` |  | Feature name whose output to consume. |
-    | `run_id` | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
-    | `execution_id` | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
-    | `cache_hit` | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
-    | `failed_entries` | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
-    | `entries_written` | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
-    | `load` | `JoblibLoadSpec` | _constructed_ |  | How to load the matched files. |
-    | `pattern` | `string` | `"dinov2_temporal_identity_model.joblib"` |  | Glob pattern. Auto-derived from load.kind when empty. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `feature` | Source feature | `string` | `"global-identity-dinov2-temporal"` |  | Feature name whose output to consume. |
+    | `run_id` | Source run | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
+    | `execution_id` | Execution attempt ID | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
+    | `cache_hit` | Served from cache | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
+    | `failed_entries` | Entries that failed | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
+    | `entries_written` | Number of entries written | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
+    | `load` | File loading settings | `JoblibLoadSpec` | _constructed_ |  | How to load the matched files. |
+    | `pattern` | File name pattern | `string` | `"dinov2_temporal_identity_model.joblib"` |  | Glob pattern. Auto-derived from load.kind when empty. |
 
 ??? note "`JoblibLoadSpec`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `kind` | `"joblib"` | `"joblib"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
-    | `key` | `string` \| `None` | `null` |  | Dict key extracted from the loaded object. Unset returns the object as loaded. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `kind` | File format | `"joblib"` | `"joblib"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
+    | `key` | Key to read | `string` \| `None` | `null` |  | Dict key extracted from the loaded object. Unset returns the object as loaded. |
 
 ### `global-identity-embedding`
 
@@ -1602,23 +1602,23 @@ Fit an identity model from frozen backbone embeddings + k-NN.
 
 ??? note "`EmbeddingIdentityArtifact`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `feature` | `string` | `"global-identity-embedding"` |  | Feature name whose output to consume. |
-    | `run_id` | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
-    | `execution_id` | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
-    | `cache_hit` | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
-    | `failed_entries` | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
-    | `entries_written` | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
-    | `load` | `JoblibLoadSpec` | _constructed_ |  | How to load the matched files. |
-    | `pattern` | `string` | `"identity_embedding_model.joblib"` |  | Glob pattern. Auto-derived from load.kind when empty. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `feature` | Source feature | `string` | `"global-identity-embedding"` |  | Feature name whose output to consume. |
+    | `run_id` | Source run | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
+    | `execution_id` | Execution attempt ID | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
+    | `cache_hit` | Served from cache | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
+    | `failed_entries` | Entries that failed | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
+    | `entries_written` | Number of entries written | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
+    | `load` | File loading settings | `JoblibLoadSpec` | _constructed_ |  | How to load the matched files. |
+    | `pattern` | File name pattern | `string` | `"identity_embedding_model.joblib"` |  | Glob pattern. Auto-derived from load.kind when empty. |
 
 ??? note "`JoblibLoadSpec`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `kind` | `"joblib"` | `"joblib"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
-    | `key` | `string` \| `None` | `null` |  | Dict key extracted from the loaded object. Unset returns the object as loaded. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `kind` | File format | `"joblib"` | `"joblib"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
+    | `key` | Key to read | `string` \| `None` | `null` |  | Dict key extracted from the loaded object. Unset returns the object as loaded. |
 
 ### `global-identity-model`
 
@@ -1645,23 +1645,23 @@ Train a visual identity model from individual animal sequences.
 
 ??? note "`ClassifierIdentityArtifact`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `feature` | `string` | `"global-identity-model"` |  | Feature name whose output to consume. |
-    | `run_id` | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
-    | `execution_id` | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
-    | `cache_hit` | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
-    | `failed_entries` | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
-    | `entries_written` | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
-    | `load` | `JoblibLoadSpec` | _constructed_ |  | How to load the matched files. |
-    | `pattern` | `string` | `"identity_classifier_model.joblib"` |  | Glob pattern. Auto-derived from load.kind when empty. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `feature` | Source feature | `string` | `"global-identity-model"` |  | Feature name whose output to consume. |
+    | `run_id` | Source run | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
+    | `execution_id` | Execution attempt ID | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
+    | `cache_hit` | Served from cache | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
+    | `failed_entries` | Entries that failed | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
+    | `entries_written` | Number of entries written | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
+    | `load` | File loading settings | `JoblibLoadSpec` | _constructed_ |  | How to load the matched files. |
+    | `pattern` | File name pattern | `string` | `"identity_classifier_model.joblib"` |  | Glob pattern. Auto-derived from load.kind when empty. |
 
 ??? note "`JoblibLoadSpec`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `kind` | `"joblib"` | `"joblib"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
-    | `key` | `string` \| `None` | `null` |  | Dict key extracted from the loaded object. Unset returns the object as loaded. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `kind` | File format | `"joblib"` | `"joblib"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
+    | `key` | Key to read | `string` \| `None` | `null` |  | Dict key extracted from the loaded object. Unset returns the object as loaded. |
 
 ### `global-kmeans`
 
@@ -1669,72 +1669,72 @@ Version `0.5` &middot; `mosaic.behavior.feature_library.global_kmeans.GlobalKMea
 
 Global K-Means clustering on templates loaded via load_state. Per-sequence cluster assignment is done in apply(). It is a clustering stage of a behavioral map that follows the approach of Berman et al. (2014), MotionMapper, with k-means in place of a watershed segmentation of a density estimate.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `templates` | `TemplatesRef` \| `None` | `null` |  | The templates artifact to fit the k-means model on. Mutually exclusive with model. |
-| `model` | `KMeansModelArtifact` \| `None` | _constructed_ |  | A pre-fitted k-means model artifact to load instead of fitting one. Mutually exclusive with templates. |
-| `k` | `integer` | `100` | >= `1` | The number of clusters. Fitting raises when the templates have fewer rows than k. |
-| `random_state` | `integer` | `42` |  | The random seed for k-means initialization. |
-| `n_init` | `"auto"` \| `integer` | `"auto"` |  | How many k-means initializations to run, keeping the best. auto leaves the count to the implementation's own default policy: scikit-learn's on cpu and cuML's on cuda. |
-| `max_iter` | `integer` | `300` | >= `1` | The maximum number of iterations for one k-means run. |
-| `device` | `"cpu"` \| `"cuda"` | `"cpu"` |  | The compute device. cpu fits with scikit-learn. cuda places the step on a GPU lane and fits with cuML's GPU k-means, which requires cuML 25.02 or newer and refuses the run where cuML is not installed. A cuda run never applies or reuses a scikit-learn fit. |
-| `label_artifact_points` | `boolean` | `true` |  | Assign a cluster label to every template point used for fitting. |
-| `pair_filter` | `NNResult` \| `None` | `null` |  | Unset, every row is read. A nearest-neighbor result narrows the input, while it loads, to rows where one individual in the pair is the other's nearest neighbor. On an input without id1/id2 columns, the filter has no effect. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `templates` | Templates to fit on | `TemplatesRef` \| `None` | `null` |  | The templates artifact to fit the k-means model on. Mutually exclusive with model. |
+| `model` | Trained model to use | `KMeansModelArtifact` \| `None` | _constructed_ |  | A pre-fitted k-means model artifact to load instead of fitting one. Mutually exclusive with templates. |
+| `k` | Number of clusters | `integer` | `100` | >= `1` | The number of clusters. Fitting raises when the templates have fewer rows than k. |
+| `random_state` | Random seed | `integer` | `42` |  | The random seed for k-means initialization. |
+| `n_init` | Number of k-means initializations | `"auto"` \| `integer` | `"auto"` |  | How many k-means initializations to run, keeping the best. auto leaves the count to the implementation's own default policy: scikit-learn's on cpu and cuML's on cuda. |
+| `max_iter` | Maximum k-means iterations | `integer` | `300` | >= `1` | The maximum number of iterations for one k-means run. |
+| `device` | Compute device | `"cpu"` \| `"cuda"` | `"cpu"` |  | The compute device. cpu fits with scikit-learn. cuda places the step on a GPU lane and fits with cuML's GPU k-means, which requires cuML 25.02 or newer and refuses the run where cuML is not installed. A cuda run never applies or reuses a scikit-learn fit. |
+| `label_artifact_points` | Label the template points | `boolean` | `true` |  | Assign a cluster label to every template point used for fitting. |
+| `pair_filter` | Nearest-neighbor pair filter | `NNResult` \| `None` | `null` |  | Unset, every row is read. A nearest-neighbor result narrows the input, while it loads, to rows where one individual in the pair is the other's nearest neighbor. On an input without id1/id2 columns, the filter has no effect. |
 
 ??? note "`JoblibLoadSpec`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `kind` | `"joblib"` | `"joblib"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
-    | `key` | `string` \| `None` | `null` |  | Dict key extracted from the loaded object. Unset returns the object as loaded. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `kind` | File format | `"joblib"` | `"joblib"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
+    | `key` | Key to read | `string` \| `None` | `null` |  | Dict key extracted from the loaded object. Unset returns the object as loaded. |
 
 ??? note "`KMeansModelArtifact`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `feature` | `string` | `"global-kmeans"` |  | Feature name whose output to consume. |
-    | `run_id` | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
-    | `execution_id` | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
-    | `cache_hit` | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
-    | `failed_entries` | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
-    | `entries_written` | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
-    | `load` | `JoblibLoadSpec` | _constructed_ |  | How to load the matched files. |
-    | `pattern` | `string` | `"model.joblib"` |  | Glob pattern. Auto-derived from load.kind when empty. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `feature` | Source feature | `string` | `"global-kmeans"` |  | Feature name whose output to consume. |
+    | `run_id` | Source run | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
+    | `execution_id` | Execution attempt ID | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
+    | `cache_hit` | Served from cache | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
+    | `failed_entries` | Entries that failed | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
+    | `entries_written` | Number of entries written | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
+    | `load` | File loading settings | `JoblibLoadSpec` | _constructed_ |  | How to load the matched files. |
+    | `pattern` | File name pattern | `string` | `"model.joblib"` |  | Glob pattern. Auto-derived from load.kind when empty. |
 
 ??? note "`NNResult`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `feature` | `string` | `"nearest-neighbor"` |  | Feature name whose output to consume. |
-    | `run_id` | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
-    | `execution_id` | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
-    | `cache_hit` | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
-    | `failed_entries` | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
-    | `entries_written` | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `feature` | Source feature | `string` | `"nearest-neighbor"` |  | Feature name whose output to consume. |
+    | `run_id` | Source run | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
+    | `execution_id` | Execution attempt ID | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
+    | `cache_hit` | Served from cache | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
+    | `failed_entries` | Entries that failed | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
+    | `entries_written` | Number of entries written | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
 
 ??? note "`ParquetLoadSpec`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `kind` | `"parquet"` | `"parquet"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
-    | `transpose` | `boolean` | `false` |  | Transpose the loaded table after column filtering. |
-    | `columns` | list of `string` \| `None` | `null` |  | Column names read from the file. Unset reads every column, and numeric_only then filters the result. |
-    | `drop_columns` | list of `string` \| `None` | `null` |  | Column names dropped after loading. A name absent from the file is ignored. |
-    | `numeric_only` | `boolean` | `true` |  | Keep only numeric-dtype columns. Ignored when columns is set. |
-    | `frame_column` | `string` \| `None` | `null` |  | Column that becomes the table's index, read even when columns does not list it. It leaves the table's values before drop_columns, numeric_only and transpose apply. A file without it is refused. Unset keeps the table's own index. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `kind` | File format | `"parquet"` | `"parquet"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
+    | `transpose` | Swap rows and columns | `boolean` | `false` |  | Transpose the loaded table after column filtering. |
+    | `columns` | Columns to use | list of `string` \| `None` | `null` |  | Column names read from the file. Unset reads every column, and numeric_only then filters the result. |
+    | `drop_columns` | Columns to drop | list of `string` \| `None` | `null` |  | Column names dropped after loading. A name absent from the file is ignored. |
+    | `numeric_only` | Keep only numeric columns | `boolean` | `true` |  | Keep only numeric-dtype columns. Ignored when columns is set. |
+    | `frame_column` | Column used as index | `string` \| `None` | `null` |  | Column that becomes the table's index, read even when columns does not list it. It leaves the table's values before drop_columns, numeric_only and transpose apply. A file without it is refused. Unset keeps the table's own index. |
 
 ??? note "`TemplatesRef`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `feature` | `string` | `""` |  | Feature name whose output to consume. |
-    | `run_id` | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
-    | `execution_id` | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
-    | `cache_hit` | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
-    | `failed_entries` | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
-    | `entries_written` | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
-    | `load` | `ParquetLoadSpec` | _constructed_ |  | How to load the matched files. |
-    | `pattern` | `string` | `"templates.parquet"` |  | Glob pattern. Auto-derived from load.kind when empty. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `feature` | Source feature | `string` | `""` |  | Feature name whose output to consume. |
+    | `run_id` | Source run | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
+    | `execution_id` | Execution attempt ID | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
+    | `cache_hit` | Served from cache | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
+    | `failed_entries` | Entries that failed | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
+    | `entries_written` | Number of entries written | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
+    | `load` | File loading settings | `ParquetLoadSpec` | _constructed_ |  | How to load the matched files. |
+    | `pattern` | File name pattern | `string` | `"templates.parquet"` |  | Glob pattern. Auto-derived from load.kind when empty. |
 
 ### `global-scaler`
 
@@ -1742,54 +1742,54 @@ Version `0.5` &middot; `mosaic.behavior.feature_library.global_scaler.GlobalScal
 
 Fit a StandardScaler on templates and scale per-sequence data.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `templates` | `TemplatesRef` \| `None` | `null` |  | The templates artifact to fit the scaler on. Mutually exclusive with model. |
-| `model` | `ScalerModelArtifact` \| `None` | _constructed_ |  | A pre-fitted scaler model artifact to load, skipping the fit. Mutually exclusive with templates. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `templates` | Templates to fit on | `TemplatesRef` \| `None` | `null` |  | The templates artifact to fit the scaler on. Mutually exclusive with model. |
+| `model` | Trained model to use | `ScalerModelArtifact` \| `None` | _constructed_ |  | A pre-fitted scaler model artifact to load, skipping the fit. Mutually exclusive with templates. |
 
 ??? note "`JoblibLoadSpec`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `kind` | `"joblib"` | `"joblib"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
-    | `key` | `string` \| `None` | `null` |  | Dict key extracted from the loaded object. Unset returns the object as loaded. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `kind` | File format | `"joblib"` | `"joblib"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
+    | `key` | Key to read | `string` \| `None` | `null` |  | Dict key extracted from the loaded object. Unset returns the object as loaded. |
 
 ??? note "`ParquetLoadSpec`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `kind` | `"parquet"` | `"parquet"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
-    | `transpose` | `boolean` | `false` |  | Transpose the loaded table after column filtering. |
-    | `columns` | list of `string` \| `None` | `null` |  | Column names read from the file. Unset reads every column, and numeric_only then filters the result. |
-    | `drop_columns` | list of `string` \| `None` | `null` |  | Column names dropped after loading. A name absent from the file is ignored. |
-    | `numeric_only` | `boolean` | `true` |  | Keep only numeric-dtype columns. Ignored when columns is set. |
-    | `frame_column` | `string` \| `None` | `null` |  | Column that becomes the table's index, read even when columns does not list it. It leaves the table's values before drop_columns, numeric_only and transpose apply. A file without it is refused. Unset keeps the table's own index. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `kind` | File format | `"parquet"` | `"parquet"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
+    | `transpose` | Swap rows and columns | `boolean` | `false` |  | Transpose the loaded table after column filtering. |
+    | `columns` | Columns to use | list of `string` \| `None` | `null` |  | Column names read from the file. Unset reads every column, and numeric_only then filters the result. |
+    | `drop_columns` | Columns to drop | list of `string` \| `None` | `null` |  | Column names dropped after loading. A name absent from the file is ignored. |
+    | `numeric_only` | Keep only numeric columns | `boolean` | `true` |  | Keep only numeric-dtype columns. Ignored when columns is set. |
+    | `frame_column` | Column used as index | `string` \| `None` | `null` |  | Column that becomes the table's index, read even when columns does not list it. It leaves the table's values before drop_columns, numeric_only and transpose apply. A file without it is refused. Unset keeps the table's own index. |
 
 ??? note "`ScalerModelArtifact`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `feature` | `string` | `"global-scaler"` |  | Feature name whose output to consume. |
-    | `run_id` | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
-    | `execution_id` | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
-    | `cache_hit` | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
-    | `failed_entries` | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
-    | `entries_written` | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
-    | `load` | `JoblibLoadSpec` | _constructed_ |  | How to load the matched files. |
-    | `pattern` | `string` | `"scaler.joblib"` |  | Glob pattern. Auto-derived from load.kind when empty. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `feature` | Source feature | `string` | `"global-scaler"` |  | Feature name whose output to consume. |
+    | `run_id` | Source run | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
+    | `execution_id` | Execution attempt ID | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
+    | `cache_hit` | Served from cache | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
+    | `failed_entries` | Entries that failed | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
+    | `entries_written` | Number of entries written | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
+    | `load` | File loading settings | `JoblibLoadSpec` | _constructed_ |  | How to load the matched files. |
+    | `pattern` | File name pattern | `string` | `"scaler.joblib"` |  | Glob pattern. Auto-derived from load.kind when empty. |
 
 ??? note "`TemplatesRef`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `feature` | `string` | `""` |  | Feature name whose output to consume. |
-    | `run_id` | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
-    | `execution_id` | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
-    | `cache_hit` | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
-    | `failed_entries` | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
-    | `entries_written` | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
-    | `load` | `ParquetLoadSpec` | _constructed_ |  | How to load the matched files. |
-    | `pattern` | `string` | `"templates.parquet"` |  | Glob pattern. Auto-derived from load.kind when empty. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `feature` | Source feature | `string` | `""` |  | Feature name whose output to consume. |
+    | `run_id` | Source run | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
+    | `execution_id` | Execution attempt ID | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
+    | `cache_hit` | Served from cache | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
+    | `failed_entries` | Entries that failed | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
+    | `entries_written` | Number of entries written | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
+    | `load` | File loading settings | `ParquetLoadSpec` | _constructed_ |  | How to load the matched files. |
+    | `pattern` | File name pattern | `string` | `"templates.parquet"` |  | Glob pattern. Auto-derived from load.kind when empty. |
 
 ### `global-tsne`
 
@@ -1797,34 +1797,34 @@ Version `0.6` &middot; `mosaic.behavior.feature_library.global_tsne.GlobalTSNE` 
 
 Fit an openTSNE embedding on templates and map per-sequence data.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `templates` | `TemplatesRef` \| `None` | `null` |  | The templates artifact to fit from. Exactly one of templates and model must be given. |
-| `model` | `TSNEModelArtifact` \| `None` | `null` |  | A pre-fitted t-SNE embedding artifact to load, skipping the fit. Exactly one of templates and model must be given. |
-| `random_state` | `integer` | `42` |  | The random seed for PCA initialization and embedding optimization, and for neighbor search when knn_method is annoy. |
-| `perplexity` | `integer` | `50` | >= `1` | The t-SNE perplexity, controlling the effective number of nearest neighbors each point is compared against. |
-| `knn_method` | `string` | `"annoy"` |  | The nearest-neighbor backend. Known values are annoy, faiss and faiss-gpu. Any other value falls back to annoy. |
-| `n_jobs` | `integer` | `8` | >= `1` | How many threads openTSNE uses to optimize the embedding and to map new points. It sets speed only and is not part of a run's identity. The Annoy neighbor search always builds with a fixed thread count. |
-| `fit` | `TSNEFitConfig` | _constructed_ |  | The embedding-fit parameters: learning rate, exaggeration schedule and momentum. |
-| `mapping` | `TSNEMapConfig` | _constructed_ |  | The parameters for mapping new points into the fitted embedding: neighbor count, iterations, learning rate, exaggeration, momentum and chunk size. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `templates` | Templates to fit on | `TemplatesRef` \| `None` | `null` |  | The templates artifact to fit from. Exactly one of templates and model must be given. |
+| `model` |  | `TSNEModelArtifact` \| `None` | `null` |  | A pre-fitted t-SNE embedding artifact to load, skipping the fit. Exactly one of templates and model must be given. |
+| `random_state` |  | `integer` | `42` |  | The random seed for PCA initialization and embedding optimization, and for neighbor search when knn_method is annoy. |
+| `perplexity` |  | `integer` | `50` | >= `1` | The t-SNE perplexity, controlling the effective number of nearest neighbors each point is compared against. |
+| `knn_method` |  | `string` | `"annoy"` |  | The nearest-neighbor backend. Known values are annoy, faiss and faiss-gpu. Any other value falls back to annoy. |
+| `n_jobs` |  | `integer` | `8` | >= `1` | How many threads openTSNE uses to optimize the embedding and to map new points. It sets speed only and is not part of a run's identity. The Annoy neighbor search always builds with a fixed thread count. |
+| `fit` |  | `TSNEFitConfig` | _constructed_ |  | The embedding-fit parameters: learning rate, exaggeration schedule and momentum. |
+| `mapping` |  | `TSNEMapConfig` | _constructed_ |  | The parameters for mapping new points into the fitted embedding: neighbor count, iterations, learning rate, exaggeration, momentum and chunk size. |
 
 ??? note "`JoblibLoadSpec`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `kind` | `"joblib"` | `"joblib"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
-    | `key` | `string` \| `None` | `null` |  | Dict key extracted from the loaded object. Unset returns the object as loaded. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `kind` | File format | `"joblib"` | `"joblib"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
+    | `key` | Key to read | `string` \| `None` | `null` |  | Dict key extracted from the loaded object. Unset returns the object as loaded. |
 
 ??? note "`ParquetLoadSpec`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `kind` | `"parquet"` | `"parquet"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
-    | `transpose` | `boolean` | `false` |  | Transpose the loaded table after column filtering. |
-    | `columns` | list of `string` \| `None` | `null` |  | Column names read from the file. Unset reads every column, and numeric_only then filters the result. |
-    | `drop_columns` | list of `string` \| `None` | `null` |  | Column names dropped after loading. A name absent from the file is ignored. |
-    | `numeric_only` | `boolean` | `true` |  | Keep only numeric-dtype columns. Ignored when columns is set. |
-    | `frame_column` | `string` \| `None` | `null` |  | Column that becomes the table's index, read even when columns does not list it. It leaves the table's values before drop_columns, numeric_only and transpose apply. A file without it is refused. Unset keeps the table's own index. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `kind` | File format | `"parquet"` | `"parquet"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
+    | `transpose` | Swap rows and columns | `boolean` | `false` |  | Transpose the loaded table after column filtering. |
+    | `columns` | Columns to use | list of `string` \| `None` | `null` |  | Column names read from the file. Unset reads every column, and numeric_only then filters the result. |
+    | `drop_columns` | Columns to drop | list of `string` \| `None` | `null` |  | Column names dropped after loading. A name absent from the file is ignored. |
+    | `numeric_only` | Keep only numeric columns | `boolean` | `true` |  | Keep only numeric-dtype columns. Ignored when columns is set. |
+    | `frame_column` | Column used as index | `string` \| `None` | `null` |  | Column that becomes the table's index, read even when columns does not list it. It leaves the table's values before drop_columns, numeric_only and transpose apply. A file without it is refused. Unset keeps the table's own index. |
 
 ??? note "`TSNEFitConfig`"
 
@@ -1850,29 +1850,29 @@ Fit an openTSNE embedding on templates and map per-sequence data.
 
 ??? note "`TSNEModelArtifact`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `feature` | `string` | `"global-tsne"` |  | Feature name whose output to consume. |
-    | `run_id` | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
-    | `execution_id` | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
-    | `cache_hit` | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
-    | `failed_entries` | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
-    | `entries_written` | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
-    | `load` | `JoblibLoadSpec` | _constructed_ |  | How to load the matched files. |
-    | `pattern` | `string` | `"embedding.joblib"` |  | Glob pattern. Auto-derived from load.kind when empty. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `feature` | Source feature | `string` | `"global-tsne"` |  | Feature name whose output to consume. |
+    | `run_id` | Source run | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
+    | `execution_id` | Execution attempt ID | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
+    | `cache_hit` | Served from cache | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
+    | `failed_entries` | Entries that failed | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
+    | `entries_written` | Number of entries written | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
+    | `load` | File loading settings | `JoblibLoadSpec` | _constructed_ |  | How to load the matched files. |
+    | `pattern` | File name pattern | `string` | `"embedding.joblib"` |  | Glob pattern. Auto-derived from load.kind when empty. |
 
 ??? note "`TemplatesRef`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `feature` | `string` | `""` |  | Feature name whose output to consume. |
-    | `run_id` | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
-    | `execution_id` | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
-    | `cache_hit` | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
-    | `failed_entries` | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
-    | `entries_written` | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
-    | `load` | `ParquetLoadSpec` | _constructed_ |  | How to load the matched files. |
-    | `pattern` | `string` | `"templates.parquet"` |  | Glob pattern. Auto-derived from load.kind when empty. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `feature` | Source feature | `string` | `""` |  | Feature name whose output to consume. |
+    | `run_id` | Source run | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
+    | `execution_id` | Execution attempt ID | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
+    | `cache_hit` | Served from cache | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
+    | `failed_entries` | Entries that failed | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
+    | `entries_written` | Number of entries written | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
+    | `load` | File loading settings | `ParquetLoadSpec` | _constructed_ |  | How to load the matched files. |
+    | `pattern` | File name pattern | `string` | `"templates.parquet"` |  | Glob pattern. Auto-derived from load.kind when empty. |
 
 ### `global-ward`
 
@@ -1890,58 +1890,58 @@ Ward hierarchical clustering on templates with per-sequence 1-NN assignment. It 
 
 ??? note "`JoblibLoadSpec`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `kind` | `"joblib"` | `"joblib"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
-    | `key` | `string` \| `None` | `null` |  | Dict key extracted from the loaded object. Unset returns the object as loaded. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `kind` | File format | `"joblib"` | `"joblib"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
+    | `key` | Key to read | `string` \| `None` | `null` |  | Dict key extracted from the loaded object. Unset returns the object as loaded. |
 
 ??? note "`NNResult`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `feature` | `string` | `"nearest-neighbor"` |  | Feature name whose output to consume. |
-    | `run_id` | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
-    | `execution_id` | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
-    | `cache_hit` | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
-    | `failed_entries` | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
-    | `entries_written` | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `feature` | Source feature | `string` | `"nearest-neighbor"` |  | Feature name whose output to consume. |
+    | `run_id` | Source run | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
+    | `execution_id` | Execution attempt ID | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
+    | `cache_hit` | Served from cache | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
+    | `failed_entries` | Entries that failed | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
+    | `entries_written` | Number of entries written | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
 
 ??? note "`ParquetLoadSpec`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `kind` | `"parquet"` | `"parquet"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
-    | `transpose` | `boolean` | `false` |  | Transpose the loaded table after column filtering. |
-    | `columns` | list of `string` \| `None` | `null` |  | Column names read from the file. Unset reads every column, and numeric_only then filters the result. |
-    | `drop_columns` | list of `string` \| `None` | `null` |  | Column names dropped after loading. A name absent from the file is ignored. |
-    | `numeric_only` | `boolean` | `true` |  | Keep only numeric-dtype columns. Ignored when columns is set. |
-    | `frame_column` | `string` \| `None` | `null` |  | Column that becomes the table's index, read even when columns does not list it. It leaves the table's values before drop_columns, numeric_only and transpose apply. A file without it is refused. Unset keeps the table's own index. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `kind` | File format | `"parquet"` | `"parquet"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
+    | `transpose` | Swap rows and columns | `boolean` | `false` |  | Transpose the loaded table after column filtering. |
+    | `columns` | Columns to use | list of `string` \| `None` | `null` |  | Column names read from the file. Unset reads every column, and numeric_only then filters the result. |
+    | `drop_columns` | Columns to drop | list of `string` \| `None` | `null` |  | Column names dropped after loading. A name absent from the file is ignored. |
+    | `numeric_only` | Keep only numeric columns | `boolean` | `true` |  | Keep only numeric-dtype columns. Ignored when columns is set. |
+    | `frame_column` | Column used as index | `string` \| `None` | `null` |  | Column that becomes the table's index, read even when columns does not list it. It leaves the table's values before drop_columns, numeric_only and transpose apply. A file without it is refused. Unset keeps the table's own index. |
 
 ??? note "`TemplatesRef`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `feature` | `string` | `""` |  | Feature name whose output to consume. |
-    | `run_id` | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
-    | `execution_id` | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
-    | `cache_hit` | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
-    | `failed_entries` | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
-    | `entries_written` | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
-    | `load` | `ParquetLoadSpec` | _constructed_ |  | How to load the matched files. |
-    | `pattern` | `string` | `"templates.parquet"` |  | Glob pattern. Auto-derived from load.kind when empty. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `feature` | Source feature | `string` | `""` |  | Feature name whose output to consume. |
+    | `run_id` | Source run | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
+    | `execution_id` | Execution attempt ID | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
+    | `cache_hit` | Served from cache | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
+    | `failed_entries` | Entries that failed | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
+    | `entries_written` | Number of entries written | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
+    | `load` | File loading settings | `ParquetLoadSpec` | _constructed_ |  | How to load the matched files. |
+    | `pattern` | File name pattern | `string` | `"templates.parquet"` |  | Glob pattern. Auto-derived from load.kind when empty. |
 
 ??? note "`WardModelArtifact`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `feature` | `string` | `"global-ward"` |  | Feature name whose output to consume. |
-    | `run_id` | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
-    | `execution_id` | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
-    | `cache_hit` | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
-    | `failed_entries` | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
-    | `entries_written` | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
-    | `load` | `JoblibLoadSpec` | _constructed_ |  | How to load the matched files. |
-    | `pattern` | `string` | `"model.joblib"` |  | Glob pattern. Auto-derived from load.kind when empty. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `feature` | Source feature | `string` | `"global-ward"` |  | Feature name whose output to consume. |
+    | `run_id` | Source run | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
+    | `execution_id` | Execution attempt ID | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
+    | `cache_hit` | Served from cache | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
+    | `failed_entries` | Entries that failed | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
+    | `entries_written` | Number of entries written | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
+    | `load` | File loading settings | `JoblibLoadSpec` | _constructed_ |  | How to load the matched files. |
+    | `pattern` | File name pattern | `string` | `"model.joblib"` |  | Glob pattern. Auto-derived from load.kind when empty. |
 
 ### `kpms`
 
@@ -1953,58 +1953,58 @@ Fits keypoint-MoSeq to keypoint tracks and applies it, in a runner process.
 
     keypoint-MoSeq is licensed for non-commercial research and academic use only. Commercial use is prohibited, including fee-for-service analysis and research services to for-profit third parties.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `model` | `KpmsModelArtifact` \| `None` | `null` |  | The model of a kpms run to apply, such as a fit step scoped to the training groups. Unset, the feature fits a new model on the entries in scope. Set, nothing is fitted, the entries in scope leave the run id, and a model that cannot be found is refused. |
-| `kpms_python` | `string` \| `None` | `null` |  | Path to a Python interpreter with keypoint-moseq installed. Unset, resolution reads MOSAIC_KPMS_CONDA_ENV, then MOSAIC_KPMS_PYTHON, then the in-repository environment under feature_library/external/.venv. |
-| `pose` | `PoseConfig` | _constructed_ |  | Pose keypoint configuration: indices and column prefixes. |
-| `anterior_bodyparts` | list of `string` | _required_ | min items `1` | Bodypart names marking the front of the body, used to initialize heading for egocentric alignment. |
-| `posterior_bodyparts` | list of `string` | _required_ | min items `1` | Bodypart names marking the back of the body, used to initialize heading for egocentric alignment. |
-| `fps` | `integer` | `30` |  | The frame rate of the input tracks. [fps] |
-| `num_iters_ar` | `integer` | `50` | >= `1` | How long the AR-only fitting stage runs before the full-model stage begins. [iterations] |
-| `num_iters_full` | `integer` | `500` | >= `1` | How long the full-model fitting stage runs after the AR-only stage. [iterations] |
-| `kappa_ar` | `number` \| `None` | `null` |  | The transition stickiness hyperparameter for the AR-only fitting stage. Unset, keypoint-moseq chooses its own value. |
-| `kappa_full` | `number` \| `None` | `null` |  | The transition stickiness hyperparameter for the full-model fitting stage. Unset, keypoint-moseq chooses its own value. |
-| `latent_dim` | `integer` | `10` | >= `1` | The dimensionality of the latent pose space fit by PCA. A value exceeding (number of keypoints - 1) * 2 is refused. |
-| `location_aware` | `boolean` | `false` |  | Constrain the centroid-movement prior, setting sigmasq_loc to 0.5 rather than 1e6. The fit then treats frame-to-frame centroid movement as informative. |
-| `outlier_scale_factor` | `number` | `6.0` | > `0` | The multiplier setting the outlier distance threshold when removing keypoint outliers before fitting. |
-| `remove_outliers` | `boolean` | `true` |  | Interpolate keypoints identified as outliers by their distance from the per-frame medoid, before fitting. |
-| `mixed_map_iters` | `integer` \| `None` | `null` |  | How many passes jax_moseq's mixed-map dispatch performs. A value of 1 or below is ignored. [iterations] |
-| `parallel_message_passing` | `boolean` \| `None` | `null` |  | Use keypoint-moseq's associative-scan Kalman sampling, faster to run and slower to compile. Unset, keypoint-moseq enables it when the JAX backend is not the CPU. |
-| `downsample_rate` | `integer` \| `None` | `null` |  | Keep every Nth frame of the tracks before fitting. Unset, no downsampling is applied. Not applied when the fitted model is later used to label new tracks. |
-| `save_every_n_iters` | `integer` | `25` | >= `1` | How often keypoint-moseq writes a fit checkpoint into a temporary directory that is deleted when the fit ends. It does not change the fitted model, and a fit does not resume from a checkpoint. [iterations] |
-| `num_iters_apply` | `integer` | `500` | >= `1` | How long resampling runs when applying a fitted model to new tracks. [iterations] |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `model` | Trained model to use | `KpmsModelArtifact` \| `None` | `null` |  | The model of a kpms run to apply, such as a fit step scoped to the training groups. Unset, the feature fits a new model on the entries in scope. Set, nothing is fitted, the entries in scope leave the run id, and a model that cannot be found is refused. |
+| `kpms_python` | Path to keypoint-moseq Python | `string` \| `None` | `null` |  | Path to a Python interpreter with keypoint-moseq installed. Unset, resolution reads MOSAIC_KPMS_CONDA_ENV, then MOSAIC_KPMS_PYTHON, then the in-repository environment under feature_library/external/.venv. |
+| `pose` | Keypoint settings | `PoseConfig` | _constructed_ |  | Pose keypoint configuration: indices and column prefixes. |
+| `anterior_bodyparts` | Front body parts | list of `string` | _required_ | min items `1` | Bodypart names marking the front of the body, used to initialize heading for egocentric alignment. |
+| `posterior_bodyparts` | Rear body parts | list of `string` | _required_ | min items `1` | Bodypart names marking the back of the body, used to initialize heading for egocentric alignment. |
+| `fps` | Frame rate | `integer` | `30` |  | The frame rate of the input tracks. [fps] |
+| `num_iters_ar` | Length of AR-only stage | `integer` | `50` | >= `1` | How long the AR-only fitting stage runs before the full-model stage begins. [iterations] |
+| `num_iters_full` | Length of full-model stage | `integer` | `500` | >= `1` | How long the full-model fitting stage runs after the AR-only stage. [iterations] |
+| `kappa_ar` | Stickiness in AR-only stage | `number` \| `None` | `null` |  | The transition stickiness hyperparameter for the AR-only fitting stage. Unset, keypoint-moseq chooses its own value. |
+| `kappa_full` | Stickiness in full-model stage | `number` \| `None` | `null` |  | The transition stickiness hyperparameter for the full-model fitting stage. Unset, keypoint-moseq chooses its own value. |
+| `latent_dim` | Number of latent dimensions | `integer` | `10` | >= `1` | The dimensionality of the latent pose space fit by PCA. A value exceeding (number of keypoints - 1) * 2 is refused. |
+| `location_aware` | Learn from centroid movement | `boolean` | `false` |  | Constrain the centroid-movement prior, setting sigmasq_loc to 0.5 rather than 1e6. The fit then treats frame-to-frame centroid movement as informative. |
+| `outlier_scale_factor` | Outlier distance multiplier | `number` | `6.0` | > `0` | The multiplier setting the outlier distance threshold when removing keypoint outliers before fitting. |
+| `remove_outliers` | Interpolate outlier keypoints | `boolean` | `true` |  | Interpolate keypoints identified as outliers by their distance from the per-frame medoid, before fitting. |
+| `mixed_map_iters` | Number of mixed-map passes | `integer` \| `None` | `null` |  | How many passes jax_moseq's mixed-map dispatch performs. A value of 1 or below is ignored. [iterations] |
+| `parallel_message_passing` | Use parallel message passing | `boolean` \| `None` | `null` |  | Use keypoint-moseq's associative-scan Kalman sampling, faster to run and slower to compile. Unset, keypoint-moseq enables it when the JAX backend is not the CPU. |
+| `downsample_rate` | Downsampling factor | `integer` \| `None` | `null` |  | Keep every Nth frame of the tracks before fitting. Unset, no downsampling is applied. Not applied when the fitted model is later used to label new tracks. |
+| `save_every_n_iters` | Interval between checkpoints | `integer` | `25` | >= `1` | How often keypoint-moseq writes a fit checkpoint into a temporary directory that is deleted when the fit ends. It does not change the fitted model, and a fit does not resume from a checkpoint. [iterations] |
+| `num_iters_apply` | Resampling length on new tracks | `integer` | `500` | >= `1` | How long resampling runs when applying a fitted model to new tracks. [iterations] |
 
 ??? note "`JoblibLoadSpec`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `kind` | `"joblib"` | `"joblib"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
-    | `key` | `string` \| `None` | `null` |  | Dict key extracted from the loaded object. Unset returns the object as loaded. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `kind` | File format | `"joblib"` | `"joblib"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
+    | `key` | Key to read | `string` \| `None` | `null` |  | Dict key extracted from the loaded object. Unset returns the object as loaded. |
 
 ??? note "`KpmsModelArtifact`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `feature` | `string` | `"kpms"` |  | Feature name whose output to consume. |
-    | `run_id` | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
-    | `execution_id` | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
-    | `cache_hit` | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
-    | `failed_entries` | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
-    | `entries_written` | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
-    | `load` | `JoblibLoadSpec` | _constructed_ |  | How to load the matched files. |
-    | `pattern` | `string` | `"kpms_model.joblib"` |  | Glob pattern. Auto-derived from load.kind when empty. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `feature` | Source feature | `string` | `"kpms"` |  | Feature name whose output to consume. |
+    | `run_id` | Source run | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
+    | `execution_id` | Execution attempt ID | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
+    | `cache_hit` | Served from cache | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
+    | `failed_entries` | Entries that failed | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
+    | `entries_written` | Number of entries written | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
+    | `load` | File loading settings | `JoblibLoadSpec` | _constructed_ |  | How to load the matched files. |
+    | `pattern` | File name pattern | `string` | `"kpms_model.joblib"` |  | Glob pattern. Auto-derived from load.kind when empty. |
 
 ??? note "`PoseConfig`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `pose_n` | `integer` | `7` |  | Total number of pose keypoints per individual, before any subset selection by pose_indices. |
-    | `pose_indices` | list of `integer` \| `None` | `null` |  | The keypoints to use, each the number in its column name. Unset uses the numbers 0 to pose_n - 1. |
-    | `x_prefix` | `string` | `"poseX"` |  | Column name prefix for a keypoint's X coordinate, followed by its index. |
-    | `y_prefix` | `string` | `"poseY"` |  | Column name prefix for a keypoint's Y coordinate, followed by its index. |
-    | `confidence_prefix` | `string` | `"poseP"` |  | Column name prefix for a keypoint's confidence score, followed by its index. |
-    | `keypoint_names` | list of `string` \| `None` | `null` |  | Human-readable name of each keypoint, listed by column number. Its length must equal pose_n when set. Unset, a feature that needs names generates them (kp0, kp1, ...). |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `pose_n` | Number of keypoints | `integer` | `7` |  | Total number of pose keypoints per individual, before any subset selection by pose_indices. |
+    | `pose_indices` | Keypoint indices to use | list of `integer` \| `None` | `null` |  | The keypoints to use, each the number in its column name. Unset uses the numbers 0 to pose_n - 1. |
+    | `x_prefix` | Prefix of X columns | `string` | `"poseX"` |  | Column name prefix for a keypoint's X coordinate, followed by its index. |
+    | `y_prefix` | Prefix of Y columns | `string` | `"poseY"` |  | Column name prefix for a keypoint's Y coordinate, followed by its index. |
+    | `confidence_prefix` | Prefix of confidence columns | `string` | `"poseP"` |  | Column name prefix for a keypoint's confidence score, followed by its index. |
+    | `keypoint_names` | Keypoint names | list of `string` \| `None` | `null` |  | Human-readable name of each keypoint, listed by column number. Its length must equal pose_n when set. Unset, a feature that needs names generates them (kp0, kp1, ...). |
 
 ### `lightning-action`
 
@@ -2012,101 +2012,101 @@ Version `0.8` &middot; `mosaic.behavior.feature_library.lightning_action_feature
 
 Supervised temporal action segmentation via lightning-action.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `templates` | `LabeledTemplatesRef` \| `None` | `null` |  | The extract-labeled-templates run whose train entries the model fits on. Only its template_provenance.parquet is read: the model trains on the frame runs of those entries, not on the sampled templates. An entry the run lists as test, or does not list, never trains. The run names the training set, so the step's scope is not part of its identity: a wider scope applies the fit it has and does not fit again. Mutually exclusive with model. |
-| `model` | `LightningActionModelArtifact` \| `None` | _constructed_ |  | Pre-fitted model to load instead of training. Mutually exclusive with templates. |
-| `labels` | `GroundTruthLabelsSource` \| `None` | `null` |  | The per-frame ground-truth labels that the frames of the training entries are aligned to, resolved from labels/<kind>/index.csv. A frame no label covers is left out of training. Required with templates. |
-| `head` | `"temporalmlp"` \| `"rnn"` \| `"dtcn"` | `"dtcn"` |  | Temporal encoder architecture: dtcn (dilated temporal convolution), rnn (LSTM or GRU, a unidirectional LSTM unless rnn_type and bidirectional say otherwise), or temporalmlp. |
-| `num_hid_units` | `integer` | `64` | >= `1` | Number of hidden units in the temporal encoder's layers. |
-| `rnn_type` | `"lstm"` \| `"gru"` | `"lstm"` |  | Recurrent cell of the rnn head: lstm or gru. Ignored by the other heads. |
-| `bidirectional` | `boolean` | `false` |  | Whether the rnn head reads each window in both directions, which doubles the width of its output. The default reads forward only. Ignored by the other heads. |
-| `num_layers` | `integer` | `2` | >= `1` | Number of layers in the temporal encoder. |
-| `num_lags` | `integer` | `4` | >= `1` | Number of temporal lags the encoder convolves over. Used by the temporalmlp and dtcn heads and ignored by rnn. [frames] |
-| `activation` | `string` | `"lrelu"` |  | Activation function used in the temporal encoder. Known values are relu, lrelu, sigmoid, tanh and linear. |
-| `dropout_rate` | `number` | `0.1` | >= `0`, <= `1` | Dropout rate applied in the temporal encoder for regularization. |
-| `sequence_length` | `integer` | `500` | >= `10` | Length of each training window. A run of consecutive labeled rows trains in whole windows from its first row, so a run shorter than this does not train, and neither do the rows past a run's last whole window. It must exceed twice the context that the temporal encoder reads on each side of a row, or the loss is empty. [frames] |
-| `num_epochs` | `integer` | `200` | >= `1` | How long the model trains. [epochs] |
-| `batch_size` | `integer` | `32` | >= `1` | How many training sequence chunks the model reads in one forward pass. |
-| `learning_rate` | `number` | `0.001` | > `0` | The optimizer's learning rate. |
-| `weight_decay` | `number` | `0.0` | >= `0` | The optimizer's weight decay coefficient. |
-| `optimizer` | `"Adam"` \| `"AdamW"` | `"Adam"` |  | The optimizer used to train the network. |
-| `weight_classes` | `boolean` | `true` |  | Weight the training loss by inverse class frequency, to correct for class imbalance. |
-| `device` | `string` | `"gpu"` |  | Which device trains the model. Known values are cpu and gpu. The step is offered to a GPU worker whichever it is, and gpu trains on the CPU where the machine has no CUDA device. |
-| `random_state` | `integer` | `42` |  | The random seed for model initialization and training. The model fitted on every training run uses it as it is, and each fold's model a seed derived from it. |
-| `num_workers` | `integer` | `1` | >= `1` | Number of worker processes that load training batches. The workers pass batches through shared memory, so a container with the default 64 MB /dev/shm, such as a Docker container or a Kubernetes pod, needs the default of 1. A higher count loads faster where shared memory allows it. Prediction always loads in the calling process. |
-| `cv_folds` | `integer` \| `None` | `null` |  | Unset, one model is fitted and scores every entry. Set to K (at least 2), the training entries of the templates are dealt into K folds and K more package models are trained, each on the training runs outside one fold, so a fit costs K more GPU training runs. A training entry is then scored by the model that did not see it, and every other entry by the model fitted on all training runs. The fold of each entry is in cv_folds.parquet. With cv_unit block, the folds hold out blocks of frames and not whole entries. Needs templates and is refused beside model. |
-| `cv_seed` | `integer` | `0` |  | The seed that deals the training sequences into folds. It changes the folds and nothing else, so runs that differ in random_state are compared on the same folds. Other than 0 only with cv_folds. |
-| `cv_unit` | `"sequence"` \| `"block"` | `"sequence"` |  | What cross-validation holds out. sequence holds out whole training sequences. block cuts each labeled sequence into cv_blocks_per_sequence contiguous blocks of frames, deals the blocks into the folds, and holds one block out at a time, so that a dataset with one training sequence still has a cross-validated score. A block's frames are not independent of the frames beside it, so block is optimistic where sequences are the unit you generalize over; use cv_gap_frames to drop the frames around a held-out block from training. Only with cv_folds. |
-| `cv_blocks_per_sequence` | `integer` \| `None` | `null` |  | With cv_unit block, the blocks that each training sequence is cut into, at least 2. A sequence's blocks span its labeled frames, from the first labeled frame of any of its series to the last, and differ in length by at most one frame. Unset, the number of cv_folds, so that a single training sequence has one block per fold. The blocks of all the sequences are dealt into the folds together, so with several sequences a fold holds a near-equal count of blocks, not one block of each sequence. |
-| `cv_gap_frames` | `integer` | `0` | >= `0` | With cv_unit block, the width of the margin on each side of a held-out block that the model of that fold does not train on, so that a window or a network receptive field reaching across the block's edge does not carry its labels into training. The model of a fold trains on no frame of its held-out blocks or of this margin, and scores only what lies inside its own blocks. [frames] |
-| `cv_group_by` | `object` \| `None` | `null` |  | Ties training entries together, so that a fold holds out together the entries of one animal, one session or one recording. A mapping from an entry, group:sequence or a bare sequence of the empty group, to one tie key or a list of them. Entries that share a key fall into one fold, and so do entries linked through a chain of shared keys among the training entries. A training entry the mapping does not list is a tie by itself, and an entry outside the training set is ignored with a warning. Each tie goes whole to the fold with the fewest entries so far, the largest first, so folds may differ in size by more than one entry, and cv_folds may be at most the number of ties. Only with cv_folds and cv_unit sequence. |
-| `cv_continuous_groups` | list of `string` | `[]` |  | The continuous groups that hold a training entry, whose sequences are divisions of one recording and fall in one fold. The run sets it from the dataset, so leave it unset. Only with cv_folds and cv_unit sequence. |
-| `decision_threshold` | `number` \| `object` \| `None` | `null` |  | Unset, the predicted class is the class with the highest probability. A float applies one probability threshold to every class, and a mapping from class to threshold applies a per-class one. A probability under its class's threshold counts as 0, so a mapping that omits a class gives that class threshold 0, which it always clears. Any row where no class clears its threshold is assigned default_class. To predict the positive class of a binary problem from probability t up, give the other class threshold 1.0: {"0": 1.0, "1": t}. {"1": t} alone changes nothing for a t under 0.5, because class 0 still wins wherever its probability is the higher. |
-| `default_class` | `integer` | _required_ |  | The class assigned to a row where decision_threshold is set and no class clears its threshold. A mapping that omits a class gives it threshold 0, so only a class listed with a threshold above 0 can fail to claim a row. A row with no probabilities takes it too, whether or not decision_threshold is set. It is also assigned to a frame that belongs to no series because its identity columns are missing. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `templates` |  | `LabeledTemplatesRef` \| `None` | `null` |  | The extract-labeled-templates run whose train entries the model fits on. Only its template_provenance.parquet is read: the model trains on the frame runs of those entries, not on the sampled templates. An entry the run lists as test, or does not list, never trains. The run names the training set, so the step's scope is not part of its identity: a wider scope applies the fit it has and does not fit again. Mutually exclusive with model. |
+| `model` |  | `LightningActionModelArtifact` \| `None` | _constructed_ |  | Pre-fitted model to load instead of training. Mutually exclusive with templates. |
+| `labels` |  | `GroundTruthLabelsSource` \| `None` | `null` |  | The per-frame ground-truth labels that the frames of the training entries are aligned to, resolved from labels/<kind>/index.csv. A frame no label covers is left out of training. Required with templates. |
+| `head` |  | `"temporalmlp"` \| `"rnn"` \| `"dtcn"` | `"dtcn"` |  | Temporal encoder architecture: dtcn (dilated temporal convolution), rnn (LSTM or GRU, a unidirectional LSTM unless rnn_type and bidirectional say otherwise), or temporalmlp. |
+| `num_hid_units` |  | `integer` | `64` | >= `1` | Number of hidden units in the temporal encoder's layers. |
+| `rnn_type` |  | `"lstm"` \| `"gru"` | `"lstm"` |  | Recurrent cell of the rnn head: lstm or gru. Ignored by the other heads. |
+| `bidirectional` |  | `boolean` | `false` |  | Whether the rnn head reads each window in both directions, which doubles the width of its output. The default reads forward only. Ignored by the other heads. |
+| `num_layers` |  | `integer` | `2` | >= `1` | Number of layers in the temporal encoder. |
+| `num_lags` |  | `integer` | `4` | >= `1` | Number of temporal lags the encoder convolves over. Used by the temporalmlp and dtcn heads and ignored by rnn. [frames] |
+| `activation` |  | `string` | `"lrelu"` |  | Activation function used in the temporal encoder. Known values are relu, lrelu, sigmoid, tanh and linear. |
+| `dropout_rate` |  | `number` | `0.1` | >= `0`, <= `1` | Dropout rate applied in the temporal encoder for regularization. |
+| `sequence_length` |  | `integer` | `500` | >= `10` | Length of each training window. A run of consecutive labeled rows trains in whole windows from its first row, so a run shorter than this does not train, and neither do the rows past a run's last whole window. It must exceed twice the context that the temporal encoder reads on each side of a row, or the loss is empty. [frames] |
+| `num_epochs` |  | `integer` | `200` | >= `1` | How long the model trains. [epochs] |
+| `batch_size` |  | `integer` | `32` | >= `1` | How many training sequence chunks the model reads in one forward pass. |
+| `learning_rate` |  | `number` | `0.001` | > `0` | The optimizer's learning rate. |
+| `weight_decay` |  | `number` | `0.0` | >= `0` | The optimizer's weight decay coefficient. |
+| `optimizer` |  | `"Adam"` \| `"AdamW"` | `"Adam"` |  | The optimizer used to train the network. |
+| `weight_classes` |  | `boolean` | `true` |  | Weight the training loss by inverse class frequency, to correct for class imbalance. |
+| `device` |  | `string` | `"gpu"` |  | Which device trains the model. Known values are cpu and gpu. The step is offered to a GPU worker whichever it is, and gpu trains on the CPU where the machine has no CUDA device. |
+| `random_state` |  | `integer` | `42` |  | The random seed for model initialization and training. The model fitted on every training run uses it as it is, and each fold's model a seed derived from it. |
+| `num_workers` |  | `integer` | `1` | >= `1` | Number of worker processes that load training batches. The workers pass batches through shared memory, so a container with the default 64 MB /dev/shm, such as a Docker container or a Kubernetes pod, needs the default of 1. A higher count loads faster where shared memory allows it. Prediction always loads in the calling process. |
+| `cv_folds` |  | `integer` \| `None` | `null` |  | Unset, one model is fitted and scores every entry. Set to K (at least 2), the training entries of the templates are dealt into K folds and K more package models are trained, each on the training runs outside one fold, so a fit costs K more GPU training runs. A training entry is then scored by the model that did not see it, and every other entry by the model fitted on all training runs. The fold of each entry is in cv_folds.parquet. With cv_unit block, the folds hold out blocks of frames and not whole entries. Needs templates and is refused beside model. |
+| `cv_seed` | Random seed for folds | `integer` | `0` |  | The seed that deals the training sequences into folds. It changes the folds and nothing else, so runs that differ in random_state are compared on the same folds. Other than 0 only with cv_folds. |
+| `cv_unit` | Unit held out in cross-validation | `"sequence"` \| `"block"` | `"sequence"` |  | What cross-validation holds out. sequence holds out whole training sequences. block cuts each labeled sequence into cv_blocks_per_sequence contiguous blocks of frames, deals the blocks into the folds, and holds one block out at a time, so that a dataset with one training sequence still has a cross-validated score. A block's frames are not independent of the frames beside it, so block is optimistic where sequences are the unit you generalize over; use cv_gap_frames to drop the frames around a held-out block from training. Only with cv_folds. |
+| `cv_blocks_per_sequence` | Cross-validation blocks per sequence | `integer` \| `None` | `null` |  | With cv_unit block, the blocks that each training sequence is cut into, at least 2. A sequence's blocks span its labeled frames, from the first labeled frame of any of its series to the last, and differ in length by at most one frame. Unset, the number of cv_folds, so that a single training sequence has one block per fold. The blocks of all the sequences are dealt into the folds together, so with several sequences a fold holds a near-equal count of blocks, not one block of each sequence. |
+| `cv_gap_frames` | Margin around held-out blocks | `integer` | `0` | >= `0` | With cv_unit block, the width of the margin on each side of a held-out block that the model of that fold does not train on, so that a window or a network receptive field reaching across the block's edge does not carry its labels into training. The model of a fold trains on no frame of its held-out blocks or of this margin, and scores only what lies inside its own blocks. [frames] |
+| `cv_group_by` | Groups of entries kept together | `object` \| `None` | `null` |  | Ties training entries together, so that a fold holds out together the entries of one animal, one session or one recording. A mapping from an entry, group:sequence or a bare sequence of the empty group, to one tie key or a list of them. Entries that share a key fall into one fold, and so do entries linked through a chain of shared keys among the training entries. A training entry the mapping does not list is a tie by itself, and an entry outside the training set is ignored with a warning. Each tie goes whole to the fold with the fewest entries so far, the largest first, so folds may differ in size by more than one entry, and cv_folds may be at most the number of ties. Only with cv_folds and cv_unit sequence. |
+| `cv_continuous_groups` | Continuous groups in cross-validation | list of `string` | `[]` |  | The continuous groups that hold a training entry, whose sequences are divisions of one recording and fall in one fold. The run sets it from the dataset, so leave it unset. Only with cv_folds and cv_unit sequence. |
+| `decision_threshold` | Class probability threshold | `number` \| `object` \| `None` | `null` |  | Unset, the predicted class is the class with the highest probability. A float applies one probability threshold to every class, and a mapping from class to threshold applies a per-class one. A probability under its class's threshold counts as 0, so a mapping that omits a class gives that class threshold 0, which it always clears. Any row where no class clears its threshold is assigned default_class. To predict the positive class of a binary problem from probability t up, give the other class threshold 1.0: {"0": 1.0, "1": t}. {"1": t} alone changes nothing for a t under 0.5, because class 0 still wins wherever its probability is the higher. |
+| `default_class` |  | `integer` | _required_ |  | The class assigned to a row where decision_threshold is set and no class clears its threshold. A mapping that omits a class gives it threshold 0, so only a class listed with a threshold above 0 can fail to claim a row. A row with no probabilities takes it too, whether or not decision_threshold is set. It is also assigned to a frame that belongs to no series because its identity columns are missing. |
 
 ??? note "`GroundTruthLabelsSource`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `kind` | `string` | `"behavior"` | min length `1` | Which labels/<kind> subdirectory the ground-truth labels resolve to, through labels/<kind>/index.csv. Defaults to behavior. |
-    | `remap` | `object` \| `None` | `null` |  | Maps a class id of the label file to the id every reader sees, as {file_id: id}. |
-    | `mask` | list of `integer` \| `None` | `null` |  | Class ids whose frames are unlabeled, so no step trains on or scores them. |
-    | `behavior` | `string` \| `None` | `null` |  | The behavior of a multi_label_v1 file to read as 1, 0 or unlabeled. |
-    | `revisions` | list of `LabelRevisionRef` \| `None` | `null` |  | Revisions of the behavior label series to read in place of labels/<kind>, by scoring key. Each is read at its own revision, else at the revision the plan records for its key, else the latest one indexed. Needs a feature that declares the behavior root. |
-    | `categories` | list of `integer` \| `None` | `null` |  | The interval categories of the revisions that the reader learns, by API id. Unset reads every interval category. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `kind` | Label kind | `string` | `"behavior"` | min length `1` | Which labels/<kind> subdirectory the ground-truth labels resolve to, through labels/<kind>/index.csv. Defaults to behavior. |
+    | `remap` | Class ID replacements | `object` \| `None` | `null` |  | Maps a class id of the label file to the id every reader sees, as {file_id: id}. |
+    | `mask` | Classes treated as unlabeled | list of `integer` \| `None` | `null` |  | Class ids whose frames are unlabeled, so no step trains on or scores them. |
+    | `behavior` | Behavior to read | `string` \| `None` | `null` |  | The behavior of a multi_label_v1 file to read as 1, 0 or unlabeled. |
+    | `revisions` | Label revisions to read | list of `LabelRevisionRef` \| `None` | `null` |  | Revisions of the behavior label series to read in place of labels/<kind>, by scoring key. Each is read at its own revision, else at the revision the plan records for its key, else the latest one indexed. Needs a feature that declares the behavior root. |
+    | `categories` | Interval categories to read | list of `integer` \| `None` | `null` |  | The interval categories of the revisions that the reader learns, by API id. Unset reads every interval category. |
 
 ??? note "`JoblibLoadSpec`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `kind` | `"joblib"` | `"joblib"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
-    | `key` | `string` \| `None` | `null` |  | Dict key extracted from the loaded object. Unset returns the object as loaded. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `kind` | File format | `"joblib"` | `"joblib"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
+    | `key` | Key to read | `string` \| `None` | `null` |  | Dict key extracted from the loaded object. Unset returns the object as loaded. |
 
 ??? note "`LabelRevisionRef`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `key` | `string` | _required_ |  | The revision's key in its label series. |
-    | `origin_uuid` | `string` | `""` |  | The manifest uuid of the dataset the revision was saved in. Needed only when two datasets' revisions share a key; empty matches the one that has it. |
-    | `revision` | `integer` \| `None` | `null` |  | Which revision to read. Left unset, the latest one indexed when the run is named. The number selects and is recorded; only the content it resolves to enters the run identifier. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `key` | Key to read | `string` | _required_ |  | The revision's key in its label series. |
+    | `origin_uuid` | Source dataset identifier | `string` | `""` |  | The manifest uuid of the dataset the revision was saved in. Needed only when two datasets' revisions share a key; empty matches the one that has it. |
+    | `revision` | Revision number | `integer` \| `None` | `null` |  | Which revision to read. Left unset, the latest one indexed when the run is named. The number selects and is recorded; only the content it resolves to enters the run identifier. |
 
 ??? note "`LabeledTemplatesRef`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `feature` | `string` | `""` |  | Feature name whose output to consume. |
-    | `run_id` | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
-    | `execution_id` | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
-    | `cache_hit` | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
-    | `failed_entries` | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
-    | `entries_written` | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
-    | `load` | `ParquetLoadSpec` | _constructed_ |  | How to load the matched files. |
-    | `pattern` | `string` | `"templates.parquet"` |  | Glob pattern. Auto-derived from load.kind when empty. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `feature` | Source feature | `string` | `""` |  | Feature name whose output to consume. |
+    | `run_id` | Source run | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
+    | `execution_id` | Execution attempt ID | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
+    | `cache_hit` | Served from cache | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
+    | `failed_entries` | Entries that failed | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
+    | `entries_written` | Number of entries written | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
+    | `load` | File loading settings | `ParquetLoadSpec` | _constructed_ |  | How to load the matched files. |
+    | `pattern` | File name pattern | `string` | `"templates.parquet"` |  | Glob pattern. Auto-derived from load.kind when empty. |
 
 ??? note "`LightningActionModelArtifact`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `feature` | `string` | `"lightning-action"` |  | Feature name whose output to consume. |
-    | `run_id` | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
-    | `execution_id` | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
-    | `cache_hit` | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
-    | `failed_entries` | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
-    | `entries_written` | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
-    | `load` | `JoblibLoadSpec` | _constructed_ |  | How to load the matched files. |
-    | `pattern` | `string` | `"lightning_action_model.joblib"` |  | Glob pattern. Auto-derived from load.kind when empty. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `feature` | Source feature | `string` | `"lightning-action"` |  | Feature name whose output to consume. |
+    | `run_id` | Source run | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
+    | `execution_id` | Execution attempt ID | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
+    | `cache_hit` | Served from cache | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
+    | `failed_entries` | Entries that failed | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
+    | `entries_written` | Number of entries written | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
+    | `load` | File loading settings | `JoblibLoadSpec` | _constructed_ |  | How to load the matched files. |
+    | `pattern` | File name pattern | `string` | `"lightning_action_model.joblib"` |  | Glob pattern. Auto-derived from load.kind when empty. |
 
 ??? note "`ParquetLoadSpec`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `kind` | `"parquet"` | `"parquet"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
-    | `transpose` | `boolean` | `false` |  | Transpose the loaded table after column filtering. |
-    | `columns` | list of `string` \| `None` | `null` |  | Column names read from the file. Unset reads every column, and numeric_only then filters the result. |
-    | `drop_columns` | list of `string` \| `None` | `null` |  | Column names dropped after loading. A name absent from the file is ignored. |
-    | `numeric_only` | `boolean` | `true` |  | Keep only numeric-dtype columns. Ignored when columns is set. |
-    | `frame_column` | `string` \| `None` | `null` |  | Column that becomes the table's index, read even when columns does not list it. It leaves the table's values before drop_columns, numeric_only and transpose apply. A file without it is refused. Unset keeps the table's own index. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `kind` | File format | `"parquet"` | `"parquet"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
+    | `transpose` | Swap rows and columns | `boolean` | `false` |  | Transpose the loaded table after column filtering. |
+    | `columns` | Columns to use | list of `string` \| `None` | `null` |  | Column names read from the file. Unset reads every column, and numeric_only then filters the result. |
+    | `drop_columns` | Columns to drop | list of `string` \| `None` | `null` |  | Column names dropped after loading. A name absent from the file is ignored. |
+    | `numeric_only` | Keep only numeric columns | `boolean` | `true` |  | Keep only numeric-dtype columns. Ignored when columns is set. |
+    | `frame_column` | Column used as index | `string` \| `None` | `null` |  | Column that becomes the table's index, read even when columns does not list it. It leaves the table's values before drop_columns, numeric_only and transpose apply. A file without it is refused. Unset keeps the table's own index. |
 
 ### `multi-head-classifier`
 
@@ -2114,108 +2114,108 @@ Version `0.2` &middot; `mosaic.behavior.feature_library.multi_head_classifier.Mu
 
 Neural multi-label classifier: one sigmoid output per behavior, and category.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `templates` | `LabeledTemplatesRef` \| `None` | `null` |  | The extract-labeled-templates run whose train entries the model fits on. Only its template_provenance.parquet is read: the model trains on the frame runs of those entries. Over a multi_label_v1 kind its split does not depend on the labels, so any one behavior projects it. The step's scope is not part of its identity: a wider scope applies the fit it has. Mutually exclusive with model. |
-| `model` | `MultiHeadClassifierModelArtifact` \| `None` | _constructed_ |  | A pre-fitted MultiHeadClassifierModelArtifact to load instead of training. Mutually exclusive with templates. |
-| `labels` | `GroundTruthLabelsSource` \| `None` | `null` |  | The multi_label_v1 labels the training entries' frames are aligned to. A frame that no behavior scores is left out of training. mask and remap act on behaviors, and behavior is refused. Required with templates. |
-| `columns` | list of `string` \| `None` | `null` |  | The payload columns the network reads, in this order. Unset, every numeric payload column of the inputs. A narrow set can beat a wide one, so compare sets by cross-validated score. |
-| `category` | `"group_prefix"` \| `"column"` \| `"none"` | `"group_prefix"` |  | Where an entry's category comes from: group_prefix (the text of its group before category_separator), column (the one value of category_column), or none (one category for every entry). |
-| `category_separator` | `string` | `"-"` |  | Under group_prefix, the text that ends the category in a group's name. A group without it is its own category. |
-| `category_column` | `string` \| `None` | `null` |  | Under column, the text column of the input with one value per entry, such as one sequence-tag-columns writes from a sequence tag. Required there and refused elsewhere. |
-| `category_embedding` | `integer` | `8` | >= `1` | The width of the learned category embedding, joined to every frame's standardized columns. Refused at a non-default value under category none. |
-| `heads` | `"per_category"` \| `"shared"` | `"per_category"` |  | per_category: one output per category and behavior, and a row reads its category's. shared: one output per behavior. |
-| `head` | `string` | `"gru"` |  | The network. A built-in head is tcn (dilated convolutions), gru (a bidirectional GRU), mlp (each frame by itself), transformer (attention within blocks of frames) or unet (convolutions at halving time resolutions). A recipe names an installed head too: an entry point of the group mosaic.sequence_heads whose name is the head's name. A head registered in Python with register_head exists only in the process that registered it. |
-| `head_config` | `HeadConfig` \| `None` | `null` |  | The options of the chosen head. Unset, the head's defaults. Every head takes stages (1): each stage after the head is a default tcn that refines the logits before it, trains on a loss of its own and adds 63 frames of reach on each side. tcn takes hidden (128), blocks (6), kernel_size (3, odd) and dropout (0.3). gru takes hidden (128), layers (2), bidirectional (true) and dropout (0.3). mlp takes hidden (128), layers (2) and dropout (0.3). transformer takes hidden (128), layers (4), attention_heads (4, a divisor of hidden), window (64), kernel_size (5, odd) and dropout (0.1): each frame attends to its block of window frames and the blocks on either side, and reads kernel_size // 2 + (layers + 1) * window - 1 frames on each side, 321 by default. unet takes hidden (64), depth (4), kernel_size (5, odd) and dropout (0.3): each of depth levels convolves twice and halves the frames, and it reads at most (4 * (kernel_size // 2) + 1) * (2**depth - 1) frames on each side, 135 by default. |
-| `head_revision` | `integer` | `0` | >= `0` | A number that the author of a head registered in Python raises when its code changes, so that a changed head is a new run. A built-in head ignores it, because the version of the step names its code. |
-| `input_dropout` | `number` | `0.1` | >= `0.0`, < `1.0` | Dropout applied to the input frames while training. |
-| `clip` | `number` | `10.0` | > `0.0` | Standardized values are limited to this many standard deviations on both sides, so that an outlier frame does not dominate a batch. |
-| `class_weight` | `"balanced"` \| `"sqrt"` \| `"none"` | `"sqrt"` |  | The weight of each output's positives in the loss, from its training frames: balanced is its negatives over its positives, sqrt the square root of that, none 1. An output with no positive or no negative takes 1. |
-| `crop_length` | `integer` | `1024` | >= `2` | The longest crop of a run in a training batch. A batch is cut to its shortest crop. [frames] |
-| `batch_size` | `integer` | `16` | >= `1` | The crops in a training batch. |
-| `steps` | `integer` | `2500` | >= `1` | How long each model trains, counted in batches. [steps] |
-| `learning_rate` | `number` | `0.001` | > `0.0` | The peak learning rate of the one-cycle schedule. |
-| `weight_decay` | `number` | `0.001` | >= `0.0` | The weight decay of the AdamW optimizer. |
-| `pct_start` | `number` | `0.1` | > `0.0`, < `1.0` | The share of the steps that the learning rate climbs for. |
-| `grad_clip` | `number` | `1.0` | > `0.0` | The norm that gradients are clipped to. |
-| `min_run` | `integer` | `64` | >= `2` | The shortest run of consecutive labeled rows that trains. A shorter run is left out. [frames] |
-| `random_state` | `integer` | `42` |  | The random seed of the batches, the initial weights and the dropout. The model fitted on every training run uses it as it is, and each fold's model a seed derived from it. |
-| `cv_folds` | `integer` \| `None` | `null` |  | Unset, one model is fitted and scores every entry. Set to K (at least 2), the training entries are dealt into K folds as sequence-classifier deals them and K more models are fitted, each without one fold. A training entry is scored by the model that did not see it, and every other entry by the model fitted on all training runs. The fold of each entry is in cv_folds.parquet. Needs templates and is refused beside model. |
-| `cv_seed` | `integer` | `0` |  | The seed that deals the training sequences into folds. It changes the folds and nothing else, so runs that differ in random_state are compared on the same folds. Other than 0 only with cv_folds. |
-| `cv_group_by` | `object` \| `None` | `null` |  | Ties training entries together, so that a fold holds out together the entries of one animal, one session or one recording. A mapping from an entry, group:sequence or a bare sequence of the empty group, to one tie key or a list of them. Entries that share a key fall into one fold, and so do entries linked through a chain of shared keys among the training entries. A training entry the mapping does not list is a tie by itself, and an entry outside the training set is ignored with a warning. Each tie goes whole to the fold with the fewest entries so far, the largest first, so folds may differ in size by more than one entry, and cv_folds may be at most the number of ties. Only with cv_folds and cv_unit sequence. |
-| `cv_continuous_groups` | list of `string` | `[]` |  | The continuous groups that hold a training entry, whose sequences are divisions of one recording and fall in one fold. The run sets it from the dataset, so leave it unset. Only with cv_folds and cv_unit sequence. |
-| `device` | `"cpu"` \| `"cuda"` | `"cuda"` |  | Where the network trains. cuda needs a CUDA device and fails without one. The device is part of the run id, since a GPU and a CPU need not give one model. The step is offered to a GPU worker whichever it is. |
-| `apply_device` | `"auto"` \| `"cpu"` \| `"cuda"` | `"auto"` |  | Where a fitted network predicts. auto predicts on device when CUDA is available there and on the CPU otherwise. cpu and cuda force a device. It changes the time of an apply and not the model, so it is not part of the run id. Probabilities agree across devices to about 1e-5. |
-| `n_threads` | `integer` | `1` | >= `1` | The CPU threads a fit or an apply uses. It changes the time, not the model beyond rounding, so it is not part of the run id. One thread makes a CPU fit repeat across machines. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `templates` | Templates to fit on | `LabeledTemplatesRef` \| `None` | `null` |  | The extract-labeled-templates run whose train entries the model fits on. Only its template_provenance.parquet is read: the model trains on the frame runs of those entries. Over a multi_label_v1 kind its split does not depend on the labels, so any one behavior projects it. The step's scope is not part of its identity: a wider scope applies the fit it has. Mutually exclusive with model. |
+| `model` | Trained model to use | `MultiHeadClassifierModelArtifact` \| `None` | _constructed_ |  | A pre-fitted MultiHeadClassifierModelArtifact to load instead of training. Mutually exclusive with templates. |
+| `labels` | Labels to use | `GroundTruthLabelsSource` \| `None` | `null` |  | The multi_label_v1 labels the training entries' frames are aligned to. A frame that no behavior scores is left out of training. mask and remap act on behaviors, and behavior is refused. Required with templates. |
+| `columns` | Columns to use | list of `string` \| `None` | `null` |  | The payload columns the network reads, in this order. Unset, every numeric payload column of the inputs. A narrow set can beat a wide one, so compare sets by cross-validated score. |
+| `category` | Source of category | `"group_prefix"` \| `"column"` \| `"none"` | `"group_prefix"` |  | Where an entry's category comes from: group_prefix (the text of its group before category_separator), column (the one value of category_column), or none (one category for every entry). |
+| `category_separator` | Category separator in group names | `string` | `"-"` |  | Under group_prefix, the text that ends the category in a group's name. A group without it is its own category. |
+| `category_column` | Category column | `string` \| `None` | `null` |  | Under column, the text column of the input with one value per entry, such as one sequence-tag-columns writes from a sequence tag. Required there and refused elsewhere. |
+| `category_embedding` | Category embedding width | `integer` | `8` | >= `1` | The width of the learned category embedding, joined to every frame's standardized columns. Refused at a non-default value under category none. |
+| `heads` | Output sharing across categories | `"per_category"` \| `"shared"` | `"per_category"` |  | per_category: one output per category and behavior, and a row reads its category's. shared: one output per behavior. |
+| `head` | Network architecture | `string` | `"gru"` |  | The network. A built-in head is tcn (dilated convolutions), gru (a bidirectional GRU), mlp (each frame by itself), transformer (attention within blocks of frames) or unet (convolutions at halving time resolutions). A recipe names an installed head too: an entry point of the group mosaic.sequence_heads whose name is the head's name. A head registered in Python with register_head exists only in the process that registered it. |
+| `head_config` | Network options | `HeadConfig` \| `None` | `null` |  | The options of the chosen head. Unset, the head's defaults. Every head takes stages (1): each stage after the head is a default tcn that refines the logits before it, trains on a loss of its own and adds 63 frames of reach on each side. tcn takes hidden (128), blocks (6), kernel_size (3, odd) and dropout (0.3). gru takes hidden (128), layers (2), bidirectional (true) and dropout (0.3). mlp takes hidden (128), layers (2) and dropout (0.3). transformer takes hidden (128), layers (4), attention_heads (4, a divisor of hidden), window (64), kernel_size (5, odd) and dropout (0.1): each frame attends to its block of window frames and the blocks on either side, and reads kernel_size // 2 + (layers + 1) * window - 1 frames on each side, 321 by default. unet takes hidden (64), depth (4), kernel_size (5, odd) and dropout (0.3): each of depth levels convolves twice and halves the frames, and it reads at most (4 * (kernel_size // 2) + 1) * (2**depth - 1) frames on each side, 135 by default. |
+| `head_revision` | Custom network revision | `integer` | `0` | >= `0` | A number that the author of a head registered in Python raises when its code changes, so that a changed head is a new run. A built-in head ignores it, because the version of the step names its code. |
+| `input_dropout` | Input dropout rate | `number` | `0.1` | >= `0.0`, < `1.0` | Dropout applied to the input frames while training. |
+| `clip` | Limit on standardized values | `number` | `10.0` | > `0.0` | Standardized values are limited to this many standard deviations on both sides, so that an outlier frame does not dominate a batch. |
+| `class_weight` | Class weighting | `"balanced"` \| `"sqrt"` \| `"none"` | `"sqrt"` |  | The weight of each output's positives in the loss, from its training frames: balanced is its negatives over its positives, sqrt the square root of that, none 1. An output with no positive or no negative takes 1. |
+| `crop_length` | Maximum training crop length | `integer` | `1024` | >= `2` | The longest crop of a run in a training batch. A batch is cut to its shortest crop. [frames] |
+| `batch_size` | Batch size | `integer` | `16` | >= `1` | The crops in a training batch. |
+| `steps` | Training length | `integer` | `2500` | >= `1` | How long each model trains, counted in batches. [steps] |
+| `learning_rate` | Learning rate | `number` | `0.001` | > `0.0` | The peak learning rate of the one-cycle schedule. |
+| `weight_decay` | Weight decay | `number` | `0.001` | >= `0.0` | The weight decay of the AdamW optimizer. |
+| `pct_start` | Learning rate warmup fraction | `number` | `0.1` | > `0.0`, < `1.0` | The share of the steps that the learning rate climbs for. |
+| `grad_clip` | Maximum gradient norm | `number` | `1.0` | > `0.0` | The norm that gradients are clipped to. |
+| `min_run` | Minimum labeled run length | `integer` | `64` | >= `2` | The shortest run of consecutive labeled rows that trains. A shorter run is left out. [frames] |
+| `random_state` | Random seed | `integer` | `42` |  | The random seed of the batches, the initial weights and the dropout. The model fitted on every training run uses it as it is, and each fold's model a seed derived from it. |
+| `cv_folds` | Number of cross-validation folds | `integer` \| `None` | `null` |  | Unset, one model is fitted and scores every entry. Set to K (at least 2), the training entries are dealt into K folds as sequence-classifier deals them and K more models are fitted, each without one fold. A training entry is scored by the model that did not see it, and every other entry by the model fitted on all training runs. The fold of each entry is in cv_folds.parquet. Needs templates and is refused beside model. |
+| `cv_seed` | Random seed for folds | `integer` | `0` |  | The seed that deals the training sequences into folds. It changes the folds and nothing else, so runs that differ in random_state are compared on the same folds. Other than 0 only with cv_folds. |
+| `cv_group_by` | Groups of entries kept together | `object` \| `None` | `null` |  | Ties training entries together, so that a fold holds out together the entries of one animal, one session or one recording. A mapping from an entry, group:sequence or a bare sequence of the empty group, to one tie key or a list of them. Entries that share a key fall into one fold, and so do entries linked through a chain of shared keys among the training entries. A training entry the mapping does not list is a tie by itself, and an entry outside the training set is ignored with a warning. Each tie goes whole to the fold with the fewest entries so far, the largest first, so folds may differ in size by more than one entry, and cv_folds may be at most the number of ties. Only with cv_folds and cv_unit sequence. |
+| `cv_continuous_groups` | Continuous groups in cross-validation | list of `string` | `[]` |  | The continuous groups that hold a training entry, whose sequences are divisions of one recording and fall in one fold. The run sets it from the dataset, so leave it unset. Only with cv_folds and cv_unit sequence. |
+| `device` | Compute device | `"cpu"` \| `"cuda"` | `"cuda"` |  | Where the network trains. cuda needs a CUDA device and fails without one. The device is part of the run id, since a GPU and a CPU need not give one model. The step is offered to a GPU worker whichever it is. |
+| `apply_device` | Prediction device | `"auto"` \| `"cpu"` \| `"cuda"` | `"auto"` |  | Where a fitted network predicts. auto predicts on device when CUDA is available there and on the CPU otherwise. cpu and cuda force a device. It changes the time of an apply and not the model, so it is not part of the run id. Probabilities agree across devices to about 1e-5. |
+| `n_threads` | Number of CPU threads | `integer` | `1` | >= `1` | The CPU threads a fit or an apply uses. It changes the time, not the model beyond rounding, so it is not part of the run id. One thread makes a CPU fit repeat across machines. |
 
 ??? note "`GroundTruthLabelsSource`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `kind` | `string` | `"behavior"` | min length `1` | Which labels/<kind> subdirectory the ground-truth labels resolve to, through labels/<kind>/index.csv. Defaults to behavior. |
-    | `remap` | `object` \| `None` | `null` |  | Maps a class id of the label file to the id every reader sees, as {file_id: id}. |
-    | `mask` | list of `integer` \| `None` | `null` |  | Class ids whose frames are unlabeled, so no step trains on or scores them. |
-    | `behavior` | `string` \| `None` | `null` |  | The behavior of a multi_label_v1 file to read as 1, 0 or unlabeled. |
-    | `revisions` | list of `LabelRevisionRef` \| `None` | `null` |  | Revisions of the behavior label series to read in place of labels/<kind>, by scoring key. Each is read at its own revision, else at the revision the plan records for its key, else the latest one indexed. Needs a feature that declares the behavior root. |
-    | `categories` | list of `integer` \| `None` | `null` |  | The interval categories of the revisions that the reader learns, by API id. Unset reads every interval category. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `kind` | Label kind | `string` | `"behavior"` | min length `1` | Which labels/<kind> subdirectory the ground-truth labels resolve to, through labels/<kind>/index.csv. Defaults to behavior. |
+    | `remap` | Class ID replacements | `object` \| `None` | `null` |  | Maps a class id of the label file to the id every reader sees, as {file_id: id}. |
+    | `mask` | Classes treated as unlabeled | list of `integer` \| `None` | `null` |  | Class ids whose frames are unlabeled, so no step trains on or scores them. |
+    | `behavior` | Behavior to read | `string` \| `None` | `null` |  | The behavior of a multi_label_v1 file to read as 1, 0 or unlabeled. |
+    | `revisions` | Label revisions to read | list of `LabelRevisionRef` \| `None` | `null` |  | Revisions of the behavior label series to read in place of labels/<kind>, by scoring key. Each is read at its own revision, else at the revision the plan records for its key, else the latest one indexed. Needs a feature that declares the behavior root. |
+    | `categories` | Interval categories to read | list of `integer` \| `None` | `null` |  | The interval categories of the revisions that the reader learns, by API id. Unset reads every interval category. |
 
 ??? note "`HeadConfig`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `stages` | `integer` | `1` | >= `1` | Stages of the network. Each stage after the head is a tcn at its defaults that reads the softmax of the logits before it, adding 63 frames of reach on each side. Every stage trains on a loss of its own, and the last one predicts. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `stages` | Number of stages | `integer` | `1` | >= `1` | Stages of the network. Each stage after the head is a tcn at its defaults that reads the softmax of the logits before it, adding 63 frames of reach on each side. Every stage trains on a loss of its own, and the last one predicts. |
 
 ??? note "`JoblibLoadSpec`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `kind` | `"joblib"` | `"joblib"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
-    | `key` | `string` \| `None` | `null` |  | Dict key extracted from the loaded object. Unset returns the object as loaded. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `kind` | File format | `"joblib"` | `"joblib"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
+    | `key` | Key to read | `string` \| `None` | `null` |  | Dict key extracted from the loaded object. Unset returns the object as loaded. |
 
 ??? note "`LabelRevisionRef`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `key` | `string` | _required_ |  | The revision's key in its label series. |
-    | `origin_uuid` | `string` | `""` |  | The manifest uuid of the dataset the revision was saved in. Needed only when two datasets' revisions share a key; empty matches the one that has it. |
-    | `revision` | `integer` \| `None` | `null` |  | Which revision to read. Left unset, the latest one indexed when the run is named. The number selects and is recorded; only the content it resolves to enters the run identifier. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `key` | Key to read | `string` | _required_ |  | The revision's key in its label series. |
+    | `origin_uuid` | Source dataset identifier | `string` | `""` |  | The manifest uuid of the dataset the revision was saved in. Needed only when two datasets' revisions share a key; empty matches the one that has it. |
+    | `revision` | Revision number | `integer` \| `None` | `null` |  | Which revision to read. Left unset, the latest one indexed when the run is named. The number selects and is recorded; only the content it resolves to enters the run identifier. |
 
 ??? note "`LabeledTemplatesRef`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `feature` | `string` | `""` |  | Feature name whose output to consume. |
-    | `run_id` | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
-    | `execution_id` | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
-    | `cache_hit` | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
-    | `failed_entries` | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
-    | `entries_written` | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
-    | `load` | `ParquetLoadSpec` | _constructed_ |  | How to load the matched files. |
-    | `pattern` | `string` | `"templates.parquet"` |  | Glob pattern. Auto-derived from load.kind when empty. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `feature` | Source feature | `string` | `""` |  | Feature name whose output to consume. |
+    | `run_id` | Source run | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
+    | `execution_id` | Execution attempt ID | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
+    | `cache_hit` | Served from cache | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
+    | `failed_entries` | Entries that failed | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
+    | `entries_written` | Number of entries written | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
+    | `load` | File loading settings | `ParquetLoadSpec` | _constructed_ |  | How to load the matched files. |
+    | `pattern` | File name pattern | `string` | `"templates.parquet"` |  | Glob pattern. Auto-derived from load.kind when empty. |
 
 ??? note "`MultiHeadClassifierModelArtifact`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `feature` | `string` | `"multi-head-classifier"` |  | Feature name whose output to consume. |
-    | `run_id` | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
-    | `execution_id` | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
-    | `cache_hit` | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
-    | `failed_entries` | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
-    | `entries_written` | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
-    | `load` | `JoblibLoadSpec` | _constructed_ |  | How to load the matched files. |
-    | `pattern` | `string` | `"multi_head_classifier_model.joblib"` |  | Glob pattern. Auto-derived from load.kind when empty. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `feature` | Source feature | `string` | `"multi-head-classifier"` |  | Feature name whose output to consume. |
+    | `run_id` | Source run | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
+    | `execution_id` | Execution attempt ID | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
+    | `cache_hit` | Served from cache | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
+    | `failed_entries` | Entries that failed | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
+    | `entries_written` | Number of entries written | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
+    | `load` | File loading settings | `JoblibLoadSpec` | _constructed_ |  | How to load the matched files. |
+    | `pattern` | File name pattern | `string` | `"multi_head_classifier_model.joblib"` |  | Glob pattern. Auto-derived from load.kind when empty. |
 
 ??? note "`ParquetLoadSpec`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `kind` | `"parquet"` | `"parquet"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
-    | `transpose` | `boolean` | `false` |  | Transpose the loaded table after column filtering. |
-    | `columns` | list of `string` \| `None` | `null` |  | Column names read from the file. Unset reads every column, and numeric_only then filters the result. |
-    | `drop_columns` | list of `string` \| `None` | `null` |  | Column names dropped after loading. A name absent from the file is ignored. |
-    | `numeric_only` | `boolean` | `true` |  | Keep only numeric-dtype columns. Ignored when columns is set. |
-    | `frame_column` | `string` \| `None` | `null` |  | Column that becomes the table's index, read even when columns does not list it. It leaves the table's values before drop_columns, numeric_only and transpose apply. A file without it is refused. Unset keeps the table's own index. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `kind` | File format | `"parquet"` | `"parquet"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
+    | `transpose` | Swap rows and columns | `boolean` | `false` |  | Transpose the loaded table after column filtering. |
+    | `columns` | Columns to use | list of `string` \| `None` | `null` |  | Column names read from the file. Unset reads every column, and numeric_only then filters the result. |
+    | `drop_columns` | Columns to drop | list of `string` \| `None` | `null` |  | Column names dropped after loading. A name absent from the file is ignored. |
+    | `numeric_only` | Keep only numeric columns | `boolean` | `true` |  | Keep only numeric-dtype columns. Ignored when columns is set. |
+    | `frame_column` | Column used as index | `string` \| `None` | `null` |  | Column that becomes the table's index, read even when columns does not list it. It leaves the table's values before drop_columns, numeric_only and transpose apply. A file without it is refused. Unset keeps the table's own index. |
 
 ### `probability-ensemble`
 
@@ -2223,60 +2223,60 @@ Version `0.2` &middot; `mosaic.behavior.feature_library.probability_ensemble.Pro
 
 Average or blend the class probabilities of several classifier runs.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `weights` | list of `number` \| `"uniform"` \| `"fit"` | `"uniform"` |  | How the members' probabilities are combined. uniform averages them. A list gives one non-negative weight per input, in the order of inputs, and the weights are scaled to sum to 1. fit chooses the weights that maximize the pooled macro F1 of the blend over the training entries of the members' cross-validation folds, which needs labels and members fitted with cv_folds. |
-| `labels` | `GroundTruthLabelsSource` \| `None` | `null` |  | The ground-truth labels that fit scores the blend against. Only with weights fit. |
-| `score_classes` | list of `integer` \| `None` | `null` |  | The classes that the macro F1 of fit averages over, such as every behavior but other. Unset, every class that a labeled frame has. Only with weights fit. |
-| `grid_step` | `number` | `0.05` | > `0.0`, <= `0.5` | The spacing of the weights that fit tries. It must divide 1, and the search refuses a grid of more than 20,000 weight vectors, which a coarser step or fewer members avoids. Only with weights fit. |
-| `decision_threshold` | `number` \| `object` \| `ThresholdsArtifact` \| `None` | `null` |  | Unset, the predicted class is the class with the highest probability. A float applies one probability threshold to every class, and a mapping from class to threshold applies a per-class one. A probability under its class's threshold counts as 0, so a mapping that omits a class gives that class threshold 0, which it always clears. Any row where no class clears its threshold is assigned default_class. To predict the positive class of a binary problem from probability t up, give the other class threshold 1.0: {"0": 1.0, "1": t}. {"1": t} alone changes nothing for a t under 0.5, because class 0 still wins wherever its probability is the higher. A {step: <id>} reference names a tune-threshold step and applies the thresholds it saved, which keep default_class out of the competition for a row. Give default_class the value that step has. That step reads a classifier run, so a classifier cannot name its own tuning. |
-| `head` | `string` \| `None` | `null` |  | The behavior of a multi-head classifier to blend, as a binary problem: each member's prob_<head> column is the probability of class 1, and default_class is 0. Rows that no member holds a probability for are not rows of the head. Unset, the members' prob_<class> columns are the classes. |
-| `head_category` | `string` \| `None` | `null` |  | With head, the category whose rows to blend, from the members' category column. Rows of other categories are dropped, and a decision_threshold that names a tune-threshold run must have been tuned on the same category. |
-| `blend` | `"classes"` \| `"behaviors"` | `"classes"` |  | classes blends the members' prob_<class> columns into one prediction. behaviors blends the prob_<behavior> columns of multi-head classifier runs behavior by behavior, writes no predicted_label, and reads no head, no default_class, no decision_threshold and no fitted weights. |
-| `default_class` | `integer` \| `None` | `null` |  | The class assigned to a row where decision_threshold is set and no class clears its threshold. A mapping that omits a class gives it threshold 0, so only a class listed with a threshold above 0 can fail to claim a row. A row with no probabilities takes it too, whether or not decision_threshold is set. Required with blend classes, and refused with blend behaviors, which writes no label. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `weights` | Weights of the inputs | list of `number` \| `"uniform"` \| `"fit"` | `"uniform"` |  | How the members' probabilities are combined. uniform averages them. A list gives one non-negative weight per input, in the order of inputs, and the weights are scaled to sum to 1. fit chooses the weights that maximize the pooled macro F1 of the blend over the training entries of the members' cross-validation folds, which needs labels and members fitted with cv_folds. |
+| `labels` | Labels to use | `GroundTruthLabelsSource` \| `None` | `null` |  | The ground-truth labels that fit scores the blend against. Only with weights fit. |
+| `score_classes` | Classes averaged in macro F1 | list of `integer` \| `None` | `null` |  | The classes that the macro F1 of fit averages over, such as every behavior but other. Unset, every class that a labeled frame has. Only with weights fit. |
+| `grid_step` | Weight search step | `number` | `0.05` | > `0.0`, <= `0.5` | The spacing of the weights that fit tries. It must divide 1, and the search refuses a grid of more than 20,000 weight vectors, which a coarser step or fewer members avoids. Only with weights fit. |
+| `decision_threshold` | Class probability threshold | `number` \| `object` \| `ThresholdsArtifact` \| `None` | `null` |  | Unset, the predicted class is the class with the highest probability. A float applies one probability threshold to every class, and a mapping from class to threshold applies a per-class one. A probability under its class's threshold counts as 0, so a mapping that omits a class gives that class threshold 0, which it always clears. Any row where no class clears its threshold is assigned default_class. To predict the positive class of a binary problem from probability t up, give the other class threshold 1.0: {"0": 1.0, "1": t}. {"1": t} alone changes nothing for a t under 0.5, because class 0 still wins wherever its probability is the higher. A {step: <id>} reference names a tune-threshold step and applies the thresholds it saved, which keep default_class out of the competition for a row. Give default_class the value that step has. That step reads a classifier run, so a classifier cannot name its own tuning. |
+| `head` | Multi-head classifier behavior | `string` \| `None` | `null` |  | The behavior of a multi-head classifier to blend, as a binary problem: each member's prob_<head> column is the probability of class 1, and default_class is 0. Rows that no member holds a probability for are not rows of the head. Unset, the members' prob_<class> columns are the classes. |
+| `head_category` | Entry category to use | `string` \| `None` | `null` |  | With head, the category whose rows to blend, from the members' category column. Rows of other categories are dropped, and a decision_threshold that names a tune-threshold run must have been tuned on the same category. |
+| `blend` | Probabilities to blend | `"classes"` \| `"behaviors"` | `"classes"` |  | classes blends the members' prob_<class> columns into one prediction. behaviors blends the prob_<behavior> columns of multi-head classifier runs behavior by behavior, writes no predicted_label, and reads no head, no default_class, no decision_threshold and no fitted weights. |
+| `default_class` | Fallback class | `integer` \| `None` | `null` |  | The class assigned to a row where decision_threshold is set and no class clears its threshold. A mapping that omits a class gives it threshold 0, so only a class listed with a threshold above 0 can fail to claim a row. A row with no probabilities takes it too, whether or not decision_threshold is set. Required with blend classes, and refused with blend behaviors, which writes no label. |
 
 ??? note "`GroundTruthLabelsSource`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `kind` | `string` | `"behavior"` | min length `1` | Which labels/<kind> subdirectory the ground-truth labels resolve to, through labels/<kind>/index.csv. Defaults to behavior. |
-    | `remap` | `object` \| `None` | `null` |  | Maps a class id of the label file to the id every reader sees, as {file_id: id}. |
-    | `mask` | list of `integer` \| `None` | `null` |  | Class ids whose frames are unlabeled, so no step trains on or scores them. |
-    | `behavior` | `string` \| `None` | `null` |  | The behavior of a multi_label_v1 file to read as 1, 0 or unlabeled. |
-    | `revisions` | list of `LabelRevisionRef` \| `None` | `null` |  | Revisions of the behavior label series to read in place of labels/<kind>, by scoring key. Each is read at its own revision, else at the revision the plan records for its key, else the latest one indexed. Needs a feature that declares the behavior root. |
-    | `categories` | list of `integer` \| `None` | `null` |  | The interval categories of the revisions that the reader learns, by API id. Unset reads every interval category. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `kind` | Label kind | `string` | `"behavior"` | min length `1` | Which labels/<kind> subdirectory the ground-truth labels resolve to, through labels/<kind>/index.csv. Defaults to behavior. |
+    | `remap` | Class ID replacements | `object` \| `None` | `null` |  | Maps a class id of the label file to the id every reader sees, as {file_id: id}. |
+    | `mask` | Classes treated as unlabeled | list of `integer` \| `None` | `null` |  | Class ids whose frames are unlabeled, so no step trains on or scores them. |
+    | `behavior` | Behavior to read | `string` \| `None` | `null` |  | The behavior of a multi_label_v1 file to read as 1, 0 or unlabeled. |
+    | `revisions` | Label revisions to read | list of `LabelRevisionRef` \| `None` | `null` |  | Revisions of the behavior label series to read in place of labels/<kind>, by scoring key. Each is read at its own revision, else at the revision the plan records for its key, else the latest one indexed. Needs a feature that declares the behavior root. |
+    | `categories` | Interval categories to read | list of `integer` \| `None` | `null` |  | The interval categories of the revisions that the reader learns, by API id. Unset reads every interval category. |
 
 ??? note "`LabelRevisionRef`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `key` | `string` | _required_ |  | The revision's key in its label series. |
-    | `origin_uuid` | `string` | `""` |  | The manifest uuid of the dataset the revision was saved in. Needed only when two datasets' revisions share a key; empty matches the one that has it. |
-    | `revision` | `integer` \| `None` | `null` |  | Which revision to read. Left unset, the latest one indexed when the run is named. The number selects and is recorded; only the content it resolves to enters the run identifier. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `key` | Key to read | `string` | _required_ |  | The revision's key in its label series. |
+    | `origin_uuid` | Source dataset identifier | `string` | `""` |  | The manifest uuid of the dataset the revision was saved in. Needed only when two datasets' revisions share a key; empty matches the one that has it. |
+    | `revision` | Revision number | `integer` \| `None` | `null` |  | Which revision to read. Left unset, the latest one indexed when the run is named. The number selects and is recorded; only the content it resolves to enters the run identifier. |
 
 ??? note "`ParquetLoadSpec`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `kind` | `"parquet"` | `"parquet"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
-    | `transpose` | `boolean` | `false` |  | Transpose the loaded table after column filtering. |
-    | `columns` | list of `string` \| `None` | `null` |  | Column names read from the file. Unset reads every column, and numeric_only then filters the result. |
-    | `drop_columns` | list of `string` \| `None` | `null` |  | Column names dropped after loading. A name absent from the file is ignored. |
-    | `numeric_only` | `boolean` | `true` |  | Keep only numeric-dtype columns. Ignored when columns is set. |
-    | `frame_column` | `string` \| `None` | `null` |  | Column that becomes the table's index, read even when columns does not list it. It leaves the table's values before drop_columns, numeric_only and transpose apply. A file without it is refused. Unset keeps the table's own index. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `kind` | File format | `"parquet"` | `"parquet"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
+    | `transpose` | Swap rows and columns | `boolean` | `false` |  | Transpose the loaded table after column filtering. |
+    | `columns` | Columns to use | list of `string` \| `None` | `null` |  | Column names read from the file. Unset reads every column, and numeric_only then filters the result. |
+    | `drop_columns` | Columns to drop | list of `string` \| `None` | `null` |  | Column names dropped after loading. A name absent from the file is ignored. |
+    | `numeric_only` | Keep only numeric columns | `boolean` | `true` |  | Keep only numeric-dtype columns. Ignored when columns is set. |
+    | `frame_column` | Column used as index | `string` \| `None` | `null` |  | Column that becomes the table's index, read even when columns does not list it. It leaves the table's values before drop_columns, numeric_only and transpose apply. A file without it is refused. Unset keeps the table's own index. |
 
 ??? note "`ThresholdsArtifact`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `feature` | `string` | `"tune-threshold"` |  | Feature name whose output to consume. |
-    | `run_id` | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
-    | `execution_id` | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
-    | `cache_hit` | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
-    | `failed_entries` | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
-    | `entries_written` | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
-    | `load` | `ParquetLoadSpec` | _constructed_ |  | How to load the matched files. |
-    | `pattern` | `string` | `"thresholds.parquet"` |  | Glob pattern. Auto-derived from load.kind when empty. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `feature` | Source feature | `string` | `"tune-threshold"` |  | Feature name whose output to consume. |
+    | `run_id` | Source run | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
+    | `execution_id` | Execution attempt ID | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
+    | `cache_hit` | Served from cache | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
+    | `failed_entries` | Entries that failed | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
+    | `entries_written` | Number of entries written | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
+    | `load` | File loading settings | `ParquetLoadSpec` | _constructed_ |  | How to load the matched files. |
+    | `pattern` | File name pattern | `string` | `"thresholds.parquet"` |  | Glob pattern. Auto-derived from load.kind when empty. |
 
 ### `sequence-classifier`
 
@@ -2284,111 +2284,111 @@ Version `0.3` &middot; `mosaic.behavior.feature_library.sequence_classifier.Sequ
 
 Neural sequence classifier: a registered head on runs of consecutive frames.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `templates` | `LabeledTemplatesRef` \| `None` | `null` |  | The extract-labeled-templates run whose train entries the model fits on. Only its template_provenance.parquet is read: the model trains on the frame runs of those entries, not on the sampled templates. An entry the run lists as test, or does not list, never trains. The step's scope is not part of its identity: a wider scope applies the fit it has and does not fit again. Mutually exclusive with model. |
-| `model` | `SequenceClassifierModelArtifact` \| `None` | _constructed_ |  | A pre-fitted SequenceClassifierModelArtifact to load instead of training. Mutually exclusive with templates. |
-| `init_from` | `SequenceClassifierModelArtifact` \| `None` | `null` |  | A sequence-classifier run whose network and standardization the fit starts from, with the same head, options apart from dropout, and columns, labels holding a subset of its classes, and no training on this run's held-out entries in it or its own init_from. |
-| `labels` | `GroundTruthLabelsSource` \| `None` | `null` |  | The per-frame ground-truth labels that the frames of the training entries are aligned to. A frame no label covers is left out of training. Required with templates. |
-| `columns` | list of `string` \| `None` | `null` |  | The payload columns the network reads, in this order. Unset, every numeric payload column of the inputs. A narrow set can beat a wide one, so compare sets by cross-validated score. |
-| `head` | `string` | `"gru"` |  | The network. A built-in head is tcn (dilated convolutions), gru (a bidirectional GRU), mlp (each frame by itself), transformer (attention within blocks of frames) or unet (convolutions at halving time resolutions). A recipe names an installed head too: an entry point of the group mosaic.sequence_heads whose name is the head's name. A head registered in Python with register_head exists only in the process that registered it. |
-| `head_config` | `HeadConfig` \| `None` | `null` |  | The options of the chosen head. Unset, the head's defaults. Every head takes stages (1): each stage after the head is a default tcn that refines the logits before it, trains on a loss of its own and adds 63 frames of reach on each side. tcn takes hidden (128), blocks (6), kernel_size (3, odd) and dropout (0.3). gru takes hidden (128), layers (2), bidirectional (true) and dropout (0.3). mlp takes hidden (128), layers (2) and dropout (0.3). transformer takes hidden (128), layers (4), attention_heads (4, a divisor of hidden), window (64), kernel_size (5, odd) and dropout (0.1): each frame attends to its block of window frames and the blocks on either side, and reads kernel_size // 2 + (layers + 1) * window - 1 frames on each side, 321 by default. unet takes hidden (64), depth (4), kernel_size (5, odd) and dropout (0.3): each of depth levels convolves twice and halves the frames, and it reads at most (4 * (kernel_size // 2) + 1) * (2**depth - 1) frames on each side, 135 by default. |
-| `head_revision` | `integer` | `0` | >= `0` | A number that the author of a head registered in Python raises when its code changes, so that a changed head is a new run. A built-in head ignores it, because the version of the step names its code. |
-| `input_dropout` | `number` | `0.1` | >= `0.0`, < `1.0` | Dropout applied to the input frames while training. |
-| `clip` | `number` | `10.0` | > `0.0` | Standardized values are limited to this many standard deviations on both sides, so that an outlier frame does not dominate a batch. |
-| `class_weight` | `"sqrt"` \| `"balanced"` \| `"none"` | `"sqrt"` |  | How the loss weighs a class. balanced weights it by the inverse of its frequency, sqrt by the square root of that, none equally. Each is scaled to a mean of 1 over the classes of the training runs. |
-| `label_smoothing` | `number` | `0.0` | >= `0.0`, < `1.0` | The share of each training target spread evenly over the classes, which keeps the network from growing too sure of a label. 0 trains on the labels as they are. |
-| `crop_length` | `integer` | `1024` | >= `2` | The longest crop of a run in a training batch. A batch is cut to its shortest crop. [frames] |
-| `batch_size` | `integer` | `16` | >= `1` | The crops in a training batch. |
-| `steps` | `integer` | `2500` | >= `1` | How long each model trains, counted in batches. [steps] |
-| `learning_rate` | `number` | `0.001` | > `0.0` | The peak learning rate of the one-cycle schedule. |
-| `weight_decay` | `number` | `0.001` | >= `0.0` | The weight decay of the AdamW optimizer. |
-| `pct_start` | `number` | `0.1` | > `0.0`, < `1.0` | The share of the steps that the learning rate climbs for. |
-| `grad_clip` | `number` | `1.0` | > `0.0` | The norm that gradients are clipped to. |
-| `min_run` | `integer` | `64` | >= `2` | The shortest run of consecutive labeled rows that trains. A shorter run is left out. [frames] |
-| `random_state` | `integer` | `42` |  | The random seed of the batches, the initial weights and the dropout. The model fitted on every training run uses it as it is, and each fold's model a seed derived from it. |
-| `cv_folds` | `integer` \| `None` | `null` |  | Unset, one model is fitted and scores every entry. Set to K (at least 2), the training entries of the templates are dealt into K folds and K more models are fitted, each on the training runs outside one fold. A training entry is then scored by the model that did not see it, and every other entry by the model fitted on all training runs. The fold of each entry is in cv_folds.parquet. With cv_unit block, the folds hold out blocks of frames and not whole entries. Needs templates and is refused beside model. |
-| `cv_seed` | `integer` | `0` |  | The seed that deals the training sequences into folds. It changes the folds and nothing else, so runs that differ in random_state are compared on the same folds. Other than 0 only with cv_folds. |
-| `cv_unit` | `"sequence"` \| `"block"` | `"sequence"` |  | What cross-validation holds out. sequence holds out whole training sequences. block cuts each labeled sequence into cv_blocks_per_sequence contiguous blocks of frames, deals the blocks into the folds, and holds one block out at a time, so that a dataset with one training sequence still has a cross-validated score. A block's frames are not independent of the frames beside it, so block is optimistic where sequences are the unit you generalize over; use cv_gap_frames to drop the frames around a held-out block from training. Only with cv_folds. |
-| `cv_blocks_per_sequence` | `integer` \| `None` | `null` |  | With cv_unit block, the blocks that each training sequence is cut into, at least 2. A sequence's blocks span its labeled frames, from the first labeled frame of any of its series to the last, and differ in length by at most one frame. Unset, the number of cv_folds, so that a single training sequence has one block per fold. The blocks of all the sequences are dealt into the folds together, so with several sequences a fold holds a near-equal count of blocks, not one block of each sequence. |
-| `cv_gap_frames` | `integer` | `0` | >= `0` | With cv_unit block, the width of the margin on each side of a held-out block that the model of that fold does not train on, so that a window or a network receptive field reaching across the block's edge does not carry its labels into training. The model of a fold trains on no frame of its held-out blocks or of this margin, and scores only what lies inside its own blocks. [frames] |
-| `cv_group_by` | `object` \| `None` | `null` |  | Ties training entries together, so that a fold holds out together the entries of one animal, one session or one recording. A mapping from an entry, group:sequence or a bare sequence of the empty group, to one tie key or a list of them. Entries that share a key fall into one fold, and so do entries linked through a chain of shared keys among the training entries. A training entry the mapping does not list is a tie by itself, and an entry outside the training set is ignored with a warning. Each tie goes whole to the fold with the fewest entries so far, the largest first, so folds may differ in size by more than one entry, and cv_folds may be at most the number of ties. Only with cv_folds and cv_unit sequence. |
-| `cv_continuous_groups` | list of `string` | `[]` |  | The continuous groups that hold a training entry, whose sequences are divisions of one recording and fall in one fold. The run sets it from the dataset, so leave it unset. Only with cv_folds and cv_unit sequence. |
-| `device` | `"cpu"` \| `"cuda"` | `"cuda"` |  | Where the network trains. cuda needs a CUDA device and fails without one. The device is part of the run id, since a GPU and a CPU need not give one model. The step is offered to a GPU worker whichever it is. |
-| `apply_device` | `"auto"` \| `"cpu"` \| `"cuda"` | `"auto"` |  | Where a fitted network predicts. auto predicts on device when CUDA is available there and on the CPU otherwise. cpu and cuda force a device. It changes the time of an apply and not the model, so it is not part of the run id. Probabilities agree across devices to about 1e-5. |
-| `n_threads` | `integer` | `1` | >= `1` | The CPU threads a fit or an apply uses. It changes the time, not the model beyond rounding, so it is not part of the run id. One thread makes a CPU fit repeat across machines. |
-| `decision_threshold` | `number` \| `object` \| `None` | `null` |  | Unset, the predicted class is the class with the highest probability. A float applies one probability threshold to every class, and a mapping from class to threshold applies a per-class one. A probability under its class's threshold counts as 0, so a mapping that omits a class gives that class threshold 0, which it always clears. Any row where no class clears its threshold is assigned default_class. To predict the positive class of a binary problem from probability t up, give the other class threshold 1.0: {"0": 1.0, "1": t}. {"1": t} alone changes nothing for a t under 0.5, because class 0 still wins wherever its probability is the higher. |
-| `perspective` | `integer` \| `None` | `null` |  | Which perspective of a pair input to predict. Set, the series of the other perspective cost no network pass and the output holds the rows of this perspective alone, as evaluate-labels and tune-threshold read them with the same perspective. An input without a perspective column is refused. Unset, every series is predicted. |
-| `default_class` | `integer` | _required_ |  | The class assigned to a row where decision_threshold is set and no class clears its threshold. A mapping that omits a class gives it threshold 0, so only a class listed with a threshold above 0 can fail to claim a row. A row with no probabilities takes it too, whether or not decision_threshold is set. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `templates` | Templates to fit on | `LabeledTemplatesRef` \| `None` | `null` |  | The extract-labeled-templates run whose train entries the model fits on. Only its template_provenance.parquet is read: the model trains on the frame runs of those entries, not on the sampled templates. An entry the run lists as test, or does not list, never trains. The step's scope is not part of its identity: a wider scope applies the fit it has and does not fit again. Mutually exclusive with model. |
+| `model` | Trained model to use | `SequenceClassifierModelArtifact` \| `None` | _constructed_ |  | A pre-fitted SequenceClassifierModelArtifact to load instead of training. Mutually exclusive with templates. |
+| `init_from` | Classifier run to start from | `SequenceClassifierModelArtifact` \| `None` | `null` |  | A sequence-classifier run whose network and standardization the fit starts from, with the same head, options apart from dropout, and columns, labels holding a subset of its classes, and no training on this run's held-out entries in it or its own init_from. |
+| `labels` | Labels to use | `GroundTruthLabelsSource` \| `None` | `null` |  | The per-frame ground-truth labels that the frames of the training entries are aligned to. A frame no label covers is left out of training. Required with templates. |
+| `columns` | Columns to use | list of `string` \| `None` | `null` |  | The payload columns the network reads, in this order. Unset, every numeric payload column of the inputs. A narrow set can beat a wide one, so compare sets by cross-validated score. |
+| `head` | Network architecture | `string` | `"gru"` |  | The network. A built-in head is tcn (dilated convolutions), gru (a bidirectional GRU), mlp (each frame by itself), transformer (attention within blocks of frames) or unet (convolutions at halving time resolutions). A recipe names an installed head too: an entry point of the group mosaic.sequence_heads whose name is the head's name. A head registered in Python with register_head exists only in the process that registered it. |
+| `head_config` | Network options | `HeadConfig` \| `None` | `null` |  | The options of the chosen head. Unset, the head's defaults. Every head takes stages (1): each stage after the head is a default tcn that refines the logits before it, trains on a loss of its own and adds 63 frames of reach on each side. tcn takes hidden (128), blocks (6), kernel_size (3, odd) and dropout (0.3). gru takes hidden (128), layers (2), bidirectional (true) and dropout (0.3). mlp takes hidden (128), layers (2) and dropout (0.3). transformer takes hidden (128), layers (4), attention_heads (4, a divisor of hidden), window (64), kernel_size (5, odd) and dropout (0.1): each frame attends to its block of window frames and the blocks on either side, and reads kernel_size // 2 + (layers + 1) * window - 1 frames on each side, 321 by default. unet takes hidden (64), depth (4), kernel_size (5, odd) and dropout (0.3): each of depth levels convolves twice and halves the frames, and it reads at most (4 * (kernel_size // 2) + 1) * (2**depth - 1) frames on each side, 135 by default. |
+| `head_revision` | Custom network revision | `integer` | `0` | >= `0` | A number that the author of a head registered in Python raises when its code changes, so that a changed head is a new run. A built-in head ignores it, because the version of the step names its code. |
+| `input_dropout` | Input dropout rate | `number` | `0.1` | >= `0.0`, < `1.0` | Dropout applied to the input frames while training. |
+| `clip` | Limit on standardized values | `number` | `10.0` | > `0.0` | Standardized values are limited to this many standard deviations on both sides, so that an outlier frame does not dominate a batch. |
+| `class_weight` | Class weighting | `"sqrt"` \| `"balanced"` \| `"none"` | `"sqrt"` |  | How the loss weighs a class. balanced weights it by the inverse of its frequency, sqrt by the square root of that, none equally. Each is scaled to a mean of 1 over the classes of the training runs. |
+| `label_smoothing` | Label smoothing | `number` | `0.0` | >= `0.0`, < `1.0` | The share of each training target spread evenly over the classes, which keeps the network from growing too sure of a label. 0 trains on the labels as they are. |
+| `crop_length` | Maximum training crop length | `integer` | `1024` | >= `2` | The longest crop of a run in a training batch. A batch is cut to its shortest crop. [frames] |
+| `batch_size` | Batch size | `integer` | `16` | >= `1` | The crops in a training batch. |
+| `steps` | Training length | `integer` | `2500` | >= `1` | How long each model trains, counted in batches. [steps] |
+| `learning_rate` | Learning rate | `number` | `0.001` | > `0.0` | The peak learning rate of the one-cycle schedule. |
+| `weight_decay` | Weight decay | `number` | `0.001` | >= `0.0` | The weight decay of the AdamW optimizer. |
+| `pct_start` | Learning rate warmup fraction | `number` | `0.1` | > `0.0`, < `1.0` | The share of the steps that the learning rate climbs for. |
+| `grad_clip` | Maximum gradient norm | `number` | `1.0` | > `0.0` | The norm that gradients are clipped to. |
+| `min_run` | Minimum labeled run length | `integer` | `64` | >= `2` | The shortest run of consecutive labeled rows that trains. A shorter run is left out. [frames] |
+| `random_state` | Random seed | `integer` | `42` |  | The random seed of the batches, the initial weights and the dropout. The model fitted on every training run uses it as it is, and each fold's model a seed derived from it. |
+| `cv_folds` | Number of cross-validation folds | `integer` \| `None` | `null` |  | Unset, one model is fitted and scores every entry. Set to K (at least 2), the training entries of the templates are dealt into K folds and K more models are fitted, each on the training runs outside one fold. A training entry is then scored by the model that did not see it, and every other entry by the model fitted on all training runs. The fold of each entry is in cv_folds.parquet. With cv_unit block, the folds hold out blocks of frames and not whole entries. Needs templates and is refused beside model. |
+| `cv_seed` | Random seed for folds | `integer` | `0` |  | The seed that deals the training sequences into folds. It changes the folds and nothing else, so runs that differ in random_state are compared on the same folds. Other than 0 only with cv_folds. |
+| `cv_unit` | Unit held out in cross-validation | `"sequence"` \| `"block"` | `"sequence"` |  | What cross-validation holds out. sequence holds out whole training sequences. block cuts each labeled sequence into cv_blocks_per_sequence contiguous blocks of frames, deals the blocks into the folds, and holds one block out at a time, so that a dataset with one training sequence still has a cross-validated score. A block's frames are not independent of the frames beside it, so block is optimistic where sequences are the unit you generalize over; use cv_gap_frames to drop the frames around a held-out block from training. Only with cv_folds. |
+| `cv_blocks_per_sequence` | Cross-validation blocks per sequence | `integer` \| `None` | `null` |  | With cv_unit block, the blocks that each training sequence is cut into, at least 2. A sequence's blocks span its labeled frames, from the first labeled frame of any of its series to the last, and differ in length by at most one frame. Unset, the number of cv_folds, so that a single training sequence has one block per fold. The blocks of all the sequences are dealt into the folds together, so with several sequences a fold holds a near-equal count of blocks, not one block of each sequence. |
+| `cv_gap_frames` | Margin around held-out blocks | `integer` | `0` | >= `0` | With cv_unit block, the width of the margin on each side of a held-out block that the model of that fold does not train on, so that a window or a network receptive field reaching across the block's edge does not carry its labels into training. The model of a fold trains on no frame of its held-out blocks or of this margin, and scores only what lies inside its own blocks. [frames] |
+| `cv_group_by` | Groups of entries kept together | `object` \| `None` | `null` |  | Ties training entries together, so that a fold holds out together the entries of one animal, one session or one recording. A mapping from an entry, group:sequence or a bare sequence of the empty group, to one tie key or a list of them. Entries that share a key fall into one fold, and so do entries linked through a chain of shared keys among the training entries. A training entry the mapping does not list is a tie by itself, and an entry outside the training set is ignored with a warning. Each tie goes whole to the fold with the fewest entries so far, the largest first, so folds may differ in size by more than one entry, and cv_folds may be at most the number of ties. Only with cv_folds and cv_unit sequence. |
+| `cv_continuous_groups` | Continuous groups in cross-validation | list of `string` | `[]` |  | The continuous groups that hold a training entry, whose sequences are divisions of one recording and fall in one fold. The run sets it from the dataset, so leave it unset. Only with cv_folds and cv_unit sequence. |
+| `device` | Compute device | `"cpu"` \| `"cuda"` | `"cuda"` |  | Where the network trains. cuda needs a CUDA device and fails without one. The device is part of the run id, since a GPU and a CPU need not give one model. The step is offered to a GPU worker whichever it is. |
+| `apply_device` | Prediction device | `"auto"` \| `"cpu"` \| `"cuda"` | `"auto"` |  | Where a fitted network predicts. auto predicts on device when CUDA is available there and on the CPU otherwise. cpu and cuda force a device. It changes the time of an apply and not the model, so it is not part of the run id. Probabilities agree across devices to about 1e-5. |
+| `n_threads` | Number of CPU threads | `integer` | `1` | >= `1` | The CPU threads a fit or an apply uses. It changes the time, not the model beyond rounding, so it is not part of the run id. One thread makes a CPU fit repeat across machines. |
+| `decision_threshold` | Class probability threshold | `number` \| `object` \| `None` | `null` |  | Unset, the predicted class is the class with the highest probability. A float applies one probability threshold to every class, and a mapping from class to threshold applies a per-class one. A probability under its class's threshold counts as 0, so a mapping that omits a class gives that class threshold 0, which it always clears. Any row where no class clears its threshold is assigned default_class. To predict the positive class of a binary problem from probability t up, give the other class threshold 1.0: {"0": 1.0, "1": t}. {"1": t} alone changes nothing for a t under 0.5, because class 0 still wins wherever its probability is the higher. |
+| `perspective` | Pair perspective to use | `integer` \| `None` | `null` |  | Which perspective of a pair input to predict. Set, the series of the other perspective cost no network pass and the output holds the rows of this perspective alone, as evaluate-labels and tune-threshold read them with the same perspective. An input without a perspective column is refused. Unset, every series is predicted. |
+| `default_class` | Fallback class | `integer` | _required_ |  | The class assigned to a row where decision_threshold is set and no class clears its threshold. A mapping that omits a class gives it threshold 0, so only a class listed with a threshold above 0 can fail to claim a row. A row with no probabilities takes it too, whether or not decision_threshold is set. |
 
 ??? note "`GroundTruthLabelsSource`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `kind` | `string` | `"behavior"` | min length `1` | Which labels/<kind> subdirectory the ground-truth labels resolve to, through labels/<kind>/index.csv. Defaults to behavior. |
-    | `remap` | `object` \| `None` | `null` |  | Maps a class id of the label file to the id every reader sees, as {file_id: id}. |
-    | `mask` | list of `integer` \| `None` | `null` |  | Class ids whose frames are unlabeled, so no step trains on or scores them. |
-    | `behavior` | `string` \| `None` | `null` |  | The behavior of a multi_label_v1 file to read as 1, 0 or unlabeled. |
-    | `revisions` | list of `LabelRevisionRef` \| `None` | `null` |  | Revisions of the behavior label series to read in place of labels/<kind>, by scoring key. Each is read at its own revision, else at the revision the plan records for its key, else the latest one indexed. Needs a feature that declares the behavior root. |
-    | `categories` | list of `integer` \| `None` | `null` |  | The interval categories of the revisions that the reader learns, by API id. Unset reads every interval category. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `kind` | Label kind | `string` | `"behavior"` | min length `1` | Which labels/<kind> subdirectory the ground-truth labels resolve to, through labels/<kind>/index.csv. Defaults to behavior. |
+    | `remap` | Class ID replacements | `object` \| `None` | `null` |  | Maps a class id of the label file to the id every reader sees, as {file_id: id}. |
+    | `mask` | Classes treated as unlabeled | list of `integer` \| `None` | `null` |  | Class ids whose frames are unlabeled, so no step trains on or scores them. |
+    | `behavior` | Behavior to read | `string` \| `None` | `null` |  | The behavior of a multi_label_v1 file to read as 1, 0 or unlabeled. |
+    | `revisions` | Label revisions to read | list of `LabelRevisionRef` \| `None` | `null` |  | Revisions of the behavior label series to read in place of labels/<kind>, by scoring key. Each is read at its own revision, else at the revision the plan records for its key, else the latest one indexed. Needs a feature that declares the behavior root. |
+    | `categories` | Interval categories to read | list of `integer` \| `None` | `null` |  | The interval categories of the revisions that the reader learns, by API id. Unset reads every interval category. |
 
 ??? note "`HeadConfig`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `stages` | `integer` | `1` | >= `1` | Stages of the network. Each stage after the head is a tcn at its defaults that reads the softmax of the logits before it, adding 63 frames of reach on each side. Every stage trains on a loss of its own, and the last one predicts. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `stages` | Number of stages | `integer` | `1` | >= `1` | Stages of the network. Each stage after the head is a tcn at its defaults that reads the softmax of the logits before it, adding 63 frames of reach on each side. Every stage trains on a loss of its own, and the last one predicts. |
 
 ??? note "`JoblibLoadSpec`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `kind` | `"joblib"` | `"joblib"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
-    | `key` | `string` \| `None` | `null` |  | Dict key extracted from the loaded object. Unset returns the object as loaded. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `kind` | File format | `"joblib"` | `"joblib"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
+    | `key` | Key to read | `string` \| `None` | `null` |  | Dict key extracted from the loaded object. Unset returns the object as loaded. |
 
 ??? note "`LabelRevisionRef`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `key` | `string` | _required_ |  | The revision's key in its label series. |
-    | `origin_uuid` | `string` | `""` |  | The manifest uuid of the dataset the revision was saved in. Needed only when two datasets' revisions share a key; empty matches the one that has it. |
-    | `revision` | `integer` \| `None` | `null` |  | Which revision to read. Left unset, the latest one indexed when the run is named. The number selects and is recorded; only the content it resolves to enters the run identifier. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `key` | Key to read | `string` | _required_ |  | The revision's key in its label series. |
+    | `origin_uuid` | Source dataset identifier | `string` | `""` |  | The manifest uuid of the dataset the revision was saved in. Needed only when two datasets' revisions share a key; empty matches the one that has it. |
+    | `revision` | Revision number | `integer` \| `None` | `null` |  | Which revision to read. Left unset, the latest one indexed when the run is named. The number selects and is recorded; only the content it resolves to enters the run identifier. |
 
 ??? note "`LabeledTemplatesRef`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `feature` | `string` | `""` |  | Feature name whose output to consume. |
-    | `run_id` | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
-    | `execution_id` | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
-    | `cache_hit` | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
-    | `failed_entries` | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
-    | `entries_written` | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
-    | `load` | `ParquetLoadSpec` | _constructed_ |  | How to load the matched files. |
-    | `pattern` | `string` | `"templates.parquet"` |  | Glob pattern. Auto-derived from load.kind when empty. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `feature` | Source feature | `string` | `""` |  | Feature name whose output to consume. |
+    | `run_id` | Source run | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
+    | `execution_id` | Execution attempt ID | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
+    | `cache_hit` | Served from cache | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
+    | `failed_entries` | Entries that failed | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
+    | `entries_written` | Number of entries written | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
+    | `load` | File loading settings | `ParquetLoadSpec` | _constructed_ |  | How to load the matched files. |
+    | `pattern` | File name pattern | `string` | `"templates.parquet"` |  | Glob pattern. Auto-derived from load.kind when empty. |
 
 ??? note "`ParquetLoadSpec`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `kind` | `"parquet"` | `"parquet"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
-    | `transpose` | `boolean` | `false` |  | Transpose the loaded table after column filtering. |
-    | `columns` | list of `string` \| `None` | `null` |  | Column names read from the file. Unset reads every column, and numeric_only then filters the result. |
-    | `drop_columns` | list of `string` \| `None` | `null` |  | Column names dropped after loading. A name absent from the file is ignored. |
-    | `numeric_only` | `boolean` | `true` |  | Keep only numeric-dtype columns. Ignored when columns is set. |
-    | `frame_column` | `string` \| `None` | `null` |  | Column that becomes the table's index, read even when columns does not list it. It leaves the table's values before drop_columns, numeric_only and transpose apply. A file without it is refused. Unset keeps the table's own index. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `kind` | File format | `"parquet"` | `"parquet"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
+    | `transpose` | Swap rows and columns | `boolean` | `false` |  | Transpose the loaded table after column filtering. |
+    | `columns` | Columns to use | list of `string` \| `None` | `null` |  | Column names read from the file. Unset reads every column, and numeric_only then filters the result. |
+    | `drop_columns` | Columns to drop | list of `string` \| `None` | `null` |  | Column names dropped after loading. A name absent from the file is ignored. |
+    | `numeric_only` | Keep only numeric columns | `boolean` | `true` |  | Keep only numeric-dtype columns. Ignored when columns is set. |
+    | `frame_column` | Column used as index | `string` \| `None` | `null` |  | Column that becomes the table's index, read even when columns does not list it. It leaves the table's values before drop_columns, numeric_only and transpose apply. A file without it is refused. Unset keeps the table's own index. |
 
 ??? note "`SequenceClassifierModelArtifact`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `feature` | `string` | `"sequence-classifier"` |  | Feature name whose output to consume. |
-    | `run_id` | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
-    | `execution_id` | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
-    | `cache_hit` | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
-    | `failed_entries` | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
-    | `entries_written` | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
-    | `load` | `JoblibLoadSpec` | _constructed_ |  | How to load the matched files. |
-    | `pattern` | `string` | `"sequence_classifier_model.joblib"` |  | Glob pattern. Auto-derived from load.kind when empty. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `feature` | Source feature | `string` | `"sequence-classifier"` |  | Feature name whose output to consume. |
+    | `run_id` | Source run | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
+    | `execution_id` | Execution attempt ID | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
+    | `cache_hit` | Served from cache | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
+    | `failed_entries` | Entries that failed | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
+    | `entries_written` | Number of entries written | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
+    | `load` | File loading settings | `JoblibLoadSpec` | _constructed_ |  | How to load the matched files. |
+    | `pattern` | File name pattern | `string` | `"sequence_classifier_model.joblib"` |  | Glob pattern. Auto-derived from load.kind when empty. |
 
 ### `tune-threshold`
 
@@ -2396,38 +2396,38 @@ Version `0.2` &middot; `mosaic.behavior.feature_library.tune_threshold.TuneThres
 
 Choose the probability thresholds of a cross-validated classifier.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `labels` | `GroundTruthLabelsSource` | _constructed_ |  | The ground-truth labels the thresholds are scored against, resolved from labels/<kind>/index.csv. A {step: <id>} reference names a convert-labels step and pins the variant it writes. |
-| `classes` | list of `integer` \| `None` | `null` |  | The classes that get a tuned threshold, other than default_class, which takes the rows that no class claims. Unset, every class of the input but default_class. A class left out keeps threshold 0, which it always clears. |
-| `metric` | `"macro_f1"` \| `"pooled_f1"` | `"macro_f1"` |  | What the thresholds maximize, over every labeled out-of-fold row pooled together. macro_f1 is the mean F1 of the classes in average_over. pooled_f1 is the F1 of the one class in classes, such as the positive class of a binary classifier. |
-| `average_over` | list of `integer` \| `None` | `null` |  | The classes that macro_f1 averages over, such as every behavior but other. Unset, every class that a labeled row has. Only with macro_f1. |
-| `grid` | list of `number` | _constructed_ |  | The thresholds tried for each class, ascending and between 0 and 1. A tie goes to the lowest. The default is fine below 0.1 and steps by 0.05 above, because a rare class is best cut low. |
-| `nested` | `boolean` | `true` |  | Also estimate how the tuning generalizes, by choosing the thresholds of each fold on the rows of the other folds and scoring that fold with them. The report then gives this nested estimate beside the plain one, which is optimistic because the thresholds were chosen on the rows it scores. |
-| `perspective` | `integer` \| `None` | `null` |  | Which rows of a pair output to tune on: the rows of this perspective, as evaluate-labels scores one. Unset, every row. |
-| `unpredicted` | `"miss"` \| `"skip"` | `"miss"` |  | What a labeled row with no prediction counts as: a labeled row of the label file that the input holds no row for, such as a frame an upstream feature dropped, or holds with no prediction. miss counts it as a false negative of its labeled class and as a hit or a false positive of no class. skip leaves it out of the score, which rewards a model for dropping the frames it finds hard. Such a row cannot be thresholded, so it is a false negative at every candidate threshold, which lowers the reported F1 and moves the chosen cut. It counts in the fold of its entry, or of its block. |
-| `head` | `string` \| `None` | `null` |  | The behavior of a multi-head classifier to tune, as a binary problem: its prob_<head> column is the probability of class 1, and default_class is 0. Rows with no such probability are not rows of the head. Unset, the input's prob_<class> columns are the classes. |
-| `head_category` | `string` \| `None` | `null` |  | With head, the category whose entries to tune on, as the input's cv_folds.parquet gives each entry's category. The entries of other categories are skipped, and none of their labeled rows counts as unpredicted. |
-| `default_class` | `integer` | _required_ |  | The class of a row that no tuned class claims, as in the decision_threshold of a classifier. It takes no threshold of its own: it is saved with 1.0, which keeps it out of the competition for a row. The step that applies the thresholds takes the same value as its default_class. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `labels` | Labels to use | `GroundTruthLabelsSource` | _constructed_ |  | The ground-truth labels the thresholds are scored against, resolved from labels/<kind>/index.csv. A {step: <id>} reference names a convert-labels step and pins the variant it writes. |
+| `classes` | Classes to include | list of `integer` \| `None` | `null` |  | The classes that get a tuned threshold, other than default_class, which takes the rows that no class claims. Unset, every class of the input but default_class. A class left out keeps threshold 0, which it always clears. |
+| `metric` | Score to maximize | `"macro_f1"` \| `"pooled_f1"` | `"macro_f1"` |  | What the thresholds maximize, over every labeled out-of-fold row pooled together. macro_f1 is the mean F1 of the classes in average_over. pooled_f1 is the F1 of the one class in classes, such as the positive class of a binary classifier. |
+| `average_over` | Classes averaged in macro F1 | list of `integer` \| `None` | `null` |  | The classes that macro_f1 averages over, such as every behavior but other. Unset, every class that a labeled row has. Only with macro_f1. |
+| `grid` | Thresholds to try | list of `number` | _constructed_ |  | The thresholds tried for each class, ascending and between 0 and 1. A tie goes to the lowest. The default is fine below 0.1 and steps by 0.05 above, because a rare class is best cut low. |
+| `nested` | Report nested cross-validation score | `boolean` | `true` |  | Also estimate how the tuning generalizes, by choosing the thresholds of each fold on the rows of the other folds and scoring that fold with them. The report then gives this nested estimate beside the plain one, which is optimistic because the thresholds were chosen on the rows it scores. |
+| `perspective` | Pair perspective to use | `integer` \| `None` | `null` |  | Which rows of a pair output to tune on: the rows of this perspective, as evaluate-labels scores one. Unset, every row. |
+| `unpredicted` | Treatment of unpredicted rows | `"miss"` \| `"skip"` | `"miss"` |  | What a labeled row with no prediction counts as: a labeled row of the label file that the input holds no row for, such as a frame an upstream feature dropped, or holds with no prediction. miss counts it as a false negative of its labeled class and as a hit or a false positive of no class. skip leaves it out of the score, which rewards a model for dropping the frames it finds hard. Such a row cannot be thresholded, so it is a false negative at every candidate threshold, which lowers the reported F1 and moves the chosen cut. It counts in the fold of its entry, or of its block. |
+| `head` | Multi-head classifier behavior | `string` \| `None` | `null` |  | The behavior of a multi-head classifier to tune, as a binary problem: its prob_<head> column is the probability of class 1, and default_class is 0. Rows with no such probability are not rows of the head. Unset, the input's prob_<class> columns are the classes. |
+| `head_category` | Entry category to use | `string` \| `None` | `null` |  | With head, the category whose entries to tune on, as the input's cv_folds.parquet gives each entry's category. The entries of other categories are skipped, and none of their labeled rows counts as unpredicted. |
+| `default_class` | Fallback class | `integer` | _required_ |  | The class of a row that no tuned class claims, as in the decision_threshold of a classifier. It takes no threshold of its own: it is saved with 1.0, which keeps it out of the competition for a row. The step that applies the thresholds takes the same value as its default_class. |
 
 ??? note "`GroundTruthLabelsSource`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `kind` | `string` | `"behavior"` | min length `1` | Which labels/<kind> subdirectory the ground-truth labels resolve to, through labels/<kind>/index.csv. Defaults to behavior. |
-    | `remap` | `object` \| `None` | `null` |  | Maps a class id of the label file to the id every reader sees, as {file_id: id}. |
-    | `mask` | list of `integer` \| `None` | `null` |  | Class ids whose frames are unlabeled, so no step trains on or scores them. |
-    | `behavior` | `string` \| `None` | `null` |  | The behavior of a multi_label_v1 file to read as 1, 0 or unlabeled. |
-    | `revisions` | list of `LabelRevisionRef` \| `None` | `null` |  | Revisions of the behavior label series to read in place of labels/<kind>, by scoring key. Each is read at its own revision, else at the revision the plan records for its key, else the latest one indexed. Needs a feature that declares the behavior root. |
-    | `categories` | list of `integer` \| `None` | `null` |  | The interval categories of the revisions that the reader learns, by API id. Unset reads every interval category. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `kind` | Label kind | `string` | `"behavior"` | min length `1` | Which labels/<kind> subdirectory the ground-truth labels resolve to, through labels/<kind>/index.csv. Defaults to behavior. |
+    | `remap` | Class ID replacements | `object` \| `None` | `null` |  | Maps a class id of the label file to the id every reader sees, as {file_id: id}. |
+    | `mask` | Classes treated as unlabeled | list of `integer` \| `None` | `null` |  | Class ids whose frames are unlabeled, so no step trains on or scores them. |
+    | `behavior` | Behavior to read | `string` \| `None` | `null` |  | The behavior of a multi_label_v1 file to read as 1, 0 or unlabeled. |
+    | `revisions` | Label revisions to read | list of `LabelRevisionRef` \| `None` | `null` |  | Revisions of the behavior label series to read in place of labels/<kind>, by scoring key. Each is read at its own revision, else at the revision the plan records for its key, else the latest one indexed. Needs a feature that declares the behavior root. |
+    | `categories` | Interval categories to read | list of `integer` \| `None` | `null` |  | The interval categories of the revisions that the reader learns, by API id. Unset reads every interval category. |
 
 ??? note "`LabelRevisionRef`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `key` | `string` | _required_ |  | The revision's key in its label series. |
-    | `origin_uuid` | `string` | `""` |  | The manifest uuid of the dataset the revision was saved in. Needed only when two datasets' revisions share a key; empty matches the one that has it. |
-    | `revision` | `integer` \| `None` | `null` |  | Which revision to read. Left unset, the latest one indexed when the run is named. The number selects and is recorded; only the content it resolves to enters the run identifier. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `key` | Key to read | `string` | _required_ |  | The revision's key in its label series. |
+    | `origin_uuid` | Source dataset identifier | `string` | `""` |  | The manifest uuid of the dataset the revision was saved in. Needed only when two datasets' revisions share a key; empty matches the one that has it. |
+    | `revision` | Revision number | `integer` \| `None` | `null` |  | Which revision to read. Left unset, the latest one indexed when the run is named. The number selects and is recorded; only the content it resolves to enters the run identifier. |
 
 ### `vame`
 
@@ -2435,86 +2435,86 @@ Version `0.1` &middot; `mosaic.behavior.feature_library.vame_feature.VameFeature
 
 Fits VAME to keypoint tracks, and embeds each frame in its latent space.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `model` | `VameModelArtifact` \| `None` | `null` |  | A fitted VAME model to apply, such as a fit step scoped to the training groups. Unset, the feature fits a new model on the entries in scope. With a model set, nothing is fitted, the entries in scope leave the run id, and the settings that build and preprocess the sessions must equal the model's. |
-| `vame_python` | `string` \| `None` | `null` |  | Path to a Python interpreter with VAME installed. Unset, resolution reads MOSAIC_VAME_CONDA_ENV, then MOSAIC_VAME_PYTHON, then the in-repository environment under feature_library/external/vame-env/.venv. |
-| `device` | `"auto"` \| `"cpu"` \| `"cuda"` \| `"mps"` | `"auto"` |  | Where VAME trains and embeds: auto selects CUDA, then MPS, then the CPU. The run identifier leaves the device out, so one recipe runs under one name on any machine. Training on different devices gives different models, and only CPU training is bit-reproducible. The model bundle and the run log record the device that ran. |
-| `pose` | `PoseConfig` | _constructed_ |  | Pose keypoint configuration: indices and column prefixes. |
-| `centered_reference_keypoint` | `integer` \| `string` | _required_ |  | The keypoint that egocentric alignment moves to the origin of each frame, as a keypoint index (a column number) or a keypoint name. It must be one of the selected keypoints. |
-| `orientation_reference_keypoint` | `integer` \| `string` | _required_ |  | The keypoint whose direction from the centered reference keypoint egocentric alignment rotates onto a fixed axis, as a keypoint index (a column number) or a keypoint name. It must be one of the selected keypoints, and a keypoint other than the centered one. |
-| `run_lowconf_cleaning` | `boolean` | `true` |  | Replace each point whose confidence is below pose_confidence by linear interpolation along its series. Off, every frame with a missing point ends its session, and max_gap_frames must be 0. |
-| `pose_confidence` | `number` | `0.99` |  | The confidence below which low-confidence cleaning replaces a point. Confidence is read from the confidence columns when every selected keypoint has one, and is otherwise 1 for every finite point. |
-| `run_outlier_cleaning` | `boolean` | `true` |  | Replace each point whose absolute z-score exceeds iqr_factor times the interquartile range of its series' z-scores, by linear interpolation. |
-| `iqr_factor` | `integer` | `4` |  | The multiple of the interquartile range beyond which outlier cleaning replaces a point. |
-| `run_savgol_filtering` | `boolean` | `true` |  | Smooth each coordinate series with a Savitzky-Golay filter. |
-| `savgol_length` | `integer` | `5` |  | The Savitzky-Golay filter's window. It is odd, longer than savgol_order, and at most time_window. [frames] |
-| `savgol_order` | `integer` | `2` | >= `0` | The order of the Savitzky-Golay filter's polynomial. |
-| `run_rescaling` | `boolean` | `false` |  | Divide each session's positions by the session's median distance between the two reference keypoints, after the other preprocessing. A session is a run of an individual's frames that no gap longer than max_gap_frames splits. |
-| `max_gap_frames` | `integer` | `30` | >= `0` | The longest gap inside a session that low-confidence cleaning fills by interpolation. It must be 0 without run_lowconf_cleaning. A gap is a run in which either reference keypoint lacks a finite point at or above pose_confidence. A longer gap splits the individual into separate sessions, and a gap at its start or end is trimmed. These gaps' rows receive no latent, and their count is reported. The other keypoints' missing points are interpolated however long they run, and a session is excluded when one of them lacks such a point at every frame. [frames] |
-| `test_fraction` | `number` | `0.1` | > `0`, < `1` | The fraction of the training data that VAME sets aside to compute the test loss. Training saves the model of the epoch with the lowest test reconstruction loss, among the epochs with a KL weight above 0.99. |
-| `split_mode` | `"mode_1"` \| `"mode_2"` | `"mode_2"` |  | How VAME chooses the test data. mode_1 takes the first test_fraction of the concatenated sessions, and mode_2 a random contiguous chunk of that fraction from each session. |
-| `random_state` | `integer` | `42` |  | Seeds every random number generator that training draws from. |
-| `zdims` | `integer` | `30` | >= `1` | The dimensions of the latent space. Each dimension is one output column, vame_z0 to vame_z{zdims-1}. |
-| `time_window` | `integer` | `30` | >= `1` | The window that the encoder reads to produce one latent. Each latent is written on the row at the center of its window. [frames] |
-| `max_epochs` | `integer` | `500` |  | VAME trains from epoch 1 to epoch max_epochs - 1, unless model_convergence stops it first. VAME saves a model only from the first epoch whose KL weight exceeds 0.99. A max_epochs that ends training earlier is refused. [epochs] |
-| `model_convergence` | `integer` | `50` |  | How long VAME may train in a row without saving a model. It stops training at the next epoch without a save. Every epoch before the first one whose KL weight exceeds 0.99 is one without a save. A model_convergence that stops training earlier is refused. [epochs] |
-| `batch_size` | `integer` | `256` | >= `4` | The windows of one training batch. A test batch contains a quarter of them. |
-| `beta` | `number` | `1.0` |  | The factor on the KL loss, which the annealed KL weight scales. |
-| `learning_rate` | `number` | `0.0005` |  | The learning rate of the Adam optimizer. |
-| `prediction_decoder` | `boolean` | `true` |  | Train a second decoder that predicts the frames after each window. The first decoder reconstructs the window. |
-| `prediction_steps` | `integer` | `15` | >= `1` | How far past each window the prediction decoder predicts. It is at most time_window. [frames] |
-| `noise` | `boolean` | `false` |  | Add Gaussian noise to the training input, scaled by each input series' standard deviation in the window. |
-| `scheduler` | `boolean` | `true` |  | Multiply the learning rate by scheduler_gamma when the loss of each epoch's last training batch has not fallen a relative 1e-3 below its lowest value for more than scheduler_step_size epochs. Off, the learning rate stays constant. |
-| `scheduler_step_size` | `integer` | `100` |  | How long the loss of each epoch's last training batch may go without improving. The scheduler lowers the learning rate at the next epoch without an improvement. [epochs] |
-| `scheduler_gamma` | `number` | `0.2` |  | The factor by which the scheduler multiplies the learning rate. |
-| `softplus` | `boolean` | `false` |  | Pass the encoder's log-variance through a softplus activation. |
-| `steps_per_epoch` | `integer` \| `None` | `null` |  | The batches of one training epoch, at least 1. Unset, an epoch draws one window per training frame. |
-| `hidden_size_layer_1` | `integer` | `256` |  | The hidden units of each of the encoder's two recurrent layers. |
-| `dropout_encoder` | `number` | `0.0` |  | The dropout probability between the encoder's two recurrent layers. |
-| `hidden_size_rec` | `integer` | `256` |  | The hidden units of the reconstruction decoder's recurrent layer. |
-| `hidden_size_pred` | `integer` | `256` |  | The hidden units of the prediction decoder's recurrent layer. |
-| `mse_reconstruction_reduction` | `"sum"` \| `"mean"` | `"sum"` |  | How the reconstruction loss reduces over a batch: sum or mean. |
-| `mse_prediction_reduction` | `"sum"` \| `"mean"` | `"sum"` |  | How the prediction loss reduces over a batch: sum or mean. |
-| `kmeans_loss` | `integer` | `30` |  | The cluster loss sums the square roots of this many of the largest singular values of the latent Gram matrix. |
-| `kmeans_lambda` | `number` | `0.1` |  | The weight of the cluster loss. |
-| `anneal_function` | `"linear"` \| `"sigmoid"` | `"linear"` |  | The schedule on which the KL weight rises after kl_start: linear or sigmoid. |
-| `kl_start` | `integer` | `2` | >= `0` | The last epoch at which the KL weight is 0. [epochs] |
-| `annealtime` | `integer` | `4` | >= `1` | How the KL weight rises after kl_start. The linear schedule raises the weight to 1 at epoch kl_start + annealtime, and the sigmoid schedule is centered on epoch annealtime. [epochs] |
-| `embed_batch_size` | `integer` | `64` | >= `1` | How many windows VAME encodes at once when it applies a model. It changes latents only at float32 rounding, about 1e-6. |
-| `embed_chunk_frames` | `integer` | `50000` | >= `1` | The longest stretch of a session that one embedding call reads. A longer session is embedded in chunks overlapping by time_window - 1, and chunking changes latents only at float32 rounding. Lower it when embedding runs out of memory. It is at least time_window. [frames] |
-| `scratch_dir` | `string` \| `None` | `null` |  | The directory in which the feature creates its exchange directory for the runner's files. Unset, the system's temporary directory. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `model` | Trained model to use | `VameModelArtifact` \| `None` | `null` |  | A fitted VAME model to apply, such as a fit step scoped to the training groups. Unset, the feature fits a new model on the entries in scope. With a model set, nothing is fitted, the entries in scope leave the run id, and the settings that build and preprocess the sessions must equal the model's. |
+| `vame_python` | Path to VAME Python | `string` \| `None` | `null` |  | Path to a Python interpreter with VAME installed. Unset, resolution reads MOSAIC_VAME_CONDA_ENV, then MOSAIC_VAME_PYTHON, then the in-repository environment under feature_library/external/vame-env/.venv. |
+| `device` | Compute device | `"auto"` \| `"cpu"` \| `"cuda"` \| `"mps"` | `"auto"` |  | Where VAME trains and embeds: auto selects CUDA, then MPS, then the CPU. The run identifier leaves the device out, so one recipe runs under one name on any machine. Training on different devices gives different models, and only CPU training is bit-reproducible. The model bundle and the run log record the device that ran. |
+| `pose` | Keypoint settings | `PoseConfig` | _constructed_ |  | Pose keypoint configuration: indices and column prefixes. |
+| `centered_reference_keypoint` | Keypoint at the origin | `integer` \| `string` | _required_ |  | The keypoint that egocentric alignment moves to the origin of each frame, as a keypoint index (a column number) or a keypoint name. It must be one of the selected keypoints. |
+| `orientation_reference_keypoint` | Keypoint for orientation | `integer` \| `string` | _required_ |  | The keypoint whose direction from the centered reference keypoint egocentric alignment rotates onto a fixed axis, as a keypoint index (a column number) or a keypoint name. It must be one of the selected keypoints, and a keypoint other than the centered one. |
+| `run_lowconf_cleaning` | Replace low-confidence points | `boolean` | `true` |  | Replace each point whose confidence is below pose_confidence by linear interpolation along its series. Off, every frame with a missing point ends its session, and max_gap_frames must be 0. |
+| `pose_confidence` | Minimum keypoint confidence | `number` | `0.99` |  | The confidence below which low-confidence cleaning replaces a point. Confidence is read from the confidence columns when every selected keypoint has one, and is otherwise 1 for every finite point. |
+| `run_outlier_cleaning` | Replace outlier points | `boolean` | `true` |  | Replace each point whose absolute z-score exceeds iqr_factor times the interquartile range of its series' z-scores, by linear interpolation. |
+| `iqr_factor` | Interquartile range multiplier | `integer` | `4` |  | The multiple of the interquartile range beyond which outlier cleaning replaces a point. |
+| `run_savgol_filtering` | Apply Savitzky-Golay smoothing | `boolean` | `true` |  | Smooth each coordinate series with a Savitzky-Golay filter. |
+| `savgol_length` | Savitzky-Golay window length | `integer` | `5` |  | The Savitzky-Golay filter's window. It is odd, longer than savgol_order, and at most time_window. [frames] |
+| `savgol_order` | Polynomial order | `integer` | `2` | >= `0` | The order of the Savitzky-Golay filter's polynomial. |
+| `run_rescaling` | Rescale positions by body size | `boolean` | `false` |  | Divide each session's positions by the session's median distance between the two reference keypoints, after the other preprocessing. A session is a run of an individual's frames that no gap longer than max_gap_frames splits. |
+| `max_gap_frames` | Maximum gap length | `integer` | `30` | >= `0` | The longest gap inside a session that low-confidence cleaning fills by interpolation. It must be 0 without run_lowconf_cleaning. A gap is a run in which either reference keypoint lacks a finite point at or above pose_confidence. A longer gap splits the individual into separate sessions, and a gap at its start or end is trimmed. These gaps' rows receive no latent, and their count is reported. The other keypoints' missing points are interpolated however long they run, and a session is excluded when one of them lacks such a point at every frame. [frames] |
+| `test_fraction` | Fraction held out for testing | `number` | `0.1` | > `0`, < `1` | The fraction of the training data that VAME sets aside to compute the test loss. Training saves the model of the epoch with the lowest test reconstruction loss, among the epochs with a KL weight above 0.99. |
+| `split_mode` | Test data selection method | `"mode_1"` \| `"mode_2"` | `"mode_2"` |  | How VAME chooses the test data. mode_1 takes the first test_fraction of the concatenated sessions, and mode_2 a random contiguous chunk of that fraction from each session. |
+| `random_state` | Random seed | `integer` | `42` |  | Seeds every random number generator that training draws from. |
+| `zdims` | Number of latent dimensions | `integer` | `30` | >= `1` | The dimensions of the latent space. Each dimension is one output column, vame_z0 to vame_z{zdims-1}. |
+| `time_window` | Encoder window length | `integer` | `30` | >= `1` | The window that the encoder reads to produce one latent. Each latent is written on the row at the center of its window. [frames] |
+| `max_epochs` | Maximum training length | `integer` | `500` |  | VAME trains from epoch 1 to epoch max_epochs - 1, unless model_convergence stops it first. VAME saves a model only from the first epoch whose KL weight exceeds 0.99. A max_epochs that ends training earlier is refused. [epochs] |
+| `model_convergence` | Maximum training without saving | `integer` | `50` |  | How long VAME may train in a row without saving a model. It stops training at the next epoch without a save. Every epoch before the first one whose KL weight exceeds 0.99 is one without a save. A model_convergence that stops training earlier is refused. [epochs] |
+| `batch_size` | Batch size | `integer` | `256` | >= `4` | The windows of one training batch. A test batch contains a quarter of them. |
+| `beta` | Weight of KL loss | `number` | `1.0` |  | The factor on the KL loss, which the annealed KL weight scales. |
+| `learning_rate` | Learning rate | `number` | `0.0005` |  | The learning rate of the Adam optimizer. |
+| `prediction_decoder` | Train a prediction decoder | `boolean` | `true` |  | Train a second decoder that predicts the frames after each window. The first decoder reconstructs the window. |
+| `prediction_steps` | Prediction length after window | `integer` | `15` | >= `1` | How far past each window the prediction decoder predicts. It is at most time_window. [frames] |
+| `noise` | Add noise to training input | `boolean` | `false` |  | Add Gaussian noise to the training input, scaled by each input series' standard deviation in the window. |
+| `scheduler` | Lower learning rate on plateau | `boolean` | `true` |  | Multiply the learning rate by scheduler_gamma when the loss of each epoch's last training batch has not fallen a relative 1e-3 below its lowest value for more than scheduler_step_size epochs. Off, the learning rate stays constant. |
+| `scheduler_step_size` | Wait before lowering learning rate | `integer` | `100` |  | How long the loss of each epoch's last training batch may go without improving. The scheduler lowers the learning rate at the next epoch without an improvement. [epochs] |
+| `scheduler_gamma` | Learning rate reduction factor | `number` | `0.2` |  | The factor by which the scheduler multiplies the learning rate. |
+| `softplus` | Apply softplus to log-variance | `boolean` | `false` |  | Pass the encoder's log-variance through a softplus activation. |
+| `steps_per_epoch` | Training batches per epoch | `integer` \| `None` | `null` |  | The batches of one training epoch, at least 1. Unset, an epoch draws one window per training frame. |
+| `hidden_size_layer_1` | Encoder hidden units | `integer` | `256` |  | The hidden units of each of the encoder's two recurrent layers. |
+| `dropout_encoder` | Encoder dropout rate | `number` | `0.0` |  | The dropout probability between the encoder's two recurrent layers. |
+| `hidden_size_rec` | Reconstruction decoder hidden units | `integer` | `256` |  | The hidden units of the reconstruction decoder's recurrent layer. |
+| `hidden_size_pred` | Prediction decoder hidden units | `integer` | `256` |  | The hidden units of the prediction decoder's recurrent layer. |
+| `mse_reconstruction_reduction` | Reconstruction loss reduction | `"sum"` \| `"mean"` | `"sum"` |  | How the reconstruction loss reduces over a batch: sum or mean. |
+| `mse_prediction_reduction` | Prediction loss reduction | `"sum"` \| `"mean"` | `"sum"` |  | How the prediction loss reduces over a batch: sum or mean. |
+| `kmeans_loss` | Singular values in cluster loss | `integer` | `30` |  | The cluster loss sums the square roots of this many of the largest singular values of the latent Gram matrix. |
+| `kmeans_lambda` | Weight of cluster loss | `number` | `0.1` |  | The weight of the cluster loss. |
+| `anneal_function` | KL weight schedule | `"linear"` \| `"sigmoid"` | `"linear"` |  | The schedule on which the KL weight rises after kl_start: linear or sigmoid. |
+| `kl_start` | Last epoch without KL loss | `integer` | `2` | >= `0` | The last epoch at which the KL weight is 0. [epochs] |
+| `annealtime` | KL annealing time | `integer` | `4` | >= `1` | How the KL weight rises after kl_start. The linear schedule raises the weight to 1 at epoch kl_start + annealtime, and the sigmoid schedule is centered on epoch annealtime. [epochs] |
+| `embed_batch_size` | Embedding batch size | `integer` | `64` | >= `1` | How many windows VAME encodes at once when it applies a model. It changes latents only at float32 rounding, about 1e-6. |
+| `embed_chunk_frames` | Maximum embedding chunk length | `integer` | `50000` | >= `1` | The longest stretch of a session that one embedding call reads. A longer session is embedded in chunks overlapping by time_window - 1, and chunking changes latents only at float32 rounding. Lower it when embedding runs out of memory. It is at least time_window. [frames] |
+| `scratch_dir` | Temporary files folder | `string` \| `None` | `null` |  | The directory in which the feature creates its exchange directory for the runner's files. Unset, the system's temporary directory. |
 
 ??? note "`JoblibLoadSpec`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `kind` | `"joblib"` | `"joblib"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
-    | `key` | `string` \| `None` | `null` |  | Dict key extracted from the loaded object. Unset returns the object as loaded. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `kind` | File format | `"joblib"` | `"joblib"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
+    | `key` | Key to read | `string` \| `None` | `null` |  | Dict key extracted from the loaded object. Unset returns the object as loaded. |
 
 ??? note "`PoseConfig`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `pose_n` | `integer` | `7` |  | Total number of pose keypoints per individual, before any subset selection by pose_indices. |
-    | `pose_indices` | list of `integer` \| `None` | `null` |  | The keypoints to use, each the number in its column name. Unset uses the numbers 0 to pose_n - 1. |
-    | `x_prefix` | `string` | `"poseX"` |  | Column name prefix for a keypoint's X coordinate, followed by its index. |
-    | `y_prefix` | `string` | `"poseY"` |  | Column name prefix for a keypoint's Y coordinate, followed by its index. |
-    | `confidence_prefix` | `string` | `"poseP"` |  | Column name prefix for a keypoint's confidence score, followed by its index. |
-    | `keypoint_names` | list of `string` \| `None` | `null` |  | Human-readable name of each keypoint, listed by column number. Its length must equal pose_n when set. Unset, a feature that needs names generates them (kp0, kp1, ...). |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `pose_n` | Number of keypoints | `integer` | `7` |  | Total number of pose keypoints per individual, before any subset selection by pose_indices. |
+    | `pose_indices` | Keypoint indices to use | list of `integer` \| `None` | `null` |  | The keypoints to use, each the number in its column name. Unset uses the numbers 0 to pose_n - 1. |
+    | `x_prefix` | Prefix of X columns | `string` | `"poseX"` |  | Column name prefix for a keypoint's X coordinate, followed by its index. |
+    | `y_prefix` | Prefix of Y columns | `string` | `"poseY"` |  | Column name prefix for a keypoint's Y coordinate, followed by its index. |
+    | `confidence_prefix` | Prefix of confidence columns | `string` | `"poseP"` |  | Column name prefix for a keypoint's confidence score, followed by its index. |
+    | `keypoint_names` | Keypoint names | list of `string` \| `None` | `null` |  | Human-readable name of each keypoint, listed by column number. Its length must equal pose_n when set. Unset, a feature that needs names generates them (kp0, kp1, ...). |
 
 ??? note "`VameModelArtifact`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `feature` | `string` | `"vame"` |  | Feature name whose output to consume. |
-    | `run_id` | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
-    | `execution_id` | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
-    | `cache_hit` | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
-    | `failed_entries` | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
-    | `entries_written` | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
-    | `load` | `JoblibLoadSpec` | _constructed_ |  | How to load the matched files. |
-    | `pattern` | `string` | `"vame_model.joblib"` |  | Glob pattern. Auto-derived from load.kind when empty. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `feature` | Source feature | `string` | `"vame"` |  | Feature name whose output to consume. |
+    | `run_id` | Source run | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
+    | `execution_id` | Execution attempt ID | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
+    | `cache_hit` | Served from cache | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
+    | `failed_entries` | Entries that failed | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
+    | `entries_written` | Number of entries written | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
+    | `load` | File loading settings | `JoblibLoadSpec` | _constructed_ |  | How to load the matched files. |
+    | `pattern` | File name pattern | `string` | `"vame_model.joblib"` |  | Glob pattern. Auto-derived from load.kind when empty. |
 
 ### `xgboost`
 
@@ -2522,76 +2522,76 @@ Version `0.6` &middot; `mosaic.behavior.feature_library.xgboost_feature.XgboostF
 
 XGBoost behavior classifier as a pipeline feature.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `templates` | `LabeledTemplatesRef` \| `None` | `null` |  | The labeled templates artifact to train on. Mutually exclusive with model. |
-| `model` | `XgboostModelArtifact` \| `None` | _constructed_ |  | A pre-fitted XgboostModelArtifact to load, skipping training. Mutually exclusive with templates. |
-| `strategy` | `"multiclass"` \| `"one_vs_rest"` | `"multiclass"` |  | The classification strategy. multiclass fits one multi-class model. one_vs_rest fits one binary classifier per class. |
-| `decision_threshold` | `number` \| `object` \| `None` | `null` |  | Unset, the predicted class is the class with the highest probability. A float applies one probability threshold to every class, and a mapping from class to threshold applies a per-class one. A probability under its class's threshold counts as 0, so a mapping that omits a class gives that class threshold 0, which it always clears. Any row where no class clears its threshold is assigned default_class. To predict the positive class of a binary problem from probability t up, give the other class threshold 1.0: {"0": 1.0, "1": t}. {"1": t} alone changes nothing for a t under 0.5, because class 0 still wins wherever its probability is the higher. |
-| `default_class` | `integer` | _required_ |  | The class assigned to a row where decision_threshold is set and no class clears its threshold. A mapping that omits a class gives it threshold 0, so only a class listed with a threshold above 0 can fail to claim a row. A row with no probabilities takes it too, whether or not decision_threshold is set. |
-| `class_weight` | `"balanced"` \| `object` \| `None` | `"balanced"` |  | Unset, every training sample is weighted equally. balanced weights each sample inversely to its class's frequency. A mapping from class to weight gives each sample its class's weight, 1 for a class it does not list, and applies no balanced weighting. |
-| `use_smote` | `boolean` | `false` |  | Apply SMOTE oversampling to the training set, after any undersample_ratio undersampling. |
-| `undersample_ratio` | `number` \| `None` | `null` |  | Unset, no class is undersampled before training. Set, every class larger than the minority class is undersampled to this many times the minority class's size, never below the minority class's own size. |
-| `max_rows_per_class` | `integer` \| `None` | `null` |  | Unset, the fit takes every train row of the templates. Set, it keeps at most this many train rows of each class, drawn at random with random_state, before the memory check, the cross-validation folds and every fit. A class with fewer rows stays whole. The cross-validation scores then cover the kept rows only. The report records the rows each class had and kept. |
-| `n_estimators` | `integer` | `100` | >= `1` | The number of boosting rounds the model fits. |
-| `max_depth` | `integer` | `6` | >= `1` | The maximum depth of each boosted tree. |
-| `learning_rate` | `number` | `0.1` | > `0` | The boosting learning rate (XGBoost's eta), scaling each tree's contribution to the ensemble. |
-| `subsample` | `number` | `0.8` | > `0`, <= `1` | The fraction of training rows sampled for each boosting round. |
-| `colsample_bytree` | `number` | `0.8` | > `0`, <= `1` | The fraction of feature columns sampled for each tree. |
-| `random_state` | `integer` | `42` |  | The random seed for XGBoost training and, when enabled, for undersampling and SMOTE. |
-| `cv_folds` | `integer` \| `None` | `null` |  | Unset, one model is fitted and scores every entry. Set to K (at least 2), the training sequences of the templates are dealt into K folds and K more models are fitted, each on the training rows outside one fold. A training sequence is then scored by the model that did not see it, and every other entry by the model fitted on all training rows. The fold of each sequence is in cv_folds.parquet. With cv_unit block, the folds hold out blocks of frames and not whole sequences, which needs templates that record their frames (extract-labeled-templates 0.7 or later). Needs templates and is refused beside model. |
-| `cv_seed` | `integer` | `0` |  | The seed that deals the training sequences into folds. It changes the folds and nothing else, so runs that differ in random_state are compared on the same folds. Other than 0 only with cv_folds. |
-| `cv_unit` | `"sequence"` \| `"block"` | `"sequence"` |  | What cross-validation holds out. sequence holds out whole training sequences. block cuts each labeled sequence into cv_blocks_per_sequence contiguous blocks of frames, deals the blocks into the folds, and holds one block out at a time, so that a dataset with one training sequence still has a cross-validated score. A block's frames are not independent of the frames beside it, so block is optimistic where sequences are the unit you generalize over; use cv_gap_frames to drop the frames around a held-out block from training. Only with cv_folds. |
-| `cv_blocks_per_sequence` | `integer` \| `None` | `null` |  | With cv_unit block, the blocks that each training sequence is cut into, at least 2. A sequence's blocks span its labeled frames, from the first labeled frame of any of its series to the last, and differ in length by at most one frame. Unset, the number of cv_folds, so that a single training sequence has one block per fold. The blocks of all the sequences are dealt into the folds together, so with several sequences a fold holds a near-equal count of blocks, not one block of each sequence. |
-| `cv_gap_frames` | `integer` | `0` | >= `0` | With cv_unit block, the width of the margin on each side of a held-out block that the model of that fold does not train on, so that a window or a network receptive field reaching across the block's edge does not carry its labels into training. The model of a fold trains on no frame of its held-out blocks or of this margin, and scores only what lies inside its own blocks. [frames] |
-| `cv_group_by` | `object` \| `None` | `null` |  | Ties training entries together, so that a fold holds out together the entries of one animal, one session or one recording. A mapping from an entry, group:sequence or a bare sequence of the empty group, to one tie key or a list of them. Entries that share a key fall into one fold, and so do entries linked through a chain of shared keys among the training entries. A training entry the mapping does not list is a tie by itself, and an entry outside the training set is ignored with a warning. Each tie goes whole to the fold with the fewest entries so far, the largest first, so folds may differ in size by more than one entry, and cv_folds may be at most the number of ties. Only with cv_folds and cv_unit sequence. |
-| `cv_continuous_groups` | list of `string` | `[]` |  | The continuous groups that hold a training entry, whose sequences are divisions of one recording and fall in one fold. The run sets it from the dataset, so leave it unset. Only with cv_folds and cv_unit sequence. |
-| `device` | `"cpu"` \| `"cuda"` | `"cpu"` |  | Which device fits the model. cpu fits on the processor. cuda fits on the GPU and fails where XGBoost has no CUDA device. cuda places the step on a GPU lane, where it takes a card of its own. A fitted model predicts on the CPU, so a model fitted on cuda applies anywhere. |
-| `n_jobs` | `integer` \| `None` | `null` |  | The number of threads each fit uses. Unset, XGBoost uses every core. It changes the time of a fit and not its model, so it is not part of the run id. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `templates` | Templates to fit on | `LabeledTemplatesRef` \| `None` | `null` |  | The labeled templates artifact to train on. Mutually exclusive with model. |
+| `model` | Trained model to use | `XgboostModelArtifact` \| `None` | _constructed_ |  | A pre-fitted XgboostModelArtifact to load, skipping training. Mutually exclusive with templates. |
+| `strategy` | Multiclass strategy | `"multiclass"` \| `"one_vs_rest"` | `"multiclass"` |  | The classification strategy. multiclass fits one multi-class model. one_vs_rest fits one binary classifier per class. |
+| `decision_threshold` | Class probability threshold | `number` \| `object` \| `None` | `null` |  | Unset, the predicted class is the class with the highest probability. A float applies one probability threshold to every class, and a mapping from class to threshold applies a per-class one. A probability under its class's threshold counts as 0, so a mapping that omits a class gives that class threshold 0, which it always clears. Any row where no class clears its threshold is assigned default_class. To predict the positive class of a binary problem from probability t up, give the other class threshold 1.0: {"0": 1.0, "1": t}. {"1": t} alone changes nothing for a t under 0.5, because class 0 still wins wherever its probability is the higher. |
+| `default_class` | Fallback class | `integer` | _required_ |  | The class assigned to a row where decision_threshold is set and no class clears its threshold. A mapping that omits a class gives it threshold 0, so only a class listed with a threshold above 0 can fail to claim a row. A row with no probabilities takes it too, whether or not decision_threshold is set. |
+| `class_weight` | Class weighting | `"balanced"` \| `object` \| `None` | `"balanced"` |  | Unset, every training sample is weighted equally. balanced weights each sample inversely to its class's frequency. A mapping from class to weight gives each sample its class's weight, 1 for a class it does not list, and applies no balanced weighting. |
+| `use_smote` | Oversample with SMOTE | `boolean` | `false` |  | Apply SMOTE oversampling to the training set, after any undersample_ratio undersampling. |
+| `undersample_ratio` | Undersampling ratio | `number` \| `None` | `null` |  | Unset, no class is undersampled before training. Set, every class larger than the minority class is undersampled to this many times the minority class's size, never below the minority class's own size. |
+| `max_rows_per_class` | Maximum training rows per class | `integer` \| `None` | `null` |  | Unset, the fit takes every train row of the templates. Set, it keeps at most this many train rows of each class, drawn at random with random_state, before the memory check, the cross-validation folds and every fit. A class with fewer rows stays whole. The cross-validation scores then cover the kept rows only. The report records the rows each class had and kept. |
+| `n_estimators` | Number of boosting rounds | `integer` | `100` | >= `1` | The number of boosting rounds the model fits. |
+| `max_depth` | Maximum tree depth | `integer` | `6` | >= `1` | The maximum depth of each boosted tree. |
+| `learning_rate` | Learning rate | `number` | `0.1` | > `0` | The boosting learning rate (XGBoost's eta), scaling each tree's contribution to the ensemble. |
+| `subsample` | Fraction of rows per round | `number` | `0.8` | > `0`, <= `1` | The fraction of training rows sampled for each boosting round. |
+| `colsample_bytree` | Fraction of columns per tree | `number` | `0.8` | > `0`, <= `1` | The fraction of feature columns sampled for each tree. |
+| `random_state` | Random seed | `integer` | `42` |  | The random seed for XGBoost training and, when enabled, for undersampling and SMOTE. |
+| `cv_folds` | Number of cross-validation folds | `integer` \| `None` | `null` |  | Unset, one model is fitted and scores every entry. Set to K (at least 2), the training sequences of the templates are dealt into K folds and K more models are fitted, each on the training rows outside one fold. A training sequence is then scored by the model that did not see it, and every other entry by the model fitted on all training rows. The fold of each sequence is in cv_folds.parquet. With cv_unit block, the folds hold out blocks of frames and not whole sequences, which needs templates that record their frames (extract-labeled-templates 0.7 or later). Needs templates and is refused beside model. |
+| `cv_seed` | Random seed for folds | `integer` | `0` |  | The seed that deals the training sequences into folds. It changes the folds and nothing else, so runs that differ in random_state are compared on the same folds. Other than 0 only with cv_folds. |
+| `cv_unit` | Unit held out in cross-validation | `"sequence"` \| `"block"` | `"sequence"` |  | What cross-validation holds out. sequence holds out whole training sequences. block cuts each labeled sequence into cv_blocks_per_sequence contiguous blocks of frames, deals the blocks into the folds, and holds one block out at a time, so that a dataset with one training sequence still has a cross-validated score. A block's frames are not independent of the frames beside it, so block is optimistic where sequences are the unit you generalize over; use cv_gap_frames to drop the frames around a held-out block from training. Only with cv_folds. |
+| `cv_blocks_per_sequence` | Cross-validation blocks per sequence | `integer` \| `None` | `null` |  | With cv_unit block, the blocks that each training sequence is cut into, at least 2. A sequence's blocks span its labeled frames, from the first labeled frame of any of its series to the last, and differ in length by at most one frame. Unset, the number of cv_folds, so that a single training sequence has one block per fold. The blocks of all the sequences are dealt into the folds together, so with several sequences a fold holds a near-equal count of blocks, not one block of each sequence. |
+| `cv_gap_frames` | Margin around held-out blocks | `integer` | `0` | >= `0` | With cv_unit block, the width of the margin on each side of a held-out block that the model of that fold does not train on, so that a window or a network receptive field reaching across the block's edge does not carry its labels into training. The model of a fold trains on no frame of its held-out blocks or of this margin, and scores only what lies inside its own blocks. [frames] |
+| `cv_group_by` | Groups of entries kept together | `object` \| `None` | `null` |  | Ties training entries together, so that a fold holds out together the entries of one animal, one session or one recording. A mapping from an entry, group:sequence or a bare sequence of the empty group, to one tie key or a list of them. Entries that share a key fall into one fold, and so do entries linked through a chain of shared keys among the training entries. A training entry the mapping does not list is a tie by itself, and an entry outside the training set is ignored with a warning. Each tie goes whole to the fold with the fewest entries so far, the largest first, so folds may differ in size by more than one entry, and cv_folds may be at most the number of ties. Only with cv_folds and cv_unit sequence. |
+| `cv_continuous_groups` | Continuous groups in cross-validation | list of `string` | `[]` |  | The continuous groups that hold a training entry, whose sequences are divisions of one recording and fall in one fold. The run sets it from the dataset, so leave it unset. Only with cv_folds and cv_unit sequence. |
+| `device` | Compute device | `"cpu"` \| `"cuda"` | `"cpu"` |  | Which device fits the model. cpu fits on the processor. cuda fits on the GPU and fails where XGBoost has no CUDA device. cuda places the step on a GPU lane, where it takes a card of its own. A fitted model predicts on the CPU, so a model fitted on cuda applies anywhere. |
+| `n_jobs` | Number of CPU threads | `integer` \| `None` | `null` |  | The number of threads each fit uses. Unset, XGBoost uses every core. It changes the time of a fit and not its model, so it is not part of the run id. |
 
 ??? note "`JoblibLoadSpec`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `kind` | `"joblib"` | `"joblib"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
-    | `key` | `string` \| `None` | `null` |  | Dict key extracted from the loaded object. Unset returns the object as loaded. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `kind` | File format | `"joblib"` | `"joblib"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
+    | `key` | Key to read | `string` \| `None` | `null` |  | Dict key extracted from the loaded object. Unset returns the object as loaded. |
 
 ??? note "`LabeledTemplatesRef`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `feature` | `string` | `""` |  | Feature name whose output to consume. |
-    | `run_id` | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
-    | `execution_id` | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
-    | `cache_hit` | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
-    | `failed_entries` | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
-    | `entries_written` | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
-    | `load` | `ParquetLoadSpec` | _constructed_ |  | How to load the matched files. |
-    | `pattern` | `string` | `"templates.parquet"` |  | Glob pattern. Auto-derived from load.kind when empty. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `feature` | Source feature | `string` | `""` |  | Feature name whose output to consume. |
+    | `run_id` | Source run | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
+    | `execution_id` | Execution attempt ID | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
+    | `cache_hit` | Served from cache | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
+    | `failed_entries` | Entries that failed | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
+    | `entries_written` | Number of entries written | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
+    | `load` | File loading settings | `ParquetLoadSpec` | _constructed_ |  | How to load the matched files. |
+    | `pattern` | File name pattern | `string` | `"templates.parquet"` |  | Glob pattern. Auto-derived from load.kind when empty. |
 
 ??? note "`ParquetLoadSpec`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `kind` | `"parquet"` | `"parquet"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
-    | `transpose` | `boolean` | `false` |  | Transpose the loaded table after column filtering. |
-    | `columns` | list of `string` \| `None` | `null` |  | Column names read from the file. Unset reads every column, and numeric_only then filters the result. |
-    | `drop_columns` | list of `string` \| `None` | `null` |  | Column names dropped after loading. A name absent from the file is ignored. |
-    | `numeric_only` | `boolean` | `true` |  | Keep only numeric-dtype columns. Ignored when columns is set. |
-    | `frame_column` | `string` \| `None` | `null` |  | Column that becomes the table's index, read even when columns does not list it. It leaves the table's values before drop_columns, numeric_only and transpose apply. A file without it is refused. Unset keeps the table's own index. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `kind` | File format | `"parquet"` | `"parquet"` |  | Fixed tag identifying this load specification's format. Selects the matching spec when a LoadSpec value is parsed. |
+    | `transpose` | Swap rows and columns | `boolean` | `false` |  | Transpose the loaded table after column filtering. |
+    | `columns` | Columns to use | list of `string` \| `None` | `null` |  | Column names read from the file. Unset reads every column, and numeric_only then filters the result. |
+    | `drop_columns` | Columns to drop | list of `string` \| `None` | `null` |  | Column names dropped after loading. A name absent from the file is ignored. |
+    | `numeric_only` | Keep only numeric columns | `boolean` | `true` |  | Keep only numeric-dtype columns. Ignored when columns is set. |
+    | `frame_column` | Column used as index | `string` \| `None` | `null` |  | Column that becomes the table's index, read even when columns does not list it. It leaves the table's values before drop_columns, numeric_only and transpose apply. A file without it is refused. Unset keeps the table's own index. |
 
 ??? note "`XgboostModelArtifact`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `feature` | `string` | `"xgboost"` |  | Feature name whose output to consume. |
-    | `run_id` | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
-    | `execution_id` | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
-    | `cache_hit` | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
-    | `failed_entries` | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
-    | `entries_written` | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
-    | `load` | `JoblibLoadSpec` | _constructed_ |  | How to load the matched files. |
-    | `pattern` | `string` | `"xgboost_model.joblib"` |  | Glob pattern. Auto-derived from load.kind when empty. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `feature` | Source feature | `string` | `"xgboost"` |  | Feature name whose output to consume. |
+    | `run_id` | Source run | `string` \| `None` | `null` |  | Specific run ID, or None for latest finished run. |
+    | `execution_id` | Execution attempt ID | `string` \| `None` | `null` |  | ULID of the attempt that produced this result. It identifies the attempt, and run_id identifies the content. |
+    | `cache_hit` | Served from cache | `boolean` | `false` |  | Whether the producing run was fully served from cache. |
+    | `failed_entries` | Entries that failed | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
+    | `entries_written` | Number of entries written | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
+    | `load` | File loading settings | `JoblibLoadSpec` | _constructed_ |  | How to load the matched files. |
+    | `pattern` | File name pattern | `string` | `"xgboost_model.joblib"` |  | Glob pattern. Auto-derived from load.kind when empty. |
 
 ## Media
 
@@ -2629,14 +2629,14 @@ Generate egocentric (animal-centered) video crops.
 
 ??? note "`PoseConfig`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `pose_n` | `integer` | `7` |  | Total number of pose keypoints per individual, before any subset selection by pose_indices. |
-    | `pose_indices` | list of `integer` \| `None` | `null` |  | The keypoints to use, each the number in its column name. Unset uses the numbers 0 to pose_n - 1. |
-    | `x_prefix` | `string` | `"poseX"` |  | Column name prefix for a keypoint's X coordinate, followed by its index. |
-    | `y_prefix` | `string` | `"poseY"` |  | Column name prefix for a keypoint's Y coordinate, followed by its index. |
-    | `confidence_prefix` | `string` | `"poseP"` |  | Column name prefix for a keypoint's confidence score, followed by its index. |
-    | `keypoint_names` | list of `string` \| `None` | `null` |  | Human-readable name of each keypoint, listed by column number. Its length must equal pose_n when set. Unset, a feature that needs names generates them (kp0, kp1, ...). |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `pose_n` | Number of keypoints | `integer` | `7` |  | Total number of pose keypoints per individual, before any subset selection by pose_indices. |
+    | `pose_indices` | Keypoint indices to use | list of `integer` \| `None` | `null` |  | The keypoints to use, each the number in its column name. Unset uses the numbers 0 to pose_n - 1. |
+    | `x_prefix` | Prefix of X columns | `string` | `"poseX"` |  | Column name prefix for a keypoint's X coordinate, followed by its index. |
+    | `y_prefix` | Prefix of Y columns | `string` | `"poseY"` |  | Column name prefix for a keypoint's Y coordinate, followed by its index. |
+    | `confidence_prefix` | Prefix of confidence columns | `string` | `"poseP"` |  | Column name prefix for a keypoint's confidence score, followed by its index. |
+    | `keypoint_names` | Keypoint names | list of `string` \| `None` | `null` |  | Human-readable name of each keypoint, listed by column number. Its length must equal pose_n when set. Unset, a feature that needs names generates them (kp0, kp1, ...). |
 
 ### `interaction-crop-pipeline`
 
@@ -2671,14 +2671,14 @@ Generate egocentric crop videos for detected interaction segments.
 
 ??? note "`PoseConfig`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `pose_n` | `integer` | `7` |  | Total number of pose keypoints per individual, before any subset selection by pose_indices. |
-    | `pose_indices` | list of `integer` \| `None` | `null` |  | The keypoints to use, each the number in its column name. Unset uses the numbers 0 to pose_n - 1. |
-    | `x_prefix` | `string` | `"poseX"` |  | Column name prefix for a keypoint's X coordinate, followed by its index. |
-    | `y_prefix` | `string` | `"poseY"` |  | Column name prefix for a keypoint's Y coordinate, followed by its index. |
-    | `confidence_prefix` | `string` | `"poseP"` |  | Column name prefix for a keypoint's confidence score, followed by its index. |
-    | `keypoint_names` | list of `string` \| `None` | `null` |  | Human-readable name of each keypoint, listed by column number. Its length must equal pose_n when set. Unset, a feature that needs names generates them (kp0, kp1, ...). |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `pose_n` | Number of keypoints | `integer` | `7` |  | Total number of pose keypoints per individual, before any subset selection by pose_indices. |
+    | `pose_indices` | Keypoint indices to use | list of `integer` \| `None` | `null` |  | The keypoints to use, each the number in its column name. Unset uses the numbers 0 to pose_n - 1. |
+    | `x_prefix` | Prefix of X columns | `string` | `"poseX"` |  | Column name prefix for a keypoint's X coordinate, followed by its index. |
+    | `y_prefix` | Prefix of Y columns | `string` | `"poseY"` |  | Column name prefix for a keypoint's Y coordinate, followed by its index. |
+    | `confidence_prefix` | Prefix of confidence columns | `string` | `"poseP"` |  | Column name prefix for a keypoint's confidence score, followed by its index. |
+    | `keypoint_names` | Keypoint names | list of `string` \| `None` | `null` |  | Human-readable name of each keypoint, listed by column number. Its length must equal pose_n when set. Unset, a feature that needs names generates them (kp0, kp1, ...). |
 
 ### `overlay`
 
@@ -2704,22 +2704,22 @@ Render one annotated video per sequence, from tracks and drawn labels.
 
 ??? note "`GroundTruthLabelsSource`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `kind` | `string` | `"behavior"` | min length `1` | Which labels/<kind> subdirectory the ground-truth labels resolve to, through labels/<kind>/index.csv. Defaults to behavior. |
-    | `remap` | `object` \| `None` | `null` |  | Maps a class id of the label file to the id every reader sees, as {file_id: id}. |
-    | `mask` | list of `integer` \| `None` | `null` |  | Class ids whose frames are unlabeled, so no step trains on or scores them. |
-    | `behavior` | `string` \| `None` | `null` |  | The behavior of a multi_label_v1 file to read as 1, 0 or unlabeled. |
-    | `revisions` | list of `LabelRevisionRef` \| `None` | `null` |  | Revisions of the behavior label series to read in place of labels/<kind>, by scoring key. Each is read at its own revision, else at the revision the plan records for its key, else the latest one indexed. Needs a feature that declares the behavior root. |
-    | `categories` | list of `integer` \| `None` | `null` |  | The interval categories of the revisions that the reader learns, by API id. Unset reads every interval category. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `kind` | Label kind | `string` | `"behavior"` | min length `1` | Which labels/<kind> subdirectory the ground-truth labels resolve to, through labels/<kind>/index.csv. Defaults to behavior. |
+    | `remap` | Class ID replacements | `object` \| `None` | `null` |  | Maps a class id of the label file to the id every reader sees, as {file_id: id}. |
+    | `mask` | Classes treated as unlabeled | list of `integer` \| `None` | `null` |  | Class ids whose frames are unlabeled, so no step trains on or scores them. |
+    | `behavior` | Behavior to read | `string` \| `None` | `null` |  | The behavior of a multi_label_v1 file to read as 1, 0 or unlabeled. |
+    | `revisions` | Label revisions to read | list of `LabelRevisionRef` \| `None` | `null` |  | Revisions of the behavior label series to read in place of labels/<kind>, by scoring key. Each is read at its own revision, else at the revision the plan records for its key, else the latest one indexed. Needs a feature that declares the behavior root. |
+    | `categories` | Interval categories to read | list of `integer` \| `None` | `null` |  | The interval categories of the revisions that the reader learns, by API id. Unset reads every interval category. |
 
 ??? note "`LabelRevisionRef`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `key` | `string` | _required_ |  | The revision's key in its label series. |
-    | `origin_uuid` | `string` | `""` |  | The manifest uuid of the dataset the revision was saved in. Needed only when two datasets' revisions share a key; empty matches the one that has it. |
-    | `revision` | `integer` \| `None` | `null` |  | Which revision to read. Left unset, the latest one indexed when the run is named. The number selects and is recorded; only the content it resolves to enters the run identifier. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `key` | Key to read | `string` | _required_ |  | The revision's key in its label series. |
+    | `origin_uuid` | Source dataset identifier | `string` | `""` |  | The manifest uuid of the dataset the revision was saved in. Needed only when two datasets' revisions share a key; empty matches the one that has it. |
+    | `revision` | Revision number | `integer` \| `None` | `null` |  | Which revision to read. Left unset, the latest one indexed when the run is named. The number selects and is recorded; only the content it resolves to enters the run identifier. |
 
 ## Tag
 
@@ -2738,9 +2738,9 @@ Attach per-id label fields from labels/<label_kind> to each frame.
 
 ??? note "`LabelsSource`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `kind` | `string` | _required_ |  | Which labels/<kind> subdirectory this dependency resolves to. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `kind` | Label kind | `string` | _required_ |  | Which labels/<kind> subdirectory this dependency resolves to. |
 
 ### `sequence-tag-columns`
 
@@ -2748,7 +2748,7 @@ Version `0.2` &middot; `mosaic.behavior.feature_library.sequence_tag_columns.Seq
 
 Attach the sequence tags that ``fields`` names to each row of the input.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `fields` | list of `string` | _constructed_ |  | The sequence tags to attach as columns, at least one. Each names a sequence tag of the dataset's tag table. |
-| `field_renames` | `object` \| `None` | `null` |  | A mapping from a sequence tag's name to its output column name. Unset, every column keeps its tag's name. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `fields` | Fields to add as columns | list of `string` | _constructed_ |  | The sequence tags to attach as columns, at least one. Each names a sequence tag of the dataset's tag table. |
+| `field_renames` | New column names | `object` \| `None` | `null` |  | A mapping from a sequence tag's name to its output column name. Unset, every column keeps its tag's name. |

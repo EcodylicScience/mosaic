@@ -98,41 +98,77 @@ class BorisPandasPickleParams(LabelConvertParams):
     excluded from identity.
     """
 
-    fps: Annotated[float | None, Declared(FPS_DESCRIPTION)] = None
+    fps: Annotated[
+        float | None, Declared(FPS_DESCRIPTION, descriptive_name="Frame rate")
+    ] = None
     subject_id_map: Annotated[
-        dict[str, int] | None, Declared(SUBJECT_ID_MAP_DESCRIPTION)
+        dict[str, int] | None,
+        Declared(
+            SUBJECT_ID_MAP_DESCRIPTION, descriptive_name="Numeric ID of each subject"
+        ),
     ] = None
     pair_behaviors: Annotated[
-        list[str] | None, Declared(PAIR_BEHAVIORS_DESCRIPTION)
+        list[str] | None,
+        Declared(
+            PAIR_BEHAVIORS_DESCRIPTION,
+            descriptive_name="Behaviors with two individuals",
+        ),
     ] = None
-    background_label: Annotated[str, Declared(BACKGROUND_LABEL_DESCRIPTION)] = "none"
+    background_label: Annotated[
+        str,
+        Declared(
+            BACKGROUND_LABEL_DESCRIPTION, descriptive_name="Label for no behavior"
+        ),
+    ] = "none"
     no_focal_subject_name: Annotated[
-        str, Declared(NO_FOCAL_SUBJECT_NAME_DESCRIPTION)
+        str,
+        Declared(
+            NO_FOCAL_SUBJECT_NAME_DESCRIPTION,
+            descriptive_name="Name for no focal subject",
+        ),
     ] = NO_FOCAL_SUBJECT
     include_point_events: Annotated[
-        bool, Declared(INCLUDE_POINT_EVENTS_DESCRIPTION)
+        bool,
+        Declared(
+            INCLUDE_POINT_EVENTS_DESCRIPTION, descriptive_name="Include point events"
+        ),
     ] = True
-    observation_col: Annotated[str, Declared(OBSERVATION_COL_DESCRIPTION)] = (
-        BORIS_COLUMNS.observation
-    )
-    subject_col: Annotated[str, Declared(SUBJECT_COL_DESCRIPTION)] = (
-        BORIS_COLUMNS.subject
-    )
-    behavior_col: Annotated[str, Declared(BEHAVIOR_COL_DESCRIPTION)] = (
-        BORIS_COLUMNS.behavior
-    )
-    start_col: Annotated[str, Declared(START_COL_DESCRIPTION)] = BORIS_COLUMNS.start
-    stop_col: Annotated[str, Declared(STOP_COL_DESCRIPTION)] = BORIS_COLUMNS.stop
-    behavior_type_col: Annotated[str, Declared(BEHAVIOR_TYPE_COL_DESCRIPTION)] = (
-        BORIS_COLUMNS.behavior_type
-    )
-    fps_col: Annotated[str, Declared(FPS_COL_DESCRIPTION)] = "FPS"
+    observation_col: Annotated[
+        str,
+        Declared(OBSERVATION_COL_DESCRIPTION, descriptive_name="Observation column"),
+    ] = BORIS_COLUMNS.observation
+    subject_col: Annotated[
+        str, Declared(SUBJECT_COL_DESCRIPTION, descriptive_name="Subject column")
+    ] = BORIS_COLUMNS.subject
+    behavior_col: Annotated[
+        str, Declared(BEHAVIOR_COL_DESCRIPTION, descriptive_name="Behavior column")
+    ] = BORIS_COLUMNS.behavior
+    start_col: Annotated[
+        str, Declared(START_COL_DESCRIPTION, descriptive_name="Start time column")
+    ] = BORIS_COLUMNS.start
+    stop_col: Annotated[
+        str, Declared(STOP_COL_DESCRIPTION, descriptive_name="Stop time column")
+    ] = BORIS_COLUMNS.stop
+    behavior_type_col: Annotated[
+        str,
+        Declared(
+            BEHAVIOR_TYPE_COL_DESCRIPTION, descriptive_name="Behavior type column"
+        ),
+    ] = BORIS_COLUMNS.behavior_type
+    fps_col: Annotated[
+        str, Declared(FPS_COL_DESCRIPTION, descriptive_name="Frame rate column")
+    ] = "FPS"
     category_col: Annotated[
-        str, Declared(CATEGORY_COL_DESCRIPTION, unwired=CATEGORY_COL_UNWIRED)
+        str,
+        Declared(
+            CATEGORY_COL_DESCRIPTION,
+            unwired=CATEGORY_COL_UNWIRED,
+            descriptive_name="Behavioral category column",
+        ),
     ] = "Behavioral category"
-    modifiers_col: Annotated[str, Declared(MODIFIERS_COL_DESCRIPTION)] = (
-        BORIS_COLUMNS.modifiers
-    )
+    modifiers_col: Annotated[
+        str, Declared(MODIFIERS_COL_DESCRIPTION, descriptive_name="Modifiers column")
+    ] = BORIS_COLUMNS.modifiers
 
 
 class BorisPandasPickleConverter(ClockedLabelConverter[BorisPandasPickleParams]):

@@ -62,7 +62,10 @@ class SyntheticParams(TrackConvertParams):
     Every other parameter of the simulation is in the file.
     """
 
-    relabel_after_gap: Annotated[bool, Declared(_RELABEL_DESCRIPTION)] = False
+    relabel_after_gap: Annotated[
+        bool,
+        Declared(_RELABEL_DESCRIPTION, descriptive_name="Assign new ID after gaps"),
+    ] = False
 
 
 def _table(

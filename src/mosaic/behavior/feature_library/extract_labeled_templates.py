@@ -331,23 +331,46 @@ class ExtractLabeledTemplates:
         _require: ClassVar[InputRequire] = "nonempty"
 
     class Params(Params):
-        labels: Annotated[GroundTruthLabelsSource, Declared(_LABELS_DESCRIPTION)]
+        labels: Annotated[
+            GroundTruthLabelsSource,
+            Declared(_LABELS_DESCRIPTION, descriptive_name="Labels to use"),
+        ]
         strategy: Annotated[
-            Literal["random", "farthest_first"], Declared(_STRATEGY_DESCRIPTION)
+            Literal["random", "farthest_first"],
+            Declared(
+                _STRATEGY_DESCRIPTION, descriptive_name="Template selection method"
+            ),
         ] = "random"
         n_per_class: Annotated[
-            int | Mapping[int, int | None] | None, Declared(_N_PER_CLASS_DESCRIPTION)
+            int | Mapping[int, int | None] | None,
+            Declared(
+                _N_PER_CLASS_DESCRIPTION,
+                descriptive_name="Number of templates per class",
+            ),
         ] = None
-        n_total: Annotated[int | None, Declared(_N_TOTAL_DESCRIPTION)] = None
-        pool: Annotated[PoolConfig, Declared(_POOL_DESCRIPTION)] = Field(
-            default_factory=PoolConfig
-        )
-        test_fraction: Annotated[float, Declared(_TEST_FRACTION_DESCRIPTION)] = Field(
-            default=0.2, ge=0.0, le=1.0
-        )
-        random_state: Annotated[int, Declared(_RANDOM_STATE_DESCRIPTION)] = 42
+        n_total: Annotated[
+            int | None,
+            Declared(
+                _N_TOTAL_DESCRIPTION, descriptive_name="Total number of templates"
+            ),
+        ] = None
+        pool: Annotated[
+            PoolConfig,
+            Declared(_POOL_DESCRIPTION, descriptive_name="Candidate pool settings"),
+        ] = Field(default_factory=PoolConfig)
+        test_fraction: Annotated[
+            float,
+            Declared(
+                _TEST_FRACTION_DESCRIPTION,
+                descriptive_name="Fraction held out for testing",
+            ),
+        ] = Field(default=0.2, ge=0.0, le=1.0)
+        random_state: Annotated[
+            int, Declared(_RANDOM_STATE_DESCRIPTION, descriptive_name="Random seed")
+        ] = 42
         columns: Annotated[
-            PayloadColumnNames | None, Declared(PAYLOAD_COLUMNS_DESCRIPTION)
+            PayloadColumnNames | None,
+            Declared(PAYLOAD_COLUMNS_DESCRIPTION, descriptive_name="Columns to use"),
         ] = None
 
         @field_validator("n_per_class", mode="before")

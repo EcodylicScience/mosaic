@@ -429,49 +429,105 @@ class VisualNetwork:
 
     class Params(Params):
         head_index: Annotated[
-            int, Field(ge=0), Declared(_HEAD_INDEX_DESCRIPTION, keypoint="index")
+            int,
+            Field(ge=0),
+            Declared(
+                _HEAD_INDEX_DESCRIPTION,
+                keypoint="index",
+                descriptive_name="Head keypoint index",
+            ),
         ] = 0
         tail_index: Annotated[
-            int, Field(ge=-1), Declared(_TAIL_INDEX_DESCRIPTION, keypoint="index")
+            int,
+            Field(ge=-1),
+            Declared(
+                _TAIL_INDEX_DESCRIPTION,
+                keypoint="index",
+                descriptive_name="Tail keypoint index",
+            ),
         ] = -1
         left_eye_index: Annotated[
             int | None,
             Field(ge=0),
-            Declared(_LEFT_EYE_INDEX_DESCRIPTION, keypoint="index"),
+            Declared(
+                _LEFT_EYE_INDEX_DESCRIPTION,
+                keypoint="index",
+                descriptive_name="Left eye keypoint index",
+            ),
         ] = None
         right_eye_index: Annotated[
             int | None,
             Field(ge=0),
-            Declared(_RIGHT_EYE_INDEX_DESCRIPTION, keypoint="index"),
+            Declared(
+                _RIGHT_EYE_INDEX_DESCRIPTION,
+                keypoint="index",
+                descriptive_name="Right eye keypoint index",
+            ),
         ] = None
         outline_indices: Annotated[
             list[Annotated[int, Field(ge=0)]] | None,
             Field(min_length=2),
-            Declared(_OUTLINE_INDICES_DESCRIPTION, keypoint="index"),
+            Declared(
+                _OUTLINE_INDICES_DESCRIPTION,
+                keypoint="index",
+                descriptive_name="Body outline keypoint indices",
+            ),
         ] = None
         heading_source: Annotated[
-            HeadingSource, Declared(_HEADING_SOURCE_DESCRIPTION)
+            HeadingSource,
+            Declared(_HEADING_SOURCE_DESCRIPTION, descriptive_name="Source of heading"),
         ] = "ANGLE"
         heading_back_index: Annotated[
             int,
             Field(ge=0),
-            Declared(_HEADING_BACK_INDEX_DESCRIPTION, keypoint="index"),
+            Declared(
+                _HEADING_BACK_INDEX_DESCRIPTION,
+                keypoint="index",
+                descriptive_name="Rear heading keypoint index",
+            ),
         ] = 2
-        n_rays: Annotated[int, Field(ge=8), Declared(_N_RAYS_DESCRIPTION)] = 1000
+        n_rays: Annotated[
+            int,
+            Field(ge=8),
+            Declared(_N_RAYS_DESCRIPTION, descriptive_name="Number of rays per eye"),
+        ] = 1000
         blind_angle_deg: Annotated[
             float,
             Field(ge=0.0, le=360.0),
-            Declared(_BLIND_ANGLE_DESCRIPTION, unit="deg"),
+            Declared(
+                _BLIND_ANGLE_DESCRIPTION,
+                unit="deg",
+                descriptive_name="Blind angle behind individual",
+            ),
         ] = 25.0
         binocular_overlap_deg: Annotated[
             float,
             Field(ge=0.0, le=180.0),
-            Declared(_BINOCULAR_OVERLAP_DESCRIPTION, unit="deg"),
+            Declared(
+                _BINOCULAR_OVERLAP_DESCRIPTION,
+                unit="deg",
+                descriptive_name="Binocular overlap per eye",
+            ),
         ] = 12.5
-        min_rays: Annotated[int, Field(ge=1), Declared(_MIN_RAYS_DESCRIPTION)] = 1
-        include_hidden: Annotated[bool, Declared(_INCLUDE_HIDDEN_DESCRIPTION)] = False
-        x_prefix: Annotated[str, Declared(_X_PREFIX_DESCRIPTION)] = "poseX"
-        y_prefix: Annotated[str, Declared(_Y_PREFIX_DESCRIPTION)] = "poseY"
+        min_rays: Annotated[
+            int,
+            Field(ge=1),
+            Declared(
+                _MIN_RAYS_DESCRIPTION, descriptive_name="Minimum rays for visibility"
+            ),
+        ] = 1
+        include_hidden: Annotated[
+            bool,
+            Declared(
+                _INCLUDE_HIDDEN_DESCRIPTION, descriptive_name="Include hidden pairs"
+            ),
+        ] = False
+        x_prefix: Annotated[
+            str, Declared(_X_PREFIX_DESCRIPTION, descriptive_name="Prefix of X columns")
+        ] = "poseX"
+        y_prefix: Annotated[
+            str, Declared(_Y_PREFIX_DESCRIPTION, descriptive_name="Prefix of Y columns")
+        ] = "poseY"
 
         @model_validator(mode="after")
         def _check_eyes(self) -> Self:

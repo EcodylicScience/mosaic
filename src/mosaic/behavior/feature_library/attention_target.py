@@ -129,7 +129,10 @@ class AttentionTarget:
 
     class Params(Params):
         id_group_map: Annotated[
-            dict[str, str] | None, Declared(_ID_GROUP_MAP_DESCRIPTION)
+            dict[str, str] | None,
+            Declared(
+                _ID_GROUP_MAP_DESCRIPTION, descriptive_name="Group of each individual"
+            ),
         ] = None
 
     def __init__(

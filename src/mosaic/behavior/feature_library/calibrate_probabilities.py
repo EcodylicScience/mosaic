@@ -340,14 +340,24 @@ class CalibrateProbabilitiesFeature:
             return self
 
     class Params(Params):
-        labels: Annotated[GroundTruthLabelsSource, Declared(_LABELS_DESCRIPTION)] = (
-            Field(default_factory=GroundTruthLabelsSource)
-        )
+        labels: Annotated[
+            GroundTruthLabelsSource,
+            Declared(_LABELS_DESCRIPTION, descriptive_name="Labels to use"),
+        ] = Field(default_factory=GroundTruthLabelsSource)
         method: Annotated[
-            Literal["platt", "isotonic"], Declared(_METHOD_DESCRIPTION)
+            Literal["platt", "isotonic"],
+            Declared(_METHOD_DESCRIPTION, descriptive_name="Calibration method"),
         ] = "platt"
-        normalize: Annotated[bool, Declared(_NORMALIZE_DESCRIPTION)] = True
-        default_class: Annotated[int, Declared(_DEFAULT_CLASS_DESCRIPTION)]
+        normalize: Annotated[
+            bool,
+            Declared(
+                _NORMALIZE_DESCRIPTION,
+                descriptive_name="Rescale probabilities to sum 1",
+            ),
+        ] = True
+        default_class: Annotated[
+            int, Declared(_DEFAULT_CLASS_DESCRIPTION, descriptive_name="Fallback class")
+        ]
 
     def __init__(
         self,

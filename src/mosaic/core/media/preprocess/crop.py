@@ -58,14 +58,28 @@ class CropStep(MediaStep):
     moves_pixels: ClassVar[bool] = True
     appearance: ClassVar[bool] = False
 
-    step: Annotated[Literal["crop"], Declared(STEP_DESCRIPTION)] = "crop"
-    x: Annotated[int, Field(ge=0), Declared(_X_DESCRIPTION, unit="px")]
-    y: Annotated[int, Field(ge=0), Declared(_Y_DESCRIPTION, unit="px")]
+    step: Annotated[
+        Literal["crop"], Declared(STEP_DESCRIPTION, descriptive_name="Step type")
+    ] = "crop"
+    x: Annotated[
+        int,
+        Field(ge=0),
+        Declared(_X_DESCRIPTION, unit="px", descriptive_name="Left edge"),
+    ]
+    y: Annotated[
+        int,
+        Field(ge=0),
+        Declared(_Y_DESCRIPTION, unit="px", descriptive_name="Top edge"),
+    ]
     width: Annotated[
-        int, Field(ge=MIN_CROP_SIDE), Declared(_WIDTH_DESCRIPTION, unit="px")
+        int,
+        Field(ge=MIN_CROP_SIDE),
+        Declared(_WIDTH_DESCRIPTION, unit="px", descriptive_name="Crop width"),
     ]
     height: Annotated[
-        int, Field(ge=MIN_CROP_SIDE), Declared(_HEIGHT_DESCRIPTION, unit="px")
+        int,
+        Field(ge=MIN_CROP_SIDE),
+        Declared(_HEIGHT_DESCRIPTION, unit="px", descriptive_name="Crop height"),
     ]
 
     @field_validator("width", "height")

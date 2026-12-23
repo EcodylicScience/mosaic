@@ -337,13 +337,33 @@ class PairWorld:
     class Params(Params):
         """Pair-world parameters."""
 
-        front: Annotated[KeypointRef, Declared(_FRONT_DESCRIPTION, keypoint="either")]
-        rear: Annotated[KeypointRef, Declared(_REAR_DESCRIPTION, keypoint="either")]
+        front: Annotated[
+            KeypointRef,
+            Declared(
+                _FRONT_DESCRIPTION, keypoint="either", descriptive_name="Front keypoint"
+            ),
+        ]
+        rear: Annotated[
+            KeypointRef,
+            Declared(
+                _REAR_DESCRIPTION, keypoint="either", descriptive_name="Rear keypoint"
+            ),
+        ]
         position: Annotated[
-            KeypointRef | None, Declared(_POSITION_DESCRIPTION, keypoint="either")
+            KeypointRef | None,
+            Declared(
+                _POSITION_DESCRIPTION,
+                keypoint="either",
+                descriptive_name="Position keypoint",
+            ),
         ] = None
         keypoint_names: Annotated[
-            list[str] | None, Declared(_KEYPOINT_NAMES_DESCRIPTION, keypoint="name")
+            list[str] | None,
+            Declared(
+                _KEYPOINT_NAMES_DESCRIPTION,
+                keypoint="name",
+                descriptive_name="Keypoint names",
+            ),
         ] = None
 
         @model_validator(mode="after")

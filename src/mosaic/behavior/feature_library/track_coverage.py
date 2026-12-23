@@ -113,11 +113,20 @@ _GAP_THRESHOLDS_DESCRIPTION = (
 class PresenceRule(DeclaredModel):
     """One presence rule: its name, the columns it reads and how it combines them."""
 
-    name: Annotated[str, Field(pattern=_RULE_NAME_PATTERN), Declared(_NAME_DESCRIPTION)]
-    columns: Annotated[
-        list[str], Field(min_length=1), Declared(_RULE_COLUMNS_DESCRIPTION)
+    name: Annotated[
+        str,
+        Field(pattern=_RULE_NAME_PATTERN),
+        Declared(_NAME_DESCRIPTION, descriptive_name="Name in the output"),
     ]
-    mode: Annotated[Literal["all", "any"], Declared(_MODE_DESCRIPTION)]
+    columns: Annotated[
+        list[str],
+        Field(min_length=1),
+        Declared(_RULE_COLUMNS_DESCRIPTION, descriptive_name="Columns to use"),
+    ]
+    mode: Annotated[
+        Literal["all", "any"],
+        Declared(_MODE_DESCRIPTION, descriptive_name="Rule for combining columns"),
+    ]
 
 
 def _default_rules() -> list[PresenceRule]:
@@ -213,17 +222,28 @@ class TrackCoverage:
 
     class Params(Params):
         rules: Annotated[
-            list[PresenceRule], Field(min_length=1), Declared(_RULES_DESCRIPTION)
+            list[PresenceRule],
+            Field(min_length=1),
+            Declared(_RULES_DESCRIPTION, descriptive_name="Presence rules"),
         ] = Field(default_factory=_default_rules)
         gap_quantiles: Annotated[
             list[Annotated[float, Field(ge=0, le=1)]],
-            Declared(_GAP_QUANTILES_DESCRIPTION),
+            Declared(
+                _GAP_QUANTILES_DESCRIPTION, descriptive_name="Gap length quantiles"
+            ),
         ] = Field(default_factory=list)
         quantile_method: Annotated[
-            QuantileMethod, Declared(_QUANTILE_METHOD_DESCRIPTION)
+            QuantileMethod,
+            Declared(
+                _QUANTILE_METHOD_DESCRIPTION,
+                descriptive_name="Quantile calculation method",
+            ),
         ] = "linear"
         gap_thresholds: Annotated[
-            list[Annotated[int, Field(ge=0)]], Declared(_GAP_THRESHOLDS_DESCRIPTION)
+            list[Annotated[int, Field(ge=0)]],
+            Declared(
+                _GAP_THRESHOLDS_DESCRIPTION, descriptive_name="Gap length thresholds"
+            ),
         ] = Field(default_factory=list)
 
         @field_validator("rules", check_fields=False)

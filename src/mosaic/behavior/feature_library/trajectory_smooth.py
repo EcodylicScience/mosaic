@@ -364,32 +364,79 @@ class TrajectorySmooth:
 
     class Params(Params):
         speed_threshold: Annotated[
-            float | None, Declared(_SPEED_THRESHOLD_DESCRIPTION, unit="units/s")
+            float | None,
+            Declared(
+                _SPEED_THRESHOLD_DESCRIPTION,
+                unit="units/s",
+                descriptive_name="Maximum plausible speed",
+            ),
         ] = None
         interpolate_centroid: Annotated[
-            bool, Declared(_INTERPOLATE_CENTROID_DESCRIPTION)
+            bool,
+            Declared(
+                _INTERPOLATE_CENTROID_DESCRIPTION,
+                descriptive_name="Interpolate bad centroid positions",
+            ),
         ] = True
-        interpolate_pose: Annotated[bool, Declared(_INTERPOLATE_POSE_DESCRIPTION)] = (
-            False
-        )
+        interpolate_pose: Annotated[
+            bool,
+            Declared(
+                _INTERPOLATE_POSE_DESCRIPTION,
+                descriptive_name="Interpolate bad keypoint positions",
+            ),
+        ] = False
         expand_frames: Annotated[
-            int, Declared(_EXPAND_FRAMES_DESCRIPTION, unit="frames")
+            int,
+            Declared(
+                _EXPAND_FRAMES_DESCRIPTION,
+                unit="frames",
+                descriptive_name="Rows flagged on each side",
+            ),
         ] = 2
         savgol_window: Annotated[
-            int | None, Declared(_SAVGOL_WINDOW_DESCRIPTION, unit="frames")
+            int | None,
+            Declared(
+                _SAVGOL_WINDOW_DESCRIPTION,
+                unit="frames",
+                descriptive_name="Savitzky-Golay window length",
+            ),
         ] = None
-        savgol_polyorder: Annotated[int, Declared(_SAVGOL_POLYORDER_DESCRIPTION)] = 2
+        savgol_polyorder: Annotated[
+            int,
+            Declared(
+                _SAVGOL_POLYORDER_DESCRIPTION, descriptive_name="Polynomial order"
+            ),
+        ] = 2
         long_run_frames: Annotated[
-            int, Declared(_LONG_RUN_FRAMES_DESCRIPTION, unit="frames")
+            int,
+            Declared(
+                _LONG_RUN_FRAMES_DESCRIPTION,
+                unit="frames",
+                descriptive_name="Long interpolation threshold",
+            ),
         ] = 30
         angle_columns: Annotated[
-            tuple[str, ...], Declared(_ANGLE_COLUMNS_DESCRIPTION, unit="rad")
+            tuple[str, ...],
+            Declared(
+                _ANGLE_COLUMNS_DESCRIPTION,
+                unit="rad",
+                descriptive_name="Angle columns to smooth",
+            ),
         ] = ()
         position_columns: Annotated[
-            tuple[str, str] | None, Declared(_POSITION_COLUMNS_DESCRIPTION)
+            tuple[str, str] | None,
+            Declared(
+                _POSITION_COLUMNS_DESCRIPTION,
+                descriptive_name="X and Y position columns",
+            ),
         ] = None
         median_window: Annotated[
-            int | None, Declared(_MEDIAN_WINDOW_DESCRIPTION, unit="frames")
+            int | None,
+            Declared(
+                _MEDIAN_WINDOW_DESCRIPTION,
+                unit="frames",
+                descriptive_name="Median filter window length",
+            ),
         ] = None
 
         @model_validator(mode="after")

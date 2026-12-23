@@ -143,18 +143,50 @@ type Float64Array = npt.NDArray[np.float64]
 class WaveletParams(Params):
     """The band, wavelet, floor and input-column params of a wavelet feature."""
 
-    f_min: Annotated[float, Field(gt=0), Declared(_F_MIN_DESCRIPTION, unit="Hz")] = 0.2
-    f_max: Annotated[float, Field(gt=0), Declared(_F_MAX_DESCRIPTION, unit="Hz")] = 5.0
-    n_freq: Annotated[int, Field(gt=0), Declared(_N_FREQ_DESCRIPTION)] = 25
-    wavelet: Annotated[str, Declared(_WAVELET_DESCRIPTION)] = _DEFAULT_WAVELET
-    log_floor: Annotated[float, Declared(_LOG_FLOOR_DESCRIPTION)] = -3.0
-    pc_prefix: Annotated[str, Declared(_PC_PREFIX_DESCRIPTION)] = "PC"
-    cols: Annotated[list[str] | None, Declared(_COLS_DESCRIPTION)] = None
-    method: Annotated[WaveletMethod, Declared(_METHOD_DESCRIPTION)] = "pywt"
-    omega0: Annotated[
-        Annotated[float, Field(gt=0)] | None, Declared(_OMEGA0_DESCRIPTION)
+    f_min: Annotated[
+        float,
+        Field(gt=0),
+        Declared(_F_MIN_DESCRIPTION, unit="Hz", descriptive_name="Minimum frequency"),
+    ] = 0.2
+    f_max: Annotated[
+        float,
+        Field(gt=0),
+        Declared(_F_MAX_DESCRIPTION, unit="Hz", descriptive_name="Maximum frequency"),
+    ] = 5.0
+    n_freq: Annotated[
+        int,
+        Field(gt=0),
+        Declared(_N_FREQ_DESCRIPTION, descriptive_name="Number of frequency bins"),
+    ] = 25
+    wavelet: Annotated[
+        str, Declared(_WAVELET_DESCRIPTION, descriptive_name="PyWavelets wavelet name")
+    ] = _DEFAULT_WAVELET
+    log_floor: Annotated[
+        float, Declared(_LOG_FLOOR_DESCRIPTION, descriptive_name="Minimum log value")
+    ] = -3.0
+    pc_prefix: Annotated[
+        str,
+        Declared(
+            _PC_PREFIX_DESCRIPTION,
+            descriptive_name="Prefix of principal component columns",
+        ),
+    ] = "PC"
+    cols: Annotated[
+        list[str] | None, Declared(_COLS_DESCRIPTION, descriptive_name="Columns to use")
     ] = None
-    edge: Annotated[WaveletEdge, Declared(_EDGE_DESCRIPTION)] = "zero"
+    method: Annotated[
+        WaveletMethod,
+        Declared(_METHOD_DESCRIPTION, descriptive_name="Wavelet transform method"),
+    ] = "pywt"
+    omega0: Annotated[
+        Annotated[float, Field(gt=0)] | None,
+        Declared(
+            _OMEGA0_DESCRIPTION, descriptive_name="Morlet central angular frequency"
+        ),
+    ] = None
+    edge: Annotated[
+        WaveletEdge, Declared(_EDGE_DESCRIPTION, descriptive_name="Edge padding method")
+    ] = "zero"
 
     @model_validator(mode="after")
     def _method_fits_its_params(self) -> Self:

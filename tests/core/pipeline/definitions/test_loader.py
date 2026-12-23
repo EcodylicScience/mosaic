@@ -597,11 +597,30 @@ def _label_inherited_fields(
     label_field(monkeypatch, SamplingConfig, "smooth_win", window)
 
 
+def _without_label_keys(value: JsonValue) -> JsonValue:
+    """Return *value* without the ``descriptive_name`` of any record.
+
+    A recorded default is data, and keeps its keys.
+    """
+    if isinstance(value, list):
+        return [_without_label_keys(item) for item in value]
+    if isinstance(value, dict):
+        return {
+            key: item if key == "default" else _without_label_keys(item)
+            for key, item in value.items()
+            if key != "descriptive_name"
+        }
+    return value
+
+
 def _stored_without_labels(dataset: Dataset) -> tuple[Path, dict[str, JsonValue]]:
+    """Rewrite the stored sidecar as one written while the toolkit had no labels."""
     path = _version_file(dataset, MINIMAL_NAME, INHERITING_SOURCE, "json")
-    assert b"descriptive_name" not in path.read_bytes()
     stored = JSON_OBJECT.validate_json(path.read_bytes())
-    assert stored["format_version"] == 1
+    stored["params"] = _without_label_keys(stored["params"])
+    stored["format_version"] = 1
+    _store(path, stored)
+    assert b"descriptive_name" not in path.read_bytes()
     return path, stored
 
 

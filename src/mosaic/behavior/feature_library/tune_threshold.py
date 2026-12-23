@@ -531,27 +531,64 @@ class TuneThresholdFeature:
             return self
 
     class Params(Params):
-        labels: Annotated[GroundTruthLabelsSource, Declared(_LABELS_DESCRIPTION)] = (
-            Field(default_factory=GroundTruthLabelsSource)
-        )
-        classes: Annotated[list[int] | None, Declared(_CLASSES_DESCRIPTION)] = None
+        labels: Annotated[
+            GroundTruthLabelsSource,
+            Declared(_LABELS_DESCRIPTION, descriptive_name="Labels to use"),
+        ] = Field(default_factory=GroundTruthLabelsSource)
+        classes: Annotated[
+            list[int] | None,
+            Declared(_CLASSES_DESCRIPTION, descriptive_name="Classes to include"),
+        ] = None
         metric: Annotated[
-            Literal["macro_f1", "pooled_f1"], Declared(_METRIC_DESCRIPTION)
+            Literal["macro_f1", "pooled_f1"],
+            Declared(_METRIC_DESCRIPTION, descriptive_name="Score to maximize"),
         ] = "macro_f1"
         average_over: Annotated[
-            list[int] | None, Declared(_AVERAGE_OVER_DESCRIPTION)
+            list[int] | None,
+            Declared(
+                _AVERAGE_OVER_DESCRIPTION,
+                descriptive_name="Classes averaged in macro F1",
+            ),
         ] = None
-        grid: Annotated[list[float], Declared(_GRID_DESCRIPTION)] = Field(
-            default_factory=lambda: list(DEFAULT_GRID)
-        )
-        nested: Annotated[bool, Declared(_NESTED_DESCRIPTION)] = True
-        perspective: Annotated[int | None, Declared(_PERSPECTIVE_DESCRIPTION)] = None
-        unpredicted: Annotated[Unpredicted, Declared(_UNPREDICTED_DESCRIPTION)] = "miss"
-        head: Annotated[str | None, Declared(_HEAD_DESCRIPTION)] = None
-        head_category: Annotated[str | None, Declared(_HEAD_CATEGORY_DESCRIPTION)] = (
-            None
-        )
-        default_class: Annotated[int, Declared(_DEFAULT_CLASS_DESCRIPTION)]
+        grid: Annotated[
+            list[float],
+            Declared(_GRID_DESCRIPTION, descriptive_name="Thresholds to try"),
+        ] = Field(default_factory=lambda: list(DEFAULT_GRID))
+        nested: Annotated[
+            bool,
+            Declared(
+                _NESTED_DESCRIPTION,
+                descriptive_name="Report nested cross-validation score",
+            ),
+        ] = True
+        perspective: Annotated[
+            int | None,
+            Declared(
+                _PERSPECTIVE_DESCRIPTION, descriptive_name="Pair perspective to use"
+            ),
+        ] = None
+        unpredicted: Annotated[
+            Unpredicted,
+            Declared(
+                _UNPREDICTED_DESCRIPTION,
+                descriptive_name="Treatment of unpredicted rows",
+            ),
+        ] = "miss"
+        head: Annotated[
+            str | None,
+            Declared(
+                _HEAD_DESCRIPTION, descriptive_name="Multi-head classifier behavior"
+            ),
+        ] = None
+        head_category: Annotated[
+            str | None,
+            Declared(
+                _HEAD_CATEGORY_DESCRIPTION, descriptive_name="Entry category to use"
+            ),
+        ] = None
+        default_class: Annotated[
+            int, Declared(_DEFAULT_CLASS_DESCRIPTION, descriptive_name="Fallback class")
+        ]
 
         @override
         def identity_dump(self) -> dict[str, object]:

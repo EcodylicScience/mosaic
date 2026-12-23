@@ -234,29 +234,59 @@ class EventResponse:
         pass
 
     class Params(Params):
-        value_column: Annotated[str, Declared(_VALUE_COLUMN_DESCRIPTION)] = "speed"
-        onset_column: Annotated[str | None, Declared(_ONSET_COLUMN_DESCRIPTION)] = None
+        value_column: Annotated[
+            str,
+            Declared(_VALUE_COLUMN_DESCRIPTION, descriptive_name="Column to analyze"),
+        ] = "speed"
+        onset_column: Annotated[
+            str | None,
+            Declared(_ONSET_COLUMN_DESCRIPTION, descriptive_name="Event onset column"),
+        ] = None
         onset_value: Annotated[
-            str | float | bool | None, Declared(_ONSET_VALUE_DESCRIPTION)
+            str | float | bool | None,
+            Declared(
+                _ONSET_VALUE_DESCRIPTION, descriptive_name="Value marking event active"
+            ),
         ] = None
         labels: Annotated[
-            GroundTruthLabelsSource | None, Declared(_LABELS_DESCRIPTION)
+            GroundTruthLabelsSource | None,
+            Declared(_LABELS_DESCRIPTION, descriptive_name="Labels to use"),
         ] = None
         onset_classes: Annotated[
-            list[int] | None, Declared(_ONSET_CLASSES_DESCRIPTION)
+            list[int] | None,
+            Declared(
+                _ONSET_CLASSES_DESCRIPTION, descriptive_name="Label classes of events"
+            ),
         ] = Field(default=None, min_length=1)
         onset_times: Annotated[
-            list[float] | None, Declared(_ONSET_TIMES_DESCRIPTION, unit="s")
+            list[float] | None,
+            Declared(
+                _ONSET_TIMES_DESCRIPTION, unit="s", descriptive_name="Event onset times"
+            ),
         ] = Field(default=None, min_length=1)
-        baseline_s: Annotated[float, Declared(_BASELINE_DESCRIPTION, unit="s")] = Field(
-            default=10.0, gt=0.0
-        )
-        response_s: Annotated[float, Declared(_RESPONSE_DESCRIPTION, unit="s")] = Field(
-            default=30.0, gt=0.0
-        )
-        recover_fraction: Annotated[float, Declared(_RECOVER_FRACTION_DESCRIPTION)] = (
-            Field(default=0.9, gt=0.0)
-        )
+        baseline_s: Annotated[
+            float,
+            Declared(
+                _BASELINE_DESCRIPTION,
+                unit="s",
+                descriptive_name="Baseline window length",
+            ),
+        ] = Field(default=10.0, gt=0.0)
+        response_s: Annotated[
+            float,
+            Declared(
+                _RESPONSE_DESCRIPTION,
+                unit="s",
+                descriptive_name="Response window length",
+            ),
+        ] = Field(default=30.0, gt=0.0)
+        recover_fraction: Annotated[
+            float,
+            Declared(
+                _RECOVER_FRACTION_DESCRIPTION,
+                descriptive_name="Recovery fraction of baseline",
+            ),
+        ] = Field(default=0.9, gt=0.0)
 
         @field_validator("onset_classes")
         @classmethod

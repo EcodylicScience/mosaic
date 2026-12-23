@@ -188,28 +188,53 @@ class BodyLength:
 
     class Params(Params):
         source: Annotated[
-            Literal["keypoints", "column"], Declared(_SOURCE_DESCRIPTION)
+            Literal["keypoints", "column"],
+            Declared(_SOURCE_DESCRIPTION, descriptive_name="Source of body length"),
         ] = "keypoints"
         keypoints: Annotated[
-            list[int | str] | None, Declared(_KEYPOINTS_DESCRIPTION, keypoint="either")
+            list[int | str] | None,
+            Declared(
+                _KEYPOINTS_DESCRIPTION,
+                keypoint="either",
+                descriptive_name="Keypoints to use",
+            ),
         ] = None
         keypoint_names: Annotated[
-            list[str] | None, Declared(_KEYPOINT_NAMES_DESCRIPTION, keypoint="name")
+            list[str] | None,
+            Declared(
+                _KEYPOINT_NAMES_DESCRIPTION,
+                keypoint="name",
+                descriptive_name="Keypoint names",
+            ),
         ] = None
-        column: Annotated[str, Declared(_COLUMN_DESCRIPTION)] = Field(
-            default="body_length", min_length=1
-        )
+        column: Annotated[
+            str, Declared(_COLUMN_DESCRIPTION, descriptive_name="Column to use")
+        ] = Field(default="body_length", min_length=1)
         statistic: Annotated[
-            Literal["median", "mean", "percentile"], Declared(_STATISTIC_DESCRIPTION)
+            Literal["median", "mean", "percentile"],
+            Declared(_STATISTIC_DESCRIPTION, descriptive_name="Statistic to compute"),
         ] = "median"
-        percentile: Annotated[float | None, Declared(_PERCENTILE_DESCRIPTION)] = Field(
-            default=None, ge=0, le=100
-        )
-        per: Annotated[Literal["id", "sequence"], Declared(_PER_DESCRIPTION)] = "id"
-        dimensions: Annotated[Literal[2, 3], Declared(_DIMENSIONS_DESCRIPTION)] = 2
-        segment_statistic: Annotated[bool, Declared(_SEGMENT_STATISTIC_DESCRIPTION)] = (
-            False
-        )
+        percentile: Annotated[
+            float | None,
+            Declared(_PERCENTILE_DESCRIPTION, descriptive_name="Percentile to compute"),
+        ] = Field(default=None, ge=0, le=100)
+        per: Annotated[
+            Literal["id", "sequence"],
+            Declared(_PER_DESCRIPTION, descriptive_name="Rows pooled per value"),
+        ] = "id"
+        dimensions: Annotated[
+            Literal[2, 3],
+            Declared(
+                _DIMENSIONS_DESCRIPTION, descriptive_name="Number of spatial dimensions"
+            ),
+        ] = 2
+        segment_statistic: Annotated[
+            bool,
+            Declared(
+                _SEGMENT_STATISTIC_DESCRIPTION,
+                descriptive_name="Compute statistic per segment",
+            ),
+        ] = False
 
         @model_validator(mode="after")
         def _check_percentile(self) -> Self:

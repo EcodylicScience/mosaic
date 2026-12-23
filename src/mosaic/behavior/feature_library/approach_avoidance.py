@@ -235,43 +235,97 @@ class ApproachAvoidance:
 
     class Params(Params):
         interpolation: Annotated[
-            InterpolationConfig, Declared(_INTERPOLATION_DESCRIPTION)
+            InterpolationConfig,
+            Declared(
+                _INTERPOLATION_DESCRIPTION,
+                descriptive_name="Gap interpolation settings",
+            ),
         ] = Field(default_factory=InterpolationConfig)
         velocity_units: Annotated[
-            Literal["per_frame", "per_second"], Declared(_VELOCITY_UNITS_DESCRIPTION)
+            Literal["per_frame", "per_second"],
+            Declared(
+                _VELOCITY_UNITS_DESCRIPTION, descriptive_name="Time unit of speed"
+            ),
         ] = "per_frame"
         angle_units: Annotated[
-            Literal["radians", "degrees", "auto"], Declared(_ANGLE_UNITS_DESCRIPTION)
+            Literal["radians", "degrees", "auto"],
+            Declared(
+                _ANGLE_UNITS_DESCRIPTION, descriptive_name="Unit of orientation column"
+            ),
         ] = "radians"
         consecutive_frame_delta: Annotated[
-            float, Declared(_CONSECUTIVE_FRAME_DELTA_DESCRIPTION, unit="frames")
+            float,
+            Declared(
+                _CONSECUTIVE_FRAME_DELTA_DESCRIPTION,
+                unit="frames",
+                descriptive_name="Expected step between rows",
+            ),
         ] = 1.0
         distance_threshold: Annotated[
-            float, Declared(_DISTANCE_THRESHOLD_DESCRIPTION)
+            float,
+            Declared(
+                _DISTANCE_THRESHOLD_DESCRIPTION,
+                descriptive_name="Maximum distance between individuals",
+            ),
         ] = Field(default=200.0, gt=0)
         approacher_velocity_threshold: Annotated[
-            float, Declared(_APPROACHER_VELOCITY_THRESHOLD_DESCRIPTION)
+            float,
+            Declared(
+                _APPROACHER_VELOCITY_THRESHOLD_DESCRIPTION,
+                descriptive_name="Minimum speed of approacher",
+            ),
         ] = Field(default=5.0, ge=0)
         avoider_velocity_threshold: Annotated[
-            float, Declared(_AVOIDER_VELOCITY_THRESHOLD_DESCRIPTION)
+            float,
+            Declared(
+                _AVOIDER_VELOCITY_THRESHOLD_DESCRIPTION,
+                descriptive_name="Minimum speed of avoider",
+            ),
         ] = Field(default=5.0, ge=0)
         cos_approacher_threshold: Annotated[
-            float, Declared(_COS_APPROACHER_THRESHOLD_DESCRIPTION)
+            float,
+            Declared(
+                _COS_APPROACHER_THRESHOLD_DESCRIPTION,
+                descriptive_name="Minimum approach direction cosine",
+            ),
         ] = Field(default=0.8, ge=-1, le=1)
         cos_avoider_threshold: Annotated[
-            float, Declared(_COS_AVOIDER_THRESHOLD_DESCRIPTION)
+            float,
+            Declared(
+                _COS_AVOIDER_THRESHOLD_DESCRIPTION,
+                descriptive_name="Minimum avoidance direction cosine",
+            ),
         ] = Field(default=0.5, ge=-1, le=1)
         min_event_length: Annotated[
-            int, Declared(_MIN_EVENT_LENGTH_DESCRIPTION, unit="frames")
+            int,
+            Declared(
+                _MIN_EVENT_LENGTH_DESCRIPTION,
+                unit="frames",
+                descriptive_name="Event window length",
+            ),
         ] = Field(default=10, ge=1)
         min_event_count: Annotated[
-            int, Declared(_MIN_EVENT_COUNT_DESCRIPTION, unit="frames")
+            int,
+            Declared(
+                _MIN_EVENT_COUNT_DESCRIPTION,
+                unit="frames",
+                descriptive_name="Minimum qualifying rows per window",
+            ),
         ] = Field(default=5, ge=1)
         orientation_gate_cos: Annotated[
-            float | None, Declared(_ORIENTATION_GATE_COS_DESCRIPTION)
+            float | None,
+            Declared(
+                _ORIENTATION_GATE_COS_DESCRIPTION,
+                descriptive_name="Minimum body-velocity alignment cosine",
+            ),
         ] = Field(default=0.8660254037844386, ge=0, le=1)
         smooth_window_sec: Annotated[
-            float | None, Declared(_SMOOTH_WINDOW_SEC_DESCRIPTION, unit="s")
+            float | None,
+            Declared(
+                _SMOOTH_WINDOW_SEC_DESCRIPTION,
+                unit="s",
+                descriptive_name="Smoothing window length",
+            ),
         ] = Field(default=None, gt=0)
 
     def __init__(

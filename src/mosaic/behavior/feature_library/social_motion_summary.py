@@ -362,20 +362,40 @@ class SocialMotionSummary:
         pass
 
     class Params(Params):
-        speed_col: Annotated[str, Declared(_SPEED_COL_DESCRIPTION)] = "speed"
+        speed_col: Annotated[
+            str, Declared(_SPEED_COL_DESCRIPTION, descriptive_name="Speed column")
+        ] = "speed"
         social_min_group_size: Annotated[
-            int, Declared(_SOCIAL_MIN_GROUP_SIZE_DESCRIPTION)
+            int,
+            Declared(
+                _SOCIAL_MIN_GROUP_SIZE_DESCRIPTION,
+                descriptive_name="Minimum social group size",
+            ),
         ] = 2
-        subgroup_col: Annotated[str | None, Declared(_SUBGROUP_COL_DESCRIPTION)] = None
+        subgroup_col: Annotated[
+            str | None,
+            Declared(_SUBGROUP_COL_DESCRIPTION, descriptive_name="Subgroup column"),
+        ] = None
         compute_burst_coast: Annotated[
-            bool, Declared(_COMPUTE_BURST_COAST_DESCRIPTION)
+            bool,
+            Declared(
+                _COMPUTE_BURST_COAST_DESCRIPTION,
+                descriptive_name="Write burst-and-coast summary",
+            ),
         ] = False
-        exclude_cols: Annotated[list[str], Declared(_EXCLUDE_COLS_DESCRIPTION)] = Field(
-            default_factory=list
-        )
-        exclude_scope: Annotated[ExcludeScope, Declared(_EXCLUDE_SCOPE_DESCRIPTION)] = (
-            "row"
-        )
+        exclude_cols: Annotated[
+            list[str],
+            Declared(
+                _EXCLUDE_COLS_DESCRIPTION,
+                descriptive_name="Columns flagging excluded rows",
+            ),
+        ] = Field(default_factory=list)
+        exclude_scope: Annotated[
+            ExcludeScope,
+            Declared(
+                _EXCLUDE_SCOPE_DESCRIPTION, descriptive_name="Rows excluded per flag"
+            ),
+        ] = "row"
 
         @model_validator(mode="after")
         def _check(self) -> Self:

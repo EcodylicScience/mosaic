@@ -241,15 +241,32 @@ class SmoothProbabilitiesFeature:
 
     class Params(Params):
         method: Annotated[
-            Literal["gaussian", "median", "none"], Declared(_METHOD_DESCRIPTION)
+            Literal["gaussian", "median", "none"],
+            Declared(_METHOD_DESCRIPTION, descriptive_name="Smoothing method"),
         ] = "gaussian"
-        sigma: Annotated[float, Field(gt=0.0), Declared(_SIGMA_DESCRIPTION)] = 2.0
-        window: Annotated[int, Field(ge=3), Declared(_WINDOW_DESCRIPTION)] = 5
+        sigma: Annotated[
+            float,
+            Field(gt=0.0),
+            Declared(
+                _SIGMA_DESCRIPTION, descriptive_name="Smoothing standard deviation"
+            ),
+        ] = 2.0
+        window: Annotated[
+            int,
+            Field(ge=3),
+            Declared(_WINDOW_DESCRIPTION, descriptive_name="Window length"),
+        ] = 5
         min_bout_frames: Annotated[
-            int, Field(ge=1), Declared(_MIN_BOUT_FRAMES_DESCRIPTION)
+            int,
+            Field(ge=1),
+            Declared(
+                _MIN_BOUT_FRAMES_DESCRIPTION, descriptive_name="Minimum bout length"
+            ),
         ] = 1
         decision_threshold: TunedDecisionThreshold = None
-        default_class: Annotated[int, Declared(DEFAULT_CLASS_DESCRIPTION)]
+        default_class: Annotated[
+            int, Declared(DEFAULT_CLASS_DESCRIPTION, descriptive_name="Fallback class")
+        ]
 
         @model_validator(mode="after")
         def _settings_of_the_method(self) -> Self:

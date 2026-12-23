@@ -126,12 +126,21 @@ class SleapSlpParams(TimedTrackConvertParams):
     keypoints: Keypoints = None
     aliases: Aliases = Field(default_factory=dict)
     instances: Annotated[
-        Literal["user", "predicted", "refuse"], Declared(_INSTANCES_DESCRIPTION)
+        Literal["user", "predicted", "refuse"],
+        Declared(_INSTANCES_DESCRIPTION, descriptive_name="User or predicted instance"),
     ] = "user"
     untracked: Annotated[
-        Literal["refuse", "drop"], Declared(_UNTRACKED_DESCRIPTION)
+        Literal["refuse", "drop"],
+        Declared(
+            _UNTRACKED_DESCRIPTION, descriptive_name="Treatment of untracked instances"
+        ),
     ] = "refuse"
-    rate_key: Annotated[str | None, Declared(_RATE_KEY_DESCRIPTION)] = None
+    rate_key: Annotated[
+        str | None,
+        Declared(
+            _RATE_KEY_DESCRIPTION, descriptive_name="Provenance key of frame rate"
+        ),
+    ] = None
     keep_empty_frames: KeepEmptyFrames = False
 
 

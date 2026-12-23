@@ -50,9 +50,13 @@ class TrimStep(MediaStep):
     moves_pixels: ClassVar[bool] = False
     appearance: ClassVar[bool] = False
 
-    step: Annotated[Literal["trim"], Declared(STEP_DESCRIPTION)] = "trim"
-    start: Annotated[int, Field(ge=0), Declared(_START_DESCRIPTION)]
-    stop: Annotated[int, Declared(_STOP_DESCRIPTION)]
+    step: Annotated[
+        Literal["trim"], Declared(STEP_DESCRIPTION, descriptive_name="Step type")
+    ] = "trim"
+    start: Annotated[
+        int, Field(ge=0), Declared(_START_DESCRIPTION, descriptive_name="Start frame")
+    ]
+    stop: Annotated[int, Declared(_STOP_DESCRIPTION, descriptive_name="End frame")]
 
     @model_validator(mode="after")
     def _refuse_an_empty_range(self) -> Self:
@@ -99,8 +103,14 @@ class DecimateStep(MediaStep):
     moves_pixels: ClassVar[bool] = False
     appearance: ClassVar[bool] = False
 
-    step: Annotated[Literal["decimate"], Declared(STEP_DESCRIPTION)] = "decimate"
-    every: Annotated[int, Field(ge=2), Declared(_EVERY_DESCRIPTION)]
+    step: Annotated[
+        Literal["decimate"], Declared(STEP_DESCRIPTION, descriptive_name="Step type")
+    ] = "decimate"
+    every: Annotated[
+        int,
+        Field(ge=2),
+        Declared(_EVERY_DESCRIPTION, descriptive_name="Keep every Nth frame"),
+    ]
 
     def place(self, placement: Placement) -> Placement:
         """Return *placement* with its frame map thinned to one frame in *every*."""

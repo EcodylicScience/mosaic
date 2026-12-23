@@ -750,86 +750,164 @@ class MultiHeadClassifier(FitReporting):
         GlobalModelParams[MultiHeadClassifierModelArtifact, LabeledTemplatesRef]
     ):
         templates: Annotated[
-            LabeledTemplatesRef | None, Declared(_TEMPLATES_DESCRIPTION)
+            LabeledTemplatesRef | None,
+            Declared(_TEMPLATES_DESCRIPTION, descriptive_name="Templates to fit on"),
         ] = None
         model: Annotated[
-            MultiHeadClassifierModelArtifact | None, Declared(_MODEL_DESCRIPTION)
+            MultiHeadClassifierModelArtifact | None,
+            Declared(_MODEL_DESCRIPTION, descriptive_name="Trained model to use"),
         ] = Field(default_factory=MultiHeadClassifierModelArtifact)
         labels: Annotated[
-            GroundTruthLabelsSource | None, Declared(_LABELS_DESCRIPTION)
+            GroundTruthLabelsSource | None,
+            Declared(_LABELS_DESCRIPTION, descriptive_name="Labels to use"),
         ] = None
         columns: Annotated[
-            list[str] | None, Field(min_length=1), Declared(COLUMNS_DESCRIPTION)
+            list[str] | None,
+            Field(min_length=1),
+            Declared(COLUMNS_DESCRIPTION, descriptive_name="Columns to use"),
         ] = None
         # --- Categories and heads ---
-        category: Annotated[CategorySource, Declared(_CATEGORY_DESCRIPTION)] = (
-            "group_prefix"
-        )
+        category: Annotated[
+            CategorySource,
+            Declared(_CATEGORY_DESCRIPTION, descriptive_name="Source of category"),
+        ] = "group_prefix"
         category_separator: Annotated[
-            str, Declared(_CATEGORY_SEPARATOR_DESCRIPTION)
+            str,
+            Declared(
+                _CATEGORY_SEPARATOR_DESCRIPTION,
+                descriptive_name="Category separator in group names",
+            ),
         ] = "-"
         category_column: Annotated[
-            str | None, Declared(_CATEGORY_COLUMN_DESCRIPTION)
+            str | None,
+            Declared(_CATEGORY_COLUMN_DESCRIPTION, descriptive_name="Category column"),
         ] = None
         category_embedding: Annotated[
-            int, Field(ge=1), Declared(_CATEGORY_EMBEDDING_DESCRIPTION)
+            int,
+            Field(ge=1),
+            Declared(
+                _CATEGORY_EMBEDDING_DESCRIPTION,
+                descriptive_name="Category embedding width",
+            ),
         ] = 8
-        heads: Annotated[HeadLayout, Declared(_HEADS_DESCRIPTION)] = "per_category"
+        heads: Annotated[
+            HeadLayout,
+            Declared(
+                _HEADS_DESCRIPTION, descriptive_name="Output sharing across categories"
+            ),
+        ] = "per_category"
         # --- Network ---
-        head: Annotated[str, Declared(HEAD_DESCRIPTION)] = "gru"
+        head: Annotated[
+            str, Declared(HEAD_DESCRIPTION, descriptive_name="Network architecture")
+        ] = "gru"
         head_config: Annotated[
-            SerializeAsAny[HeadConfig] | None, Declared(HEAD_CONFIG_DESCRIPTION)
+            SerializeAsAny[HeadConfig] | None,
+            Declared(HEAD_CONFIG_DESCRIPTION, descriptive_name="Network options"),
         ] = None
         head_revision: Annotated[
-            int, Field(ge=0), Declared(HEAD_REVISION_DESCRIPTION)
+            int,
+            Field(ge=0),
+            Declared(
+                HEAD_REVISION_DESCRIPTION, descriptive_name="Custom network revision"
+            ),
         ] = 0
         input_dropout: Annotated[
-            float, Field(ge=0.0, lt=1.0), Declared(INPUT_DROPOUT_DESCRIPTION)
+            float,
+            Field(ge=0.0, lt=1.0),
+            Declared(INPUT_DROPOUT_DESCRIPTION, descriptive_name="Input dropout rate"),
         ] = 0.1
-        clip: Annotated[float, Field(gt=0.0), Declared(CLIP_DESCRIPTION)] = 10.0
+        clip: Annotated[
+            float,
+            Field(gt=0.0),
+            Declared(CLIP_DESCRIPTION, descriptive_name="Limit on standardized values"),
+        ] = 10.0
         # --- Training ---
-        class_weight: Annotated[ClassWeighting, Declared(_CLASS_WEIGHT_DESCRIPTION)] = (
-            "sqrt"
-        )
+        class_weight: Annotated[
+            ClassWeighting,
+            Declared(_CLASS_WEIGHT_DESCRIPTION, descriptive_name="Class weighting"),
+        ] = "sqrt"
         crop_length: Annotated[
-            int, Field(ge=2), Declared(CROP_LENGTH_DESCRIPTION, unit="frames")
+            int,
+            Field(ge=2),
+            Declared(
+                CROP_LENGTH_DESCRIPTION,
+                unit="frames",
+                descriptive_name="Maximum training crop length",
+            ),
         ] = 1024
-        batch_size: Annotated[int, Field(ge=1), Declared(BATCH_SIZE_DESCRIPTION)] = 16
+        batch_size: Annotated[
+            int,
+            Field(ge=1),
+            Declared(BATCH_SIZE_DESCRIPTION, descriptive_name="Batch size"),
+        ] = 16
         steps: Annotated[
-            int, Field(ge=1), Declared(STEPS_DESCRIPTION, unit="steps")
+            int,
+            Field(ge=1),
+            Declared(
+                STEPS_DESCRIPTION, unit="steps", descriptive_name="Training length"
+            ),
         ] = 2500
         learning_rate: Annotated[
-            float, Field(gt=0.0), Declared(LEARNING_RATE_DESCRIPTION)
+            float,
+            Field(gt=0.0),
+            Declared(LEARNING_RATE_DESCRIPTION, descriptive_name="Learning rate"),
         ] = 1e-3
         weight_decay: Annotated[
-            float, Field(ge=0.0), Declared(WEIGHT_DECAY_DESCRIPTION)
+            float,
+            Field(ge=0.0),
+            Declared(WEIGHT_DECAY_DESCRIPTION, descriptive_name="Weight decay"),
         ] = 1e-3
         pct_start: Annotated[
-            float, Field(gt=0.0, lt=1.0), Declared(PCT_START_DESCRIPTION)
+            float,
+            Field(gt=0.0, lt=1.0),
+            Declared(
+                PCT_START_DESCRIPTION, descriptive_name="Learning rate warmup fraction"
+            ),
         ] = 0.1
-        grad_clip: Annotated[float, Field(gt=0.0), Declared(GRAD_CLIP_DESCRIPTION)] = (
-            1.0
-        )
+        grad_clip: Annotated[
+            float,
+            Field(gt=0.0),
+            Declared(GRAD_CLIP_DESCRIPTION, descriptive_name="Maximum gradient norm"),
+        ] = 1.0
         min_run: Annotated[
-            int, Field(ge=2), Declared(MIN_RUN_DESCRIPTION, unit="frames")
+            int,
+            Field(ge=2),
+            Declared(
+                MIN_RUN_DESCRIPTION,
+                unit="frames",
+                descriptive_name="Minimum labeled run length",
+            ),
         ] = 64
-        random_state: Annotated[int, Declared(RANDOM_STATE_DESCRIPTION)] = 42
+        random_state: Annotated[
+            int, Declared(RANDOM_STATE_DESCRIPTION, descriptive_name="Random seed")
+        ] = 42
         cv_folds: Annotated[
-            int | None, Field(ge=2), Declared(_CV_FOLDS_DESCRIPTION)
+            int | None,
+            Field(ge=2),
+            Declared(
+                _CV_FOLDS_DESCRIPTION,
+                descriptive_name="Number of cross-validation folds",
+            ),
         ] = None
         cv_seed: CvSeed = 0
         cv_group_by: CvGroupBy = None
         cv_continuous_groups: CvContinuousGroups = ()
         # Not HASH_EXCLUDE: a GPU and a CPU need not give one model.
-        device: Annotated[Literal["cpu", "cuda"], Declared(DEVICE_DESCRIPTION)] = "cuda"
+        device: Annotated[
+            Literal["cpu", "cuda"],
+            Declared(DEVICE_DESCRIPTION, descriptive_name="Compute device"),
+        ] = "cuda"
         # HASH_EXCLUDE: where and how fast a fitted network predicts changes no model.
         apply_device: Annotated[
             Literal["auto", "cpu", "cuda"],
             HASH_EXCLUDE,
-            Declared(APPLY_DEVICE_DESCRIPTION),
+            Declared(APPLY_DEVICE_DESCRIPTION, descriptive_name="Prediction device"),
         ] = "auto"
         n_threads: Annotated[
-            int, Field(ge=1), HASH_EXCLUDE, Declared(N_THREADS_DESCRIPTION)
+            int,
+            Field(ge=1),
+            HASH_EXCLUDE,
+            Declared(N_THREADS_DESCRIPTION, descriptive_name="Number of CPU threads"),
         ] = 1
 
         @field_validator("category_separator")

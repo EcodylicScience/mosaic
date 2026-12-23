@@ -56,8 +56,13 @@ class GlobalModelParams(Params, Generic[M, T]):
     straight against T and the pinned class defaults supply pattern and load.
     """
 
-    templates: Annotated[T | None, Declared(_TEMPLATES_DESCRIPTION)] = None
-    model: Annotated[M | None, Declared(_MODEL_DESCRIPTION)] = None
+    templates: Annotated[
+        T | None,
+        Declared(_TEMPLATES_DESCRIPTION, descriptive_name="Templates to fit on"),
+    ] = None
+    model: Annotated[
+        M | None, Declared(_MODEL_DESCRIPTION, descriptive_name="Trained model to use")
+    ] = None
 
     @model_validator(mode="after")
     def _exclusive_source(self) -> Self:

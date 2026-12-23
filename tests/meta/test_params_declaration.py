@@ -267,7 +267,7 @@ published beside it. Listing a field here keeps the prose and drops the rest."""
 
 DESCRIPTIVE_NAME_KEY = "x-mosaic-descriptive-name"
 
-MISSING_LABEL_CEILING = 2103
+MISSING_LABEL_CEILING = 483
 """Only ever lowered. The (model, field) pairs of ``DECLARED_MODELS`` that
 publish no descriptive name. A label on a base class counts for every subclass
 that inherits it."""
@@ -278,7 +278,27 @@ _MISSING_LABELS_NAMED = 10
 _LABEL_WORDS = range(2, 6)
 _LABEL_CHARACTERS = 40
 
-NAMES_WITH_SEVERAL_LABELS: dict[str, str] = {}
+NAMES_WITH_SEVERAL_LABELS: dict[str, str] = {
+    "body_length": "Names an upstream run in scale-to-bl and adds a column in the idtracker converters.",
+    "body_lengths": "Flags rows closer than the distance in one criterion, steps longer than it in the other.",
+    "categories": "Values of a data column in the aggregates, scoring categories in a labels source.",
+    "columns": "Derive-columns defines the columns it creates; every other model names existing ones.",
+    "head": "A body part, a behavior of a multi-head classifier, a pose model's head or a network, by model.",
+    "keypoints": "A mapping between two keypoint lists in the keypoint map, a selection of keypoints elsewhere.",
+    "kind": "The format of a file, the type of a shape or the kind of labels, by model.",
+    "method": "Each model chooses the method of a different computation.",
+    "mode": "How columns combine, what kind of prediction is scored, or what table is written, by model.",
+    "model": "A trained model to use, the start of a training, or a tracker's source of appearance.",
+    "pose": "One pose of an annotation set in two operations, the keypoint columns of a table elsewhere.",
+    "radius": "The radius of a labeled point in one model, of a neighborhood of individuals in the other.",
+    "source": "How body length is measured in body-length, a fixed tag of the source elsewhere.",
+    "strategy": "How templates are selected in one place, how several classes are fitted in the other.",
+    "target": "The software a dataset is written for in one model, the use of a video in the other.",
+    "threshold": "Applies to keypoint confidence, to a behavior probability or to any column value, by model.",
+    "track_high_thresh": "Admits to the first matching pass, except in tracktrack, which matches lower ones there at a penalty.",
+    "x_col": "An offset from the focal individual in neighbor-map, a position elsewhere.",
+    "y_col": "An offset from the focal individual in neighbor-map, a position elsewhere.",
+}
 """Field names that may carry different labels in different models, each with
 the reason. An entry whose name has one label or none fails."""
 

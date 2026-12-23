@@ -379,30 +379,69 @@ class CollectiveMotionMetrics:
         """Collective-motion-metrics parameters."""
 
         heading_source: Annotated[
-            HeadingSource, Declared(_HEADING_SOURCE_DESCRIPTION)
+            HeadingSource,
+            Declared(_HEADING_SOURCE_DESCRIPTION, descriptive_name="Source of heading"),
         ] = "auto"
-        subgroup_col: Annotated[str | None, Declared(_SUBGROUP_COL_DESCRIPTION)] = None
-        area_method: Annotated[AreaMethod, Declared(_AREA_METHOD_DESCRIPTION)] = (
-            "convex_hull"
-        )
-        alpha: Annotated[float | None, Declared(_ALPHA_DESCRIPTION)] = Field(
-            default=None, gt=0
-        )
-        min_individuals: Annotated[int, Declared(_MIN_INDIVIDUALS_DESCRIPTION)] = Field(
-            default=3, ge=1
-        )
+        subgroup_col: Annotated[
+            str | None,
+            Declared(_SUBGROUP_COL_DESCRIPTION, descriptive_name="Subgroup column"),
+        ] = None
+        area_method: Annotated[
+            AreaMethod,
+            Declared(
+                _AREA_METHOD_DESCRIPTION, descriptive_name="Area calculation method"
+            ),
+        ] = "convex_hull"
+        alpha: Annotated[
+            float | None,
+            Declared(_ALPHA_DESCRIPTION, descriptive_name="Alpha shape radius"),
+        ] = Field(default=None, gt=0)
+        min_individuals: Annotated[
+            int,
+            Declared(
+                _MIN_INDIVIDUALS_DESCRIPTION,
+                descriptive_name="Minimum number of individuals",
+            ),
+        ] = Field(default=3, ge=1)
         max_frame_gap: Annotated[
-            int | None, Declared(_MAX_FRAME_GAP_DESCRIPTION, unit="frames")
+            int | None,
+            Declared(
+                _MAX_FRAME_GAP_DESCRIPTION,
+                unit="frames",
+                descriptive_name="Maximum gap for velocity",
+            ),
         ] = Field(default=None, ge=1)
-        min_group_speed: Annotated[float, Declared(_MIN_GROUP_SPEED_DESCRIPTION)] = (
-            Field(default=0.0, ge=0)
-        )
-        speed_col: Annotated[str | None, Declared(_SPEED_COL_DESCRIPTION)] = None
-        filter_expr: Annotated[str | None, Declared(_FILTER_EXPR_DESCRIPTION)] = None
-        exclude_cols: Annotated[list[str], Declared(_EXCLUDE_COLS_DESCRIPTION)] = Field(
-            default_factory=list
-        )
-        hull_perimeter: Annotated[bool, Declared(_HULL_PERIMETER_DESCRIPTION)] = False
+        min_group_speed: Annotated[
+            float,
+            Declared(
+                _MIN_GROUP_SPEED_DESCRIPTION,
+                descriptive_name="Minimum speed for group heading",
+            ),
+        ] = Field(default=0.0, ge=0)
+        speed_col: Annotated[
+            str | None,
+            Declared(_SPEED_COL_DESCRIPTION, descriptive_name="Speed column"),
+        ] = None
+        filter_expr: Annotated[
+            str | None,
+            Declared(
+                _FILTER_EXPR_DESCRIPTION, descriptive_name="Row filter expression"
+            ),
+        ] = None
+        exclude_cols: Annotated[
+            list[str],
+            Declared(
+                _EXCLUDE_COLS_DESCRIPTION,
+                descriptive_name="Columns flagging excluded rows",
+            ),
+        ] = Field(default_factory=list)
+        hull_perimeter: Annotated[
+            bool,
+            Declared(
+                _HULL_PERIMETER_DESCRIPTION,
+                descriptive_name="Write convex hull perimeter",
+            ),
+        ] = False
 
         @model_validator(mode="after")
         def _check(self) -> Self:

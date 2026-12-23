@@ -699,10 +699,14 @@ class NwbPositionParams(NwbKeypointParams):
     ``series_pattern``.
     """
 
-    series_pattern: Annotated[str | None, Declared(_SERIES_PATTERN_DESCRIPTION)] = None
-    unit: Annotated[Literal["file", "m", "cm", "mm"], Declared(_UNIT_DESCRIPTION)] = (
-        "file"
-    )
+    series_pattern: Annotated[
+        str | None,
+        Declared(_SERIES_PATTERN_DESCRIPTION, descriptive_name="Series name pattern"),
+    ] = None
+    unit: Annotated[
+        Literal["file", "m", "cm", "mm"],
+        Declared(_UNIT_DESCRIPTION, descriptive_name="Unit of the coordinates"),
+    ] = "file"
 
     @field_validator("series_pattern")
     @classmethod

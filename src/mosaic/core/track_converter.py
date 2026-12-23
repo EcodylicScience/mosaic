@@ -213,7 +213,12 @@ _KEEP_EMPTY_FRAMES_DESCRIPTION = (
     "converter's default."
 )
 
-KeepEmptyFrames = Annotated[bool, Declared(_KEEP_EMPTY_FRAMES_DESCRIPTION)]
+KeepEmptyFrames = Annotated[
+    bool,
+    Declared(
+        _KEEP_EMPTY_FRAMES_DESCRIPTION, descriptive_name="Keep frames without data"
+    ),
+]
 """The type of every converter's ``keep_empty_frames`` field."""
 
 
@@ -226,7 +231,11 @@ class TrackConvertParams(Params):
     """
 
     strict_schema: Annotated[
-        bool, HASH_EXCLUDE, Declared(_STRICT_SCHEMA_DESCRIPTION)
+        bool,
+        HASH_EXCLUDE,
+        Declared(
+            _STRICT_SCHEMA_DESCRIPTION, descriptive_name="Reject incomplete tables"
+        ),
     ] = False
 
 
@@ -252,12 +261,14 @@ class TimedTrackConvertParams(TrackConvertParams):
     """
 
     fps: Annotated[
-        float | None, Field(gt=0.0, allow_inf_nan=False), Declared(_FPS_DESCRIPTION)
+        float | None,
+        Field(gt=0.0, allow_inf_nan=False),
+        Declared(_FPS_DESCRIPTION, descriptive_name="Frame rate"),
     ] = None
     fallback_fps: Annotated[
         float | None,
         Field(gt=0.0, allow_inf_nan=False),
-        Declared(_FALLBACK_FPS_DESCRIPTION),
+        Declared(_FALLBACK_FPS_DESCRIPTION, descriptive_name="Fallback frame rate"),
     ] = None
 
     @override

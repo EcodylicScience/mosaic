@@ -109,7 +109,12 @@ class MyPerSequenceFeature:
         """Per-sequence feature template parameters."""
 
         window_size: Annotated[
-            int, Declared(_WINDOW_SIZE_DESCRIPTION, unit="frames")
+            int,
+            Declared(
+                _WINDOW_SIZE_DESCRIPTION,
+                unit="frames",
+                descriptive_name="Window length",
+            ),
         ] = 15
 
     def __init__(

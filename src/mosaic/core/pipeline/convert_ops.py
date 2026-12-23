@@ -117,10 +117,20 @@ class ConvertTracksParams(Params):
     and leaves it out of the variant's identity.
     """
 
-    source_format: Annotated[str, Declared(_SOURCE_FORMAT)]
-    params: Annotated[dict[str, JsonValue], Declared(_TRACK_PARAMS)] = {}
-    merge_per_sequence: Annotated[bool | None, Declared(_MERGE)] = None
-    group_from: Annotated[GroupPolicy | None, Declared(_GROUP_FROM)] = None
+    source_format: Annotated[
+        str, Declared(_SOURCE_FORMAT, descriptive_name="Source file format")
+    ]
+    params: Annotated[
+        dict[str, JsonValue],
+        Declared(_TRACK_PARAMS, descriptive_name="Converter settings"),
+    ] = {}
+    merge_per_sequence: Annotated[
+        bool | None, Declared(_MERGE, descriptive_name="Merge files per sequence")
+    ] = None
+    group_from: Annotated[
+        GroupPolicy | None,
+        Declared(_GROUP_FROM, descriptive_name="Source of group name"),
+    ] = None
 
     @field_validator("group_from", mode="before", check_fields=False)
     @classmethod
@@ -255,10 +265,20 @@ class ConvertTracksOp(Op[ConvertTracksParams]):
 class ConvertLabelsParams(Params):
     """Parameters for ``convert-labels``."""
 
-    kind: Annotated[str, Declared(_LABEL_KIND)] = "behavior"
-    source_format: Annotated[str, Declared(_SOURCE_FORMAT)]
-    params: Annotated[dict[str, JsonValue], Declared(_LABEL_PARAMS)] = {}
-    tracks_run_id: Annotated[str | None, Declared(_LABEL_TRACKS_RUN_ID)] = None
+    kind: Annotated[str, Declared(_LABEL_KIND, descriptive_name="Label kind")] = (
+        "behavior"
+    )
+    source_format: Annotated[
+        str, Declared(_SOURCE_FORMAT, descriptive_name="Source file format")
+    ]
+    params: Annotated[
+        dict[str, JsonValue],
+        Declared(_LABEL_PARAMS, descriptive_name="Converter settings"),
+    ] = {}
+    tracks_run_id: Annotated[
+        str | None,
+        Declared(_LABEL_TRACKS_RUN_ID, descriptive_name="Tracks variant to use"),
+    ] = None
 
     @field_validator("kind", check_fields=False)
     @classmethod

@@ -121,10 +121,16 @@ class PredictionsLabelsSource(GroundTruthLabelsSource):
     """The label source of ``label-predictions``, which reads ``predictions`` unless set."""
 
     kind: Annotated[
-        str, Field(min_length=1), Declared(_PREDICTIONS_KIND_DESCRIPTION)
+        str,
+        Field(min_length=1),
+        Declared(_PREDICTIONS_KIND_DESCRIPTION, descriptive_name="Label kind"),
     ] = "predictions"
     behavior: Annotated[
-        str | None, Field(min_length=1), Declared(_PREDICTIONS_BEHAVIOR_DESCRIPTION)
+        str | None,
+        Field(min_length=1),
+        Declared(
+            _PREDICTIONS_BEHAVIOR_DESCRIPTION, descriptive_name="Behavior to read"
+        ),
     ] = None
 
     @model_validator(mode="after")
@@ -376,10 +382,15 @@ class LabelPredictions:
 
     class Params(Params):
         predictions: Annotated[
-            PredictionsLabelsSource, Declared(_PREDICTIONS_DESCRIPTION)
+            PredictionsLabelsSource,
+            Declared(_PREDICTIONS_DESCRIPTION, descriptive_name="Predictions to read"),
         ] = Field(default_factory=PredictionsLabelsSource)
         missing_predictions: Annotated[
-            Literal["null", "error"], Declared(_MISSING_PREDICTIONS_DESCRIPTION)
+            Literal["null", "error"],
+            Declared(
+                _MISSING_PREDICTIONS_DESCRIPTION,
+                descriptive_name="Treatment of entries without predictions",
+            ),
         ] = "null"
 
     def __init__(

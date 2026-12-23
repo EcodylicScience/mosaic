@@ -419,42 +419,87 @@ class EvaluateLabels:
         pass
 
     class Params(Params):
-        labels: Annotated[GroundTruthLabelsSource, Declared(_LABELS_DESCRIPTION)] = (
-            Field(default_factory=GroundTruthLabelsSource)
-        )
+        labels: Annotated[
+            GroundTruthLabelsSource,
+            Declared(_LABELS_DESCRIPTION, descriptive_name="Labels to use"),
+        ] = Field(default_factory=GroundTruthLabelsSource)
         mode: Annotated[
-            Literal["classifier", "clusters"], Declared(_MODE_DESCRIPTION)
+            Literal["classifier", "clusters"],
+            Declared(_MODE_DESCRIPTION, descriptive_name="Type of prediction scored"),
         ] = "classifier"
-        prediction_column: Annotated[str, Declared(_PREDICTION_COLUMN_DESCRIPTION)] = (
-            "predicted_label"
-        )
+        prediction_column: Annotated[
+            str,
+            Declared(
+                _PREDICTION_COLUMN_DESCRIPTION, descriptive_name="Prediction column"
+            ),
+        ] = "predicted_label"
         probability_prefix: Annotated[
-            str, Declared(_PROBABILITY_PREFIX_DESCRIPTION)
+            str,
+            Declared(
+                _PROBABILITY_PREFIX_DESCRIPTION,
+                descriptive_name="Prefix of probability columns",
+            ),
         ] = "prob_"
         perspective: Annotated[
             int | Literal["pooled", "mean_probabilities"] | None,
-            Declared(_PERSPECTIVE_DESCRIPTION),
+            Declared(
+                _PERSPECTIVE_DESCRIPTION, descriptive_name="Pair perspective to use"
+            ),
         ] = None
-        unpredicted: Annotated[Unpredicted, Declared(_UNPREDICTED_DESCRIPTION)] = "miss"
+        unpredicted: Annotated[
+            Unpredicted,
+            Declared(
+                _UNPREDICTED_DESCRIPTION,
+                descriptive_name="Treatment of unpredicted rows",
+            ),
+        ] = "miss"
         missing_label: Annotated[
-            Literal["drop", "error"], Declared(_MISSING_LABEL_DESCRIPTION)
+            Literal["drop", "error"],
+            Declared(
+                _MISSING_LABEL_DESCRIPTION,
+                descriptive_name="Treatment of unlabeled entries",
+            ),
         ] = "drop"
-        classes: Annotated[list[int] | None, Declared(_CLASSES_DESCRIPTION)] = None
-        average_over: Annotated[
-            list[int] | None, Declared(_AVERAGE_OVER_DESCRIPTION)
+        classes: Annotated[
+            list[int] | None,
+            Declared(_CLASSES_DESCRIPTION, descriptive_name="Classes to include"),
         ] = None
-        label_map: Annotated[LabelMapRef | None, Declared(_LABEL_MAP_DESCRIPTION)] = (
-            None
-        )
+        average_over: Annotated[
+            list[int] | None,
+            Declared(
+                _AVERAGE_OVER_DESCRIPTION,
+                descriptive_name="Classes averaged in macro F1",
+            ),
+        ] = None
+        label_map: Annotated[
+            LabelMapRef | None,
+            Declared(
+                _LABEL_MAP_DESCRIPTION, descriptive_name="Map from clusters to classes"
+            ),
+        ] = None
         metrics: Annotated[
-            list[Literal["average_precision"]], Declared(_METRICS_DESCRIPTION)
+            list[Literal["average_precision"]],
+            Declared(_METRICS_DESCRIPTION, descriptive_name="Extra scores to report"),
         ] = Field(default_factory=list)
-        bootstrap: Annotated[int, Declared(_BOOTSTRAP_DESCRIPTION)] = Field(
-            default=0, ge=0
-        )
-        bootstrap_seed: Annotated[int, Declared(_BOOTSTRAP_SEED_DESCRIPTION)] = 0
+        bootstrap: Annotated[
+            int,
+            Declared(
+                _BOOTSTRAP_DESCRIPTION, descriptive_name="Number of bootstrap resamples"
+            ),
+        ] = Field(default=0, ge=0)
+        bootstrap_seed: Annotated[
+            int,
+            Declared(
+                _BOOTSTRAP_SEED_DESCRIPTION,
+                descriptive_name="Random seed for bootstrap",
+            ),
+        ] = 0
         bootstrap_confidence: Annotated[
-            float, Declared(_BOOTSTRAP_CONFIDENCE_DESCRIPTION)
+            float,
+            Declared(
+                _BOOTSTRAP_CONFIDENCE_DESCRIPTION,
+                descriptive_name="Bootstrap confidence level",
+            ),
         ] = 0.95
 
         @model_validator(mode="after")

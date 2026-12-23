@@ -211,15 +211,22 @@ def _plain_name_is_its_own_event_type(value: object) -> object:
 class EventClass(NestedParams):
     """One class of the labels: a name and the event types it covers."""
 
-    name: Annotated[str, Field(min_length=1), Declared(_NAME_DESCRIPTION)]
+    name: Annotated[
+        str,
+        Field(min_length=1),
+        Declared(_NAME_DESCRIPTION, descriptive_name="Name in the output"),
+    ]
     members: Annotated[
         list[Annotated[str, Field(min_length=1)]],
         Field(min_length=1),
-        Declared(_MEMBERS_DESCRIPTION),
+        Declared(_MEMBERS_DESCRIPTION, descriptive_name="Event types in class"),
     ]
-    absent: Annotated[Literal["refuse", "allow"], Declared(_ABSENT_DESCRIPTION)] = (
-        "refuse"
-    )
+    absent: Annotated[
+        Literal["refuse", "allow"],
+        Declared(
+            _ABSENT_DESCRIPTION, descriptive_name="Treatment of missing event types"
+        ),
+    ] = "refuse"
 
     @field_validator("members")
     @classmethod
@@ -249,25 +256,41 @@ class SleapSlpEventsParams(LabelConvertParams):
     classes: Annotated[
         list[Annotated[EventClass, BeforeValidator(_plain_name_is_its_own_event_type)]],
         Field(min_length=1),
-        Declared(_CLASSES_DESCRIPTION),
+        Declared(_CLASSES_DESCRIPTION, descriptive_name="Classes to include"),
     ]
     directed: Annotated[
-        Literal["pair", "self", "both"], Declared(_DIRECTED_DESCRIPTION)
+        Literal["pair", "self", "both"],
+        Declared(_DIRECTED_DESCRIPTION, descriptive_name="Kinds of labeled rows"),
     ]
     layout: Annotated[
-        Literal["classes", "multi_label"], Declared(_LAYOUT_DESCRIPTION)
+        Literal["classes", "multi_label"],
+        Declared(_LAYOUT_DESCRIPTION, descriptive_name="Label output layout"),
     ] = "classes"
     scored_key: Annotated[
-        str | None, Field(min_length=1), Declared(_SCORED_KEY_DESCRIPTION)
+        str | None,
+        Field(min_length=1),
+        Declared(
+            _SCORED_KEY_DESCRIPTION,
+            descriptive_name="Provenance key of scored behaviors",
+        ),
     ] = None
     events_key: Annotated[
-        str | None, Field(min_length=1), Declared(_EVENTS_KEY_DESCRIPTION)
+        str | None,
+        Field(min_length=1),
+        Declared(_EVENTS_KEY_DESCRIPTION, descriptive_name="Provenance key of events"),
     ] = None
     missing_events: Annotated[
-        Literal["refuse", "events"], Declared(_MISSING_EVENTS_DESCRIPTION)
+        Literal["refuse", "events"],
+        Declared(
+            _MISSING_EVENTS_DESCRIPTION,
+            descriptive_name="Treatment of missing events key",
+        ),
     ] = "refuse"
     overlap: Annotated[
-        Literal["refuse", "priority"], Declared(_OVERLAP_DESCRIPTION)
+        Literal["refuse", "priority"],
+        Declared(
+            _OVERLAP_DESCRIPTION, descriptive_name="Treatment of overlapping classes"
+        ),
     ] = "refuse"
 
     @field_validator("classes")

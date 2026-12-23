@@ -19,8 +19,14 @@ _SEQUENCE_DESCRIPTION = "The entry's sequence."
 class EntryRef(DeclaredModel):
     """Names one entry of a dataset."""
 
-    group: Annotated[str, Declared(_GROUP_DESCRIPTION)] = ""
-    sequence: Annotated[str, Field(min_length=1), Declared(_SEQUENCE_DESCRIPTION)]
+    group: Annotated[
+        str, Declared(_GROUP_DESCRIPTION, descriptive_name="Group name")
+    ] = ""
+    sequence: Annotated[
+        str,
+        Field(min_length=1),
+        Declared(_SEQUENCE_DESCRIPTION, descriptive_name="Sequence name"),
+    ]
 
     @property
     def entry(self) -> Entry:

@@ -249,11 +249,18 @@ class JumpCriterion(DeclaredModel):
     Only consecutive frames are compared. A step across a gap does not count.
     """
 
-    enabled: Annotated[bool, Declared(_JUMP_ENABLED_DESCRIPTION)] = True
+    enabled: Annotated[
+        bool,
+        Declared(_JUMP_ENABLED_DESCRIPTION, descriptive_name="Apply this criterion"),
+    ] = True
     body_lengths: Annotated[
         float,
         Field(gt=0.0),
-        Declared(_JUMP_BODY_LENGTHS_DESCRIPTION, unit="body lengths"),
+        Declared(
+            _JUMP_BODY_LENGTHS_DESCRIPTION,
+            unit="body lengths",
+            descriptive_name="Minimum jump length",
+        ),
     ] = 0.8
 
 
@@ -265,12 +272,23 @@ class LowScoreCriterion(DeclaredModel):
     are refused.
     """
 
-    enabled: Annotated[bool, Declared(_LOW_SCORE_ENABLED_DESCRIPTION)] = True
-    threshold: Annotated[float | None, Declared(_LOW_SCORE_THRESHOLD_DESCRIPTION)] = (
-        None
-    )
+    enabled: Annotated[
+        bool,
+        Declared(
+            _LOW_SCORE_ENABLED_DESCRIPTION, descriptive_name="Apply this criterion"
+        ),
+    ] = True
+    threshold: Annotated[
+        float | None,
+        Declared(
+            _LOW_SCORE_THRESHOLD_DESCRIPTION, descriptive_name="Minimum mean confidence"
+        ),
+    ] = None
     quantile: Annotated[
-        Probability | None, Declared(_LOW_SCORE_QUANTILE_DESCRIPTION)
+        Probability | None,
+        Declared(
+            _LOW_SCORE_QUANTILE_DESCRIPTION, descriptive_name="Confidence quantile"
+        ),
     ] = 0.05
 
     @model_validator(mode="after")
@@ -300,10 +318,20 @@ class LowScoreCriterion(DeclaredModel):
 class MissingKeypointsCriterion(DeclaredModel):
     """Flags a present row with any of ``keypoints`` non-finite."""
 
-    enabled: Annotated[bool, Declared(_MISSING_KEYPOINTS_ENABLED_DESCRIPTION)] = True
+    enabled: Annotated[
+        bool,
+        Declared(
+            _MISSING_KEYPOINTS_ENABLED_DESCRIPTION,
+            descriptive_name="Apply this criterion",
+        ),
+    ] = True
     keypoints: Annotated[
         tuple[int | str, ...],
-        Declared(_MISSING_KEYPOINTS_DESCRIPTION, keypoint="either"),
+        Declared(
+            _MISSING_KEYPOINTS_DESCRIPTION,
+            keypoint="either",
+            descriptive_name="Keypoints to use",
+        ),
     ] = ()
 
 
@@ -314,11 +342,20 @@ class DuplicateCriterion(DeclaredModel):
     ``n_expected``.
     """
 
-    enabled: Annotated[bool, Declared(_DUPLICATE_ENABLED_DESCRIPTION)] = True
+    enabled: Annotated[
+        bool,
+        Declared(
+            _DUPLICATE_ENABLED_DESCRIPTION, descriptive_name="Apply this criterion"
+        ),
+    ] = True
     body_lengths: Annotated[
         float,
         Field(gt=0.0),
-        Declared(_DUPLICATE_BODY_LENGTHS_DESCRIPTION, unit="body lengths"),
+        Declared(
+            _DUPLICATE_BODY_LENGTHS_DESCRIPTION,
+            unit="body lengths",
+            descriptive_name="Maximum distance between duplicates",
+        ),
     ] = 0.2
 
 
@@ -335,48 +372,97 @@ class SelectFramesParams(Params):
     """
 
     source_tracks_run_id: Annotated[
-        str, Field(min_length=1), Declared(_SOURCE_TRACKS_RUN_ID_DESCRIPTION)
+        str,
+        Field(min_length=1),
+        Declared(
+            _SOURCE_TRACKS_RUN_ID_DESCRIPTION, descriptive_name="Tracks variant to use"
+        ),
     ]
-    n_frames: Annotated[int, Field(ge=1), Declared(_N_FRAMES_DESCRIPTION)] = (
-        DEFAULT_FRAMES_PER_CAMERA
-    )
+    n_frames: Annotated[
+        int,
+        Field(ge=1),
+        Declared(_N_FRAMES_DESCRIPTION, descriptive_name="Number of frames to choose"),
+    ] = DEFAULT_FRAMES_PER_CAMERA
     min_separation_frames: Annotated[
         int,
         Field(ge=0),
-        Declared(_MIN_SEPARATION_FRAMES_DESCRIPTION, unit="frames"),
+        Declared(
+            _MIN_SEPARATION_FRAMES_DESCRIPTION,
+            unit="frames",
+            descriptive_name="Minimum frame separation",
+        ),
     ] = 30
     min_event_frames: Annotated[
-        int, Field(ge=1), Declared(_MIN_EVENT_FRAMES_DESCRIPTION, unit="frames")
+        int,
+        Field(ge=1),
+        Declared(
+            _MIN_EVENT_FRAMES_DESCRIPTION,
+            unit="frames",
+            descriptive_name="Minimum event length",
+        ),
     ] = 1
     n_expected: Annotated[
-        int | None, Field(ge=1), Declared(_N_EXPECTED_DESCRIPTION)
+        int | None,
+        Field(ge=1),
+        Declared(
+            _N_EXPECTED_DESCRIPTION, descriptive_name="Expected number of individuals"
+        ),
     ] = None
     head: Annotated[
-        int | str | None, Declared(_HEAD_DESCRIPTION, keypoint="either")
+        int | str | None,
+        Declared(
+            _HEAD_DESCRIPTION, keypoint="either", descriptive_name="Head keypoint"
+        ),
     ] = None
     tail: Annotated[
-        int | str | None, Declared(_TAIL_DESCRIPTION, keypoint="either")
+        int | str | None,
+        Declared(
+            _TAIL_DESCRIPTION, keypoint="either", descriptive_name="Tail keypoint"
+        ),
     ] = None
     keypoint_names: Annotated[
         tuple[str, ...] | None,
         Field(min_length=1),
-        Declared(_KEYPOINT_NAMES_DESCRIPTION, keypoint="name"),
+        Declared(
+            _KEYPOINT_NAMES_DESCRIPTION,
+            keypoint="name",
+            descriptive_name="Keypoint names",
+        ),
     ] = None
     body_length_px: Annotated[
-        float | None, Field(gt=0.0), Declared(_BODY_LENGTH_PX_DESCRIPTION, unit="px")
+        float | None,
+        Field(gt=0.0),
+        Declared(
+            _BODY_LENGTH_PX_DESCRIPTION, unit="px", descriptive_name="Body length"
+        ),
     ] = None
-    jump: Annotated[JumpCriterion, Declared(_JUMP_DESCRIPTION)] = JumpCriterion()
-    low_score: Annotated[LowScoreCriterion, Declared(_LOW_SCORE_DESCRIPTION)] = (
-        LowScoreCriterion()
-    )
+    jump: Annotated[
+        JumpCriterion, Declared(_JUMP_DESCRIPTION, descriptive_name="Jump criterion")
+    ] = JumpCriterion()
+    low_score: Annotated[
+        LowScoreCriterion,
+        Declared(_LOW_SCORE_DESCRIPTION, descriptive_name="Low confidence criterion"),
+    ] = LowScoreCriterion()
     missing_keypoints: Annotated[
-        MissingKeypointsCriterion, Declared(_MISSING_KEYPOINTS_FIELD_DESCRIPTION)
+        MissingKeypointsCriterion,
+        Declared(
+            _MISSING_KEYPOINTS_FIELD_DESCRIPTION,
+            descriptive_name="Missing keypoint criterion",
+        ),
     ] = MissingKeypointsCriterion()
-    duplicate: Annotated[DuplicateCriterion, Declared(_DUPLICATE_DESCRIPTION)] = (
-        DuplicateCriterion()
-    )
-    exclude: Annotated[tuple[EntryFrames, ...], Declared(_EXCLUDE_DESCRIPTION)] = ()
-    random_state: Annotated[int, Declared(_RANDOM_STATE_DESCRIPTION)] = 0
+    duplicate: Annotated[
+        DuplicateCriterion,
+        Declared(
+            _DUPLICATE_DESCRIPTION, descriptive_name="Duplicate individual criterion"
+        ),
+    ] = DuplicateCriterion()
+    exclude: Annotated[
+        tuple[EntryFrames, ...],
+        Declared(_EXCLUDE_DESCRIPTION, descriptive_name="Frames to exclude"),
+    ] = ()
+    random_state: Annotated[
+        int, Declared(_RANDOM_STATE_DESCRIPTION, descriptive_name="Random seed")
+    ] = 0
 
     @field_validator("exclude", mode="before", check_fields=False)
     @classmethod

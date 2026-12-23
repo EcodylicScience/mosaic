@@ -1323,7 +1323,8 @@ def _toolkit_text(model: type[BaseModel], field: str) -> tuple[str, str]:
 def test_a_restated_inherited_field_records_the_inherited_text(tmp_path: Path) -> None:
     sidecar = declare(feature(Params=RestatedParams))
 
-    assert sidecar.format_version == 1
+    # The toolkit labels both fields, and a recorded label needs format 4.
+    assert sidecar.format_version == 4
     front = record_of(sidecar, "front_idx")
     nested = _nested_record(sidecar, "held")
     assert (front.description, front.unit) == _toolkit_text(

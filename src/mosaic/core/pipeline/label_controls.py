@@ -32,15 +32,21 @@ LabelId: TypeAlias = Annotated[int, Field(ge=0)]
 """A class id of a label file, 0 or more."""
 
 LabelRemap: TypeAlias = Annotated[
-    dict[LabelId, LabelId] | None, Declared(_REMAP_DESCRIPTION)
+    dict[LabelId, LabelId] | None,
+    Declared(_REMAP_DESCRIPTION, descriptive_name="Class ID replacements"),
 ]
 """A labels source's ``remap``: a class id of the file to the id readers see."""
 
-LabelMask: TypeAlias = Annotated[list[LabelId] | None, Declared(_MASK_DESCRIPTION)]
+LabelMask: TypeAlias = Annotated[
+    list[LabelId] | None,
+    Declared(_MASK_DESCRIPTION, descriptive_name="Classes treated as unlabeled"),
+]
 """A labels source's ``mask``: the class ids whose frames become unlabeled."""
 
 LabelBehavior: TypeAlias = Annotated[
-    str | None, Field(min_length=1), Declared(_BEHAVIOR_DESCRIPTION)
+    str | None,
+    Field(min_length=1),
+    Declared(_BEHAVIOR_DESCRIPTION, descriptive_name="Behavior to read"),
 ]
 """A labels source's ``behavior``: the behavior of a ``multi_label_v1`` file."""
 

@@ -77,10 +77,16 @@ class MyLabelParams(LabelConvertParams):
 
     # A parameter that changes the labels -- hashed. Written into the payload,
     # so it is part of the output and belongs in the identity.
-    default_fps: Annotated[float, Declared(_DEFAULT_FPS_DESCRIPTION)] = 30.0
+    default_fps: Annotated[
+        float, Declared(_DEFAULT_FPS_DESCRIPTION, descriptive_name="Frame rate")
+    ] = 30.0
 
     # A knob that does not change the labels -- excluded from the identity.
-    verbose: Annotated[bool, HASH_EXCLUDE, Declared(_VERBOSE_DESCRIPTION)] = False
+    verbose: Annotated[
+        bool,
+        HASH_EXCLUDE,
+        Declared(_VERBOSE_DESCRIPTION, descriptive_name="Print progress messages"),
+    ] = False
 
 
 class MyLabelConverter(LabelConverter[MyLabelParams]):

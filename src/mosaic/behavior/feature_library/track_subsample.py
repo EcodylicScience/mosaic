@@ -187,23 +187,52 @@ class TrackSubsample:
 
     class Params(Params):
         method: Annotated[
-            Literal["kmeans", "uniform", "clips"], Declared(_METHOD_DESCRIPTION)
+            Literal["kmeans", "uniform", "clips"],
+            Declared(_METHOD_DESCRIPTION, descriptive_name="Row selection method"),
         ] = "kmeans"
         target_frames: Annotated[
-            int, Declared(_TARGET_FRAMES_DESCRIPTION, unit="frames")
+            int,
+            Declared(
+                _TARGET_FRAMES_DESCRIPTION,
+                unit="frames",
+                descriptive_name="Target output size per sequence",
+            ),
         ] = Field(default=300, ge=1)
-        clip_len: Annotated[int, Declared(_CLIP_LEN_DESCRIPTION, unit="frames")] = (
-            Field(default=8, ge=2)
-        )
-        pose: Annotated[PoseConfig, Declared(POSE_CONFIG_DESCRIPTION)] = Field(
-            default_factory=PoseConfig
-        )
+        clip_len: Annotated[
+            int,
+            Declared(
+                _CLIP_LEN_DESCRIPTION, unit="frames", descriptive_name="Clip length"
+            ),
+        ] = Field(default=8, ge=2)
+        pose: Annotated[
+            PoseConfig,
+            Declared(POSE_CONFIG_DESCRIPTION, descriptive_name="Keypoint settings"),
+        ] = Field(default_factory=PoseConfig)
         front_idx: Annotated[
-            int, Declared(_FRONT_IDX_DESCRIPTION, keypoint="index")
+            int,
+            Declared(
+                _FRONT_IDX_DESCRIPTION,
+                keypoint="index",
+                descriptive_name="Front keypoint index",
+            ),
         ] = 0
-        rear_idx: Annotated[int, Declared(_REAR_IDX_DESCRIPTION, keypoint="index")] = 1
-        seed: Annotated[int, Declared(_SEED_DESCRIPTION)] = 42
-        drop_nan: Annotated[bool, Declared(_DROP_NAN_DESCRIPTION)] = True
+        rear_idx: Annotated[
+            int,
+            Declared(
+                _REAR_IDX_DESCRIPTION,
+                keypoint="index",
+                descriptive_name="Rear keypoint index",
+            ),
+        ] = 1
+        seed: Annotated[
+            int, Declared(_SEED_DESCRIPTION, descriptive_name="Random seed")
+        ] = 42
+        drop_nan: Annotated[
+            bool,
+            Declared(
+                _DROP_NAN_DESCRIPTION, descriptive_name="Drop rows with missing values"
+            ),
+        ] = True
 
     def __init__(
         self,

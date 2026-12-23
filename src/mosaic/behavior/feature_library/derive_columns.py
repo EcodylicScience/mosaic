@@ -84,9 +84,13 @@ class DerivedColumn(DeclaredModel):
     """One column to add: its name and the expression that computes it."""
 
     name: Annotated[
-        str, Field(pattern=_NAME_PATTERN, min_length=1), Declared(_NAME_DESCRIPTION)
+        str,
+        Field(pattern=_NAME_PATTERN, min_length=1),
+        Declared(_NAME_DESCRIPTION, descriptive_name="Name in the output"),
     ]
-    expr: Annotated[str, Declared(_EXPR_DESCRIPTION)]
+    expr: Annotated[
+        str, Declared(_EXPR_DESCRIPTION, descriptive_name="Expression for the column")
+    ]
 
     @field_validator("expr")
     @classmethod
@@ -133,7 +137,9 @@ class DeriveColumns:
 
     class Params(Params):
         columns: Annotated[
-            list[DerivedColumn], Field(min_length=1), Declared(_COLUMNS_DESCRIPTION)
+            list[DerivedColumn],
+            Field(min_length=1),
+            Declared(_COLUMNS_DESCRIPTION, descriptive_name="Columns to add"),
         ]
 
         @model_validator(mode="after")

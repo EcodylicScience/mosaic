@@ -290,40 +290,101 @@ class NeighborDeltaResponse:
         pass
 
     class Params(Params):
-        x_col: Annotated[str, Declared(_X_COL_DESCRIPTION)] = "X"
-        y_col: Annotated[str, Declared(_Y_COL_DESCRIPTION)] = "Y"
-        delta_response: Annotated[bool, Declared(_DELTA_RESPONSE_DESCRIPTION)] = True
+        x_col: Annotated[
+            str, Declared(_X_COL_DESCRIPTION, descriptive_name="X position column")
+        ] = "X"
+        y_col: Annotated[
+            str, Declared(_Y_COL_DESCRIPTION, descriptive_name="Y position column")
+        ] = "Y"
+        delta_response: Annotated[
+            bool,
+            Declared(
+                _DELTA_RESPONSE_DESCRIPTION,
+                descriptive_name="Write focal movement change",
+            ),
+        ] = True
         reference_cols: Annotated[
-            list[str] | None, Declared(_REFERENCE_COLS_DESCRIPTION)
+            list[str] | None,
+            Declared(
+                _REFERENCE_COLS_DESCRIPTION, descriptive_name="Reference vector columns"
+            ),
         ] = None
         response_cols: Annotated[
-            list[str] | None, Declared(_RESPONSE_COLS_DESCRIPTION)
+            list[str] | None,
+            Declared(
+                _RESPONSE_COLS_DESCRIPTION,
+                descriptive_name="Focal response vector columns",
+            ),
         ] = None
         partner_cols: Annotated[
-            list[str] | None, Declared(_PARTNER_COLS_DESCRIPTION)
+            list[str] | None,
+            Declared(
+                _PARTNER_COLS_DESCRIPTION, descriptive_name="Neighbor vector columns"
+            ),
         ] = None
         neighbor_columns: Annotated[
-            list[str], Declared(_NEIGHBOR_COLUMNS_DESCRIPTION)
+            list[str],
+            Declared(
+                _NEIGHBOR_COLUMNS_DESCRIPTION,
+                descriptive_name="Columns copied for each pair",
+            ),
         ] = Field(default_factory=list)
-        speed_col: Annotated[str, Declared(_SPEED_COL_DESCRIPTION)] = "SPEED"
-        focal_col: Annotated[str, Declared(_FOCAL_COL_DESCRIPTION)] = "Focal_fish"
+        speed_col: Annotated[
+            str, Declared(_SPEED_COL_DESCRIPTION, descriptive_name="Speed column")
+        ] = "SPEED"
+        focal_col: Annotated[
+            str, Declared(_FOCAL_COL_DESCRIPTION, descriptive_name="Focal flag column")
+        ] = "Focal_fish"
         diff_numframes: Annotated[
-            int, Declared(_DIFF_NUMFRAMES_DESCRIPTION, unit="frames")
+            int,
+            Declared(
+                _DIFF_NUMFRAMES_DESCRIPTION,
+                unit="frames",
+                descriptive_name="Response time lag",
+            ),
         ] = Field(default=4, ge=1)
         max_neighbor_rank: Annotated[
-            int | None, Declared(_MAX_NEIGHBOR_RANK_DESCRIPTION)
+            int | None,
+            Declared(
+                _MAX_NEIGHBOR_RANK_DESCRIPTION, descriptive_name="Maximum neighbor rank"
+            ),
         ] = Field(default=None, ge=1)
-        wrap_angle: Annotated[bool, Declared(_WRAP_ANGLE_DESCRIPTION)] = True
+        wrap_angle: Annotated[
+            bool, Declared(_WRAP_ANGLE_DESCRIPTION, descriptive_name="Wrap turn angle")
+        ] = True
         divide_dangle_by_frames: Annotated[
-            bool, Declared(_DIVIDE_DANGLE_BY_FRAMES_DESCRIPTION)
+            bool,
+            Declared(
+                _DIVIDE_DANGLE_BY_FRAMES_DESCRIPTION,
+                descriptive_name="Divide turn by frame count",
+            ),
         ] = True
         scale_dangle_by_fps: Annotated[
-            bool, Declared(_SCALE_DANGLE_BY_FPS_DESCRIPTION)
+            bool,
+            Declared(
+                _SCALE_DANGLE_BY_FPS_DESCRIPTION,
+                descriptive_name="Multiply turn by frame rate",
+            ),
         ] = True
-        time_shuffle: Annotated[bool, Declared(_TIME_SHUFFLE_DESCRIPTION)] = False
-        shuffle_seed: Annotated[int, Declared(_SHUFFLE_SEED_DESCRIPTION)] = 0
+        time_shuffle: Annotated[
+            bool,
+            Declared(
+                _TIME_SHUFFLE_DESCRIPTION, descriptive_name="Shift neighbors in time"
+            ),
+        ] = False
+        shuffle_seed: Annotated[
+            int,
+            Declared(
+                _SHUFFLE_SEED_DESCRIPTION, descriptive_name="Random seed for shuffle"
+            ),
+        ] = 0
         shuffle_min_shift: Annotated[
-            int, Declared(_SHUFFLE_MIN_SHIFT_DESCRIPTION, unit="frames")
+            int,
+            Declared(
+                _SHUFFLE_MIN_SHIFT_DESCRIPTION,
+                unit="frames",
+                descriptive_name="Minimum time shift",
+            ),
         ] = Field(default=300, ge=1)
 
         @field_validator(*_VECTOR_PAIR_FIELDS, check_fields=False)

@@ -78,15 +78,26 @@ class CustomLabelParams(LabelConvertParams):
     """
 
     # Parameters that change the labels -- hashed.
-    fps: Annotated[float, Declared(_FPS_DESCRIPTION)] = 30.0
-    background_label: Annotated[str, Declared(_BACKGROUND_LABEL_DESCRIPTION)] = "none"
+    fps: Annotated[float, Declared(_FPS_DESCRIPTION, descriptive_name="Frame rate")] = (
+        30.0
+    )
+    background_label: Annotated[
+        str,
+        Declared(
+            _BACKGROUND_LABEL_DESCRIPTION, descriptive_name="Label for no behavior"
+        ),
+    ] = "none"
 
     # Add your own hashed parameters here (they change the labels):
     # time_offset: float = 0.0
     # animal_id: str = "unknown"
 
     # A knob that does not change the labels -- excluded from the identity.
-    verbose: Annotated[bool, HASH_EXCLUDE, Declared(_VERBOSE_DESCRIPTION)] = False
+    verbose: Annotated[
+        bool,
+        HASH_EXCLUDE,
+        Declared(_VERBOSE_DESCRIPTION, descriptive_name="Print progress messages"),
+    ] = False
 
 
 class CustomLabelConverter(ClockedLabelConverter[CustomLabelParams]):
@@ -409,8 +420,13 @@ class ModifiedBorisParams(CustomLabelParams):
     labels, so both are part of the variant identity.
     """
 
-    time_offset: Annotated[float, Declared(_TIME_OFFSET_DESCRIPTION, unit="s")] = 0.0
-    animal_id: Annotated[str, Declared(_ANIMAL_ID_DESCRIPTION)] = "unknown"
+    time_offset: Annotated[
+        float,
+        Declared(_TIME_OFFSET_DESCRIPTION, unit="s", descriptive_name="Time offset"),
+    ] = 0.0
+    animal_id: Annotated[
+        str, Declared(_ANIMAL_ID_DESCRIPTION, descriptive_name="ID of the individual")
+    ] = "unknown"
 
 
 class ModifiedBorisConverter(CustomLabelConverter):

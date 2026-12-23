@@ -58,31 +58,60 @@ _JOBLIB_KEY_DESCRIPTION = (
 class NpzLoadSpec(DeclaredModel):
     """Load spec for numpy .npz archives."""
 
-    kind: Annotated[Literal["npz"], Declared(_KIND_DESCRIPTION)] = "npz"
-    key: Annotated[str, Declared(_NPZ_KEY_DESCRIPTION)]
-    transpose: Annotated[bool, Declared(_NPZ_TRANSPOSE_DESCRIPTION)] = False
+    kind: Annotated[
+        Literal["npz"], Declared(_KIND_DESCRIPTION, descriptive_name="File format")
+    ] = "npz"
+    key: Annotated[str, Declared(_NPZ_KEY_DESCRIPTION, descriptive_name="Key to read")]
+    transpose: Annotated[
+        bool,
+        Declared(_NPZ_TRANSPOSE_DESCRIPTION, descriptive_name="Swap rows and columns"),
+    ] = False
 
 
 class ParquetLoadSpec(DeclaredModel):
     """Load spec for parquet files."""
 
-    kind: Annotated[Literal["parquet"], Declared(_KIND_DESCRIPTION)] = "parquet"
-    transpose: Annotated[bool, Declared(_PARQUET_TRANSPOSE_DESCRIPTION)] = False
-    columns: Annotated[list[str] | None, Declared(_PARQUET_COLUMNS_DESCRIPTION)] = None
-    drop_columns: Annotated[
-        list[str] | None, Declared(_PARQUET_DROP_COLUMNS_DESCRIPTION)
+    kind: Annotated[
+        Literal["parquet"], Declared(_KIND_DESCRIPTION, descriptive_name="File format")
+    ] = "parquet"
+    transpose: Annotated[
+        bool,
+        Declared(
+            _PARQUET_TRANSPOSE_DESCRIPTION, descriptive_name="Swap rows and columns"
+        ),
+    ] = False
+    columns: Annotated[
+        list[str] | None,
+        Declared(_PARQUET_COLUMNS_DESCRIPTION, descriptive_name="Columns to use"),
     ] = None
-    numeric_only: Annotated[bool, Declared(_PARQUET_NUMERIC_ONLY_DESCRIPTION)] = True
-    frame_column: Annotated[str | None, Declared(_PARQUET_FRAME_COLUMN_DESCRIPTION)] = (
-        None
-    )
+    drop_columns: Annotated[
+        list[str] | None,
+        Declared(_PARQUET_DROP_COLUMNS_DESCRIPTION, descriptive_name="Columns to drop"),
+    ] = None
+    numeric_only: Annotated[
+        bool,
+        Declared(
+            _PARQUET_NUMERIC_ONLY_DESCRIPTION,
+            descriptive_name="Keep only numeric columns",
+        ),
+    ] = True
+    frame_column: Annotated[
+        str | None,
+        Declared(
+            _PARQUET_FRAME_COLUMN_DESCRIPTION, descriptive_name="Column used as index"
+        ),
+    ] = None
 
 
 class JoblibLoadSpec(DeclaredModel):
     """Load spec for joblib-serialized objects."""
 
-    kind: Annotated[Literal["joblib"], Declared(_KIND_DESCRIPTION)] = "joblib"
-    key: Annotated[str | None, Declared(_JOBLIB_KEY_DESCRIPTION)] = None
+    kind: Annotated[
+        Literal["joblib"], Declared(_KIND_DESCRIPTION, descriptive_name="File format")
+    ] = "joblib"
+    key: Annotated[
+        str | None, Declared(_JOBLIB_KEY_DESCRIPTION, descriptive_name="Key to read")
+    ] = None
 
 
 LoadSpec = Annotated[

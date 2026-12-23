@@ -467,14 +467,27 @@ class LmtSqliteParams(TrackConvertParams):
     Everything else is in the database.
     """
 
-    keep_unidentified: Annotated[bool, Declared(_KEEP_UNIDENTIFIED_DESCRIPTION)] = False
+    keep_unidentified: Annotated[
+        bool,
+        Declared(
+            _KEEP_UNIDENTIFIED_DESCRIPTION,
+            descriptive_name="Keep unidentified detections",
+        ),
+    ] = False
     read_chunk_rows: Annotated[
         int,
         Field(ge=1),
         HASH_EXCLUDE,
-        Declared(_READ_CHUNK_DESCRIPTION, unit="rows"),
+        Declared(
+            _READ_CHUNK_DESCRIPTION, unit="rows", descriptive_name="Detections per read"
+        ),
     ] = 50_000
-    rebuild_run_id: Annotated[str | None, Declared(REBUILD_RUN_ID_DESCRIPTION)] = None
+    rebuild_run_id: Annotated[
+        str | None,
+        Declared(
+            REBUILD_RUN_ID_DESCRIPTION, descriptive_name="Run with rebuilt events"
+        ),
+    ] = None
 
     @field_validator("rebuild_run_id", check_fields=False)
     @classmethod

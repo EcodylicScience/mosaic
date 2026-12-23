@@ -240,9 +240,16 @@ class _IdTrackerParams(TimedTrackConvertParams):
 
     keep_empty_frames: KeepEmptyFrames = True
     identity_probability: Annotated[
-        bool, Declared(_IDENTITY_PROBABILITY_DESCRIPTION)
+        bool,
+        Declared(
+            _IDENTITY_PROBABILITY_DESCRIPTION,
+            descriptive_name="Add identification probability",
+        ),
     ] = False
-    body_length: Annotated[bool, Declared(_BODY_LENGTH_DESCRIPTION)] = False
+    body_length: Annotated[
+        bool,
+        Declared(_BODY_LENGTH_DESCRIPTION, descriptive_name="Add tracker body length"),
+    ] = False
 
     @override
     def identity_dump(self) -> dict[str, object]:

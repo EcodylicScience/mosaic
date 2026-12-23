@@ -192,7 +192,8 @@ _RANDOM_STATE_DESCRIPTION = (
 
 _SERIES_DESCRIPTION = (
     "What a series is. entry reads each individual's rows within one entry, "
-    "joins a gap by reading a missing value as the column mean, and decodes each "
+    "joins a gap by reading a missing value as 0, which is the column mean only "
+    "while standardize is on, and decodes each "
     "entry alone. recording reads each individual's rows across the entries of "
     "one recording part, and a run is a stretch of consecutive frames with finite "
     "inputs: a missing frame, a non-finite input and a part's end each end a run, "
@@ -440,34 +441,76 @@ class ArHmmFeature:
         _require: ClassVar[InputRequire] = "nonempty"
 
     class Params(Params):
-        model: Annotated[ArHmmModelArtifact | None, Declared(_MODEL_DESCRIPTION)] = None
-        pca_dim: Annotated[int | None, Declared(_PCA_DIM_DESCRIPTION)] = Field(
-            default=None, ge=1
-        )
-        n_states: Annotated[int, Declared(_N_STATES_DESCRIPTION)] = Field(
-            default=50, ge=2
-        )
-        n_lags: Annotated[int, Declared(_N_LAGS_DESCRIPTION)] = Field(default=1, ge=0)
-        sticky_weight: Annotated[float, Declared(_STICKY_WEIGHT_DESCRIPTION)] = Field(
-            default=100.0, ge=0
-        )
-        n_iter: Annotated[int, Declared(_N_ITER_DESCRIPTION, unit="iterations")] = (
-            Field(default=200, ge=1)
-        )
-        tol: Annotated[float, Declared(_TOL_DESCRIPTION)] = Field(default=1e-4, gt=0)
-        n_restarts: Annotated[int, Declared(_N_RESTARTS_DESCRIPTION)] = Field(
-            default=1, ge=1
-        )
-        standardize: Annotated[bool, Declared(_STANDARDIZE_DESCRIPTION)] = True
-        downsample_rate: Annotated[
-            int | None, Declared(_DOWNSAMPLE_RATE_DESCRIPTION)
+        model: Annotated[
+            ArHmmModelArtifact | None,
+            Declared(_MODEL_DESCRIPTION, descriptive_name="Trained model to use"),
+        ] = None
+        pca_dim: Annotated[
+            int | None,
+            Declared(
+                _PCA_DIM_DESCRIPTION, descriptive_name="Number of principal components"
+            ),
         ] = Field(default=None, ge=1)
-        prune_threshold: Annotated[float, Declared(_PRUNE_THRESHOLD_DESCRIPTION)] = (
-            Field(default=0.01, ge=0, le=1)
-        )
-        random_state: Annotated[int, Declared(_RANDOM_STATE_DESCRIPTION)] = 42
+        n_states: Annotated[
+            int,
+            Declared(
+                _N_STATES_DESCRIPTION, descriptive_name="Maximum number of states"
+            ),
+        ] = Field(default=50, ge=2)
+        n_lags: Annotated[
+            int,
+            Declared(
+                _N_LAGS_DESCRIPTION, descriptive_name="Number of autoregressive lags"
+            ),
+        ] = Field(default=1, ge=0)
+        sticky_weight: Annotated[
+            float,
+            Declared(
+                _STICKY_WEIGHT_DESCRIPTION, descriptive_name="State stickiness weight"
+            ),
+        ] = Field(default=100.0, ge=0)
+        n_iter: Annotated[
+            int,
+            Declared(
+                _N_ITER_DESCRIPTION,
+                unit="iterations",
+                descriptive_name="Maximum EM passes per restart",
+            ),
+        ] = Field(default=200, ge=1)
+        tol: Annotated[
+            float, Declared(_TOL_DESCRIPTION, descriptive_name="Convergence tolerance")
+        ] = Field(default=1e-4, gt=0)
+        n_restarts: Annotated[
+            int,
+            Declared(
+                _N_RESTARTS_DESCRIPTION, descriptive_name="Number of random restarts"
+            ),
+        ] = Field(default=1, ge=1)
+        standardize: Annotated[
+            bool,
+            Declared(
+                _STANDARDIZE_DESCRIPTION, descriptive_name="Standardize each column"
+            ),
+        ] = True
+        downsample_rate: Annotated[
+            int | None,
+            Declared(
+                _DOWNSAMPLE_RATE_DESCRIPTION, descriptive_name="Downsampling factor"
+            ),
+        ] = Field(default=None, ge=1)
+        prune_threshold: Annotated[
+            float,
+            Declared(
+                _PRUNE_THRESHOLD_DESCRIPTION,
+                descriptive_name="Minimum state usage fraction",
+            ),
+        ] = Field(default=0.01, ge=0, le=1)
+        random_state: Annotated[
+            int, Declared(_RANDOM_STATE_DESCRIPTION, descriptive_name="Random seed")
+        ] = 42
         columns: Annotated[
-            PayloadColumnNames | None, Declared(PAYLOAD_COLUMNS_DESCRIPTION)
+            PayloadColumnNames | None,
+            Declared(PAYLOAD_COLUMNS_DESCRIPTION, descriptive_name="Columns to use"),
         ] = None
         # HASH_EXCLUDE: backends are numerically equivalent on input that varies, so
         # this is dropped from the run_id hash (a numpy run and a numba run share
@@ -475,10 +518,11 @@ class ArHmmFeature:
         backend: Annotated[
             Literal["auto", "numpy", "numba"],
             HASH_EXCLUDE,
-            Declared(_BACKEND_DESCRIPTION),
+            Declared(_BACKEND_DESCRIPTION, descriptive_name="Software backend"),
         ] = "auto"
         series: Annotated[
-            Literal["entry", "recording"], Declared(_SERIES_DESCRIPTION)
+            Literal["entry", "recording"],
+            Declared(_SERIES_DESCRIPTION, descriptive_name="Span of each series"),
         ] = "entry"
 
         @override
@@ -956,11 +1000,11 @@ class ArHmmFeature:
             arr: The model inputs of the rows that downsampling kept, in order.
             length: The rows before downsampling, which the states are repeated
                 up to.
-            fill_missing: Whether a non-finite value reads as the column mean.
+            fill_missing: Whether a non-finite value reads as 0.
         """
         assert self._model is not None
 
-        # Standardize, then read a missing value as the column mean
+        # Standardize, then read a missing value as 0
         if self._scaler_mean is not None and self._scaler_std is not None:
             arr = (arr - self._scaler_mean) / self._scaler_std
         if fill_missing:

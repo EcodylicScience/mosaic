@@ -76,7 +76,7 @@ class LabelsSource(NestedParams, Generic[K]):
     core/pipeline/labels_source.py.
     """
 
-    kind: Annotated[K, Declared(_KIND_DESCRIPTION)]
+    kind: Annotated[K, Declared(_KIND_DESCRIPTION, descriptive_name="Label kind")]
 
 
 class GroundTruthLabelsSource(LabelsSource[str]):
@@ -85,17 +85,23 @@ class GroundTruthLabelsSource(LabelsSource[str]):
     # min_length: the resolver skips a source with an empty kind, so "" would
     # resolve to no labels at all and fail every entry for want of a file.
     kind: Annotated[
-        str, Field(min_length=1), Declared(_GROUND_TRUTH_KIND_DESCRIPTION)
+        str,
+        Field(min_length=1),
+        Declared(_GROUND_TRUTH_KIND_DESCRIPTION, descriptive_name="Label kind"),
     ] = "behavior"
     remap: LabelRemap = None
     mask: LabelMask = None
     behavior: LabelBehavior = None
     revisions: Annotated[
-        tuple[LabelRevisionRef, ...] | None, Declared(_REVISIONS_DESCRIPTION)
+        tuple[LabelRevisionRef, ...] | None,
+        Declared(_REVISIONS_DESCRIPTION, descriptive_name="Label revisions to read"),
     ] = None
-    categories: Annotated[tuple[int, ...] | None, Declared(_CATEGORIES_DESCRIPTION)] = (
-        None
-    )
+    categories: Annotated[
+        tuple[int, ...] | None,
+        Declared(
+            _CATEGORIES_DESCRIPTION, descriptive_name="Interval categories to read"
+        ),
+    ] = None
 
     @model_validator(mode="before")
     @classmethod

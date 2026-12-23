@@ -151,15 +151,20 @@ class OrientationRelativeFeature:
     class Params(Params):
         """Orientation-relative feature parameters."""
 
-        scale: Annotated[BodyScaleResult, Declared(_SCALE_DESCRIPTION)] = Field(
-            default_factory=BodyScaleResult
-        )
-        nearest_k: Annotated[int, Declared(_NEAREST_K_DESCRIPTION)] = Field(
-            default=3, ge=1
-        )
-        quantiles: Annotated[list[float], Declared(_QUANTILES_DESCRIPTION)] = Field(
-            default=[0.25, 0.5, 0.75]
-        )
+        scale: Annotated[
+            BodyScaleResult,
+            Declared(_SCALE_DESCRIPTION, descriptive_name="Body scale run"),
+        ] = Field(default_factory=BodyScaleResult)
+        nearest_k: Annotated[
+            int,
+            Declared(
+                _NEAREST_K_DESCRIPTION, descriptive_name="Number of nearest distances"
+            ),
+        ] = Field(default=3, ge=1)
+        quantiles: Annotated[
+            list[float],
+            Declared(_QUANTILES_DESCRIPTION, descriptive_name="Quantiles to compute"),
+        ] = Field(default=[0.25, 0.5, 0.75])
 
     def __init__(
         self,

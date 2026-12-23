@@ -134,23 +134,48 @@ class FFGroupsMetrics:
         pass
 
     class Params(Params):
-        group_col: Annotated[str, Declared(_GROUP_COL_DESCRIPTION)] = "event"
-        speed_col: Annotated[str, Declared(_SPEED_COL_DESCRIPTION)] = "speed"
+        group_col: Annotated[
+            str, Declared(_GROUP_COL_DESCRIPTION, descriptive_name="Group event column")
+        ] = "event"
+        speed_col: Annotated[
+            str, Declared(_SPEED_COL_DESCRIPTION, descriptive_name="Speed column")
+        ] = "speed"
         time_chunk_sec: Annotated[
-            float | None, Declared(_TIME_CHUNK_SEC_DESCRIPTION, unit="s")
+            float | None,
+            Declared(
+                _TIME_CHUNK_SEC_DESCRIPTION,
+                unit="s",
+                descriptive_name="Time chunk length",
+            ),
         ] = None
         frame_chunk: Annotated[
-            int | None, Declared(_FRAME_CHUNK_DESCRIPTION, unit="frames")
+            int | None,
+            Declared(
+                _FRAME_CHUNK_DESCRIPTION,
+                unit="frames",
+                descriptive_name="Frame chunk length",
+            ),
         ] = None
         centroid_heading_col: Annotated[
-            str, Declared(_CENTROID_HEADING_COL_DESCRIPTION)
+            str,
+            Declared(
+                _CENTROID_HEADING_COL_DESCRIPTION,
+                descriptive_name="Group heading column",
+            ),
         ] = "centroid_heading"
-        exclude_cols: Annotated[list[str], Declared(_EXCLUDE_COLS_DESCRIPTION)] = Field(
-            default_factory=list
-        )
-        exclude_scope: Annotated[ExcludeScope, Declared(_EXCLUDE_SCOPE_DESCRIPTION)] = (
-            "row"
-        )
+        exclude_cols: Annotated[
+            list[str],
+            Declared(
+                _EXCLUDE_COLS_DESCRIPTION,
+                descriptive_name="Columns flagging excluded rows",
+            ),
+        ] = Field(default_factory=list)
+        exclude_scope: Annotated[
+            ExcludeScope,
+            Declared(
+                _EXCLUDE_SCOPE_DESCRIPTION, descriptive_name="Rows excluded per flag"
+            ),
+        ] = "row"
 
     def __init__(
         self,

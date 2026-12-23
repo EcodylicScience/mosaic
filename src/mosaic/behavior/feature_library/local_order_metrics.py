@@ -302,30 +302,58 @@ class LocalOrderMetrics:
         pass
 
     class Params(Params):
-        radius: Annotated[float, Declared(_RADIUS_DESCRIPTION)] = Field(gt=0)
-        radius_units: Annotated[RadiusUnits, Declared(_RADIUS_UNITS_DESCRIPTION)] = (
-            "position"
-        )
+        radius: Annotated[
+            float, Declared(_RADIUS_DESCRIPTION, descriptive_name="Neighborhood radius")
+        ] = Field(gt=0)
+        radius_units: Annotated[
+            RadiusUnits,
+            Declared(_RADIUS_UNITS_DESCRIPTION, descriptive_name="Unit of the radius"),
+        ] = "position"
         body_scale: Annotated[
-            BodyScaleResult | None, Declared(_BODY_SCALE_DESCRIPTION)
+            BodyScaleResult | None,
+            Declared(_BODY_SCALE_DESCRIPTION, descriptive_name="Body scale run"),
         ] = None
         heading_source: Annotated[
-            HeadingSource, Declared(_HEADING_SOURCE_DESCRIPTION)
+            HeadingSource,
+            Declared(_HEADING_SOURCE_DESCRIPTION, descriptive_name="Source of heading"),
         ] = "auto"
-        n_shells: Annotated[int, Declared(_N_SHELLS_DESCRIPTION)] = Field(
-            default=6, ge=1
-        )
-        n_peripheral: Annotated[int, Declared(_N_PERIPHERAL_DESCRIPTION)] = Field(
-            default=5, ge=1
-        )
-        min_neighbors: Annotated[int, Declared(_MIN_NEIGHBORS_DESCRIPTION)] = Field(
-            default=1, ge=0
-        )
-        subgroup_col: Annotated[str | None, Declared(_SUBGROUP_COL_DESCRIPTION)] = None
-        filter_expr: Annotated[str | None, Declared(_FILTER_EXPR_DESCRIPTION)] = None
-        exclude_cols: Annotated[list[str], Declared(_EXCLUDE_COLS_DESCRIPTION)] = Field(
-            default_factory=list
-        )
+        n_shells: Annotated[
+            int,
+            Declared(
+                _N_SHELLS_DESCRIPTION, descriptive_name="Number of concentric shells"
+            ),
+        ] = Field(default=6, ge=1)
+        n_peripheral: Annotated[
+            int,
+            Declared(
+                _N_PERIPHERAL_DESCRIPTION,
+                descriptive_name="Number of peripheral individuals",
+            ),
+        ] = Field(default=5, ge=1)
+        min_neighbors: Annotated[
+            int,
+            Declared(
+                _MIN_NEIGHBORS_DESCRIPTION,
+                descriptive_name="Minimum number of neighbors",
+            ),
+        ] = Field(default=1, ge=0)
+        subgroup_col: Annotated[
+            str | None,
+            Declared(_SUBGROUP_COL_DESCRIPTION, descriptive_name="Subgroup column"),
+        ] = None
+        filter_expr: Annotated[
+            str | None,
+            Declared(
+                _FILTER_EXPR_DESCRIPTION, descriptive_name="Row filter expression"
+            ),
+        ] = None
+        exclude_cols: Annotated[
+            list[str],
+            Declared(
+                _EXCLUDE_COLS_DESCRIPTION,
+                descriptive_name="Columns flagging excluded rows",
+            ),
+        ] = Field(default_factory=list)
 
         @model_validator(mode="after")
         def _check(self) -> Self:

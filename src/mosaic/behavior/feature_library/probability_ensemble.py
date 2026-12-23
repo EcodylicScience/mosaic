@@ -456,28 +456,46 @@ class ProbabilityEnsembleFeature:
 
     class Params(Params):
         weights: Annotated[
-            list[float] | Literal["uniform", "fit"], Declared(_WEIGHTS_DESCRIPTION)
+            list[float] | Literal["uniform", "fit"],
+            Declared(_WEIGHTS_DESCRIPTION, descriptive_name="Weights of the inputs"),
         ] = "uniform"
         labels: Annotated[
-            GroundTruthLabelsSource | None, Declared(_LABELS_DESCRIPTION)
+            GroundTruthLabelsSource | None,
+            Declared(_LABELS_DESCRIPTION, descriptive_name="Labels to use"),
         ] = None
         score_classes: Annotated[
-            list[int] | None, Declared(_SCORE_CLASSES_DESCRIPTION)
+            list[int] | None,
+            Declared(
+                _SCORE_CLASSES_DESCRIPTION,
+                descriptive_name="Classes averaged in macro F1",
+            ),
         ] = None
         grid_step: Annotated[
-            float, Field(gt=0.0, le=0.5), Declared(_GRID_STEP_DESCRIPTION)
+            float,
+            Field(gt=0.0, le=0.5),
+            Declared(_GRID_STEP_DESCRIPTION, descriptive_name="Weight search step"),
         ] = 0.05
         decision_threshold: TunedDecisionThreshold = None
-        head: Annotated[str | None, Declared(_HEAD_DESCRIPTION)] = None
-        head_category: Annotated[str | None, Declared(_HEAD_CATEGORY_DESCRIPTION)] = (
-            None
-        )
+        head: Annotated[
+            str | None,
+            Declared(
+                _HEAD_DESCRIPTION, descriptive_name="Multi-head classifier behavior"
+            ),
+        ] = None
+        head_category: Annotated[
+            str | None,
+            Declared(
+                _HEAD_CATEGORY_DESCRIPTION, descriptive_name="Entry category to use"
+            ),
+        ] = None
         blend: Annotated[
-            Literal["classes", "behaviors"], Declared(_BLEND_DESCRIPTION)
+            Literal["classes", "behaviors"],
+            Declared(_BLEND_DESCRIPTION, descriptive_name="Probabilities to blend"),
         ] = "classes"
-        default_class: Annotated[int | None, Declared(_DEFAULT_CLASS_DESCRIPTION)] = (
-            None
-        )
+        default_class: Annotated[
+            int | None,
+            Declared(_DEFAULT_CLASS_DESCRIPTION, descriptive_name="Fallback class"),
+        ] = None
 
         @override
         def identity_dump(self) -> dict[str, object]:

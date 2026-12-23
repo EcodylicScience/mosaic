@@ -47,245 +47,245 @@ by `mosaic convert-tracks`.
 
 #### `calms21_json`
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `strict_schema` | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
-| `debug` | `boolean` | `false` |  | Print the in-file (group, sequence) pairs. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `strict_schema` | Reject incomplete tables | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
+| `debug` | Print debugging details | `boolean` | `false` |  | Print the in-file (group, sequence) pairs. |
 
 #### `calms21_npy`
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `strict_schema` | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
-| `debug` | `boolean` | `false` |  | Print the in-file (group, sequence) pairs. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `strict_schema` | Reject incomplete tables | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
+| `debug` | Print debugging details | `boolean` | `false` |  | Print the in-file (group, sequence) pairs. |
 
 #### `deeplabcut`
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `strict_schema` | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
-| `fps` | `number` \| `None` | `null` |  | Frame rate that derives time, taken before the entry's measured media rate and the dataset's fps_default. Leave unset to time each entry at its media's measured rate. |
-| `fallback_fps` | `number` \| `None` | `null` |  | Frame rate for an entry whose media has no measured rate. The dataset fills it from meta.fps_default. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `strict_schema` | Reject incomplete tables | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
+| `fps` | Frame rate | `number` \| `None` | `null` |  | Frame rate that derives time, taken before the entry's measured media rate and the dataset's fps_default. Leave unset to time each entry at its media's measured rate. |
+| `fallback_fps` | Fallback frame rate | `number` \| `None` | `null` |  | Frame rate for an entry whose media has no measured rate. The dataset fills it from meta.fps_default. |
 
 #### `idtracker_matlab_mat`
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `strict_schema` | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
-| `fps` | `number` \| `None` | `null` |  | Frame rate that derives time, taken before the entry's measured media rate and the dataset's fps_default. Leave unset to time each entry at its media's measured rate. |
-| `fallback_fps` | `number` \| `None` | `null` |  | Frame rate for an entry whose media has no measured rate. The dataset fills it from meta.fps_default. |
-| `keep_empty_frames` | `boolean` | `true` |  | Write a row for every frame and individual that the source records, with NaN positions, keypoints and scores where it has none. Unset keeps the converter's default. |
-| `identity_probability` | `boolean` | `false` |  | Add an id_prob column, the identification probability the tracker stored for each row: probtrajectories in a MATLAB file, id_probabilities.csv beside an idtracker.ai CSV, id_probabilities in an idtracker.ai HDF5 file. It is NaN on every row when the recording has none. The default is off. |
-| `body_length` | `boolean` | `false` |  | Add a tracker_body_length column, in pixels: the bodylength of the datosegm.mat beside a MATLAB file, one value for every fish or one per fish, the body_length of the attributes.json beside an idtracker.ai CSV, or the body_length attribute of an idtracker.ai HDF5 file. A recording without that file or value is refused. The default is off. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `strict_schema` | Reject incomplete tables | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
+| `fps` | Frame rate | `number` \| `None` | `null` |  | Frame rate that derives time, taken before the entry's measured media rate and the dataset's fps_default. Leave unset to time each entry at its media's measured rate. |
+| `fallback_fps` | Fallback frame rate | `number` \| `None` | `null` |  | Frame rate for an entry whose media has no measured rate. The dataset fills it from meta.fps_default. |
+| `keep_empty_frames` | Keep frames without data | `boolean` | `true` |  | Write a row for every frame and individual that the source records, with NaN positions, keypoints and scores where it has none. Unset keeps the converter's default. |
+| `identity_probability` | Add identification probability | `boolean` | `false` |  | Add an id_prob column, the identification probability the tracker stored for each row: probtrajectories in a MATLAB file, id_probabilities.csv beside an idtracker.ai CSV, id_probabilities in an idtracker.ai HDF5 file. It is NaN on every row when the recording has none. The default is off. |
+| `body_length` | Add tracker body length | `boolean` | `false` |  | Add a tracker_body_length column, in pixels: the bodylength of the datosegm.mat beside a MATLAB file, one value for every fish or one per fish, the body_length of the attributes.json beside an idtracker.ai CSV, or the body_length attribute of an idtracker.ai HDF5 file. A recording without that file or value is refused. The default is off. |
 
 #### `idtrackerai_csv`
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `strict_schema` | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
-| `fps` | `number` \| `None` | `null` |  | Frame rate that derives time, taken before the entry's measured media rate and the dataset's fps_default. Leave unset to time each entry at its media's measured rate. |
-| `fallback_fps` | `number` \| `None` | `null` |  | Frame rate for an entry whose media has no measured rate. The dataset fills it from meta.fps_default. |
-| `keep_empty_frames` | `boolean` | `true` |  | Write a row for every frame and individual that the source records, with NaN positions, keypoints and scores where it has none. Unset keeps the converter's default. |
-| `identity_probability` | `boolean` | `false` |  | Add an id_prob column, the identification probability the tracker stored for each row: probtrajectories in a MATLAB file, id_probabilities.csv beside an idtracker.ai CSV, id_probabilities in an idtracker.ai HDF5 file. It is NaN on every row when the recording has none. The default is off. |
-| `body_length` | `boolean` | `false` |  | Add a tracker_body_length column, in pixels: the bodylength of the datosegm.mat beside a MATLAB file, one value for every fish or one per fish, the body_length of the attributes.json beside an idtracker.ai CSV, or the body_length attribute of an idtracker.ai HDF5 file. A recording without that file or value is refused. The default is off. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `strict_schema` | Reject incomplete tables | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
+| `fps` | Frame rate | `number` \| `None` | `null` |  | Frame rate that derives time, taken before the entry's measured media rate and the dataset's fps_default. Leave unset to time each entry at its media's measured rate. |
+| `fallback_fps` | Fallback frame rate | `number` \| `None` | `null` |  | Frame rate for an entry whose media has no measured rate. The dataset fills it from meta.fps_default. |
+| `keep_empty_frames` | Keep frames without data | `boolean` | `true` |  | Write a row for every frame and individual that the source records, with NaN positions, keypoints and scores where it has none. Unset keeps the converter's default. |
+| `identity_probability` | Add identification probability | `boolean` | `false` |  | Add an id_prob column, the identification probability the tracker stored for each row: probtrajectories in a MATLAB file, id_probabilities.csv beside an idtracker.ai CSV, id_probabilities in an idtracker.ai HDF5 file. It is NaN on every row when the recording has none. The default is off. |
+| `body_length` | Add tracker body length | `boolean` | `false` |  | Add a tracker_body_length column, in pixels: the bodylength of the datosegm.mat beside a MATLAB file, one value for every fish or one per fish, the body_length of the attributes.json beside an idtracker.ai CSV, or the body_length attribute of an idtracker.ai HDF5 file. A recording without that file or value is refused. The default is off. |
 
 #### `idtrackerai_h5`
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `strict_schema` | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
-| `fps` | `number` \| `None` | `null` |  | Frame rate that derives time, taken before the entry's measured media rate and the dataset's fps_default. Leave unset to time each entry at its media's measured rate. |
-| `fallback_fps` | `number` \| `None` | `null` |  | Frame rate for an entry whose media has no measured rate. The dataset fills it from meta.fps_default. |
-| `keep_empty_frames` | `boolean` | `true` |  | Write a row for every frame and individual that the source records, with NaN positions, keypoints and scores where it has none. Unset keeps the converter's default. |
-| `identity_probability` | `boolean` | `false` |  | Add an id_prob column, the identification probability the tracker stored for each row: probtrajectories in a MATLAB file, id_probabilities.csv beside an idtracker.ai CSV, id_probabilities in an idtracker.ai HDF5 file. It is NaN on every row when the recording has none. The default is off. |
-| `body_length` | `boolean` | `false` |  | Add a tracker_body_length column, in pixels: the bodylength of the datosegm.mat beside a MATLAB file, one value for every fish or one per fish, the body_length of the attributes.json beside an idtracker.ai CSV, or the body_length attribute of an idtracker.ai HDF5 file. A recording without that file or value is refused. The default is off. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `strict_schema` | Reject incomplete tables | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
+| `fps` | Frame rate | `number` \| `None` | `null` |  | Frame rate that derives time, taken before the entry's measured media rate and the dataset's fps_default. Leave unset to time each entry at its media's measured rate. |
+| `fallback_fps` | Fallback frame rate | `number` \| `None` | `null` |  | Frame rate for an entry whose media has no measured rate. The dataset fills it from meta.fps_default. |
+| `keep_empty_frames` | Keep frames without data | `boolean` | `true` |  | Write a row for every frame and individual that the source records, with NaN positions, keypoints and scores where it has none. Unset keeps the converter's default. |
+| `identity_probability` | Add identification probability | `boolean` | `false` |  | Add an id_prob column, the identification probability the tracker stored for each row: probtrajectories in a MATLAB file, id_probabilities.csv beside an idtracker.ai CSV, id_probabilities in an idtracker.ai HDF5 file. It is NaN on every row when the recording has none. The default is off. |
+| `body_length` | Add tracker body length | `boolean` | `false` |  | Add a tracker_body_length column, in pixels: the bodylength of the datosegm.mat beside a MATLAB file, one value for every fish or one per fish, the body_length of the attributes.json beside an idtracker.ai CSV, or the body_length attribute of an idtracker.ai HDF5 file. A recording without that file or value is refused. The default is off. |
 
 #### `lmt_sqlite`
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `strict_schema` | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
-| `keep_unidentified` | `boolean` | `false` |  | Keep the detections whose ANIMALID is NULL, under the negative ids -2, -3 and so on within each frame, in DETECTION.ID order. Off, they are dropped and counted. On, the ids no longer follow animals. |
-| `read_chunk_rows` | `integer` | `50000` | >= `1` | Detections fetched per read. A larger chunk reads faster and holds more of them as Python tuples beside the column arrays. It does not change the table. [rows] |
-| `rebuild_run_id` | `string` \| `None` | `null` |  | A rebuild-lmt-events run whose copy of each file is read instead of it; unset reads the raw file. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `strict_schema` | Reject incomplete tables | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
+| `keep_unidentified` | Keep unidentified detections | `boolean` | `false` |  | Keep the detections whose ANIMALID is NULL, under the negative ids -2, -3 and so on within each frame, in DETECTION.ID order. Off, they are dropped and counted. On, the ids no longer follow animals. |
+| `read_chunk_rows` | Detections per read | `integer` | `50000` | >= `1` | Detections fetched per read. A larger chunk reads faster and holds more of them as Python tuples beside the column arrays. It does not change the table. [rows] |
+| `rebuild_run_id` | Run with rebuilt events | `string` \| `None` | `null` |  | A rebuild-lmt-events run whose copy of each file is read instead of it; unset reads the raw file. |
 
 #### `nwb_pose`
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `strict_schema` | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
-| `keypoints` | list of `string` \| `None` | `null` |  | The keypoints to write, by name and in this order, as the columns poseX0, poseY0, poseX1 and so on. A name that the file lacks is written as NaN. Unset writes every keypoint of the file in its order. Only a set list is recorded with the variant. |
-| `aliases` | `object` | _constructed_ |  | Renames a keypoint, from its name in the file to its name here, before keypoints selects by name. |
-| `keep_empty_frames` | `boolean` | `false` |  | Write a row for every frame and individual that the source records, with NaN positions, keypoints and scores where it has none. Unset keeps the converter's default. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `strict_schema` | Reject incomplete tables | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
+| `keypoints` | Keypoints to use | list of `string` \| `None` | `null` |  | The keypoints to write, by name and in this order, as the columns poseX0, poseY0, poseX1 and so on. A name that the file lacks is written as NaN. Unset writes every keypoint of the file in its order. Only a set list is recorded with the variant. |
+| `aliases` | New names for keypoints | `object` | _constructed_ |  | Renames a keypoint, from its name in the file to its name here, before keypoints selects by name. |
+| `keep_empty_frames` | Keep frames without data | `boolean` | `false` |  | Write a row for every frame and individual that the source records, with NaN positions, keypoints and scores where it has none. Unset keeps the converter's default. |
 
 #### `nwb_position`
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `strict_schema` | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
-| `keypoints` | list of `string` \| `None` | `null` |  | The keypoints to write, by name and in this order, as the columns poseX0, poseY0, poseX1 and so on. A name that the file lacks is written as NaN. Unset writes every keypoint of the file in its order. Only a set list is recorded with the variant. |
-| `aliases` | `object` | _constructed_ |  | Renames a keypoint, from its name in the file to its name here, before keypoints selects by name. |
-| `keep_empty_frames` | `boolean` | `false` |  | Write a row for every frame and individual that the source records, with NaN positions, keypoints and scores where it has none. Unset keeps the converter's default. |
-| `series_pattern` | `string` \| `None` | `null` |  | A regular expression that the whole name of each series must match, with a group named keypoint and optionally a group named individual. Needed for a container of more than one series, whose layout the file does not state. Without an individual group, the container is the individual and the pattern names each series' keypoint; with one, the container holds several individuals. Unset reads a container of one series as one individual and refuses a container of more. |
-| `unit` | `"file"` \| `"m"` \| `"cm"` \| `"mm"` | `"file"` |  | The unit of every series, in place of the unit the file states: m, cm or mm. Use it when a file states its unit wrongly; the stated unit is then ignored. "file" reads each series in the unit it states, which must be meters, centimeters or millimeters. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `strict_schema` | Reject incomplete tables | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
+| `keypoints` | Keypoints to use | list of `string` \| `None` | `null` |  | The keypoints to write, by name and in this order, as the columns poseX0, poseY0, poseX1 and so on. A name that the file lacks is written as NaN. Unset writes every keypoint of the file in its order. Only a set list is recorded with the variant. |
+| `aliases` | New names for keypoints | `object` | _constructed_ |  | Renames a keypoint, from its name in the file to its name here, before keypoints selects by name. |
+| `keep_empty_frames` | Keep frames without data | `boolean` | `false` |  | Write a row for every frame and individual that the source records, with NaN positions, keypoints and scores where it has none. Unset keeps the converter's default. |
+| `series_pattern` | Series name pattern | `string` \| `None` | `null` |  | A regular expression that the whole name of each series must match, with a group named keypoint and optionally a group named individual. Needed for a container of more than one series, whose layout the file does not state. Without an individual group, the container is the individual and the pattern names each series' keypoint; with one, the container holds several individuals. Unset reads a container of one series as one individual and refuses a container of more. |
+| `unit` | Unit of the coordinates | `"file"` \| `"m"` \| `"cm"` \| `"mm"` | `"file"` |  | The unit of every series, in place of the unit the file states: m, cm or mm. Use it when a file states its unit wrongly; the stated unit is then ignored. "file" reads each series in the unit it states, which must be meters, centimeters or millimeters. |
 
 #### `sdannce_mat`
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `strict_schema` | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
-| `fps` | `number` \| `None` | `null` |  | Frame rate that derives time, taken before the entry's measured media rate and the dataset's fps_default. Leave unset to time each entry at its media's measured rate. |
-| `fallback_fps` | `number` \| `None` | `null` |  | Frame rate for an entry whose media has no measured rate. The dataset fills it from meta.fps_default. |
-| `meters_per_unit` | `number` | `0.001` | > `0.0` | Meters in one unit of the file's coordinates. s-DANNCE writes millimeters. The default is 0.001. |
-| `axes` | tuple of (`string`, `string`, `string`) | `["x", "y", "z"]` | min items `3`, max items `3` | The source axis that becomes world X, Y and Z, each one of x, y or z with an optional leading minus. ('x', '-z', 'y') takes world Y from minus source z and world Z from source y. It must be a proper rotation, so a reflection is refused. The default is the file's frame, which has +Z up. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `strict_schema` | Reject incomplete tables | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
+| `fps` | Frame rate | `number` \| `None` | `null` |  | Frame rate that derives time, taken before the entry's measured media rate and the dataset's fps_default. Leave unset to time each entry at its media's measured rate. |
+| `fallback_fps` | Fallback frame rate | `number` \| `None` | `null` |  | Frame rate for an entry whose media has no measured rate. The dataset fills it from meta.fps_default. |
+| `meters_per_unit` | Meters per coordinate unit | `number` | `0.001` | > `0.0` | Meters in one unit of the file's coordinates. s-DANNCE writes millimeters. The default is 0.001. |
+| `axes` | Axis mapping to world frame | tuple of (`string`, `string`, `string`) | `["x", "y", "z"]` | min items `3`, max items `3` | The source axis that becomes world X, Y and Z, each one of x, y or z with an optional leading minus. ('x', '-z', 'y') takes world Y from minus source z and world Z from source y. It must be a proper rotation, so a reflection is refused. The default is the file's frame, which has +Z up. |
 
 #### `sleap_analysis_h5`
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `strict_schema` | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
-| `fps` | `number` \| `None` | `null` |  | Frame rate that derives time, taken before the entry's measured media rate and the dataset's fps_default. Leave unset to time each entry at its media's measured rate. |
-| `fallback_fps` | `number` \| `None` | `null` |  | Frame rate for an entry whose media has no measured rate. The dataset fills it from meta.fps_default. |
-| `tracks_named` | `boolean` \| `None` | `null` |  | Whether the export's tracks are named: each track index follows one animal over the video. A SLEAP export records identities only when its tracks are named, so the file cannot say. Leave unset to record no answer; the plan then does not refuse a step that needs ids following an animal. |
-| `keep_empty_frames` | `boolean` | `false` |  | Write a row for every frame and individual that the source records, with NaN positions, keypoints and scores where it has none. Unset keeps the converter's default. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `strict_schema` | Reject incomplete tables | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
+| `fps` | Frame rate | `number` \| `None` | `null` |  | Frame rate that derives time, taken before the entry's measured media rate and the dataset's fps_default. Leave unset to time each entry at its media's measured rate. |
+| `fallback_fps` | Fallback frame rate | `number` \| `None` | `null` |  | Frame rate for an entry whose media has no measured rate. The dataset fills it from meta.fps_default. |
+| `tracks_named` | Tracks are named | `boolean` \| `None` | `null` |  | Whether the export's tracks are named: each track index follows one animal over the video. A SLEAP export records identities only when its tracks are named, so the file cannot say. Leave unset to record no answer; the plan then does not refuse a step that needs ids following an animal. |
+| `keep_empty_frames` | Keep frames without data | `boolean` | `false` |  | Write a row for every frame and individual that the source records, with NaN positions, keypoints and scores where it has none. Unset keeps the converter's default. |
 
 #### `sleap_slp`
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `strict_schema` | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
-| `fps` | `number` \| `None` | `null` |  | Frame rate that derives time, taken before the entry's measured media rate and the dataset's fps_default. Leave unset to time each entry at its media's measured rate. |
-| `fallback_fps` | `number` \| `None` | `null` |  | Frame rate for an entry whose media has no measured rate. The dataset fills it from meta.fps_default. |
-| `keypoints` | list of `string` \| `None` | `null` |  | The keypoints to write, by name and in this order, as the columns poseX0, poseY0, poseX1 and so on. A name that the file lacks is written as NaN. Unset writes every keypoint of the file in its order. Only a set list is recorded with the variant. |
-| `aliases` | `object` | _constructed_ |  | Renames a keypoint, from its name in the file to its name here, before keypoints selects by name. |
-| `instances` | `"user"` \| `"predicted"` \| `"refuse"` | `"user"` |  | Which instance a track takes on a frame where it has a user instance and a predicted one: 'user' takes the user instance, 'predicted' the predicted one, and 'refuse' fails the conversion. A track with one kind on a frame takes that one, except under 'refuse'. |
-| `untracked` | `"refuse"` \| `"drop"` | `"refuse"` |  | What to do with an instance that has no track: 'refuse' fails the conversion, and 'drop' leaves the instance out. |
-| `rate_key` | `string` \| `None` | `null` |  | The key of the file's provenance that holds the frame rate. The rate is fps, else this key's value, else the entry's measured media rate, else fallback_fps. Unset reads no key of the file. |
-| `keep_empty_frames` | `boolean` | `false` |  | Write a row for every frame and individual that the source records, with NaN positions, keypoints and scores where it has none. Unset keeps the converter's default. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `strict_schema` | Reject incomplete tables | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
+| `fps` | Frame rate | `number` \| `None` | `null` |  | Frame rate that derives time, taken before the entry's measured media rate and the dataset's fps_default. Leave unset to time each entry at its media's measured rate. |
+| `fallback_fps` | Fallback frame rate | `number` \| `None` | `null` |  | Frame rate for an entry whose media has no measured rate. The dataset fills it from meta.fps_default. |
+| `keypoints` | Keypoints to use | list of `string` \| `None` | `null` |  | The keypoints to write, by name and in this order, as the columns poseX0, poseY0, poseX1 and so on. A name that the file lacks is written as NaN. Unset writes every keypoint of the file in its order. Only a set list is recorded with the variant. |
+| `aliases` | New names for keypoints | `object` | _constructed_ |  | Renames a keypoint, from its name in the file to its name here, before keypoints selects by name. |
+| `instances` | User or predicted instance | `"user"` \| `"predicted"` \| `"refuse"` | `"user"` |  | Which instance a track takes on a frame where it has a user instance and a predicted one: 'user' takes the user instance, 'predicted' the predicted one, and 'refuse' fails the conversion. A track with one kind on a frame takes that one, except under 'refuse'. |
+| `untracked` | Treatment of untracked instances | `"refuse"` \| `"drop"` | `"refuse"` |  | What to do with an instance that has no track: 'refuse' fails the conversion, and 'drop' leaves the instance out. |
+| `rate_key` | Provenance key of frame rate | `string` \| `None` | `null` |  | The key of the file's provenance that holds the frame rate. The rate is fps, else this key's value, else the entry's measured media rate, else fallback_fps. Unset reads no key of the file. |
+| `keep_empty_frames` | Keep frames without data | `boolean` | `false` |  | Write a row for every frame and individual that the source records, with NaN positions, keypoints and scores where it has none. Unset keeps the converter's default. |
 
 #### `synthetic`
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `strict_schema` | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
-| `relabel_after_gap` | `boolean` | `false` |  | Give an individual that returns after a missing frame the next unused id, as a tracker that loses and re-finds an animal does. Off, an individual keeps one id throughout, and the table's ids follow animals. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `strict_schema` | Reject incomplete tables | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
+| `relabel_after_gap` | Assign new ID after gaps | `boolean` | `false` |  | Give an individual that returns after a missing frame the next unused id, as a tracker that loses and re-finds an animal does. Off, an individual keeps one id throughout, and the table's ids follow animals. |
 
 #### `synthetic_3d`
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `strict_schema` | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
-| `relabel_after_gap` | `boolean` | `false` |  | Give an individual that returns after a missing frame the next unused id, as a tracker that loses and re-finds an animal does. Off, an individual keeps one id throughout, and the table's ids follow animals. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `strict_schema` | Reject incomplete tables | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
+| `relabel_after_gap` | Assign new ID after gaps | `boolean` | `false` |  | Give an individual that returns after a missing frame the next unused id, as a tracker that loses and re-finds an animal does. Off, an individual keeps one id throughout, and the table's ids follow animals. |
 
 #### `tracktor_corrected_tsv`
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `strict_schema` | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
-| `first_frame` | `integer` | `62` | >= `0` | Rows before this frame are dropped. It counts in the release's numbering, which starts at 1, and not in the output's frame index, which is one lower: the default 62 makes frame 61 the first row. The release's first recorded frame is 3, and 0 keeps every row of the file. The release advises against using anything earlier than 62, and its smoothed columns are not defined there. [frames] |
-| `keep_empty_frames` | `boolean` | `false` |  | Write a row for every frame and individual that the source records, with NaN positions, keypoints and scores where it has none. Unset keeps the converter's default. |
-| `carry` | list of `Carry` | _constructed_ |  | Columns of the corrected table, and of the raw table beside it for the arena center, to write into the table, each a source column and the name it is written under. The source column is one of seconds_diff, pos_x_wma, pos_y_wma, travelled_dist_diff, angle_diff_based, age, N, center_x, center_y. A numeric column is float64 with NA as NaN, a label is the file's one text value, and the arena center must be one finite value through the raw table. The output columns follow this order. tracktor_raw_csv refuses it, because its ids swap between animals and the corrected table's per-fly columns do not follow its rows. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `strict_schema` | Reject incomplete tables | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
+| `first_frame` | First frame kept | `integer` | `62` | >= `0` | Rows before this frame are dropped. It counts in the release's numbering, which starts at 1, and not in the output's frame index, which is one lower: the default 62 makes frame 61 the first row. The release's first recorded frame is 3, and 0 keeps every row of the file. The release advises against using anything earlier than 62, and its smoothed columns are not defined there. [frames] |
+| `keep_empty_frames` | Keep frames without data | `boolean` | `false` |  | Write a row for every frame and individual that the source records, with NaN positions, keypoints and scores where it has none. Unset keeps the converter's default. |
+| `carry` | Extra columns to write | list of `Carry` | _constructed_ |  | Columns of the corrected table, and of the raw table beside it for the arena center, to write into the table, each a source column and the name it is written under. The source column is one of seconds_diff, pos_x_wma, pos_y_wma, travelled_dist_diff, angle_diff_based, age, N, center_x, center_y. A numeric column is float64 with NA as NaN, a label is the file's one text value, and the arena center must be one finite value through the raw table. The output columns follow this order. tracktor_raw_csv refuses it, because its ids swap between animals and the corrected table's per-fly columns do not follow its rows. |
 
 ??? note "`Carry`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `column` | `string` | _required_ |  | The source column to carry, one of the carried columns of the corrected table or of the raw table beside it. |
-    | `name` | `string` \| `None` | `null` |  | The column's name in the output table. Leave it unset to keep the source's name. A length takes a name that scale-to-cm scales, and any other column a name it leaves alone. No name may be a keypoint column (poseX, poseY, poseZ or poseP followed by a suffix), a point-set column (bbox_ or midline_ followed by a suffix) or contain a #. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `column` | Column to use | `string` | _required_ |  | The source column to carry, one of the carried columns of the corrected table or of the raw table beside it. |
+    | `name` | Name in the output | `string` \| `None` | `null` |  | The column's name in the output table. Leave it unset to keep the source's name. A length takes a name that scale-to-cm scales, and any other column a name it leaves alone. No name may be a keypoint column (poseX, poseY, poseZ or poseP followed by a suffix), a point-set column (bbox_ or midline_ followed by a suffix) or contain a #. |
 
 #### `tracktor_raw_csv`
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `strict_schema` | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
-| `first_frame` | `integer` | `62` | >= `0` | Rows before this frame are dropped. It counts in the release's numbering, which starts at 1, and not in the output's frame index, which is one lower: the default 62 makes frame 61 the first row. The release's first recorded frame is 3, and 0 keeps every row of the file. The release advises against using anything earlier than 62, and its smoothed columns are not defined there. [frames] |
-| `keep_empty_frames` | `boolean` | `false` |  | Write a row for every frame and individual that the source records, with NaN positions, keypoints and scores where it has none. Unset keeps the converter's default. |
-| `carry` | list of `Carry` | _constructed_ |  | Columns of the corrected table, and of the raw table beside it for the arena center, to write into the table, each a source column and the name it is written under. The source column is one of seconds_diff, pos_x_wma, pos_y_wma, travelled_dist_diff, angle_diff_based, age, N, center_x, center_y. A numeric column is float64 with NA as NaN, a label is the file's one text value, and the arena center must be one finite value through the raw table. The output columns follow this order. tracktor_raw_csv refuses it, because its ids swap between animals and the corrected table's per-fly columns do not follow its rows. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `strict_schema` | Reject incomplete tables | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
+| `first_frame` | First frame kept | `integer` | `62` | >= `0` | Rows before this frame are dropped. It counts in the release's numbering, which starts at 1, and not in the output's frame index, which is one lower: the default 62 makes frame 61 the first row. The release's first recorded frame is 3, and 0 keeps every row of the file. The release advises against using anything earlier than 62, and its smoothed columns are not defined there. [frames] |
+| `keep_empty_frames` | Keep frames without data | `boolean` | `false` |  | Write a row for every frame and individual that the source records, with NaN positions, keypoints and scores where it has none. Unset keeps the converter's default. |
+| `carry` | Extra columns to write | list of `Carry` | _constructed_ |  | Columns of the corrected table, and of the raw table beside it for the arena center, to write into the table, each a source column and the name it is written under. The source column is one of seconds_diff, pos_x_wma, pos_y_wma, travelled_dist_diff, angle_diff_based, age, N, center_x, center_y. A numeric column is float64 with NA as NaN, a label is the file's one text value, and the arena center must be one finite value through the raw table. The output columns follow this order. tracktor_raw_csv refuses it, because its ids swap between animals and the corrected table's per-fly columns do not follow its rows. |
 
 ??? note "`Carry`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `column` | `string` | _required_ |  | The source column to carry, one of the carried columns of the corrected table or of the raw table beside it. |
-    | `name` | `string` \| `None` | `null` |  | The column's name in the output table. Leave it unset to keep the source's name. A length takes a name that scale-to-cm scales, and any other column a name it leaves alone. No name may be a keypoint column (poseX, poseY, poseZ or poseP followed by a suffix), a point-set column (bbox_ or midline_ followed by a suffix) or contain a #. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `column` | Column to use | `string` | _required_ |  | The source column to carry, one of the carried columns of the corrected table or of the raw table beside it. |
+    | `name` | Name in the output | `string` \| `None` | `null` |  | The column's name in the output table. Leave it unset to keep the source's name. A length takes a name that scale-to-cm scales, and any other column a name it leaves alone. No name may be a keypoint column (poseX, poseY, poseZ or poseP followed by a suffix), a point-set column (bbox_ or midline_ followed by a suffix) or contain a #. |
 
 #### `trex_npz`
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `strict_schema` | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `strict_schema` | Reject incomplete tables | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
 
 #### `trex_npz_cm`
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `strict_schema` | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `strict_schema` | Reject incomplete tables | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
 
 #### `trex_npz_scaled`
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `strict_schema` | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
-| `cm_per_pixel` | `number` | _required_ | > `0.0` | The scale factor TRex applied when it exported this file, supplied because the export does not record it. [cm/px] |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `strict_schema` | Reject incomplete tables | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
+| `cm_per_pixel` | Spatial scale | `number` | _required_ | > `0.0` | The scale factor TRex applied when it exported this file, supplied because the export does not record it. [cm/px] |
 
 #### `ultralytics_tracks`
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `strict_schema` | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
-| `fps` | `number` \| `None` | `null` |  | Frame rate that derives time, taken before the entry's measured media rate and the dataset's fps_default. Leave unset to time each entry at its media's measured rate. |
-| `fallback_fps` | `number` \| `None` | `null` |  | Frame rate for an entry whose media has no measured rate. The dataset fills it from meta.fps_default. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `strict_schema` | Reject incomplete tables | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
+| `fps` | Frame rate | `number` \| `None` | `null` |  | Frame rate that derives time, taken before the entry's measured media rate and the dataset's fps_default. Leave unset to time each entry at its media's measured rate. |
+| `fallback_fps` | Fallback frame rate | `number` \| `None` | `null` |  | Frame rate for an entry whose media has no measured rate. The dataset fills it from meta.fps_default. |
 
 #### `window_mosaic_cm_v1`
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `strict_schema` | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
-| `carries_tracklets` | `boolean` \| `None` | `null` |  | Whether the source's ids follow animals, as its tracks index records. The written rows record it, and a window whose source records another answer is refused. Leave unset for a source that records none. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `strict_schema` | Reject incomplete tables | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
+| `carries_tracklets` | IDs follow individuals | `boolean` \| `None` | `null` |  | Whether the source's ids follow animals, as its tracks index records. The written rows record it, and a window whose source records another answer is refused. Leave unset for a source that records none. |
 
 #### `window_mosaic_v1`
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `strict_schema` | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
-| `carries_tracklets` | `boolean` \| `None` | `null` |  | Whether the source's ids follow animals, as its tracks index records. The written rows record it, and a window whose source records another answer is refused. Leave unset for a source that records none. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `strict_schema` | Reject incomplete tables | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
+| `carries_tracklets` | IDs follow individuals | `boolean` \| `None` | `null` |  | Whether the source's ids follow animals, as its tracks index records. The written rows record it, and a window whose source records another answer is refused. Leave unset for a source that records none. |
 
 #### `window_mosaic_world_v1`
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `strict_schema` | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
-| `carries_tracklets` | `boolean` \| `None` | `null` |  | Whether the source's ids follow animals, as its tracks index records. The written rows record it, and a window whose source records another answer is refused. Leave unset for a source that records none. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `strict_schema` | Reject incomplete tables | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
+| `carries_tracklets` | IDs follow individuals | `boolean` \| `None` | `null` |  | Whether the source's ids follow animals, as its tracks index records. The written rows record it, and a window whose source records another answer is refused. Leave unset for a source that records none. |
 
 #### `window_trex_v2`
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `strict_schema` | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
-| `carries_tracklets` | `boolean` \| `None` | `null` |  | Whether the source's ids follow animals, as its tracks index records. The written rows record it, and a window whose source records another answer is refused. Leave unset for a source that records none. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `strict_schema` | Reject incomplete tables | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
+| `carries_tracklets` | IDs follow individuals | `boolean` \| `None` | `null` |  | Whether the source's ids follow animals, as its tracks index records. The written rows record it, and a window whose source records another answer is refused. Leave unset for a source that records none. |
 
 #### `zebrafish_3d_workflow_csv`
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `strict_schema` | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
-| `fps` | `number` \| `None` | `null` |  | Frame rate that derives time, taken before the entry's measured media rate and the dataset's fps_default. Leave unset to time each entry at its media's measured rate. |
-| `fallback_fps` | `number` \| `None` | `null` |  | Frame rate for an entry whose media has no measured rate. The dataset fills it from meta.fps_default. |
-| `meters_per_unit` | `number` | `0.01` | > `0.0` | Meters in one unit of the file's coordinates. The workflow writes centimeters, so the default is 0.01. |
-| `axes` | tuple of (`string`, `string`, `string`) | `["x", "y", "z"]` | min items `3`, max items `3` | The source axis that becomes world X, Y and Z, each one of x, y or z with an optional leading minus. ('x', '-z', 'y') takes world Y from minus source z and world Z from source y. It must be a proper rotation, so a reflection is refused. The default is the workflow's own frame. |
-| `keep_empty_frames` | `boolean` | `false` |  | Write a row for every frame and individual that the source records, with NaN positions, keypoints and scores where it has none. Unset keeps the converter's default. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `strict_schema` | Reject incomplete tables | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
+| `fps` | Frame rate | `number` \| `None` | `null` |  | Frame rate that derives time, taken before the entry's measured media rate and the dataset's fps_default. Leave unset to time each entry at its media's measured rate. |
+| `fallback_fps` | Fallback frame rate | `number` \| `None` | `null` |  | Frame rate for an entry whose media has no measured rate. The dataset fills it from meta.fps_default. |
+| `meters_per_unit` | Meters per coordinate unit | `number` | `0.01` | > `0.0` | Meters in one unit of the file's coordinates. The workflow writes centimeters, so the default is 0.01. |
+| `axes` | Axis mapping to world frame | tuple of (`string`, `string`, `string`) | `["x", "y", "z"]` | min items `3`, max items `3` | The source axis that becomes world X, Y and Z, each one of x, y or z with an optional leading minus. ('x', '-z', 'y') takes world Y from minus source z and world Z from source y. It must be a proper rotation, so a reflection is refused. The default is the workflow's own frame. |
+| `keep_empty_frames` | Keep frames without data | `boolean` | `false` |  | Write a row for every frame and individual that the source records, with NaN positions, keypoints and scores where it has none. Unset keeps the converter's default. |
 
 #### `zebrafish_3d_workflow_h5`
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `strict_schema` | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
-| `fps` | `number` \| `None` | `null` |  | Frame rate that derives time, taken before the entry's measured media rate and the dataset's fps_default. Leave unset to time each entry at its media's measured rate. |
-| `fallback_fps` | `number` \| `None` | `null` |  | Frame rate for an entry whose media has no measured rate. The dataset fills it from meta.fps_default. |
-| `meters_per_unit` | `number` | `0.01` | > `0.0` | Meters in one unit of the file's coordinates. The workflow writes centimeters, so the default is 0.01. |
-| `axes` | tuple of (`string`, `string`, `string`) | `["x", "y", "z"]` | min items `3`, max items `3` | The source axis that becomes world X, Y and Z, each one of x, y or z with an optional leading minus. ('x', '-z', 'y') takes world Y from minus source z and world Z from source y. It must be a proper rotation, so a reflection is refused. The default is the workflow's own frame. |
-| `keep_empty_frames` | `boolean` | `true` |  | Write a row for every frame and individual that the source records, with NaN positions, keypoints and scores where it has none. Unset keeps the converter's default. |
-| `arrays` | `"smooth"` \| `"raw"` \| `"both"` | `"smooth"` |  | Which arrays of the file to convert: 'smooth' reads tracks_3D_smooth, 'raw' reads tracks_3D_raw, and 'both' writes the smooth body points as keypoints 0 to B-1 and the raw ones as B to 2B-1, with X, Y and Z the center of the smooth ones alone. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `strict_schema` | Reject incomplete tables | `boolean` | `false` |  | Raise when the converted table is missing a required column or prefix, instead of printing a validation report. |
+| `fps` | Frame rate | `number` \| `None` | `null` |  | Frame rate that derives time, taken before the entry's measured media rate and the dataset's fps_default. Leave unset to time each entry at its media's measured rate. |
+| `fallback_fps` | Fallback frame rate | `number` \| `None` | `null` |  | Frame rate for an entry whose media has no measured rate. The dataset fills it from meta.fps_default. |
+| `meters_per_unit` | Meters per coordinate unit | `number` | `0.01` | > `0.0` | Meters in one unit of the file's coordinates. The workflow writes centimeters, so the default is 0.01. |
+| `axes` | Axis mapping to world frame | tuple of (`string`, `string`, `string`) | `["x", "y", "z"]` | min items `3`, max items `3` | The source axis that becomes world X, Y and Z, each one of x, y or z with an optional leading minus. ('x', '-z', 'y') takes world Y from minus source z and world Z from source y. It must be a proper rotation, so a reflection is refused. The default is the workflow's own frame. |
+| `keep_empty_frames` | Keep frames without data | `boolean` | `true` |  | Write a row for every frame and individual that the source records, with NaN positions, keypoints and scores where it has none. Unset keeps the converter's default. |
+| `arrays` | Arrays to convert | `"smooth"` \| `"raw"` \| `"both"` | `"smooth"` |  | Which arrays of the file to convert: 'smooth' reads tracks_3D_smooth, 'raw' reads tracks_3D_raw, and 'both' writes the smooth body points as keypoints 0 to B-1 and the raw ones as B to 2B-1, with X, Y and Z the center of the smooth ones alone. |
 
 ## Track schemas
 
@@ -411,16 +411,16 @@ and each object's alias, origin and box provenance under `attributes`.
 
 ??? note "`BboxPolicy`"
 
-    | Field | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `method` | `"tight"` \| `"isotropic"` \| `"oriented"` | `"tight"` |  | Which strategy derives the box from the keypoints when the source supplied none. Known values are tight, isotropic and oriented. |
-    | `margin` | `number` | `0.1` |  | The padding added around the tight hull of valid keypoints, as a fraction of the hull's own size. Used only when method is tight. |
-    | `pad_frac_of_body` | `number` | `0.3` |  | The padding added around the tight hull of valid keypoints, as a fraction of body length. Used when method is isotropic, and as the isotropic fallback for oriented when the head or tail keypoint is invalid, or when the head-tail distance is zero. |
-    | `min_pad_px` | `number` | `20.0` |  | The floor for the padding around the tight hull, for degenerate or overlapping keypoints. Used when method is isotropic, and as the isotropic fallback for oriented when the head or tail keypoint is invalid, or when the head-tail distance is zero. [px] |
-    | `length_pad_frac` | `number` | `0.25` |  | The padding extending the oriented rectangle beyond the head and tail, as a fraction of the head-tail distance. Used only when method is oriented. |
-    | `side_pad_frac` | `number` | `0.35` |  | The padding extending the oriented rectangle across the head-tail axis, as a fraction of the head-tail distance. Used only when method is oriented. |
-    | `head_index` | `integer` \| `None` | `null` |  | The keypoint index of the head. Required when method is oriented. When given together with tail_index for isotropic, body length is the distance between them instead of the tight hull's diagonal. |
-    | `tail_index` | `integer` \| `None` | `null` |  | The keypoint index of the tail. Required when method is oriented. When given together with head_index for isotropic, body length is the distance between them instead of the tight hull's diagonal. |
+    | Field | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `method` | Bounding box method | `"tight"` \| `"isotropic"` \| `"oriented"` | `"tight"` |  | Which strategy derives the box from the keypoints when the source supplied none. Known values are tight, isotropic and oriented. |
+    | `margin` | Tight box padding fraction | `number` | `0.1` |  | The padding added around the tight hull of valid keypoints, as a fraction of the hull's own size. Used only when method is tight. |
+    | `pad_frac_of_body` | Padding fraction of body length | `number` | `0.3` |  | The padding added around the tight hull of valid keypoints, as a fraction of body length. Used when method is isotropic, and as the isotropic fallback for oriented when the head or tail keypoint is invalid, or when the head-tail distance is zero. |
+    | `min_pad_px` | Minimum box padding | `number` | `20.0` |  | The floor for the padding around the tight hull, for degenerate or overlapping keypoints. Used when method is isotropic, and as the isotropic fallback for oriented when the head or tail keypoint is invalid, or when the head-tail distance is zero. [px] |
+    | `length_pad_frac` | Padding fraction along body axis | `number` | `0.25` |  | The padding extending the oriented rectangle beyond the head and tail, as a fraction of the head-tail distance. Used only when method is oriented. |
+    | `side_pad_frac` | Padding fraction across body axis | `number` | `0.35` |  | The padding extending the oriented rectangle across the head-tail axis, as a fraction of the head-tail distance. Used only when method is oriented. |
+    | `head_index` | Head keypoint index | `integer` \| `None` | `null` |  | The keypoint index of the head. Required when method is oriented. When given together with tail_index for isotropic, body length is the distance between them instead of the tight hull's diagonal. |
+    | `tail_index` | Tail keypoint index | `integer` \| `None` | `null` |  | The keypoint index of the tail. Required when method is oriented. When given together with head_index for isotropic, body length is the distance between them instead of the tight hull's diagonal. |
 
 ??? note "`FrameRecord`"
 

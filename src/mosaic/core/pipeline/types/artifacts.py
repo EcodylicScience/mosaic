@@ -39,8 +39,12 @@ class ArtifactSpec(Result[str], Generic[L, R]):
     defaults to `object`.
     """
 
-    load: Annotated[L, Declared(_LOAD_DESCRIPTION)]
-    pattern: Annotated[str, Declared(_PATTERN_DESCRIPTION)] = ""
+    load: Annotated[
+        L, Declared(_LOAD_DESCRIPTION, descriptive_name="File loading settings")
+    ]
+    pattern: Annotated[
+        str, Declared(_PATTERN_DESCRIPTION, descriptive_name="File name pattern")
+    ] = ""
 
     @model_validator(mode="after")
     def _derive_pattern(self) -> Self:
@@ -141,7 +145,8 @@ class LabeledTemplatesRef(TemplatesRef):
 class FeatureLabelsSource(ArtifactSpec[NpzLoadSpec, np.ndarray]):
     """Labels loaded from a feature's output files."""
 
-    source: Annotated[Literal["feature"], Declared(_FEATURE_SOURCE_DESCRIPTION)] = (
-        "feature"
-    )
+    source: Annotated[
+        Literal["feature"],
+        Declared(_FEATURE_SOURCE_DESCRIPTION, descriptive_name="Source type"),
+    ] = "feature"
     load: NpzLoadSpec = Field(default_factory=lambda: NpzLoadSpec(key="labels"))

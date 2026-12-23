@@ -181,7 +181,11 @@ class Calms21Params(TrackConvertParams):
 
     # Diagnostics only, so excluded from identity -- it changes what is
     # printed, never what is written.
-    debug: Annotated[bool, HASH_EXCLUDE, Declared(_DEBUG_DESCRIPTION)] = False
+    debug: Annotated[
+        bool,
+        HASH_EXCLUDE,
+        Declared(_DEBUG_DESCRIPTION, descriptive_name="Print debugging details"),
+    ] = False
 
 
 def calms21_entry_name(seq_id: str) -> str:

@@ -259,14 +259,28 @@ class FFGroups:
         pass
 
     class Params(Params):
-        distance_cutoff: Annotated[float, Declared(_DISTANCE_CUTOFF_DESCRIPTION)] = (
-            Field(default=50.0, gt=0)
-        )
+        distance_cutoff: Annotated[
+            float,
+            Declared(
+                _DISTANCE_CUTOFF_DESCRIPTION,
+                descriptive_name="Maximum linking distance",
+            ),
+        ] = Field(default=50.0, gt=0)
         window_size: Annotated[
-            int, Declared(_WINDOW_SIZE_DESCRIPTION, unit="frames")
+            int,
+            Declared(
+                _WINDOW_SIZE_DESCRIPTION,
+                unit="frames",
+                descriptive_name="Window length",
+            ),
         ] = Field(default=5, ge=1)
         min_event_duration: Annotated[
-            int, Declared(_MIN_EVENT_DURATION_DESCRIPTION, unit="frames")
+            int,
+            Declared(
+                _MIN_EVENT_DURATION_DESCRIPTION,
+                unit="frames",
+                descriptive_name="Minimum event duration",
+            ),
         ] = Field(default=1, ge=1)
 
     def __init__(

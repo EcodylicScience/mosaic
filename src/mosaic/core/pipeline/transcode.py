@@ -151,9 +151,15 @@ class TranscodeParams(Params):
     # bytes to one path and each reuses the other's file. Closing that would make
     # the cheapest path in the job -- the reuse check -- pay a device probe; the
     # index cell says which encoder is there instead.
-    target: Annotated[Target, Declared(_TARGET_DESCRIPTION)] = "analysis"
+    target: Annotated[
+        Target, Declared(_TARGET_DESCRIPTION, descriptive_name="Purpose of the video")
+    ] = "analysis"
     allow_hardware: Annotated[
-        bool, HASH_EXCLUDE, Declared(_ALLOW_HARDWARE_DESCRIPTION)
+        bool,
+        HASH_EXCLUDE,
+        Declared(
+            _ALLOW_HARDWARE_DESCRIPTION, descriptive_name="Allow hardware encoding"
+        ),
     ] = False
 
 

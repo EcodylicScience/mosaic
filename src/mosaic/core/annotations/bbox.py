@@ -122,17 +122,56 @@ class BboxPolicy(Params):
     policy changes nothing until someone changes the policy.
     """
 
-    method: Annotated[BBoxMethod, Declared(_METHOD_DESCRIPTION)] = "tight"
-    margin: Annotated[float, Declared(_MARGIN_DESCRIPTION)] = 0.1
-    pad_frac_of_body: Annotated[float, Declared(_PAD_FRAC_OF_BODY_DESCRIPTION)] = 0.30
-    min_pad_px: Annotated[float, Declared(_MIN_PAD_PX_DESCRIPTION, unit="px")] = 20.0
-    length_pad_frac: Annotated[float, Declared(_LENGTH_PAD_FRAC_DESCRIPTION)] = 0.25
-    side_pad_frac: Annotated[float, Declared(_SIDE_PAD_FRAC_DESCRIPTION)] = 0.35
+    method: Annotated[
+        BBoxMethod,
+        Declared(_METHOD_DESCRIPTION, descriptive_name="Bounding box method"),
+    ] = "tight"
+    margin: Annotated[
+        float,
+        Declared(_MARGIN_DESCRIPTION, descriptive_name="Tight box padding fraction"),
+    ] = 0.1
+    pad_frac_of_body: Annotated[
+        float,
+        Declared(
+            _PAD_FRAC_OF_BODY_DESCRIPTION,
+            descriptive_name="Padding fraction of body length",
+        ),
+    ] = 0.30
+    min_pad_px: Annotated[
+        float,
+        Declared(
+            _MIN_PAD_PX_DESCRIPTION, unit="px", descriptive_name="Minimum box padding"
+        ),
+    ] = 20.0
+    length_pad_frac: Annotated[
+        float,
+        Declared(
+            _LENGTH_PAD_FRAC_DESCRIPTION,
+            descriptive_name="Padding fraction along body axis",
+        ),
+    ] = 0.25
+    side_pad_frac: Annotated[
+        float,
+        Declared(
+            _SIDE_PAD_FRAC_DESCRIPTION,
+            descriptive_name="Padding fraction across body axis",
+        ),
+    ] = 0.35
     head_index: Annotated[
-        int | None, Declared(_HEAD_INDEX_DESCRIPTION, keypoint="index")
+        int | None,
+        Declared(
+            _HEAD_INDEX_DESCRIPTION,
+            keypoint="index",
+            descriptive_name="Head keypoint index",
+        ),
     ] = Field(default=None)
     tail_index: Annotated[
-        int | None, Declared(_TAIL_INDEX_DESCRIPTION, keypoint="index")
+        int | None,
+        Declared(
+            _TAIL_INDEX_DESCRIPTION,
+            keypoint="index",
+            descriptive_name="Tail keypoint index",
+        ),
     ] = Field(default=None)
 
 

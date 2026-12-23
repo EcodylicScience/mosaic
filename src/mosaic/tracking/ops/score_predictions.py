@@ -213,62 +213,132 @@ class ScorePredictionsParams(Params):
     """
 
     prediction_runs: Annotated[
-        tuple[str, ...], Field(min_length=1), Declared(_PREDICTION_RUNS_DESCRIPTION)
+        tuple[str, ...],
+        Field(min_length=1),
+        Declared(
+            _PREDICTION_RUNS_DESCRIPTION, descriptive_name="Prediction runs to score"
+        ),
     ]
     labels: Annotated[
-        tuple[KeypointSetRef, ...], Field(min_length=1), Declared(_LABELS_DESCRIPTION)
+        tuple[KeypointSetRef, ...],
+        Field(min_length=1),
+        Declared(_LABELS_DESCRIPTION, descriptive_name="Labels to use"),
     ]
-    pose: Annotated[int | str | None, Declared(_POSE_DESCRIPTION)] = None
-    keypoint_map: Annotated[KeypointMapParams, Declared(_KEYPOINT_MAP_DESCRIPTION)] = (
-        Field(default_factory=KeypointMapParams)
-    )
-    exclude_seen: Annotated[bool, Declared(_EXCLUDE_SEEN_DESCRIPTION)] = True
+    pose: Annotated[
+        int | str | None, Declared(_POSE_DESCRIPTION, descriptive_name="Pose to use")
+    ] = None
+    keypoint_map: Annotated[
+        KeypointMapParams,
+        Declared(_KEYPOINT_MAP_DESCRIPTION, descriptive_name="Keypoint mapping"),
+    ] = Field(default_factory=KeypointMapParams)
+    exclude_seen: Annotated[
+        bool,
+        Declared(
+            _EXCLUDE_SEEN_DESCRIPTION,
+            descriptive_name="Exclude frames seen in training",
+        ),
+    ] = True
     match_radius: Annotated[
-        float, Field(gt=0.0), Declared(_MATCH_RADIUS_DESCRIPTION, unit=_BODY_LENGTHS)
+        float,
+        Field(gt=0.0),
+        Declared(
+            _MATCH_RADIUS_DESCRIPTION,
+            unit=_BODY_LENGTHS,
+            descriptive_name="Matching radius",
+        ),
     ] = 0.5
     match_radius_px: Annotated[
         float | None,
         Field(gt=0.0),
-        Declared(_MATCH_RADIUS_PX_DESCRIPTION, unit="px"),
+        Declared(
+            _MATCH_RADIUS_PX_DESCRIPTION,
+            unit="px",
+            descriptive_name="Fixed matching radius",
+        ),
     ] = None
     duplicate_radius: Annotated[
         float,
         Field(gt=0.0),
-        Declared(_DUPLICATE_RADIUS_DESCRIPTION, unit=_BODY_LENGTHS),
+        Declared(
+            _DUPLICATE_RADIUS_DESCRIPTION,
+            unit=_BODY_LENGTHS,
+            descriptive_name="Duplicate radius",
+        ),
     ] = 0.2
     center: Annotated[
-        _KeypointReference, Declared(_CENTER_DESCRIPTION, keypoint="either")
+        _KeypointReference,
+        Declared(
+            _CENTER_DESCRIPTION, keypoint="either", descriptive_name="Center keypoint"
+        ),
     ] = None
     head: Annotated[
-        _KeypointReference, Declared(_HEAD_DESCRIPTION, keypoint="either")
+        _KeypointReference,
+        Declared(
+            _HEAD_DESCRIPTION, keypoint="either", descriptive_name="Head keypoint"
+        ),
     ] = None
     tail: Annotated[
-        _KeypointReference, Declared(_TAIL_DESCRIPTION, keypoint="either")
+        _KeypointReference,
+        Declared(
+            _TAIL_DESCRIPTION, keypoint="either", descriptive_name="Tail keypoint"
+        ),
     ] = None
-    oks_sigma: Annotated[float, Field(gt=0.0), Declared(_OKS_SIGMA_DESCRIPTION)] = 0.025
+    oks_sigma: Annotated[
+        float,
+        Field(gt=0.0),
+        Declared(
+            _OKS_SIGMA_DESCRIPTION, descriptive_name="OKS sigma for other keypoints"
+        ),
+    ] = 0.025
     oks_sigmas: Annotated[
         dict[str, Annotated[float, Field(gt=0.0)]],
-        Declared(_OKS_SIGMAS_DESCRIPTION, keypoint="name"),
+        Declared(
+            _OKS_SIGMAS_DESCRIPTION,
+            keypoint="name",
+            descriptive_name="OKS sigma per keypoint",
+        ),
     ] = Field(default_factory=dict)
     pck_alphas: Annotated[
         tuple[Annotated[float, Field(gt=0.0, le=1.0)], ...],
         Field(min_length=1),
-        Declared(_PCK_ALPHAS_DESCRIPTION),
+        Declared(_PCK_ALPHAS_DESCRIPTION, descriptive_name="PCK thresholds"),
     ] = DEFAULT_PCK_ALPHAS
     min_instance_score: Annotated[
-        float | None, Declared(_MIN_INSTANCE_SCORE_DESCRIPTION)
+        float | None,
+        Declared(
+            _MIN_INSTANCE_SCORE_DESCRIPTION, descriptive_name="Minimum instance score"
+        ),
     ] = None
     min_keypoint_score: Annotated[
-        float | None, Declared(_MIN_KEYPOINT_SCORE_DESCRIPTION)
+        float | None,
+        Declared(
+            _MIN_KEYPOINT_SCORE_DESCRIPTION, descriptive_name="Minimum keypoint score"
+        ),
     ] = None
     untouched_tol_px: Annotated[
-        float, Field(ge=0.0), Declared(_UNTOUCHED_TOL_DESCRIPTION, unit="px")
+        float,
+        Field(ge=0.0),
+        Declared(
+            _UNTOUCHED_TOL_DESCRIPTION,
+            unit="px",
+            descriptive_name="Maximum offset of untouched keypoint",
+        ),
     ] = 0.01
-    n_boot: Annotated[int, Field(ge=1), Declared(_N_BOOT_DESCRIPTION)] = 1000
+    n_boot: Annotated[
+        int,
+        Field(ge=1),
+        Declared(_N_BOOT_DESCRIPTION, descriptive_name="Number of bootstrap resamples"),
+    ] = 1000
     confidence: Annotated[
-        float, Field(gt=0.0, lt=1.0), Declared(_CONFIDENCE_DESCRIPTION)
+        float,
+        Field(gt=0.0, lt=1.0),
+        Declared(
+            _CONFIDENCE_DESCRIPTION, descriptive_name="Bootstrap confidence level"
+        ),
     ] = 0.95
-    random_state: Annotated[int, Declared(_RANDOM_STATE_DESCRIPTION)] = 0
+    random_state: Annotated[
+        int, Declared(_RANDOM_STATE_DESCRIPTION, descriptive_name="Random seed")
+    ] = 0
 
     @field_validator("prediction_runs", check_fields=False)
     @classmethod

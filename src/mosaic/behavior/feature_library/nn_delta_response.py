@@ -268,38 +268,89 @@ class NearestNeighborDelta:
         pass
 
     class Params(Params):
-        speed_col: Annotated[str, Declared(_SPEED_COL_DESCRIPTION)] = "SPEED"
-        nn_id_col: Annotated[str, Declared(_NN_ID_COL_DESCRIPTION)] = "nn_id"
-        nn_dx_ego_col: Annotated[str, Declared(_NN_DX_EGO_COL_DESCRIPTION)] = (
-            "nn_delta_x_ego"
-        )
-        nn_dy_ego_col: Annotated[str, Declared(_NN_DY_EGO_COL_DESCRIPTION)] = (
-            "nn_delta_y_ego"
-        )
-        nn_dx_world_col: Annotated[str, Declared(_NN_DX_WORLD_COL_DESCRIPTION)] = (
-            "nn_delta_x"
-        )
-        nn_dy_world_col: Annotated[str, Declared(_NN_DY_WORLD_COL_DESCRIPTION)] = (
-            "nn_delta_y"
-        )
-        focal_col: Annotated[str, Declared(_FOCAL_COL_DESCRIPTION)] = "Focal_fish"
+        speed_col: Annotated[
+            str, Declared(_SPEED_COL_DESCRIPTION, descriptive_name="Speed column")
+        ] = "SPEED"
+        nn_id_col: Annotated[
+            str,
+            Declared(
+                _NN_ID_COL_DESCRIPTION, descriptive_name="Nearest neighbor ID column"
+            ),
+        ] = "nn_id"
+        nn_dx_ego_col: Annotated[
+            str,
+            Declared(
+                _NN_DX_EGO_COL_DESCRIPTION,
+                descriptive_name="Egocentric neighbor X column",
+            ),
+        ] = "nn_delta_x_ego"
+        nn_dy_ego_col: Annotated[
+            str,
+            Declared(
+                _NN_DY_EGO_COL_DESCRIPTION,
+                descriptive_name="Egocentric neighbor Y column",
+            ),
+        ] = "nn_delta_y_ego"
+        nn_dx_world_col: Annotated[
+            str,
+            Declared(
+                _NN_DX_WORLD_COL_DESCRIPTION,
+                descriptive_name="World-frame neighbor X column",
+            ),
+        ] = "nn_delta_x"
+        nn_dy_world_col: Annotated[
+            str,
+            Declared(
+                _NN_DY_WORLD_COL_DESCRIPTION,
+                descriptive_name="World-frame neighbor Y column",
+            ),
+        ] = "nn_delta_y"
+        focal_col: Annotated[
+            str, Declared(_FOCAL_COL_DESCRIPTION, descriptive_name="Focal flag column")
+        ] = "Focal_fish"
         diff_numframes: Annotated[
-            int, Declared(_DIFF_NUMFRAMES_DESCRIPTION, unit="frames")
+            int,
+            Declared(
+                _DIFF_NUMFRAMES_DESCRIPTION,
+                unit="frames",
+                descriptive_name="Response time lag",
+            ),
         ] = Field(default=4, ge=1)
         diff_numframes_col: Annotated[
-            str | None, Declared(_DIFF_NUMFRAMES_COL_DESCRIPTION)
+            str | None,
+            Declared(
+                _DIFF_NUMFRAMES_COL_DESCRIPTION,
+                descriptive_name="Response time lag column",
+            ),
         ] = None
-        emit_backward: Annotated[bool, Declared(_EMIT_BACKWARD_DESCRIPTION)] = False
-        wrap_angle: Annotated[bool, Declared(_WRAP_ANGLE_DESCRIPTION)] = True
+        emit_backward: Annotated[
+            bool,
+            Declared(
+                _EMIT_BACKWARD_DESCRIPTION,
+                descriptive_name="Write backward movement change",
+            ),
+        ] = False
+        wrap_angle: Annotated[
+            bool, Declared(_WRAP_ANGLE_DESCRIPTION, descriptive_name="Wrap turn angle")
+        ] = True
         divide_dangle_by_frames: Annotated[
-            bool, Declared(_DIVIDE_DANGLE_BY_FRAMES_DESCRIPTION)
+            bool,
+            Declared(
+                _DIVIDE_DANGLE_BY_FRAMES_DESCRIPTION,
+                descriptive_name="Divide turn by frame count",
+            ),
         ] = True
         scale_dangle_by_fps: Annotated[
-            bool, Declared(_SCALE_DANGLE_BY_FPS_DESCRIPTION)
+            bool,
+            Declared(
+                _SCALE_DANGLE_BY_FPS_DESCRIPTION,
+                descriptive_name="Multiply turn by frame rate",
+            ),
         ] = True
-        tag_cols: Annotated[list[str], Declared(_TAG_COLS_DESCRIPTION)] = Field(
-            default_factory=list
-        )
+        tag_cols: Annotated[
+            list[str],
+            Declared(_TAG_COLS_DESCRIPTION, descriptive_name="Extra columns to copy"),
+        ] = Field(default_factory=list)
 
     def __init__(
         self,

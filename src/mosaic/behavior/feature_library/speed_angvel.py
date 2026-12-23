@@ -255,16 +255,32 @@ class SpeedAngvel:
 
     class Params(Params):
         step_size: Annotated[
-            int | None, Declared(_STEP_SIZE_DESCRIPTION, unit="frames")
+            int | None,
+            Declared(
+                _STEP_SIZE_DESCRIPTION,
+                unit="frames",
+                descriptive_name="Row lag for multi-step speed",
+            ),
         ] = Field(default=None, ge=1)
         smooth_window: Annotated[
-            int | None, Declared(_SMOOTH_WINDOW_DESCRIPTION, unit="frames")
+            int | None,
+            Declared(
+                _SMOOTH_WINDOW_DESCRIPTION,
+                unit="frames",
+                descriptive_name="Speed smoothing window",
+            ),
         ] = None
         segment_col: Annotated[
-            str | None, Field(min_length=1), Declared(_SEGMENT_COL_DESCRIPTION)
+            str | None,
+            Field(min_length=1),
+            Declared(_SEGMENT_COL_DESCRIPTION, descriptive_name="Segment column"),
         ] = None
         max_step_s: Annotated[
-            float | None, Field(gt=0.0), Declared(_MAX_STEP_DESCRIPTION, unit="s")
+            float | None,
+            Field(gt=0.0),
+            Declared(
+                _MAX_STEP_DESCRIPTION, unit="s", descriptive_name="Maximum time step"
+            ),
         ] = None
 
         @override

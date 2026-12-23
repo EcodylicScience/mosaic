@@ -153,9 +153,14 @@ class _WorkflowParams(TimedTrackConvertParams):
     meters_per_unit: Annotated[
         float,
         Field(gt=0.0, allow_inf_nan=False),
-        Declared(_METERS_PER_UNIT_DESCRIPTION),
+        Declared(
+            _METERS_PER_UNIT_DESCRIPTION, descriptive_name="Meters per coordinate unit"
+        ),
     ] = 0.01
-    axes: Annotated[WorldAxes, Declared(_AXES_DESCRIPTION)] = ("x", "y", "z")
+    axes: Annotated[
+        WorldAxes,
+        Declared(_AXES_DESCRIPTION, descriptive_name="Axis mapping to world frame"),
+    ] = ("x", "y", "z")
     keep_empty_frames: KeepEmptyFrames = False
 
     @override
@@ -181,7 +186,8 @@ class Zebrafish3dWorkflowH5Params(_WorkflowParams):
 
     keep_empty_frames: KeepEmptyFrames = True
     arrays: Annotated[
-        Literal["smooth", "raw", "both"], Declared(_ARRAYS_DESCRIPTION)
+        Literal["smooth", "raw", "both"],
+        Declared(_ARRAYS_DESCRIPTION, descriptive_name="Arrays to convert"),
     ] = "smooth"
 
     @override

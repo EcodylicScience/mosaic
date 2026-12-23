@@ -152,18 +152,31 @@ class ExtractTemplates:
         """ExtractTemplates parameters."""
 
         strategy: Annotated[
-            Literal["random", "farthest_first"], Declared(_STRATEGY_DESCRIPTION)
+            Literal["random", "farthest_first"],
+            Declared(
+                _STRATEGY_DESCRIPTION, descriptive_name="Template selection method"
+            ),
         ] = "random"
-        n_templates: Annotated[int, Declared(_N_TEMPLATES_DESCRIPTION)] = Field(ge=1)
-        pool: Annotated[PoolConfig, Declared(_POOL_DESCRIPTION)] = Field(
-            default_factory=PoolConfig
-        )
-        random_state: Annotated[int, Declared(_RANDOM_STATE_DESCRIPTION)] = 42
-        pair_filter: Annotated[NNResult | None, Declared(PAIR_FILTER_DESCRIPTION)] = (
-            None
-        )
+        n_templates: Annotated[
+            int,
+            Declared(_N_TEMPLATES_DESCRIPTION, descriptive_name="Number of templates"),
+        ] = Field(ge=1)
+        pool: Annotated[
+            PoolConfig,
+            Declared(_POOL_DESCRIPTION, descriptive_name="Candidate pool settings"),
+        ] = Field(default_factory=PoolConfig)
+        random_state: Annotated[
+            int, Declared(_RANDOM_STATE_DESCRIPTION, descriptive_name="Random seed")
+        ] = 42
+        pair_filter: Annotated[
+            NNResult | None,
+            Declared(
+                PAIR_FILTER_DESCRIPTION, descriptive_name="Nearest-neighbor pair filter"
+            ),
+        ] = None
         columns: Annotated[
-            PayloadColumnNames | None, Declared(PAYLOAD_COLUMNS_DESCRIPTION)
+            PayloadColumnNames | None,
+            Declared(PAYLOAD_COLUMNS_DESCRIPTION, descriptive_name="Columns to use"),
         ] = None
 
     def __init__(

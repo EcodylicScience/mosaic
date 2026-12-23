@@ -157,12 +157,14 @@ class GlobalScaler:
         _require: ClassVar[InputRequire] = "any"
 
     class Params(GlobalModelParams[ScalerModelArtifact]):
-        templates: Annotated[TemplatesRef | None, Declared(_TEMPLATES_DESCRIPTION)] = (
-            None
-        )
-        model: Annotated[ScalerModelArtifact | None, Declared(_MODEL_DESCRIPTION)] = (
-            Field(default_factory=ScalerModelArtifact)
-        )
+        templates: Annotated[
+            TemplatesRef | None,
+            Declared(_TEMPLATES_DESCRIPTION, descriptive_name="Templates to fit on"),
+        ] = None
+        model: Annotated[
+            ScalerModelArtifact | None,
+            Declared(_MODEL_DESCRIPTION, descriptive_name="Trained model to use"),
+        ] = Field(default_factory=ScalerModelArtifact)
 
     def __init__(
         self,

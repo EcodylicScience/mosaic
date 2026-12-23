@@ -228,7 +228,10 @@ class JoinedExportParams(Params):
     make it uniform: routing is per row and verdict-driven by design.
     """
 
-    reencode: Annotated[bool, Declared(_REENCODE_DESCRIPTION)] = False
+    reencode: Annotated[
+        bool,
+        Declared(_REENCODE_DESCRIPTION, descriptive_name="Re-encode mismatched clips"),
+    ] = False
 
 
 def joined_recipe_hash(params: JoinedExportParams) -> str:

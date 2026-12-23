@@ -147,17 +147,24 @@ class ScaleToBodyLength:
         pass
 
     class Params(Params):
-        length: Annotated[float | None, Declared(_LENGTH_DESCRIPTION)] = None
-        body_length: Annotated[
-            BodyLengthResult | None, Declared(_BODY_LENGTH_DESCRIPTION)
+        length: Annotated[
+            float | None, Declared(_LENGTH_DESCRIPTION, descriptive_name="Body length")
         ] = None
-        mode: Annotated[Literal["derive", "convert"], Declared(_MODE_DESCRIPTION)] = (
-            "derive"
-        )
-        suffix: Annotated[str, Declared(_SUFFIX_DESCRIPTION)] = "_bl"
+        body_length: Annotated[
+            BodyLengthResult | None,
+            Declared(_BODY_LENGTH_DESCRIPTION, descriptive_name="Body length run"),
+        ] = None
+        mode: Annotated[
+            Literal["derive", "convert"],
+            Declared(_MODE_DESCRIPTION, descriptive_name="Output table type"),
+        ] = "derive"
+        suffix: Annotated[
+            str,
+            Declared(_SUFFIX_DESCRIPTION, descriptive_name="Suffix for scaled columns"),
+        ] = "_bl"
         columns: Annotated[
             Annotated[list[str], Field(min_length=1)] | None,
-            Declared(_COLUMNS_DESCRIPTION),
+            Declared(_COLUMNS_DESCRIPTION, descriptive_name="Columns to use"),
         ] = None
 
         @model_validator(mode="after")

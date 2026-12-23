@@ -85,25 +85,53 @@ class PredictFramesParams(Params):
     """
 
     model: Annotated[
-        list[str], Field(min_length=1, max_length=2), Declared(_MODEL_DESCRIPTION)
+        list[str],
+        Field(min_length=1, max_length=2),
+        Declared(_MODEL_DESCRIPTION, descriptive_name="Trained model to use"),
     ]
     frames_run_id: Annotated[
-        str, Field(min_length=1), Declared(_FRAMES_RUN_ID_DESCRIPTION)
+        str,
+        Field(min_length=1),
+        Declared(_FRAMES_RUN_ID_DESCRIPTION, descriptive_name="Frame extraction run"),
     ]
-    conf_threshold: Annotated[Probability, Declared(_CONF_THRESHOLD_DESCRIPTION)] = 0.05
-    imgsz: Annotated[ImageSize, Declared(_IMGSZ_DESCRIPTION, unit="px")] = FROM_TRAINING
+    conf_threshold: Annotated[
+        Probability,
+        Declared(
+            _CONF_THRESHOLD_DESCRIPTION, descriptive_name="Minimum detection confidence"
+        ),
+    ] = 0.05
+    imgsz: Annotated[
+        ImageSize,
+        Declared(_IMGSZ_DESCRIPTION, unit="px", descriptive_name="Model input size"),
+    ] = FROM_TRAINING
     iou: IouThreshold = 0.7
     max_det: MaxDetections = 300
     agnostic_nms: AgnosticNms = False
     precision: InferencePrecision = "fp32"
     dor: Annotated[DistanceOverRadiusThreshold, Field(gt=0.0)] = None
-    peak_threshold: Annotated[Probability, Declared(_PEAK_THRESHOLD_DESCRIPTION)] = 0.2
+    peak_threshold: Annotated[
+        Probability,
+        Declared(
+            _PEAK_THRESHOLD_DESCRIPTION, descriptive_name="Minimum peak confidence"
+        ),
+    ] = 0.2
     max_instances: Annotated[
-        int | None, Field(ge=1), Declared(_MAX_INSTANCES_DESCRIPTION)
+        int | None,
+        Field(ge=1),
+        Declared(
+            _MAX_INSTANCES_DESCRIPTION, descriptive_name="Maximum instances per frame"
+        ),
     ] = None
-    device: Annotated[str, HASH_EXCLUDE, Declared(_DEVICE_DESCRIPTION)] = "auto"
+    device: Annotated[
+        str,
+        HASH_EXCLUDE,
+        Declared(_DEVICE_DESCRIPTION, descriptive_name="Compute device"),
+    ] = "auto"
     batch_size: Annotated[
-        int, Field(ge=1), HASH_EXCLUDE, Declared(_BATCH_SIZE_DESCRIPTION)
+        int,
+        Field(ge=1),
+        HASH_EXCLUDE,
+        Declared(_BATCH_SIZE_DESCRIPTION, descriptive_name="Batch size"),
     ] = 16
 
     # A consumer that sets the device itself narrows the field out of the model it

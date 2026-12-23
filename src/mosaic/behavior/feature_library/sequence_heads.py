@@ -75,7 +75,8 @@ class HeadConfig(DeclaredModel):
             "Stages of the network. Each stage after the head is a tcn at its "
             "defaults that reads the softmax of the logits before it, adding 63 "
             "frames of reach on each side. Every stage trains on a loss of its own, "
-            "and the last one predicts."
+            "and the last one predicts.",
+            descriptive_name="Number of stages",
         ),
     ] = 1
 
@@ -264,23 +265,33 @@ def _require_odd_kernel(value: int) -> int:
 class TcnConfig(HeadConfig):
     """Dilated residual convolutions over time, the same at every frame."""
 
-    hidden: Annotated[int, Field(ge=1), Declared("Channels of every block.")] = 128
+    hidden: Annotated[
+        int,
+        Field(ge=1),
+        Declared("Channels of every block.", descriptive_name="Hidden layer width"),
+    ] = 128
     blocks: Annotated[
         int,
         Field(ge=1),
         Declared(
             "Residual blocks. Block i convolves at dilation 2**i, so the network "
             "reads (kernel_size - 1) * (2**blocks - 1) + 1 frames in all around "
-            "each frame."
+            "each frame.",
+            descriptive_name="Number of residual blocks",
         ),
     ] = 6
     kernel_size: Annotated[
         int,
         Field(ge=1),
-        Declared("Width of the convolution in a block, odd so that it is centered."),
+        Declared(
+            "Width of the convolution in a block, odd so that it is centered.",
+            descriptive_name="Convolution width",
+        ),
     ] = 3
     dropout: Annotated[
-        float, Field(ge=0.0, lt=1.0), Declared("Dropout inside each block.")
+        float,
+        Field(ge=0.0, lt=1.0),
+        Declared("Dropout inside each block.", descriptive_name="Dropout rate"),
     ] = 0.3
 
     @field_validator("kernel_size")
@@ -293,30 +304,53 @@ class GruConfig(HeadConfig):
     """A recurrent network over the frames, read in both directions."""
 
     hidden: Annotated[
-        int, Field(ge=1), Declared("Units of the input layer and the GRU.")
+        int,
+        Field(ge=1),
+        Declared(
+            "Units of the input layer and the GRU.",
+            descriptive_name="Hidden layer width",
+        ),
     ] = 128
-    layers: Annotated[int, Field(ge=1), Declared("Stacked GRU layers.")] = 2
+    layers: Annotated[
+        int,
+        Field(ge=1),
+        Declared("Stacked GRU layers.", descriptive_name="Number of layers"),
+    ] = 2
     bidirectional: Annotated[
         bool,
         Declared(
             "Read each series forward and backward. A unidirectional head "
-            "sees only earlier frames."
+            "sees only earlier frames.",
+            descriptive_name="Read in both directions",
         ),
     ] = True
     dropout: Annotated[
         float,
         Field(ge=0.0, lt=1.0),
-        Declared("Dropout between GRU layers and before the output layer."),
+        Declared(
+            "Dropout between GRU layers and before the output layer.",
+            descriptive_name="Dropout rate",
+        ),
     ] = 0.3
 
 
 class MlpConfig(HeadConfig):
     """A feed-forward network applied to each frame by itself."""
 
-    hidden: Annotated[int, Field(ge=1), Declared("Units of every hidden layer.")] = 128
-    layers: Annotated[int, Field(ge=1), Declared("Hidden layers.")] = 2
+    hidden: Annotated[
+        int,
+        Field(ge=1),
+        Declared("Units of every hidden layer.", descriptive_name="Hidden layer width"),
+    ] = 128
+    layers: Annotated[
+        int,
+        Field(ge=1),
+        Declared("Hidden layers.", descriptive_name="Number of layers"),
+    ] = 2
     dropout: Annotated[
-        float, Field(ge=0.0, lt=1.0), Declared("Dropout after each hidden layer.")
+        float,
+        Field(ge=0.0, lt=1.0),
+        Declared("Dropout after each hidden layer.", descriptive_name="Dropout rate"),
     ] = 0.3
 
 
@@ -328,7 +362,8 @@ class TransformerConfig(HeadConfig):
         Field(ge=1),
         Declared(
             "Width of the attention and of each layer's output, split among the "
-            "attention heads."
+            "attention heads.",
+            descriptive_name="Hidden layer width",
         ),
     ] = 128
     layers: Annotated[
@@ -336,18 +371,25 @@ class TransformerConfig(HeadConfig):
         Field(ge=1),
         Declared(
             "Encoder layers. Each layer lets a block read the blocks on either side, "
-            "so the network reads layers blocks on each side of a frame's block."
+            "so the network reads layers blocks on each side of a frame's block.",
+            descriptive_name="Number of layers",
         ),
     ] = 4
     attention_heads: Annotated[
-        int, Field(ge=1), Declared("Attention heads of a layer, a divisor of hidden.")
+        int,
+        Field(ge=1),
+        Declared(
+            "Attention heads of a layer, a divisor of hidden.",
+            descriptive_name="Number of attention heads",
+        ),
     ] = 4
     window: Annotated[
         int,
         Field(ge=1),
         Declared(
             "Frames of a block. A frame attends to the frames of its block and of "
-            "the blocks on either side, so cost grows with the series, not its square."
+            "the blocks on either side, so cost grows with the series, not its square.",
+            descriptive_name="Window length",
         ),
     ] = 64
     kernel_size: Annotated[
@@ -355,13 +397,17 @@ class TransformerConfig(HeadConfig):
         Field(ge=1),
         Declared(
             "Width of the input convolution, odd so that it is centered. It is the "
-            "network's only sense of position."
+            "network's only sense of position.",
+            descriptive_name="Convolution width",
         ),
     ] = 5
     dropout: Annotated[
         float,
         Field(ge=0.0, lt=1.0),
-        Declared("Dropout of the attention weights and after each sublayer."),
+        Declared(
+            "Dropout of the attention weights and after each sublayer.",
+            descriptive_name="Dropout rate",
+        ),
     ] = 0.1
 
     @field_validator("kernel_size")
@@ -383,25 +429,38 @@ class TransformerConfig(HeadConfig):
 class UnetConfig(HeadConfig):
     """Convolutions at halving time resolutions, joined back up by skip connections."""
 
-    hidden: Annotated[int, Field(ge=1), Declared("Channels of every convolution.")] = 64
+    hidden: Annotated[
+        int,
+        Field(ge=1),
+        Declared(
+            "Channels of every convolution.", descriptive_name="Hidden layer width"
+        ),
+    ] = 64
     depth: Annotated[
         int,
         Field(ge=1),
         Declared(
             "Levels. Each level convolves twice, then halves the frames by a max "
             "pool, and the series is padded to a multiple of 2**depth frames by "
-            "repeating its last frame."
+            "repeating its last frame.",
+            descriptive_name="Number of levels",
         ),
     ] = 4
     kernel_size: Annotated[
         int,
         Field(ge=1),
-        Declared("Width of every convolution, odd so that it is centered."),
+        Declared(
+            "Width of every convolution, odd so that it is centered.",
+            descriptive_name="Convolution width",
+        ),
     ] = 5
     dropout: Annotated[
         float,
         Field(ge=0.0, lt=1.0),
-        Declared("Dropout after the two convolutions of each level."),
+        Declared(
+            "Dropout after the two convolutions of each level.",
+            descriptive_name="Dropout rate",
+        ),
     ] = 0.3
 
     @field_validator("kernel_size")

@@ -244,25 +244,50 @@ class GlobalKMeansClustering:
     class Params(GlobalModelParams[KMeansModelArtifact]):
         """Global K-means clustering parameters."""
 
-        templates: Annotated[TemplatesRef | None, Declared(_TEMPLATES_DESCRIPTION)] = (
-            None
-        )
-        model: Annotated[KMeansModelArtifact | None, Declared(_MODEL_DESCRIPTION)] = (
-            Field(default_factory=KMeansModelArtifact)
-        )
-        k: Annotated[int, Declared(_K_DESCRIPTION)] = Field(default=100, ge=1)
-        random_state: Annotated[int, Declared(_RANDOM_STATE_DESCRIPTION)] = 42
-        n_init: Annotated[Literal["auto"] | int, Declared(_N_INIT_DESCRIPTION)] = "auto"
-        max_iter: Annotated[int, Declared(_MAX_ITER_DESCRIPTION)] = Field(
-            default=300, ge=1
-        )
-        device: Annotated[Literal["cpu", "cuda"], Declared(_DEVICE_DESCRIPTION)] = "cpu"
+        templates: Annotated[
+            TemplatesRef | None,
+            Declared(_TEMPLATES_DESCRIPTION, descriptive_name="Templates to fit on"),
+        ] = None
+        model: Annotated[
+            KMeansModelArtifact | None,
+            Declared(_MODEL_DESCRIPTION, descriptive_name="Trained model to use"),
+        ] = Field(default_factory=KMeansModelArtifact)
+        k: Annotated[
+            int, Declared(_K_DESCRIPTION, descriptive_name="Number of clusters")
+        ] = Field(default=100, ge=1)
+        random_state: Annotated[
+            int, Declared(_RANDOM_STATE_DESCRIPTION, descriptive_name="Random seed")
+        ] = 42
+        n_init: Annotated[
+            Literal["auto"] | int,
+            Declared(
+                _N_INIT_DESCRIPTION,
+                descriptive_name="Number of k-means initializations",
+            ),
+        ] = "auto"
+        max_iter: Annotated[
+            int,
+            Declared(
+                _MAX_ITER_DESCRIPTION, descriptive_name="Maximum k-means iterations"
+            ),
+        ] = Field(default=300, ge=1)
+        device: Annotated[
+            Literal["cpu", "cuda"],
+            Declared(_DEVICE_DESCRIPTION, descriptive_name="Compute device"),
+        ] = "cpu"
         label_artifact_points: Annotated[
-            bool, Declared(_LABEL_ARTIFACT_POINTS_DESCRIPTION)
+            bool,
+            Declared(
+                _LABEL_ARTIFACT_POINTS_DESCRIPTION,
+                descriptive_name="Label the template points",
+            ),
         ] = True
-        pair_filter: Annotated[NNResult | None, Declared(PAIR_FILTER_DESCRIPTION)] = (
-            None
-        )
+        pair_filter: Annotated[
+            NNResult | None,
+            Declared(
+                PAIR_FILTER_DESCRIPTION, descriptive_name="Nearest-neighbor pair filter"
+            ),
+        ] = None
 
     def __init__(
         self,

@@ -132,17 +132,37 @@ description off every property that refs the type.
 class PoseConfig(DeclaredModel):
     """Pose keypoint column naming and selection."""
 
-    pose_n: Annotated[int, Declared(_POSE_N_DESCRIPTION)] = 7
+    pose_n: Annotated[
+        int, Declared(_POSE_N_DESCRIPTION, descriptive_name="Number of keypoints")
+    ] = 7
     pose_indices: Annotated[
-        list[int] | None, Declared(_POSE_INDICES_DESCRIPTION, keypoint="index")
+        list[int] | None,
+        Declared(
+            _POSE_INDICES_DESCRIPTION,
+            keypoint="index",
+            descriptive_name="Keypoint indices to use",
+        ),
     ] = None
-    x_prefix: Annotated[str, Declared(_X_PREFIX_DESCRIPTION)] = "poseX"
-    y_prefix: Annotated[str, Declared(_Y_PREFIX_DESCRIPTION)] = "poseY"
-    confidence_prefix: Annotated[str, Declared(_CONFIDENCE_PREFIX_DESCRIPTION)] = (
-        "poseP"
-    )
+    x_prefix: Annotated[
+        str, Declared(_X_PREFIX_DESCRIPTION, descriptive_name="Prefix of X columns")
+    ] = "poseX"
+    y_prefix: Annotated[
+        str, Declared(_Y_PREFIX_DESCRIPTION, descriptive_name="Prefix of Y columns")
+    ] = "poseY"
+    confidence_prefix: Annotated[
+        str,
+        Declared(
+            _CONFIDENCE_PREFIX_DESCRIPTION,
+            descriptive_name="Prefix of confidence columns",
+        ),
+    ] = "poseP"
     keypoint_names: Annotated[
-        list[str] | None, Declared(_KEYPOINT_NAMES_DESCRIPTION, keypoint="name")
+        list[str] | None,
+        Declared(
+            _KEYPOINT_NAMES_DESCRIPTION,
+            keypoint="name",
+            descriptive_name="Keypoint names",
+        ),
     ] = None
 
     def selected_indices(self) -> list[int]:

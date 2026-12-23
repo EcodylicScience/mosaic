@@ -129,14 +129,30 @@ class HeadingFeature:
         pass
 
     class Params(Params):
-        method: Annotated[HeadingMethod, Declared(_METHOD_DESCRIPTION)] = "two_point"
+        method: Annotated[
+            HeadingMethod,
+            Declared(_METHOD_DESCRIPTION, descriptive_name="Heading method"),
+        ] = "two_point"
         front_idx: Annotated[
-            int, Declared(_FRONT_IDX_DESCRIPTION, keypoint="index")
+            int,
+            Declared(
+                _FRONT_IDX_DESCRIPTION,
+                keypoint="index",
+                descriptive_name="Front keypoint index",
+            ),
         ] = 0
-        rear_idx: Annotated[int, Declared(_REAR_IDX_DESCRIPTION, keypoint="index")] = 1
-        output_col: Annotated[str, Declared(_OUTPUT_COL_DESCRIPTION)] = (
-            C.orientation_col
-        )
+        rear_idx: Annotated[
+            int,
+            Declared(
+                _REAR_IDX_DESCRIPTION,
+                keypoint="index",
+                descriptive_name="Rear keypoint index",
+            ),
+        ] = 1
+        output_col: Annotated[
+            str,
+            Declared(_OUTPUT_COL_DESCRIPTION, descriptive_name="Output column name"),
+        ] = C.orientation_col
 
     def __init__(
         self,

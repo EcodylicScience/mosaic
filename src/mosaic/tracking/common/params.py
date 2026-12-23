@@ -75,13 +75,27 @@ class TrackerOpParams(Params):
     """
 
     convert_to_tracks: Annotated[
-        bool, HASH_EXCLUDE, Declared(_CONVERT_TO_TRACKS_DESCRIPTION)
+        bool,
+        HASH_EXCLUDE,
+        Declared(
+            _CONVERT_TO_TRACKS_DESCRIPTION, descriptive_name="Convert output to tracks"
+        ),
     ] = True
     idle_timeout: Annotated[
-        float, HASH_EXCLUDE, Declared(_IDLE_TIMEOUT_DESCRIPTION, unit="s")
+        float,
+        HASH_EXCLUDE,
+        Declared(
+            _IDLE_TIMEOUT_DESCRIPTION,
+            unit="s",
+            descriptive_name="Maximum time without output",
+        ),
     ] = 900
     max_runtime: Annotated[
-        float | None, HASH_EXCLUDE, Declared(_MAX_RUNTIME_DESCRIPTION, unit="s")
+        float | None,
+        HASH_EXCLUDE,
+        Declared(
+            _MAX_RUNTIME_DESCRIPTION, unit="s", descriptive_name="Maximum run time"
+        ),
     ] = None
 
 

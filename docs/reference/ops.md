@@ -49,10 +49,10 @@ Relabel a tracks variant with the identities its references name.
 
 ??? note "`EntryRef`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `group` | `string` | `""` |  | The entry's group; empty for a dataset with none. |
-    | `sequence` | `string` | _required_ | min length `1` | The entry's sequence. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `group` | Group name | `string` | `""` |  | The entry's group; empty for a dataset with none. |
+    | `sequence` | Sequence name | `string` | _required_ | min length `1` | The entry's sequence. |
 
 ??? note "`IdentityReference`"
 
@@ -68,12 +68,12 @@ Version `0.1` &middot; `mosaic.core.pipeline.convert_ops.ConvertLabelsOp`
 
 Convert one format's raw labels into a labels variant of one kind.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `kind` | `string` | `"behavior"` |  | The label kind to convert into, such as 'behavior'. |
-| `source_format` | `string` | _required_ |  | The registered converter's src_format, such as 'calms21_npy'. One step converts one format and names one variant. |
-| `params` | `object` | `{}` |  | The label converter's own params, such as fps or group_from. A key the converter does not declare is refused. |
-| `tracks_run_id` | `string` \| `None` | `null` |  | The tracks variant that a converter of second-based events, such as BORIS, places its labels on. The labels variant names it, so labels on resampled tracks are a variant of their own. Unset uses the one variant the entries resolve to, and refuses entries that resolve to different ones. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `kind` | Label kind | `string` | `"behavior"` |  | The label kind to convert into, such as 'behavior'. |
+| `source_format` | Source file format | `string` | _required_ |  | The registered converter's src_format, such as 'calms21_npy'. One step converts one format and names one variant. |
+| `params` | Converter settings | `object` | `{}` |  | The label converter's own params, such as fps or group_from. A key the converter does not declare is refused. |
+| `tracks_run_id` | Tracks variant to use | `string` \| `None` | `null` |  | The tracks variant that a converter of second-based events, such as BORIS, places its labels on. The labels variant names it, so labels on resampled tracks are a variant of their own. Unset uses the one variant the entries resolve to, and refuses entries that resolve to different ones. |
 
 #### `convert-points`
 
@@ -100,12 +100,12 @@ Version `0.1` &middot; `mosaic.core.pipeline.convert_ops.ConvertTracksOp`
 
 Convert one format's raw tracks into a tracks variant.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `source_format` | `string` | _required_ |  | The registered converter's src_format, such as 'calms21_npy'. One step converts one format and names one variant. |
-| `params` | `object` | `{}` |  | The converter's own params, such as fps. A key the converter does not declare is refused. |
-| `merge_per_sequence` | `boolean` \| `None` | `null` |  | Merge a sequence's several files into one table. Unset asks the converter. |
-| `group_from` | `"infile"` \| `"filename"` \| `None` | `null` |  | Which group a converted entry is filed under: 'filename' (the scan's file-level group where it recorded one, else the group inside the file; the default) or 'infile' (the group inside the file). Any other value is refused. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `source_format` | Source file format | `string` | _required_ |  | The registered converter's src_format, such as 'calms21_npy'. One step converts one format and names one variant. |
+| `params` | Converter settings | `object` | `{}` |  | The converter's own params, such as fps. A key the converter does not declare is refused. |
+| `merge_per_sequence` | Merge files per sequence | `boolean` \| `None` | `null` |  | Merge a sequence's several files into one table. Unset asks the converter. |
+| `group_from` | Source of group name | `"infile"` \| `"filename"` \| `None` | `null` |  | Which group a converted entry is filed under: 'filename' (the scan's file-level group where it recorded one, else the group inside the file; the default) or 'infile' (the group inside the file). Any other value is refused. |
 
 #### `litpose`
 
@@ -117,9 +117,9 @@ Run Lightning Pose inference over scoped videos, bridging results into ``tracks/
 | --- | --- | --- | --- | --- | --- |
 | `media` |  | `string` | `""` |  | The run id of a preprocess media variant to read in place of the entry's original media. The tool reads that derived video, and its tracks are published in the entry's own pixels and frames. Empty reads the original recording from media_raw. A frame window cannot be combined with it. The variant's trim and decimate steps set the range. |
 | `camera` | Camera name | `string` | `""` |  | The camera to read of each entry, as the media index's camera cell names it: a recorder's serial, a capture of the entry pattern, or an assigned name. Empty reads an entry's only camera, whatever its name, and fails an entry of several cameras alone, naming them. A named camera fails alone each entry that the run's scope names and that lacks it, and an unscoped run leaves such entries out. The camera is part of the run's name, so two cameras are two runs and two tracks variants. |
-| `convert_to_tracks` |  | `boolean` | `true` |  | Convert the tool's native output into a standardized tracks table once tracking finishes, instead of leaving the output where the tool wrote it. |
-| `idle_timeout` |  | `number` | `900` |  | How long a phase may go without a line of output from the tool before it is killed. A generous default, because an epoch on a large set is slow and a watchdog must not mistake slow for dead. [s] |
-| `max_runtime` |  | `number` \| `None` | `null` |  | Absolute wall-clock ceiling for one phase. Unset leaves the ceiling to whatever queue submitted the run. [s] |
+| `convert_to_tracks` | Convert output to tracks | `boolean` | `true` |  | Convert the tool's native output into a standardized tracks table once tracking finishes, instead of leaving the output where the tool wrote it. |
+| `idle_timeout` | Maximum time without output | `number` | `900` |  | How long a phase may go without a line of output from the tool before it is killed. A generous default, because an epoch on a large set is slow and a watchdog must not mistake slow for dead. [s] |
+| `max_runtime` | Maximum run time | `number` \| `None` | `null` |  | Absolute wall-clock ceiling for one phase. Unset leaves the ceiling to whatever queue submitted the run. [s] |
 | `model_path` |  | `string` | _required_ |  | A trained Lightning Pose model directory (config.yaml plus a checkpoint under tb_logs/). |
 | `litpose_overrides` |  | `object` \| `None` | `null` |  | Hydra config overrides applied at inference time. |
 | `precision` |  | `string` | `"fp32"` |  | The forward-pass precision: fp32, fp16, or bf16. |
@@ -130,23 +130,23 @@ Version `0.2` &middot; `mosaic.tracking.ops.prepare_embedding.PrepareEmbeddingDa
 
 Cut SLEAP training windows for an embedding model from a sleap tracker run.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `sleap_run_id` | `string` | _required_ | min length `1` | The run id of the sleap tracker run to cut windows from. |
-| `train_entries` | list of `EntryRef` | _required_ | min items `1` | The entries written to the training shards. |
-| `val_entries` | list of `EntryRef` | _required_ | min items `1` | The entries written to the validation shards. No entry shares a recording with train_entries, so validation measures another recording. |
-| `window_frames` | `integer` | `300` | >= `1` | The length of one window. [frames] |
-| `frames_per_window` | `integer` | `16` | >= `1` | How many frames are taken from a window, evenly spaced over its qualifying frames. A window with fewer qualifying frames gives all of them. |
-| `min_tracks_present` | `integer` | `2` | >= `2` | A frame qualifies when at least this many tracks have an instance in it. |
-| `split_tracks_at_gap` | `integer` \| `None` | `null` |  | A track with two consecutive instances inside one window further apart than this is cut between them into two tracks. Unset keeps each track whole within a window. [frames] |
-| `val_windows_per_entry` | `integer` \| `None` | `60` |  | How many windows each validation entry keeps, evenly spaced in window order, first and last included. An entry with fewer keeps all of them. Unset keeps every window. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `sleap_run_id` | SLEAP tracking run | `string` | _required_ | min length `1` | The run id of the sleap tracker run to cut windows from. |
+| `train_entries` | Training entries | list of `EntryRef` | _required_ | min items `1` | The entries written to the training shards. |
+| `val_entries` | Validation entries | list of `EntryRef` | _required_ | min items `1` | The entries written to the validation shards. No entry shares a recording with train_entries, so validation measures another recording. |
+| `window_frames` | Window length | `integer` | `300` | >= `1` | The length of one window. [frames] |
+| `frames_per_window` | Frames sampled per window | `integer` | `16` | >= `1` | How many frames are taken from a window, evenly spaced over its qualifying frames. A window with fewer qualifying frames gives all of them. |
+| `min_tracks_present` | Minimum tracks per frame | `integer` | `2` | >= `2` | A frame qualifies when at least this many tracks have an instance in it. |
+| `split_tracks_at_gap` | Maximum gap within track | `integer` \| `None` | `null` |  | A track with two consecutive instances inside one window further apart than this is cut between them into two tracks. Unset keeps each track whole within a window. [frames] |
+| `val_windows_per_entry` | Validation windows per entry | `integer` \| `None` | `60` |  | How many windows each validation entry keeps, evenly spaced in window order, first and last included. An entry with fewer keeps all of them. Unset keeps every window. |
 
 ??? note "`EntryRef`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `group` | `string` | `""` |  | The entry's group; empty for a dataset with none. |
-    | `sequence` | `string` | _required_ | min length `1` | The entry's sequence. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `group` | Group name | `string` | `""` |  | The entry's group; empty for a dataset with none. |
+    | `sequence` | Sequence name | `string` | _required_ | min length `1` | The entry's sequence. |
 
 #### `prepare-training-data`
 
@@ -154,43 +154,43 @@ Version `0.4` &middot; `mosaic.tracking.ops.prepare.PrepareTrainingDataOp`
 
 Merge revisions of keypoint annotation sets into one training dataset.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `sets` | list of `KeypointSetRef` | _required_ | min items `1` | The annotation sets to train on, merged into one dataset. |
-| `target` | `"yolo-pose"` \| `"polo"` \| `"sleap"` \| `"litpose"` | `"yolo-pose"` |  | Which trainer's layout to write. |
-| `pose` | `integer` \| `string` \| `None` | `null` |  | Which pose to train, by its id or its name. Left unset, every set must hold exactly one pose. One dataset has one keypoint layout. |
-| `class_by` | `"alias"` \| `None` | `null` |  | alias makes each alias a class, and refuses an object of the pose without one. Unset, the pose is the one class. sleap and litpose train one class. |
-| `track_by` | `"alias"` \| `None` | `null` |  | sleap only: alias gives each object its alias as its track, which is what a SLEAP identity model learns. |
-| `bbox` | `BboxPolicy` \| `None` | `null` |  | How a box the annotator did not draw is derived from its keypoints. Unset, each set's own padding: the box the annotator saw. A drawn box is used as drawn. |
-| `point_index` | `integer` | `0` | >= `0` | polo only: which keypoint of each instance is the point. |
-| `radius` | `number` | `100.0` | > `0` | polo only: the detection radius. [px] |
-| `split` | tuple of (`number`, `number`, `number`) | `[0.8, 0.15, 0.05]` | min items `3`, max items `3` | Train, validation and test fractions. |
-| `split_by` | `"recording"` \| `"sequence"` \| `"group"` \| `"frame"` | `"recording"` |  | What is kept together when the split is drawn. recording keeps the frames of one recording in one split: every sequence of a divided recording, as the revision records it when the set is saved, or one sequence. A validation score then measures recordings the model has not seen. sequence keeps one sequence's frames together, and the sequences of a divided recording can straddle the split. group keeps a whole sequence_groups label together. frame splits image by image, and its scores are optimistic. |
-| `sequence_groups` | `object` | _constructed_ |  | group only: the group each sequence belongs to, keyed by sequence name or by '<origin_uuid>:<group>:<sequence>', each part percent-encoded, where names repeat. A sequence not listed is a group of its own. |
-| `holdout` | list of `KeypointSetRef` | `[]` |  | Annotation sets kept out of training for evaluation. Every frame of sets that shares a split_by unit with a hold-out frame is left out. |
-| `seed` | `integer` | `42` |  | Random seed for the split assignment. |
-| `symlink_images` | `boolean` | `false` |  | Symlink images instead of copying them. Off by default: a symlinked tree stops being reproducible the moment a source dataset moves. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `sets` | Annotation sets to train on | list of `KeypointSetRef` | _required_ | min items `1` | The annotation sets to train on, merged into one dataset. |
+| `target` | Training software | `"yolo-pose"` \| `"polo"` \| `"sleap"` \| `"litpose"` | `"yolo-pose"` |  | Which trainer's layout to write. |
+| `pose` | Pose to use | `integer` \| `string` \| `None` | `null` |  | Which pose to train, by its id or its name. Left unset, every set must hold exactly one pose. One dataset has one keypoint layout. |
+| `class_by` | Source of classes | `"alias"` \| `None` | `null` |  | alias makes each alias a class, and refuses an object of the pose without one. Unset, the pose is the one class. sleap and litpose train one class. |
+| `track_by` | Source of track names | `"alias"` \| `None` | `null` |  | sleap only: alias gives each object its alias as its track, which is what a SLEAP identity model learns. |
+| `bbox` | Bounding box settings | `BboxPolicy` \| `None` | `null` |  | How a box the annotator did not draw is derived from its keypoints. Unset, each set's own padding: the box the annotator saw. A drawn box is used as drawn. |
+| `point_index` | Keypoint used as point | `integer` | `0` | >= `0` | polo only: which keypoint of each instance is the point. |
+| `radius` | Detection radius | `number` | `100.0` | > `0` | polo only: the detection radius. [px] |
+| `split` | Training, validation, test fractions | tuple of (`number`, `number`, `number`) | `[0.8, 0.15, 0.05]` | min items `3`, max items `3` | Train, validation and test fractions. |
+| `split_by` | What stays in one split | `"recording"` \| `"sequence"` \| `"group"` \| `"frame"` | `"recording"` |  | What is kept together when the split is drawn. recording keeps the frames of one recording in one split: every sequence of a divided recording, as the revision records it when the set is saved, or one sequence. A validation score then measures recordings the model has not seen. sequence keeps one sequence's frames together, and the sequences of a divided recording can straddle the split. group keeps a whole sequence_groups label together. frame splits image by image, and its scores are optimistic. |
+| `sequence_groups` | Group of each sequence | `object` | _constructed_ |  | group only: the group each sequence belongs to, keyed by sequence name or by '<origin_uuid>:<group>:<sequence>', each part percent-encoded, where names repeat. A sequence not listed is a group of its own. |
+| `holdout` | Annotation sets held out | list of `KeypointSetRef` | `[]` |  | Annotation sets kept out of training for evaluation. Every frame of sets that shares a split_by unit with a hold-out frame is left out. |
+| `seed` | Random seed | `integer` | `42` |  | Random seed for the split assignment. |
+| `symlink_images` | Link images without copying | `boolean` | `false` |  | Symlink images instead of copying them. Off by default: a symlinked tree stops being reproducible the moment a source dataset moves. |
 
 ??? note "`BboxPolicy`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `method` | `"tight"` \| `"isotropic"` \| `"oriented"` | `"tight"` |  | Which strategy derives the box from the keypoints when the source supplied none. Known values are tight, isotropic and oriented. |
-    | `margin` | `number` | `0.1` |  | The padding added around the tight hull of valid keypoints, as a fraction of the hull's own size. Used only when method is tight. |
-    | `pad_frac_of_body` | `number` | `0.3` |  | The padding added around the tight hull of valid keypoints, as a fraction of body length. Used when method is isotropic, and as the isotropic fallback for oriented when the head or tail keypoint is invalid, or when the head-tail distance is zero. |
-    | `min_pad_px` | `number` | `20.0` |  | The floor for the padding around the tight hull, for degenerate or overlapping keypoints. Used when method is isotropic, and as the isotropic fallback for oriented when the head or tail keypoint is invalid, or when the head-tail distance is zero. [px] |
-    | `length_pad_frac` | `number` | `0.25` |  | The padding extending the oriented rectangle beyond the head and tail, as a fraction of the head-tail distance. Used only when method is oriented. |
-    | `side_pad_frac` | `number` | `0.35` |  | The padding extending the oriented rectangle across the head-tail axis, as a fraction of the head-tail distance. Used only when method is oriented. |
-    | `head_index` | `integer` \| `None` | `null` |  | The keypoint index of the head. Required when method is oriented. When given together with tail_index for isotropic, body length is the distance between them instead of the tight hull's diagonal. |
-    | `tail_index` | `integer` \| `None` | `null` |  | The keypoint index of the tail. Required when method is oriented. When given together with head_index for isotropic, body length is the distance between them instead of the tight hull's diagonal. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `method` | Bounding box method | `"tight"` \| `"isotropic"` \| `"oriented"` | `"tight"` |  | Which strategy derives the box from the keypoints when the source supplied none. Known values are tight, isotropic and oriented. |
+    | `margin` | Tight box padding fraction | `number` | `0.1` |  | The padding added around the tight hull of valid keypoints, as a fraction of the hull's own size. Used only when method is tight. |
+    | `pad_frac_of_body` | Padding fraction of body length | `number` | `0.3` |  | The padding added around the tight hull of valid keypoints, as a fraction of body length. Used when method is isotropic, and as the isotropic fallback for oriented when the head or tail keypoint is invalid, or when the head-tail distance is zero. |
+    | `min_pad_px` | Minimum box padding | `number` | `20.0` |  | The floor for the padding around the tight hull, for degenerate or overlapping keypoints. Used when method is isotropic, and as the isotropic fallback for oriented when the head or tail keypoint is invalid, or when the head-tail distance is zero. [px] |
+    | `length_pad_frac` | Padding fraction along body axis | `number` | `0.25` |  | The padding extending the oriented rectangle beyond the head and tail, as a fraction of the head-tail distance. Used only when method is oriented. |
+    | `side_pad_frac` | Padding fraction across body axis | `number` | `0.35` |  | The padding extending the oriented rectangle across the head-tail axis, as a fraction of the head-tail distance. Used only when method is oriented. |
+    | `head_index` | Head keypoint index | `integer` \| `None` | `null` |  | The keypoint index of the head. Required when method is oriented. When given together with tail_index for isotropic, body length is the distance between them instead of the tight hull's diagonal. |
+    | `tail_index` | Tail keypoint index | `integer` \| `None` | `null` |  | The keypoint index of the tail. Required when method is oriented. When given together with head_index for isotropic, body length is the distance between them instead of the tight hull's diagonal. |
 
 ??? note "`KeypointSetRef`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `set_key` | `string` | _required_ |  | The set's key in the keypoints label series. |
-    | `origin_uuid` | `string` | `""` |  | The manifest uuid of the dataset the set was saved in. Needed only when two datasets' sets share a key; empty matches the one that has it. |
-    | `revision` | `integer` \| `None` | `null` |  | Which revision to read. Left unset, the latest one indexed when the run is named. The number selects and is recorded; only the content it resolves to enters the run identifier. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `set_key` | Keypoint set key | `string` | _required_ |  | The set's key in the keypoints label series. |
+    | `origin_uuid` | Source dataset identifier | `string` | `""` |  | The manifest uuid of the dataset the set was saved in. Needed only when two datasets' sets share a key; empty matches the one that has it. |
+    | `revision` | Revision number | `integer` \| `None` | `null` |  | Which revision to read. Left unset, the latest one indexed when the run is named. The number selects and is recorded; only the content it resolves to enters the run identifier. |
 
 #### `rebuild-lmt-events`
 
@@ -198,10 +198,10 @@ Version `0.1` &middot; `mosaic.tracking.ops.rebuild_lmt_events.RebuildLmtEventsO
 
 Copy each Live Mouse Tracker database of the scope and rebuild its events.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `lmt_analysis_commit` | `string` | _required_ |  | The commit of the lmt-analysis checkout that rebuilds the events, as 40 lowercase hex digits. The checkout has to be at this commit. |
-| `builders` | list of `string` \| `None` | `null` |  | The lmtanalysis modules that rebuild events, in order, such as BuildEventStop. A builder reads the events of those before it. Unset runs the builders of the checkout's rebuild script. A partial list rebuilds only the listed builders' events, and the copy keeps the source's other events. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `lmt_analysis_commit` | Commit of lmt-analysis | `string` | _required_ |  | The commit of the lmt-analysis checkout that rebuilds the events, as 40 lowercase hex digits. The checkout has to be at this commit. |
+| `builders` | Event builders to run | list of `string` \| `None` | `null` |  | The lmtanalysis modules that rebuild events, in order, such as BuildEventStop. A builder reads the events of those before it. Unset runs the builders of the checkout's rebuild script. A partial list rebuilds only the listed builders' events, and the copy keeps the source's other events. |
 
 #### `resample-tracks`
 
@@ -221,43 +221,43 @@ Version `0.1` &middot; `mosaic.tracking.ops.score_predictions.ScorePredictionsOp
 
 Score the predictions of one model's predict-frames runs against annotations.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `prediction_runs` | list of `string` | _required_ | min items `1` | The predict-frames run ids to score, all of one model, scored as one pool. Give one run per extraction run, so a set built from several extraction runs is scored as a whole. |
-| `labels` | list of `KeypointSetRef` | _required_ | min items `1` | The annotation sets that the predictions are scored against. |
-| `pose` | `integer` \| `string` \| `None` | `null` |  | Which pose of the sets is scored, by its id or its name. Left unset, every set must hold exactly one pose. |
-| `keypoint_map` | `KeypointMapParams` | _constructed_ |  | How the model's keypoints map onto the scored pose. Unset, by name. |
-| `exclude_seen` | `boolean` | `true` |  | Leave out the frames that the model trained or validated on. |
-| `match_radius` | `number` | `0.5` | > `0.0` | How far from an annotated instance's center a prediction's center matches it, as a fraction of the instance's normalizer. [body lengths] |
-| `match_radius_px` | `number` \| `None` | `null` |  | A fixed matching radius, used in place of match_radius. [px] |
-| `duplicate_radius` | `number` | `0.2` | > `0.0` | How near a matched prediction's center an unmatched prediction counts as a duplicate, as a fraction of the matched instance's normalizer. [body lengths] |
-| `center` | `integer` \| `string` \| `None` | `null` |  | The keypoint, by index or name, whose position is an instance's center when placed. Unset, the mean of the placed keypoints. |
-| `head` | `integer` \| `string` \| `None` | `null` |  | The keypoint at the head of the instance's axis, by index or name. Unset, the set's bbox_policy head_index. |
-| `tail` | `integer` \| `string` \| `None` | `null` |  | The keypoint at the tail of the instance's axis, by index or name. Unset, the set's bbox_policy tail_index. |
-| `oks_sigma` | `number` | `0.025` | > `0.0` | The OKS sigma of a keypoint that oks_sigmas does not name. |
-| `oks_sigmas` | `object` | _constructed_ |  | The OKS sigma of a keypoint of the scored pose, by its name. A name that is not a keypoint of the pose is refused. |
-| `pck_alphas` | list of `number` | `[0.05, 0.1, 0.2]` | min items `1` | The PCK thresholds, as fractions of each annotated instance's normalizer. Each is a multiple of 0.0001, and the thresholds are stored sorted. |
-| `min_instance_score` | `number` \| `None` | `null` |  | The lowest instance score kept. Predictions below it are dropped before matching. Unset keeps every prediction. |
-| `min_keypoint_score` | `number` \| `None` | `null` |  | The lowest keypoint score that counts as placed. Unset, every predicted keypoint counts as placed. |
-| `untouched_tol_px` | `number` | `0.01` | >= `0.0` | The largest offset on each axis at which an annotated keypoint still lies where a model placed it. Such a keypoint is untouched and is left out of the keypoint metrics. [px] |
-| `n_boot` | `integer` | `1000` | >= `1` | The number of bootstrap replicates of the pooled rates. |
-| `confidence` | `number` | `0.95` | > `0.0`, < `1.0` | The confidence of the bootstrap intervals. |
-| `random_state` | `integer` | `0` |  | The seed of the bootstrap. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `prediction_runs` | Prediction runs to score | list of `string` | _required_ | min items `1` | The predict-frames run ids to score, all of one model, scored as one pool. Give one run per extraction run, so a set built from several extraction runs is scored as a whole. |
+| `labels` | Labels to use | list of `KeypointSetRef` | _required_ | min items `1` | The annotation sets that the predictions are scored against. |
+| `pose` | Pose to use | `integer` \| `string` \| `None` | `null` |  | Which pose of the sets is scored, by its id or its name. Left unset, every set must hold exactly one pose. |
+| `keypoint_map` | Keypoint mapping | `KeypointMapParams` | _constructed_ |  | How the model's keypoints map onto the scored pose. Unset, by name. |
+| `exclude_seen` | Exclude frames seen in training | `boolean` | `true` |  | Leave out the frames that the model trained or validated on. |
+| `match_radius` | Matching radius | `number` | `0.5` | > `0.0` | How far from an annotated instance's center a prediction's center matches it, as a fraction of the instance's normalizer. [body lengths] |
+| `match_radius_px` | Fixed matching radius | `number` \| `None` | `null` |  | A fixed matching radius, used in place of match_radius. [px] |
+| `duplicate_radius` | Duplicate radius | `number` | `0.2` | > `0.0` | How near a matched prediction's center an unmatched prediction counts as a duplicate, as a fraction of the matched instance's normalizer. [body lengths] |
+| `center` | Center keypoint | `integer` \| `string` \| `None` | `null` |  | The keypoint, by index or name, whose position is an instance's center when placed. Unset, the mean of the placed keypoints. |
+| `head` | Head keypoint | `integer` \| `string` \| `None` | `null` |  | The keypoint at the head of the instance's axis, by index or name. Unset, the set's bbox_policy head_index. |
+| `tail` | Tail keypoint | `integer` \| `string` \| `None` | `null` |  | The keypoint at the tail of the instance's axis, by index or name. Unset, the set's bbox_policy tail_index. |
+| `oks_sigma` | OKS sigma for other keypoints | `number` | `0.025` | > `0.0` | The OKS sigma of a keypoint that oks_sigmas does not name. |
+| `oks_sigmas` | OKS sigma per keypoint | `object` | _constructed_ |  | The OKS sigma of a keypoint of the scored pose, by its name. A name that is not a keypoint of the pose is refused. |
+| `pck_alphas` | PCK thresholds | list of `number` | `[0.05, 0.1, 0.2]` | min items `1` | The PCK thresholds, as fractions of each annotated instance's normalizer. Each is a multiple of 0.0001, and the thresholds are stored sorted. |
+| `min_instance_score` | Minimum instance score | `number` \| `None` | `null` |  | The lowest instance score kept. Predictions below it are dropped before matching. Unset keeps every prediction. |
+| `min_keypoint_score` | Minimum keypoint score | `number` \| `None` | `null` |  | The lowest keypoint score that counts as placed. Unset, every predicted keypoint counts as placed. |
+| `untouched_tol_px` | Maximum offset of untouched keypoint | `number` | `0.01` | >= `0.0` | The largest offset on each axis at which an annotated keypoint still lies where a model placed it. Such a keypoint is untouched and is left out of the keypoint metrics. [px] |
+| `n_boot` | Number of bootstrap resamples | `integer` | `1000` | >= `1` | The number of bootstrap replicates of the pooled rates. |
+| `confidence` | Bootstrap confidence level | `number` | `0.95` | > `0.0`, < `1.0` | The confidence of the bootstrap intervals. |
+| `random_state` | Random seed | `integer` | `0` |  | The seed of the bootstrap. |
 
 ??? note "`KeypointMapParams`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `keypoints` | `object` | _constructed_ |  | Target keypoint name to source keypoint name or index. |
-    | `by_name` | `boolean` | `true` |  | Map every target name that is also a source name to it. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `keypoints` | Keypoint mapping | `object` | _constructed_ |  | Target keypoint name to source keypoint name or index. |
+    | `by_name` | Match keypoints by name | `boolean` | `true` |  | Map every target name that is also a source name to it. |
 
 ??? note "`KeypointSetRef`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `set_key` | `string` | _required_ |  | The set's key in the keypoints label series. |
-    | `origin_uuid` | `string` | `""` |  | The manifest uuid of the dataset the set was saved in. Needed only when two datasets' sets share a key; empty matches the one that has it. |
-    | `revision` | `integer` \| `None` | `null` |  | Which revision to read. Left unset, the latest one indexed when the run is named. The number selects and is recorded; only the content it resolves to enters the run identifier. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `set_key` | Keypoint set key | `string` | _required_ |  | The set's key in the keypoints label series. |
+    | `origin_uuid` | Source dataset identifier | `string` | `""` |  | The manifest uuid of the dataset the set was saved in. Needed only when two datasets' sets share a key; empty matches the one that has it. |
+    | `revision` | Revision number | `integer` \| `None` | `null` |  | Which revision to read. Left unset, the latest one indexed when the run is named. The number selects and is recorded; only the content it resolves to enters the run identifier. |
 
 #### `sleap`
 
@@ -269,9 +269,9 @@ Run SLEAP (infer + track) over scoped videos, bridging results into ``tracks/``.
 | --- | --- | --- | --- | --- | --- |
 | `media` |  | `string` | `""` |  | The run id of a preprocess media variant to read in place of the entry's original media. The tool reads that derived video, and its tracks are published in the entry's own pixels and frames. Empty reads the original recording from media_raw. A frame window cannot be combined with it. The variant's trim and decimate steps set the range. |
 | `camera` | Camera name | `string` | `""` |  | The camera to read of each entry, as the media index's camera cell names it: a recorder's serial, a capture of the entry pattern, or an assigned name. Empty reads an entry's only camera, whatever its name, and fails an entry of several cameras alone, naming them. A named camera fails alone each entry that the run's scope names and that lacks it, and an unscoped run leaves such entries out. The camera is part of the run's name, so two cameras are two runs and two tracks variants. |
-| `convert_to_tracks` |  | `boolean` | `true` |  | Convert the tool's native output into a standardized tracks table once tracking finishes, instead of leaving the output where the tool wrote it. |
-| `idle_timeout` |  | `number` | `900` |  | How long a phase may go without a line of output from the tool before it is killed. A generous default, because an epoch on a large set is slow and a watchdog must not mistake slow for dead. [s] |
-| `max_runtime` |  | `number` \| `None` | `null` |  | Absolute wall-clock ceiling for one phase. Unset leaves the ceiling to whatever queue submitted the run. [s] |
+| `convert_to_tracks` | Convert output to tracks | `boolean` | `true` |  | Convert the tool's native output into a standardized tracks table once tracking finishes, instead of leaving the output where the tool wrote it. |
+| `idle_timeout` | Maximum time without output | `number` | `900` |  | How long a phase may go without a line of output from the tool before it is killed. A generous default, because an epoch on a large set is slow and a watchdog must not mistake slow for dead. [s] |
+| `max_runtime` | Maximum run time | `number` \| `None` | `null` |  | Absolute wall-clock ceiling for one phase. Unset leaves the ceiling to whatever queue submitted the run. [s] |
 | `model_paths` |  | list of `string` | _required_ |  | One trained SLEAP model directory, or two for a top-down model (centroid, then centered-instance). With runtime onnx or tensorrt, one export-sleap export, by run id or directory. |
 | `tracking` |  | `boolean` | `true` |  | Assign identities to detections across frames. When False, no tracker is attached. |
 | `use_flow` |  | `boolean` | `false` |  | Shift each candidate pose by optical flow before matching it to a detection, sent as --use_flow. |
@@ -301,9 +301,9 @@ Run TRex (convert + track) over scoped videos, bridging results into ``tracks/``
 | --- | --- | --- | --- | --- | --- |
 | `media` |  | `string` | `""` |  | The run id of a preprocess media variant to read in place of the entry's original media. The tool reads that derived video, and its tracks are published in the entry's own pixels and frames. Empty reads the original recording from media_raw. A frame window cannot be combined with it. The variant's trim and decimate steps set the range. |
 | `camera` | Camera name | `string` | `""` |  | The camera to read of each entry, as the media index's camera cell names it: a recorder's serial, a capture of the entry pattern, or an assigned name. Empty reads an entry's only camera, whatever its name, and fails an entry of several cameras alone, naming them. A named camera fails alone each entry that the run's scope names and that lacks it, and an unscoped run leaves such entries out. The camera is part of the run's name, so two cameras are two runs and two tracks variants. |
-| `convert_to_tracks` |  | `boolean` | `true` |  | Convert the tool's native output into a standardized tracks table once tracking finishes, instead of leaving the output where the tool wrote it. |
-| `idle_timeout` |  | `number` | `900` |  | How long a phase may go without a line of output from the tool before it is killed. A generous default, because an epoch on a large set is slow and a watchdog must not mistake slow for dead. [s] |
-| `max_runtime` |  | `number` \| `None` | `null` |  | Absolute wall-clock ceiling for one phase. Unset leaves the ceiling to whatever queue submitted the run. [s] |
+| `convert_to_tracks` | Convert output to tracks | `boolean` | `true` |  | Convert the tool's native output into a standardized tracks table once tracking finishes, instead of leaving the output where the tool wrote it. |
+| `idle_timeout` | Maximum time without output | `number` | `900` |  | How long a phase may go without a line of output from the tool before it is killed. A generous default, because an epoch on a large set is slow and a watchdog must not mistake slow for dead. [s] |
+| `max_runtime` | Maximum run time | `number` \| `None` | `null` |  | Absolute wall-clock ceiling for one phase. Unset leaves the ceiling to whatever queue submitted the run. [s] |
 | `detect_model` |  | `string` \| `None` | `null` |  | A YOLO .pt path, or the run id of the training op that produced the weights. Identity records the training run id when the reference is one, and the weights' content digest when it is a bare path. Required when TREx detects with yolo, which it does when detect_type is unset. |
 | `detect_type` |  | `string` \| `None` | `null` |  | The detection algorithm. Known values are yolo, background_subtraction and points. Unset, TREx detects with yolo, which needs detect_model. |
 | `detect_conf_threshold` |  | `number` \| `None` | `null` |  | The minimum YOLO detection confidence. Unset, TREx applies 0.1. |
@@ -331,135 +331,135 @@ Track scoped videos with a YOLO model, bridging results into ``tracks/``.
 | --- | --- | --- | --- | --- | --- |
 | `media` |  | `string` | `""` |  | The run id of a preprocess media variant to read in place of the entry's original media. The tool reads that derived video, and its tracks are published in the entry's own pixels and frames. Empty reads the original recording from media_raw. A frame window cannot be combined with it. The variant's trim and decimate steps set the range. |
 | `camera` | Camera name | `string` | `""` |  | The camera to read of each entry, as the media index's camera cell names it: a recorder's serial, a capture of the entry pattern, or an assigned name. Empty reads an entry's only camera, whatever its name, and fails an entry of several cameras alone, naming them. A named camera fails alone each entry that the run's scope names and that lacks it, and an unscoped run leaves such entries out. The camera is part of the run's name, so two cameras are two runs and two tracks variants. |
-| `convert_to_tracks` |  | `boolean` | `true` |  | Convert the tool's native output into a standardized tracks table once tracking finishes, instead of leaving the output where the tool wrote it. |
-| `idle_timeout` |  | `number` | `900` |  | How long a phase may go without a line of output from the tool before it is killed. A generous default, because an epoch on a large set is slow and a watchdog must not mistake slow for dead. [s] |
-| `max_runtime` |  | `number` \| `None` | `null` |  | Absolute wall-clock ceiling for one phase. Unset leaves the ceiling to whatever queue submitted the run. [s] |
-| `model_path` |  | `string` | _required_ |  | The YOLO weights to track with: a .pt path, or the run id of the training op that produced them. Identity records the weights' content digest when the reference is a bare path, and the training run id when it is one. |
-| `task` |  | `"pose"` \| `"detect"` | `"pose"` |  | Which head the weights carry. Declared rather than read off the file, because it is part of the identifier and a run must not re-mean itself when the weights behind a path change. The loaded model is checked against it and a mismatch is refused by name. |
-| `tracker` |  | `"botsort"` \| `"bytetrack"` \| `"deepocsort"` \| `"fasttrack"` \| `"ocsort"` \| `"tracktrack"` | `"bytetrack"` |  | Which backend associates detections across frames. bytetrack is the default rather than Ultralytics' own, because botsort, deepocsort and tracktrack default to optical-flow camera motion compensation whose RANSAC is unseeded, and a run under one of those is not reproducible bit for bit. bytetrack constructs no motion estimator. The others stay one parameter away and are the right choice for a moving camera. |
-| `tracker_overrides` |  | `BotsortConfig` \| `BytetrackConfig` \| `DeepocsortConfig` \| `FasttrackConfig` \| `OcsortConfig` \| `TracktrackConfig` \| `None` | `null` |  | The chosen backend's settings. Every setting that backend has appears here with its declared default, so a caller states the ones it cares about and leaves the rest. Identity records the fully resolved table: restating a default mints the same identifier as passing nothing, and changing one setting mints a different one. |
-| `conf` |  | `number` | `0.1` | > `0.0`, <= `1.0` | The minimum detection confidence. Ultralytics' track mode replaces a falsy confidence with 0.1, so its documented predict default of 0.25 never applies here and 0.0 would be recorded as 0.0 and run as 0.1. The lower bound refuses that one value. |
-| `iou` |  | `number` | `0.7` | >= `0.0`, <= `1.0` | The NMS IoU threshold for suppressing overlapping detections. |
-| `imgsz` |  | `"auto"` \| `integer` | `"auto"` |  | The side each frame is letterboxed to for inference. Predictions are mapped back to source pixels, so this changes what the detector sees rather than what the coordinates mean. The default, auto, is the size recorded with the model's mosaic training, and 640 without that record. [px] |
-| `max_det` |  | `integer` | `300` | > `0` | The most detections kept from one frame. |
-| `classes` |  | list of `integer` \| `None` | `null` |  | Which detector class indexes to keep. Unset keeps every class. Identity records the set sorted and de-duplicated, so the order a filter was typed in does not move the identifier. |
-| `agnostic_nms` |  | `boolean` | `false` |  | Suppress overlapping detections across classes instead of within each one. |
-| `start_frame` |  | `integer` | `0` | >= `0` | The first frame index tracked. It is part of identity for a stronger reason than in the inference ops: a tracker is stateful, so a different starting frame gives different identities rather than a subset of the same ones. |
-| `end_frame` |  | `integer` \| `None` | `null` |  | The frame index tracking stops before. Unset tracks to the end of the video. |
-| `frame_step` |  | `integer` | `1` | >= `1` | Track every nth frame. A step above 1 changes what the tracker sees between observations, so it changes the identities as well as the count. |
-| `device` |  | `string` | `"0"` |  | Which CUDA device index, or cpu, runs inference. A property of the machine rather than of the result, so it stays out of identity. A GPU index counts within the GPUs the run may use: under a queue worker pinned to one GPU, or a cluster allocation, 0 is the first GPU it was given. A GPU step of a local request is given one card, which 0 names, and another index is refused. |
-| `precision` |  | `"fp32"` \| `"fp16"` | `"fp32"` |  | The numeric precision inference runs at. fp16 halves the memory a batch needs and can move a detection across a threshold. |
-| `batch_size` |  | `integer` | `8` | >= `1` | How many frames are decoded and handed to the model per forward pass. Tracking still advances one frame at a time within a batch. |
-| `prefetch` |  | `boolean` | `true` |  | Decode the next batch on a background thread while the current one runs. |
+| `convert_to_tracks` | Convert output to tracks | `boolean` | `true` |  | Convert the tool's native output into a standardized tracks table once tracking finishes, instead of leaving the output where the tool wrote it. |
+| `idle_timeout` | Maximum time without output | `number` | `900` |  | How long a phase may go without a line of output from the tool before it is killed. A generous default, because an epoch on a large set is slow and a watchdog must not mistake slow for dead. [s] |
+| `max_runtime` | Maximum run time | `number` \| `None` | `null` |  | Absolute wall-clock ceiling for one phase. Unset leaves the ceiling to whatever queue submitted the run. [s] |
+| `model_path` | Trained model to use | `string` | _required_ |  | The YOLO weights to track with: a .pt path, or the run id of the training op that produced them. Identity records the weights' content digest when the reference is a bare path, and the training run id when it is one. |
+| `task` | Model task | `"pose"` \| `"detect"` | `"pose"` |  | Which head the weights carry. Declared rather than read off the file, because it is part of the identifier and a run must not re-mean itself when the weights behind a path change. The loaded model is checked against it and a mismatch is refused by name. |
+| `tracker` | Tracking algorithm | `"botsort"` \| `"bytetrack"` \| `"deepocsort"` \| `"fasttrack"` \| `"ocsort"` \| `"tracktrack"` | `"bytetrack"` |  | Which backend associates detections across frames. bytetrack is the default rather than Ultralytics' own, because botsort, deepocsort and tracktrack default to optical-flow camera motion compensation whose RANSAC is unseeded, and a run under one of those is not reproducible bit for bit. bytetrack constructs no motion estimator. The others stay one parameter away and are the right choice for a moving camera. |
+| `tracker_overrides` | Tracker settings | `BotsortConfig` \| `BytetrackConfig` \| `DeepocsortConfig` \| `FasttrackConfig` \| `OcsortConfig` \| `TracktrackConfig` \| `None` | `null` |  | The chosen backend's settings. Every setting that backend has appears here with its declared default, so a caller states the ones it cares about and leaves the rest. Identity records the fully resolved table: restating a default mints the same identifier as passing nothing, and changing one setting mints a different one. |
+| `conf` | Minimum detection confidence | `number` | `0.1` | > `0.0`, <= `1.0` | The minimum detection confidence. Ultralytics' track mode replaces a falsy confidence with 0.1, so its documented predict default of 0.25 never applies here and 0.0 would be recorded as 0.0 and run as 0.1. The lower bound refuses that one value. |
+| `iou` | Maximum overlap between detections | `number` | `0.7` | >= `0.0`, <= `1.0` | The NMS IoU threshold for suppressing overlapping detections. |
+| `imgsz` | Model input size | `"auto"` \| `integer` | `"auto"` |  | The side each frame is letterboxed to for inference. Predictions are mapped back to source pixels, so this changes what the detector sees rather than what the coordinates mean. The default, auto, is the size recorded with the model's mosaic training, and 640 without that record. [px] |
+| `max_det` | Maximum detections per frame | `integer` | `300` | > `0` | The most detections kept from one frame. |
+| `classes` | Classes to include | list of `integer` \| `None` | `null` |  | Which detector class indexes to keep. Unset keeps every class. Identity records the set sorted and de-duplicated, so the order a filter was typed in does not move the identifier. |
+| `agnostic_nms` | Suppress overlaps across classes | `boolean` | `false` |  | Suppress overlapping detections across classes instead of within each one. |
+| `start_frame` | Start frame | `integer` | `0` | >= `0` | The first frame index tracked. It is part of identity for a stronger reason than in the inference ops: a tracker is stateful, so a different starting frame gives different identities rather than a subset of the same ones. |
+| `end_frame` | End frame | `integer` \| `None` | `null` |  | The frame index tracking stops before. Unset tracks to the end of the video. |
+| `frame_step` | Step between processed frames | `integer` | `1` | >= `1` | Track every nth frame. A step above 1 changes what the tracker sees between observations, so it changes the identities as well as the count. |
+| `device` | Compute device | `string` | `"0"` |  | Which CUDA device index, or cpu, runs inference. A property of the machine rather than of the result, so it stays out of identity. A GPU index counts within the GPUs the run may use: under a queue worker pinned to one GPU, or a cluster allocation, 0 is the first GPU it was given. A GPU step of a local request is given one card, which 0 names, and another index is refused. |
+| `precision` | Numerical precision | `"fp32"` \| `"fp16"` | `"fp32"` |  | The numeric precision inference runs at. fp16 halves the memory a batch needs and can move a detection across a threshold. |
+| `batch_size` | Batch size | `integer` | `8` | >= `1` | How many frames are decoded and handed to the model per forward pass. Tracking still advances one frame at a time within a batch. |
+| `prefetch` | Decode frames in background | `boolean` | `true` |  | Decode the next batch on a background thread while the current one runs. |
 
 ??? note "`BotsortConfig`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `tracker_type` | `"botsort"` | `"botsort"` |  | Which backend this configuration is for. It is the tag the schema discriminates on, and a configuration naming a different backend than the run's tracker is refused. |
-    | `track_high_thresh` | `number` | `0.25` |  | The confidence a detection must reach to enter the first association pass. Raising it produces cleaner tracks and keeps fewer detections. |
-    | `track_low_thresh` | `number` | `0.1` |  | The confidence below which a detection is discarded. Between this and track_high_thresh a detection is kept for the second association pass, which trades recovery against drift. |
-    | `new_track_thresh` | `number` | `0.25` |  | The confidence an unmatched detection must reach to start a new track. Raising it produces fewer spurious tracks. |
-    | `track_buffer` | `integer` | `30` |  | How long a lost track stays alive before it is removed. A longer buffer survives more occlusion and risks more identity switches. [frames] |
-    | `match_thresh` | `number` | `0.8` |  | The similarity a detection and a track must reach to be associated in the first pass. Tune it with the detector's quality. |
-    | `fuse_score` | `boolean` | `true` |  | Multiply the association similarity by the detection confidence before matching, which stabilizes weak detections. |
-    | `gmc_method` | `"sparseOptFlow"` \| `"orb"` \| `"sift"` \| `"ecc"` \| `"none"` | `"sparseOptFlow"` |  | Which estimator cancels camera motion between frames. sparseOptFlow, orb and sift run an unseeded RANSAC, so a run under one of those is not reproducible bit for bit. none constructs no estimator. |
-    | `proximity_thresh` | `number` | `0.5` |  | The overlap a detection and a track must share before their appearance embeddings are compared. Raising it makes re-identification stricter. |
-    | `appearance_thresh` | `number` | `0.8` |  | The appearance similarity a re-identification match must reach. Raising it avoids identity swaps. |
-    | `with_reid` | `boolean` | `false` |  | Match on appearance embeddings beside motion and overlap, which costs a further model and further compute. |
-    | `model` | `"auto"` | `"auto"` |  | Which checkpoint supplies the appearance embeddings. Fixed at auto, the detector's own features: mosaic refuses every other value, because a checkpoint reaching a run identifier must be named by content digest. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `tracker_type` | Tracking algorithm | `"botsort"` | `"botsort"` |  | Which backend this configuration is for. It is the tag the schema discriminates on, and a configuration naming a different backend than the run's tracker is refused. |
+    | `track_high_thresh` | Minimum confidence for first matching | `number` | `0.25` |  | The confidence a detection must reach to enter the first association pass. Raising it produces cleaner tracks and keeps fewer detections. |
+    | `track_low_thresh` | Minimum confidence to keep detections | `number` | `0.1` |  | The confidence below which a detection is discarded. Between this and track_high_thresh a detection is kept for the second association pass, which trades recovery against drift. |
+    | `new_track_thresh` | Minimum confidence for new tracks | `number` | `0.25` |  | The confidence an unmatched detection must reach to start a new track. Raising it produces fewer spurious tracks. |
+    | `track_buffer` | Lifetime of lost tracks | `integer` | `30` |  | How long a lost track stays alive before it is removed. A longer buffer survives more occlusion and risks more identity switches. [frames] |
+    | `match_thresh` | Maximum matching cost | `number` | `0.8` |  | The highest cost at which the first pass associates a detection with a track. The cost is 1 minus their overlap. With fuse_score, the overlap is first multiplied by the detection confidence. Raising it accepts weaker matches. With with_reid, the appearance cost replaces the cost where it is lower. |
+    | `fuse_score` | Weight similarity by confidence | `boolean` | `true` |  | Multiply the association similarity by the detection confidence before matching, which stabilizes weak detections. |
+    | `gmc_method` | Camera motion compensation method | `"sparseOptFlow"` \| `"orb"` \| `"sift"` \| `"ecc"` \| `"none"` | `"sparseOptFlow"` |  | Which estimator cancels camera motion between frames. sparseOptFlow, orb and sift run an unseeded RANSAC, so a run under one of those is not reproducible bit for bit. none constructs no estimator. |
+    | `proximity_thresh` | Minimum overlap for appearance matching | `number` | `0.5` |  | The overlap a detection and a track must share before their appearance embeddings are compared. Raising it makes re-identification stricter. |
+    | `appearance_thresh` | Minimum appearance similarity | `number` | `0.8` |  | The appearance similarity a re-identification match must reach. Raising it avoids identity swaps. |
+    | `with_reid` | Match by appearance | `boolean` | `false` |  | Match on appearance embeddings beside motion and overlap, which costs a further model and further compute. |
+    | `model` | Appearance model | `"auto"` | `"auto"` |  | Which checkpoint supplies the appearance embeddings. Fixed at auto, the detector's own features: mosaic refuses every other value, because a checkpoint reaching a run identifier must be named by content digest. |
 
 ??? note "`BytetrackConfig`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `tracker_type` | `"bytetrack"` | `"bytetrack"` |  | Which backend this configuration is for. It is the tag the schema discriminates on, and a configuration naming a different backend than the run's tracker is refused. |
-    | `track_high_thresh` | `number` | `0.25` |  | The confidence a detection must reach to enter the first association pass. Raising it produces cleaner tracks and keeps fewer detections. |
-    | `track_low_thresh` | `number` | `0.1` |  | The confidence below which a detection is discarded. Between this and track_high_thresh a detection is kept for the second association pass, which trades recovery against drift. |
-    | `new_track_thresh` | `number` | `0.25` |  | The confidence an unmatched detection must reach to start a new track. Raising it produces fewer spurious tracks. |
-    | `track_buffer` | `integer` | `30` |  | How long a lost track stays alive before it is removed. A longer buffer survives more occlusion and risks more identity switches. [frames] |
-    | `match_thresh` | `number` | `0.8` |  | The similarity a detection and a track must reach to be associated in the first pass. Tune it with the detector's quality. |
-    | `fuse_score` | `boolean` | `true` |  | Multiply the association similarity by the detection confidence before matching, which stabilizes weak detections. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `tracker_type` | Tracking algorithm | `"bytetrack"` | `"bytetrack"` |  | Which backend this configuration is for. It is the tag the schema discriminates on, and a configuration naming a different backend than the run's tracker is refused. |
+    | `track_high_thresh` | Minimum confidence for first matching | `number` | `0.25` |  | The confidence a detection must reach to enter the first association pass. Raising it produces cleaner tracks and keeps fewer detections. |
+    | `track_low_thresh` | Minimum confidence to keep detections | `number` | `0.1` |  | The confidence below which a detection is discarded. Between this and track_high_thresh a detection is kept for the second association pass, which trades recovery against drift. |
+    | `new_track_thresh` | Minimum confidence for new tracks | `number` | `0.25` |  | The confidence an unmatched detection must reach to start a new track. Raising it produces fewer spurious tracks. |
+    | `track_buffer` | Lifetime of lost tracks | `integer` | `30` |  | How long a lost track stays alive before it is removed. A longer buffer survives more occlusion and risks more identity switches. [frames] |
+    | `match_thresh` | Maximum matching cost | `number` | `0.8` |  | The highest cost at which the first pass associates a detection with a track. The cost is 1 minus their overlap. With fuse_score, the overlap is first multiplied by the detection confidence. Raising it accepts weaker matches. |
+    | `fuse_score` | Weight similarity by confidence | `boolean` | `true` |  | Multiply the association similarity by the detection confidence before matching, which stabilizes weak detections. |
 
 ??? note "`DeepocsortConfig`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `tracker_type` | `"deepocsort"` | `"deepocsort"` |  | Which backend this configuration is for. It is the tag the schema discriminates on, and a configuration naming a different backend than the run's tracker is refused. |
-    | `track_high_thresh` | `number` | `0.3` |  | The confidence a detection must reach to enter the first association pass. Raising it produces cleaner tracks and keeps fewer detections. |
-    | `track_low_thresh` | `number` | `0.1` |  | The confidence below which a detection is discarded. Between this and track_high_thresh a detection is kept for the second association pass, which runs only under use_byte. |
-    | `new_track_thresh` | `number` | `0.3` |  | The confidence an unmatched detection must reach to start a new track. Raising it produces fewer spurious tracks. |
-    | `track_buffer` | `integer` | `30` |  | How long a lost track stays alive before it is removed. A longer buffer survives more occlusion and risks more identity switches. [frames] |
-    | `match_thresh` | `number` | `0.8` |  | The similarity a detection and a track must reach to be associated in the first pass. Tune it with the detector's quality. |
-    | `fuse_score` | `boolean` | `true` |  | Multiply the association similarity by the detection confidence before matching, which stabilizes weak detections. |
-    | `delta_t` | `integer` | `3` |  | How far back the observation-centric velocity direction is measured. A longer window smooths more. [frames] |
-    | `inertia` | `number` | `0.2` |  | The weight the velocity-consistency term gets in the association cost. Raising it penalizes a direction change more. |
-    | `use_byte` | `boolean` | `false` |  | Run ByteTrack's low-confidence second association pass as well. |
-    | `gmc_method` | `"sparseOptFlow"` \| `"orb"` \| `"sift"` \| `"ecc"` \| `"none"` | `"none"` |  | Which estimator cancels camera motion between frames. sparseOptFlow, orb and sift run an unseeded RANSAC, so a run under one of those is not reproducible bit for bit. none constructs no estimator. |
-    | `with_reid` | `boolean` | `false` |  | Match on appearance embeddings beside motion and overlap, which costs a further model and further compute. |
-    | `model` | `"auto"` | `"auto"` |  | Which checkpoint supplies the appearance embeddings. Fixed at auto, the detector's own features: mosaic refuses every other value, because a checkpoint reaching a run identifier must be named by content digest. |
-    | `proximity_thresh` | `number` | `0.5` |  | The overlap a detection and a track must share before their appearance embeddings are compared. Raising it makes re-identification stricter. |
-    | `appearance_thresh` | `number` | `0.9` |  | The appearance similarity a re-identification match must reach. Raising it avoids identity swaps. |
-    | `alpha_fixed_emb` | `number` | `0.95` |  | The base exponential-moving-average factor for a track's appearance embedding. Raising it updates the embedding more slowly. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `tracker_type` | Tracking algorithm | `"deepocsort"` | `"deepocsort"` |  | Which backend this configuration is for. It is the tag the schema discriminates on, and a configuration naming a different backend than the run's tracker is refused. |
+    | `track_high_thresh` | Minimum confidence for first matching | `number` | `0.3` |  | The confidence a detection must reach to enter the first association pass. Raising it produces cleaner tracks and keeps fewer detections. |
+    | `track_low_thresh` | Minimum confidence to keep detections | `number` | `0.1` |  | The confidence below which a detection is discarded. Between this and track_high_thresh a detection is kept for the second association pass, which runs only under use_byte. |
+    | `new_track_thresh` | Minimum confidence for new tracks | `number` | `0.3` |  | The confidence an unmatched detection must reach to start a new track. Raising it produces fewer spurious tracks. |
+    | `track_buffer` | Lifetime of lost tracks | `integer` | `30` |  | How long a lost track stays alive before it is removed. A longer buffer survives more occlusion and risks more identity switches. [frames] |
+    | `match_thresh` | Maximum matching cost | `number` | `0.8` |  | The highest cost at which the first pass associates a detection with a track. The cost is 1 minus their overlap. With fuse_score, the overlap is first multiplied by the detection confidence. Raising it accepts weaker matches. The first-pass cost also adds the direction term weighted by inertia. The recovery pass uses the same limit, without that term. With with_reid, the appearance cost replaces the cost where it is lower. |
+    | `fuse_score` | Weight similarity by confidence | `boolean` | `true` |  | Multiply the association similarity by the detection confidence before matching, which stabilizes weak detections. |
+    | `delta_t` | Look-back for velocity direction | `integer` | `3` |  | How far back the observation-centric velocity direction is measured. A longer window smooths more. [frames] |
+    | `inertia` | Weight of direction consistency | `number` | `0.2` |  | The weight the velocity-consistency term gets in the association cost. Raising it penalizes a direction change more. |
+    | `use_byte` | Match low-confidence detections too | `boolean` | `false` |  | Run ByteTrack's low-confidence second association pass as well. |
+    | `gmc_method` | Camera motion compensation method | `"sparseOptFlow"` \| `"orb"` \| `"sift"` \| `"ecc"` \| `"none"` | `"none"` |  | Which estimator cancels camera motion between frames. sparseOptFlow, orb and sift run an unseeded RANSAC, so a run under one of those is not reproducible bit for bit. none constructs no estimator. |
+    | `with_reid` | Match by appearance | `boolean` | `false` |  | Match on appearance embeddings beside motion and overlap, which costs a further model and further compute. |
+    | `model` | Appearance model | `"auto"` | `"auto"` |  | Which checkpoint supplies the appearance embeddings. Fixed at auto, the detector's own features: mosaic refuses every other value, because a checkpoint reaching a run identifier must be named by content digest. |
+    | `proximity_thresh` | Minimum overlap for appearance matching | `number` | `0.5` |  | The overlap a detection and a track must share before their appearance embeddings are compared. Raising it makes re-identification stricter. |
+    | `appearance_thresh` | Minimum appearance similarity | `number` | `0.9` |  | The appearance similarity a re-identification match must reach. Raising it avoids identity swaps. |
+    | `alpha_fixed_emb` | Appearance averaging factor | `number` | `0.95` |  | The base exponential-moving-average factor for a track's appearance embedding. Raising it updates the embedding more slowly. |
 
 ??? note "`FasttrackConfig`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `tracker_type` | `"fasttrack"` | `"fasttrack"` |  | Which backend this configuration is for. It is the tag the schema discriminates on, and a configuration naming a different backend than the run's tracker is refused. |
-    | `track_high_thresh` | `number` | `0.25` |  | The confidence a detection must reach to enter the first association pass. Raising it produces cleaner tracks and keeps fewer detections. |
-    | `track_low_thresh` | `number` | `0.1` |  | The confidence below which a detection is discarded. Between this and track_high_thresh a detection is kept for the second association pass, which trades recovery against drift. |
-    | `new_track_thresh` | `number` | `0.25` |  | The confidence an unmatched detection must reach to start a new track. Raising it produces fewer spurious tracks. |
-    | `track_buffer` | `integer` | `30` |  | How long a lost track stays alive before it is removed. A longer buffer survives more occlusion and risks more identity switches. [frames] |
-    | `match_thresh` | `number` | `0.8` |  | The similarity a detection and a track must reach to be associated in the first pass. Tune it with the detector's quality. |
-    | `fuse_score` | `boolean` | `true` |  | Multiply the association similarity by the detection confidence before matching, which stabilizes weak detections. |
-    | `reset_velocity_offset_occ` | `integer` | `5` |  | How far back the Kalman filter's velocity is restored from when an occlusion starts. [frames] |
-    | `reset_pos_offset_occ` | `integer` | `3` |  | How far back the Kalman filter's position is restored from when an occlusion starts. [frames] |
-    | `enlarge_bbox_occ` | `number` | `1.1` |  | The one-shot height scale applied to an occluded track's box, which widens the region searched for it. |
-    | `dampen_motion_occ` | `number` | `0.5` |  | How much of an occluded track's velocity is kept while it stays occluded, between 0 and 1. |
-    | `active_occ_to_lost_thresh` | `integer` | `10` |  | How long an active track survives continuous occlusion before it is marked lost. [frames] |
-    | `occ_cover_thresh` | `number` | `0.7` |  | The fraction of a track's area another must cover for the track to count as occluded. |
-    | `occ_reappear_window` | `integer` | `40` |  | How long a recently occluded lost track stays re-findable. [frames] |
-    | `init_iou_suppress` | `number` | `0.7` |  | The overlap with an active track at or above which a new track is not started. 1.0 starts every new track. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `tracker_type` | Tracking algorithm | `"fasttrack"` | `"fasttrack"` |  | Which backend this configuration is for. It is the tag the schema discriminates on, and a configuration naming a different backend than the run's tracker is refused. |
+    | `track_high_thresh` | Minimum confidence for first matching | `number` | `0.25` |  | The confidence a detection must reach to enter the first association pass. Raising it produces cleaner tracks and keeps fewer detections. |
+    | `track_low_thresh` | Minimum confidence to keep detections | `number` | `0.1` |  | The confidence below which a detection is discarded. Between this and track_high_thresh a detection is kept for the second association pass, which trades recovery against drift. |
+    | `new_track_thresh` | Minimum confidence for new tracks | `number` | `0.25` |  | The confidence an unmatched detection must reach to start a new track. Raising it produces fewer spurious tracks. |
+    | `track_buffer` | Lifetime of lost tracks | `integer` | `30` |  | How long a lost track stays alive before it is removed. A longer buffer survives more occlusion and risks more identity switches. [frames] |
+    | `match_thresh` | Maximum matching cost | `number` | `0.8` |  | The highest cost at which the first pass associates a detection with a track. The cost is 1 minus their overlap. With fuse_score, the overlap is first multiplied by the detection confidence. Raising it accepts weaker matches. |
+    | `fuse_score` | Weight similarity by confidence | `boolean` | `true` |  | Multiply the association similarity by the detection confidence before matching, which stabilizes weak detections. |
+    | `reset_velocity_offset_occ` | Velocity look-back at occlusion | `integer` | `5` |  | How far back the Kalman filter's velocity is restored from when an occlusion starts. [frames] |
+    | `reset_pos_offset_occ` | Position look-back at occlusion | `integer` | `3` |  | How far back the Kalman filter's position is restored from when an occlusion starts. [frames] |
+    | `enlarge_bbox_occ` | Box enlargement during occlusion | `number` | `1.1` |  | The one-shot height scale applied to an occluded track's box, which widens the region searched for it. |
+    | `dampen_motion_occ` | Velocity kept during occlusion | `number` | `0.5` |  | How much of an occluded track's velocity is kept while it stays occluded, between 0 and 1. |
+    | `active_occ_to_lost_thresh` | Maximum occlusion of active track | `integer` | `10` |  | How long an active track survives continuous occlusion before it is marked lost. [frames] |
+    | `occ_cover_thresh` | Minimum covered area for occlusion | `number` | `0.7` |  | The fraction of a track's area another must cover for the track to count as occluded. |
+    | `occ_reappear_window` | Maximum time to reappear | `integer` | `40` |  | How long a recently occluded lost track stays re-findable. [frames] |
+    | `init_iou_suppress` | Overlap that blocks new tracks | `number` | `0.7` |  | The overlap with an active track at or above which a new track is not started. 1.0 starts every new track. |
 
 ??? note "`OcsortConfig`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `tracker_type` | `"ocsort"` | `"ocsort"` |  | Which backend this configuration is for. It is the tag the schema discriminates on, and a configuration naming a different backend than the run's tracker is refused. |
-    | `track_high_thresh` | `number` | `0.25` |  | The confidence a detection must reach to enter the first association pass. Raising it produces cleaner tracks and keeps fewer detections. |
-    | `track_low_thresh` | `number` | `0.1` |  | The confidence below which a detection is discarded. Between this and track_high_thresh a detection is kept for the second association pass, which runs only under use_byte. |
-    | `new_track_thresh` | `number` | `0.25` |  | The confidence an unmatched detection must reach to start a new track. Raising it produces fewer spurious tracks. |
-    | `track_buffer` | `integer` | `30` |  | How long a lost track stays alive before it is removed. A longer buffer survives more occlusion and risks more identity switches. [frames] |
-    | `match_thresh` | `number` | `0.8` |  | The similarity a detection and a track must reach to be associated in the first pass. Tune it with the detector's quality. |
-    | `fuse_score` | `boolean` | `true` |  | Multiply the association similarity by the detection confidence before matching, which stabilizes weak detections. |
-    | `delta_t` | `integer` | `3` |  | How far back the observation-centric velocity direction is measured. A longer window smooths more. [frames] |
-    | `inertia` | `number` | `0.2` |  | The weight the velocity-consistency term gets in the association cost. Raising it penalizes a direction change more. |
-    | `use_byte` | `boolean` | `false` |  | Run ByteTrack's low-confidence second association pass as well. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `tracker_type` | Tracking algorithm | `"ocsort"` | `"ocsort"` |  | Which backend this configuration is for. It is the tag the schema discriminates on, and a configuration naming a different backend than the run's tracker is refused. |
+    | `track_high_thresh` | Minimum confidence for first matching | `number` | `0.25` |  | The confidence a detection must reach to enter the first association pass. Raising it produces cleaner tracks and keeps fewer detections. |
+    | `track_low_thresh` | Minimum confidence to keep detections | `number` | `0.1` |  | The confidence below which a detection is discarded. Between this and track_high_thresh a detection is kept for the second association pass, which runs only under use_byte. |
+    | `new_track_thresh` | Minimum confidence for new tracks | `number` | `0.25` |  | The confidence an unmatched detection must reach to start a new track. Raising it produces fewer spurious tracks. |
+    | `track_buffer` | Lifetime of lost tracks | `integer` | `30` |  | How long a lost track stays alive before it is removed. A longer buffer survives more occlusion and risks more identity switches. [frames] |
+    | `match_thresh` | Maximum matching cost | `number` | `0.8` |  | The highest cost at which the first pass associates a detection with a track. The cost is 1 minus their overlap. With fuse_score, the overlap is first multiplied by the detection confidence. Raising it accepts weaker matches. The first-pass cost also adds the direction term weighted by inertia. The recovery pass uses the same limit, without that term. |
+    | `fuse_score` | Weight similarity by confidence | `boolean` | `true` |  | Multiply the association similarity by the detection confidence before matching, which stabilizes weak detections. |
+    | `delta_t` | Look-back for velocity direction | `integer` | `3` |  | How far back the observation-centric velocity direction is measured. A longer window smooths more. [frames] |
+    | `inertia` | Weight of direction consistency | `number` | `0.2` |  | The weight the velocity-consistency term gets in the association cost. Raising it penalizes a direction change more. |
+    | `use_byte` | Match low-confidence detections too | `boolean` | `false` |  | Run ByteTrack's low-confidence second association pass as well. |
 
 ??? note "`TracktrackConfig`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `tracker_type` | `"tracktrack"` | `"tracktrack"` |  | Which backend this configuration is for. It is the tag the schema discriminates on, and a configuration naming a different backend than the run's tracker is refused. |
-    | `track_high_thresh` | `number` | `0.6` |  | The confidence a detection must reach to enter the first association pass. Raising it produces cleaner tracks and keeps fewer detections. |
-    | `track_low_thresh` | `number` | `0.25` |  | The confidence below which a detection is discarded. Between this and track_high_thresh a detection is kept for the second association pass, which trades recovery against drift. |
-    | `new_track_thresh` | `number` | `0.7` |  | The score an unmatched detection must reach for track-aware initialization to start a new track from it. |
-    | `track_buffer` | `integer` | `30` |  | How long a lost track stays alive before it is removed. A longer buffer survives more occlusion and risks more identity switches. [frames] |
-    | `match_thresh` | `number` | `0.7` |  | The similarity the first iteration of the assignment accepts. Each later iteration lowers it by reduce_step. |
-    | `lost_match_thr` | `number` | `0.0` |  | The looser cost gate for rebinding a track that is still lost. 0.0 skips the relaxed second pass; a value above match_thresh suits long occlusions. |
-    | `iou_weight` | `number` | `0.5` |  | The weight the overlap distance gets in the cost matrix. |
-    | `reid_weight` | `number` | `0.5` |  | The weight the appearance cosine distance gets in the cost matrix. It falls back to the overlap distance where re-identification is off. |
-    | `conf_weight` | `number` | `0.1` |  | The weight the confidence distance gets in the cost matrix. |
-    | `angle_weight` | `number` | `0.05` |  | The weight the corner-angle distance gets in the cost matrix. |
-    | `penalty_p` | `number` | `0.2` |  | The cost penalty a low-confidence detection is charged during iterative assignment. |
-    | `penalty_q` | `number` | `0.4` |  | The cost penalty a deleted or recovered detection is charged during iterative assignment. |
-    | `reduce_step` | `number` | `0.05` |  | How much the matching threshold drops on each iteration of the assignment. |
-    | `tai_thr` | `number` | `0.55` |  | The overlap at which track-aware initialization suppresses a new track. |
-    | `min_track_len` | `integer` | `3` |  | How much history a track needs before it is confirmed. [frames] |
-    | `gmc_method` | `"sparseOptFlow"` \| `"orb"` \| `"sift"` \| `"ecc"` \| `"none"` | `"sparseOptFlow"` |  | Which estimator cancels camera motion between frames. sparseOptFlow, orb and sift run an unseeded RANSAC, so a run under one of those is not reproducible bit for bit. none constructs no estimator. |
-    | `with_reid` | `boolean` | `false` |  | Match on appearance embeddings beside motion and overlap, which costs a further model and further compute. |
-    | `model` | `"auto"` | `"auto"` |  | Which checkpoint supplies the appearance embeddings. Fixed at auto, the detector's own features: mosaic refuses every other value, because a checkpoint reaching a run identifier must be named by content digest. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `tracker_type` | Tracking algorithm | `"tracktrack"` | `"tracktrack"` |  | Which backend this configuration is for. It is the tag the schema discriminates on, and a configuration naming a different backend than the run's tracker is refused. |
+    | `track_high_thresh` | Minimum confidence without penalty | `number` | `0.6` |  | A detection at or above this confidence is matched without the penalty_p cost. Only such a detection can start a new track, and it must also score above new_track_thresh. |
+    | `track_low_thresh` | Minimum confidence to keep detections | `number` | `0.25` |  | A detection at or below this confidence is discarded. One between this and track_high_thresh is matched in the same pass as the confident ones, with penalty_p added to its cost. |
+    | `new_track_thresh` | Minimum confidence for new tracks | `number` | `0.7` |  | The score an unmatched detection must reach for track-aware initialization to start a new track from it. |
+    | `track_buffer` | Lifetime of lost tracks | `integer` | `30` |  | How long a lost track stays alive before it is removed. A longer buffer survives more occlusion and risks more identity switches. [frames] |
+    | `match_thresh` | Maximum matching cost | `number` | `0.7` |  | The cost below which the first iteration of the assignment associates a detection with a track. Each later iteration lowers it by reduce_step. Raising it accepts weaker matches. |
+    | `lost_match_thr` | Maximum cost for lost tracks | `number` | `0.0` |  | The looser cost gate for rebinding a track that is still lost. 0.0 skips the relaxed second pass; a value above match_thresh suits long occlusions. |
+    | `iou_weight` | Weight of overlap distance | `number` | `0.5` |  | The weight the overlap distance gets in the cost matrix. It is not applied where re-identification is off or a pair lacks an appearance embedding; the overlap distance then enters unweighted. |
+    | `reid_weight` | Weight of appearance distance | `number` | `0.5` |  | The weight the appearance cosine distance gets in the cost matrix. It is not applied where re-identification is off or a pair lacks an appearance embedding; the unweighted overlap distance then takes the place of both weighted terms. |
+    | `conf_weight` | Weight of confidence distance | `number` | `0.1` |  | The weight the confidence distance gets in the cost matrix. |
+    | `angle_weight` | Weight of corner-angle distance | `number` | `0.05` |  | The weight the corner-angle distance gets in the cost matrix. |
+    | `penalty_p` | Penalty for low-confidence detections | `number` | `0.2` |  | The cost penalty a low-confidence detection is charged during iterative assignment. |
+    | `penalty_q` | Penalty for recovered detections | `number` | `0.4` |  | The cost penalty a deleted or recovered detection is charged during iterative assignment. |
+    | `reduce_step` | Decrease in maximum matching cost | `number` | `0.05` |  | How much the matching threshold drops on each iteration of the assignment. |
+    | `tai_thr` | Overlap that blocks new tracks | `number` | `0.55` |  | The overlap at which track-aware initialization suppresses a new track. |
+    | `min_track_len` | Track length before confirmation | `integer` | `3` |  | How much history a track needs before it is confirmed. [frames] |
+    | `gmc_method` | Camera motion compensation method | `"sparseOptFlow"` \| `"orb"` \| `"sift"` \| `"ecc"` \| `"none"` | `"sparseOptFlow"` |  | Which estimator cancels camera motion between frames. sparseOptFlow, orb and sift run an unseeded RANSAC, so a run under one of those is not reproducible bit for bit. none constructs no estimator. |
+    | `with_reid` | Match by appearance | `boolean` | `false` |  | Match on appearance embeddings beside motion and overlap, which costs a further model and further compute. |
+    | `model` | Appearance model | `"auto"` | `"auto"` |  | Which checkpoint supplies the appearance embeddings. Fixed at auto, the detector's own features: mosaic refuses every other value, because a checkpoint reaching a run identifier must be named by content digest. |
 
 ### extract
 
@@ -493,11 +493,11 @@ Sample representative video frames as PNGs for annotation.
 
 ??? note "`EntryFrames`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `group` | `string` | `""` |  | The entry's group; empty for a dataset with none. |
-    | `sequence` | `string` | _required_ | min length `1` | The entry's sequence. |
-    | `indices` | list of `integer` | _required_ | min items `1` | Frame indices on the entry's media: 0 is its first frame, and an entry in several clips counts across them in order. A sequence of a continuous group counts from 0 too. A frame of its tracks is the index plus the sequence's first frame. Order and repeats do not matter. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `group` | Group name | `string` | `""` |  | The entry's group; empty for a dataset with none. |
+    | `sequence` | Sequence name | `string` | _required_ | min length `1` | The entry's sequence. |
+    | `indices` |  | list of `integer` | _required_ | min items `1` | Frame indices on the entry's media: 0 is its first frame, and an entry in several clips counts across them in order. A sequence of a continuous group counts from 0 too. A frame of its tracks is the index plus the sequence's first frame. Order and repeats do not matter. |
 
 #### `select-frames`
 
@@ -505,60 +505,60 @@ Version `0.1` &middot; `mosaic.tracking.frame_extraction.selection.SelectFramesO
 
 Propose frames to annotate from a tracker or infer op's tracks of the full media.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `source_tracks_run_id` | `string` | _required_ | min length `1` | The run id of the tracks variant to read. A tracker or infer op must have published it from the full, untrimmed media, because a converted, resampled or trimmed variant does not record a frame axis. |
-| `n_frames` | `integer` | `20` | >= `1` | The most frames chosen per entry. |
-| `min_separation_frames` | `integer` | `30` | >= `0` | The smallest distance allowed between two chosen frame indices of an entry, and between a chosen and an excluded one. [frames] |
-| `min_event_frames` | `integer` | `1` | >= `1` | The shortest run of a criterion that is an event. [frames] |
-| `n_expected` | `integer` \| `None` | `null` |  | The animals expected in every frame. A frame that detects fewer is flagged fewer_than_expected, and unset leaves that criterion off. |
-| `head` | `integer` \| `string` \| `None` | `null` |  | The head keypoint of the body axis, by index or by name. With tail, it measures the body length, and two rows whose heads lie apart do not form a duplicate pair. |
-| `tail` | `integer` \| `string` \| `None` | `null` |  | The tail keypoint of the body axis, by index or by name. With head, it measures the body length, and two rows whose tails lie apart do not form a duplicate pair. |
-| `keypoint_names` | list of `string` \| `None` | `null` |  | The variant's keypoint names in index order, read only to resolve a name given in head, tail or missing_keypoints.keypoints. |
-| `body_length_px` | `number` \| `None` | `null` |  | The body length that scales every criterion given in body lengths, in place of the median length measured from the keypoints. [px] |
-| `jump` | `JumpCriterion` | `{"enabled": true, "body_lengths": 0.8}` |  | The row criterion of a step between frames. Skipped for a producer whose ids number each frame's detections. |
-| `low_score` | `LowScoreCriterion` | `{"enabled": true, "threshold": null, "quantile": 0.05}` |  | The row criterion of low keypoint confidence. Skipped for a table without confidence columns. |
-| `missing_keypoints` | `MissingKeypointsCriterion` | `{"enabled": true, "keypoints": []}` |  | The row criterion of a non-finite keypoint. |
-| `duplicate` | `DuplicateCriterion` | `{"enabled": true, "body_lengths": 0.2}` |  | The frame criterion of two rows of one animal. |
-| `exclude` | list of `EntryFrames` | `[]` |  | Frames already annotated, by entry. None of them is chosen, and every chosen frame is at least min_separation_frames from each of them. An item with no frames is dropped. |
-| `random_state` | `integer` | `0` |  | Seeds the order in which an entry's candidates are taken, together with the entry's key. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `source_tracks_run_id` | Tracks variant to use | `string` | _required_ | min length `1` | The run id of the tracks variant to read. A tracker or infer op must have published it from the full, untrimmed media, because a converted, resampled or trimmed variant does not record a frame axis. |
+| `n_frames` | Number of frames to choose | `integer` | `20` | >= `1` | The most frames chosen per entry. |
+| `min_separation_frames` | Minimum frame separation | `integer` | `30` | >= `0` | The smallest distance allowed between two chosen frame indices of an entry, and between a chosen and an excluded one. [frames] |
+| `min_event_frames` | Minimum event length | `integer` | `1` | >= `1` | The shortest run of a criterion that is an event. [frames] |
+| `n_expected` | Expected number of individuals | `integer` \| `None` | `null` |  | The animals expected in every frame. A frame that detects fewer is flagged fewer_than_expected, and unset leaves that criterion off. |
+| `head` | Head keypoint | `integer` \| `string` \| `None` | `null` |  | The head keypoint of the body axis, by index or by name. With tail, it measures the body length, and two rows whose heads lie apart do not form a duplicate pair. |
+| `tail` | Tail keypoint | `integer` \| `string` \| `None` | `null` |  | The tail keypoint of the body axis, by index or by name. With head, it measures the body length, and two rows whose tails lie apart do not form a duplicate pair. |
+| `keypoint_names` | Keypoint names | list of `string` \| `None` | `null` |  | The variant's keypoint names in index order, read only to resolve a name given in head, tail or missing_keypoints.keypoints. |
+| `body_length_px` | Body length | `number` \| `None` | `null` |  | The body length that scales every criterion given in body lengths, in place of the median length measured from the keypoints. [px] |
+| `jump` | Jump criterion | `JumpCriterion` | `{"enabled": true, "body_lengths": 0.8}` |  | The row criterion of a step between frames. Skipped for a producer whose ids number each frame's detections. |
+| `low_score` | Low confidence criterion | `LowScoreCriterion` | `{"enabled": true, "threshold": null, "quantile": 0.05}` |  | The row criterion of low keypoint confidence. Skipped for a table without confidence columns. |
+| `missing_keypoints` | Missing keypoint criterion | `MissingKeypointsCriterion` | `{"enabled": true, "keypoints": []}` |  | The row criterion of a non-finite keypoint. |
+| `duplicate` | Duplicate individual criterion | `DuplicateCriterion` | `{"enabled": true, "body_lengths": 0.2}` |  | The frame criterion of two rows of one animal. |
+| `exclude` | Frames to exclude | list of `EntryFrames` | `[]` |  | Frames already annotated, by entry. None of them is chosen, and every chosen frame is at least min_separation_frames from each of them. An item with no frames is dropped. |
+| `random_state` | Random seed | `integer` | `0` |  | Seeds the order in which an entry's candidates are taken, together with the entry's key. |
 
 ??? note "`DuplicateCriterion`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `enabled` | `boolean` | `true` |  | Whether a frame with two rows of one animal is flagged. |
-    | `body_lengths` | `number` | `0.2` | > `0.0` | Two present rows of a frame whose centers lie closer than this are a duplicate pair, when their heads and their tails do too where head and tail are given. [body lengths] |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `enabled` | Apply this criterion | `boolean` | `true` |  | Whether a frame with two rows of one animal is flagged. |
+    | `body_lengths` | Maximum distance between duplicates | `number` | `0.2` | > `0.0` | Two present rows of a frame whose centers lie closer than this are a duplicate pair, when their heads and their tails do too where head and tail are given. [body lengths] |
 
 ??? note "`EntryFrames`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `group` | `string` | `""` |  | The entry's group; empty for a dataset with none. |
-    | `sequence` | `string` | _required_ | min length `1` | The entry's sequence. |
-    | `indices` | list of `integer` | _required_ | min items `1` | Frame indices on the entry's media: 0 is its first frame, and an entry in several clips counts across them in order. A sequence of a continuous group counts from 0 too. A frame of its tracks is the index plus the sequence's first frame. Order and repeats do not matter. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `group` | Group name | `string` | `""` |  | The entry's group; empty for a dataset with none. |
+    | `sequence` | Sequence name | `string` | _required_ | min length `1` | The entry's sequence. |
+    | `indices` |  | list of `integer` | _required_ | min items `1` | Frame indices on the entry's media: 0 is its first frame, and an entry in several clips counts across them in order. A sequence of a continuous group counts from 0 too. A frame of its tracks is the index plus the sequence's first frame. Order and repeats do not matter. |
 
 ??? note "`JumpCriterion`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `enabled` | `boolean` | `true` |  | Whether a step of one id between frames is flagged. |
-    | `body_lengths` | `number` | `0.8` | > `0.0` | The longest step of one id between consecutive frames that is not a jump. [body lengths] |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `enabled` | Apply this criterion | `boolean` | `true` |  | Whether a step of one id between frames is flagged. |
+    | `body_lengths` | Minimum jump length | `number` | `0.8` | > `0.0` | The longest step of one id between consecutive frames that is not a jump. [body lengths] |
 
 ??? note "`LowScoreCriterion`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `enabled` | `boolean` | `true` |  | Whether a row of low confidence is flagged. |
-    | `threshold` | `number` \| `None` | `null` |  | A present row whose mean finite keypoint confidence is below this is flagged. |
-    | `quantile` | `number` \| `None` | `0.05` |  | A present row whose mean finite keypoint confidence is below this quantile of the entry's means is flagged. A threshold given alone clears it. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `enabled` | Apply this criterion | `boolean` | `true` |  | Whether a row of low confidence is flagged. |
+    | `threshold` | Minimum mean confidence | `number` \| `None` | `null` |  | A present row whose mean finite keypoint confidence is below this is flagged. |
+    | `quantile` | Confidence quantile | `number` \| `None` | `0.05` |  | A present row whose mean finite keypoint confidence is below this quantile of the entry's means is flagged. A threshold given alone clears it. |
 
 ??? note "`MissingKeypointsCriterion`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `enabled` | `boolean` | `true` |  | Whether a present row with a non-finite keypoint is flagged. |
-    | `keypoints` | list of (`integer` \| `string`) | `[]` |  | The keypoints, by index or by name, that a present row must have finite. Empty reads every keypoint. Each entry resolves them against its table whether or not the criterion is enabled, and a reference that does not resolve fails the entry. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `enabled` | Apply this criterion | `boolean` | `true` |  | Whether a present row with a non-finite keypoint is flagged. |
+    | `keypoints` | Keypoints to use | list of (`integer` \| `string`) | `[]` |  | The keypoints, by index or by name, that a present row must have finite. Empty reads every keypoint. Each entry resolves them against its table whether or not the criterion is enabled, and a reference that does not resolve fails the entry. |
 
 ### infer
 
@@ -608,10 +608,10 @@ Run a trained POLO point model over scoped videos, bridging into ``tracks/``.
 | `batch_size` |  | `integer` | `8` |  | How many frames the model reads in one forward pass. |
 | `save_images` |  | `boolean` | `false` |  | Write an annotated image per predicted frame beside the predictions, which is for inspecting a model rather than for any consumer downstream. |
 | `imgsz` |  | `"auto"` \| `integer` | `"auto"` |  | Longest side a frame is resized to before the model reads it. The default, auto, is the size recorded with the model's mosaic training, and 640 without that record. [px] |
-| `max_det` |  | `integer` | `300` | > `0` | The most detections kept from one frame. |
-| `agnostic_nms` |  | `boolean` | `false` |  | Suppress overlapping detections across classes instead of within each one. |
-| `precision` |  | `"fp32"` \| `"fp16"` | `"fp32"` |  | The numeric precision inference runs at. fp16 halves the memory a batch needs and can move a detection across a threshold. |
-| `dor` |  | `number` \| `None` | `null` |  | Distance-over-radius threshold of POLO's point suppression. A point whose distance to a higher-scoring point, divided by its radius, is below it is dropped. Unset uses the threshold the checkpoint was trained with, or POLO's 0.3 for a checkpoint that records none. |
+| `max_det` | Maximum detections per frame | `integer` | `300` | > `0` | The most detections kept from one frame. |
+| `agnostic_nms` | Suppress overlaps across classes | `boolean` | `false` |  | Suppress overlapping detections across classes instead of within each one. |
+| `precision` | Numerical precision | `"fp32"` \| `"fp16"` | `"fp32"` |  | The numeric precision inference runs at. fp16 halves the memory a batch needs and can move a detection across a threshold. |
+| `dor` | Distance-over-radius threshold | `number` \| `None` | `null` |  | Distance-over-radius threshold of POLO's point suppression. A point whose distance to a higher-scoring point, divided by its radius, is below it is dropped. Unset uses the threshold the checkpoint was trained with, or POLO's 0.3 for a checkpoint that records none. |
 
 #### `infer-pose`
 
@@ -634,10 +634,10 @@ Run a trained YOLO pose model over scoped videos, bridging into ``tracks/``.
 | `batch_size` |  | `integer` | `8` |  | How many frames the model reads in one forward pass. |
 | `save_images` |  | `boolean` | `false` |  | Write an annotated image per predicted frame beside the predictions, which is for inspecting a model rather than for any consumer downstream. |
 | `imgsz` |  | `"auto"` \| `integer` | `"auto"` |  | Longest side a frame is resized to before the model reads it. The default, auto, is the size recorded with the model's mosaic training, and 640 without that record. [px] |
-| `max_det` |  | `integer` | `300` | > `0` | The most detections kept from one frame. |
-| `agnostic_nms` |  | `boolean` | `false` |  | Suppress overlapping detections across classes instead of within each one. |
-| `precision` |  | `"fp32"` \| `"fp16"` | `"fp32"` |  | The numeric precision inference runs at. fp16 halves the memory a batch needs and can move a detection across a threshold. |
-| `iou` |  | `number` | `0.7` | >= `0.0`, <= `1.0` | The NMS IoU threshold for suppressing overlapping detections. |
+| `max_det` | Maximum detections per frame | `integer` | `300` | > `0` | The most detections kept from one frame. |
+| `agnostic_nms` | Suppress overlaps across classes | `boolean` | `false` |  | Suppress overlapping detections across classes instead of within each one. |
+| `precision` | Numerical precision | `"fp32"` \| `"fp16"` | `"fp32"` |  | The numeric precision inference runs at. fp16 halves the memory a batch needs and can move a detection across a threshold. |
+| `iou` | Maximum overlap between detections | `number` | `0.7` | >= `0.0`, <= `1.0` | The NMS IoU threshold for suppressing overlapping detections. |
 
 #### `predict-frames`
 
@@ -645,21 +645,21 @@ Version `0.1` &middot; `mosaic.tracking.ops.predict_frames.PredictFramesOp`
 
 Predict a trained model on the frames of one extraction run, per entry camera.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `model` | list of `string` | _required_ | min items `1`, max items `2` | The run ids of the trained models to predict with: one run, or a SLEAP top-down pair given as its centroid run, then its centered-instance run. |
-| `frames_run_id` | `string` | _required_ | min length `1` | The run id of the extraction run whose frames are predicted. |
-| `conf_threshold` | `number` | `0.05` | >= `0.0`, <= `1.0` | yolo-pose and POLO: the instance confidence below which a detection is dropped. Lower than the 0.25 of the inference ops, to keep weak detections for an annotator to correct. |
-| `imgsz` | `"auto"` \| `integer` | `"auto"` |  | yolo-pose and POLO: the longest side an image is resized to before the model reads it. The default, auto, is the size recorded with the model's mosaic training, and 640 without that record. [px] |
-| `iou` | `number` | `0.7` | >= `0.0`, <= `1.0` | The NMS IoU threshold for suppressing overlapping detections. |
-| `max_det` | `integer` | `300` | > `0` | The most detections kept from one frame. |
-| `agnostic_nms` | `boolean` | `false` |  | Suppress overlapping detections across classes instead of within each one. |
-| `precision` | `"fp32"` \| `"fp16"` | `"fp32"` |  | The numeric precision inference runs at. fp16 halves the memory a batch needs and can move a detection across a threshold. |
-| `dor` | `number` \| `None` | `null` |  | Distance-over-radius threshold of POLO's point suppression. A point whose distance to a higher-scoring point, divided by its radius, is below it is dropped. Unset uses the threshold the checkpoint was trained with, or POLO's 0.3 for a checkpoint that records none. |
-| `peak_threshold` | `number` | `0.2` | >= `0.0`, <= `1.0` | SLEAP: the minimum confidence-map peak that is kept as a keypoint. |
-| `max_instances` | `integer` \| `None` | `null` |  | SLEAP: the most instances kept in one frame. Unset keeps every one. |
-| `device` | `string` | `"auto"` |  | Where the model runs: auto, cpu, or a GPU index. auto leaves the choice to the tool, which takes the first CUDA device it finds, else the CPU. Lightning Pose runs on CUDA only. A GPU index counts within the GPUs the run may use: under a queue worker pinned to one GPU, or a cluster allocation, 0 is the first GPU it was given. A GPU step of a local request is given one card, which 0 names, and another index is refused. |
-| `batch_size` | `integer` | `16` | >= `1` | How many images the model reads in one forward pass. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `model` | Trained model to use | list of `string` | _required_ | min items `1`, max items `2` | The run ids of the trained models to predict with: one run, or a SLEAP top-down pair given as its centroid run, then its centered-instance run. |
+| `frames_run_id` | Frame extraction run | `string` | _required_ | min length `1` | The run id of the extraction run whose frames are predicted. |
+| `conf_threshold` | Minimum detection confidence | `number` | `0.05` | >= `0.0`, <= `1.0` | yolo-pose and POLO: the instance confidence below which a detection is dropped. Lower than the 0.25 of the inference ops, to keep weak detections for an annotator to correct. |
+| `imgsz` | Model input size | `"auto"` \| `integer` | `"auto"` |  | yolo-pose and POLO: the longest side an image is resized to before the model reads it. The default, auto, is the size recorded with the model's mosaic training, and 640 without that record. [px] |
+| `iou` | Maximum overlap between detections | `number` | `0.7` | >= `0.0`, <= `1.0` | The NMS IoU threshold for suppressing overlapping detections. |
+| `max_det` | Maximum detections per frame | `integer` | `300` | > `0` | The most detections kept from one frame. |
+| `agnostic_nms` | Suppress overlaps across classes | `boolean` | `false` |  | Suppress overlapping detections across classes instead of within each one. |
+| `precision` | Numerical precision | `"fp32"` \| `"fp16"` | `"fp32"` |  | The numeric precision inference runs at. fp16 halves the memory a batch needs and can move a detection across a threshold. |
+| `dor` | Distance-over-radius threshold | `number` \| `None` | `null` |  | Distance-over-radius threshold of POLO's point suppression. A point whose distance to a higher-scoring point, divided by its radius, is below it is dropped. Unset uses the threshold the checkpoint was trained with, or POLO's 0.3 for a checkpoint that records none. |
+| `peak_threshold` | Minimum peak confidence | `number` | `0.2` | >= `0.0`, <= `1.0` | SLEAP: the minimum confidence-map peak that is kept as a keypoint. |
+| `max_instances` | Maximum instances per frame | `integer` \| `None` | `null` |  | SLEAP: the most instances kept in one frame. Unset keeps every one. |
+| `device` | Compute device | `string` | `"auto"` |  | Where the model runs: auto, cpu, or a GPU index. auto leaves the choice to the tool, which takes the first CUDA device it finds, else the CPU. Lightning Pose runs on CUDA only. A GPU index counts within the GPUs the run may use: under a queue worker pinned to one GPU, or a cluster allocation, 0 is the first GPU it was given. A GPU step of a local request is given one card, which 0 names, and another index is refused. |
+| `batch_size` | Batch size | `integer` | `16` | >= `1` | How many images the model reads in one forward pass. |
 
 ### train
 
@@ -822,59 +822,59 @@ Write one media variant file for each camera of each scoped entry.
 
 ??? note "`AdjustStep`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `step` | `"adjust"` | `"adjust"` |  | The step's name, which selects this step in a list of steps. |
-    | `brightness` | `number` | `0.0` | >= `-255.0`, <= `255.0` | The level added to every scaled pixel value, from -255 to 255. Zero leaves the values unchanged. |
-    | `contrast` | `number` | `1.0` | > `0.0` | The factor that every pixel value is scaled by before the brightness is added. One leaves the contrast unchanged. |
-    | `gamma` | `number` | `1.0` | > `0.0` | The gamma applied after brightness and contrast, as 255 * (v / 255) ** (1 / gamma). Above one brightens the mid-tones, and one leaves them unchanged. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `step` | Step type | `"adjust"` | `"adjust"` |  | The step's name, which selects this step in a list of steps. |
+    | `brightness` | Brightness change | `number` | `0.0` | >= `-255.0`, <= `255.0` | The level added to every scaled pixel value, from -255 to 255. Zero leaves the values unchanged. |
+    | `contrast` | Contrast factor | `number` | `1.0` | > `0.0` | The factor that every pixel value is scaled by before the brightness is added. One leaves the contrast unchanged. |
+    | `gamma` | Gamma correction | `number` | `1.0` | > `0.0` | The gamma applied after brightness and contrast, as 255 * (v / 255) ** (1 / gamma). Above one brightens the mid-tones, and one leaves them unchanged. |
 
 ??? note "`ClaheStep`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `step` | `"clahe"` | `"clahe"` |  | The step's name, which selects this step in a list of steps. |
-    | `clip_limit` | `number` | `2.0` | > `0.0` | The contrast limit of the equalization. Higher equalizes harder and amplifies more noise. |
-    | `tile_grid_size` | `integer` | `8` | >= `1` | The number of tiles along each side of the image. Each tile is equalized on a histogram of its pixels alone. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `step` | Step type | `"clahe"` | `"clahe"` |  | The step's name, which selects this step in a list of steps. |
+    | `clip_limit` | CLAHE clip limit | `number` | `2.0` | > `0.0` | The contrast limit of the equalization. Higher equalizes harder and amplifies more noise. |
+    | `tile_grid_size` | CLAHE tiles per side | `integer` | `8` | >= `1` | The number of tiles along each side of the image. Each tile is equalized on a histogram of its pixels alone. |
 
 ??? note "`CropStep`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `step` | `"crop"` | `"crop"` |  | The step's name, which selects this step in a list of steps. |
-    | `x` | `integer` | _required_ | >= `0` | The source column of the rectangle's left edge. [px] |
-    | `y` | `integer` | _required_ | >= `0` | The source row of the rectangle's top edge. [px] |
-    | `width` | `integer` | _required_ | >= `4` | The rectangle's width. Even, because the variant is encoded as yuv420p, and at least the AV1 encoder's minimum. [px] |
-    | `height` | `integer` | _required_ | >= `4` | The rectangle's height. Even, because the variant is encoded as yuv420p, and at least the AV1 encoder's minimum. [px] |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `step` | Step type | `"crop"` | `"crop"` |  | The step's name, which selects this step in a list of steps. |
+    | `x` | Left edge | `integer` | _required_ | >= `0` | The source column of the rectangle's left edge. [px] |
+    | `y` | Top edge | `integer` | _required_ | >= `0` | The source row of the rectangle's top edge. [px] |
+    | `width` | Crop width | `integer` | _required_ | >= `4` | The rectangle's width. Even, because the variant is encoded as yuv420p, and at least the AV1 encoder's minimum. [px] |
+    | `height` | Crop height | `integer` | _required_ | >= `4` | The rectangle's height. Even, because the variant is encoded as yuv420p, and at least the AV1 encoder's minimum. [px] |
 
 ??? note "`DecimateStep`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `step` | `"decimate"` | `"decimate"` |  | The step's name, which selects this step in a list of steps. |
-    | `every` | `integer` | _required_ | >= `2` | Keep one frame in this many, starting with the first. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `step` | Step type | `"decimate"` | `"decimate"` |  | The step's name, which selects this step in a list of steps. |
+    | `every` | Keep every Nth frame | `integer` | _required_ | >= `2` | Keep one frame in this many, starting with the first. |
 
 ??? note "`GrayscaleStep`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `step` | `"grayscale"` | `"grayscale"` |  | The step's name, which selects this step in a list of steps. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `step` | Step type | `"grayscale"` | `"grayscale"` |  | The step's name, which selects this step in a list of steps. |
 
 ??? note "`MaskStep`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `step` | `"mask"` | `"mask"` |  | The step's name, which selects this step in a list of steps. |
-    | `polygon` | list of tuple of (`integer`, `integer`) | _required_ | min items `3` | The polygon's vertices as (x, y) source coordinates, at least three. It may extend outside the image but may not lie wholly outside it. [px] |
-    | `keep` | `boolean` | `true` |  | Keep the pixels inside the polygon and black out the rest. False blacks out the inside instead. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `step` | Step type | `"mask"` | `"mask"` |  | The step's name, which selects this step in a list of steps. |
+    | `polygon` | Polygon vertices | list of tuple of (`integer`, `integer`) | _required_ | min items `3` | The polygon's vertices as (x, y) source coordinates, at least three. It may extend outside the image but may not lie wholly outside it. [px] |
+    | `keep` | Keep inside of polygon | `boolean` | `true` |  | Keep the pixels inside the polygon and black out the rest. False blacks out the inside instead. |
 
 ??? note "`TrimStep`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `step` | `"trim"` | `"trim"` |  | The step's name, which selects this step in a list of steps. |
-    | `start` | `integer` | _required_ | >= `0` | The first source frame of the range kept. |
-    | `stop` | `integer` | _required_ |  | The source frame that the kept range stops before. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `step` | Step type | `"trim"` | `"trim"` |  | The step's name, which selects this step in a list of steps. |
+    | `start` | Start frame | `integer` | _required_ | >= `0` | The first source frame of the range kept. |
+    | `stop` | End frame | `integer` | _required_ |  | The source frame that the kept range stops before. |
 
 ### transcode
 
@@ -884,9 +884,9 @@ Version `0.2` &middot; `mosaic.core.pipeline.joined_export.JoinedExportOp` &midd
 
 Join one entry's clips into the single video an external tool opens.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `reencode` | `boolean` | `false` |  | Normalise clips whose stream profile differs from the rest before joining them, instead of refusing. Off by default: it re-encodes, which costs time and a generation of quality, so it is opted into rather than inherited. Re-encoding to H.264 or HEVC needs an ffmpeg built with libx264 or libx265, which an LGPL build lacks. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `reencode` | Re-encode mismatched clips | `boolean` | `false` |  | Normalise clips whose stream profile differs from the rest before joining them, instead of refusing. Off by default: it re-encodes, which costs time and a generation of quality, so it is opted into rather than inherited. Re-encoding to H.264 or HEVC needs an ffmpeg built with libx264 or libx265, which an LGPL build lacks. |
 
 #### `export-store`
 
@@ -894,9 +894,9 @@ Version `0.3` &middot; `mosaic.core.pipeline.store_export.StoreExportOp` &middot
 
 Export one entry's imgstore recordings as plain video and link them.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `av1_crf` | `integer` | `14` |  | AV1 constant-rate factor, 0 (lossless) to 63, defaulting to what an analysis transcode encodes at. Named for its scale because this writer encodes AV1, whose `crf` argument is a deprecated shim in x264's scale. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `av1_crf` | AV1 compression level (CRF) | `integer` | `14` |  | AV1 constant-rate factor, 0 (lossless) to 63, defaulting to what an analysis transcode encodes at. Named for its scale because this writer encodes AV1, whose `crf` argument is a deprecated shim in x264's scale. |
 
 #### `transcode`
 
@@ -904,10 +904,10 @@ Version `0.2` &middot; `mosaic.core.pipeline.transcode.TranscodeOp`
 
 Transcode the scoped entries' originals for a target, linking both ways.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `target` | `"analysis"` \| `"playback"` | `"analysis"` |  | Which derivative to write: 'analysis' is the one a tool decodes frame by frame, 'playback' the one a browser streams. |
-| `allow_hardware` | `boolean` | `false` |  | Permit a hardware encoder where the machine offers a usable one. The encode falls back to the CPU encoder where it does not, and an image store always encodes on the CPU. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `target` | Purpose of the video | `"analysis"` \| `"playback"` | `"analysis"` |  | Which derivative to write: 'analysis' is the one a tool decodes frame by frame, 'playback' the one a browser streams. |
+| `allow_hardware` | Allow hardware encoding | `boolean` | `false` |  | Permit a hardware encoder where the machine offers a usable one. The encode falls back to the CPU encoder where it does not, and an image store always encodes on the CPU. |
 
 ## Pipeline
 
@@ -919,10 +919,10 @@ Version `0.1` &middot; `mosaic.core.pipeline.retire_recipes.RetireRecipesOp`
 
 Remove the runs an approved retirement of recipes found removable.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `retirement` | `RetirementSpec` | _required_ |  | The approved retirement: the retired recipes' digests, the pipelines that stay, the policy the plan judged under, the runs the plan found removable and the instant it planned at. The run plans and judges again, and removes only an approved run that is still removable. |
-| `manager` | `string` | `""` |  | The manager the retirement acts for. A dataset managed by that manager has its runs removed. Empty acts for no manager, so a managed dataset keeps every run. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `retirement` | Approved retirement plan | `RetirementSpec` | _required_ |  | The approved retirement: the retired recipes' digests, the pipelines that stay, the policy the plan judged under, the runs the plan found removable and the instant it planned at. The run plans and judges again, and removes only an approved run that is still removable. |
+| `manager` | Manager to act for | `string` | `""` |  | The manager the retirement acts for. A dataset managed by that manager has its runs removed. Empty acts for no manager, so a managed dataset keeps every run. |
 
 ??? note "`CleanupPolicy`"
 
@@ -960,11 +960,11 @@ Remove the runs an approved retirement of recipes found removable.
 
 ??? note "`LabelRevisionRef`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `key` | `string` | _required_ |  | The revision's key in its label series. |
-    | `origin_uuid` | `string` | `""` |  | The manifest uuid of the dataset the revision was saved in. Needed only when two datasets' revisions share a key; empty matches the one that has it. |
-    | `revision` | `integer` \| `None` | `null` |  | Which revision to read. Left unset, the latest one indexed when the run is named. The number selects and is recorded; only the content it resolves to enters the run identifier. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `key` | Key to read | `string` | _required_ |  | The revision's key in its label series. |
+    | `origin_uuid` | Source dataset identifier | `string` | `""` |  | The manifest uuid of the dataset the revision was saved in. Needed only when two datasets' revisions share a key; empty matches the one that has it. |
+    | `revision` | Revision number | `integer` \| `None` | `null` |  | Which revision to read. Left unset, the latest one indexed when the run is named. The number selects and is recorded; only the content it resolves to enters the run identifier. |
 
 ??? note "`OpStepSpec`"
 

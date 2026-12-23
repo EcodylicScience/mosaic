@@ -121,10 +121,18 @@ class PairPositionFeatures:
 
     class Params(Params):
         interpolation: Annotated[
-            InterpolationConfig, Declared(_INTERPOLATION_DESCRIPTION)
+            InterpolationConfig,
+            Declared(
+                _INTERPOLATION_DESCRIPTION,
+                descriptive_name="Gap interpolation settings",
+            ),
         ] = Field(default_factory=InterpolationConfig)
         sampling: Annotated[
-            SamplingConfig, Declared(SAMPLING_WITH_SMOOTHING_DESCRIPTION)
+            SamplingConfig,
+            Declared(
+                SAMPLING_WITH_SMOOTHING_DESCRIPTION,
+                descriptive_name="Smoothing settings",
+            ),
         ] = Field(default_factory=SamplingConfig)
 
     def __init__(

@@ -981,7 +981,11 @@ class TrexScaledNpzParams(TrackConvertParams):
     """
 
     cm_per_pixel: Annotated[
-        float, Field(gt=0.0), Declared(_CM_PER_PIXEL_DESCRIPTION, unit="cm/px")
+        float,
+        Field(gt=0.0),
+        Declared(
+            _CM_PER_PIXEL_DESCRIPTION, unit="cm/px", descriptive_name="Spatial scale"
+        ),
     ]
 
 

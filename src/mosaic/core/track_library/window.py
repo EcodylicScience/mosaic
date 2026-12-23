@@ -192,7 +192,10 @@ class WindowParams(TrackConvertParams):
     """
 
     carries_tracklets: Annotated[
-        bool | None, Declared(_CARRIES_TRACKLETS_DESCRIPTION)
+        bool | None,
+        Declared(
+            _CARRIES_TRACKLETS_DESCRIPTION, descriptive_name="IDs follow individuals"
+        ),
     ] = None
 
 
