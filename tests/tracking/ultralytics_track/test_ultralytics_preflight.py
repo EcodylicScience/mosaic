@@ -45,6 +45,7 @@ from mosaic.tracking.ultralytics_track.tracker_defaults import (
     GMC_BACKENDS,
     TRACKER_CONFIG_MODELS,
     TRACKER_NAMES,
+    TRACKERS_NOT_OFFERED,
     BotsortConfig,
     TrackerConfigError,
     TrackerName,
@@ -360,9 +361,15 @@ def test_the_environment_knows_exactly_the_backends_mosaic_declares(
     Mosaic naming one the release does not have is a run that fails inside
     Ultralytics; the release having one mosaic does not name is a backend nobody
     can select through mosaic, which is a decision rather than an accident and so
-    belongs at upgrade time.
+    belongs at upgrade time. ``TRACKERS_NOT_OFFERED`` records the ones already
+    seen.
     """
-    assert set(installed_tracker_tables) == set(TRACKER_NAMES)
+    assert set(installed_tracker_tables) - TRACKERS_NOT_OFFERED == set(TRACKER_NAMES)
+
+
+def test_a_backend_that_mosaic_does_not_offer_is_recorded_and_refused() -> None:
+    assert "ultralytics-tracker" in TRACKERS_NOT_OFFERED
+    assert TRACKERS_NOT_OFFERED.isdisjoint(TRACKER_NAMES)
 
 
 @pytest.mark.parametrize("name", TRACKER_NAMES)

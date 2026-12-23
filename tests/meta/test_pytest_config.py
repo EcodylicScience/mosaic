@@ -15,13 +15,23 @@ from dataclasses import dataclass
 
 import pytest
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, TypeAdapter
 
-from tests.helpers import REPO_ROOT, SEPARATED_TOOLS, CiJob, source_tree
+from tests.helpers import (
+    REPO_ROOT,
+    SEPARATED_TOOLS,
+    TESTS_ROOT,
+    CiJob,
+    source_tree,
+)
 
 PYPROJECT = REPO_ROOT / "pyproject.toml"
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 _WORKFLOWS_RUNNING_PYTEST = ("ci.yml", "slow.yml")
+_RELEASES = "releases.yml"
+"""The weekly watch of new releases. It runs some tests again, against newer releases
+than the locks name, so it is outside the partition that the two workflows above keep.
+"""
 
 _UNCLAIMED_MARKERS = frozenset({"slow", "media"})
 """The markers that no CI job selects by name.
@@ -388,3 +398,91 @@ def test_the_identity_weight_cache_key_hashes_files_of_this_repository() -> None
     assert "src/mosaic/behavior/model_library/timm_backbone.py" in matched
     assert "tests/behavior/model_library/test_identity_classifier.py" in matched
     assert cache.with_["restore-keys"] == "pretrained-weights-"
+
+
+_ENVIRONMENT_VARIABLES = {
+    "tracker": "MOSAIC_CI_TRACKING",
+    "feral": "MOSAIC_CI_FERAL",
+    "lightning_action": "MOSAIC_CI_LIGHTNING_ACTION",
+}
+
+
+def _releases() -> _Workflow:
+    text = (WORKFLOWS / _RELEASES).read_text()
+    return _Workflow.model_validate(yaml.safe_load(text))
+
+
+def test_the_release_workflow_runs_weekly_or_on_demand_and_reads_only() -> None:
+    document = TypeAdapter(dict[object, object]).validate_python(
+        yaml.safe_load((WORKFLOWS / _RELEASES).read_text())
+    )
+    # YAML 1.1 reads the key `on` as the boolean true.
+    triggers = TypeAdapter(dict[str, object]).validate_python(document[True])
+
+    assert set(triggers) == {"schedule", "workflow_dispatch"}
+    assert document["permissions"] == {"contents": "read"}
+    jobs = TypeAdapter(dict[str, dict[str, object]]).validate_python(document["jobs"])
+    assert [name for name, job in jobs.items() if "permissions" in job] == []
+
+
+def test_the_release_workflow_upgrades_single_packages_and_publishes_nothing() -> None:
+    """It moves a lock only in the runner's checkout, and never all of one.
+
+    A full upgrade would also move torch, and a failure would then not say which
+    release caused it.
+    """
+    commands = [
+        step.arguments
+        for job in _releases().jobs.values()
+        for step in job.steps
+        if step.run
+    ]
+    locks = [words for words in commands if "lock" in words]
+
+    assert locks
+    for words in locks:
+        assert "--upgrade-package" in words, words
+        assert "--upgrade" not in words and "-U" not in words, words
+    assert [words for words in commands if "git" in words or "gh" in words] == []
+
+
+def test_the_release_workflow_writes_its_table_in_a_job_of_its_own() -> None:
+    """A failing test then leaves the table in place."""
+    writing = [
+        job
+        for job in _releases().jobs.values()
+        if any("tools/release_watch.py table" in step.run for step in job.steps)
+    ]
+
+    [job] = writing
+    assert not any("pytest" in step.arguments for step in job.steps)
+    assert any("$GITHUB_STEP_SUMMARY" in step.run for step in job.steps)
+
+
+def test_each_release_test_names_files_of_the_marker_it_selects() -> None:
+    """The files are named so that an unrelated import error turns no job red."""
+    jobs = _pytest_jobs(_RELEASES)
+
+    assert {job.expression for job in jobs.values()} == set(_ENVIRONMENT_VARIABLES)
+    for name, job in jobs.items():
+        files = [word for word in job.step.arguments if word.startswith("tests/")]
+        assert files, name
+        for file in files:
+            text = (REPO_ROOT / file).read_text()
+            assert f"pytest.mark.{job.expression}" in text, f"{name}: {file}"
+        assert _ENVIRONMENT_VARIABLES[job.expression] in job.step.env, name
+
+
+def test_the_release_workflow_runs_every_tracker_test_file() -> None:
+    [job] = [
+        job for job in _pytest_jobs(_RELEASES).values() if job.expression == "tracker"
+    ]
+    tracker_files = {
+        path.relative_to(REPO_ROOT).as_posix()
+        for path in (TESTS_ROOT / "tracking").rglob("test_*.py")
+        if "pytest.mark.tracker" in path.read_text()
+    }
+
+    assert {
+        word for word in job.step.arguments if word.startswith("tests/")
+    } == tracker_files

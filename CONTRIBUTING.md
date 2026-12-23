@@ -238,6 +238,22 @@ weekly and on dispatch, against a built VAME environment. Each test runs in exac
 job (`tests/meta/test_pytest_config.py` reads both workflows). A change that breaks only
 an unmarked slow test goes green on push.
 
+[`.github/workflows/releases.yml`](.github/workflows/releases.yml) watches the tools
+mosaic runs, weekly and on dispatch. It reads the repository and changes nothing.
+`tools/release_watch.py` writes each tool's version and newest release to the run's
+summary page. Its other jobs run some tests again, against the newest release:
+
+| Tool | Tested against the newest release |
+| --- | --- |
+| Ultralytics, POLO, FERAL, lightning-action | in `releases.yml` |
+| HiDRA | in `ci.yml`'s weekly `hidra` job |
+| SLEAP, TRex, Lightning Pose | no: no mosaic test runs the real tool |
+| keypoint-MoSeq | no: CI cannot accept its license |
+| VAME | no: pinned to one version on purpose |
+
+Upgrading a lock follows the
+[checklist](src/mosaic/tracking/external/README.md#new-releases-and-upgrading).
+
 ## Package map
 
 ```

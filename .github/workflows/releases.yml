@@ -1,0 +1,209 @@
+name: Releases
+
+# A weekly look at what the tools that mosaic runs have released. It upgrades
+# nothing: a lock moves only in a runner's checkout, to test against.
+#
+# `table` writes each tool's version in mosaic beside its newest release, and
+# never fails. The other jobs run mosaic's tests against the newest release of a
+# tool that installs without a person. A red job means that release breaks
+# something mosaic relies on. `tools/release_watch.py` says why each other tool
+# is a notice only. HiDRA is tested by the weekly `hidra` job of `ci.yml`.
+#
+# `src/mosaic/tracking/external/README.md` gives the upgrade checklist.
+
+on:
+  schedule:
+    # Mondays at 06:00 UTC, after slow.yml and ci.yml.
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # A job of its own, so that a failing test leaves the table in place.
+  table:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.13"
+
+      - name: Write the table of releases
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: >
+          uv run --no-project --with pydantic --with pyyaml
+          python tools/release_watch.py table >> "$GITHUB_STEP_SUMMARY"
+
+  # The tracker tests, against the newest release of one of the two
+  # environments and the locked release of the other: the tests require both.
+  tracking:
+    name: tracking (${{ matrix.upgraded }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        upgraded: [ultralytics-env, polo-env]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: mosaic
+
+      - uses: actions/checkout@v4
+        with:
+          repository: EcodylicScience/mosaic-media
+          path: mosaic-media
+
+      - name: Install ffmpeg
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft*
+          sudo apt-get update && sudo apt-get install -y ffmpeg
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.13"
+          enable-cache: true
+
+      - name: Install
+        working-directory: mosaic
+        run: |
+          uv venv
+          uv pip install -e '../mosaic-media[io,cli]'
+          uv pip install -e '.'
+          uv pip install --group test
+
+      # Only this package moves. torch stays at the locked version, and a failure
+      # names the release that caused it. For POLO this takes the newest commit
+      # of the fork.
+      - name: Upgrade ${{ matrix.upgraded }}
+        working-directory: mosaic/src/mosaic/tracking/external/${{ matrix.upgraded }}
+        run: uv lock --upgrade-package ultralytics
+
+      - name: Build the Ultralytics environment
+        working-directory: mosaic/src/mosaic/tracking/external/ultralytics-env
+        run: uv sync --python 3.12
+
+      - name: Build the POLO environment
+        working-directory: mosaic/src/mosaic/tracking/external/polo-env
+        run: uv sync --python 3.12
+
+      # Before the tests, so that a failing test leaves the report in place.
+      - name: Report changed detection defaults
+        if: matrix.upgraded == 'ultralytics-env'
+        working-directory: mosaic
+        run: >
+          uv run --no-sync python tools/release_watch.py detection-defaults
+          --default-yaml src/mosaic/tracking/external/ultralytics-env/.venv/lib/python3.12/site-packages/ultralytics/cfg/default.yaml
+          >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Test ultralytics tracking
+        working-directory: mosaic
+        env:
+          PYTHONHASHSEED: random
+          MOSAIC_CI_TRACKING: "1"
+          MOSAIC_ULTRALYTICS_BIN: ${{ github.workspace }}/mosaic/src/mosaic/tracking/external/ultralytics-env/.venv/bin/yolo
+          MOSAIC_POLO_BIN: ${{ github.workspace }}/mosaic/src/mosaic/tracking/external/polo-env/.venv/bin/yolo
+        run: >
+          uv run --no-sync pytest -q -m tracker --durations=25
+          tests/tracking/ops/test_infer_preflight.py
+          tests/tracking/ops/test_predict_frames_ultralytics.py
+          tests/tracking/ops/test_training_preflight.py
+          tests/tracking/pose_training/test_predict_images_adapter.py
+          tests/tracking/ultralytics_track/test_runner_entry_files.py
+          tests/tracking/ultralytics_track/test_runner_training.py
+          tests/tracking/ultralytics_track/test_ultralytics_preflight.py
+          tests/tracking/ultralytics_track/test_ultralytics_run_markers.py
+          tests/tracking/ultralytics_track/test_ultralytics_runner_batches.py
+          tests/tracking/ultralytics_track/test_ultralytics_wire_contract.py
+
+  # FERAL's newest release, past mosaic's cap too: the `feral` extra admits only
+  # the releases below it, so the upgrade is a second install.
+  feral:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: mosaic
+
+      - uses: actions/checkout@v4
+        with:
+          repository: EcodylicScience/mosaic-media
+          path: mosaic-media
+
+      - name: Install ffmpeg
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft*
+          sudo apt-get update && sudo apt-get install -y ffmpeg
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.13"
+          enable-cache: true
+
+      - name: Install
+        working-directory: mosaic
+        run: |
+          uv venv
+          uv pip install -e '../mosaic-media[io,cli]'
+          echo "opencv-python ; sys_platform == 'never'" > "$RUNNER_TEMP/overrides.txt"
+          uv pip install --override "$RUNNER_TEMP/overrides.txt" -e '.[feral]'
+          uv pip install --override "$RUNNER_TEMP/overrides.txt" --upgrade-package feral feral
+          uv pip install --group test
+
+      - name: Test feral integration
+        working-directory: mosaic
+        env:
+          PYTHONHASHSEED: random
+          MOSAIC_CI_FERAL: "1"
+        run: >
+          uv run --no-sync pytest -q -m feral --durations=25
+          tests/behavior/feature_library/test_feral_feature.py
+
+  # lightning-action installs as `ci.yml`'s job does, for the reasons there.
+  lightning-action:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: mosaic
+
+      - uses: actions/checkout@v4
+        with:
+          repository: EcodylicScience/mosaic-media
+          path: mosaic-media
+
+      - name: Install ffmpeg
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft*
+          sudo apt-get update && sudo apt-get install -y ffmpeg
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.13"
+          enable-cache: true
+
+      - name: Install
+        working-directory: mosaic
+        run: |
+          uv venv
+          uv pip install -e '../mosaic-media[io,cli]'
+          uv pip install -e '.[deep-learning]'
+          uv pip install --group test
+          uv pip install --no-deps --upgrade-package lightning-action lightning-action
+          uv pip install 'lightning>=2.5,<3' jaxtyping pyyaml tensorboard torchvision transformers
+
+      - name: Test lightning-action
+        working-directory: mosaic
+        env:
+          PYTHONHASHSEED: random
+          MOSAIC_CI_LIGHTNING_ACTION: "1"
+        run: >
+          uv run --no-sync pytest -q -m lightning_action --durations=25
+          tests/behavior/feature_library/test_lightning_action_real.py

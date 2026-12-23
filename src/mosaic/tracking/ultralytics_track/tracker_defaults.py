@@ -7,10 +7,11 @@ change: the digest moves while the settings a user typed do not.
 
 The models below are mosaic's declaration. The setting names are dictated by the code
 that consumes them -- each backend reads its settings off the config object -- and
-the values are transcribed from what Ultralytics 8.4.84 ships. No YAML file is
-vendored, and ``tests/tracking/ultralytics_track/test_ultralytics_preflight.py``
-diffs every model against whatever Ultralytics the external environment holds, in
-both directions, so drift is a named failure at upgrade time instead of a wrong
+the values are transcribed from what Ultralytics 8.4.121 ships, the release that
+the environment's lock pins. No YAML file is vendored, and
+``tests/tracking/ultralytics_track/test_ultralytics_preflight.py`` diffs every
+model against whatever Ultralytics the external environment holds, in both
+directions, so drift is a named failure at upgrade time instead of a wrong
 number nobody looks at. See ``NOTICE`` at the repository root.
 
 Every model states its own settings. Five of the six backends do share the six
@@ -47,6 +48,7 @@ __all__ = [
     "CLOSED_KEYS",
     "GMC_BACKENDS",
     "TRACKER_CONFIG_MODELS",
+    "TRACKERS_NOT_OFFERED",
     "TRACKER_NAMES",
     "TRACKER_TYPE_KEY",
     "BotsortConfig",
@@ -80,6 +82,14 @@ TRACKER_NAMES: Final[tuple[TrackerName, ...]] = (
     "ocsort",
     "tracktrack",
 )
+
+TRACKERS_NOT_OFFERED: Final[frozenset[str]] = frozenset({"ultralytics-tracker"})
+"""Backends that an Ultralytics release has and mosaic does not offer.
+
+The preflight test compares an installed release's backends with
+:data:`TRACKER_NAMES` and leaves these out, so that it reports only a backend that
+nobody has seen yet. ``ultralytics-tracker`` arrived in Ultralytics 8.4.231.
+"""
 
 TrackerSetting: TypeAlias = bool | int | float | str
 """One resolved setting value. No ``None``: every setting below has a concrete

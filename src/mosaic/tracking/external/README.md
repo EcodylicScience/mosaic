@@ -147,6 +147,30 @@ an Ultralytics patch release can re-tune the detection defaults that
 machines resolving the environment freshly would track the same video under one
 run identifier and two sets of numbers.
 
+### New releases and upgrading
+
+The weekly [`releases.yml`](../../../../.github/workflows/releases.yml) workflow
+writes each tool's version in mosaic beside its newest release, on the run's summary
+page. It also runs mosaic's tests against the newest Ultralytics and POLO, and names
+the detection defaults that the newest Ultralytics changed. It changes no lock.
+
+To move an Ultralytics or POLO lock:
+
+1. `uv lock --upgrade-package ultralytics` in the environment's directory, and
+   `uv sync --python 3.12`. Upgrading the whole lock would move torch too.
+2. Run the tracker tests against it (`pytest -m tracker`).
+3. Where a tracker table changed, transcribe `tracker_defaults.py` again and raise
+   `ULTRALYTICS_VERSION` (`ultralytics_track/version.py`). Raise it also where a
+   changed default or a changed library gives other results for the same settings:
+   a run id must not name two results.
+4. Read what changed among the detection defaults against the arguments the runner
+   states. Then record the new release's in `tools/release_watch.py`
+   (`RECORDED_DETECTION_VERSION` and `RECORDED_DETECTION_DEFAULTS`).
+5. Add a tracker backend that mosaic does not offer to `TRACKERS_NOT_OFFERED`.
+6. If torch moved, check that PyTorch's cu126 index carries the version, and update
+   the version the preflight test pins.
+7. Rebuild and check every image or host that installs the lock.
+
 ## How mosaic finds it
 
 The same ladder every other external tool uses, first match wins:
