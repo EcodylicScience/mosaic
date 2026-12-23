@@ -23,6 +23,8 @@
 .claude/skills/skill-maintenance/
 .claude/skills/think-before-code/
 .claude/skills/writing-issues/
+# Codex settings of one machine. .codex/hooks.json is tracked.
+.codex/config.toml
 CLAUDE.local.md
 .worktrees/
 

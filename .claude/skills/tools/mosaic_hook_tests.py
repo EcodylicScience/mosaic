@@ -5,6 +5,8 @@ python3 -B -m unittest mosaic_hook_tests
 
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -13,6 +15,7 @@ from pathlib import Path
 
 from json_value import Json, parse_json
 from mosaic_commands import parse_step
+from remote_configuration import CONFIGURATION_KEYS
 
 TOOLS = Path(__file__).resolve().parent
 REPOSITORY = TOOLS.parent.parent.parent
@@ -396,6 +399,238 @@ class CommitHookTest(unittest.TestCase):
         self.assertIn(
             "docs/reference/ is stale", str(specific["permissionDecisionReason"])
         )
+
+
+# A made-up task host and directory. No machine carries these names.
+TASK_HOST = "task-box-7"
+TASK_DIR = "/srv/task-clone-7"
+
+# The file-editing tools of Claude Code, which Codex reports as `apply_patch`.
+EDIT_TOOLS = {"Write", "Edit"}
+
+
+def hook_list(configuration: Path) -> list[tuple[set[str], str, Json]]:
+    """Return the PreToolUse hooks of a hooks file as (matched tools, hook
+    script, timeout), in order, with `apply_patch` read as Write and Edit."""
+    settings = parse_json(configuration.read_text(encoding="utf-8"))
+    assert isinstance(settings, dict)
+    events = settings["hooks"]
+    assert isinstance(events, dict)
+    groups = events["PreToolUse"]
+    assert isinstance(groups, list)
+    hooks: list[tuple[set[str], str, Json]] = []
+    for group in groups:
+        assert isinstance(group, dict)
+        tools = set(str(group["matcher"]).split("|"))
+        if "apply_patch" in tools:
+            tools = tools - {"apply_patch"} | EDIT_TOOLS
+        entries = group["hooks"]
+        assert isinstance(entries, list)
+        for entry in entries:
+            assert isinstance(entry, dict)
+            script = str(entry["command"]).split()[-1].rpartition("/")[2]
+            hooks.append((tools, script, entry.get("timeout")))
+    return hooks
+
+
+def codex_command(script: str) -> str:
+    """Return the command that .codex/hooks.json runs for a hook script."""
+    settings = parse_json((REPOSITORY / ".codex" / "hooks.json").read_text())
+    assert isinstance(settings, dict)
+    events = settings["hooks"]
+    assert isinstance(events, dict)
+    groups = events["PreToolUse"]
+    assert isinstance(groups, list)
+    for group in groups:
+        assert isinstance(group, dict)
+        entries = group["hooks"]
+        assert isinstance(entries, list)
+        for entry in entries:
+            assert isinstance(entry, dict)
+            command = str(entry["command"])
+            if command.endswith(f" {script}"):
+                return command
+    raise AssertionError(f".codex/hooks.json does not run {script}")
+
+
+def git_in(directory: Path, *arguments: str) -> None:
+    subprocess.run(
+        ["git", "-C", str(directory), "-c", "user.name=t", "-c", "user.email=t@t"]
+        + list(arguments),
+        check=True,
+        capture_output=True,
+    )
+
+
+class CodexHookListTest(unittest.TestCase):
+    def test_codex_and_claude_list_the_same_hooks(self) -> None:
+        self.assertEqual(
+            hook_list(REPOSITORY / ".codex" / "hooks.json"),
+            hook_list(REPOSITORY / ".claude" / "settings.json"),
+        )
+
+    def test_the_codex_hooks_file_names_no_machine_path(self) -> None:
+        text = (REPOSITORY / ".codex" / "hooks.json").read_text()
+        self.assertIsNone(re.search(r"/(Users|home|mnt|srv)/", text))
+
+    def test_the_local_codex_configuration_is_ignored(self) -> None:
+        lines = (REPOSITORY / ".gitignore").read_text().splitlines()
+        self.assertIn(".codex/config.toml", lines)
+
+
+class CodexHooksTest(unittest.TestCase):
+    """Run the commands of .codex/hooks.json as Codex does, through a shell in
+    the session's directory, from a linked worktree."""
+
+    def setUp(self) -> None:
+        self.directory = tempfile.TemporaryDirectory()
+        base = Path(self.directory.name).resolve()
+        self.main = base / "repo"
+        self.home = base / "home"
+        self.home.mkdir()
+        shutil.copytree(
+            TOOLS,
+            self.main / ".claude" / "skills" / "tools",
+            ignore=shutil.ignore_patterns("__pycache__"),
+        )
+        (self.main / "scripts").mkdir()
+        (self.main / "scripts" / "gen_docs_reference.py").write_text("")
+        (self.main / "src" / "mosaic").mkdir(parents=True)
+        (self.main / "src" / "mosaic" / "__init__.py").write_text("")
+        git_in(self.main, "init", "-q")
+        git_in(self.main, "add", ".")
+        git_in(self.main, "commit", "-qm", "init")
+        self.worktree = self.main / ".claude" / "worktrees" / "branch"
+        git_in(self.main, "worktree", "add", "-q", str(self.worktree))
+        # Untracked, so only the main checkout has it.
+        (self.main / ".claude" / "settings.local.json").write_text(
+            json.dumps(
+                {
+                    "env": {
+                        "REMOTE_TASK_HOST": TASK_HOST,
+                        "REMOTE_TASK_DIR": TASK_DIR,
+                        "MOSAIC_PRIVATE_PATTERNS": "acme",
+                    }
+                }
+            )
+        )
+
+    def tearDown(self) -> None:
+        self.directory.cleanup()
+
+    def run_codex(
+        self,
+        script: str,
+        command: str,
+        tool: str = "Bash",
+        cwd: Path | None = None,
+    ) -> dict[str, Json]:
+        """Run the Codex command of `script` on a `tool` call and return its
+        hookSpecificOutput, empty when it printed nothing."""
+        directory = cwd or self.worktree
+        set_here = {
+            *CONFIGURATION_KEYS,
+            "CLAUDE_PROJECT_DIR",
+            "MOSAIC_PRIVATE_PATTERNS",
+            "MOSAIC_COMMIT_CHECKS",
+            "MOSAIC_LOCAL_SUITE",
+            "PYTHONPATH",
+        }
+        environment = {
+            key: value for key, value in os.environ.items() if key not in set_here
+        }
+        environment["HOME"] = str(self.home)
+        payload = {
+            "tool_name": tool,
+            "tool_input": {"command": command},
+            "cwd": str(directory),
+            "session_id": "test",
+        }
+        completed = subprocess.run(
+            codex_command(script),
+            shell=True,
+            cwd=directory,
+            input=json.dumps(payload),
+            capture_output=True,
+            text=True,
+            check=True,
+            env=environment,
+        )
+        if not completed.stdout.strip():
+            return {}
+        output: Json = parse_json(completed.stdout)
+        assert isinstance(output, dict)
+        specific = output["hookSpecificOutput"]
+        assert isinstance(specific, dict)
+        return specific
+
+    def test_the_suite_hook_denies_a_full_suite(self) -> None:
+        self.assertTrue(denied(self.run_codex("mosaic-suite-hook.py", "pytest")))
+
+    def test_the_worktree_rewrite_carries_the_allow_that_codex_needs(self) -> None:
+        specific = self.run_codex("mosaic-worktree-hook.py", "python3 -c pass")
+        self.assertEqual(specific["permissionDecision"], "allow")
+        updated = specific["updatedInput"]
+        assert isinstance(updated, dict)
+        self.assertIn(f"{self.worktree}/src", str(updated["command"]))
+
+    def test_the_commit_hook_reads_the_private_patterns(self) -> None:
+        (self.worktree / "notes.md").write_text("the Acme deal\n")
+        git_in(self.worktree, "add", "notes.md")
+        specific = self.run_codex("mosaic-commit-hook.py", "git commit -m notes")
+        self.assertTrue(denied(specific))
+        self.assertIn("notes.md", str(specific["permissionDecisionReason"]))
+
+    def test_the_heavy_hook_denies_a_masked_launcher(self) -> None:
+        specific = self.run_codex("heavy-hook.py", "heavy make | tail")
+        self.assertTrue(denied(specific))
+
+    def test_the_leak_hook_finds_the_names_from_a_worktree(self) -> None:
+        command = f"git commit -m 'runs on {TASK_HOST}'"
+        self.assertTrue(denied(self.run_codex("remote-leak-hook.py", command)))
+
+    def test_a_patch_that_writes_a_private_name_is_denied(self) -> None:
+        for header in (
+            "*** Add File: docs/notes.md",
+            "*** Update File: docs/notes.md\n@@",
+            "*** Update File: old.md\n*** Move to: docs/notes.md\n@@",
+        ):
+            patch = (
+                "*** Begin Patch\n*** Add File: clean.md\n+clean\n"
+                f"{header}\n+ssh {TASK_HOST}\n*** End Patch"
+            )
+            with self.subTest(header=header):
+                specific = self.run_codex(
+                    "remote-leak-hook.py", patch, tool="apply_patch"
+                )
+                self.assertTrue(denied(specific))
+
+    def test_clean_patches_and_the_settings_file_pass(self) -> None:
+        settings = self.main / ".claude" / "settings.local.json"
+        for patch in (
+            "*** Add File: docs/notes.md\n+clean",
+            f"*** Update File: {settings}\n@@\n+ {TASK_HOST}",
+            f"*** Update File: docs/notes.md\n@@\n-ssh {TASK_HOST}\n+ssh host",
+        ):
+            with self.subTest(patch=patch):
+                specific = self.run_codex(
+                    "remote-leak-hook.py",
+                    f"*** Begin Patch\n{patch}\n*** End Patch",
+                    tool="apply_patch",
+                )
+                self.assertEqual(specific, {})
+
+    def test_a_session_started_below_the_root_finds_the_hooks(self) -> None:
+        specific = self.run_codex(
+            "heavy-hook.py", "heavy make | tail", cwd=self.worktree / "src"
+        )
+        self.assertTrue(denied(specific))
+
+    def test_a_checkout_without_the_adapter_is_not_blocked(self) -> None:
+        (
+            self.worktree / ".claude" / "skills" / "tools" / "codex-hook-adapter.py"
+        ).unlink()
+        self.assertEqual(self.run_codex("mosaic-suite-hook.py", "pytest"), {})
 
 
 if __name__ == "__main__":

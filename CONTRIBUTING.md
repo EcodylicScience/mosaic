@@ -291,10 +291,10 @@ src/mosaic/
 `.claude/skills/` has the skills for work on this repository: `mosaic-worktree`,
 `mosaic-testing`, `extending-mosaic` and `mosaic-release`. A skill that a session loads
 from another open repository applies only to that repository. `.agents/skills` is a
-symlink to `.claude/skills`, where Codex reads the same skills. The hooks below run
-under Claude Code only.
+symlink to `.claude/skills`, where Codex reads the same skills.
 
-`.claude/settings.json` runs these PreToolUse hooks from `.claude/skills/tools/`:
+`.claude/settings.json`, for Claude Code, and `.codex/hooks.json`, for Codex, run
+these PreToolUse hooks from `.claude/skills/tools/`:
 
 - `mosaic-suite-hook.py` denies a full test suite on this machine.
 - `mosaic-worktree-hook.py` makes a python or pytest run in a worktree import that
@@ -303,6 +303,12 @@ under Claude Code only.
 - `mosaic-commit-hook.py` refuses a commit with a ruff finding, a stale
   `docs/reference/` page, or an added line naming something private to this machine.
 - The shared `heavy-hook.py` and `remote-leak-hook.py`.
+
+Both files list the same hooks, and a test compares them. Codex runs each one through
+`codex-hook-adapter.py`, which also gives it the `env` block of the main checkout's
+`.claude/settings.local.json`, so a session in a linked worktree scans for the same
+private names. Codex runs a project's hooks only when the project is trusted and you
+have approved them in `/hooks`. Approve them again after `.codex/hooks.json` changes.
 
 Their tests run with `python3 -B -m unittest mosaic_hook_tests` from
 `.claude/skills/tools/`. The repository is public: a task machine's names and paths
