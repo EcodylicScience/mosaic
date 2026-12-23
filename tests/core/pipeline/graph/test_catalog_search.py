@@ -319,6 +319,25 @@ def test_the_registered_catalog_finds_the_social_force_features(query: str) -> N
     assert {"nn-delta-response", "nn-delta-bins", "neighbor-delta-response"} <= found
 
 
+@pytest.mark.parametrize(
+    ("query", "step_type"),
+    [
+        ("distance to wall", "roi-occupancy"),
+        ("thigmotaxis", "roi-occupancy"),
+        ("group area", "collective-motion-metrics"),
+        ("convex hull", "collective-motion-metrics"),
+        ("alpha shape", "collective-motion-metrics"),
+    ],
+)
+def test_the_registered_catalog_finds_a_step_type_by_a_measure_it_computes(
+    query: str, step_type: str
+) -> None:
+    entries = list(catalog_index().entries)
+
+    assert step_type in _names(entries, query)
+    assert unmatched_words(entries, query) == ()
+
+
 def test_the_registered_catalog_finds_the_steps_a_query_of_several_things_names() -> (
     None
 ):

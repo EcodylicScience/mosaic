@@ -66,7 +66,11 @@ def _wrap180_deg(angle: np.ndarray) -> np.ndarray:
     return (angle + 180.0) % 360.0 - 180.0
 
 
-_ANGLE_THRESH_DEG_DESCRIPTION = "The maximum angle_diff_deg for is_facing to be true."
+_ANGLE_THRESH_DEG_DESCRIPTION = (
+    "The maximum angle_diff_deg for is_facing to be true. angle_diff_deg is the "
+    "angle between the focal's body axis, directed as body_axis_from sets, and "
+    "the line from the focal's head to the target's head."
+)
 
 _DIST_THRESH_DESCRIPTION = (
     "The maximum distance for is_facing to be true, in the unit distance "

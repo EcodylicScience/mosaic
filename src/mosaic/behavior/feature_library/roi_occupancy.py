@@ -143,7 +143,7 @@ _CENTER_DISTANCE_DESCRIPTION = (
     "and arena_radius_norm, that distance as a fraction of the wall's along the "
     "same ray: 0 at the center, 1 on the wall. On a concave polygon a position "
     "past a notch reads above 1; use a circle or rect boundary, or regions, where "
-    "that matters."
+    "that matters. Without rois, center_angle must also be true."
 )
 
 _CENTER_ANGLE_DESCRIPTION = (
@@ -213,7 +213,11 @@ class RoiOccupancy:
     """
 
     category = "per-frame"
-    keywords: ClassVar[tuple[str, ...]] = ("time in zone",)
+    keywords: ClassVar[tuple[str, ...]] = (
+        "time in zone",
+        "distance to wall",
+        "thigmotaxis",
+    )
     name = "roi-occupancy"
     version = "0.1"
     parallelizable = True

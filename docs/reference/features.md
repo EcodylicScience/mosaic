@@ -112,7 +112,7 @@ Per-sequence fission-fusion grouping metrics.
 | --- | --- | --- | --- | --- |
 | `distance_cutoff` | `number` | `50.0` | > `0` | The pairwise distance below which two individuals are linked. A group is a connected component of those links. [px] |
 | `window_size` | `integer` | `5` | >= `1` | The sliding-window size for smoothing the pairwise distance matrix before thresholding. Must be an odd number. [frames] |
-| `min_event_duration` | `integer` | `1` | >= `1` | The minimum span, last frame minus first, of a stable subgroup's contiguous run for it to be registered as an event. [frames] |
+| `min_event_duration` | `integer` | `1` | >= `1` | The minimum span, last frame minus first, of a stable subgroup's contiguous run for it to be registered as an event. It affects only the event column, which is -1 outside an event. group_membership and group_size are not filtered by it. [frames] |
 
 ### `heading`
 
@@ -122,7 +122,7 @@ Per-frame body heading derived from pose keypoints.
 
 | Parameter | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- |
-| `method` | `"two_point"` \| `"pca"` | `"two_point"` |  | Which method derives the heading. two_point points from rear_idx toward front_idx, a determined direction. pca takes the first principal component of every keypoint, an axis whose sign is arbitrary. |
+| `method` | `"two_point"` \| `"pca"` | `"two_point"` |  | Which method derives the heading, which is written in radians about the +x axis. Where y increases downward, as in image coordinates, a positive angle turns clockwise on screen. two_point points from rear_idx toward front_idx, a determined direction. pca takes the first principal component of every keypoint, an axis whose sign is arbitrary. |
 | `front_idx` | `integer` | `0` |  | The keypoint index of the forward landmark, such as the head, snout or rostrum. The index is the number in the keypoint's column name, so 3 is poseX3 and poseY3, and a table without that pair refuses. Used when method is two_point. |
 | `rear_idx` | `integer` | `1` |  | The keypoint index of the rearward landmark, such as the tail base or abdomen. The index is the number in the keypoint's column name, so 1 is poseX1 and poseY1, and a table without that pair refuses. Used when method is two_point. |
 | `output_col` | `string` | `"ANGLE"` |  | The column the heading is written to. Defaults to ANGLE, the library's orientation column. speed-angvel cannot read this output, which has no positions. For angular velocity, write ANGLE with derive-columns. |
@@ -424,7 +424,7 @@ Per-frame directional facing metric for all ordered pairs of individuals.
 
 | Parameter | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- |
-| `angle_thresh_deg` | `number` | `45.0` |  | The maximum angle_diff_deg for is_facing to be true. [deg] |
+| `angle_thresh_deg` | `number` | `45.0` |  | The maximum angle_diff_deg for is_facing to be true. angle_diff_deg is the angle between the focal's body axis, directed as body_axis_from sets, and the line from the focal's head to the target's head. [deg] |
 | `dist_thresh` | `number` | `3.0` |  | The maximum distance for is_facing to be true, in the unit distance is reported in: centimeters when cm_per_pixel is set, pixels otherwise. |
 | `cm_per_pixel` | `number` \| `None` | `null` |  | The scale factor applied to the head-to-head distance. Unset, distance and dist_thresh are read directly from the tracks with no scaling applied. [cm/px] |
 | `pose_head_index` | `integer` | `3` |  | The pose keypoint index for the head, the number in the keypoint's column name: 3 is poseX3 and poseY3, and a table without that pair refuses. The default of 3 assumes the TRex bee layout described in the class docstring. |
@@ -616,7 +616,7 @@ Per-frame membership of each region of interest, and the distance to it.
 | `boundary` | `"arena"` \| `"estimate"` | `"arena"` |  | Where an arena's boundary comes from: its layout's boundary, else its region (arena), or a fit to the positions (estimate). |
 | `estimate_shape` | `"circle"` \| `"rect"` | `"circle"` |  | The shape that boundary estimate fits. Left at circle unless boundary is estimate. |
 | `estimate_quantile` | `number` | `0.0` | >= `0.0`, < `0.5` | The share of positions that the estimate trims at each end of each axis, from 0 up to but excluding 0.5. Left at 0 unless boundary is estimate. |
-| `center_distance` | `boolean` | `false` |  | Write arena_center_dist, the distance in pixels from the boundary's center, and arena_radius_norm, that distance as a fraction of the wall's along the same ray: 0 at the center, 1 on the wall. On a concave polygon a position past a notch reads above 1; use a circle or rect boundary, or regions, where that matters. |
+| `center_distance` | `boolean` | `false` |  | Write arena_center_dist, the distance in pixels from the boundary's center, and arena_radius_norm, that distance as a fraction of the wall's along the same ray: 0 at the center, 1 on the wall. On a concave polygon a position past a notch reads above 1; use a circle or rect boundary, or regions, where that matters. Without rois, center_angle must also be true. |
 | `center_angle` | `boolean` | `false` |  | Write arena_center_angle, the angle in radians from the center to the position, in [-pi, pi], and arena_center_angle_step, its change since the id's row on the previous frame, wrapped into [-pi, pi] only where the difference falls outside it. A step is NaN on an id's first row, after a missing frame, where either angle is NaN, and on every row of an entry whose ids restart each frame. |
 | `angle_center` | tuple of (`number`, `number`) \| `None` | `null` |  | The point in source pixels, as [x, y], that center_angle measures about. Unset, the center of the row's arena boundary, or of the fitted boundary under boundary estimate. Needs center_angle. When other params read the arena layout, a row of no arena is left out and its angle is NaN. |
 | `x_col` | `string` | `"X"` |  | The column of each row's x position, such as a keypoint's. |
@@ -824,7 +824,7 @@ Per-sequence feature that smooths and interpolates trajectory positions.
 
 | Parameter | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- |
-| `speed_threshold` | `number` \| `None` | `null` |  | Unset, no frame is flagged bad. Set, a frame is flagged when its displacement from the previous row exceeds this speed times the seconds between the two rows, read from the time column, so a long gap allows a long move. In the unit of the X and Y position columns per second. [units/s] |
+| `speed_threshold` | `number` \| `None` | `null` |  | Unset, no frame is flagged bad. Set, a frame is flagged when its displacement from the previous row exceeds this speed times the seconds between the two rows, read from the time column, so a long gap allows a long move. In the unit of the X and Y position columns per second. Only the X, Y position is tested, so a keypoint that jumps alone is not flagged. [units/s] |
 | `interpolate_centroid` | `boolean` | `true` |  | Replace a bad frame's centroid position with linear interpolation between the nearest good frames, at the time of each frame (the frame's row position when the table has no time column), extending from the nearest good value at a sequence edge. Every remaining gap in each column is filled the same way. |
 | `interpolate_pose` | `boolean` | `false` |  | Replace a bad frame's pose keypoint positions with linear interpolation between the nearest good frames, at the time of each frame (the frame's row position when the table has no time column), extending from the nearest good value at a sequence edge. Every remaining gap in each column is filled the same way. |
 | `expand_frames` | `integer` | `2` |  | How many rows on each side of a speed-flagged row the bad flag extends. Rows, not seconds: on a table with uneven time steps the same count spans uneven time, and the run warns. [frames] |

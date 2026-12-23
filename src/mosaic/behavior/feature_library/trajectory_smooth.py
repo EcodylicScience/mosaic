@@ -203,7 +203,8 @@ _SPEED_THRESHOLD_DESCRIPTION = (
     "displacement from the previous row exceeds this speed times the "
     "seconds between the two rows, read from the time column, so a long "
     "gap allows a long move. In the unit of the X and Y position columns "
-    "per second."
+    "per second. Only the X, Y position is tested, so a keypoint that jumps "
+    "alone is not flagged."
 )
 
 _INTERPOLATE_CENTROID_DESCRIPTION = (

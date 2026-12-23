@@ -202,7 +202,9 @@ _WINDOW_SIZE_DESCRIPTION = (
 
 _MIN_EVENT_DURATION_DESCRIPTION = (
     "The minimum span, last frame minus first, of a stable subgroup's "
-    "contiguous run for it to be registered as an event."
+    "contiguous run for it to be registered as an event. It affects only the "
+    "event column, which is -1 outside an event. group_membership and "
+    "group_size are not filtered by it."
 )
 
 # --- Feature class ---

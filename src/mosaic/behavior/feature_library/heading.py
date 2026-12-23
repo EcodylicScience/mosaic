@@ -56,7 +56,9 @@ from .registry import register_feature
 HeadingMethod = Literal["two_point", "pca"]
 
 _METHOD_DESCRIPTION = (
-    "Which method derives the heading. two_point points from rear_idx "
+    "Which method derives the heading, which is written in radians about the "
+    "+x axis. Where y increases downward, as in image coordinates, a positive "
+    "angle turns clockwise on screen. two_point points from rear_idx "
     "toward front_idx, a determined direction. pca takes the first "
     "principal component of every keypoint, an axis whose sign is "
     "arbitrary."

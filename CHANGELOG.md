@@ -16,6 +16,12 @@ changes.
 - Changed: the summary, output list and `step_size` description of `speed-angvel` say
   that `angvel` and `angvel_step` need an `ANGLE` column in the input. `derive-columns`
   can write one. `heading` says that `speed-angvel` cannot read its output.
+- Changed: the descriptions of `pair-facing` `angle_thresh_deg`, `roi-occupancy`
+  `center_distance`, `ffgroups` `min_event_duration`, `trajectory-smooth`
+  `speed_threshold` and `heading` `method` state what each value acts on.
+- Changed: a catalog search finds `roi-occupancy` by "distance to wall" and
+  "thigmotaxis", and `collective-motion-metrics` by "group area", "convex hull" and
+  "alpha shape".
 
 ## Unreleased: an arhmm fit refuses constant input, and a weekly check of external tool releases
 

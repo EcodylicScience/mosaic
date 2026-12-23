@@ -326,7 +326,14 @@ class CollectiveMotionMetrics:
     """
 
     category = "summary"
-    keywords: ClassVar[tuple[str, ...]] = ("polarization", "order parameter", "milling")
+    keywords: ClassVar[tuple[str, ...]] = (
+        "polarization",
+        "order parameter",
+        "milling",
+        "group area",
+        "convex hull",
+        "alpha shape",
+    )
     name = "collective-motion-metrics"
     version = "0.3"
     parallelizable = True
