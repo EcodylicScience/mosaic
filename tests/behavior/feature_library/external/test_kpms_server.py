@@ -6,6 +6,7 @@ imports, and serves ``Ready`` and ``shutdown``, in an environment that has neith
 
 from __future__ import annotations
 
+import subprocess
 import sys
 from typing import Final, get_args
 
@@ -56,3 +57,26 @@ def test_the_program_answers_ready_and_then_shutdown(
     ready = assert_ready_then_shutdown(server)
 
     assert ready.tool == "keypoint-moseq"
+
+
+def test_the_program_draws_without_a_window() -> None:
+    """keypoint-moseq calls ``plt.show()``, which waits for a window to close."""
+    code = (
+        "import os, sys\n"
+        f"sys.path.insert(0, {str(_SERVER.parent)!r})\n"
+        "import kpms_server\n"
+        "kpms_server.main()\n"
+        "print('backend', os.environ.get('MPLBACKEND'), file=sys.stderr)\n"
+    )
+
+    ended = subprocess.run(
+        [sys.executable, "-c", code],
+        input="",
+        env={**subprocess_env(), "MPLBACKEND": "macosx"},
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=True,
+    )
+
+    assert "backend Agg" in ended.stderr

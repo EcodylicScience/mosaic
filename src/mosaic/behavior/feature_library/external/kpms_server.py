@@ -486,6 +486,8 @@ def dispatch(server: KpmsServer) -> Dispatch:
 
 def main() -> None:
     protocol = claim_stdout()
+    # keypoint-moseq calls plt.show(), which would wait for a window to close.
+    os.environ["MPLBACKEND"] = "Agg"
     log_to_stderr()
     serve(dispatch(KpmsServer()), TOOL, installed_version(TOOL), protocol=protocol)
 
