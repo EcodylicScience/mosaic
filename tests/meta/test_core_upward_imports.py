@@ -1,9 +1,9 @@
 """``core`` imports upward only at the listed sites.
 
 ``core`` is the foundation: ``behavior``, ``tracking``, ``cli`` and ``agent``
-import it. An import the other way is deferred into a function, so that it makes
-no cycle and ``core`` stays cheap to import, and each one is listed here by its
-file and the scope it sits in.
+import it. An import the other way is deferred into a function, or stands under
+``TYPE_CHECKING`` and never runs, so that it makes no cycle and ``core`` stays
+cheap to import. Each one is listed here by its file and the scope it sits in.
 
 The scan is :func:`~tests.helpers.source_scan.imports_reaching`, which reads a
 literal ``import_module`` call and a string naming a module as the imports they
@@ -37,25 +37,36 @@ _REGISTRY: Final = "mosaic.behavior.feature_library.registry"
 _FEATURES: Final = "mosaic.behavior.feature_library"
 _RESOLVE: Final = "core/pipeline/graph/resolve.py"
 
+# Each entry excepts PRINCIPLES.md#bound-one-way-imports, for the reason above it.
 ALLOWED: Final[frozenset[Site]] = frozenset(
     {
+        # For type checkers only, which see the type of the re-export below.
+        # It never runs.
         ("core/__init__.py", ("if TYPE_CHECKING",), _REGISTRY),
+        # ``register_feature`` is a public name of ``mosaic.core``, imported when
+        # it is first accessed.
         (
             "core/__init__.py",
             ("__getattr__", "if name == 'register_feature'"),
             _REGISTRY,
         ),
+        # ``LABEL_CONVERTERS`` fills only when the label library is imported.
         (
             "core/label_converter.py",
             ("ensure_label_converters_registered",),
             "mosaic.behavior.label_library",
         ),
+        # ``FEATURES`` and ``OPS`` fill only when the modules that populate them
+        # are imported. These look up a step's class, list every built-in step
+        # type, or fill the registries before a definition is checked.
         (_RESOLVE, ("feature_class_for_slug",), _FEATURES),
         (_RESOLVE, ("op_class_for_kind",), "mosaic.tracking"),
         (_RESOLVE, ("builtin_declaration_catalog",), _FEATURES),
         (_RESOLVE, ("builtin_declaration_catalog",), "mosaic.tracking"),
         (_RESOLVE, ("fill_builtin_registries",), _FEATURES),
         (_RESOLVE, ("fill_builtin_registries",), "mosaic.tracking"),
+        # A snapshot of the registries' keys includes the feature registry's,
+        # which lives in the feature library.
         (_RESOLVE, ("registry_snapshot",), _FEATURES),
     }
 )
