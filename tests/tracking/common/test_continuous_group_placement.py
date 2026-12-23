@@ -475,6 +475,7 @@ class TestAConversion:
             producer_run_id="",
             records_media=False,
             carries_tracklets=None,
+            camera="",
         )
         (cell,) = read_tracks_index(recording)["first_frame"].astype(str)
         assert cell == ""

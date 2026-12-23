@@ -163,6 +163,7 @@ def _bridge_into(ds: Dataset, kind: str, predictions: pd.DataFrame) -> BridgeCou
         timing=clip_facts(),
         axis=EntryAxis(),
         frames_read=None,
+        camera="",
     )
 
 
@@ -428,6 +429,7 @@ def test_a_fixed_frame_publishes_the_pinned_row_and_table(
         timing=clip_facts(),
         axis=EntryAxis(),
         frames_read=5,
+        camera="cam1",
     )
 
     out_path = ds.get_root("tracks") / variant / "g__s.parquet"
@@ -458,6 +460,7 @@ def test_a_fixed_frame_publishes_the_pinned_row_and_table(
         "consumed_composition": None,
         "appearance_path": None,
         "carries_tracklets": False,
+        "camera": "cam1",
         "converter_origin": None,
     }
     pd.testing.assert_frame_equal(
@@ -514,4 +517,5 @@ def test_a_table_with_no_position_at_all_is_refused(tmp_path: Path) -> None:
             timing=clip_facts(),
             axis=EntryAxis(),
             frames_read=None,
+            camera="",
         )

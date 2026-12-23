@@ -118,6 +118,7 @@ def recording(
         std_format="mosaic_v1",
         n_rows=len(table),
         carries_tracklets=None,
+        camera="",
     )
     ds.index_media([media])
     return ds, n_frames, size

@@ -207,6 +207,7 @@ class TestATracksTableRecordedByTheCaller:
             std_format="mosaic_v1",
             n_rows=5,
             carries_tracklets=None,
+            camera="",
         )
 
         assert _tracks_row(ds, TRACKER, "seq_a")["output_digest"] == file_digest(out)
@@ -227,6 +228,7 @@ class TestATracksTableRecordedByTheCaller:
             n_rows=5,
             carries_tracklets=None,
             output_digest="0123456789abcdef",
+            camera="",
         )
 
         assert _tracks_row(ds, TRACKER, "seq_a")["output_digest"] == "0123456789abcdef"
@@ -285,6 +287,7 @@ class TestATracksTableRecordedByTheCaller:
             n_rows=n,
             consumed_source_roots=("tracks_raw",),
             carries_tracklets=None,
+            camera="",
         )
         old_digest = str(_tracks_row(ds, legacy, "seq_a")["output_digest"])
 

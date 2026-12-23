@@ -213,6 +213,7 @@ def _write_a_tracks_row(ds: Dataset, group: str, sequence: str) -> None:
                 carries_tracklets=None,
                 table_digest=values_digest(out),
                 output_digest=file_digest(out),
+                camera="",
             )
         ],
     )

@@ -460,6 +460,19 @@ def test_the_rows_record_that_the_ids_follow_an_animal(tmp_path: Path) -> None:
     assert [text_cell(value) for value in rows["carries_tracklets"]] == ["true"] * 2
 
 
+def test_the_rows_copy_the_camera_of_their_source_rows(tmp_path: Path) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    seed_entry(ds, "s1", REFERENCE_TRACKS, camera="cam1")
+    seed_entry(ds, "s2", SCORED_TRACKS)
+    params = _params()
+
+    _ = _run(ds, params)
+
+    rows = _output_rows(ds, params)
+    assert text_cell(rows.loc["s1", "camera"]) == "cam1"
+    assert text_cell(rows.loc["s2", "camera"]) == ""
+
+
 def test_repeated_rows_are_refused_before_each_write(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

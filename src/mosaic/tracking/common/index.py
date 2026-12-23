@@ -120,6 +120,12 @@ class TrackerRunRowBase(RunIndexRowBase):
     frames, and only its published table is mapped back into source space. This
     cell records that for a run whose output is read again later.
     """
+    camera: str = ""
+    """The camera that the run's params name, or ``""`` when they name none.
+
+    Copied from the run's params at the write, as the tracks row of the entry copies
+    it. A blank cell is unknown and never a camera of its own.
+    """
     output_digest: str = ""
     """The listing digest of the row's directory, each file's relative path and size.
 

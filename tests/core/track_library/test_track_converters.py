@@ -1338,6 +1338,7 @@ def test_a_superseded_spelling_is_reported_with_the_safe_remedy(
         std_format="trex_v1",
         n_rows=0,
         carries_tracklets=None,
+        camera="",
     )
     _ = capsys.readouterr()
 

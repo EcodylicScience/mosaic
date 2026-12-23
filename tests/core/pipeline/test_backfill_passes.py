@@ -481,6 +481,7 @@ def test_a_row_is_reported_not_established_only_when_it_holds_a_value(
             n_rows=2,
             media_frames=media_frames,
             carries_tracklets=None,
+            camera="",
         )
 
     done = backfill_media_frames(ds)
@@ -536,6 +537,7 @@ def test_a_row_whose_variant_has_no_record_stays_blank(tmp_path: Path) -> None:
         std_format="trex_v2",
         n_rows=2,
         carries_tracklets=None,
+        camera="",
     )
 
     assert len(backfill_media_frames(ds).written) == 0
@@ -646,6 +648,7 @@ def test_a_row_published_while_a_pass_judges_keeps_what_it_was_published_with(
             n_rows=2,
             frames_read=frames_read,
             carries_tracklets=None,
+            camera="",
         )
         published.append(sequence)
 
@@ -767,6 +770,7 @@ def test_pair_frames_does_not_reopen_a_row_without_ids(
         std_format="mosaic_v1",
         n_rows=3,
         carries_tracklets=None,
+        camera="",
     )
     assert _cells(ds) == [("none", "none")]
 

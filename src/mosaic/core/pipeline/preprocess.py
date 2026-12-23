@@ -58,9 +58,9 @@ from mosaic.core.pipeline.consumed_camera import (
     ConsumedMedia,
     consumed_cameras,
     first_cameras,
-    resolve_entry_media,
 )
 from mosaic.core.pipeline.encoder_requirement import require_encoder
+from mosaic.core.pipeline.entry_cameras import resolve_entry_media
 from mosaic.core.pipeline.entry_claim import (
     ClaimLost,
     EntryHold,

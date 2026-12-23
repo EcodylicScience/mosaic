@@ -59,6 +59,7 @@ def _sleap(ds: Dataset, measured: float | None, fallback: float | None) -> None:
         axis=EntryAxis(),
         recorded_row=None,
         carries_tracklets=True,
+        camera="",
     )
 
 
@@ -81,6 +82,7 @@ def _litpose(ds: Dataset, measured: float | None, fallback: float | None) -> Non
         overwrite=True,
         axis=EntryAxis(),
         recorded_row=None,
+        camera="",
     )
 
 
@@ -108,6 +110,7 @@ def _ultralytics(ds: Dataset, measured: float | None, fallback: float | None) ->
         axis=EntryAxis(),
         frames_read=None,
         recorded_row=None,
+        camera="",
     )
 
 

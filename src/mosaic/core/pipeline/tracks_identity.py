@@ -49,6 +49,7 @@ __all__ = [
     "names_model_by_path",
     "read_tracks_variant",
     "read_variant_sidecar",
+    "recorded_camera",
     "recorded_media",
     "recorded_model_id",
     "recorded_op_params",
@@ -145,7 +146,10 @@ _MODEL: Final = "model"
 
 
 def infer_variant_payload(
-    params_identity: Mapping[str, object], model_id: str, media: str = ""
+    params_identity: Mapping[str, object],
+    model_id: str,
+    media: str = "",
+    camera: str = "",
 ) -> dict[str, object]:
     """What determines a table bridged from an inference run.
 
@@ -154,9 +158,10 @@ def infer_variant_payload(
     out would let two detectors share one identifier.
 
     *media* is the media variant that the predictions were made on, and empty
-    when they were made on the entry's original media. The term is omitted from
-    the payload when empty. Every tracks variant minted before media variants
-    existed keeps its identifier.
+    when they were made on the entry's original media. *camera* is the camera of
+    each entry that the predictions were made on, and empty when the run read
+    each entry's only camera. Each term is omitted from the payload when empty,
+    so every tracks variant minted before the term existed keeps its identifier.
 
     *model_id* is what **names** the model, never where it sits: a training run
     identity, or the weights' content digest when there is no run to name them.
@@ -168,6 +173,8 @@ def infer_variant_payload(
     payload: dict[str, object] = {"params": dict(params_identity), _MODEL: model_id}
     if media:
         payload["media"] = media
+    if camera:
+        payload["camera"] = camera
     return payload
 
 
@@ -395,3 +402,13 @@ def recorded_media(sidecar: VariantSidecar) -> str:
     """
     media = sidecar.params.get("media", "")
     return media if isinstance(media, str) else ""
+
+
+def recorded_camera(sidecar: VariantSidecar) -> str:
+    """Return the camera that a variant's payload names, or ``""``.
+
+    A tracker's or an inference op's payload contains its ``camera`` term when
+    the run named a camera, and none when it read each entry's only camera.
+    """
+    camera = sidecar.params.get("camera", "")
+    return camera if isinstance(camera, str) else ""

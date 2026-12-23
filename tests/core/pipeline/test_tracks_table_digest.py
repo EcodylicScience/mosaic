@@ -126,6 +126,7 @@ def _measure_in_place(ds: Dataset, sequence: str, run_id: str = TRACKER) -> None
         carries_tracklets=None,
         consumed_source_roots=("media_raw",),
         consumed_composition="media-1",
+        camera="",
     )
 
 
@@ -316,6 +317,7 @@ def test_a_row_written_over_an_unreadable_table_records_no_digest(
         std_format="mosaic_v1",
         n_rows=0,
         carries_tracklets=None,
+        camera="",
     )
 
     assert _recorded_digest(scenario_dataset, "seq_a") == ""

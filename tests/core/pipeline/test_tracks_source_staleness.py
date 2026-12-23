@@ -476,6 +476,7 @@ class TestTheFirstFrameATableWasNumberedFrom:
             consumed_source_roots=("tracks_raw",),
             first_frame=first_frame,
             carries_tracklets=None,
+            camera="",
         )
         return tracks_compositions(ds, (VARIANT,))[("", "seq_a")]
 
@@ -2498,6 +2499,7 @@ def _write_row(
         media_composition=media,
         first_frame=first_frame,
         carries_tracklets=None,
+        camera="",
     )
 
 

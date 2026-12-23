@@ -451,6 +451,70 @@ def test_setting_media_moves_the_run_and_its_tracks_variant(
     assert identity(media=OTHER_VARIANT) != derived
 
 
+@pytest.mark.parametrize("kind", sorted(CONSUMERS))
+@pytest.mark.parametrize(
+    ("values", "terms"),
+    [
+        ({}, {}),
+        ({"camera": "c1"}, {"camera": "c1"}),
+        ({"media": VARIANT}, {"media": VARIANT}),
+        (
+            {"media": VARIANT, "camera": "c1"},
+            {"media": VARIANT, "camera": "c1"},
+        ),
+    ],
+    ids=["neither", "camera", "media", "both"],
+)
+def test_camera_reaches_identity_only_when_set(
+    kind: str, values: dict[str, JsonValue], terms: dict[str, str]
+) -> None:
+    """An empty ``camera`` adds no term, and it joins ``media`` when both are set."""
+    assert media_identity_terms(_params(kind, **values)) == terms
+
+
+@pytest.mark.parametrize("kind", sorted(CONSUMERS))
+def test_camera_is_left_out_of_the_hashed_params(kind: str) -> None:
+    """``identity_dump`` omits the ``camera`` key, set or not."""
+    assert "camera" not in _params(kind, camera="c1").identity_dump()
+
+
+@pytest.mark.parametrize("kind", sorted(CONSUMERS))
+@pytest.mark.parametrize(
+    "camera", ["a/b", "a\\b", "a\0b"], ids=["slash", "back", "nul"]
+)
+def test_a_camera_that_is_not_one_path_component_is_refused(
+    kind: str, camera: str
+) -> None:
+    with pytest.raises(ValidationError, match="camera"):
+        _ = _params(kind, camera=camera)
+
+
+@pytest.mark.parametrize("kind", sorted(CONSUMERS))
+def test_setting_camera_moves_the_run_and_its_tracks_variant(
+    kind: str, tmp_path: Path
+) -> None:
+    """Two cameras give two runs and two tracks variants, and none is the unset one."""
+    dataset = make_dataset(tmp_path / "planned")
+    op = OPS[kind]
+    stated: dict[str, JsonValue] = (
+        {"imgsz": 640} if "imgsz" in op.Params.model_fields else {}
+    )
+
+    def identity(**values: JsonValue) -> OpIdentity:
+        return op().plan_identity(
+            dataset, _params(kind, **stated, **values), ResolvedScope()
+        )
+
+    unset = identity()
+    first = identity(camera="c1")
+    second = identity(camera="c2")
+
+    assert first.run_id != unset.run_id
+    assert first.tracks_variant != unset.tracks_variant
+    assert first != second
+    assert identity(camera="c1", media=VARIANT) != identity(media=VARIANT)
+
+
 # --- recipes ------------------------------------------------------------------
 
 _PREPROCESS_STEP: dict[str, JsonValue] = {

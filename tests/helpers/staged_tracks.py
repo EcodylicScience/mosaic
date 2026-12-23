@@ -67,5 +67,6 @@ def staged_track_table(
             table_digest=values_digest(staged),
             output_digest=staged_file_digest(staged),
             source_md5=str(value),
+            camera="",
         ),
     )

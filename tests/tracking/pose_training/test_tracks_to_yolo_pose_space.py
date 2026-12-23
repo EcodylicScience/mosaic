@@ -45,6 +45,7 @@ def _dataset_with_table(tmp_path: Path, std_format: str) -> Dataset:
         std_format=std_format,
         n_rows=len(table),
         carries_tracklets=None,
+        camera="",
     )
     return ds
 

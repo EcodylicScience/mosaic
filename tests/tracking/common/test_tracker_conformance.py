@@ -35,7 +35,7 @@ from mosaic.core.pipeline.dataset_indexes import reconcilable_index
 from mosaic.core.pipeline.markers import PhaseName, read_phase_marker
 from mosaic.core.pipeline.media_input import MediaInputParams
 from mosaic.core.pipeline.ops import OPS, run_op
-from mosaic.core.params import Params
+from mosaic.core.params import IDENTITY_TERM, Params
 from mosaic.core.pipeline.rows_file import VariantParams
 from mosaic.core.pipeline.run import AllEntriesFailed
 from mosaic.core.pipeline.run_log import read_run, run_log_dir
@@ -149,6 +149,27 @@ def test_its_params_take_the_media_parameter(kind: str) -> None:
     that names one for that op fails validation.
     """
     assert issubclass(OPS[kind].Params, MediaInputParams)
+
+
+@pytest.mark.parametrize(
+    "kind",
+    sorted(
+        key
+        for key, root in TRACKING_ROOTS.items()
+        if root.retention in {"tracker", "inference"}
+    ),
+)
+def test_its_params_declare_camera_as_they_declare_media(kind: str) -> None:
+    """``camera`` is an unset-by-default identity term, exactly as ``media`` is.
+
+    Both come from ``MediaInputParams``, so an op that declares ``media`` and no
+    ``camera`` could not name the camera that it reads.
+    """
+    fields = OPS[kind].Params.model_fields
+    camera, media = fields["camera"], fields["media"]
+    assert camera.default == media.default == ""
+    assert IDENTITY_TERM in camera.metadata
+    assert IDENTITY_TERM in media.metadata
 
 
 @pytest.mark.parametrize("kind", TRACKERS)

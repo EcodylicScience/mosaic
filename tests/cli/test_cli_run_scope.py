@@ -112,6 +112,7 @@ def scoped(tmp_path: Path) -> Dataset:
             n_rows=len(frame),
             consumed_source_roots=("tracks_raw",),
             carries_tracklets=None,
+            camera="",
         )
     return dataset
 

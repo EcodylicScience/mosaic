@@ -49,6 +49,7 @@ from mosaic.core.pipeline.tracks_identity import (
     write_tracks_variant,
 )
 from mosaic.core.pipeline.tracks_index import (
+    read_camera,
     read_carries_tracklets,
     read_first_frame,
     tracks_index_path,
@@ -369,6 +370,7 @@ class AssignArenasOp(Op[AssignArenasParams]):
                     first_frame=built_from.first_frame,
                     consumed_composition=built_from.consumed_composition,
                     carries_tracklets=read_carries_tracklets(row),
+                    camera=read_camera(row),
                     output_digest=written_digest,
                 )
                 if any(report.dropped.values()):

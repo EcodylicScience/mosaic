@@ -142,6 +142,7 @@ def _dataset_recording(
         std_format=std_format,
         n_rows=5,
         carries_tracklets=None,
+        camera="",
     )
     return ds
 
@@ -222,6 +223,7 @@ def _add_pixel_variant(ds: Dataset) -> str:
         std_format="mosaic_v1",
         n_rows=5,
         carries_tracklets=None,
+        camera="",
     )
     return run_id
 
@@ -329,6 +331,7 @@ def test_the_overlay_judges_a_pinned_world_variant(tmp_path: Path) -> None:
         std_format="mosaic_world_v1",
         n_rows=5,
         carries_tracklets=None,
+        camera="",
     )
     _ = build_overlay(ds, "", "seq", {}, tracks_run_id="convert-x.0.1-aaaaaaaaaa")
     with pytest.raises(ValueError, match="projection"):

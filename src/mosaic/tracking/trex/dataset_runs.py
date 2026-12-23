@@ -344,6 +344,7 @@ def bridge_npz_to_tracks(
     conversion: PvHeader | None,
     overwrite: bool,
     recorded_row: RecordedRow | None,
+    camera: str,
 ) -> BridgeCounts | None:
     """Merge per-individual TREx NPZ into ``tracks/<variant>/<group>__<seq>.parquet``.
 
@@ -363,7 +364,8 @@ def bridge_npz_to_tracks(
     instead of the single rate TREx took from the first of them, and a media
     variant's table is mapped into source space. *recorded_row* decides
     whether a published table is reused
-    (:func:`~mosaic.tracking.common.bridge.reusable_tracks_table`).
+    (:func:`~mosaic.tracking.common.bridge.reusable_tracks_table`). *camera* is the
+    camera that the run's params name, or ``""``, which the row records.
 
     *consumed_media* are the media files that the table derives from, and
     *conversion* is the header of the ``.pv`` that TREx tracked
@@ -431,6 +433,7 @@ def bridge_npz_to_tracks(
         axis=axis,
         frames_read=None if conversion is None else conversion.frames,
         carries_tracklets=True,
+        camera=camera,
         known_tail_loss=None if conversion is None else _known_tail_loss(conversion),
     )
 
@@ -482,6 +485,7 @@ def _republish_entry(
     *,
     track_hash: str,
     axis: EntryAxis,
+    camera: str,
 ) -> BridgeCounts | None:
     """Rebuild one entry's tracks table from TRex's existing per-individual NPZ.
 
@@ -525,6 +529,7 @@ def _republish_entry(
         conversion=_recorded_conversion(job.ds, work_dir),
         overwrite=True,
         recorded_row=job.recorded_row,
+        camera=camera,
     )
 
 
@@ -914,7 +919,12 @@ def run_trex(
     scope_entries = scope.op_entries if scope is not None else None
     # Before the mint, so a run refused for its media records no variant.
     work_items = resolve_work_items(
-        ds, scope_entries, kind=TREX_KIND, media=params.media
+        ds,
+        scope_entries,
+        kind=TREX_KIND,
+        media=params.media,
+        camera=params.camera,
+        scoped=scope_entries is not None,
     )
 
     # Settings that define the tracking result -> the content hash.
@@ -990,7 +1000,10 @@ def run_trex(
                 job.ctx,
                 item.key,
                 lambda: _republish_entry(
-                    job, track_hash=phase_hashes["track"], axis=axis
+                    job,
+                    track_hash=phase_hashes["track"],
+                    axis=axis,
+                    camera=params.camera,
                 ),
                 kind=TREX_KIND,
                 republish=True,
@@ -1231,6 +1244,7 @@ def run_trex(
             media_composition=item.source_uid if joined else "",
             n_source_videos=item.n_sources,
             media=item.media,
+            camera=params.camera,
         )
 
         if params.convert_to_tracks:
@@ -1253,6 +1267,7 @@ def run_trex(
                     conversion=_recorded_conversion(job.ds, work_dir),
                     overwrite=job.overwrite or recomputed,
                     recorded_row=job.recorded_row,
+                    camera=params.camera,
                 ),
                 kind=TREX_KIND,
                 hold=job.hold,

@@ -838,9 +838,13 @@ are in `graph/AGENTS.md`.
   through `write_tracks_rows`, without converting them. `index_labels_variant` does the
   same for `labels/<kind>/<run_id>/` through `write_labels_rows`, the batch writer of
   the labels index (`LabelsRowDraft`, one kind per batch).
-- One row per `(run_id, group, sequence)`, with no camera column. An absent index reads
-  as an empty frame with the full schema. An older schema is widened in memory inside
-  the write lock (`adopt_legacy_columns`), and a read leaves the file as it is
+- One row per `(run_id, group, sequence)`. The `camera` cell is outside that key and
+  outside every composition, so two rows that differ only in it are one key. A commit
+  names a row's entry with its camera only in a family whose `dedup_keys` hold
+  `camera` (`cell_entry`, `RowFamily.camera_in_dedup_keys`), so this cell widens no
+  entry here or in a tracker's run index. An absent index reads as an empty frame with
+  the full schema. An older schema is widened in memory inside the write lock
+  (`adopt_legacy_columns`), and a read leaves the file as it is
   (`tests/core/pipeline/test_tracks_index.py`).
 - `select_variant_rows` is the only resolver. An unlabeled row (`run_id` empty) loses
   to a labeled one, and two recipes for one entry raise. The caller answers with
@@ -886,6 +890,13 @@ are in `graph/AGENTS.md`.
   `read_carries_tracklets` of its source row, and never passes `None` or a constant
   (`resample-tracks`, `assign-arenas`, `upgrade_trex_tables`). `assign-identities`
   relabels by identity and writes `True`.
+- `write_tracks_row`, `TracksRowDraft` and `publish_tracks_table` require
+  `camera`, so no producer leaves the cell out. A tracker and an `infer-*` op
+  pass `params.camera`, the camera that the variant's record owns
+  (`recorded_camera`, which `index_tracks_variant` writes). An op that derives a
+  variant copies `read_camera` of its source row, and a conversion writes `""`. A blank
+  cell is unknown and never a camera of its own
+  (`tests/tracking/common/test_camera_cells.py`).
 - `frame_axis_verdict` is the one rule separating a frame-axis mismatch from a known
   tail shortfall. The `backfill_*` passes behind `mosaic measure-tracks` document their
   rules in their docstrings. The lock discipline of the three cell passes is in

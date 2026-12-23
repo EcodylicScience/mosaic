@@ -1,9 +1,13 @@
-"""Declare the ``media`` parameter that every consumer of media shares.
+"""Declare the ``media`` and ``camera`` parameters that every consumer of media shares.
 
 A tracker or an inference op reads an entry's original recording from
 ``media_raw`` unless ``media`` names a media variant, the run identifier of a
 ``preprocess`` run. Then it reads that derived video instead, and its tracks are
 mapped back into the entry's own pixels and frames.
+
+An entry that holds several cameras is read at one of them, the camera that
+``camera`` names. With ``camera`` empty a run reads an entry's only camera and
+fails an entry of several alone (:mod:`mosaic.core.pipeline.entry_cameras`).
 
 A variant is already cut to a frame range by its ``trim`` and ``decimate`` steps,
 while every frame number that a user types on a consumer is a source frame. A tool
@@ -16,10 +20,11 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Annotated, ClassVar, Self
 
-from pydantic import model_validator
+from pydantic import field_validator, model_validator
 
-from mosaic.core.params import IDENTITY_TERM, Declared, Params, has_fields
+from mosaic.core.entry import validate_entry_name
 from mosaic.core.narrowing import is_str_mapping
+from mosaic.core.params import IDENTITY_TERM, Declared, Params, has_fields
 from mosaic.core.pipeline.op_identity import parse_op_run_id
 from mosaic.core.pipeline.preprocess_layout import PREPROCESS_KIND
 
@@ -32,21 +37,35 @@ _MEDIA_DESCRIPTION = (
     "recording from media_raw. A frame window cannot be combined with it. The "
     "variant's trim and decimate steps set the range."
 )
+_CAMERA_DESCRIPTION = (
+    "The camera to read of each entry, as the media index's camera cell names it: "
+    "a recorder's serial, a capture of the entry pattern, or an assigned name. "
+    "Empty reads an entry's only camera, whatever its name, and fails an entry of "
+    "several cameras alone, naming them. A named camera fails alone each entry "
+    "that the run's scope names and that lacks it, and an unscoped run leaves "
+    "such entries out. The camera is part of the run's name, so two cameras are "
+    "two runs and two tracks variants."
+)
 
 
 class MediaInputParams(Params):
-    """Declare ``media`` for every op that reads an entry's media, as a mixin.
+    """Declare ``media`` and ``camera`` for every op that reads an entry's media.
 
-    ``media`` is ``IDENTITY_TERM``, and ``identity_dump()`` omits it. Each consumer
-    adds :func:`media_identity_terms` to the payload that it mints from. The term
-    is absent when ``media`` is empty. Every identifier minted before the field
-    existed is unchanged.
+    ``media`` and ``camera`` are ``IDENTITY_TERM``, and ``identity_dump()`` omits
+    them. Each consumer adds :func:`media_identity_terms` to the payload that it
+    mints from. A term is absent when its field is empty. Every identifier minted
+    before the fields existed is unchanged.
 
     A subclass declares the fields and tool settings that select frames, and the
     op kind that a refusal names.
     """
 
     media: Annotated[str, IDENTITY_TERM, Declared(_MEDIA_DESCRIPTION)] = ""
+    camera: Annotated[
+        str,
+        IDENTITY_TERM,
+        Declared(_CAMERA_DESCRIPTION, descriptive_name="Camera name"),
+    ] = ""
 
     window_fields: ClassVar[tuple[str, ...]] = ()
     """The fields that select the frames that the op reads."""
@@ -103,6 +122,12 @@ class MediaInputParams(Params):
             )
         return tuple(named)
 
+    @field_validator("camera", check_fields=False)
+    @classmethod
+    def _camera_is_one_path_component(cls, value: str) -> str:
+        """Refuse a camera that is not one path component, as an entry name is."""
+        return validate_entry_name(value, "camera")
+
     @model_validator(mode="after")
     def _refuse_a_frame_window_on_derived_media(self) -> Self:
         """Refuse a frame window (:attr:`frame_window`) when ``media`` names a variant.
@@ -137,13 +162,19 @@ class MediaInputParams(Params):
 
 
 def media_identity_terms(params: MediaInputParams) -> dict[str, str]:
-    """Return the identity term that ``media`` contributes to a consumer's run id.
+    """Return the identity terms that ``media`` and ``camera`` contribute to a run id.
 
     Args:
         params: A consumer's parameters.
 
     Returns:
-        ``{"media": params.media}`` when a variant is named, and an empty dict
-        when ``media`` is empty.
+        ``{"media": params.media}`` when a variant is named, and
+        ``{"camera": params.camera}`` when a camera is. An empty field adds no
+        term, so an empty dict when neither is set.
     """
-    return {"media": params.media} if params.media else {}
+    terms: dict[str, str] = {}
+    if params.media:
+        terms["media"] = params.media
+    if params.camera:
+        terms["camera"] = params.camera
+    return terms

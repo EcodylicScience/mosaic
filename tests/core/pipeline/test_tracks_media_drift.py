@@ -61,6 +61,7 @@ def _write_row(
         producer_run_id="infer-pose.0.1-aaaaaaaaaa" if bridged else "",
         records_media=bridged,
         carries_tracklets=None,
+        camera="",
     )
 
 

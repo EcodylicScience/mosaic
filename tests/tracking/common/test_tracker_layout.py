@@ -183,6 +183,7 @@ def test_litpose_leaves_this_shape(
         "n_ids",
         "consumed_media_composition",
         "media",
+        "camera",
         "output_digest",
         "model_id",
         "model_type",
@@ -272,6 +273,7 @@ def test_sleap_leaves_this_shape(
         "n_ids",
         "consumed_media_composition",
         "media",
+        "camera",
         "output_digest",
         "model_id",
         "model_type",
@@ -374,6 +376,7 @@ def test_trex_leaves_this_shape(ds: Dataset, fake_trex: FakeTrex) -> None:
         "n_ids",
         "consumed_media_composition",
         "media",
+        "camera",
         "output_digest",
         "pv_path",
         # What the run consumed, which video_abs_path cannot say for a session

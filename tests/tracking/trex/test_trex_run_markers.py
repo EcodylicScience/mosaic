@@ -488,6 +488,7 @@ def test_a_forced_recompute_refreshes_the_tracks_parquet(
         conversion: object,
         overwrite: bool,
         recorded_row: object,
+        camera: str,
     ) -> BridgeCounts | None:
         written.append(Path(f"{group}__{sequence}"))
         assert overwrite is True, "a recomputed entry must overwrite its parquet"
@@ -495,6 +496,7 @@ def test_a_forced_recompute_refreshes_the_tracks_parquet(
         # that produced it, minted once for the whole run rather than per entry.
         assert tracks_variant.startswith("trex.")
         assert producer_run_id.startswith("trex.")
+        assert camera == ""
         return BridgeCounts(n_rows=1, n_ids=1)
 
     dr.run_trex(
@@ -553,10 +555,12 @@ def test_the_reuse_path_reports_the_video_that_produced_the_data(
 # --- one working directory, one work item ----------------------------------
 
 
-def test_two_cameras_produce_one_work_item(ds: Dataset, trex: FakeTrex) -> None:
-    """Both cameras of a sequence resolve to one seq_dir.
+def test_a_named_camera_of_two_produces_one_work_item(
+    ds: Dataset, trex: FakeTrex
+) -> None:
+    """The camera that the params name resolves to one seq_dir.
 
-    Left alone, the second work item would see the first's source, call it a
+    Left alone, a second work item would see the first's source, call it a
     change, recompute over the first's outputs, replace its index row -- and do
     it again on every run.
     """
@@ -567,13 +571,10 @@ def test_two_cameras_produce_one_work_item(ds: Dataset, trex: FakeTrex) -> None:
             MediaClip(sequence="vid1", filename="vid2.mp4", camera="cam1"),
         ],
     )
+    params = TrexParams(detect_type="background_subtraction", camera="cam1")
 
-    dr.run_trex(
-        ds, TrexParams(detect_type="background_subtraction"), scope_over(("", "vid1"))
-    )
-    dr.run_trex(
-        ds, TrexParams(detect_type="background_subtraction"), scope_over(("", "vid1"))
-    )
+    dr.run_trex(ds, params, scope_over(("", "vid1")))
+    dr.run_trex(ds, params, scope_over(("", "vid1")))
 
     assert len(trex.converted) == 1
     assert len(index_rows(ds)) == 1

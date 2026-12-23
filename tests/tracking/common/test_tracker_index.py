@@ -153,6 +153,7 @@ def test_an_absent_root_lists_empty_but_typed(ds: Dataset) -> None:
         "n_ids",
         "consumed_media_composition",
         "media",
+        "camera",
         "output_digest",
         "model_id",
         "model_type",
@@ -163,6 +164,50 @@ def test_an_absent_root_lists_empty_but_typed(ds: Dataset) -> None:
         "tensorrt_version",
         "gpu_name",
     ]
+
+
+# --- the camera cell --------------------------------------------------------
+
+
+def test_the_camera_cell_follows_the_media_cell_and_defaults_blank() -> None:
+    fields = TrackerRunRowBase.__dataclass_fields__
+    names = list(fields)
+
+    assert names[names.index("media") + 1] == "camera"
+    assert fields["camera"].default == ""
+    for row_cls in (TRexIndexRow, SleapIndexRow, LitposeIndexRow):
+        assert "camera" in row_cls.__dataclass_fields__
+
+
+def test_a_run_row_written_before_the_camera_cell_reads_blank(ds: Dataset) -> None:
+    path = tracker_index_path(ds, "sleap")
+    _legacy_index(path, "n_ids")
+    before = path.read_bytes()
+
+    listed = list_tracker_runs(ds, "sleap", SleapIndexRow)
+
+    assert listed.iloc[0]["camera"] == ""
+    assert path.read_bytes() == before
+
+
+def test_a_run_row_records_the_camera_it_is_given(ds: Dataset) -> None:
+    path = tracker_index_path(ds, "sleap")
+
+    tracker_index(path, SleapIndexRow).append(
+        [
+            SleapIndexRow(
+                run_id="run-b",
+                group="",
+                sequence="vid2",
+                abs_path=Path("_tracking/sleap/run-b/vid2"),
+                video_abs_path="media_raw/vid2.mp4",
+                params_hash="def456",
+                camera="cam1",
+            )
+        ]
+    )
+
+    assert list(list_tracker_runs(ds, "sleap", SleapIndexRow)["camera"]) == ["cam1"]
 
 
 # --- the unmatched-vector count --------------------------------------------

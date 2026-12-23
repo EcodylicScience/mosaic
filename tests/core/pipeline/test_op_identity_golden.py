@@ -185,6 +185,9 @@ def _media_op_params(kind: str, /, **values: object) -> MediaInputParams:
     return params
 
 
+CAMERA = "c1"
+"""The camera that every ``*-camera`` case reads, as a media index's camera cell."""
+
 MEDIA_VARIANT = "preprocess.0.1-aaaaaaaaaa"
 """The media variant that every ``*-media`` case reads.
 
@@ -655,6 +658,16 @@ def _infer_variant() -> str:
     )
 
 
+def _infer_variant_on_camera() -> str:
+    return tracks_run_id(
+        "infer-points",
+        "0.1",
+        infer_variant_payload(
+            {"conf": 0.5}, "train-points.0.1-aaaaaaaaaa", camera=CAMERA
+        ),
+    )
+
+
 def _infer_variant_on_media() -> str:
     return tracks_run_id(
         "infer-points",
@@ -723,7 +736,7 @@ def _assign_arenas_variant() -> str:
     )
 
 
-def _trex_run_id_settings(media: str = "") -> str:
+def _trex_run_id_settings(media: str = "", camera: str = "") -> str:
     """The identifier ``trex_settings``' *key set* mints, pinned.
 
     Nothing else pins it. The ``trex/*`` op cases come from ``TrexParams``, and
@@ -733,7 +746,7 @@ def _trex_run_id_settings(media: str = "") -> str:
     """
     from mosaic.tracking.trex.dataset_runs import trex_run_id
 
-    return trex_run_id(_trex_settings(media))
+    return trex_run_id(_trex_settings(media, camera))
 
 
 def _trex_conversion_run_id() -> str:
@@ -749,7 +762,7 @@ def _trex_conversion_run_id() -> str:
     return conversion_run_id(phase_settings(_trex_settings(), "convert"))
 
 
-def _trex_settings(media: str = "") -> dict[str, object]:
+def _trex_settings(media: str = "", camera: str = "") -> dict[str, object]:
     """The settings ``trex_settings`` builds from a fully stated ``TrexParams``.
 
     Every field is set explicitly rather than relying on defaults, because a
@@ -778,6 +791,7 @@ def _trex_settings(media: str = "") -> dict[str, object]:
         detect_keypoint_count=7,
         track_extra_settings=None,
         media=media,
+        camera=camera,
     )
     return trex_settings(
         params,
@@ -812,7 +826,7 @@ def _litpose_variant() -> str:
     )
 
 
-def _sleap_run_id_settings(media: str = "") -> str:
+def _sleap_run_id_settings(media: str = "", camera: str = "") -> str:
     """The identifier ``sleap_settings``' *key set* mints, pinned.
 
     The SLEAP counterpart of :func:`_trex_run_id_settings`, and it exists for the
@@ -845,6 +859,7 @@ def _sleap_run_id_settings(media: str = "") -> str:
         analysis_range=None,
         sleap_extra_settings=None,
         media=media,
+        camera=camera,
     )
     return sleap_run_id(sleap_settings(params, model_id="0123456789abcdef"))
 
@@ -877,7 +892,7 @@ def _sleap_run_id_settings_embedding() -> str:
     return sleap_run_id(sleap_settings(params, model_id="0123456789abcdef"))
 
 
-def _litpose_run_id_settings(media: str = "") -> str:
+def _litpose_run_id_settings(media: str = "", camera: str = "") -> str:
     """The identifier ``litpose_settings``' *key set* mints, pinned.
 
     The Lightning Pose counterpart of :func:`_trex_run_id_settings`. Its settings
@@ -888,7 +903,10 @@ def _litpose_run_id_settings(media: str = "") -> str:
     from mosaic.tracking.litpose.params import LitposeParams
 
     params = LitposeParams(
-        model_path="models/litpose_model", litpose_overrides=None, media=media
+        model_path="models/litpose_model",
+        litpose_overrides=None,
+        media=media,
+        camera=camera,
     )
     return litpose_run_id(litpose_settings(params, model_id="0123456789abcdef"))
 
@@ -1112,6 +1130,16 @@ def _infer_run_id() -> str:
     )
 
 
+def _infer_run_id_on_camera() -> str:
+    return infer_run_id(
+        "infer-points",
+        "0.1",
+        _media_op_params("infer-points", model="m.pt", camera=CAMERA),
+        "train-points.0.1-aaaaaaaaaa",
+        640,
+    )
+
+
 def _infer_run_id_on_media(kind: str, version: str, model_id: str) -> Callable[[], str]:
     """Return the identifier that inference op *kind* at *version* mints over a variant.
 
@@ -1279,7 +1307,7 @@ def _frames_run_id_exclude_uniform() -> str:
     return _frames_run_id_exclude("uniform")
 
 
-def _ultralytics_settings_case(media: str = "") -> dict[str, object]:
+def _ultralytics_settings_case(media: str = "", camera: str = "") -> dict[str, object]:
     """The one settings dict both Ultralytics golden cases are built from.
 
     Shared rather than spelled twice, so the run-identifier case and the tracks
@@ -1310,6 +1338,7 @@ def _ultralytics_settings_case(media: str = "") -> dict[str, object]:
         end_frame=None,
         frame_step=1,
         media=media,
+        camera=camera,
     )
     return ultralytics_settings(
         params,
@@ -1321,11 +1350,11 @@ def _ultralytics_settings_case(media: str = "") -> dict[str, object]:
     )
 
 
-def _ultralytics_run_id_settings(media: str = "") -> str:
+def _ultralytics_run_id_settings(media: str = "", camera: str = "") -> str:
     """The identifier ``ultralytics_settings``' *key set* mints, pinned."""
     from mosaic.tracking.ultralytics_track.dataset_runs import ultralytics_run_id
 
-    return ultralytics_run_id(_ultralytics_settings_case(media))
+    return ultralytics_run_id(_ultralytics_settings_case(media, camera))
 
 
 def _ultralytics_variant() -> str:
@@ -1584,6 +1613,14 @@ FUNCTION_CASES: dict[str, Callable[[], str]] = {
     "preprocess/labeled-rate": _preprocess_labeled_rate,
     "preprocess/h264": _preprocess_h264,
     "tracks/infer-variant-media": _infer_variant_on_media,
+    "tracks/infer-variant-camera": _infer_variant_on_camera,
+    "trex/run-id-settings-camera": lambda: _trex_run_id_settings(camera=CAMERA),
+    "sleap/run-id-settings-camera": lambda: _sleap_run_id_settings(camera=CAMERA),
+    "litpose/run-id-settings-camera": lambda: _litpose_run_id_settings(camera=CAMERA),
+    "ultralytics/run-id-settings-camera": lambda: _ultralytics_run_id_settings(
+        camera=CAMERA
+    ),
+    "infer-points/run-id-camera": _infer_run_id_on_camera,
     "trex/run-id-settings-media": lambda: _trex_run_id_settings(MEDIA_VARIANT),
     "sleap/run-id-settings-media": lambda: _sleap_run_id_settings(MEDIA_VARIANT),
     "litpose/run-id-settings-media": lambda: _litpose_run_id_settings(MEDIA_VARIANT),
@@ -1623,6 +1660,24 @@ def _all_digests() -> dict[str, str]:
     for case_id, fn in FUNCTION_CASES.items():
         fresh[case_id] = fn()
     return fresh
+
+
+@pytest.mark.parametrize(
+    ("camera_case", "unset_case"),
+    [
+        ("trex/run-id-settings-camera", "trex/run-id-settings"),
+        ("sleap/run-id-settings-camera", "sleap/run-id-settings"),
+        ("litpose/run-id-settings-camera", "litpose/run-id-settings"),
+        ("ultralytics/run-id-settings-camera", "ultralytics/run-id-settings"),
+        ("infer-points/run-id-camera", "infer-points/run-id"),
+        ("tracks/infer-variant-camera", "tracks/infer-variant"),
+    ],
+)
+def test_naming_a_camera_moves_the_identifier_beside_the_unset_case(
+    camera_case: str, unset_case: str
+) -> None:
+    """The unset case keeps its line, and the camera is a term that moves a new one."""
+    assert FUNCTION_CASES[camera_case]() != FUNCTION_CASES[unset_case]()
 
 
 def test_case_ids_are_unique() -> None:

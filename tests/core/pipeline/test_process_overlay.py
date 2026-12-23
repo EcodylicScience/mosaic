@@ -417,6 +417,7 @@ def _write_tracks_row(ds: Dataset, group: str, sequence: str) -> None:
         std_format="mosaic_v1",
         n_rows=3,
         carries_tracklets=None,
+        camera="",
     )
 
 

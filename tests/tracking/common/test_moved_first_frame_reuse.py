@@ -85,6 +85,7 @@ def _trex(
         conversion=None,
         overwrite=overwrite,
         recorded_row=recorded,
+        camera="",
     )
 
 
@@ -110,6 +111,7 @@ def _sleap(
         axis=axis,
         recorded_row=recorded,
         carries_tracklets=True,
+        camera="",
     )
 
 
@@ -134,6 +136,7 @@ def _litpose(
         overwrite=overwrite,
         axis=axis,
         recorded_row=recorded,
+        camera="",
     )
 
 
@@ -163,6 +166,7 @@ def _ultralytics(
         axis=axis,
         frames_read=None,
         recorded_row=recorded,
+        camera="",
     )
 
 
@@ -307,6 +311,7 @@ def _sleap_embedding(
         recorded_row=recorded,
         carries_tracklets=True,
         readback=readback,
+        camera="",
     )
 
 

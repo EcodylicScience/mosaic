@@ -194,6 +194,28 @@ def test_the_variant_of_a_conversion_is_refused_and_the_tree_is_left_alone(
     assert_tree_unchanged(source.base_dir, before)
 
 
+def test_a_variant_indexed_over_tables_on_disk_keeps_the_camera_its_record_names(
+    indexed: Indexed,
+) -> None:
+    record = indexed.root / "params.json"
+    payload = json.loads(record.read_text(encoding="utf-8"))
+    payload["params"]["camera"] = "cam1"
+    _ = record.write_text(json.dumps(payload), encoding="utf-8")
+
+    written = indexed.index()
+
+    assert written == len(CONVERTED_ENTRIES)
+    assert set(indexed.rows()["camera"]) == {"cam1"}
+
+
+def test_a_variant_whose_record_names_no_camera_is_indexed_blank(
+    indexed: Indexed,
+) -> None:
+    _ = indexed.index()
+
+    assert set(indexed.rows()["camera"]) == {""}
+
+
 def test_a_staged_table_and_a_stray_file_are_not_indexed(indexed: Indexed) -> None:
     _ = shutil.copy2(
         indexed.root / "g__a.parquet", indexed.root / ".stage-g__c.parquet"

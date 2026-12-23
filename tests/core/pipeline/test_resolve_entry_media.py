@@ -14,7 +14,7 @@ import pytest
 from mosaic_media import MediaProbeError
 
 from mosaic.core.dataset import Dataset, ResolvedScopeEntry
-from mosaic.core.pipeline.consumed_camera import resolve_entry_media
+from mosaic.core.pipeline.entry_cameras import resolve_entry_media
 
 from tests.helpers import MediaClip, count_index_reads, make_dataset, write_media_index
 

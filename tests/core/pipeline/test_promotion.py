@@ -303,6 +303,7 @@ def _prior_derivative(ds: Dataset) -> Path:
         std_format="trex_v1",
         n_rows=2,
         carries_tracklets=None,
+        camera="",
     )
     return table
 

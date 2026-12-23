@@ -5,20 +5,21 @@ resolve to" -- routing an analysis-required entry to its constant-rate derivativ
 rather than the defective original. What every tracker then does with that answer
 is identical, and was written three times.
 
-Two collapses happen here, and both are load-bearing rather than tidy-up:
+Two things happen here, and both are load-bearing rather than tidy-up:
 
 * **Several videos under one entry** stay on one work item, which covers them
   all. A recorder that chops a session into clips leaves a boundary that is a
   filesystem artifact, not an event. A tool that opens one file is handed the
   clips' join (:mod:`mosaic.core.pipeline.joined_export`), and mosaic's runner
   reads the clips themselves in order, on the same frame axis.
-* **Several cameras under one entry** collapse onto one work item. The working
-  directory is keyed on ``(group, sequence)`` with no camera, so a multi-camera
-  sequence's entries all resolve to one directory. Left as several, the second
-  entry would see the first's source, call it a change, recompute over the first's
-  outputs and replace its index row -- on every run, forever. The rule is
-  :func:`~mosaic.core.pipeline.consumed_camera.one_camera_per_entry`, which the
-  ``infer-*`` ops apply as well.
+* **Several cameras under one entry** are read at one camera, the camera that the
+  run's ``camera`` parameter names. The working directory is keyed on
+  ``(group, sequence)`` with no camera, and the run's id names the camera, so two
+  cameras are two runs with two directories. An entry that the run cannot read at
+  one camera fails alone, as a :class:`~mosaic.core.pipeline.entry_cameras.CameraRequired`
+  or a :class:`~mosaic.core.pipeline.entry_cameras.CameraAbsent` failure. The rule is
+  :func:`~mosaic.core.pipeline.entry_cameras.cameras_read`, which the ``infer-*``
+  ops apply as well.
 
 **A media variant replaces the source when the item is built.** Every tracker
 checks reuse against the item's ``source_uid``, read from the item's facts, before
@@ -56,7 +57,11 @@ from mosaic.core.media.imgstore_io import is_imgstore
 from mosaic.core.media.store_division import MediaRowKey, StoreWindow
 from mosaic.core.media.store_rate import store_rate_mismatch
 from mosaic.core.media.uniformity import geometry_mismatch
-from mosaic.core.pipeline.consumed_camera import one_camera_per_entry
+from mosaic.core.pipeline.entry_cameras import (
+    CameraAbsent,
+    CameraRequired,
+    cameras_read,
+)
 from mosaic.core.pipeline.joined_export import (
     entry_source_uid,
     refuse_unidentified_clips,
@@ -82,6 +87,7 @@ __all__ = [
     "UnresolvedEntry",
     "WorkItems",
     "build_work_items",
+    "camera_failures",
     "never_handed_refusal",
     "record_unresolved",
     "refuse_unjoinable",
@@ -311,8 +317,8 @@ class UnresolvedEntry:
     """An entry that a tool cannot be handed, and why.
 
     Its media could not be routed to a file that the tool reads, its media
-    variant could not be read, or its sequence could not be placed on its
-    recording's frame axis.
+    variant could not be read, its sequence could not be placed on its
+    recording's frame axis, or the run could not read one camera of it.
 
     Attributes:
         group: The entry's group.
@@ -320,19 +326,32 @@ class UnresolvedEntry:
         run_entry: The entry as a run's scope names it, by its indexed key. It
             differs from *group* and *sequence* for a nameless entry, which a
             scope labels by its first file's stem.
-        error: The error that routing the media, resolving the variant, or
-            placing the sequence raised.
+        error: The error that routing the media, resolving the variant, placing
+            the sequence or choosing the camera raised.
     """
 
     group: str
     sequence: str
     run_entry: Entry
-    error: MediaVariantMissingError | MediaVariantDriftedError | MediaProbeError
+    error: (
+        MediaVariantMissingError
+        | MediaVariantDriftedError
+        | MediaProbeError
+        | CameraRequired
+        | CameraAbsent
+    )
 
     @property
     def variant_unreadable(self) -> bool:
         """Whether the entry was lost because its media variant could not be read."""
-        return not isinstance(self.error, MediaProbeError)
+        return isinstance(
+            self.error, (MediaVariantMissingError, MediaVariantDriftedError)
+        )
+
+    @property
+    def camera_refused(self) -> bool:
+        """Whether the run could not read one camera of the entry."""
+        return isinstance(self.error, (CameraRequired, CameraAbsent))
 
     @property
     def key(self) -> str:
@@ -344,8 +363,9 @@ def never_handed_refusal(kind: str, run_id: str, lost: Iterable[str]) -> str:
     """Return the refusal for a run of *kind* whose tool was handed no entry it lost.
 
     Each lost entry's media could not be routed, its media variant could not be
-    read, or its sequence could not be placed on its recording's frame axis. The
-    tool did not run for it and wrote no output to keep.
+    read, its sequence could not be placed on its recording's frame axis, or the
+    run could not read one camera of it. The tool did not run for it and wrote no
+    output to keep.
 
     Args:
         kind: The op kind of the run.
@@ -366,8 +386,9 @@ class WorkItems:
     Attributes:
         items: One work item per entry, in scope order.
         failures: The entries whose media cannot be routed, whose media variant
-            is missing or out of date, and whose sequence cannot be placed on its
-            recording's frame axis. They fail alone, and the other entries run.
+            is missing or out of date, whose sequence cannot be placed on its
+            recording's frame axis, and that the run cannot read at one camera.
+            They fail alone, and the other entries run.
         media: The media variant that the items read, or ``""`` for the entry media.
     """
 
@@ -382,9 +403,11 @@ def build_work_items(
     *,
     kind: str,
     media: str = "",
+    camera: str = "",
+    scoped: bool = False,
     unrouted: Mapping[Entry, MediaProbeError] | None = None,
 ) -> WorkItems:
-    """Collapse a resolved media scope into one work item per entry.
+    """Turn a resolved media scope into one work item per entry, read at one camera.
 
     Args:
         ds: The dataset, read for the indexed key that a refusal's command
@@ -395,7 +418,14 @@ def build_work_items(
             machinery.
         media: The media variant that each entry is read from, or ``""`` to read
             the entry media. A variant's file is resolved for the camera that each
-            entry keeps.
+            entry is read at.
+        camera: The ``camera`` parameter of the run, ``""`` when unset. Unset
+            reads an entry's only camera and fails an entry of several with
+            :class:`~mosaic.core.pipeline.entry_cameras.CameraRequired`. Set
+            reads that camera, and fails an entry that lacks it with
+            :class:`~mosaic.core.pipeline.entry_cameras.CameraAbsent` when
+            *scoped*, and leaves the entry out otherwise.
+        scoped: Whether the run's scope names its entries.
         unrouted: The entries that ``Dataset.resolve_media_scope`` left out of
             *scope* because their media cannot be routed, each with its error
             (the ``errors`` argument of that method). Each is returned as a
@@ -403,8 +433,9 @@ def build_work_items(
 
     Returns:
         The work items, each entry whose media cannot be routed, each entry
-        whose variant is missing or out of date, and each entry whose sequence
-        cannot be placed on its recording's frame axis.
+        whose variant is missing or out of date, each entry whose sequence
+        cannot be placed on its recording's frame axis, and each entry that the
+        run cannot read at one camera.
 
     Raises:
         JoinedSourceMismatchError: If an entry has clips that disagree on frame
@@ -422,9 +453,10 @@ def build_work_items(
         ]
     ] = []
 
-    # Reduced first. An entry that is dropped is then not also warned about for
-    # video count, a warning that would describe work this tracker will not do.
-    kept = one_camera_per_entry(kind, scope)
+    # Read at one camera first. An entry that is refused is then not also checked
+    # for its clips, work this tracker will not do.
+    cameras = cameras_read(scope, camera, scoped=scoped)
+    kept = list(cameras.read.values())
     variants = (
         VariantLookup.read(ds, media, [(entry.group, entry.sequence) for entry in kept])
         if media
@@ -487,7 +519,45 @@ def build_work_items(
         for (entry, exc), run_entry in zip(lost, named, strict=True)
     )
     unroutable = unrouted_failures(ds, unrouted or {})
-    return WorkItems(items=tuple(items), failures=(*unroutable, *failures), media=media)
+    refused = camera_failures(ds, scope, cameras.refused)
+    return WorkItems(
+        items=tuple(items), failures=(*unroutable, *refused, *failures), media=media
+    )
+
+
+def camera_failures(
+    ds: Dataset,
+    scope: Iterable[ResolvedScopeEntry],
+    refused: Mapping[str, CameraRequired | CameraAbsent],
+) -> tuple[UnresolvedEntry, ...]:
+    """Return one failure for each entry key in *refused*, in the scope's order.
+
+    Each is named as the other failures of a run are: by the pair that the media
+    scope reports for it, with the indexed pair as the entry that a run's scope
+    names.
+
+    Args:
+        ds: The dataset, read for the indexed key that a run's scope names.
+        scope: What ``Dataset.resolve_media_scope`` returned.
+        refused: ``CamerasRead.refused``, the refusal of each entry key.
+    """
+    firsts: dict[str, ResolvedScopeEntry] = {}
+    for entry in scope:
+        key = make_entry_key(entry.group, entry.sequence)
+        if key in refused:
+            _ = firsts.setdefault(key, entry)
+    named = run_entries(
+        ds, [((entry.group, entry.sequence), entry) for entry in firsts.values()]
+    )
+    return tuple(
+        UnresolvedEntry(
+            group=entry.group,
+            sequence=entry.sequence,
+            run_entry=run_entry,
+            error=refused[key],
+        )
+        for (key, entry), run_entry in zip(firsts.items(), named, strict=True)
+    )
 
 
 def unrouted_failures(
@@ -534,6 +604,8 @@ def record_unresolved(job: JobContext, failures: Iterable[UnresolvedEntry]) -> N
             MediaVariantMissingError,
             MediaVariantDriftedError,
             MediaProbeError,
+            CameraRequired,
+            CameraAbsent,
         ) as exc:
             job.entry_failed(failure.key, exc)
 
@@ -544,6 +616,8 @@ def resolve_work_items(
     *,
     kind: str,
     media: str = "",
+    camera: str = "",
+    scoped: bool = False,
 ) -> WorkItems:
     """Resolve the media of *entries* and return a tracker's work items.
 
@@ -557,6 +631,9 @@ def resolve_work_items(
             for every indexed entry.
         kind: The tracker's kind, as :func:`build_work_items` takes it.
         media: The media variant that each entry is read from, or ``""``.
+        camera: The ``camera`` parameter of the run, ``""`` when unset.
+        scoped: Whether the run's scope names its entries, so that an entry
+            lacking *camera* fails instead of being left out.
 
     Raises:
         FileNotFoundError: If the media index does not exist.
@@ -565,7 +642,15 @@ def resolve_work_items(
     """
     unrouted: dict[Entry, MediaProbeError] = {}
     scope = ds.resolve_media_scope(entries, errors=unrouted)
-    return build_work_items(ds, scope, kind=kind, media=media, unrouted=unrouted)
+    return build_work_items(
+        ds,
+        scope,
+        kind=kind,
+        media=media,
+        camera=camera,
+        scoped=scoped,
+        unrouted=unrouted,
+    )
 
 
 def run_entries(

@@ -105,6 +105,7 @@ from .row_families import (
     PendingFinish,
     apply_records,
     apply_records_finishing,
+    checked_family,
     checked_rows,
     held_rows,
     row_family,
@@ -1348,7 +1349,10 @@ def _without_left_out(
     hold, by the function that decided it the first time, so a row that the commit
     refused is not restored.
     """
-    in_file = held_rows(base)
+    family = checked_family(record for records in generations for record in records)
+    if family is None:
+        return [record for records in generations for record in records]
+    in_file = held_rows(base, family)
     held = set(in_file)
     kept: list[IndexMutation] = []
     for generation in generations:

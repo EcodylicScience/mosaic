@@ -888,6 +888,7 @@ def test_a_row_of_a_conversion_whose_raw_row_is_gone_cannot_be_written_alone(
             carries_tracklets=draft.carries_tracklets,
             source=draft.source,
             consumed_source_roots=draft.consumed_source_roots,
+            camera="",
         )
 
     assert not tracks_index_path(ds).exists()

@@ -29,6 +29,8 @@ from mosaic.core.pipeline.tracks_identity import (
     converter_op,
     infer_variant_payload,
     read_tracks_variant,
+    recorded_camera,
+    recorded_media,
     tracks_run_id,
     tracks_variant_root,
     tracker_variant_payload,
@@ -376,6 +378,58 @@ def test_an_infer_variant_is_the_inference_run_it_came_from() -> None:
     )
 
     assert variant == infer_run_id("infer-points", "0.1", params, model_id, 640)
+
+
+def test_an_infer_variant_adds_the_camera_beside_the_media_only_when_set() -> None:
+    """An empty camera leaves the payload as it was, and a set one is a top-level term."""
+    model_id = "train-points.0.1-aaaaaaaaaa"
+    params = {"conf": 0.5}
+    media = "preprocess.0.1-aaaaaaaaaa"
+
+    assert infer_variant_payload(params, model_id, camera="") == infer_variant_payload(
+        params, model_id
+    )
+    assert infer_variant_payload(params, model_id, camera="c1") == {
+        "params": params,
+        "model": model_id,
+        "camera": "c1",
+    }
+    assert infer_variant_payload(params, model_id, media=media, camera="c1") == {
+        "params": params,
+        "model": model_id,
+        "media": media,
+        "camera": "c1",
+    }
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        pytest.param(
+            tracker_variant_payload({"track_max_individuals": 4}), id="tracker"
+        ),
+        pytest.param(infer_variant_payload({"conf": 0.5}, "model-id"), id="infer"),
+    ],
+)
+def test_the_camera_a_variant_recorded_reads_back_from_its_sidecar(
+    tmp_path: Path, payload: dict[str, object]
+) -> None:
+    """A tracker's payload and an ``infer-*`` payload both hold ``camera`` at the top."""
+    plain = tracks_run_id("trex", "0.1", payload)
+    named = tracks_run_id("trex", "0.1", {**payload, "camera": "c1", "media": "m-1"})
+    _ = write_tracks_variant(tmp_path, plain, "trex", "0.1", payload)
+    _ = write_tracks_variant(
+        tmp_path, named, "trex", "0.1", {**payload, "camera": "c1", "media": "m-1"}
+    )
+    unset = read_tracks_variant(tmp_path, plain)
+    set_ = read_tracks_variant(tmp_path, named)
+
+    assert unset is not None
+    assert set_ is not None
+    assert recorded_camera(unset) == ""
+    assert recorded_camera(set_) == "c1"
+    assert recorded_media(set_) == "m-1"
+    assert named != plain
 
 
 def test_the_convert_payload_wraps_params_under_one_named_key() -> None:

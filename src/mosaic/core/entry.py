@@ -129,9 +129,21 @@ _ENTRY_NAME_FORBIDDEN: tuple[tuple[str, str], ...] = (
     ("\x00", "NUL"),
 )
 
+_SEQUENCE_ADVICE = (
+    "Join the levels with '__' instead, which parse_hierarchy reads by default. "
+    "A joined sequence in the empty group must not spell another entry's group "
+    "and sequence, which share its key."
+)
+
+_ENTRY_NAME_ADVICE: dict[str, str] = {
+    "group": "Join the levels with '_' instead.",
+    "camera": "Name the camera as the media index does, without a separator.",
+}
+"""What a refusal advises, by field. Any other field is read as a sequence."""
+
 
 def validate_entry_name(value: str, field: str) -> str:
-    """Reject a ``group``/``sequence`` that cannot be one path component.
+    """Reject a ``group``, ``sequence`` or ``camera`` that cannot be one path component.
 
     mosaic itself survives a ``/`` -- :func:`to_safe_name` percent-encodes it, so
     ``tracks/`` stays flat and every lookup round-trips. The constraint is one
@@ -152,13 +164,7 @@ def validate_entry_name(value: str, field: str) -> str:
     """
     for char, name in _ENTRY_NAME_FORBIDDEN:
         if char in value:
-            advice = (
-                "Join the levels with '_' instead."
-                if field == "group"
-                else "Join the levels with '__' instead, which parse_hierarchy "
-                "reads by default. A joined sequence in the empty group must not "
-                "spell another entry's group and sequence, which share its key."
-            )
+            advice = _ENTRY_NAME_ADVICE.get(field, _SEQUENCE_ADVICE)
             raise ValueError(
                 f"{field} may not contain a {name}: {value!r}. An entry name has "
                 f"to be usable as a single path component. {advice}"

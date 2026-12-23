@@ -335,6 +335,7 @@ def bridge_analysis_h5_to_tracks(
     axis: EntryAxis,
     recorded_row: RecordedRow | None,
     carries_tracklets: bool,
+    camera: str,
     readback: Path | None = None,
 ) -> BridgeCounts:
     """Bridge a SLEAP analysis HDF5 into ``tracks/<variant>/<group>__<seq>.parquet``.
@@ -347,7 +348,8 @@ def bridge_analysis_h5_to_tracks(
     published as the entry's appearance table (:func:`_appearance_for`). An
     existing table is reused as :func:`_reusable_table` decides, against
     *recorded_row*, and otherwise both tables are republished.
-    *carries_tracklets* is whether the run tracked, which the row records.
+    *carries_tracklets* is whether the run tracked, and *camera* the camera that
+    the run's params name or ``""``, which the row records.
 
     Returns:
         The counts of the published or reused table.
@@ -405,6 +407,7 @@ def bridge_analysis_h5_to_tracks(
         # with an instance, and the file does not say which.
         frames_read=None,
         carries_tracklets=carries_tracklets,
+        camera=camera,
         appearance=appearance,
     )
     return dataclasses.replace(counts, n_vectors_unmatched=unmatched)
@@ -424,6 +427,7 @@ def _bridge_no_detections(
     axis: EntryAxis,
     recorded_row: RecordedRow | None,
     carries_tracklets: bool,
+    camera: str,
     dim: int,
 ) -> BridgeCounts:
     """Publish the empty tracks and appearance tables of an entry without a detection.
@@ -463,6 +467,7 @@ def _bridge_no_detections(
         axis=axis,
         frames_read=None,
         carries_tracklets=carries_tracklets,
+        camera=camera,
         appearance=appearance,
     )
     return dataclasses.replace(counts, n_vectors_unmatched=0)
@@ -1094,7 +1099,12 @@ def run_sleap(
     scope_entries = scope.op_entries if scope is not None else None
     # Before the mint, so a run refused for its media records no variant.
     work_items = resolve_work_items(
-        ds, scope_entries, kind=SLEAP_KIND, media=params.media
+        ds,
+        scope_entries,
+        kind=SLEAP_KIND,
+        media=params.media,
+        camera=params.camera,
+        scoped=scope_entries is not None,
     )
     exported: dict[str, str] = {}
     terms: EngineTerms | None = None
@@ -1366,6 +1376,7 @@ def run_sleap(
                     axis=axis,
                     recorded_row=job.recorded_row,
                     carries_tracklets=params.tracking,
+                    camera=params.camera,
                     dim=embedding.dim,
                 )
             return bridge_analysis_h5_to_tracks(
@@ -1383,6 +1394,7 @@ def run_sleap(
                 axis=axis,
                 recorded_row=job.recorded_row,
                 carries_tracklets=params.tracking,
+                camera=params.camera,
                 readback=readback_path if embedding is not None else None,
             )
 
@@ -1434,6 +1446,7 @@ def run_sleap(
                 "" if no_detections else job.ds.relative_to_root(h5_path)
             ),
             media=item.media,
+            camera=params.camera,
             n_vectors_unmatched=cells["n_vectors_unmatched"],
             engine_key=cells["engine_key"],
             tensorrt_version=cells["tensorrt_version"],

@@ -37,7 +37,7 @@ from mosaic.core.pipeline.expected_entries import (
     write_expected_entries,
 )
 from mosaic.core.pipeline.markers import new_inflight, write_inflight
-from mosaic.core.pipeline.row_families import ENTRY_COLUMNS, row_family
+from mosaic.core.pipeline.row_families import cell_entry, row_family
 from mosaic.core.pipeline.rows_file import (
     Append,
     RowsFileCorrupt,
@@ -181,8 +181,7 @@ def _entries_of_rows(
             mutation = record.mutation
             if isinstance(mutation, Append) and row_family(mutation.family).per_entry:
                 for cells in mutation.cells:
-                    entry = tuple(cells.get(name, "") for name in ENTRY_COLUMNS)
-                    entries.add(entry if entry[2] else entry[:2])
+                    entries.add(cell_entry(cells, row_family(mutation.family)))
     for name in names if names is not None else tuple(tasks):
         marked = found.setdefault(tasks.get(name, ""), set())
         for event in read_run_records(run_log_dir(base_dir), name):

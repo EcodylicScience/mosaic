@@ -128,6 +128,7 @@ def _publish(
         strict=strict,
         appearance=appearance,
         carries_tracklets=carries_tracklets,
+        camera="",
     )
 
 

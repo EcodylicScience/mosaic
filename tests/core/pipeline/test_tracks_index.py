@@ -67,6 +67,7 @@ from mosaic.core.pipeline.tracks_index import (
     variant_candidate_rows,
     tracks_index,
     tracks_index_path,
+    tracks_compositions,
     tracks_rows,
     tracks_variant_location,
     write_tracks_row,
@@ -172,6 +173,7 @@ def test_row_field_order_is_the_csv_column_order(tmp_path: Path) -> None:
         std_format="trex_v1",
         n_rows=40,
         carries_tracklets=None,
+        camera="",
     )
     header = tracks_index_path(ds).read_text().splitlines()[0]
     assert header.split(",") == TRACKS_INDEX_COLUMNS
@@ -213,6 +215,7 @@ def test_a_written_appearance_path_is_stored_root_relative(tmp_path: Path) -> No
         n_rows=40,
         appearance_path=appearance,
         carries_tracklets=None,
+        camera="",
     )
     cell = str(read_tracks_index(ds).iloc[0]["appearance_abs_path"])
     assert cell == ds.relative_to_root(appearance)
@@ -232,6 +235,7 @@ def test_a_row_without_an_appearance_table_has_a_blank_cell(tmp_path: Path) -> N
         std_format="trex_v1",
         n_rows=40,
         carries_tracklets=None,
+        camera="",
     )
     assert str(read_tracks_index(ds).iloc[0]["appearance_abs_path"]) == ""
 
@@ -251,6 +255,7 @@ def test_an_index_without_the_appearance_column_reads_and_writes_blank(
         std_format="trex_v1",
         n_rows=40,
         carries_tracklets=None,
+        camera="",
     )
     path = tracks_index_path(ds)
     older = pd.read_csv(path, dtype=str, keep_default_na=False)
@@ -274,6 +279,7 @@ def test_an_index_without_the_appearance_column_reads_and_writes_blank(
         n_rows=40,
         appearance_path=appearance,
         carries_tracklets=None,
+        camera="",
     )
     assert path.read_text().splitlines()[0].split(",") == TRACKS_INDEX_COLUMNS
     frame = read_tracks_index(ds).set_index("sequence")
@@ -317,6 +323,7 @@ def test_a_row_count_stays_an_integer_on_disk(tmp_path: Path) -> None:
         std_format="trex_v1",
         n_rows=40,
         carries_tracklets=None,
+        camera="",
     )
     header, row = tracks_index_path(ds).read_text().splitlines()[:2]
     cells = dict(zip(header.split(","), row.split(","), strict=True))
@@ -356,6 +363,7 @@ def test_the_keypoint_count_is_measured_from_the_written_table(
         std_format="mosaic_v1",
         n_rows=40,
         carries_tracklets=None,
+        camera="",
     )
     row = read_tracks_index(ds).iloc[0]
     assert str(row["n_keypoints"]) == "7"
@@ -374,6 +382,7 @@ def test_a_centroid_only_table_records_no_keypoints(tmp_path: Path) -> None:
         std_format="mosaic_v1",
         n_rows=40,
         carries_tracklets=None,
+        camera="",
     )
     row = read_tracks_index(ds).iloc[0]
     assert str(row["n_keypoints"]) == "0"
@@ -392,6 +401,7 @@ def test_a_keypoint_count_stays_an_integer_on_disk(tmp_path: Path) -> None:
         std_format="mosaic_v1",
         n_rows=40,
         carries_tracklets=None,
+        camera="",
     )
     header, row = tracks_index_path(ds).read_text().splitlines()[:2]
     cells = dict(zip(header.split(","), row.split(","), strict=True))
@@ -428,6 +438,7 @@ def test_a_legacy_row_reads_as_unknown_not_as_no_keypoints(tmp_path: Path) -> No
         std_format="mosaic_v1",
         n_rows=40,
         carries_tracklets=None,
+        camera="",
     )
     df = read_tracks_index(ds)
     legacy = df[df["sequence"] == "legacy"].iloc[0]
@@ -457,6 +468,7 @@ def test_paths_are_stored_root_relative(tmp_path: Path) -> None:
         n_rows=40,
         source=source,
         carries_tracklets=None,
+        camera="",
     )
     row = read_tracks_index(ds).iloc[0]
     assert not Path(str(row["abs_path"])).is_absolute()
@@ -477,6 +489,7 @@ def test_an_absent_source_stays_empty_not_a_dot(tmp_path: Path) -> None:
         std_format="trex_v1",
         n_rows=40,
         carries_tracklets=None,
+        camera="",
     )
     assert str(read_tracks_index(ds).iloc[0]["source_abs_path"]) == ""
 
@@ -500,6 +513,7 @@ def test_a_numpy_scalar_identity_is_stringified(tmp_path: Path) -> None:
             std_format="trex_v1",
             n_rows=40,
             carries_tracklets=None,
+            camera="",
         )
     df = read_tracks_index(ds)
     assert len(df) == 1
@@ -530,6 +544,7 @@ def test_all_three_producers_keep_their_row_for_one_entry(tmp_path: Path) -> Non
             std_format="trex_v1",
             n_rows=40,
             carries_tracklets=None,
+            camera="",
         )
     df = read_tracks_index(ds)
     assert len(df) == 3
@@ -547,6 +562,7 @@ def test_all_three_producers_keep_their_row_for_one_entry(tmp_path: Path) -> Non
         std_format="trex_v1",
         n_rows=99,
         carries_tracklets=None,
+        camera="",
     )
     df = read_tracks_index(ds)
     assert len(df) == 3
@@ -565,6 +581,7 @@ def test_the_write_is_atomic_and_leaves_no_orphan(tmp_path: Path) -> None:
         std_format="trex_v1",
         n_rows=40,
         carries_tracklets=None,
+        camera="",
     )
     names = sorted(p.name for p in ds.get_root("tracks").iterdir())
     # index.csv.lock is index_lock's sidecar: one zero-byte file per index,
@@ -643,6 +660,7 @@ def test_adoption_widens_a_legacy_index_without_losing_a_row(tmp_path: Path) -> 
         std_format="trex_v1",
         n_rows=40,
         carries_tracklets=None,
+        camera="",
     )
 
     header = tracks_index_path(ds).read_text().splitlines()[0]
@@ -704,6 +722,7 @@ def test_adoption_is_idempotent(tmp_path: Path) -> None:
             std_format="trex_v1",
             n_rows=40,
             carries_tracklets=None,
+            camera="",
         )
     first = tracks_index_path(ds).read_text()
     adopted = adopt_legacy_columns(adopt_legacy_columns(read_tracks_index(ds)))
@@ -803,6 +822,7 @@ def test_the_run_id_selector_filters_and_reports_an_unknown_run(
         std_format="trex_v1",
         n_rows=40,
         carries_tracklets=None,
+        camera="",
     )
     idx = tracks_index(tracks_index_path(ds))
     assert len(idx.read(run_id="convert-x.0.1-aaaaaaaaaa")) == 1
@@ -1002,6 +1022,7 @@ def test_legacy_view_rederives_the_safe_names(tmp_path: Path) -> None:
         std_format="trex_v1",
         n_rows=40,
         carries_tracklets=None,
+        camera="",
     )
     view = legacy_view(read_tracks_index(ds))
     assert str(view.iloc[0]["group_safe"]) == "calms21_task1"
@@ -1050,6 +1071,7 @@ def test_the_index_writer_refuses_a_path_separator(tmp_path: Path) -> None:
             std_format="trex_v1",
             n_rows=40,
             carries_tracklets=None,
+            camera="",
         )
 
 
@@ -1072,6 +1094,7 @@ def test_an_absent_group_is_recorded_as_empty(tmp_path: Path) -> None:
         std_format="trex_v1",
         n_rows=40,
         carries_tracklets=None,
+        camera="",
     )
     row = read_tracks_index(ds).iloc[0]
     assert str(row["group"]) == ""
@@ -1104,6 +1127,7 @@ def test_an_absent_group_still_finds_its_composition(tmp_path: Path) -> None:
         n_rows=40,
         consumed_source_roots=("tracks_raw",),
         carries_tracklets=None,
+        camera="",
     )
     row = read_tracks_index(ds).iloc[0]
     assert row["consumed_composition"] == comp.digest != ""
@@ -1161,6 +1185,7 @@ def test_build_manifest_defaults_to_every_variant(tmp_path: Path) -> None:
             std_format="trex_v1",
             n_rows=40,
             carries_tracklets=None,
+            camera="",
         )
 
     _, scope = build_manifest(ds, _feature_inputs())
@@ -1190,6 +1215,7 @@ def test_the_variant_term_is_collected_before_the_narrowing(tmp_path: Path) -> N
             std_format="trex_v1",
             n_rows=40,
             carries_tracklets=None,
+            camera="",
         )
 
     both = ("convert-x.0.1-aaaaaaaaaa", "trex.0.1-bb")
@@ -1220,6 +1246,7 @@ def test_build_manifest_can_select_one_variant(tmp_path: Path) -> None:
             std_format="trex_v1",
             n_rows=40,
             carries_tracklets=None,
+            camera="",
         )
 
     _, scope = build_manifest(ds, _feature_inputs(), tracks_run_id="trex.0.1-bb")
@@ -1241,6 +1268,7 @@ def test_an_unknown_variant_raises_but_predicts_empty(tmp_path: Path) -> None:
         std_format="trex_v1",
         n_rows=40,
         carries_tracklets=None,
+        camera="",
     )
 
     with pytest.raises(FileNotFoundError, match="no-such-variant"):
@@ -1374,6 +1402,7 @@ def test_write_tracks_row_records_the_extent(tmp_path: Path) -> None:
         std_format="mosaic_v1",
         n_rows=4,
         carries_tracklets=None,
+        camera="",
     )
     assert read_frame_extents(ds) == {("g", "s1"): (100, 103)}
 
@@ -1421,6 +1450,7 @@ def _write_frames_and_ids(
         std_format="mosaic_v1",
         n_rows=len(table),
         carries_tracklets=None,
+        camera="",
     )
     index = read_tracks_index(ds)
     return index[index["sequence"] == name].iloc[0]
@@ -1521,6 +1551,7 @@ def test_a_row_written_without_a_media_length_records_a_blank(tmp_path: Path) ->
         std_format="mosaic_v1",
         n_rows=4,
         carries_tracklets=None,
+        camera="",
     )
     assert read_media_frames(read_tracks_index(ds).iloc[0]) is None
     assert frame_axis_mismatches(ds) == ()
@@ -1570,6 +1601,7 @@ def _write_media_draft(
         carries_tracklets=None,
         records_media=records_media,
         media_composition=media_composition,
+        camera="",
     )
     return read_tracks_index(ds).iloc[0]
 
@@ -1644,6 +1676,7 @@ def _entry_row(
         frames_read=read,
         known_tail_loss=known_tail_loss,
         carries_tracklets=None,
+        camera="",
     )
 
 
@@ -1800,6 +1833,7 @@ def test_a_table_of_a_producer_declaring_no_tail_short_by_one_is_a_mismatch(
         media_frames=300,
         frames_read=299,
         carries_tracklets=None,
+        camera="",
     )
 
     assert frame_tail_shortfalls(ds) == ()
@@ -1858,6 +1892,7 @@ def test_backfill_media_frames_fills_only_the_rows_that_lack_one(
         n_rows=580,
         frames_read=596,
         carries_tracklets=None,
+        camera="",
     )
 
     assert read_media_frames(read_tracks_index(ds).iloc[0]) is None
@@ -1899,6 +1934,7 @@ def _variant_row(
         media_frames=media,
         frames_read=read,
         carries_tracklets=None,
+        camera="",
     )
 
 
@@ -1958,6 +1994,7 @@ def _tracklets_row(
         std_format="trex_v1",
         n_rows=40,
         carries_tracklets=carries_tracklets,
+        camera="",
     )
 
 
@@ -1975,6 +2012,7 @@ def _distribution_row(
         n_rows=40,
         carries_tracklets=None,
         converter_origin=converter_origin,
+        camera="",
     )
 
 
@@ -2100,6 +2138,7 @@ def test_a_draft_carries_the_converter_origin_to_its_row(tmp_path: Path) -> None
         table_digest="digest",
         output_digest="",
         converter_origin=_origin("acme-tracks", "1.2.0"),
+        camera="",
     ).write(ds)
     row = read_tracks_index(ds).iloc[0]
     assert str(row["converter_distribution"]) == "acme-tracks 1.2.0"
@@ -2292,6 +2331,7 @@ def test_a_row_draft_writes_the_row_write_tracks_row_writes(tmp_path: Path) -> N
         carries_tracklets=True,
         source_md5="abc",
         consumed_source_roots=("tracks_raw",),
+        camera="",
     ).write(drafted)
     write_tracks_row(
         direct,
@@ -2305,6 +2345,7 @@ def test_a_row_draft_writes_the_row_write_tracks_row_writes(tmp_path: Path) -> N
         carries_tracklets=True,
         source_md5="abc",
         consumed_source_roots=("tracks_raw",),
+        camera="",
     )
 
     def cells(ds: Dataset) -> list[list[object]]:
@@ -2348,6 +2389,7 @@ def _draft(
         n_rows=40,
         carries_tracklets=None,
         source_md5=source_md5,
+        camera="",
     )
 
 
@@ -2574,3 +2616,130 @@ def test_a_variant_is_located_in_the_first_dataset_that_holds_it(
     assert linked == source.get_root("tracks") / variant
     assert own == copy.get_root("tracks") / variant
     assert tracks_variant_location(copy, "convert-other.0.1-0000000000") is None
+
+
+# --- the camera cell --------------------------------------------------------
+
+
+def _camera_row(
+    ds: Dataset,
+    sequence: str,
+    camera: str,
+    *,
+    run_id: str = "convert-x.0.1-aaaaaaaaaa",
+    source_md5: str = "",
+) -> None:
+    write_tracks_row(
+        ds,
+        run_id=run_id,
+        group="",
+        sequence=sequence,
+        out_path=_track_parquet(ds, sequence),
+        producer="convert-x",
+        std_format="trex_v1",
+        n_rows=40,
+        carries_tracklets=None,
+        camera=camera,
+        source_md5=source_md5,
+    )
+
+
+def test_the_camera_cell_joins_the_frame_cells_and_defaults_blank() -> None:
+    position = TRACKS_INDEX_COLUMNS.index("camera")
+
+    assert TRACKS_INDEX_COLUMNS[position - 1] == "first_frame"
+    assert {f.name: f for f in dataclasses.fields(TracksIndexRow)}[
+        "camera"
+    ].default == ""
+    assert "camera" not in TRACKS_INDEX_PATH_COLUMNS
+
+
+def test_a_row_records_the_camera_its_writer_names(tmp_path: Path) -> None:
+    ds = _dataset(tmp_path)
+
+    _camera_row(ds, "a", "cam1")
+    _camera_row(ds, "b", "")
+
+    frame = read_tracks_index(ds).set_index("sequence")
+    assert str(frame.loc["a", "camera"]) == "cam1"
+    assert str(frame.loc["b", "camera"]) == ""
+
+
+def test_a_draft_carries_the_camera_to_its_row(tmp_path: Path) -> None:
+    ds = _dataset(tmp_path)
+    out_path = _track_parquet(ds, "s")
+
+    TracksRowDraft(
+        run_id="convert-x.0.1-aaaaaaaaaa",
+        group="",
+        sequence="s",
+        out_path=out_path,
+        table_digest=values_digest(out_path),
+        output_digest=file_digest(out_path),
+        producer="convert-x",
+        std_format="trex_v1",
+        n_rows=40,
+        carries_tracklets=None,
+        camera="cam1",
+    ).write(ds)
+
+    assert str(read_tracks_index(ds).iloc[0]["camera"]) == "cam1"
+
+
+def test_an_index_without_the_camera_column_reads_blank_and_a_read_leaves_it(
+    tmp_path: Path,
+) -> None:
+    ds = _dataset(tmp_path)
+    _camera_row(ds, "old", "")
+    path = tracks_index_path(ds)
+    older = pd.read_csv(path, dtype=str, keep_default_na=False)
+    older.drop(columns=["camera"]).to_csv(path, index=False)
+    before = path.read_bytes()
+    assert "camera" not in path.read_text().splitlines()[0].split(",")
+
+    assert str(read_tracks_index(ds).iloc[0]["camera"]) == ""
+    assert path.read_bytes() == before
+
+    _camera_row(ds, "new", "cam1")
+    assert path.read_text().splitlines()[0].split(",") == TRACKS_INDEX_COLUMNS
+    frame = read_tracks_index(ds).set_index("sequence")
+    assert str(frame.loc["old", "camera"]) == ""
+    assert str(frame.loc["new", "camera"]) == "cam1"
+
+
+def test_two_rows_that_differ_only_in_camera_share_one_key(tmp_path: Path) -> None:
+    """The cell is outside ``dedup_keys``, so the later row replaces the earlier."""
+    ds = _dataset(tmp_path)
+
+    _camera_row(ds, "s", "cam0", source_md5="1")
+    _camera_row(ds, "s", "cam1", source_md5="2")
+
+    index = read_tracks_index(ds)
+    assert list(index["camera"]) == ["cam1"]
+    assert list(index["source_md5"]) == ["2"]
+
+
+def test_a_batch_names_one_row_for_two_drafts_that_differ_only_in_camera(
+    tmp_path: Path,
+) -> None:
+    ds = _dataset(tmp_path)
+    first = dataclasses.replace(_draft(ds, "a"), camera="cam0")
+    second = dataclasses.replace(_draft(ds, "a"), camera="cam1")
+
+    _ = write_tracks_rows(ds, [first, second])
+
+    assert list(read_tracks_index(ds)["camera"]) == ["cam1"]
+
+
+def test_the_composition_of_a_row_is_the_same_with_and_without_a_camera(
+    tmp_path: Path,
+) -> None:
+    run_id = "convert-x.0.1-aaaaaaaaaa"
+    plain, camera = _dataset(tmp_path / "plain"), _dataset(tmp_path / "camera")
+    for ds, name in ((plain, ""), (camera, "cam1")):
+        _camera_row(ds, "s", name)
+
+    assert tracks_compositions(camera, (run_id,)) == tracks_compositions(
+        plain, (run_id,)
+    )
+    assert tracks_compositions(plain, (run_id,)) != {}

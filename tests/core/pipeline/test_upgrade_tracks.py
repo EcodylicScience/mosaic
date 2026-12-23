@@ -78,6 +78,7 @@ def _legacy_trex_table(
         n_rows=n,
         consumed_source_roots=("tracks_raw",),
         carries_tracklets=carries_tracklets,
+        camera="",
     )
     return out_path
 

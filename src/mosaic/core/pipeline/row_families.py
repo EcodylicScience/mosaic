@@ -51,7 +51,7 @@ from __future__ import annotations
 import dataclasses
 import io
 import typing
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from importlib import import_module
 from pathlib import Path
@@ -272,6 +272,16 @@ class RowFamily(Generic[R_co]):
             "string_dtypes",
             {column: str for column, dtype in schema.items() if dtype == "string"},
         )
+
+    @property
+    def camera_in_dedup_keys(self) -> bool:
+        """Whether ``camera`` is one of :attr:`dedup_keys`, so it names an entry.
+
+        A family that has a ``camera`` column outside its keys records the cell, and
+        the cell widens no entry. A family can key on camera and not declare
+        :attr:`per_camera`, which says what a commit owes.
+        """
+        return "camera" in (self.dedup_keys or ())
 
     def empty_frame(self) -> pd.DataFrame:
         """A zero-row frame with exactly this family's columns and dtypes."""
@@ -969,10 +979,14 @@ def apply_records(base: pd.DataFrame, records: Sequence[IndexMutation]) -> pd.Da
     return frame
 
 
-def cell_entry(cells: Mapping[str, str]) -> tuple[str, ...]:
-    """The entry that a record's cells name, at the width the cells give it."""
+def cell_entry(cells: Mapping[str, str], family: RowFamily[object]) -> tuple[str, ...]:
+    """The entry that a row of *family* with these cells names.
+
+    ``(group, sequence)``, and the camera as a third name for a family that keys on
+    it (:attr:`RowFamily.camera_in_dedup_keys`) and a cell that is not blank.
+    """
     entry = (cells.get("group", ""), cells.get("sequence", ""))
-    camera = cells.get("camera", "")
+    camera = cells.get("camera", "") if family.camera_in_dedup_keys else ""
     return (*entry, camera) if camera else entry
 
 
@@ -984,7 +998,7 @@ def _checks_keys(record: IndexMutation) -> TypeIs[Append]:
 
 
 type HeldRow = tuple[str, tuple[str, ...]]
-"""A row's ``(run_id, entry)``, the entry as ``(group, sequence)`` or with its camera."""
+"""A row's ``(run_id, entry)``, the entry as :func:`cell_entry` names it."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -1069,11 +1083,23 @@ def colliding_entries(
 def checked_rows(records: Sequence[IndexMutation]) -> set[HeldRow]:
     """The rows that *records* append to a family that checks keys."""
     return {
-        (row.get("run_id", ""), cell_entry(row))
+        (row.get("run_id", ""), cell_entry(row, row_family(record.family)))
         for record in records
         if _checks_keys(record)
         for row in record.cells
     }
+
+
+def checked_family(records: Iterable[IndexMutation]) -> RowFamily[object] | None:
+    """The family of the first append of *records* that checks keys, or ``None``.
+
+    One index holds one family, so it is the family of the rows that the index
+    holds as well.
+    """
+    for record in records:
+        if _checks_keys(record):
+            return row_family(record.family)
+    return None
 
 
 def without_collisions(
@@ -1122,10 +1148,11 @@ def without_collisions(
         if not _checks_keys(record):
             kept.append(record)
             continue
+        family = row_family(record.family)
         remaining = tuple(
             row
             for row in record.cells
-            if (row.get("run_id", ""), cell_entry(row)) not in found.lost
+            if (row.get("run_id", ""), cell_entry(row, family)) not in found.lost
         )
         if remaining:
             kept.append(dataclasses.replace(record, cells=remaining))
@@ -1135,8 +1162,11 @@ def without_collisions(
     return Decided(kept, left_out, found.removed)
 
 
-def held_rows(frame: pd.DataFrame) -> frozenset[HeldRow]:
-    """The ``(run_id, entry)`` of each row of *frame*, as text."""
+def held_rows(frame: pd.DataFrame, family: RowFamily[object]) -> frozenset[HeldRow]:
+    """The ``(run_id, entry)`` of each row of *frame*, an index of *family*, as text.
+
+    Each entry is named as :func:`cell_entry` names it.
+    """
     if frame.empty:
         return frozenset()
     columns = [
@@ -1145,10 +1175,15 @@ def held_rows(frame: pd.DataFrame) -> frozenset[HeldRow]:
         else [""] * len(frame)
         for name in ("run_id", *ENTRY_COLUMNS)
     ]
-    rows: set[HeldRow] = set()
-    for run_id, group, sequence, camera in zip(*columns, strict=True):
-        rows.add((run_id, (group, sequence, camera) if camera else (group, sequence)))
-    return frozenset(rows)
+    return frozenset(
+        (
+            run_id,
+            cell_entry(
+                {"group": group, "sequence": sequence, "camera": camera}, family
+            ),
+        )
+        for run_id, group, sequence, camera in zip(*columns, strict=True)
+    )
 
 
 def _holds_run(frame: pd.DataFrame, run_id: str) -> bool:
@@ -1256,8 +1291,9 @@ def apply_records_finishing(
     frame = base
     waiting = list(pending)
     left_out: tuple[LeftOut, ...] = ()
-    if checked_rows(records):
-        decided = without_collisions(held_rows(base), records)
+    family = checked_family(records)
+    if family is not None:
+        decided = without_collisions(held_rows(base, family), records)
         records, left_out = decided.records, decided.left_out
     for record in records:
         match record:

@@ -541,6 +541,7 @@ def _dataset(base: Path, table: pd.DataFrame, std_format: str) -> Dataset:
         std_format=std_format,
         n_rows=len(table),
         carries_tracklets=None,
+        camera="",
     )
     return dataset
 

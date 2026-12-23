@@ -609,6 +609,7 @@ def _seed_variant(
             n_rows=len(frame),
             consumed_source_roots=("tracks_raw",),
             carries_tracklets=carries_tracklets,
+            camera="",
         )
 
 
@@ -807,6 +808,7 @@ def test_the_variant_chains_from_the_source_it_read(tmp_path: Path) -> None:
         n_rows=len(frame),
         consumed_source_roots=("tracks_raw",),
         carries_tracklets=None,
+        camera="",
     )
 
     params = ResampleTracksParams(target_fps=30.0)
@@ -836,6 +838,7 @@ def test_two_source_variants_in_scope_are_refused(tmp_path: Path) -> None:
         n_rows=len(frame),
         consumed_source_roots=("tracks_raw",),
         carries_tracklets=None,
+        camera="",
     )
 
     with pytest.raises(ValueError, match="reads one tracks variant"):

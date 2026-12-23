@@ -782,6 +782,7 @@ def _entry_dataset(directory: Path, entries: Entries) -> Dataset:
             std_format="mosaic_v1",
             n_rows=len(tracks),
             carries_tracklets=None,
+            camera="",
         )
         write_h264_mp4(
             media / f"{sequence}.mp4",

@@ -4,14 +4,15 @@ This path had no direct coverage at all, which is how it stayed true for years
 that a sequence a recorder split into clips was tracked from its first clip and
 the rest were dropped with a line on stderr.
 
-Two collapses are asserted here, and they are different things. Every tracker
-gets all of an entry's clips, whose join it is handed as one video. Cameras
-collapse, because the working directory is keyed without a camera.
+Every tracker gets all of an entry's clips, whose join it is handed as one video.
+An entry of several cameras is read at the camera that the params name, and fails
+alone when it names none or the entry lacks it.
 """
 
 from __future__ import annotations
 
 import dataclasses
+from collections.abc import Generator
 from pathlib import Path
 
 import pytest
@@ -21,24 +22,41 @@ from mosaic.core.dataset import Dataset, ResolvedScopeEntry, new_dataset_manifes
 from mosaic.core.entry import Entry
 from mosaic.core.scope import Scope
 from mosaic.core.media.facts_columns import store_facts
+from mosaic.core.pipeline.entry_cameras import CameraAbsent, CameraRequired
+from mosaic.core.pipeline.expected_entries import read_expected_entries
+from mosaic.core.pipeline.index_commit import forget_pending
+from mosaic.core.pipeline.job import job_context
 from mosaic.core.pipeline.joined_export import JoinedExportMissingError
+from mosaic.core.pipeline.ops import run_op
+from mosaic.core.pipeline.preprocess_layout import media_variant_path
+from mosaic.core.pipeline.run import AllEntriesFailed
+from mosaic.core.pipeline.tracks_index import read_tracks_index
 from mosaic.tracking.common.scope import (
     JoinedSourceMismatchError,
     TrackerWorkItem,
     build_work_items,
+    record_unresolved,
     run_entries,
 )
 from tests.helpers import (
     EVEN_STORE_TIMING,
+    TRACKER_RUNS,
     MediaClip,
+    add_media_variant,
     clip_facts,
+    entry_error_reasons,
+    in_a_batch,
+    latest_snapshot,
     count_index_reads,
     point_at_a_store,
+    tracker_run_dataset,
     write_media_index,
 )
 
 TREX = "trex"
 SLEAP = "sleap"
+_VARIANT = "preprocess.0.1-aaaaaaaaaa"
+_ATTEMPT = "exec-cameras"
 
 
 def _dataset(tmp_path: Path, clips: list[MediaClip]) -> Dataset:
@@ -51,6 +69,18 @@ def _dataset(tmp_path: Path, clips: list[MediaClip]) -> Dataset:
 
 def _items(ds: Dataset, *, kind: str) -> list[TrackerWorkItem]:
     return list(build_work_items(ds, ds.resolve_media_scope(None), kind=kind).items)
+
+
+_TWO_CAMERAS = [
+    MediaClip(sequence="multi", filename="cam0.mp4", camera="cam0", video_uuid="uid-a"),
+    MediaClip(sequence="multi", filename="cam1.mp4", camera="cam1", video_uuid="uid-b"),
+    MediaClip(sequence="solo", filename="solo.mp4", video_uuid="uid-s"),
+]
+"""An entry ``multi`` of cameras ``cam0`` and ``cam1``, and a one-camera ``solo``."""
+
+
+def _two_camera_dataset(tmp_path: Path) -> Dataset:
+    return _dataset(tmp_path, _TWO_CAMERAS)
 
 
 # The measured shape of one real session, shortened.
@@ -240,20 +270,125 @@ class TestRefusals:
 
 
 class TestCameras:
-    def test_two_cameras_still_collapse_onto_one_item(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    """A tracker reads the camera its params name, and refuses an entry it cannot read."""
+
+    def test_two_cameras_with_none_named_fail_the_entry_alone(
+        self, tmp_path: Path
+    ) -> None:
+        ds = _two_camera_dataset(tmp_path)
+
+        built = build_work_items(ds, ds.resolve_media_scope(None), kind=TREX)
+
+        assert [item.key for item in built.items] == ["solo"]
+        (failure,) = built.failures
+        assert failure.key == "multi"
+        assert isinstance(failure.error, CameraRequired)
+        assert failure.error.cameras == ["cam0", "cam1"]
+        assert failure.run_entry == ("", "multi")
+        assert not failure.variant_unreadable
+
+    def test_an_entry_of_one_camera_reads_it_whatever_its_name(
+        self, tmp_path: Path
+    ) -> None:
+        ds = _dataset(
+            tmp_path, [MediaClip(filename="c.mp4", camera="only", video_uuid="uid-c")]
+        )
+
+        (item,) = _items(ds, kind=TREX)
+
+        assert item.camera == "only"
+        assert item.video_path.name == "c.mp4"
+
+    def test_a_named_camera_is_the_one_the_item_reads(self, tmp_path: Path) -> None:
+        ds = _two_camera_dataset(tmp_path)
+
+        built = build_work_items(
+            ds, ds.resolve_media_scope(None), kind=TREX, camera="cam1", scoped=True
+        )
+
+        (item,) = (item for item in built.items if item.key == "multi")
+        assert item.camera == "cam1"
+        assert item.video_path.name == "cam1.mp4"
+        assert item.source_uid == "uid-b"
+
+    def test_a_scoped_run_fails_the_entry_that_lacks_the_camera(
+        self, tmp_path: Path
+    ) -> None:
+        ds = _two_camera_dataset(tmp_path)
+
+        built = build_work_items(
+            ds, ds.resolve_media_scope(None), kind=TREX, camera="cam1", scoped=True
+        )
+
+        assert [item.key for item in built.items] == ["multi"]
+        (failure,) = built.failures
+        assert failure.key == "solo"
+        assert isinstance(failure.error, CameraAbsent)
+        assert failure.error.camera == "cam1"
+
+    def test_an_unscoped_run_leaves_out_the_entry_that_lacks_the_camera(
+        self, tmp_path: Path
+    ) -> None:
+        ds = _two_camera_dataset(tmp_path)
+
+        built = build_work_items(
+            ds, ds.resolve_media_scope(None), kind=TREX, camera="cam1", scoped=False
+        )
+
+        assert [item.key for item in built.items] == ["multi"]
+        assert built.failures == ()
+
+    def test_a_variant_item_reads_the_variant_file_of_the_camera_read(
+        self, tmp_path: Path
     ) -> None:
         ds = _dataset(
             tmp_path,
             [
-                MediaClip(filename="cam0.mp4", camera="cam0", video_uuid="uid-a"),
-                MediaClip(filename="cam1.mp4", camera="cam1", video_uuid="uid-b"),
+                MediaClip(
+                    sequence="multi",
+                    filename=f"{camera}.mp4",
+                    camera=camera,
+                    video_uuid=f"uid-{camera}",
+                    width=64,
+                    height=48,
+                    frame_count=12,
+                )
+                for camera in ("cam0", "cam1")
             ],
         )
-        items = _items(ds, kind=TREX)
-        assert len(items) == 1
-        assert items[0].n_sources == 1
-        assert "shares one output directory" in capsys.readouterr().err
+        for camera in ("cam0", "cam1"):
+            _ = add_media_variant(ds, _VARIANT, "multi", camera=camera)
+
+        built = build_work_items(
+            ds,
+            ds.resolve_media_scope([("", "multi")]),
+            kind=TREX,
+            media=_VARIANT,
+            camera="cam1",
+            scoped=True,
+        )
+
+        assert [failure.error for failure in built.failures] == []
+        (item,) = built.items
+        assert item.camera == "cam1"
+        assert item.video_path == media_variant_path(ds, _VARIANT, "", "multi", "cam1")
+
+    def test_a_failure_of_either_refusal_is_recorded_with_its_reason(
+        self, tmp_path: Path
+    ) -> None:
+        ds = _two_camera_dataset(tmp_path)
+        required = build_work_items(ds, ds.resolve_media_scope(None), kind=TREX)
+        absent = build_work_items(
+            ds, ds.resolve_media_scope(None), kind=TREX, camera="cam1", scoped=True
+        )
+
+        with job_context(ds, kind=TREX, target=TREX, execution_id=_ATTEMPT) as job:
+            record_unresolved(job, (*required.failures, *absent.failures))
+
+        assert entry_error_reasons(ds.base_dir, _ATTEMPT) == {
+            "multi": "camera_required",
+            "solo": "camera_absent",
+        }
 
 
 # A nameless entry beside two named entries.
@@ -426,3 +561,97 @@ class TestResolveScope:
         ds = Dataset(manifest_path=manifest).load(ensure_roots=True)
         with pytest.raises(FileNotFoundError):
             _ = ds.resolve_scope(Scope(groups=["A"]))
+
+
+@pytest.fixture(params=sorted(TRACKER_RUNS))
+def tracker(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str:
+    kind: str = request.param
+    _ = TRACKER_RUNS[kind][0](monkeypatch)
+    return kind
+
+
+class TestCameraRuns:
+    """A run of each tracker fails an entry it cannot read alone, and runs the rest."""
+
+    @pytest.fixture(autouse=True)
+    def no_held_records(self) -> Generator[None]:
+        """Start and end each test with no record held by this process."""
+        forget_pending()
+        yield
+        forget_pending()
+
+    def test_an_entry_of_several_cameras_fails_alone_and_the_run_reads_partial(
+        self, tmp_path: Path, tracker: str
+    ) -> None:
+        ds = tracker_run_dataset(tmp_path, _TWO_CAMERAS)
+
+        _ = run_op(
+            ds, tracker, TRACKER_RUNS[tracker][1](tmp_path), execution_id=_ATTEMPT
+        )
+
+        assert entry_error_reasons(ds.base_dir, _ATTEMPT) == {
+            "multi": "camera_required"
+        }
+        assert list(read_tracks_index(ds)["sequence"]) == ["solo"]
+        snapshot = latest_snapshot(ds)
+        assert (snapshot["entries_failed"], snapshot["entries_written"]) == (1, 1)
+
+    def test_a_named_camera_fails_a_named_entry_that_lacks_it(
+        self, tmp_path: Path, tracker: str
+    ) -> None:
+        ds = tracker_run_dataset(tmp_path, _TWO_CAMERAS)
+        params = {**TRACKER_RUNS[tracker][1](tmp_path), "camera": "cam1"}
+
+        _ = run_op(
+            ds,
+            tracker,
+            params,
+            scope=Scope(entries=[("", "multi"), ("", "solo")]),
+            execution_id=_ATTEMPT,
+        )
+
+        assert entry_error_reasons(ds.base_dir, _ATTEMPT) == {"solo": "camera_absent"}
+        assert list(read_tracks_index(ds)["sequence"]) == ["multi"]
+
+    def test_an_unscoped_run_states_no_entry_that_lacks_the_camera(
+        self, tmp_path: Path, tracker: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ds = tracker_run_dataset(tmp_path, _TWO_CAMERAS)
+        params = {**TRACKER_RUNS[tracker][1](tmp_path), "camera": "cam1"}
+
+        in_a_batch(monkeypatch, _ATTEMPT)
+
+        _ = run_op(ds, tracker, params, execution_id=_ATTEMPT)
+
+        found = read_expected_entries(ds.base_dir, _ATTEMPT)
+        assert found is not None
+        assert found.tasks == {"": (("", "multi"),)}
+        assert entry_error_reasons(ds.base_dir, _ATTEMPT) == {}
+        assert list(read_tracks_index(ds)["sequence"]) == ["multi"]
+
+    def test_a_run_over_entries_of_several_cameras_only_fails_with_one_error_each(
+        self, tmp_path: Path, tracker: str
+    ) -> None:
+        ds = tracker_run_dataset(
+            tmp_path,
+            [
+                MediaClip(
+                    sequence=sequence,
+                    filename=f"{sequence}-{camera}.mp4",
+                    camera=camera,
+                )
+                for sequence in ("a", "b")
+                for camera in ("cam0", "cam1")
+            ],
+        )
+
+        with pytest.raises(AllEntriesFailed):
+            _ = run_op(
+                ds, tracker, TRACKER_RUNS[tracker][1](tmp_path), execution_id=_ATTEMPT
+            )
+
+        assert entry_error_reasons(ds.base_dir, _ATTEMPT) == {
+            "a": "camera_required",
+            "b": "camera_required",
+        }
+        assert read_tracks_index(ds).empty

@@ -309,6 +309,7 @@ def _record_appearance(dataset: Dataset, sequence: str) -> None:
         n_rows=len(tracks),
         appearance_path=path,
         carries_tracklets=None,
+        camera="",
     )
 
 

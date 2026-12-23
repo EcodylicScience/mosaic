@@ -18,11 +18,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from mosaic.core.pipeline.consumed_camera import (
-    consumed_cameras,
-    first_cameras,
-    resolve_entry_media,
-)
+from mosaic.core.pipeline.consumed_camera import consumed_cameras, first_cameras
+from mosaic.core.pipeline.entry_cameras import resolve_entry_media
 
 if TYPE_CHECKING:
     from collections.abc import Sequence

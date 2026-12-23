@@ -121,7 +121,7 @@ def row_of(
 
 
 def fenced_append(
-    rows: Sequence[FencedRow],
+    rows: Sequence[RunIndexRowBase],
     *,
     index: str = INDEX,
     family: str = "FencedRow",
@@ -136,7 +136,7 @@ def fenced_append(
 def attempt(
     ds: Dataset,
     number: int,
-    rows: Sequence[FencedRow],
+    rows: Sequence[RunIndexRowBase],
     *,
     entries: Sequence[Entry] = (S1,),
     generation: int = -1,

@@ -16,8 +16,8 @@ clock, so a wait of the visibility limit costs no time.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Final
 
@@ -46,6 +46,7 @@ from mosaic.core.pipeline.rows_file import (
     row_cells,
 )
 from mosaic.core.pipeline.sidecar_rules import SIDECAR_RULES
+from mosaic.core.pipeline.tracks_index import TracksIndexRow
 from mosaic.core.pipeline.visibility import OS_VIEW, VISIBILITY_LIMIT_VARIABLE
 from mosaic.runlog import (
     DroppedEntry,
@@ -54,6 +55,7 @@ from mosaic.runlog import (
     read_run_records,
     run_log_dir,
 )
+from mosaic.tracking.trex.dataset_runs import TRexIndexRow
 from tests.helpers import (
     BATCH,
     S1,
@@ -73,6 +75,7 @@ from tests.helpers import (
     put_directory,
     row_of,
     take_over_token,
+    variant_append,
     commit,
     entry_end_line,
     entry_start_line,
@@ -974,3 +977,136 @@ def test_a_row_without_a_digest_is_read_unchecked(ds: Dataset) -> None:
     assert digests_of(ds) == {S1: [""]}
     assert fenced_of(ds) == []
     assert ran.clock.now < LIMIT
+
+
+# --- A camera cell ------------------------------------------------------------------
+
+
+def tracks_row_of(digest: str, camera: str) -> TracksIndexRow:
+    return TracksIndexRow(
+        abs_path=Path(f"out/{key_of(S1)}.bin"),
+        run_id="r",
+        group=S1[0],
+        sequence=S1[1],
+        producer="sleap",
+        std_format="mosaic_v1",
+        n_rows=1,
+        camera=camera,
+        output_digest=digest,
+    )
+
+
+def trex_row_of(digest: str, camera: str) -> TRexIndexRow:
+    return TRexIndexRow(
+        abs_path=Path(f"out/{key_of(S1)}.bin"),
+        run_id="r",
+        group=S1[0],
+        sequence=S1[1],
+        video_abs_path="video.mp4",
+        params_hash="h",
+        camera=camera,
+        output_digest=digest,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class CameraCell:
+    """A row of a family that records a camera and does not key on it."""
+
+    index: str
+    family: str
+    row_of: Callable[[str, str], RunIndexRowBase]
+    camera: str
+
+    def attempt(self, ds: Dataset, number: int, content: bytes) -> WrittenAttempt:
+        """Write attempt *number*, which rowed the output that holds *content*."""
+        row = self.row_of(bytes_digest(content), self.camera)
+        return attempt(ds, number, [row], index=self.index, family=self.family)
+
+
+@pytest.fixture(
+    params=[
+        ("tracks/index.csv", "TracksIndexRow", tracks_row_of),
+        ("trex/index.csv", "TRexIndexRow", trex_row_of),
+    ],
+    ids=["tracks", "trex"],
+)
+def family_with_a_camera(
+    request: pytest.FixtureRequest,
+) -> tuple[str, str, Callable[[str, str], RunIndexRowBase]]:
+    return request.param
+
+
+@pytest.fixture(params=["", "cam1"], ids=["no-camera", "cam1"])
+def cell(
+    request: pytest.FixtureRequest,
+    family_with_a_camera: tuple[str, str, Callable[[str, str], RunIndexRowBase]],
+) -> CameraCell:
+    index, family, row_of_family = family_with_a_camera
+    return CameraCell(index, family, row_of_family, request.param)
+
+
+def test_a_rowed_entry_with_a_camera_cell_is_not_fenced(
+    ds: Dataset, cell: CameraCell
+) -> None:
+    _ = put(ds, S1, b"written")
+    _ = expect_entries(ds, [S1])
+
+    _ = commit(ds, [cell.attempt(ds, 1, b"written")])
+
+    assert fenced_of(ds) == []
+    assert dropped_of(ds) == ()
+
+
+def test_a_retry_after_an_earlier_pass_of_a_row_with_a_camera_cell_loses_nothing(
+    ds: Dataset, cell: CameraCell
+) -> None:
+    _ = put(ds, S1, b"second")
+    first = cell.attempt(ds, 1, b"first")
+    _ = expect_entries(ds, [S1])
+
+    def retry() -> None:
+        _ = cell.attempt(ds, 2, b"second")
+
+    clock = Fresh(0.1, retry)
+
+    _ = commit(ds, [first.execution_id, execution_id(2)], clock=clock)
+
+    assert dropped_of(ds) == ()
+    assert digests_of(ds, cell.index) == {S1: [bytes_digest(b"second")]}
+
+
+def test_a_replaced_output_of_a_row_with_a_camera_cell_is_one_loss(
+    ds: Dataset, cell: CameraCell
+) -> None:
+    _ = put(ds, S1, b"other")
+    _ = expect_entries(ds, [S1])
+
+    _ = commit(ds, [cell.attempt(ds, 1, b"first"), cell.attempt(ds, 2, b"second")])
+
+    assert dropped_of(ds) == (DroppedEntry(cell.index, "r", S1, "output_replaced"),)
+    assert fenced_of(ds) == [fenced_entry(S1, index=cell.index)]
+
+
+def test_a_family_keyed_on_camera_takes_each_camera_as_its_own_entry(
+    ds: Dataset,
+) -> None:
+    """Two attempts that row two cameras of an entry record two entries, not one."""
+    _ = expect_entries(ds, [S1])
+    written: list[WrittenAttempt] = []
+    for number, camera in enumerate(("front", "rear"), start=1):
+        append = variant_append([(*S1, camera)])
+        cells = tuple({**row, "output_digest": camera} for row in append.cells)
+        written.append(
+            write_attempt(
+                ds.base_dir,
+                BATCH,
+                execution_id(number),
+                [replace(append, cells=cells)],
+            )
+        )
+
+    _ = commit(ds, written)
+
+    assert fenced_of(ds) == []
+    assert dropped_of(ds) == ()

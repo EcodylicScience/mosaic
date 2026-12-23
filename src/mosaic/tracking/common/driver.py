@@ -182,9 +182,10 @@ def run_tracker(
         work_items: The return value of
             :func:`~mosaic.tracking.common.scope.resolve_work_items`: one item
             per entry, and the entries whose media could not be routed, whose
-            media variant could not be read, or whose sequence could not be
-            placed. Each of those is recorded as a failed entry before the first
-            item runs, and counts as lost.
+            media variant could not be read, whose sequence could not be
+            placed, or that the run could not read at one camera. Each of
+            those is recorded as a failed entry before the first item runs,
+            and counts as lost.
         index: This tracker's run index, already ensured.
         run_entry: The tool-specific work for one entry, returning the row
             that records it -- or ``None`` for an entry worth no row. ``None`` is
@@ -447,8 +448,10 @@ def run_tracker(
     held = f", {len(skipped)} held by another execution" if skipped else ""
     failures = work_items.failures
     unread = sum(failure.variant_unreadable for failure in failures)
-    unplaced = len(failures) - unread
+    refused = sum(failure.camera_refused for failure in failures)
+    unplaced = len(failures) - unread - refused
     unresolved = f", {unread} without a readable media variant" if unread else ""
+    cameraless = f", {refused} without one camera to read" if refused else ""
     unplaceable = (
         f", {unplaced} whose media could not be routed or placed" if unplaced else ""
     )
@@ -459,6 +462,6 @@ def run_tracker(
     print(
         f"[{kind}] {verb} run_id={minted.run_id} "
         f"({done}/{len(items) + len(failures)} sequences{held}{unresolved}"
-        f"{unplaceable}) -> {minted.run_root}"
+        f"{cameraless}{unplaceable}) -> {minted.run_root}"
     )
     return minted.run_id

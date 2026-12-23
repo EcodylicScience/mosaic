@@ -828,6 +828,7 @@ def _measured_variant(
         media_frames=media,
         frames_read=read,
         carries_tracklets=None,
+        camera="",
     )
     return run_id
 

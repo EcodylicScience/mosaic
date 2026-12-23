@@ -97,6 +97,7 @@ from mosaic.core.pipeline.tracks_identity import (
     converted_format,
     names_model_by_path,
     read_tracks_variant,
+    recorded_camera,
     recorded_model_id,
     recorded_op_params,
     tracks_variant_root,
@@ -164,6 +165,7 @@ __all__ = [
     "index_tracks_variant",
     "legacy_view",
     "media_drift",
+    "read_camera",
     "read_first_frame",
     "read_frames_read",
     "read_ids_per_frame",
@@ -344,6 +346,14 @@ class TracksIndexRow(RunIndexRowBase):
     row that records a media composition and was written before this column was
     placed at frame 0.
 
+    ``camera`` is the camera that the table was read at: the camera that a tracker's
+    or an inference op's params name, copied from the variant's record
+    (:func:`recorded_camera`), which owns it. An op that derives a variant from
+    another copies its source row's cell. Blank for a conversion, a pooled or fused
+    table, a run that named no camera and a row written before the column. A blank
+    cell is unknown and not a camera of its own. It is outside ``dedup_keys`` and
+    every composition.
+
     ``appearance_abs_path`` is the root-relative path of the row's appearance
     table, the per-instance vectors that sit beside the tracks table. Blank for
     a row with no such table, and for every row written before the column.
@@ -413,6 +423,7 @@ class TracksIndexRow(RunIndexRowBase):
     frames_read: str = ""
     known_tail_loss: str = ""
     first_frame: str = ""
+    camera: str = ""
     appearance_abs_path: str = ""
     carries_tracklets: str = ""
     pair_frames: str = ""
@@ -451,6 +462,9 @@ _TABLE_TERM: Final = "table"
 
 _TABLE_DIGEST: Final = "table_digest"
 """The cell of the digest of a table's values, named once likewise."""
+
+_CAMERA: Final = "camera"
+"""The cell of the camera that a table was read at, named once likewise."""
 
 _CARRIES_TRACKLETS: Final = "carries_tracklets"
 """The cell recording whether ids follow an animal, named once likewise."""
@@ -1553,6 +1567,16 @@ def read_first_frame(row: CellRow) -> int | None:
     return 0
 
 
+def read_camera(row: CellRow) -> str:
+    """Return the camera that one row's table was read at, or ``""``.
+
+    The only reader of the cell, for an op that derives a variant from the table
+    and copies the camera onto its own row. A blank cell and a row written before
+    the column both read ``""``.
+    """
+    return text_cell(row.get(_CAMERA))
+
+
 def read_carries_tracklets(row: CellRow) -> bool | None:
     """Return whether one row's table has ids that follow an animal, or ``None``.
 
@@ -2506,6 +2530,9 @@ class TracksRowDraft:
     index writes it, in an order of its choosing. The fields are those of
     :func:`write_tracks_row` after ``ds``, which documents each of them.
 
+    ``camera`` is required, as ``carries_tracklets`` is, so that every producer
+    states the camera of its table and a blank is never an omission.
+
     ``table_digest`` is the digest of the table's values
     (:func:`~mosaic.core.pipeline.parquet_reader.values_digest`), which the
     process that writes the table computes and the one that commits the row
@@ -2527,6 +2554,7 @@ class TracksRowDraft:
     std_format: str
     n_rows: int
     carries_tracklets: bool | None
+    camera: str
     table_digest: str
     output_digest: str
     producer_run_id: str = ""
@@ -2565,6 +2593,7 @@ def write_tracks_row(
     std_format: str,
     n_rows: int,
     carries_tracklets: bool | None,
+    camera: str,
     producer_run_id: str = "",
     source: Path | str = "",
     source_md5: str = "",
@@ -2630,6 +2659,11 @@ def write_tracks_row(
     records a blank for a producer that cannot say. A caller always passes it,
     so a blank is never an omission.
 
+    ``camera`` is the camera that the table was read at: the camera that the
+    producer's params name, or the camera of the source row for an op that derives
+    the variant from another. ``""`` for a producer that read no camera, as a
+    conversion, and for a run whose params named none. A caller always passes it.
+
     ``converter_origin`` is the entry point and distribution of an installed
     converter, which a conversion passes and every other producer leaves
     ``None``. It is recorded as the ``converter_distribution`` cell,
@@ -2682,6 +2716,7 @@ def write_tracks_row(
         std_format=std_format,
         n_rows=n_rows,
         carries_tracklets=carries_tracklets,
+        camera=camera,
         table_digest=_digest_or_blank(out_path),
         output_digest=(
             output_digest_or_blank(out_path) if output_digest is None else output_digest
@@ -2910,8 +2945,10 @@ def index_tracks_variant(
     footer's row count. The counts that every row measures are measured. The
     source, its md5, the consumed source roots, the consumed composition and the
     first frame stay blank, and the row records no media, as for a conversion
-    whose source file the dataset does not contain. A rerun writes the same rows
-    apart from ``started_at`` and replaces the earlier ones by key.
+    whose source file the dataset does not contain. The camera is the one the
+    variant's record names (:func:`recorded_camera`), blank when it names none. A
+    rerun writes the same rows apart from ``started_at`` and replaces the earlier
+    ones by key.
 
     Args:
         ds: The dataset that holds the variant.
@@ -2937,9 +2974,10 @@ def index_tracks_variant(
     """
     parsed = parse_variant_run_id(run_id)
     root = tracks_variant_root(ds.get_root("tracks"), run_id)
-    _ = check_variant_sidecar(
+    sidecar = check_variant_sidecar(
         root, parsed, read_tracks_variant(ds.get_root("tracks"), run_id)
     )
+    camera = recorded_camera(sidecar)
     held = read_tracks_index(ds)
     refuse_rows_with_inputs(
         held[held["run_id"] == run_id], run_id, _CONVERSION_CELLS, "tracks index"
@@ -2961,6 +2999,7 @@ def index_tracks_variant(
                 std_format=std_format,
                 n_rows=read_footer(table).n_rows,
                 carries_tracklets=carries_tracklets,
+                camera=camera,
                 table_digest=values_digest(table),
                 output_digest=output_digest(table),
             )
@@ -3050,6 +3089,7 @@ def _tracks_row(
             "" if draft.known_tail_loss is None else str(int(draft.known_tail_loss))
         ),
         first_frame="" if draft.first_frame is None else str(int(draft.first_frame)),
+        camera=draft.camera,
         appearance_abs_path=(
             ""
             if draft.appearance_path is None

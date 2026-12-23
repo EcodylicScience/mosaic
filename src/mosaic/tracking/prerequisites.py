@@ -28,12 +28,8 @@ from mosaic.core.entry import Entry
 from mosaic.core.helpers import is_nameless_entry
 from mosaic.core.media.facts_columns import AnalysisDerivativeMissingError
 from mosaic.core.params import Params
-from mosaic.core.pipeline.consumed_camera import (
-    ResolvedEntryMedia,
-    consumed_cameras,
-    first_cameras,
-    resolve_entry_media,
-)
+from mosaic.core.pipeline.consumed_camera import consumed_cameras, first_cameras
+from mosaic.core.pipeline.entry_cameras import ResolvedEntryMedia, resolve_entry_media
 from mosaic.core.pipeline.joined_export import (
     EntryJoinMissingError,
     JoinedExportParams,

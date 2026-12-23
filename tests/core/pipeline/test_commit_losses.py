@@ -917,7 +917,9 @@ def test_the_families_whose_writers_check_keys_refuse_a_collision_in_a_commit(
     assert row_family(name).refuses_key_collision
 
 
-def tracks_append(entries: Sequence[Entry], *, run_id: str = "r") -> Append:
+def tracks_append(
+    entries: Sequence[Entry], *, run_id: str = "r", camera: str = ""
+) -> Append:
     """An append of one real tracks row for each of *entries*."""
     rows = [
         TracksIndexRow(
@@ -928,6 +930,7 @@ def tracks_append(entries: Sequence[Entry], *, run_id: str = "r") -> Append:
             producer="convert-x",
             std_format="mosaic_v1",
             n_rows=1,
+            camera=camera,
         )
         for group, sequence in entries
     ]
@@ -939,15 +942,45 @@ def tracks_append(entries: Sequence[Entry], *, run_id: str = "r") -> Append:
 TRACKS_INDEX: Final = "tracks/index.csv"
 
 
+CAMERAS: Final = pytest.mark.parametrize("camera", ["", "cam1"])
+"""A tracks row's camera cell is outside its key, so it widens no entry."""
+
+
+@CAMERAS
 def test_two_attempts_that_row_colliding_entries_of_the_tracks_index_commit_neither(
-    ds: Dataset,
+    ds: Dataset, camera: str
 ) -> None:
-    flat = attempt(ds, 1, [tracks_append([FLAT])], run_id="r")
-    nested = attempt(ds, 2, [tracks_append([NESTED])], run_id="r")
+    _ = expect_entries(ds, [FLAT, NESTED])
+    flat = attempt(ds, 1, [tracks_append([FLAT], camera=camera)], run_id="r")
+    nested = attempt(ds, 2, [tracks_append([NESTED], camera=camera)], run_id="r")
 
     ran = commit(ds, [flat, nested])
 
     assert ran.outcome.status == "finished"
+    assert len(read_index_frame(ds.base_dir / TRACKS_INDEX)) == 0
+    assert dropped_of(ds) == (
+        DroppedEntry(TRACKS_INDEX, "r", FLAT, "collision"),
+        DroppedEntry(TRACKS_INDEX, "r", NESTED, "collision"),
+    )
+
+
+@CAMERAS
+def test_a_held_tracks_row_that_a_collision_removes_is_one_loss(
+    ds: Dataset, camera: str
+) -> None:
+    held = attempt(
+        ds,
+        1,
+        [tracks_append([NESTED], camera=camera)],
+        run_id="r",
+        batch=OTHER_BATCH,
+    )
+    _ = commit(ds, [held], batch=OTHER_BATCH)
+    _ = expect_entries(ds, [FLAT, NESTED])
+    again = attempt(ds, 2, [tracks_append([FLAT, NESTED], camera=camera)], run_id="r")
+
+    _ = commit(ds, [again])
+
     assert len(read_index_frame(ds.base_dir / TRACKS_INDEX)) == 0
     assert dropped_of(ds) == (
         DroppedEntry(TRACKS_INDEX, "r", FLAT, "collision"),

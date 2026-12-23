@@ -87,6 +87,8 @@ type RefusalReason = Literal[
     "expected_entries_differ",
     "expected_entries_missing",
     "index_unverified",
+    "camera_required",
+    "camera_absent",
 ]
 """The reasons a :class:`Refusal` can name. A closed set on purpose.
 
@@ -182,7 +184,12 @@ acceptable generation record within the visibility limit: its ``index`` detail n
 the file from the dataset root, ``digest`` the digest of the bytes it held, ``state``
 is ``unmatched`` or ``regressed``, and ``command`` is the
 ``mosaic runs commit --accept-current`` or ``--repair`` command that takes the file
-up. The verb wrote nothing.
+up. The verb wrote nothing. ``camera_required`` is an entry of several cameras that a
+tracker or an ``infer-*`` op reads with no ``camera`` parameter set, and
+``camera_absent`` an entry that lacks the camera the parameter names, where the run's
+scope names the entry. Each is one entry's failure, not the run's: its ``group``,
+``sequence``, ``cameras`` (sorted) and ``camera`` details name the entry, its cameras
+and the camera asked for.
 
 Not every error that declines work is a :class:`Refusal`. The rest exit 1 and
 name no reason: among them a tracker's refusal of an entry's media before its

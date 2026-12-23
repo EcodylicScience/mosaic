@@ -62,7 +62,7 @@ from mosaic.core.params import (
     Declared,
 )
 from mosaic.core.pipeline.media_input import MediaInputParams
-from mosaic.core.pipeline.consumed_camera import one_camera_per_entry
+from mosaic.core.pipeline.entry_cameras import cameras_read
 from mosaic.core.pipeline.entry_claim import (
     holding_entry,
     open_entry,
@@ -103,6 +103,7 @@ from mosaic.tracking.common.detection_params import (
 )
 from mosaic.tracking.common.params import DEVICE_INDEX_NOTE
 from mosaic.tracking.common.scope import (
+    camera_failures,
     never_handed_refusal,
     record_unresolved,
     refuse_unjoinable,
@@ -412,7 +413,8 @@ def infer_payload(
     """Return what names an inference run, its tracks variant and the variant's sidecar.
 
     Args:
-        params: Op params. ``identity_dump()`` and ``media`` enter the payload.
+        params: Op params. ``identity_dump()``, ``media`` and ``camera`` enter the
+            payload.
         model_id: The training run that produced the weights, or a digest of
             the weights when they were given as a bare path. The model is what
             determined the predictions, so leaving it out would let two
@@ -422,7 +424,10 @@ def infer_payload(
             is read from the model's training record.
     """
     return infer_variant_payload(
-        {**params.identity_dump(), "imgsz": imgsz}, model_id, media=params.media
+        {**params.identity_dump(), "imgsz": imgsz},
+        model_id,
+        media=params.media,
+        camera=params.camera,
     )
 
 
@@ -545,6 +550,7 @@ def _bridge_df_to_tracks(
     timing: MediaFacts,
     axis: EntryAxis,
     frames_read: int | None,
+    camera: str,
 ) -> BridgeCounts:
     """Publish an inference DataFrame as a standardized ``tracks/`` parquet.
 
@@ -591,6 +597,8 @@ def _bridge_df_to_tracks(
             on the entry's axes.
         frames_read: How many frames the model read, or ``None`` when its runner
             does not report it.
+        camera: The camera that the run's params name, or ``""``, which the row
+            records.
 
     Returns:
         Counts of the published table, which are ``(0, 0)`` for an empty one.
@@ -626,6 +634,7 @@ def _bridge_df_to_tracks(
         frames_read=frames_read,
         # A detection's `id` numbers it within its frame, so it follows no animal.
         carries_tracklets=False,
+        camera=camera,
         # Strict here alone. Every *tracker* write path validates leniently,
         # because a missing required column is merely an incomplete table, and
         # whether that should still be true is a separate question with a wider
@@ -935,6 +944,12 @@ def _run_inference_op(
     and its table is mapped back into the entry's source space. An entry whose
     variant is missing or out of date fails alone and counts as lost.
 
+    An entry of several cameras is read at the camera that ``camera`` names. An
+    entry that the run cannot read at one camera fails alone and counts as lost:
+    one of several cameras with ``camera`` unset, and, when the run's scope names
+    its entries, one that lacks the named camera. An unscoped run leaves out
+    an entry that lacks it, and states none of those entries.
+
     An inference op predicts on every entry on every run, and publishes each
     entry's table when ``convert_to_tracks`` is set. The ``overwrite`` argument
     that each op's ``run`` receives does not affect an inference op.
@@ -959,14 +974,18 @@ def _run_inference_op(
     unrouted: dict[Entry, MediaProbeError] = {}
     media_scope = ds.resolve_media_scope(scope_entries, errors=unrouted)
     unrouted_entries = unrouted_failures(ds, unrouted)
+    cameras = cameras_read(media_scope, params.camera, scoped=scope_entries is not None)
+    refused_entries = camera_failures(ds, media_scope, cameras.refused)
     # What a batch's commit judges, stated before any entry runs: every entry the
-    # scope resolves, those whose media could not be routed among them. It states
-    # the entries only. Every entry the scope resolves is still handed to the model.
+    # run reads or refuses, those whose media could not be routed among them. An
+    # entry that an unscoped run leaves out for lacking the camera is not one. It
+    # states the entries only. Every entry read is still handed to the model.
     # A run that publishes no tracks still records its tracks variant. It declares
     # the tracks pair, which no entry owes a row in.
     entries = sorted(
         {
-            *((entry.group, entry.sequence) for entry in media_scope),
+            *((entry.group, entry.sequence) for entry in cameras.read.values()),
+            *((failure.group, failure.sequence) for failure in refused_entries),
             *((failure.group, failure.sequence) for failure in unrouted_entries),
         }
     )
@@ -976,22 +995,22 @@ def _run_inference_op(
         [tracks_pair],
         owed=None if params.convert_to_tracks else {tracks_pair: ()},
     )
-    if not (media_scope or unrouted):
+    if not (cameras.read or refused_entries or unrouted):
         print(f"[{kind}] No media entries match the given scope.")
         return run_id
 
     work: list[_InferenceEntry] = []
     # Entries whose variant could not be read, by key, and those whose media
-    # could not be routed or whose sequence could not be placed on its recording's
-    # frame axis. Each is recorded as failed here, and counts as attempted and
-    # lost below.
+    # could not be routed, whose sequence could not be placed on its recording's
+    # frame axis, or that the run cannot read at one camera. Each is recorded as
+    # failed here, and counts as attempted and lost below.
     unread: dict[str, ResolvedScopeEntry] = {}
-    record_unresolved(ctx, unrouted_entries)
-    unplaced = {failure.key for failure in unrouted_entries}
+    record_unresolved(ctx, (*unrouted_entries, *refused_entries))
+    unplaced = {failure.key for failure in (*unrouted_entries, *refused_entries)}
     # Entries whose join or store export cannot be read. They fail the run
     # together, before any model runs.
     unbuilt: list[JoinedExportMissingError | StoreExportMissingError] = []
-    kept = one_camera_per_entry(kind, media_scope)
+    kept = list(cameras.read.values())
     variants = (
         VariantLookup.read(
             ds, params.media, [(entry.group, entry.sequence) for entry in kept]
@@ -1172,6 +1191,7 @@ def _run_inference_op(
                                 timing=item.facts[0],
                                 axis=item.axis,
                                 frames_read=outcome.frames_read,
+                                camera=params.camera,
                             ),
                             kind=kind,
                             hold=hold,

@@ -60,6 +60,7 @@ from mosaic.core.pipeline.tracks_identity import (
 )
 from mosaic.core.pipeline.tracks_index import (
     TracksRowDraft,
+    read_camera,
     read_carries_tracklets,
     tracks_index_path,
 )
@@ -447,6 +448,7 @@ def resample_one_entry(
                 consumed_source_roots=("tracks",),
                 records_media=False,
                 carries_tracklets=read_carries_tracklets(row),
+                camera=read_camera(row),
                 table_digest=staged_table_digest(staged),
                 output_digest=staged_file_digest(staged),
                 consumed_composition=built_from.consumed_composition,

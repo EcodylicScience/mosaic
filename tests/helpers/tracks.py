@@ -2026,6 +2026,7 @@ def add_counted_row(
         frames_read=frames_read,
         source=source,
         carries_tracklets=None,
+        camera="",
     )
     return variant
 
@@ -2123,6 +2124,7 @@ def add_tracks_table(
     appearance_dim: int | None = None,
     appearance: pd.DataFrame | None = None,
     carries_tracklets: bool | None = None,
+    camera: str = "",
 ) -> None:
     """Write *table*, one entry's rows, into the tracks variant *run_id*.
 
@@ -2158,6 +2160,7 @@ def add_tracks_table(
             one, or ``None``.
         carries_tracklets: Whether the row records ids that follow an animal, or
             ``None`` for a blank, as a conversion that was not told records it.
+        camera: The camera that the row records, or ``""`` for a blank.
     """
     from mosaic.behavior.feature_library.helpers import entry_identity
     from mosaic.core.pipeline.tracks_identity import tracks_variant_root
@@ -2193,6 +2196,7 @@ def add_tracks_table(
         source=source,
         appearance_path=recorded,
         carries_tracklets=carries_tracklets,
+        camera=camera,
     )
 
 

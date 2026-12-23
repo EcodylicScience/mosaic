@@ -14,9 +14,14 @@ from typing import get_args
 
 import pytest
 
-from mosaic.core.dataset import LinkUnreachableError
+from mosaic.core.dataset import LinkUnreachableError, ResolvedMedia, ResolvedScopeEntry
 from mosaic.core.manifest import DatasetLink
 from mosaic.core.pipeline.entry_claim import RunRootHeld
+from mosaic.core.pipeline.entry_cameras import (
+    CameraAbsent,
+    CameraRequired,
+    camera_read,
+)
 from mosaic.core.pipeline.error_kind import ClassifiedError
 from mosaic.core.pipeline.fit_scope import LinkedFitDrifted
 from mosaic.core.pipeline.graph.step_preflight import CoverageShortfall
@@ -128,6 +133,37 @@ def test_a_coverage_shortfall_survives_pickle_with_its_counts() -> None:
     assert restored.step_id == "fit"
     assert restored.detail == error.detail
     assert str(restored) == str(error)
+
+
+@pytest.mark.parametrize(
+    ("asked", "refusal_type"),
+    [("", CameraRequired), ("c", CameraAbsent)],
+    ids=["camera-required", "camera-absent"],
+)
+def test_a_camera_refusal_survives_pickle_with_its_entry_and_cameras(
+    asked: str, refusal_type: type[Refusal]
+) -> None:
+    cameras = [
+        ResolvedScopeEntry(
+            group="A",
+            sequence="one",
+            camera=name,
+            resolved=ResolvedMedia(paths=[], facts=[], windows=[]),
+        )
+        for name in ("b", "a")
+    ]
+    error = camera_read(cameras, asked)
+    assert isinstance(error, refusal_type)
+
+    restored = _round_trip(error)
+
+    assert type(restored) is refusal_type
+    assert (restored.group, restored.sequence) == ("A", "one")
+    assert restored.cameras == ["a", "b"]
+    assert restored.camera == asked
+    assert restored.reason == error.reason
+    assert str(restored) == str(error)
+    assert restored.error_json("track") == error.error_json("track")
 
 
 def test_a_plain_refusal_survives_pickle() -> None:

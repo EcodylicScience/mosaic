@@ -189,6 +189,7 @@ def bridge_csv_to_tracks(
     overwrite: bool,
     axis: EntryAxis,
     recorded_row: RecordedRow | None,
+    camera: str,
 ) -> BridgeCounts | None:
     """Bridge a Lightning Pose CSV into ``tracks/<variant>/<group>__<seq>.parquet``.
 
@@ -198,7 +199,8 @@ def bridge_csv_to_tracks(
     *consumed_media* are the media files that the table derives from, and *axis*
     places the table on the entry's axes. *recorded_row* decides whether
     a published table is reused
-    (:func:`~mosaic.tracking.common.bridge.reusable_tracks_table`). Returns
+    (:func:`~mosaic.tracking.common.bridge.reusable_tracks_table`). *camera* is the
+    camera that the run's params name, or ``""``, which the row records. Returns
     ``None`` when the conversion failed and did not publish a table.
     """
     from mosaic.core.track_converter import EntryHints, get_track_converter
@@ -234,6 +236,7 @@ def bridge_csv_to_tracks(
         axis=axis,
         frames_read=_frames_predicted(df),
         carries_tracklets=True,
+        camera=camera,
     )
 
 
@@ -348,7 +351,12 @@ def run_litpose(
     scope_entries = scope.op_entries if scope is not None else None
     # Before the mint, so a run refused for its media records no variant.
     work_items = resolve_work_items(
-        ds, scope_entries, kind=LITPOSE_KIND, media=params.media
+        ds,
+        scope_entries,
+        kind=LITPOSE_KIND,
+        media=params.media,
+        camera=params.camera,
+        scoped=scope_entries is not None,
     )
     minted = mint_tracker_run(
         ds,
@@ -469,6 +477,7 @@ def run_litpose(
                 overwrite=job.overwrite or recomputed or republish,
                 axis=item.entry_axis(windowed=bool(params.frame_window)),
                 recorded_row=job.recorded_row,
+                camera=params.camera,
             )
 
         if republish:
@@ -509,6 +518,7 @@ def run_litpose(
             n_ids=1,
             csv_path=job.ds.relative_to_root(csv_out),
             media=item.media,
+            camera=params.camera,
         )
 
         if not params.convert_to_tracks:

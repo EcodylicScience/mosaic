@@ -908,6 +908,7 @@ from tests.helpers.staged_tracks import STAGED_VARIANT, staged_track_table
 from tests.helpers.runlog import (
     all_logged_events,
     entry_error_lines,
+    entry_error_reasons,
     latest_events,
     latest_snapshot,
     logged_events,
@@ -1374,6 +1375,7 @@ from tests.helpers.sleap import (
     write_stub_sleap_io,
     write_stub_slp,
 )
+from tests.helpers.tracker_runs import TRACKER_RUNS, tracker_run_dataset
 from tests.helpers.trex import FakeTrex, install_fake_trex, write_pv_header
 from tests.helpers.ultralytics import (
     FakeDetections,
@@ -1472,6 +1474,7 @@ __all__ = [
     "WRITER",
     "CONCURRENT",
     "TRACKED_WRITERS",
+    "TRACKER_RUNS",
     "WRITERS",
     "AddingCells",
     "Appending",
@@ -1496,6 +1499,7 @@ __all__ = [
     "replace_file",
     "rows_build",
     "track_index",
+    "tracker_run_dataset",
     "wall_clock_of",
     "write_rows_file",
     "UNPARSABLE_READ",
@@ -1865,6 +1869,7 @@ __all__ = [
     "encoders_listed",
     "entry_clips",
     "entry_error_lines",
+    "entry_error_reasons",
     "NoonClock",
     "CGROUP_PERIOD",
     "limit_cpus_to_quota",

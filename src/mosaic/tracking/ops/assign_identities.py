@@ -66,6 +66,7 @@ from mosaic.core.pipeline.tracks_identity import (
     write_tracks_variant,
 )
 from mosaic.core.pipeline.tracks_index import (
+    read_camera,
     read_first_frame,
     read_frames_read,
     read_known_tail_loss,
@@ -910,5 +911,6 @@ class AssignIdentitiesOp(Op[AssignIdentitiesParams]):
             first_frame=built_from.first_frame,
             consumed_composition=built_from.consumed_composition,
             carries_tracklets=True,
+            camera=read_camera(each.row),
             output_digest=written_digest,
         )

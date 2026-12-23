@@ -23,6 +23,19 @@ def entry_error_lines(ds: Dataset, execution_id: str) -> list[str]:
     return [line for line in log.splitlines() if '"entry_error"' in line]
 
 
+def entry_error_reasons(base_dir: Path, execution_id: str) -> dict[str, str]:
+    """Return the refusal reason of each entry that attempt *execution_id* lost.
+
+    The keys are the entries' keys. An entry whose error is not a refusal, or
+    that records none, maps to the empty string.
+    """
+    reasons: dict[str, str] = {}
+    for event in logged_events(base_dir, execution_id, "entry_error"):
+        error = _EVENT.validate_json(str(event["error"])) if event["error"] else {}
+        reasons[str(event["key"])] = str(error.get("reason", ""))
+    return reasons
+
+
 def latest_snapshot(ds: Dataset) -> RunLogSnapshot:
     """Return the folded run-log of the attempt in *ds* that logged last."""
     snapshot = reduce_run_log(_latest_log(ds))

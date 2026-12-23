@@ -268,11 +268,13 @@ def bridge_predictions_to_tracks(
     axis: EntryAxis,
     frames_read: int | None,
     recorded_row: RecordedRow | None,
+    camera: str,
 ) -> BridgeCounts | None:
     """Convert one entry's raw predictions into its standardized table.
 
     *consumed_media* are the media files that the table derives from, and *axis*
-    places the table on the entry's axes. *frames_read* is how many frames the
+    places the table on the entry's axes. *camera* is the camera that the run's
+    params name, or ``""``, which the row records. *frames_read* is how many frames the
     runner reported reading, or ``None`` when it did not run in this attempt.
     *recorded_row* decides whether a published table is reused
     (:func:`~mosaic.tracking.common.bridge.reusable_tracks_table`).
@@ -314,6 +316,7 @@ def bridge_predictions_to_tracks(
         axis=axis,
         frames_read=frames_read,
         carries_tracklets=True,
+        camera=camera,
     )
 
 
@@ -504,7 +507,12 @@ def run_ultralytics(
     scope_entries = scope.op_entries if scope is not None else None
     # Before the mint, so a run refused for its media records no variant.
     work_items = resolve_work_items(
-        ds, scope_entries, kind=ULTRALYTICS_KIND, media=params.media
+        ds,
+        scope_entries,
+        kind=ULTRALYTICS_KIND,
+        media=params.media,
+        camera=params.camera,
+        scoped=scope_entries is not None,
     )
     minted = mint_tracker_run(
         ds,
@@ -567,6 +575,7 @@ def run_ultralytics(
             axis=job.item.entry_axis(windowed=bool(params.frame_window)),
             frames_read=frames_read,
             recorded_row=job.recorded_row,
+            camera=params.camera,
         )
 
     def republish_one(job: EntryJob) -> UltralyticsIndexRow | None:
@@ -735,6 +744,7 @@ def run_ultralytics(
             n_keypoints=tool.n_keypoints,
             predictions_path=job.ds.relative_to_root(out_path),
             media=item.media,
+            camera=params.camera,
         )
 
         if not params.convert_to_tracks:

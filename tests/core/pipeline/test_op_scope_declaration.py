@@ -301,10 +301,14 @@ def _op_these_gates_cover(kind: str) -> type[Op[Params]]:
     return op
 
 
-COVERAGE_NAMES = frozenset(
-    ["entries", "entry", "camera", "cameras", "groups", "sequences"]
-)
-"""Every spelling a coverage has worn in an op model."""
+COVERAGE_NAMES = frozenset(["entries", "entry", "cameras", "groups", "sequences"])
+"""Every spelling a coverage has worn in an op model.
+
+A ``camera`` field is not one. It names which camera's video a run reads, a
+setting that enters the run id when set, and not the entries the run covers.
+A scope addresses a camera through its entry key and holds no ``camera`` of
+its own.
+"""
 
 
 SCOPE_SHAPED_NAMES = COVERAGE_NAMES | {"overwrite"}

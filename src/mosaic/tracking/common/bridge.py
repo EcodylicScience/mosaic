@@ -210,6 +210,7 @@ def publish_tracks_table(
     axis: EntryAxis,
     frames_read: int | None,
     carries_tracklets: bool,
+    camera: str,
     known_tail_loss: int | None = None,
     strict: bool = False,
     appearance: pd.DataFrame | None = None,
@@ -248,6 +249,8 @@ def publish_tracks_table(
             where something was detected ends at its last detection.
         carries_tracklets: Whether the table's ``id`` follows one animal over
             time. The row records it as ``"true"`` or ``"false"``.
+        camera: The camera that the run's params name, which the row records, or
+            ``""`` when they name none.
         known_tail_loss: How many frames short of the end of the file it read
             the tool is known to stop, from that file's header by the rule of
             the producer's root (``TrackingRoot.tail_loss``). The row records
@@ -316,6 +319,7 @@ def publish_tracks_table(
         first_frame=axis.first_frame,
         appearance_path=vectors_path,
         carries_tracklets=carries_tracklets,
+        camera=camera,
         # A bridge opens the entry's media, so its row records what that
         # media was. The variant identity has no term for the pixels, so
         # this cell is the only thing that notices a re-transcode.

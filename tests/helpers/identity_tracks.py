@@ -127,6 +127,7 @@ def seed_entry(
     first_frame: int | None = None,
     consumed_composition: str | None = None,
     carries_tracklets: bool | None = None,
+    camera: str = "",
 ) -> None:
     """Add the tracks variant's table of entry *sequence* from *tracks*.
 
@@ -146,6 +147,7 @@ def seed_entry(
         consumed_composition=consumed_composition,
         appearance=vectors if appearance else None,
         carries_tracklets=carries_tracklets,
+        camera=camera,
     )
 
 

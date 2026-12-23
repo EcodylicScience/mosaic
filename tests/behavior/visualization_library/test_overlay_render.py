@@ -211,6 +211,7 @@ def _add_variant(
         std_format="trex_v2",
         n_rows=len(table),
         carries_tracklets=None,
+        camera="",
     )
 
 

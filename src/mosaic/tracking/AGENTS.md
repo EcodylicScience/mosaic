@@ -73,8 +73,9 @@ extraction, and mosaic's side of the external Ultralytics and POLO environments.
   lost entry that runs no tool
   (`tests/tracking/common/test_tracker_conformance.py`).
 - Every tracker and inference op publishes through `publish_tracks_table`
-  (`common/bridge.py`) with the entry's `EntryAxis`, its `frames_read` and whether its ids
-  follow an animal (`carries_tracklets`). A bridge
+  (`common/bridge.py`) with the entry's `EntryAxis`, its `frames_read`, whether its ids
+  follow an animal (`carries_tracklets`) and the camera its params name (`camera`, which
+  the tracker's run row records too). A bridge
   failure goes through `publish_or_record`, and the caller still writes the index row.
 
 ## SLEAP inference
@@ -270,10 +271,15 @@ extraction, and mosaic's side of the external Ultralytics and POLO environments.
 ## Frame axis and joins
 
 - One tracks file per `(variant, group, sequence)` (`tracks_table_path`). A tracker or
-  `infer-*` op keeps one camera per entry through `one_camera_per_entry`
-  (`core/pipeline/consumed_camera.py`), called from `build_work_items`
-  (`common/scope.py`) and the inference ops. A dropped camera gets a stderr line and no
-  run-log record.
+  `infer-*` op reads one camera of each entry, the one its `camera` param names, through
+  `cameras_read` (`core/pipeline/entry_cameras.py`), called from `build_work_items`
+  (`common/scope.py`) and the inference ops. `camera` is an identity term, so two
+  cameras are two run ids and two variants. An entry of several cameras with `camera`
+  unset fails alone with `camera_required`, and a scoped run fails an entry that lacks
+  the named camera with `camera_absent`. Both are `entry_error` events, joined to
+  `UnresolvedEntry` failures and to `never_handed`. An unscoped run leaves an entry
+  that lacks the camera out and states it nowhere
+  (`tests/tracking/common/test_tracker_scope.py`, `tests/tracking/ops/test_infer_camera.py`).
 - `frame` counts from the start of the entry, or of its group when the group is
   declared continuous. A tool reads the sequence's media, and `EntryAxis.place` moves
   its table onto the recording's axis by `ResolvedMedia.first_frame`, and its time

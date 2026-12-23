@@ -2062,7 +2062,7 @@ def _left_out_earlier(
     if not history.left_out or not applied:
         return ()
     named = {
-        (row.get("run_id", ""), cell_entry(row))
+        (row.get("run_id", ""), cell_entry(row, row_family(mutation.family)))
         for file in applied
         for mutation in file.mutations[index]
         if isinstance(mutation, Append)
@@ -2931,11 +2931,13 @@ class _Commit:
                             continue
                         if not isinstance(mutation, Append):
                             continue
-                        column = row_family(mutation.family).output_column
+                        family = row_family(mutation.family)
+                        column = family.output_column
                         if column is None:
                             continue
                         for position, cells in enumerate(mutation.cells):
-                            key = (index, cells.get("run_id", ""), cell_entry(cells))
+                            entry = cell_entry(cells, family)
+                            key = (index, cells.get("run_id", ""), entry)
                             held = self.recorded.setdefault(key, {})
                             _ = held.setdefault(
                                 (file.path, number, position),
@@ -2966,12 +2968,17 @@ class _Commit:
                 for mutation in mutations:
                     if (
                         isinstance(mutation, Append)
-                        and row_family(mutation.family).output_column is not None
+                        and (family := row_family(mutation.family)).output_column
+                        is not None
                     ):
                         cells = tuple(
                             row
                             for row in mutation.cells
-                            if (index, row.get("run_id", ""), cell_entry(row))
+                            if (
+                                index,
+                                row.get("run_id", ""),
+                                cell_entry(row, family),
+                            )
                             not in self.fenced
                         )
                         if len(cells) != len(mutation.cells):
@@ -3147,7 +3154,13 @@ class _Commit:
                 self.foreign_rows[known] = None
             else:
                 self.foreign_rows[known] = tuple(
-                    (item.seq, (cells.get("run_id", ""), cell_entry(cells)))
+                    (
+                        item.seq,
+                        (
+                            cells.get("run_id", ""),
+                            cell_entry(cells, row_family(item.mutation.family)),
+                        ),
+                    )
                     for item in read.records_before_gap
                     if isinstance(item.mutation, Append)
                     and item.mutation.index == index

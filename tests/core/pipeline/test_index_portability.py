@@ -334,6 +334,7 @@ def test_a_relative_manifest_path_writes_root_relative_rows(
         std_format="trex_v1",
         n_rows=1,
         carries_tracklets=None,
+        camera="",
     )
 
     assert ds.base_dir.is_absolute()
@@ -427,6 +428,7 @@ def _tracks_row(base: Path) -> _IndexedRow:
         source=source,
         appearance_path=appearance,
         carries_tracklets=None,
+        camera="",
     )
     columns = ("abs_path", "source_abs_path", "appearance_abs_path")
     return _IndexedRow(ds, tracks_index_path(ds), columns)
