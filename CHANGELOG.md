@@ -232,16 +232,17 @@ keeps its version. No environment lock changes.
   Ultralytics changed. It upgrades nothing. `src/mosaic/tracking/external/README.md`
   gives the checklist for upgrading a lock.
 
-## Unreleased: a reworded description no longer refuses a stored feature definition
+## Unreleased: reworded toolkit text no longer refuses a stored feature definition
 
 No run id, recipe hash, entry name, index column or golden line moves.
 
-- Fixed: the loader leaves the description and the unit of a params field out, at any
-  depth, when it compares a loaded feature definition with its stored sidecar. A
-  definition that inherits a toolkit `Params` or config model failed with
-  `definition_mismatch` once the toolkit reworded or dropped one, and defining its
-  source again reused the stored version. Type, default, constraints and the other
-  recorded facts are compared as before, and stored sidecars are not rewritten.
+- Fixed: the loader leaves the class summary, and the description and the unit of a
+  params field at any depth, out when it compares a loaded feature definition with its
+  stored sidecar. A definition that inherits a toolkit `Params` or config model, or
+  takes its docstring from a toolkit feature class, failed with `definition_mismatch`
+  once the toolkit reworded or dropped one of these texts, and defining its source again
+  reused the stored version. Type, default, constraints and the other recorded facts are
+  compared as before, and stored sidecars are not rewritten.
 
 ## Unreleased: descriptive names and focus lists for parameters
 

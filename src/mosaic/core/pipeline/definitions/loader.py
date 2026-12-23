@@ -66,14 +66,18 @@ DEFINITION_MARK: Final = "__mosaic_definition__"
 _COMPARED: Final = (
     "class_name",
     "version",
-    "summary",
     "flags",
     "inputs",
     "params",
     "attributes",
     "prerequisites",
 )
-"""The sidecar fields a definition owns, which its loaded class must reproduce."""
+"""The sidecar fields a definition owns, which its loaded class must reproduce.
+
+``summary`` is not one: it is display text, and a class without a docstring of its
+own takes it from a toolkit base class, whose docstring may be reworded after the
+definition was stored.
+"""
 
 _METHODS: Final = ("load_state", "fit", "save_state", "apply")
 _DIGEST_SEPARATOR: Final = "__"

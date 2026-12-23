@@ -39,6 +39,7 @@ from mosaic.core.pipeline.definitions.store import (
     definition_module_name,
     list_versions,
 )
+from mosaic.core.pipeline.graph.resolve import first_docstring_line
 from mosaic.core.pipeline.types import DefinitionModel, Feature
 from tests.helpers import (
     APPLYING_NAME,
@@ -171,6 +172,14 @@ TAGGED_SOURCE: Final = (
     )
 )
 """``MINIMAL_SOURCE`` with defaults that hold a key named ``descriptive_name``."""
+
+SUBCLASS_SOURCE: Final = f'''from mosaic.behavior.feature_library.heading import HeadingFeature
+
+
+class OriginDistance(HeadingFeature):
+    name = "{MINIMAL_NAME}"
+'''
+"""A subclass of a toolkit feature with no docstring of its own, so it has its base's."""
 
 NEW_PARAM_COLUMN_KEYS: Final = ("key", "suffix", "open_families")
 
@@ -769,3 +778,39 @@ def test_a_default_holding_a_label_key_is_still_compared(
         _ = load_definition(_root(dataset), MINIMAL_NAME, _digest(TAGGED_SOURCE))
 
     assert caught.value.fields == ("params",)
+
+
+def _reword_inherited_summary(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(HeadingFeature, "__doc__", "Another summary.")
+
+
+def test_a_changed_inherited_summary_is_no_mismatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dataset = defined_dataset(tmp_path, {MINIMAL_NAME: SUBCLASS_SOURCE})
+    path = _version_file(dataset, MINIMAL_NAME, SUBCLASS_SOURCE, "json")
+    stored = path.read_bytes()
+    inherited = first_docstring_line(HeadingFeature)
+    assert JSON_OBJECT.validate_json(stored)["summary"] == inherited
+    _reword_inherited_summary(monkeypatch)
+
+    cls = load_definition(_root(dataset), MINIMAL_NAME, _digest(SUBCLASS_SOURCE))
+
+    assert first_docstring_line(cls) == "Another summary."
+    assert path.read_bytes() == stored
+
+
+def test_a_changed_version_beside_a_reworded_summary_is_still_a_mismatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dataset = defined_dataset(tmp_path, {MINIMAL_NAME: SUBCLASS_SOURCE})
+    path = _version_file(dataset, MINIMAL_NAME, SUBCLASS_SOURCE, "json")
+    stored = JSON_OBJECT.validate_json(path.read_bytes())
+    stored["version"] = "another"
+    _store(path, stored)
+    _reword_inherited_summary(monkeypatch)
+
+    with pytest.raises(DefinitionMismatch) as caught:
+        _ = load_definition(_root(dataset), MINIMAL_NAME, _digest(SUBCLASS_SOURCE))
+
+    assert caught.value.fields == ("version",)
