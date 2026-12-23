@@ -286,6 +286,14 @@ extraction, and mosaic's side of the external Ultralytics and POLO environments.
   (`tests/tracking/common/test_tracker_scope.py`,
   `tests/tracking/ops/test_infer_camera.py`). `preprocess` and `extract-frames` read
   every camera.
+- `tracks_to_yolo_pose` reads the tracks rows of the video's own entry, else a row of
+  an entry without a recording of its own, or one that the mapping names by another
+  sequence name, while no other entry records a video of that name and the rows its
+  name selects are of one entry. A video's cameras come from the dataset that holds
+  its frames, the row's from the dataset that holds the row, and the recordings from
+  those two, so a link that holds neither changes nothing. The row's camera must
+  agree with the video's. `_row_of_video` states the rule
+  (`tests/tracking/pose_training/test_tracks_to_yolo_pose_cameras.py`).
 - Two indexed entries can share an entry key, and their outputs one path. A consumer
   that writes by key passes `shared` to `Dataset.resolve_media_scope` or
   `Dataset.media_scope`, which keep the

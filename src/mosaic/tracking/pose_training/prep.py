@@ -21,8 +21,10 @@ import math
 import os
 import random
 import shutil
+import sys
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Set
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import mkdtemp
 from typing import TYPE_CHECKING, Mapping, Sequence
@@ -34,11 +36,16 @@ import yaml
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
 
-from mosaic.core.helpers import text_cell
+from mosaic.core.entry import Entry
+from mosaic.core.helpers import make_entry_key
+from mosaic.core.narrowing import is_object_list, is_str_mapping
+from mosaic.core.pipeline.index_csv import index_records
 from mosaic.core.pipeline.index_lock import LOCK_SUFFIX
+from mosaic.core.pipeline.run_commands import MANIFEST_PLACEHOLDER
 from mosaic.core.pipeline.track_space import require_pixel_positions
-from mosaic.core.pipeline.tracks_index import tracks_rows
+from mosaic.core.pipeline.tracks_index import TracksCameras, tracks_rows
 from mosaic.tracking.frame_extraction import get_frame_manifests
+from mosaic.tracking.frame_extraction.frame_runs import frame_rows
 from mosaic.core.annotations.split import default_group_key, split_filenames
 from mosaic.core.annotations.yolo_layout import YOLO_IMAGE_SUFFIXES
 from mosaic.user_paths import user_path
@@ -841,6 +848,279 @@ def _keypoint_to_yolo_label(
     return " ".join(parts)
 
 
+def _media_recordings(ds: "Dataset") -> dict[str, set[tuple[Entry, str, str]]]:
+    """By link id, each ``(entry, file stem, camera)`` of a dataset's media index.
+
+    The datasets are those whose frames or tracks *ds* reads, itself included.
+    """
+    return {
+        linked.link_id: {
+            (
+                (row.get("group", ""), row.get("sequence", "")),
+                Path(row["abs_path"]).stem,
+                row.get("camera", ""),
+            )
+            for row in linked.dataset.read_media_index()
+        }
+        for kind in ("frames", "tracks")
+        for linked in ds.lookup_order(kind)
+    }
+
+
+def _manifest_directory(manifest: Mapping[str, object]) -> Path | None:
+    """The directory of a manifest's frames, or ``None`` when it lists none."""
+    files = manifest.get("files")
+    if not is_object_list(files) or not files or not is_str_mapping(files[0]):
+        return None
+    return Path(str(files[0].get("path"))).parent.resolve()
+
+
+def _row_entry(row: Mapping[str, str]) -> Entry:
+    return row["group"], row["sequence"]
+
+
+def _candidate_rows(
+    rows: Sequence[dict[str, str]], own: Entry | None
+) -> list[dict[str, str]]:
+    """Of the rows that a video's name selects, those that it may be read from.
+
+    They are the rows of the video's own entry when it has any, else those of its
+    own group when that has any, else all of them.
+    """
+    of_own = [row for row in rows if _row_entry(row) == own]
+    if of_own:
+        return of_own
+    of_group = [row for row in rows if own is not None and row["group"] == own[0]]
+    return of_group or list(rows)
+
+
+@dataclass(frozen=True, slots=True)
+class _Video:
+    """An extracted video and the tracks rows that may hold its coordinates.
+
+    Attributes:
+        manifest: The frames manifest of the video.
+        stem: The file name of the video without its suffix.
+        own: The video's entry: the one that the frames index records for the
+            frames, else the one entry with a recording of the video's name, or
+            ``None`` when there is no such entry.
+        indexed: Whether the frames index records the frames.
+        camera: The camera that the frames index records, ``""`` when unknown.
+        datasets: The link id of the dataset that holds the frames, or of every
+            dataset whose frames are read when the frames index records none.
+        rows: The rows that may be read, see :func:`_candidate_rows`, the
+            preferred one first.
+    """
+
+    manifest: dict[str, object]
+    stem: str
+    own: Entry | None
+    indexed: bool
+    camera: str
+    datasets: Set[str]
+    rows: Sequence[dict[str, str]]
+
+
+def _row_of_video(
+    cameras: TracksCameras,
+    video: _Video,
+    claimants: Sequence[_Video],
+    video_cameras: set[str],
+    row_cameras: set[str],
+    recordings: Set[tuple[Entry, str, str]],
+    *,
+    mapped: bool,
+) -> dict[str, str] | str:
+    """The tracks row whose coordinates are those of one video, or why none is.
+
+    A video involves the dataset that holds its frames and the datasets that hold
+    its rows. A recording is an ``(entry, file stem)`` of one of their media
+    indexes, or of the frames being converted. A video's own entry is the one
+    that the frames index records for its frames. Without a frames index row it
+    is the one entry with a recording of the video's name, and a video whose name
+    several entries record is left out.
+
+    ``video.rows`` are those of the video's own entry whenever its name selects
+    any, and no other entry's row then. Else they are those of its own group,
+    else all that the name selects, and they are read only when they are of one
+    entry. A row of another entry serves the video only when:
+
+    - that entry has no recording, so it is an imported sequence, or
+      ``video_stem_to_sequence`` names it with a sequence name other than the
+      video's own, which is the caller's statement;
+    - no entry but the video's own has a recording of the video's name; and
+    - no other video of its name without a frames index row may read it, when
+      the video has none either.
+
+    The row must then agree with the video's camera. The cameras of the video's
+    entry are those that the media and frames indexes of the dataset of its frames
+    list, and the cameras of the row's entry those of the dataset of the row.
+
+    - Where the video's entry and the row's have one camera each, a row is read
+      unless its camera and the video's are both known and differ.
+    - Where either has several, the row must be of the video's camera, and the
+      frames index must record that camera.
+    - A row of another entry that no other video may read is one that its name
+      alone identifies, so it is read also when it records no camera. A name that
+      several cameras of the video's entry record identifies none of them.
+
+    Among several rows that qualify, a row of the video's camera precedes a row
+    without one where there are several cameras, and otherwise the preferred row
+    is read.
+
+    Where the video's own entry is unknown, a refusal says so.
+
+    Args:
+        cameras: The reader of each row's camera.
+        video: The video.
+        claimants: The videos that may read a row of the same entry, *video*
+            included.
+        video_cameras: The cameras of the video's entry.
+        row_cameras: The cameras of the rows' entry.
+        recordings: Each recording's ``(entry, file stem, camera)``.
+        mapped: Whether ``video_stem_to_sequence`` names the rows.
+
+    Returns:
+        The row, or why no row can be paired with the video.
+    """
+    entry = _row_entry(video.rows[0])
+    own = video.own
+    key = make_entry_key(*entry)
+    own_key = key if own is None else make_entry_key(*own)
+    borrowed = own != entry
+
+    several = max(len(video_cameras), len(row_cameras)) > 1
+    camera = video.camera
+    if not camera and len(video_cameras) == 1:
+        camera = next(iter(video_cameras))
+
+    missing = f"no tracks row of {own_key}"
+    track = "Track it"
+    if camera:
+        missing = f"{missing} from camera {camera!r}"
+        track = f"Track that camera (camera={camera})"
+
+    owners = {recorded for recorded, stem, _ in recordings if stem == video.stem}
+    if (
+        not video.indexed
+        and borrowed
+        and any(
+            other is not video and not other.indexed and other.stem == video.stem
+            for other in claimants
+        )
+    ):
+        return (
+            f"the frames index records no entry for these frames, and another video "
+            f"is named {video.stem!r}. To pair them, extract the frames again with "
+            "extract-frames"
+        )
+
+    def refusal(reason: str) -> str:
+        if own is not None:
+            return reason
+        return (
+            "the frames index records no entry for these frames, so their tracks "
+            "row is not known. To pair them, extract the frames again with "
+            "extract-frames"
+        )
+
+    others = sorted({make_entry_key(*_row_entry(row)) for row in video.rows})
+    if len(others) > 1:
+        return refusal(
+            f"{missing}, and the name selects rows of several other entries "
+            f"({', '.join(others)}). {track} before converting its frames"
+        )
+    if borrowed:
+        if owners - {own}:
+            return refusal(
+                f"{missing}, and the rows of {key} may be those of another video "
+                f"named {video.stem!r}. {track} before converting its frames"
+            )
+        stated = mapped and own is not None and entry[1] != own[1]
+        if not stated and any(recorded == entry for recorded, _, _ in recordings):
+            return refusal(
+                f"{missing}, and {key} has a recording of its own, whose rows its "
+                f"tracks are. {track} before converting its frames"
+            )
+
+    # The video's name alone identifies a row that no other video may read,
+    # unless several cameras of the video's entry record that name.
+    named = {
+        camera
+        for recorded, stem, camera in recordings
+        if recorded == own and stem == video.stem and camera
+    }
+    alone = own is not None and borrowed and len(claimants) == 1 and len(named) <= 1
+    recorded = [(row, cameras.of(row)) for row in video.rows]
+    if not several:
+        for row, of_row in recorded:
+            if not (of_row and camera and of_row != camera):
+                return row
+    else:
+        if camera:
+            for row, of_row in recorded:
+                if of_row == camera:
+                    return row
+        if alone:
+            for row, of_row in recorded:
+                if not of_row:
+                    return row
+    if not several:
+        return refusal(f"{missing}. {track} before converting its frames")
+
+    holder, held = own_key, video_cameras
+    if len(row_cameras) > 1:
+        holder, held = key, row_cameras
+    names = ", ".join(sorted(name or "<unnamed>" for name in held))
+    if not camera:
+        return refusal(
+            f"{holder} has several cameras ({names}), and the frames index records "
+            "no camera for these frames. To pair them, extract the frames again with "
+            "extract-frames"
+        )
+    if any(not of_row for _, of_row in recorded):
+        return refusal(
+            f"{holder} has several cameras ({names}), and no camera is known for the "
+            f"tracks rows of {key}. Run `mosaic reconcile -m {MANIFEST_PLACEHOLDER} "
+            f"--apply`, or track the entry again with camera={camera}"
+        )
+    return refusal(f"{missing}. {track} before converting its frames")
+
+
+def _merge_prefix(video_stem: str) -> str:
+    """The start of the name of each merged file of a video.
+
+    It is cut at 30 characters, so differently named videos that share their first
+    30 characters have equal prefixes too.
+    """
+    return video_stem.replace("-", "_").replace(" ", "_")[:30]
+
+
+def _output_names(videos: Sequence[tuple[str, str]]) -> list[tuple[str, str]]:
+    """The folder name and merge prefix of each ``(video stem, camera)``.
+
+    Videos whose merge prefixes would be equal take their camera, and then a
+    number, so none writes over another's frames or labels.
+    """
+    counts = Counter(_merge_prefix(stem) for stem, _ in videos)
+    taken = {prefix for prefix, count in counts.items() if count == 1}
+    names: list[tuple[str, str]] = []
+    for stem, camera in videos:
+        prefix = _merge_prefix(stem)
+        if counts[prefix] == 1:
+            names.append((stem, prefix))
+            continue
+        tagged = f"{prefix}_{camera}" if camera else prefix
+        name = tagged
+        number = 1
+        while name in taken:
+            number += 1
+            name = f"{tagged}_{number}"
+        taken.add(name)
+        names.append((name, name))
+    return names
+
+
 def tracks_to_yolo_pose(
     ds: "Dataset",
     extraction_method: str,
@@ -859,6 +1139,29 @@ def tracks_to_yolo_pose(
     ``poseY0..poseY{K-1}`` columns (the standard mosaic track format),
     matches them to extracted frames, and writes YOLO pose label files
     with train/valid/test splits.
+
+    A video is matched to tracks rows by name. The rows of its own entry, which
+    the frames index records, are read when the name selects any. Otherwise the
+    rows of its own group, else all that the name selects, are read only when
+    they are of one entry. The row of another entry is read only when no other
+    entry records a video of that name, and that entry records none at all (an
+    imported sequence) or ``video_stem_to_sequence`` names it with another
+    sequence name than the video's own. A video is judged by the datasets it
+    involves alone, the one that holds its frames and those that hold its rows:
+    the recordings are those of their media indexes and of the frames being
+    converted, and the cameras of an entry those of the indexes of the dataset
+    in question. The row must be of the video's camera where the entry has
+    several, except that a row of another entry without a camera serves the one
+    video that reads it, where one camera of its entry records its name. A video
+    without such a row, or whose manifest records no ``video_path``, is left out
+    and reported on standard error. Among several rows of one camera, the first
+    in the tracks index is read, or the last one with
+    ``video_stem_to_sequence``. Two file names mapped to one sequence both take
+    its row, where their entries have one camera.
+
+    Videos whose names start with the same 30 characters write under names that
+    add the camera or a number. The ``_per_video`` and ``_merged`` directories of
+    an earlier call in *output_dir* are removed.
 
     Args:
         ds: Loaded mosaic Dataset with indexed media, extracted frames, and
@@ -882,6 +1185,7 @@ def tracks_to_yolo_pose(
 
     Raises:
         ValueError: If a matched table's schema is not in image pixels.
+        RuntimeError: If no video can be matched to a tracks row.
     """
     output_dir = Path(output_dir)
 
@@ -901,56 +1205,139 @@ def tracks_to_yolo_pose(
             "a pose dataset (ds.convert_all_tracks())."
         )
 
+    # The rows that each video name selects, the preferred one first: the first
+    # in index order for a name built from the sequence, and the last for a mapped one.
+    records = index_records(tracks_idx)
+    rows_of_stem: dict[str, list[dict[str, str]]] = {}
     if video_stem_to_sequence is None:
         # Auto-build: video stem == last component of sequence path
-        tracks_idx["_video_stem"] = tracks_idx["sequence"].apply(lambda s: Path(s).name)
-        stem_to_idx: dict[str, int] = {}
-        for i, stem in enumerate(tracks_idx["_video_stem"]):
-            stem_to_idx.setdefault(stem, i)
+        for row in records:
+            rows_of_stem.setdefault(Path(row["sequence"]).name, []).append(row)
     else:
-        # Use explicit mapping — build sequence-name -> row index
-        seq_to_idx = {row["sequence"]: i for i, row in tracks_idx.iterrows()}
-        stem_to_idx = {}
         for stem, seq_name in video_stem_to_sequence.items():
-            if seq_name in seq_to_idx:
-                stem_to_idx[stem] = seq_to_idx[seq_name]
+            named = [row for row in reversed(records) if row["sequence"] == seq_name]
+            if named:
+                rows_of_stem[stem] = named
 
     # ── Match manifests to tracks ──
-    all_manifests = get_frame_manifests(ds, extraction_method)
-    pairs: list[tuple[dict, Path, str]] = []
+    media = _media_recordings(ds)
+    listed: dict[tuple[str, Entry], set[str]] = {}
+    for link_id, recorded in media.items():
+        for entry, _, camera in recorded:
+            listed.setdefault((link_id, entry), set()).add(camera)
+    frame_videos: dict[Path, dict[str, str]] = {}
+    for row in index_records(frame_rows(ds, extraction_method)):
+        frame_videos[ds.resolve_path(row["abs_path"]).resolve()] = row
+        if row["camera"]:
+            key = row["link_id"], _row_entry(row)
+            listed.setdefault(key, set()).add(row["camera"])
+    frame_datasets = {linked.link_id for linked in ds.lookup_order("frames")}
+    cameras = TracksCameras(ds)
+    extracted: list[tuple[dict[str, object], str, dict[str, str] | None]] = []
     unmatched: list[str] = []
+    refused: list[str] = []
 
-    for manifest in all_manifests:
-        video_stem = Path(manifest["video_path"]).stem
-        if video_stem in stem_to_idx:
-            row = tracks_idx.iloc[stem_to_idx[video_stem]]
-            require_pixel_positions(
-                ds,
-                text_cell(row["group"]),
-                text_cell(row["sequence"]),
-                "tracks_to_yolo_pose",
-                schema=text_cell(row["std_format"]) or "trex_v1",
-            )
-            track_path = ds.resolve_path(row["abs_path"])
-            pairs.append((manifest, track_path, video_stem))
-        else:
+    for manifest in get_frame_manifests(ds, extraction_method):
+        directory = _manifest_directory(manifest)
+        video_path = manifest.get("video_path")
+        if not isinstance(video_path, str):
+            refused.append(f"{directory}: the frames manifest records no video_path")
+            continue
+        indexed = None if directory is None else frame_videos.get(directory)
+        extracted.append((manifest, Path(video_path).stem, indexed))
+
+    converting = {
+        (_row_entry(indexed), stem, indexed["camera"])
+        for _, stem, indexed in extracted
+        if indexed is not None
+    }
+    found: list[_Video] = []
+    for manifest, video_stem, indexed in extracted:
+        if video_stem not in rows_of_stem:
             unmatched.append(video_stem)
+            continue
+        rows = rows_of_stem[video_stem]
+        if indexed is None:
+            datasets = frame_datasets
+            involved = datasets | {row["link_id"] for row in rows}
+            owners = {
+                entry
+                for entry, stem, _ in converting.union(*(media[i] for i in involved))
+                if stem == video_stem
+            }
+            own = next(iter(owners)) if len(owners) == 1 else None
+        else:
+            datasets = {indexed["link_id"]}
+            own = _row_entry(indexed)
+        found.append(
+            _Video(
+                manifest=manifest,
+                stem=video_stem,
+                own=own,
+                indexed=indexed is not None,
+                camera="" if indexed is None else indexed["camera"],
+                datasets=datasets,
+                rows=_candidate_rows(rows, own),
+            )
+        )
+
+    claimants: dict[Entry, list[_Video]] = {}
+    for video in found:
+        entries = {_row_entry(row) for row in video.rows}
+        if len(entries) == 1:
+            claimants.setdefault(entries.pop(), []).append(video)
+
+    pairs: list[tuple[dict[str, object], Path]] = []
+    videos: list[tuple[str, str]] = []
+    for video in found:
+        entry = _row_entry(video.rows[0])
+        row_datasets = {row["link_id"] for row in video.rows}
+        video_entry = entry if video.own is None else video.own
+        row = _row_of_video(
+            cameras,
+            video,
+            claimants.get(entry, []),
+            set().union(*(listed.get((i, video_entry), ()) for i in video.datasets)),
+            set().union(*(listed.get((i, entry), ()) for i in row_datasets)),
+            converting.union(*(media[i] for i in video.datasets | row_datasets)),
+            mapped=video_stem_to_sequence is not None,
+        )
+        if isinstance(row, str):
+            refused.append(f"{video.manifest['video_path']}: {row}")
+            continue
+        require_pixel_positions(
+            ds,
+            row["group"],
+            row["sequence"],
+            "tracks_to_yolo_pose",
+            schema=row["std_format"] or "trex_v1",
+        )
+        pairs.append((video.manifest, ds.resolve_path(row["abs_path"])))
+        videos.append((video.stem, video.camera))
 
     print(f"[tracks_to_yolo_pose] Matched: {len(pairs)} video-track pairs")
     if unmatched:
         print(f"  Unmatched: {len(unmatched)} videos: {unmatched[:5]}")
+    for refusal in refused:
+        print(f"[tracks_to_yolo_pose] left out {refusal}", file=sys.stderr)
 
     if not pairs:
-        raise RuntimeError("No video-track matches found.")
+        raise RuntimeError("\n".join(["No video-track matches found.", *refused]))
+
+    names = _output_names(videos)
 
     # ── Per-video conversion ──
     per_video_dir = output_dir / "_per_video"
+    if per_video_dir.exists():
+        shutil.rmtree(per_video_dir)
     rng = np.random.RandomState(seed)
 
     total_labels = 0
     total_skipped = 0
 
-    for i, (manifest, track_path, video_stem) in enumerate(pairs):
+    for i, ((manifest, track_path), (video_name, _)) in enumerate(
+        zip(pairs, names, strict=True)
+    ):
         video_meta = manifest["video_meta"]
         img_w, img_h = video_meta["width"], video_meta["height"]
         df_track = pd.read_parquet(track_path)
@@ -958,10 +1345,10 @@ def tracks_to_yolo_pose(
         # Verify pose columns exist
         missing = [c for c in pose_x_cols + pose_y_cols if c not in df_track.columns]
         if missing:
-            print(f"  [{video_stem}] Missing columns: {missing[:4]}... - skipping")
+            print(f"  [{video_name}] Missing columns: {missing[:4]}... - skipping")
             continue
 
-        vid_dir = per_video_dir / video_stem
+        vid_dir = per_video_dir / video_name
         for subset in ("train", "valid", "test"):
             (vid_dir / subset / "images").mkdir(parents=True, exist_ok=True)
             (vid_dir / subset / "labels").mkdir(parents=True, exist_ok=True)
@@ -1023,7 +1410,7 @@ def tracks_to_yolo_pose(
         total_labels += video_labels
         total_skipped += video_skipped
         print(
-            f"  [{i + 1}/{len(pairs)}] {video_stem}: "
+            f"  [{i + 1}/{len(pairs)}] {video_name}: "
             f"{video_labels} labels, {video_skipped} skipped"
         )
 
@@ -1039,11 +1426,10 @@ def tracks_to_yolo_pose(
         (merged_dir / subset / "labels").mkdir(parents=True, exist_ok=True)
 
     merged_count = 0
-    for manifest, track_path, video_stem in pairs:
-        src_root = per_video_dir / video_stem
+    for video_name, prefix in names:
+        src_root = per_video_dir / video_name
         if not src_root.exists():
             continue
-        prefix = video_stem.replace("-", "_").replace(" ", "_")[:30] + "__"
 
         for subset in ("train", "valid", "test"):
             src_imgs = src_root / subset / "images"
@@ -1051,7 +1437,7 @@ def tracks_to_yolo_pose(
             if not src_imgs.exists():
                 continue
             for img_file in src_imgs.iterdir():
-                dest_name = prefix + img_file.name
+                dest_name = f"{prefix}__{img_file.name}"
                 real_src = img_file.resolve() if img_file.is_symlink() else img_file
                 shutil.copy2(real_src, merged_dir / subset / "images" / dest_name)
                 lbl_file = src_lbls / (img_file.stem + ".txt")
@@ -1061,7 +1447,7 @@ def tracks_to_yolo_pose(
                         merged_dir
                         / subset
                         / "labels"
-                        / (prefix + img_file.stem + ".txt"),
+                        / f"{prefix}__{img_file.stem}.txt",
                     )
                 merged_count += 1
 

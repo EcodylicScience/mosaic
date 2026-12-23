@@ -237,6 +237,41 @@ run that names a camera has a run id of its own.
   tracks that record no camera. It keeps its run id and is served from cache, and it may
   show one camera's coordinates on another's video.
 
+### Pose datasets from tracks
+
+- Fixed: `tracks_to_yolo_pose` labels the frames of a video from the tracks of that
+  video. It paired them by file name alone, and could label the frames of one camera or
+  one recording with the coordinates of another. It reads the rows of the video's own
+  entry, which the frames index records. Without such rows it looks to the rows of the
+  video's own group, else to all that the name selects, and reads them only when they
+  are of one entry. A row of another entry is read only when no other entry records a
+  video of that name, and that entry records no video at all, as an imported sequence,
+  or `video_stem_to_sequence` names it with another sequence name than the video's own.
+  A video's cameras are those of the dataset that holds its frames, the row's those of
+  the dataset that holds the row, and the recordings those of these two datasets and of
+  the frames being converted. On an entry of several cameras the row must be of the
+  video's camera, except that a row of another entry without a camera serves the one
+  video that reads it, where one camera of its entry records its name. A video without a
+  frames index row is read as of the one entry that records its name. A video without
+  such a row is left out and reported on standard error, and the call raises when it
+  pairs no video.
+- Fixed: a video whose frames manifest records no `video_path` is left out and reported.
+  The call stopped with a `KeyError`.
+- Fixed: two videos of one file name, or whose names start with the same 30 characters,
+  no longer write into one folder, where the frames and labels of one replaced those of
+  the other. Their folder and file names add the camera or a number.
+- Fixed: a call removes the `_per_video` directory of an earlier call in its output
+  directory, whose images it could pair with new labels.
+- Convert again the output of an earlier release made from a dataset where an entry has
+  several cameras, or where two videos share a file name or their first 30 characters.
+
+### FERAL over sequence videos
+
+- Fixed: `feral` over an input other than a crop runs on an entry of several cameras,
+  on the video of the camera of its tracks, in training and in applying. It failed on
+  every such entry. As the crops and `overlay` do, it refuses inputs that come from
+  several cameras, or whose camera is unknown on such an entry. No run id moves.
+
 ### Inventory
 
 - Added: `DatasetInventory.untracked_cameras` and `cameras_unknown`, and the same fields
