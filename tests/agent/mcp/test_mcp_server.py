@@ -27,7 +27,10 @@ from mosaic.agent.mcp.local import LocalBackend
 from mosaic.agent.mcp.prompts import PROMPTS, render_prompt
 from mosaic.agent.mcp.server import build_server
 from mosaic.agent.mcp import spec
+from mosaic.agent import guide_text
 from mosaic.agent.mcp._binding import ALWAYS_LOAD_META, INSTRUCTIONS
+from mosaic.agent.mcp.guide_parts import guide_contents, guide_parts
+from mosaic.agent.mcp.resources import RESOURCES
 from mosaic.agent.mcp.spec import (
     CONFIRMATION_UNANSWERED,
     MAX_SCHEMA_BYTES,
@@ -1075,6 +1078,7 @@ def test_the_resources_and_templates_are_listed_and_read(
         read: dict[str, str] = {}
         for uri in (
             "mosaic://guide",
+            "mosaic://guide/running-features",
             "mosaic://catalog",
             "mosaic://catalog/speed-angvel",
             "mosaic://help/ffgroups",
@@ -1094,7 +1098,8 @@ def test_the_resources_and_templates_are_listed_and_read(
     listed, templates, read = _session(backend, body)
 
     assert listed == ["mosaic://guide", "mosaic://catalog"]
-    assert len(templates) == 11
+    assert len(templates) == 12
+    assert "mosaic://guide/{section}" in templates
     assert "mosaic://help/{name}" in templates
     template_base = base.replace(uuid, "{id}")
     assert f"{template_base}/artifacts/feature/{{name}}/{{run_id}}/report" in templates
@@ -1102,7 +1107,8 @@ def test_the_resources_and_templates_are_listed_and_read(
         f"{template_base}/artifacts/feature/{{name}}/{{run_id}}"
         "/tables/{table}{?limit}"
     ) in templates
-    assert read["mosaic://guide"].startswith("---")
+    assert read["mosaic://guide"] == guide_contents()
+    assert read["mosaic://guide/running-features"].startswith("## Running features")
     assert json.loads(read[f"{base}/manifest"])["uuid"] == uuid
     request_read = json.loads(read[f"{base}/requests/{request.request_id}"])
     assert request_read["status"]["request_id"] == request.request_id
@@ -1142,6 +1148,48 @@ def test_an_unknown_help_name_is_not_found_and_lists_the_cards(
     envelope = ErrorEnvelope.model_validate(refused.data)
     assert envelope.detail is not None
     assert envelope.detail["cards"] == [card.name for card in load_help_cards()]
+
+
+def test_the_listed_parts_of_the_guide_read_back_as_the_whole_guide(
+    backend: LocalBackend,
+) -> None:
+    names = [part.name for part in guide_parts()]
+
+    async def body(client: Client) -> list[str]:
+        texts: list[str] = []
+        for name in names:
+            (contents,) = (
+                await client.read_resource(f"mosaic://guide/{name}")
+            ).contents
+            assert isinstance(contents, types.TextResourceContents)
+            assert contents.mime_type == "text/markdown"
+            texts.append(contents.text)
+        return texts
+
+    assert "".join(_session(backend, body)) == guide_text()
+
+
+def test_an_unknown_guide_part_is_not_found_and_lists_the_parts(
+    backend: LocalBackend,
+) -> None:
+    async def body(client: Client) -> MCPError:
+        with pytest.raises(MCPError) as raised:
+            _ = await client.read_resource("mosaic://guide/nothing")
+        return raised.value
+
+    refused = _session(backend, body)
+
+    assert refused.code == -32002
+    envelope = ErrorEnvelope.model_validate(refused.data)
+    assert envelope.detail is not None
+    assert envelope.detail["sections"] == [part.name for part in guide_parts()]
+
+
+def test_the_texts_that_name_the_guide_send_a_model_to_one_part() -> None:
+    (contents_spec,) = [spec for spec in RESOURCES if spec.uri == "mosaic://guide"]
+    for text in (INSTRUCTIONS, contents_spec.description, guide_text()):
+        assert "mosaic://guide/{section}" in text
+    assert "read it once" not in (INSTRUCTIONS + guide_text()).lower()
 
 
 def test_a_run_log_tail_drops_the_nul_bytes_of_a_zero_filled_gap(

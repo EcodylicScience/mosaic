@@ -28,8 +28,9 @@ installed mosaic and matches its version. The block after it names this installa
 
 The guide is long, and a tool that shows you a command's output may cut its middle.
 Read it in parts and do not print it whole again: `mosaic agent guide | sed -n
-'1,300p'`, then `'301,600p'` and so on, and `mosaic agent guide | grep -n '^## '` lists
-each section with its line number. Through MCP, read the `mosaic://guide` resource once.
+'1,300p'`, then `'301,600p'` and so on, and `mosaic agent guide | grep -n '^##'` lists
+each section with its line number. Through MCP, read the `mosaic://guide` resource, a
+contents list, then only the part you need, `mosaic://guide/{section}`.
 
 ## Mosaic in brief
 
@@ -487,6 +488,9 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   `ego_y` is the subject's left only in a view that is not mirrored. It refuses a table
   of unknown space and one whose columns disagree with its space, each entry failing
   with the remedy, and it does so when the step runs, not when it is planned.
+
+### Tables from particular tools
+
 - A 3D table (`mosaic_world_v1`, from the `zebrafish_3d_workflow_csv`,
   `zebrafish_3d_workflow_h5`, `sdannce_mat` and `synthetic_3d` converters) is in
   **meters** in a right-handed world frame with +Z up, and `Z` is the body center's
@@ -601,6 +605,9 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   tracks index records. A window keeps its source's frames and times, and
   `convert-tracks --overwrite` rewrites it after the source is converted again:
   https://ecodylicscience.github.io/mosaic/guides/tracking/import/#windows-of-another-dataset.
+
+### Time, labels and keypoints
+
 - A table that dropped frames is read by its `time` column. A feature that differences
   positions divides by the seconds between rows and takes no `fps`: `speed-angvel`,
   `collective-motion-metrics`, `trajectory-smooth`, `social-motion-summary` and the pair
@@ -675,6 +682,9 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   `movement-filter-interp` take no `keypoint_names` (removed: it never reached their
   output), and a recipe that sets it is refused.
 - `frame` counts media frames from 0 across an entry's clips (imgstore: `frame_index`).
+
+### Converters and raw files
+
 - A format mosaic does not read needs a converter. A package installed in the environment
   can declare one (its format is named like `acme__ctrax_mat`), and the CLI and the
   queue's workers find it wherever the package is installed. A converter registered in a
@@ -813,6 +823,9 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   `tracks_named`. `speed-angvel`'s `segment_col` (for example `cam_id`) stops a step
   crossing a camera switch, so a track interleaved across cameras gets no speed between
   them.
+
+### Derived columns and movement
+
 - `derive-columns` appends columns computed from the arithmetic of other columns, so a
   unit change or a threshold needs no code. `columns` is a list of `{name, expr}`
   entries run in order, and an entry may read an earlier one: `[{"name": "speed_m",
@@ -874,6 +887,9 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   `window` is NaN throughout, so run `movement-filter-interpolate` first to smooth
   across gaps. The step is planned only where `movement` is installed
   (https://ecodylicscience.github.io/mosaic/guides/analysis/features/#what-the-library-holds).
+
+### Aggregates, neighbors and events
+
 - `frame-aggregate`, `sequence-aggregate` (one row per sequence) and
   `individual-aggregate` (one row per individual) reduce each of `columns` by each of
   `aggs`, writing `<column>_<agg>`, so one step gives a summary of several measures.
@@ -1011,6 +1027,9 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   seconds, positive when `id2` follows `id1` (its sign flips on perspective 1). Lags are
   whole frame steps, and a table with uneven steps logs a warning: `resample-tracks`
   first. `sequence-aggregate` over `correlation` summarizes a sequence.
+
+### Reusing fits and partial runs
+
 - To reuse a fit over other sequences, pin its step to the finished run:
   `pins={"<step id>": "<run id>"}` on `submit_request` or `run_pipeline`
   (`--pin STEP=RUN_ID`, repeatable, on `mosaic pipeline plan`, `submit` and `run`;
@@ -1064,6 +1083,9 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   `mosaic pipeline run --json` lists each such step under `partial` with its failed
   entries. Under `--request`, `verdict` reads `partial`, `status` stays `finished` and
   `ran` includes the partial steps. The exit code is 0.
+
+### Inputs, rows and entries
+
 - A global fit reads every numeric payload column of its input unless the `columns`
   param of `extract-templates`, `extract-labeled-templates`, `arhmm` or
   `temporal-stack` names the measurements to fit.
@@ -1102,6 +1124,9 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   the later one is numbered `<column>__<position>`, as `speed_median__1` for input 1. A
   param named `speed_median` reads input 0's. Validation cautions where a param names
   such a column.
+
+### Behavior models, pairs and spectra
+
 - `arhmm` reads each individual, or each ordered pair and perspective of a pair table,
   as its own sequence, and writes `id1`, `id2`, `perspective`, `group` and `sequence`
   beside its states, so `fit-label-map` can score them (`prediction_column: syllable`).
@@ -1233,6 +1258,9 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
 - A label of `-1` means unlabeled: no annotation covers the row. Templates leave it
   out and scoring drops and counts it. Never read it as a class. A pair row takes the
   label of its own direction, so a CalMS21 label marks only the resident-focal row.
+
+### Custom features
+
 - A custom feature must be deterministic, with typed Pydantic parameters:
   https://ecodylicscience.github.io/mosaic/guides/analysis/write-your-own-feature/.
 - A feature that the CLI, a recipe or a queue worker must run, or a measure no step type
@@ -1990,6 +2018,9 @@ project directory, or `mosaic agent install --desktop` for Claude Desktop
   feature that costs much to fit again. A run that stays has `removable` false and a
   `reason` in the plan. Report those runs and their reasons to the user, and do not
   remove them by other means.
+
+### Results and confirmations
+
 - A run's report, such as `evaluate-labels`' scores or the explained variance of a
   `pair-posedistance-pca` fit, is the resource
   `mosaic://dataset/{id}/artifacts/feature/{name}/{run_id}/report`. `preview_output` in
@@ -2002,7 +2033,8 @@ project directory, or `mosaic agent install --desktop` for Claude Desktop
   (`W_*_f0`) and `max_columns`, and a summary with `where`, `columns` and `by`.
   `preview_output` also previews a labels variant (`labels-variant/<kind>/<run_id>`)
   with its events per class.
-- This guide is also the `mosaic://guide` resource. Read it once.
+- This guide is also an MCP resource. `mosaic://guide` lists its parts. Read the list,
+  then the one part you need, `mosaic://guide/{section}`.
 - Set `confirm` only after the user agrees in the conversation to the conditions
   that the refusal lists.
 - After `confirmation_unanswered`, `confirmation_declined` or
@@ -2021,6 +2053,9 @@ project directory, or `mosaic agent install --desktop` for Claude Desktop
   `get_request_status(wait_seconds=45)` until each ends, then submit again. A request
   still open refuses the submission again. A refusal that lists another condition too
   is the stop above.
+
+### Waiting, workers and memory
+
 - Wait with `get_request_status(wait_seconds=45)`, which returns when a step or the
   request ends. It lists only the steps still running, not finished cleanly or waiting
   for a GPU card, and `brief: false` lists every step. A request reads `failed` as soon

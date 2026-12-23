@@ -131,9 +131,9 @@ INSTRUCTIONS: Final = (
     "write repeated steps once with repeat, save it with patch_recipe, then pass "
     "{digest: ...} as the recipe and change it with patch_recipe edits. Reads "
     "change nothing. A result is at most 40,000 characters, and a result_too_large "
-    "error names the arguments that narrow the call. The mosaic://guide resource, the "
-    "`mosaic agent guide` command and the installed SKILL.md are one text; read "
-    "it once, when the tools leave a question open. " + _CONFIRMATION_RULES
+    "error names the arguments that narrow the call. When the tools leave a question "
+    "open, read the mosaic://guide contents list, then only the part that answers "
+    "it, mosaic://guide/{section}. " + _CONFIRMATION_RULES
 )
 """What the server tells a client's model at initialization.
 

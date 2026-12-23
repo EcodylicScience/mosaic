@@ -1,6 +1,6 @@
 """The resources that the local server offers, and how each one is read.
 
-A resource is a document a client reads by URI: the agent guide, the step-type
+A resource is a document a client reads by URI: the agent guide in parts, the step-type
 catalog, the parameter help cards, and per dataset its manifest, inventory, stored
 recipes, requests, attempts, run-logs, recorded params, run reports and the previews
 of declared run tables. :data:`RESOURCES` declares each by its URI template. The
@@ -32,6 +32,7 @@ from mosaic.core.pipeline.artifact_kinds import (
 )
 from mosaic.core.pipeline.error_envelope import ErrorEnvelope
 
+from .guide_parts import guide_contents, guide_parts
 from .local import LocalBackend, ToolFailure
 from .spec import (
     MAX_PAGE_SIZE,
@@ -161,13 +162,30 @@ def _not_found(what: str, detail: dict[str, JsonValue]) -> ToolFailure:
     )
 
 
-def _read_guide(_backend: LocalBackend, _variables: UriVariables) -> ResourceText:
-    from mosaic.agent import guide_text
+def _guide_not_installed() -> ToolFailure:
+    return _not_found("the agent guide of this installation", {})
 
+
+def _read_guide(_backend: LocalBackend, _variables: UriVariables) -> ResourceText:
     try:
-        return ResourceText(guide_text(), "text/markdown")
+        return ResourceText(guide_contents(), "text/markdown")
     except FileNotFoundError as error:
-        raise _not_found("the agent guide of this installation", {}) from error
+        raise _guide_not_installed() from error
+
+
+def _read_guide_part(_backend: LocalBackend, variables: UriVariables) -> ResourceText:
+    section = _variable(variables, "section")
+    try:
+        parts = guide_parts()
+    except FileNotFoundError as error:
+        raise _guide_not_installed() from error
+    for part in parts:
+        if part.name == section:
+            return ResourceText(part.text, "text/markdown")
+    raise _not_found(
+        f"part {section} of the agent guide",
+        {"sections": [part.name for part in parts]},
+    )
 
 
 def _read_catalog(backend: LocalBackend, _variables: UriVariables) -> ResourceText:
@@ -447,11 +465,22 @@ RESOURCES: Final[tuple[ResourceSpec, ...]] = (
         uri="mosaic://guide",
         name="guide",
         description=(
-            "The guide to mosaic for an agent: the workflow, the dataset rules and "
-            "the mistakes to avoid. Read it before building a pipeline."
+            "The contents list of the guide to mosaic for an agent: each part's name "
+            "and what it answers. Read it, then only the part you need, at "
+            "mosaic://guide/{section}."
         ),
         mime_type="text/markdown",
         read=_read_guide,
+    ),
+    ResourceSpec(
+        uri="mosaic://guide/{section}",
+        name="guide-section",
+        description=(
+            "One part of the guide to mosaic, by a name that mosaic://guide lists, "
+            "such as running-features."
+        ),
+        mime_type="text/markdown",
+        read=_read_guide_part,
     ),
     ResourceSpec(
         uri="mosaic://catalog",

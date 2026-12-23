@@ -403,8 +403,13 @@ A table's resource is
 for the rows to return. A help card's resource is `mosaic://help/{name}`, where
 `{name}` is a card, a parameter or a step type, and it holds what
 `mosaic features help <name> --json` prints. In `describe_step_types`, a param that
-has a card names it in `help_card`. The guide resource is the same text as `mosaic agent guide` and
-the installed `SKILL.md`, so an agent reads it once.
+has a card names it in `help_card`.
+
+The guide is the text of `mosaic agent guide` and the installed `SKILL.md`, served in
+parts, because a client may cut a large resource down to a short preview.
+`mosaic://guide` is a contents list, and `mosaic://guide/{section}` is one part, such as
+`mosaic://guide/running-features`. A part's name is its heading in lower case with
+hyphens. An agent reads the list and then the part it needs.
 
 ### Result sizes
 
