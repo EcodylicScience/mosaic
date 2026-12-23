@@ -33,7 +33,9 @@ describe different sets of fields.
 **Every field has a descriptive name.** A field's label is
 ``Declared(..., descriptive_name=...)``, published as
 ``x-mosaic-descriptive-name``, and every field of ``DECLARED_MODELS`` publishes
-one. Labels are held to a form, and one field name has one label across all
+one. So does every field of a model in the ``$defs`` of a params schema, which
+reaches a model that is not a ``DeclaredModel``, except the models that
+``UNLABELED_DEF_MODELS`` names with a reason. Labels are held to a form, and one field name has one label across all
 models unless ``NAMES_WITH_SEVERAL_LABELS`` says why not. A
 ``Params`` model's focus list is short and names fields that reach something.
 Each of these checks is a function over a mapping of models, and each is also
@@ -91,7 +93,7 @@ from typing import (
 
 import mosaic
 import pytest
-from pydantic import Field
+from pydantic import BaseModel, Field
 
 from mosaic.behavior.feature_library.registry import FEATURES
 from mosaic.core.params import (
@@ -1090,6 +1092,61 @@ def missing_label_problem(models: Mapping[str, type[StrictModel]]) -> str:
     )
 
 
+UNLABELED_DEF_MODELS: dict[str, str] = dict.fromkeys(
+    (
+        "CleanupPolicy",
+        "CleanupTarget",
+        "FeatureStepSpec",
+        "InputJoin",
+        "OpStepSpec",
+        "Recipe",
+        "RetirementKeeper",
+        "RetirementSpec",
+        "Scope",
+        "StepRef",
+        "StepRun",
+    ),
+    "Wire model under retire-recipes' retirement, an approved plan that nobody "
+    "fills in by hand.",
+)
+"""Models in a params schema's ``$defs`` whose fields need no label, each with
+the reason. An entry that names no model with an unlabeled field fails."""
+
+
+def unlabeled_def_problems(
+    models: Mapping[str, type[Params]], exempt: Mapping[str, str]
+) -> list[str]:
+    """Each unlabeled field of a model that a params schema holds in ``$defs``.
+
+    A field typed as a model publishes that model under ``$defs``, whether or
+    not it is a ``DeclaredModel``. Each problem names the model and the field,
+    and each entry of *exempt* that excuses no field is a problem too.
+    """
+    unlabeled: dict[str, set[str]] = {}
+    for model in models.values():
+        defs = model.model_json_schema().get("$defs", {})
+        for key, spec in defs.items():
+            # A name that two modules share is keyed by its module path.
+            name = str(key).rsplit("__", 1)[-1]
+            for field, published in spec.get("properties", {}).items():
+                if not published.get(DESCRIPTIVE_NAME_KEY):
+                    unlabeled.setdefault(name, set()).add(field)
+    problems = [
+        f"{name}.{field} has no descriptive name. Declare the model as a "
+        f"DeclaredModel and label the field."
+        for name, fields in sorted(unlabeled.items())
+        if name not in exempt
+        for field in sorted(fields)
+    ]
+    problems += [
+        f"{name} is in UNLABELED_DEF_MODELS and has no unlabeled field. Delete "
+        f"the entry."
+        for name in sorted(exempt)
+        if name not in unlabeled
+    ]
+    return problems
+
+
 def label_form_problems(models: Mapping[str, type[StrictModel]]) -> list[str]:
     """Each label of *models* that breaks a rule of form, with the rules it breaks."""
     problems: list[str] = []
@@ -1178,6 +1235,46 @@ def focus_list_problems(models: Mapping[str, type[Params]]) -> list[str]:
 def test_every_field_has_a_descriptive_name() -> None:
     problem = missing_label_problem(DECLARED_MODELS)
     assert not problem, problem
+
+
+def test_every_model_in_a_params_schema_labels_its_fields() -> None:
+    problems = unlabeled_def_problems(PARAMS_MODELS, UNLABELED_DEF_MODELS)
+    assert not problems, "\n".join(problems)
+
+
+class BareNested(BaseModel):
+    """A sample model that declares nothing."""
+
+    value: int = 1
+
+
+class HoldsBare(Params):
+    """A sample params model holding a model that declares nothing."""
+
+    nested: Annotated[
+        list[BareNested],
+        Declared("what nested means", descriptive_name="Nested values"),
+    ] = Field(default_factory=list)
+
+
+def test_an_unlabeled_field_of_a_nested_model_is_reported() -> None:
+    problems = unlabeled_def_problems({"HoldsBare": HoldsBare}, {})
+
+    assert len(problems) == 1
+    assert problems[0].startswith("BareNested.value has no descriptive name")
+
+
+def test_an_exempt_nested_model_is_not_reported() -> None:
+    assert not unlabeled_def_problems(
+        {"HoldsBare": HoldsBare}, {"BareNested": "a reason"}
+    )
+
+
+def test_an_exemption_that_excuses_no_field_is_reported() -> None:
+    problems = unlabeled_def_problems({}, {"BareNested": "a reason"})
+
+    assert len(problems) == 1
+    assert "BareNested is in UNLABELED_DEF_MODELS" in problems[0]
 
 
 def test_every_descriptive_name_is_well_formed() -> None:

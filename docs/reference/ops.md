@@ -711,7 +711,7 @@ Train the heatmap localizer, registering the directory it produces.
 | `base_model` | Weights to fine-tune from | `string` | `""` |  | Weights to fine-tune from, as a path or as the run id of the training op that produced them. Identity records the training run id when the reference is one, and the weights' content digest when it is a bare path. |
 | `num_classes` | Number of classes | `integer` | `4` |  | The number of output heatmap channels. |
 | `initial_channels` | Base network width | `integer` | `32` |  | The base channel width of the localizer network. |
-| `freeze_encoder` | Freeze all but output layers | `boolean` | `false` |  | Freeze every layer except the two 1x1 convolutions of the output head, conv_reduce and conv_out. Useful when fine-tuning on a small dataset. |
+| `freeze_encoder` | Freeze all but output layers | `boolean` | `false` |  | Train only the weights of the two 1x1 convolutions of the output head, conv_reduce and conv_out. The batch-normalization statistics of the other layers still update. Useful when fine-tuning on a small dataset. |
 | `epochs` | Training length | `integer` | `200` |  | How long the model trains at most. [epochs] |
 | `lr` | Learning rate | `number` | `0.001` |  | The initial Adam learning rate. |
 | `early_stopping_patience` | Maximum training without improvement | `integer` | `20` |  | How long training continues without validation-loss improvement before stopping early. [epochs] |

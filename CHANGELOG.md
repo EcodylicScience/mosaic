@@ -266,7 +266,9 @@ No run id, recipe hash, entry name, index column or existing golden line moves.
 
 No run id, recipe hash, entry name, index column or golden line moves. No behavior,
 default or unit changes. Every parameter of the built-in steps and converters has a
-label. See "descriptive names and focus lists for parameters" below.
+label, except the fields inside the plan that `retire-recipes` takes in `retirement`,
+which nobody fills in by hand. See "descriptive names and focus lists for parameters"
+below.
 
 - Fixed: the description of `match_thresh` of every Ultralytics tracker said that it is
   a similarity that must be reached. It is the highest cost of an association, 1 minus
@@ -293,8 +295,9 @@ label. See "descriptive names and focus lists for parameters" below.
   `interaction-crop-pipeline` is the side of the region read before rotation, as a
   multiple of the larger side of the crop, and is read only with `rotate_to_heading`. It
   was described as an extra margin.
-- Fixed: `freeze_encoder` of `train-localizer` says that the two 1x1 convolutions of the
-  output head stay trainable.
+- Fixed: `freeze_encoder` of `train-localizer` says that it trains only the weights of
+  the two 1x1 convolutions of the output head, and that the batch-normalization
+  statistics of the other layers still update.
 - Fixed: `prefilter` of `resample-tracks` is a speed, not a displacement.
 - Changed: `conf_threshold` and `batch_size` of `infer-localizer`, which it does not
   read, are marked `x-mosaic-unwired`. `describe_step_types` leaves them out of the
@@ -555,7 +558,8 @@ No run id, recipe hash, entry name, index column or golden line moves.
   that draws a form, published in the params schema as `x-mosaic-descriptive-name`. A
   client without support for it shows the field's name.
 - Added: a label on every parameter of the features, label and track converters, media
-  steps and tracking operations.
+  steps and operations, and on the fields of the models that a parameter holds. The
+  fields inside the plan that `retire-recipes` takes in `retirement` have none.
 - Added: `Params.focus_parameters` lists the fields that a person sets first, published
   as `x-mosaic-focus-parameters`. A focus list is not yet set on any feature.
 - Changed: a feature definition that records a label is written at sidecar format

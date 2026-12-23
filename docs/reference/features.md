@@ -150,10 +150,10 @@ HiDRA's pretrained mouse social-behavior heads, per frame and ordered pair.
 
 ??? note "`HidraHead`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `lab` | `string` | _required_ |  |  |
-    | `action` | `string` | _required_ |  |  |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `lab` | Lab of the head | `string` | _required_ |  | The lab whose definition of the action the head scores, one of the labs of HiDRA's published heads. |
+    | `action` | Action to score | `string` | _required_ |  | The action the head scores, one that the lab has a head for. |
 
 ??? note "`PoseConfig`"
 

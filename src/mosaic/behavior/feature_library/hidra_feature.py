@@ -47,11 +47,11 @@ from typing import TYPE_CHECKING, Annotated, ClassVar, Final, Literal, Self, fin
 
 import numpy as np
 import pandas as pd
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import ConfigDict, Field, model_validator
 
 from mosaic.core.entry import Entry, make_entry_key
 from mosaic.core.individuals import id_arenas, individual_pairs
-from mosaic.core.params import HASH_EXCLUDE, Declared, Params
+from mosaic.core.params import HASH_EXCLUDE, Declared, DeclaredModel, Params
 from mosaic.core.pose_columns import keypoint_labels
 from mosaic.core.pipeline.column_contract import (
     Column,
@@ -308,13 +308,22 @@ _HIDRA_BIN_DESCRIPTION = (
 )
 
 
-class HidraHead(BaseModel):
+_LAB_DESCRIPTION = (
+    "The lab whose definition of the action the head scores, one of the labs of "
+    "HiDRA's published heads."
+)
+_ACTION_DESCRIPTION = "The action the head scores, one that the lab has a head for."
+
+
+class HidraHead(DeclaredModel):
     """One published HiDRA head: a lab's definition of one action."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    lab: str
-    action: str
+    lab: Annotated[str, Declared(_LAB_DESCRIPTION, descriptive_name="Lab of the head")]
+    action: Annotated[
+        str, Declared(_ACTION_DESCRIPTION, descriptive_name="Action to score")
+    ]
 
     @model_validator(mode="after")
     def _published(self) -> Self:

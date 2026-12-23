@@ -280,7 +280,7 @@ def _prefiltered(
     prefilter: float,
     lost: NDArray[np.bool_],
 ) -> NDArray[np.bool_]:
-    """Which native samples the displacement gate rejects.
+    """Which native samples the speed gate rejects.
 
     Expressed in table units per **second**, so one number is the same physical
     threshold at every recording rate -- which is the defect this module exists

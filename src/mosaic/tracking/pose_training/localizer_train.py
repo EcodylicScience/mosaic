@@ -106,8 +106,10 @@ def train_localizer(
         num_classes: Number of output heatmap channels.
         initial_channels: Base channel width.
         weights: Path to pretrained weights (``.pt`` or ``.h5``) for fine-tuning.
-        freeze_encoder: Freeze all layers except the 1×1 output head.  Useful for
-            fine-tuning on small datasets.
+        freeze_encoder: Train only the weights of the two 1x1 convolutions of
+            the output head, conv_reduce and conv_out. The batch-normalization
+            statistics of the other layers still update. Useful for fine-tuning
+            on small datasets.
         epochs: Maximum training epochs.
         batch_size: Training batch size.
         lr: Initial learning rate (Adam).
