@@ -25,6 +25,7 @@ import pytest
 
 from mosaic.core.dataset import Dataset, new_dataset_manifest
 from mosaic.core.manifest import MediaDivision
+from mosaic.core.media.rearrange import Arrangement, rearrange_media
 from mosaic.core.media.facts_columns import MEDIA_INDEX_COLUMNS
 from mosaic.core.pipeline.media_index import (
     MediaIndexScope,
@@ -96,6 +97,69 @@ def test_a_rescan_does_not_clear_a_calibration(tmp_path: Path) -> None:
     _ = ds.index_media([ds.get_root("media_raw")], extensions=(".mp4",))
 
     assert ds.media_calibration(group, sequence) == pytest.approx(0.25)
+
+
+# --- an assigning write ---------------------------------------------------------
+
+
+def _file_scales(ds: Dataset) -> dict[tuple[str, str], str]:
+    """Each media row's ``cm_per_pixel`` cell, by sequence and file name."""
+    return {
+        (row["sequence"], Path(row["abs_path"]).name): row["cm_per_pixel"]
+        for row in ds.read_media_index()
+    }
+
+
+@pytest.mark.media
+def test_a_reorder_and_an_appended_clip_keep_each_files_calibration(
+    tmp_path: Path, make_media_dataset: Callable[[Path], Dataset]
+) -> None:
+    ds = make_media_dataset(tmp_path / "dataset")
+    folder = ds.get_root("media_raw") / "sess"
+    folder.mkdir(parents=True)
+    write_h264_mp4(folder / "a.mp4", frames=3, shade=0)
+    write_h264_mp4(folder / "b.mp4", frames=3, shade=40)
+    scope = MediaIndexScope(directory=folder, group="", sequence="sess")
+    _ = ds.write_media_index([scope], extensions=(".mp4",))
+    _ = ds.set_media_calibration(0.05)
+
+    order = Arrangement(
+        group="", sequence="sess", order_by_name={"b.mp4": 0, "a.mp4": 1}
+    )
+    _ = rearrange_media(ds, [order], apply=True)
+    assert _file_scales(ds) == {("sess", "a.mp4"): "0.05", ("sess", "b.mp4"): "0.05"}
+
+    write_h264_mp4(folder / "c.mp4", frames=3, shade=80)
+    _ = ds.write_media_index([scope], extensions=(".mp4",))
+
+    # The appended clip has no scale of its own to keep.
+    assert _file_scales(ds) == {
+        ("sess", "a.mp4"): "0.05",
+        ("sess", "b.mp4"): "0.05",
+        ("sess", "c.mp4"): "",
+    }
+    assert ds.media_calibration("", "sess") == pytest.approx(0.05)
+
+
+@pytest.mark.media
+def test_a_file_list_keeps_the_calibration_of_a_moved_and_replaced_file(
+    tmp_path: Path, make_media_dataset: Callable[[Path], Dataset]
+) -> None:
+    """The file keeps its scale in another sequence and with other content."""
+    ds = make_media_dataset(tmp_path / "dataset")
+    clip = ds.get_root("media_raw") / "a.mp4"
+    write_h264_mp4(clip, frames=3, shade=0)
+    _ = ds.write_media_index(
+        [MediaIndexScope(files=(clip,), group="", sequence="before")]
+    )
+    _ = ds.set_media_calibration(0.05)
+
+    write_h264_mp4(clip, frames=5, shade=40)
+    _ = ds.write_media_index(
+        [MediaIndexScope(files=(clip,), group="", sequence="after")]
+    )
+
+    assert _file_scales(ds) == {("after", "a.mp4"): "0.05"}
 
 
 # --- a recording and its cameras -----------------------------------------------

@@ -8608,6 +8608,8 @@ class Dataset:
         scope's identity; a file with facts is not probed, and an unchanged one
         keeps the facts of its row. A listed file is taken whatever its
         extension, and one that does not decode is skipped with a warning.
+        A file keeps the ``cm_per_pixel`` of its rows, as in a scan, also in
+        another sequence and with other content.
         ``video_order`` is densified per (group, sequence, camera) as "existing
         videos first by prior order, then this session's videos by arranged
         position", **over the passed scopes' sequences only**. A name in
@@ -8877,9 +8879,10 @@ class Dataset:
             # The steps below edit rows in place, so each call starts from copies.
             fresh = [dict(row) for row in scanned]
             divisions = [dict(row) for row in divided.rows]
-            # A store's scale is a fact about its pixels, which a division keeps.
-            self._keep_calibration(divisions, committed)
             fresh.extend(divisions)
+            # A scale is user knowledge of a file's pixels, which no assignment
+            # or division measures again.
+            self._keep_calibration(fresh, committed)
             written = entries_of_rows(fresh)
             self.refuse_entry_key_collision(
                 written, self._entries_beside_media_write(written, committed, preserved)
@@ -10104,14 +10107,14 @@ class Dataset:
         fresh: list[dict[str, object]],
         committed: Sequence[Mapping[str, object]],
     ) -> int:
-        """Carry a recorded ``cm_per_pixel`` onto freshly scanned rows. In place.
+        """Carry a recorded ``cm_per_pixel`` onto the rows a write builds. In place.
 
         Separate from :meth:`_keep_assigned_identity`, and keyed on the value
         being present rather than on ``assignment_source``. The two answer
         different questions: that one protects a *fact* about which sequence a
         file belongs to from being overwritten by a *guess*, and only an
         assigned identity is a fact. A calibration has no guessed counterpart --
-        no probe measures it, so a scan never proposes one -- and it is equally
+        no probe measures it, so no write ever proposes one -- and it is equally
         real whether the row's identity came from a caller or from a filename.
 
         A fresh row takes the calibration of the committed row with its key: its

@@ -308,6 +308,10 @@ or only some of the inputs name one, every camera of the sequence must record on
 A camera that the tracks name and that the media no longer lists for the sequence is
 refused, whatever the other inputs name.
 
+A file keeps its scale when its media row is written again: by a rescan,
+`ds.write_media_index` or `rearrange_media`, also in another sequence or with new content.
+Calibrate again after you replace a video with one of another scale.
+
 ```python
 from mosaic.behavior.feature_library import ScaleToCm
 

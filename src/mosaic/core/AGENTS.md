@@ -254,7 +254,8 @@ importing `mosaic.tracking` registers neither.
   (`Dataset._undivided_recordings`, `_withdraw_undivided`). After the write each
   division without a sequence label is labeled by its start on the store's local
   clock (`division_display_name`, `tests/core/pipeline/test_sequence_labels.py`).
-- A scan or a division write keeps a row's `cm_per_pixel` by its row key, then by its
+- A scan and `write_media_index` (its directory, file-list and division scopes, and so
+  `rearrange_media`) keep a row's `cm_per_pixel` by its row key, then by its
   file when every row of the file agrees, then by the divided recording and camera
   when every row of those agrees (`Dataset._keep_calibration`). `media_calibration`
   refuses two scales in one camera, and cameras that differ without `camera=`
