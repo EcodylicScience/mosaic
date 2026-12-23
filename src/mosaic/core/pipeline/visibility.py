@@ -15,6 +15,12 @@ open of a file another host replaced with ``EINVAL`` for about a second.
 waits already retry. :class:`OsView` is the view of this host's
 operating system, and a test substitutes another view to inject lag and faults.
 
+On some mounts a new file stays unseen until its directory changes again, so no
+wait can find it. Inside :func:`directory_changes_allowed`, a wait that has found
+nothing for a while creates and removes a temporary file in the directories it
+reads (:func:`change_directories`). The permission is off unless a writer turns it
+on, so a read writes nothing.
+
 This module imports nothing from the toolkit.
 """
 
@@ -24,8 +30,9 @@ import errno
 import logging
 import math
 import os
+import tempfile
 import time
-from collections.abc import Callable, Generator, Hashable, Sequence
+from collections.abc import Callable, Generator, Hashable, Iterable, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -41,10 +48,21 @@ DEFAULT_VISIBILITY_LIMIT_SECONDS: Final = 1800.0
 BACKOFF_FIRST_SECONDS: Final = 1.0
 BACKOFF_CAP_SECONDS: Final = 30.0
 
+DIRECTORY_CHANGE_AFTER_SECONDS: Final = 120.0
+"""How long a permitted wait looks before it first changes a directory, and how long
+between two changes. A limit under twice this halves the limit instead."""
+
+DIRECTORY_CHANGE_SETTLES_SECONDS: Final = 15.0
+"""How long after a change of a directory its hidden files are seen on every host."""
+
 _LOGGER: Final = logging.getLogger(__name__)
 
 _OVERRIDE: Final[ContextVar[float | None]] = ContextVar(
     "mosaic_visibility_limit", default=None
+)
+
+_CHANGE_ROOT: Final[ContextVar[Path | None]] = ContextVar(
+    "mosaic_directory_change_root", default=None
 )
 
 
@@ -105,6 +123,26 @@ def visibility_limit(seconds: float) -> Generator[None]:
         yield
     finally:
         _OVERRIDE.reset(token)
+
+
+@contextmanager
+def directory_changes_allowed(root: Path) -> Generator[None]:
+    """Allow the calls inside the context to change directories at or below *root*.
+
+    A writer of a dataset enters it with the dataset's base directory, which lets a
+    wait make a hidden file visible (:func:`change_directories`). Like
+    :func:`visibility_limit`, the permission holds for the current thread and the
+    asyncio tasks it creates, and a thread started inside the context does not
+    have it.
+
+    Args:
+        root: The only directory, with those below it, that may be changed.
+    """
+    token = _CHANGE_ROOT.set(root)
+    try:
+        yield
+    finally:
+        _CHANGE_ROOT.reset(token)
 
 
 def backoff_seconds(attempt: int) -> float:
@@ -172,6 +210,17 @@ class SharedView(Protocol):
         """
         ...
 
+    def change_directory(self, path: Path) -> None:
+        """Create and remove a temporary file in the directory *path*.
+
+        On an NFS mount served by two servers, a file written through one can stay
+        unseen through the other until its directory changes.
+
+        Raises:
+            FileNotFoundError: *path* is not a directory that this host sees.
+        """
+        ...
+
 
 class OsView:
     """The view of this host's operating system."""
@@ -217,6 +266,16 @@ class OsView:
             pass
         finally:
             os.close(descriptor)
+
+    def change_directory(self, path: Path) -> None:
+        # A listing and a sweep take this name for a write still in flight.
+        descriptor, name = tempfile.mkstemp(
+            prefix=".visibility-", suffix=".tmp", dir=path
+        )
+        try:
+            os.close(descriptor)
+        finally:
+            Path(name).unlink()
 
 
 OS_VIEW: Final = OsView()
@@ -284,6 +343,48 @@ def stat_visible(view: SharedView, path: Path) -> FileStat:
         raise refused from error
 
 
+def change_directories(
+    directories: Iterable[Path], *, view: SharedView = OS_VIEW
+) -> bool:
+    """Change each of *directories* once, so that its hidden files are seen.
+
+    Nothing is changed outside :func:`directory_changes_allowed`, nor outside the
+    directory it permits, as resolved. A directory that this host does not see is
+    changed in its nearest parent that it does see, because a directory made through
+    another server is hidden in the same way, and no directory is created. A change
+    that the system refuses is logged and ignored.
+
+    Args:
+        directories: The directories that hold the files waited for.
+        view: The view the changes are made through.
+
+    Returns:
+        Whether any directory was changed.
+    """
+    permitted = _CHANGE_ROOT.get()
+    if permitted is None:
+        return False
+    root = resolved_path(permitted)
+    tried: set[Path] = set()
+    changed = False
+    for directory in directories:
+        start = resolved_path(directory)
+        for candidate in (start, *start.parents):
+            if candidate in tried or not candidate.is_relative_to(root):
+                break
+            tried.add(candidate)
+            try:
+                view.change_directory(candidate)
+            except FileNotFoundError:
+                continue
+            except OSError as error:
+                _LOGGER.debug("cannot change the directory %s: %s", candidate, error)
+                break
+            changed = True
+            break
+    return changed
+
+
 @dataclass(frozen=True, slots=True)
 class Observation[T]:
     """What one look at the shared files found.
@@ -304,6 +405,7 @@ def wait_until[T](
     progress: Callable[[], int] | None,
     directories: Sequence[Path],
     not_before: Callable[[], float | None] | None = None,
+    also_changed: Callable[[], Iterable[Path]] | None = None,
     view: SharedView = OS_VIEW,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
@@ -318,6 +420,12 @@ def wait_until[T](
     record. Past the limit, and past the time *not_before* names, the last
     observation is returned, and the caller raises its own error.
 
+    Inside :func:`directory_changes_allowed`, a wait that goes on also changes the
+    directories (:func:`change_directories`), first after 120 s, or half the limit
+    when that is sooner, and again at that interval. The backoff starts again after
+    each change. A record that *progress* reports does not move these times, and a
+    limit of 0 makes no change.
+
     Args:
         observe: One look at the shared files. It tolerates a missing file.
         what: The thing waited for, named in the debug log.
@@ -329,7 +437,10 @@ def wait_until[T](
             after every look, or ``None`` for no such time. A caller whose look
             finds that something it waits for has only just appeared gives the
             limit's worth of time from then.
-        view: The view the directories are refreshed through.
+        also_changed: Directories to change besides *directories*, asked for at
+            each change. A caller whose look refreshes its own directories names
+            them here, so that no look refreshes one twice.
+        view: The view the directories are refreshed and changed through.
         clock: A monotonic clock, in seconds.
         sleep: The pause, in seconds.
 
@@ -337,7 +448,12 @@ def wait_until[T](
         The satisfying observation, or the last one when the limit passed.
     """
     limit = visibility_limit_seconds()
-    deadline = clock() + limit
+    started = clock()
+    deadline = started + limit
+    interval = min(DIRECTORY_CHANGE_AFTER_SECONDS, limit / 2)
+    change_at = None
+    if _CHANGE_ROOT.get() is not None and limit > 0:
+        change_at = started + interval
     newest = progress() if progress is not None else None
     retries = 0
     while True:
@@ -357,7 +473,14 @@ def wait_until[T](
         ends = deadline if floor is None else max(deadline, floor)
         if now >= ends:
             return observation
+        if change_at is not None and now >= change_at:
+            others = also_changed() if also_changed is not None else ()
+            _ = change_directories((*directories, *others), view=view)
+            change_at = now + interval
+            retries = 0
         pause = min(backoff_seconds(retries), ends - now)
+        if change_at is not None:
+            pause = min(pause, change_at - now)
         _LOGGER.debug("waiting %.1f s for %s", pause, what)
         sleep(pause)
         retries += 1
@@ -388,6 +511,7 @@ def settled_outcomes[K: Hashable, V](
     at_bound: V,
     what: str,
     directories: Sequence[Path],
+    also_changed: Callable[[], Iterable[Path]] | None = None,
     view: SharedView = OS_VIEW,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
@@ -409,6 +533,8 @@ def settled_outcomes[K: Hashable, V](
         what: The thing waited for, named in the debug log.
         directories: The directories that hold the files *judge* opens by path,
             refreshed before every look.
+        also_changed: Directories to change besides *directories*, as
+            :func:`wait_until` takes it.
         view: The view the directories are refreshed through.
         clock: A monotonic clock, in seconds.
         sleep: The pause, in seconds.
@@ -451,6 +577,7 @@ def settled_outcomes[K: Hashable, V](
             progress=None,
             directories=directories,
             not_before=settles_at,
+            also_changed=also_changed,
             view=view,
             clock=clock,
             sleep=sleep,

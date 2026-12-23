@@ -13,6 +13,9 @@ directory, as an NFS or CIFS client does:
   return different earlier versions from one call to the next.
   ``refresh_directory`` and ``list_directory`` clear the lookup lag of that
   directory, as opening or listing a directory does on a real mount.
+- ``hidden_until_changed`` hides the newest change that another host made to a
+  directory until that directory changes again, whatever is refreshed or listed,
+  as an NFS mount served by two servers does.
 - A directory made through :meth:`HostView.make_directory` is a change of its
   parent and lags like a file. Any other directory stats from the disk at once.
 - ``holes`` zero-fills a range of a file for one read, below its full length.
@@ -42,7 +45,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final, Literal
 
-from mosaic.core.pipeline.visibility import FileStat, SharedView
+from mosaic.core.pipeline.visibility import OS_VIEW, FileStat, SharedView
 
 __all__ = [
     "UNPARSABLE_READ",
@@ -92,6 +95,9 @@ class HostFaults:
     """Newest changes of a directory that a listing cannot see."""
     jitter: bool = False
     """Whether each operation draws its lag from 0 to the value set."""
+    hidden_until_changed: bool = False
+    """Whether another host's newest change of a directory stays unseen until the
+    directory changes again, by path and in a listing, despite a refresh."""
     link_reports_exists: int = 0
     """Links that succeed and then raise ``FileExistsError``."""
     read_after_exists: tuple[ReadOutcome, ...] = ()
@@ -280,7 +286,7 @@ class HostView:
             if self.faults.refused_stats.get(path, 0) > 0:
                 self.faults.refused_stats[path] -= 1
                 raise _refused(path)
-            if path.is_dir() and path.name not in self._share.state(path.parent).before:
+            if path.is_dir() and not self._made_by_a_host(path):
                 real = path.stat()
                 return FileStat(
                     size=real.st_size,
@@ -362,6 +368,19 @@ class HostView:
             self._lookups_refreshed[path] = tick
             self._listings_refreshed[path] = tick
 
+    def change_directory(self, path: Path) -> None:
+        self._stall()
+        self._share.checked(path)
+        with self._share.lock:
+            if self._made_by_a_host(path):
+                tick = self._visible(
+                    path.parent, self.faults.file_lag, self._lookups_refreshed
+                )
+                if self._share.content_at(path, tick) is None:
+                    raise _absent(path)
+            OS_VIEW.change_directory(path)
+            self._log(path, {})
+
     def make_directory(self, path: Path) -> None:
         """Create *path* and the directories above it that are missing.
 
@@ -400,6 +419,9 @@ class HostView:
                 handle.write(data)
             self._log(path.parent, {path.name: path.read_bytes()})
 
+    def _made_by_a_host(self, directory: Path) -> bool:
+        return directory.name in self._share.state(directory.parent).before
+
     def _log(self, directory: Path, names: dict[str, bytes | None]) -> None:
         self._own[directory] = self._share.record(directory, names)
 
@@ -407,9 +429,10 @@ class HostView:
         """The newest change of *directory* that this host sees."""
         drawn = self._lag_draws.randint(0, lag) if self.faults.jitter and lag else lag
         tick = self._share.state(directory).tick
-        return max(
-            refreshed.get(directory, 0), self._own.get(directory, 0), tick - drawn
-        )
+        seen = refreshed.get(directory, 0)
+        if self.faults.hidden_until_changed:
+            drawn, seen = max(drawn, 1), 0
+        return max(seen, self._own.get(directory, 0), tick - drawn)
 
     def _next_outcome(self, path: Path) -> ReadOutcome | None:
         queued = self.faults.read_outcomes.get(path)
@@ -519,6 +542,11 @@ class RecordingView:
     def refresh_directory(self, path: Path) -> None:
         self._before("refresh_directory", path)
         self.inner.refresh_directory(path)
+
+    def change_directory(self, path: Path) -> None:
+        self._before("change_directory", path)
+        self._seen(path)
+        self.inner.change_directory(path)
 
 
 def _absent(path: Path) -> FileNotFoundError:

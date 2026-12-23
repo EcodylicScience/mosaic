@@ -739,6 +739,9 @@ class _RootedView:
     def refresh_directory(self, path: Path) -> None:
         self._view(path).refresh_directory(path)
 
+    def change_directory(self, path: Path) -> None:
+        self._view(path).change_directory(path)
+
 
 def test_a_reindex_on_a_host_whose_read_is_stale_loses_no_row_another_host_appended(
     tmp_path: Path, index: Path, fence: Fence, monkeypatch: pytest.MonkeyPatch

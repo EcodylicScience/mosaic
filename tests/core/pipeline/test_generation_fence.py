@@ -138,6 +138,10 @@ class SpyView:
             self.on_refresh(path)
         self.inner.refresh_directory(path)
 
+    def change_directory(self, path: Path) -> None:
+        self.calls.append(("change_directory", path))
+        self.inner.change_directory(path)
+
     def links(self) -> list[str]:
         return [path.name for call, path in self.calls if call == "link"]
 

@@ -525,3 +525,87 @@ def test_a_recording_view_lists_the_paths_a_stat_or_a_read_found_nothing_for(
         _ = view.read_bytes(absent)
 
     assert view.misses == [absent, absent]
+
+
+def _hides_until_changed(tmp_path: Path) -> tuple[SimulatedShare, Path]:
+    """A share whose reader misses a file until its directory changes again."""
+    share = _share(tmp_path)
+    share.host("reader").faults.hidden_until_changed = True
+    record = tmp_path / "records" / "1.json"
+    record.parent.mkdir()
+    share.host("writer").write_bytes(record, b"{}")
+    return share, record
+
+
+def test_a_file_hidden_until_its_directory_changes_stays_so_after_refresh_and_listing(
+    tmp_path: Path,
+) -> None:
+    share, record = _hides_until_changed(tmp_path)
+    reader = share.host("reader")
+
+    for _ in range(2):
+        reader.refresh_directory(record.parent)
+        assert reader.list_directory(record.parent) == ()
+        with pytest.raises(FileNotFoundError):
+            reader.stat(record)
+        with pytest.raises(FileNotFoundError):
+            reader.read_bytes(record)
+
+    assert share.host("writer").read_bytes(record) == b"{}"
+
+
+@pytest.mark.parametrize("changer", ["reader", "writer"])
+def test_a_change_of_the_directory_by_either_host_shows_the_hidden_file(
+    tmp_path: Path, changer: str
+) -> None:
+    share, record = _hides_until_changed(tmp_path)
+    reader = share.host("reader")
+
+    share.host(changer).change_directory(record.parent)
+
+    assert reader.read_bytes(record) == b"{}"
+    assert reader.list_directory(record.parent) == ("1.json",)
+    assert sorted(entry.name for entry in record.parent.iterdir()) == ["1.json"]
+
+
+def test_a_file_written_after_a_change_is_hidden_again(tmp_path: Path) -> None:
+    share, record = _hides_until_changed(tmp_path)
+    reader, writer = share.host("reader"), share.host("writer")
+    reader.change_directory(record.parent)
+    second = record.with_name("2.json")
+
+    writer.write_bytes(second, b"{}")
+
+    assert reader.read_bytes(record) == b"{}"
+    with pytest.raises(FileNotFoundError):
+        reader.read_bytes(second)
+
+
+def test_a_host_cannot_change_a_directory_that_it_does_not_see(tmp_path: Path) -> None:
+    share = _share(tmp_path)
+    writer, reader = share.host("writer"), share.host("reader")
+    reader.faults.hidden_until_changed = True
+    folder = tmp_path / "run"
+    writer.make_directory(folder)
+
+    with pytest.raises(FileNotFoundError):
+        reader.change_directory(folder)
+    reader.change_directory(tmp_path)
+    reader.change_directory(folder)
+
+    assert list(folder.iterdir()) == []
+
+
+def test_a_recording_view_passes_a_change_on_and_hides_a_hidden_directory(
+    tmp_path: Path,
+) -> None:
+    share, record = _hides_until_changed(tmp_path)
+    view = RecordingView(share.host("reader"))
+
+    view.change_directory(record.parent)
+    view.invisible.add(record.parent)
+    with pytest.raises(FileNotFoundError):
+        view.change_directory(record.parent)
+
+    assert view.count("change_directory") == 2
+    assert share.host("reader").read_bytes(record) == b"{}"

@@ -3,18 +3,23 @@
 The cases cover the limit's default, its override by the environment and by a
 context, its refusal of a value that is not a duration, the backoff of a wait, the
 limit restarting when a newer record becomes visible, the directory refresh
-before each retry, and the operating system view of the files.
+before each retry, the changes of a directory that a permitted wait makes, and the
+operating system view of the files.
 """
 
 from __future__ import annotations
 
+import tempfile
 import threading
 from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
+from mosaic.core.pipeline.markers import is_atomic_temp
 from mosaic.core.pipeline.visibility import (
+    DIRECTORY_CHANGE_AFTER_SECONDS,
+    DIRECTORY_CHANGE_SETTLES_SECONDS,
     VISIBILITY_LIMIT_VARIABLE,
     FileStat,
     Judgement,
@@ -22,12 +27,14 @@ from mosaic.core.pipeline.visibility import (
     OsView,
     SharedView,
     backoff_seconds,
+    change_directories,
+    directory_changes_allowed,
     settled_outcomes,
     visibility_limit,
     visibility_limit_seconds,
     wait_until,
 )
-from tests.helpers import SimulatedShare, SteppedClock
+from tests.helpers import RecordingView, SimulatedShare, SteppedClock
 
 LIMIT = 100.0
 
@@ -589,3 +596,370 @@ def test_each_key_settles_on_its_own_outcome(monkeypatch: pytest.MonkeyPatch) ->
     )
 
     assert found == {"a": "A", "b": "B"}
+
+
+# --- The changes of a directory that a permitted wait makes ------------------------
+
+
+def _changes(clock: SteppedClock) -> tuple[RecordingView, list[tuple[float, Path]]]:
+    """A view of the operating system, and the time and path of each change."""
+    view = RecordingView(OsView())
+    changed: list[tuple[float, Path]] = []
+
+    def note(operation: str, path: Path) -> None:
+        if operation == "change_directory":
+            changed.append((clock.now, path))
+
+    view.hook = note
+    return view, changed
+
+
+def _wait_for_nothing(
+    clock: SteppedClock,
+    view: SharedView,
+    *directories: Path,
+    also_changed: Callable[[], list[Path]] | None = None,
+    progress: Callable[[], int] | None = None,
+) -> Observation[None]:
+    return wait_until(
+        lambda: Observation(value=None, done=False),
+        what="a file that never comes",
+        progress=progress,
+        directories=directories,
+        also_changed=also_changed,
+        view=view,
+        clock=clock,
+        sleep=clock.sleep,
+    )
+
+
+def test_the_first_change_comes_after_two_minutes_and_settles_in_fifteen_seconds() -> (
+    None
+):
+    assert DIRECTORY_CHANGE_AFTER_SECONDS == 120.0
+    assert DIRECTORY_CHANGE_SETTLES_SECONDS == 15.0
+
+
+@pytest.mark.parametrize(("limit", "found_at"), [(1800.0, 121.0), (100.0, 51.0)])
+def test_a_permitted_wait_finds_a_hidden_file_soon_after_the_first_change(
+    tmp_path: Path, limit: float, found_at: float
+) -> None:
+    share = SimulatedShare(tmp_path)
+    reader = share.host("reader")
+    reader.faults.hidden_until_changed = True
+    record = tmp_path / "records" / "1.json"
+    record.parent.mkdir()
+    share.host("writer").write_bytes(record, b"{}")
+    clock = SteppedClock()
+
+    with visibility_limit(limit), directory_changes_allowed(tmp_path):
+        found = wait_until(
+            lambda: _observe_record(reader, record),
+            what="record 1",
+            progress=None,
+            directories=(record.parent,),
+            view=reader,
+            clock=clock,
+            sleep=clock.sleep,
+        )
+
+    assert found == Observation(value=b"{}", done=True)
+    assert clock.now == found_at
+
+
+def test_an_unpermitted_wait_changes_nothing_and_ends_at_the_limit(
+    tmp_path: Path,
+) -> None:
+    share = SimulatedShare(tmp_path)
+    reader = share.host("reader")
+    reader.faults.hidden_until_changed = True
+    record = tmp_path / "1.json"
+    share.host("writer").write_bytes(record, b"{}")
+    view = RecordingView(reader)
+    clock = SteppedClock()
+
+    found = wait_until(
+        lambda: _observe_record(view, record),
+        what="record 1",
+        progress=None,
+        directories=(tmp_path,),
+        view=view,
+        clock=clock,
+        sleep=clock.sleep,
+    )
+
+    assert found == Observation(value=None, done=False)
+    assert clock.now == 1800.0
+    assert view.count("change_directory") == 0
+
+
+def test_the_permission_ends_with_its_context(tmp_path: Path) -> None:
+    clock = SteppedClock()
+    view, changed = _changes(clock)
+
+    with directory_changes_allowed(tmp_path):
+        pass
+    _ = _wait_for_nothing(clock, view, tmp_path)
+
+    assert changed == []
+
+
+def test_the_changes_repeat_and_the_backoff_starts_again_after_each(
+    tmp_path: Path,
+) -> None:
+    clock = SteppedClock()
+    view, changed = _changes(clock)
+
+    with visibility_limit(300), directory_changes_allowed(tmp_path):
+        _ = _wait_for_nothing(clock, view, tmp_path)
+
+    before_the_first = [1.0, 2.0, 4.0, 8.0, 16.0, 30.0, 30.0, 29.0]
+    assert [at for at, _ in changed] == [120.0, 240.0]
+    assert clock.sleeps == [
+        *before_the_first,
+        *before_the_first,
+        1.0,
+        2.0,
+        4.0,
+        8.0,
+        16.0,
+        29.0,
+    ]
+    assert clock.now == 300.0
+
+
+def test_progress_does_not_move_the_changes(tmp_path: Path) -> None:
+    clock = SteppedClock()
+    view, changed = _changes(clock)
+
+    with visibility_limit(300), directory_changes_allowed(tmp_path):
+        _ = _wait_for_nothing(
+            clock, view, tmp_path, progress=lambda: 1 if clock.now >= 90.0 else 0
+        )
+
+    assert [at for at, _ in changed] == [120.0, 240.0, 360.0]
+
+
+def test_a_limit_of_zero_makes_no_change(tmp_path: Path) -> None:
+    clock = SteppedClock()
+    view, changed = _changes(clock)
+
+    with visibility_limit(0), directory_changes_allowed(tmp_path):
+        _ = _wait_for_nothing(clock, view, tmp_path)
+
+    assert changed == []
+
+
+def test_a_file_seen_before_the_first_change_makes_no_change(tmp_path: Path) -> None:
+    clock = SteppedClock()
+    view, changed = _changes(clock)
+
+    with directory_changes_allowed(tmp_path):
+        found = wait_until(
+            lambda: Observation(value=None, done=clock.now >= 100.0),
+            what="a late file",
+            progress=None,
+            directories=(tmp_path,),
+            view=view,
+            clock=clock,
+            sleep=clock.sleep,
+        )
+
+    assert found.done
+    assert changed == []
+
+
+def test_the_directories_named_at_a_change_are_changed_and_not_refreshed(
+    tmp_path: Path,
+) -> None:
+    refreshed, named = tmp_path / "records", tmp_path / "rows"
+    refreshed.mkdir()
+    named.mkdir()
+    clock = SteppedClock()
+    view, changed = _changes(clock)
+    asked: list[float] = []
+
+    def also_changed() -> list[Path]:
+        asked.append(clock.now)
+        return [named, refreshed]
+
+    with visibility_limit(150), directory_changes_allowed(tmp_path):
+        _ = _wait_for_nothing(clock, view, refreshed, also_changed=also_changed)
+
+    assert asked == [75.0]
+    assert changed == [(75.0, refreshed), (75.0, named)]
+    assert view.count("refresh_directory", under=named) == 0
+
+
+def test_an_unpermitted_wait_does_not_ask_for_the_directories_of_a_change(
+    tmp_path: Path,
+) -> None:
+    clock = SteppedClock()
+    view, _ = _changes(clock)
+    asked: list[float] = []
+
+    def also_changed() -> list[Path]:
+        asked.append(clock.now)
+        return []
+
+    _ = _wait_for_nothing(clock, view, tmp_path, also_changed=also_changed)
+
+    assert asked == []
+
+
+def test_the_settling_of_outcomes_changes_the_directories_it_is_given(
+    tmp_path: Path,
+) -> None:
+    first, second = tmp_path / "parent", tmp_path / "output"
+    first.mkdir()
+    second.mkdir()
+    clock = SteppedClock()
+    view, changed = _changes(clock)
+
+    with visibility_limit(LIMIT), directory_changes_allowed(tmp_path):
+        _ = settled_outcomes(
+            ["a"],
+            always("stale", at_once=False),
+            at_bound="bound",
+            what="a thing",
+            directories=[first],
+            also_changed=lambda: [second],
+            view=view,
+            clock=clock,
+            sleep=clock.sleep,
+        )
+
+    assert changed == [(50.0, first), (50.0, second)]
+
+
+def test_a_missing_directory_is_changed_in_its_nearest_existing_parent(
+    tmp_path: Path,
+) -> None:
+    existing = tmp_path / "runs"
+    existing.mkdir()
+    view = RecordingView(OsView())
+
+    with directory_changes_allowed(tmp_path):
+        changed = change_directories(
+            [existing / "a" / "rows", existing / "b"], view=view
+        )
+
+    assert changed
+    assert [path for _, path in view.calls if path == existing] == [existing]
+    assert list(existing.iterdir()) == []
+
+
+def test_the_walk_to_an_existing_parent_stops_at_the_permitted_root(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "dataset"
+    view = RecordingView(OsView())
+
+    with directory_changes_allowed(root):
+        changed = change_directories([root / "features" / "run"], view=view)
+
+    assert not changed
+    assert [path for _, path in view.calls] == [
+        root / "features" / "run",
+        root / "features",
+        root,
+    ]
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_directory_outside_the_permitted_root_is_not_changed(
+    tmp_path: Path,
+) -> None:
+    root, linked = tmp_path / "dataset", tmp_path / "linked"
+    root.mkdir()
+    linked.mkdir()
+    (root / "inputs").symlink_to(linked, target_is_directory=True)
+    view = RecordingView(OsView())
+
+    with directory_changes_allowed(root):
+        changed = change_directories(
+            [tmp_path, linked, root / "inputs", root / ".." / "linked"], view=view
+        )
+
+    assert not changed
+    assert view.calls == []
+
+
+def test_without_permission_no_directory_is_changed(tmp_path: Path) -> None:
+    view = RecordingView(OsView())
+
+    assert not change_directories([tmp_path], view=view)
+    assert view.calls == []
+
+
+def test_a_change_that_the_system_refuses_does_not_fail_the_wait(
+    tmp_path: Path,
+) -> None:
+    locked, open_directory = tmp_path / "locked", tmp_path / "open"
+    locked.mkdir()
+    open_directory.mkdir()
+    clock = SteppedClock()
+    view = RecordingView(OsView())
+
+    def refuse(operation: str, path: Path) -> None:
+        if operation == "change_directory" and path == locked:
+            raise PermissionError(path)
+
+    view.hook = refuse
+
+    with visibility_limit(200), directory_changes_allowed(tmp_path):
+        found = _wait_for_nothing(clock, view, locked, open_directory)
+
+    assert not found.done
+    assert clock.now == 200.0
+    assert view.count("change_directory", under=open_directory) == 1
+    assert view.count("change_directory", under=tmp_path / "locked") == 1
+    assert view.count("change_directory", under=tmp_path) == 2
+
+
+def test_the_os_view_changes_a_directory_and_leaves_nothing_in_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made: list[str] = []
+    mkstemp = tempfile.mkstemp
+
+    def noted(
+        suffix: str | None = None,
+        prefix: str | None = None,
+        dir: str | Path | None = None,
+    ) -> tuple[int, str]:
+        descriptor, name = mkstemp(suffix=suffix, prefix=prefix, dir=dir)
+        made.append(name)
+        return descriptor, name
+
+    monkeypatch.setattr(tempfile, "mkstemp", noted)
+
+    OsView().change_directory(tmp_path)
+
+    (temporary,) = [Path(name) for name in made]
+    assert temporary.parent == tmp_path
+    assert temporary.name.startswith(".visibility-")
+    assert is_atomic_temp(temporary.name)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_the_os_view_creates_no_directory(tmp_path: Path) -> None:
+    with pytest.raises(FileNotFoundError):
+        OsView().change_directory(tmp_path / "not yet")
+
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_the_permission_does_not_reach_another_thread(tmp_path: Path) -> None:
+    seen: list[bool] = []
+
+    def change() -> None:
+        seen.append(change_directories([tmp_path]))
+
+    with directory_changes_allowed(tmp_path):
+        thread = threading.Thread(target=change)
+        thread.start()
+        thread.join()
+        here = change_directories([tmp_path])
+
+    assert (seen, here) == ([False], True)
