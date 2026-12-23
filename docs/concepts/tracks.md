@@ -156,10 +156,10 @@ Unset, `camera` reads an entry's only camera, and an entry of several fails alon
 lacks that camera fails the entry with `camera_absent`, and an unscoped run leaves such
 entries out.
 
-A run needs the media of the camera that it reads, and of no other. A camera that
-awaits an [analysis transcode](../guides/media/transcode.md) fails only the run that
-reads it. `preprocess` and `extract-frames` read every camera, so such a camera stops
-`preprocess` for its entry and `extract-frames` for its whole run.
+A run needs the media of the camera that it reads, and of no other. A camera that awaits
+an [analysis transcode](../guides/media/prepare-media.md#transcode) fails only the run
+that reads it. `preprocess` and `extract-frames` read every camera, so such a camera
+stops `preprocess` for its entry and `extract-frames` for its whole run.
 
 The tracks index records the camera of each table in its `camera` column, and the
 variant's `params.json` records it too. It is blank when the run named none, and for a

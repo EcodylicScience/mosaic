@@ -845,8 +845,10 @@ def clean_animal_track(
         limit=config.linear_interp_limit,
         limit_direction="both",
     )
-    g[data_cols] = g[data_cols].ffill(limit=config.edge_fill_limit)
-    g[data_cols] = g[data_cols].bfill(limit=config.edge_fill_limit)
+    # pandas refuses a limit of 0, which here means no fill.
+    if config.edge_fill_limit > 0:
+        g[data_cols] = g[data_cols].ffill(limit=config.edge_fill_limit)
+        g[data_cols] = g[data_cols].bfill(limit=config.edge_fill_limit)
     miss_frac = g[data_cols].isna().mean(axis=1)
     g = g.loc[miss_frac <= config.max_missing_fraction].copy()
     if g[data_cols].isna().any().any():

@@ -8,6 +8,14 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: an edge fill limit of 0 fills nothing
+
+No run id, recipe hash, entry name, index column or golden line moves.
+
+- Fixed: `edge_fill_limit=0` in a feature's `interpolation` was accepted and then
+  failed every entry with `Limit must be greater than 0`. It now skips the fill that
+  follows interpolation.
+
 ## Unreleased: the agent guide in parts over MCP, and the old import routes of `mosaic.behavior` removed
 
 No run id, recipe hash, op version, feature version, entry name, index column or golden
