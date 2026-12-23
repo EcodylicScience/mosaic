@@ -907,7 +907,7 @@ Transcode the scoped entries' originals for a target, linking both ways.
 | Parameter | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- |
 | `target` | `"analysis"` \| `"playback"` | `"analysis"` |  | Which derivative to write: 'analysis' is the one a tool decodes frame by frame, 'playback' the one a browser streams. |
-| `allow_hardware` | `boolean` | `false` |  | Permit a hardware encoder where the machine offers a usable one. The encode falls back to the CPU encoder where it does not. |
+| `allow_hardware` | `boolean` | `false` |  | Permit a hardware encoder where the machine offers a usable one. The encode falls back to the CPU encoder where it does not, and an image store always encodes on the CPU. |
 
 ## Pipeline
 

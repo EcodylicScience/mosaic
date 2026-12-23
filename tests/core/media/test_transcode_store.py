@@ -327,6 +327,8 @@ def test_prune_media_keeps_the_current_playback_file_and_deletes_a_superseded_on
 
     exports = ds.prune_exports(apply=True, min_age_hours=0.0)
     assert not exports.changed
+    assert exports.other_recipe == []
+    assert exports.playback_linked == []
 
     report = ds.prune_media(apply=True, min_age_hours=0.0)
 

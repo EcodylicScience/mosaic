@@ -109,7 +109,8 @@ _TARGET_DESCRIPTION = (
 
 _ALLOW_HARDWARE_DESCRIPTION = (
     "Permit a hardware encoder where the machine offers a usable one. The "
-    "encode falls back to the CPU encoder where it does not."
+    "encode falls back to the CPU encoder where it does not, and an image store "
+    "always encodes on the CPU."
 )
 
 

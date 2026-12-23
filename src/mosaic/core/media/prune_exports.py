@@ -37,6 +37,7 @@ from mosaic.core.media.prune import (
     commit_prune,
     live_link_targets,
     modified_after,
+    parse_derivative_name,
     reconcile,
     row_identity,
 )
@@ -163,7 +164,13 @@ def prune_exports(
     held_for_age = 0
     for entry in entries:
         if entry.verdict == "live_legacy_recipe":
-            if linked_store_uuids.intersection(links.get(entry.path, [])):
+            # A store's playback file is linked from a store too and is no export.
+            parsed = parse_derivative_name(entry.path.name)
+            if (
+                parsed is not None
+                and parsed[2] in export_recipes
+                and linked_store_uuids.intersection(links.get(entry.path, []))
+            ):
                 other_recipe.append(entry.path)
             continue
         if entry.recipe_hash not in recipes:

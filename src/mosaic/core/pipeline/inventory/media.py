@@ -120,8 +120,9 @@ def media_derivative_record(
     """Whether every in-scope media row can be read for *target*.
 
     Keyed on ``video_uuid``, which is what a derivative links back by and what
-    survives a rename. A row carrying none -- one not yet probed -- falls back to its stored path so it is still nameable rather than
-    silently dropped from the target.
+    survives a rename. A row carrying none -- one not yet probed -- falls back
+    to its stored path so it is still nameable rather than silently dropped from
+    the target.
 
     Two remedies are reported separately rather than as one "incomplete" count,
     mirroring the two textually distinct errors the read path already raises: a
