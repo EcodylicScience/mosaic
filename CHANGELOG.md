@@ -8,6 +8,28 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: a playback file for an image store
+
+No run id, recipe hash, op version, entry name, index column or golden line moves.
+`mosaic-media>=0.3.9` is required.
+
+- Added: `transcode` with target `playback` accepts an image store or a division of one.
+  It writes one mp4 for each media index row,
+  `<video_uuid>.<recipe_hash>.playback.mp4`, with the store's frames at the store's frame
+  rate and the playback keyframe interval, and links it in `playback_derivative_path`. A
+  store always encodes on the CPU.
+- Refused: the `analysis` target still refuses a store, and its message now names
+  `export-store`.
+- Fixed: a playback transcode whose scope holds an image store no longer refuses the
+  whole run.
+- Changed: `transcode_required(row, "playback")` answers True for every image store row.
+  `mosaic inventory` counts a store or division without a playback file under
+  `needs_transcode` and `needs_transcode:image_store` of `transcode:playback`, so a
+  dataset with stores can now read as incomplete there. The stored verdict cells do not
+  change, and a store is still read directly for analysis.
+- Unchanged: `prune-media` keeps a store's current playback file and deletes a superseded
+  one. `prune-exports` leaves playback files alone and does not list them.
+
 ## Unreleased: a map of where neighbors sit
 
 No run id, recipe hash, entry name, index column or existing golden line moves.
