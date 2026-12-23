@@ -76,7 +76,9 @@ from .video_io import FrameReader, SupportsCapture, SupportsSeekRead, VideoMetad
 
 # An imgstore never needs transcode negotiation (no client-dependent codec, no
 # container/rotation/timing ambiguity), so its verdict carries no reasons and
-# both transcode flags are unset.
+# both transcode flags are unset. A browser still cannot stream a directory, which
+# is a rule of facts_columns.transcode_required rather than of these cells: the
+# cells route mosaic's own reads, and those read a store natively.
 STORE_VERDICT: Final = Verdict(
     playable=True,
     stream_transcode=None,

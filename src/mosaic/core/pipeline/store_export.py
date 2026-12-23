@@ -61,6 +61,7 @@ from mosaic_media.transcode import ANALYSIS_ENCODING, Target, TranscodeError
 from mosaic.core.entry import Entry
 from mosaic.core.media.facts_columns import (
     derivative_cell,
+    is_store_row,
     media_row_key,
     media_row_uuid,
     row_mapping,
@@ -69,10 +70,10 @@ from mosaic.core.media.facts_columns import (
 from mosaic.core.media.imgstore_io import fps_from_duration, is_imgstore
 from mosaic.core.media.store_division import StoreWindow
 from mosaic.core.media.store_rate import store_rate_mismatch
-from mosaic.core.media.video_io import FFmpegVideoWriter, open_frame_reader
 from mosaic.core.pipeline._utils import ResolvedScope, hash_params, staging_path
 from mosaic.core.pipeline.entry_claim import EntryHold, held_export
 from mosaic.core.pipeline.ops import Op, OpIdentity, register_op
+from mosaic.core.pipeline.store_encode import encode_store
 from mosaic.core.pipeline.transcode import (
     TRANSCODE_KIND_DIRECTORY,
     relative_to_anchor,
@@ -103,9 +104,9 @@ EXPORT_TARGET: Final[Target] = "analysis"
 """Which forward-link column an export claims.
 
 An export exists to be read frame by frame by an analysis tool, which is the
-analysis target's whole meaning. It never claims the playback link: a store has
-no playback consumer, and writing both would make a pruner keep two copies of one
-recipe.
+analysis target's whole meaning. It never claims the playback link. A store's
+playback file is the one that ``transcode`` writes for the ``playback`` target,
+with a keyframe interval and a ``moov`` position that an export does not set.
 """
 
 _EXPORT_PRESET: Final = ANALYSIS_ENCODING.cpu_preset
@@ -124,9 +125,6 @@ _ENCODED_EXPORT_CODEC: Final = "av1"
 
 _TICKS: Final = 1000
 """Progress denominator per exported store."""
-
-_HEARTBEAT_EVERY: Final = 25
-"""Frames between progress heartbeats and cancellation checks."""
 
 _COPY_TIMEOUT_SECONDS: Final = 21600.0
 """Ceiling for a chunk copy. Generous: it is I/O over tens of gigabytes."""
@@ -311,7 +309,7 @@ def entry_stores(
     stores: list[EntryStore] = []
     for _, row in ds.match_media_rows(group, sequence).iterrows():
         cells = row_mapping(row)
-        if str(cells.get("media_type", "")) != "imgstore":
+        if not is_store_row(cells):
             continue
         if cameras is not None and str(cells.get("camera", "")) not in cameras:
             continue
@@ -859,46 +857,30 @@ def write_export(
         raise TranscodeError(message)
 
     hold.require()
-    # A frame read is a raw read. The store branch of open_frame_reader calls no
-    # gate at all -- target is the caller's declaration of intent -- and a
-    # store's verdict carries nothing to gate on.
-    reader = open_frame_reader(
-        store, facts=series_facts_or_none(row), target="raw", window=window
-    )
     partial = staging_path(dest)
-    written = 0
-    try:
-        total = reader.frame_count
-        with FFmpegVideoWriter(
-            partial,
-            width=reader.width,
-            height=reader.height,
-            fps=reader.fps,
-            av1_crf=av1_crf,
-            av1_preset=_EXPORT_PRESET,
-        ) as writer:
-            # Read inside the block: the writer resolves its encoder when it
-            # opens, and the value is what goes in the derivative's index cell.
-            encoder_name = writer.encoder_name
-            for _, frame in reader:
-                writer.write(frame)
-                written += 1
-                if total and written % _HEARTBEAT_EVERY == 0:
-                    ctx.check_cancel()
-                    ctx.heartbeat(
-                        done=position * _TICKS + int(_TICKS * written / total)
-                    )
-    finally:
-        reader.close()
 
-    if written != reader.frame_count:
+    def report(written: int, total: int) -> None:
+        ctx.check_cancel()
+        ctx.heartbeat(done=position * _TICKS + int(_TICKS * written / total))
+
+    encoded = encode_store(
+        store,
+        partial,
+        facts=series_facts_or_none(row),
+        window=window,
+        av1_crf=av1_crf,
+        av1_preset=_EXPORT_PRESET,
+        on_frames=report,
+    )
+
+    if encoded.written != encoded.expected:
         if not hold.lost:
             partial.unlink(missing_ok=True)
         message = (
-            f"{store}: exported {written} frames but the store reports "
-            f"{reader.frame_count}; the export would not line up with the store"
+            f"{store}: exported {encoded.written} frames but the store reports "
+            f"{encoded.expected}; the export would not line up with the store"
         )
         raise TranscodeError(message)
     hold.require()
     partial.replace(dest)
-    return encoder_name
+    return encoded.encoder

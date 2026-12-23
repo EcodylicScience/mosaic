@@ -34,7 +34,7 @@ from mosaic.core.pipeline.media_index import write_media_index_rows
 from mosaic.core.pipeline.ops import OpIdentity, ScopeRefused, run_op
 from mosaic.core.pipeline.progress import ProgressCallback
 from mosaic.core.media.store_rate import STORE_RATE_TOLERANCE, store_rate_mismatch
-from mosaic.core.pipeline import store_export, stream_copy
+from mosaic.core.pipeline import store_encode, store_export, stream_copy
 from mosaic.core.pipeline.stream_copy import (
     coded_frame_count,
     copy_time_base,
@@ -231,7 +231,7 @@ def test_an_export_registers_both_links(
     store_row = _originals(ds).iloc[0]
     assert store_row["analysis_derivative_path"] == f"transcode/{export.name}"
     assert store_row["playback_derivative_path"] == "", (
-        "an export claims the analysis link only"
+        "an export claims the analysis link, and transcode writes the playback file"
     )
 
     derivatives = pd.read_csv(ds.get_root("media") / "index.csv", dtype=str).fillna("")
@@ -1256,9 +1256,9 @@ def _encode_seam(monkeypatch: pytest.MonkeyPatch) -> GatedSeam:
     """Hold the first read of a store for an encode, counting every one."""
     seam = GatedSeam()
     monkeypatch.setattr(
-        store_export,
+        store_encode,
         "open_frame_reader",
-        hold_first_call(store_export.open_frame_reader, seam),
+        hold_first_call(store_encode.open_frame_reader, seam),
     )
     return seam
 
@@ -1373,9 +1373,9 @@ def test_an_export_taken_before_it_is_published_publishes_nothing(
         )
     else:
         monkeypatch.setattr(
-            store_export,
+            store_encode,
             "open_frame_reader",
-            observed(store_export.open_frame_reader, take),
+            observed(store_encode.open_frame_reader, take),
         )
 
     phases = PhaseLines()
@@ -1431,9 +1431,9 @@ def test_an_export_taken_before_it_starts_runs_no_encoder_and_writes_no_file(
         )
     else:
         monkeypatch.setattr(
-            store_export,
+            store_encode,
             "open_frame_reader",
-            observed(store_export.open_frame_reader, record_start),
+            observed(store_encode.open_frame_reader, record_start),
         )
 
     phases = _TakeAtFirstPhase(_take_the_claim(ds, takers))
@@ -1510,9 +1510,9 @@ def test_the_timer_stops_the_encode_of_a_store_that_was_taken(
         FFmpegVideoWriter, "write", observed(FFmpegVideoWriter.write, count)
     )
     monkeypatch.setattr(
-        store_export,
+        store_encode,
         "open_frame_reader",
-        observed(store_export.open_frame_reader, take_and_wait),
+        observed(store_encode.open_frame_reader, take_and_wait),
     )
 
     _export(ds, group, sequence)
@@ -1541,10 +1541,18 @@ def test_the_timer_keeps_the_claim_of_a_silent_export_fresh(
     def stay_silent(*_args: object, **_kwargs: object) -> None:
         renewed.append(renewed_while_silent(export_claim(ds, StoreExportOp.kind)))
 
-    seam = "run_to_completion" if how == "copy" else "open_frame_reader"
-    monkeypatch.setattr(
-        store_export, seam, observed(getattr(store_export, seam), stay_silent)
-    )
+    if how == "copy":
+        monkeypatch.setattr(
+            store_export,
+            "run_to_completion",
+            observed(store_export.run_to_completion, stay_silent),
+        )
+    else:
+        monkeypatch.setattr(
+            store_encode,
+            "open_frame_reader",
+            observed(store_encode.open_frame_reader, stay_silent),
+        )
 
     _export(ds, group, sequence)
 

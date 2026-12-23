@@ -45,6 +45,14 @@ mosaic run -m dataset.yaml --kind transcode \
 friendly). Derivatives land in `media/` with their own index. `mosaic prune-media`
 deletes any that nothing links to and no current recipe would rebuild.
 
+A browser cannot play an [imgstore](#recordings-in-several-files), which is a
+directory. `"target": "playback"` decodes it and writes one mp4 for the store, or for
+each [division](#an-imgstore-divided-into-sequences) of it, holding its frames at its
+frame rate. The `analysis` target refuses a store: mosaic reads a store directly, and
+`export-store` writes the video that a tool opens. A store that is exported and played
+is therefore encoded twice. `mosaic inventory` counts a store without a playback file
+under `needs_transcode:image_store` of `transcode:playback`.
+
 For a one-off file outside a dataset:
 
 ```bash

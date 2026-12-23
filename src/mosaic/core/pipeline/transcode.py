@@ -6,6 +6,11 @@ one ``(group, sequence)`` entry for the analysis or playback target, running the
 minimum operation each source needs. When a source is already clean for the
 target, nothing is written for it.
 
+An image store, or one division of a store, is a directory, which a browser cannot
+stream. The ``playback`` target decodes it and writes its playback file, one for
+each media-index row. The ``analysis`` target refuses it, because mosaic reads a
+store natively and ``export-store`` writes the plain video that a tool opens.
+
 Each performed transcode writes a per-target derivative under the ``transcode``
 kind directory of the ``media`` root
 (``transcode/<video_uuid>.<recipe_hash>.<target>.mp4``, so a source's analysis
@@ -28,9 +33,10 @@ from __future__ import annotations
 
 import dataclasses
 import os
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated
+from uuid import uuid4
 
 import pandas as pd
 from mosaic_media import (
@@ -58,6 +64,8 @@ from mosaic.core.media.facts_columns import (
     derivative_cell,
     derivative_column_for_target,
     facts_to_row,
+    is_store_row,
+    media_row_key,
     media_row_uuid,
     row_mapping,
     series_facts_or_none,
@@ -68,6 +76,7 @@ from mosaic.core.pipeline.job import Cancelled
 from mosaic.core.pipeline.media_frame import link_media_cell, merge_media_rows
 from mosaic.core.pipeline.media_index import build_media_index_row, media_row_cells
 from mosaic.core.pipeline.rows_file import MediaLink, MediaRows
+from mosaic.core.pipeline.store_encode import encode_store
 from mosaic.core.pipeline.run import AllEntriesFailed
 from mosaic.core.pipeline.ops import Op, OpIdentity, register_op
 from mosaic.core.params import (
@@ -201,6 +210,9 @@ def transcode_recipe_hash(
     for it, which means **it is bumped by hand whenever an upstream change
     alters what the command builder emits.** That is the whole discipline behind
     the version term.
+
+    A store's playback file is encoded in process rather than by the built command,
+    from the same *encoding*, and is named under the same recipe.
 
     It is the name's second segment, not only an index cell: an artifact's name
     is its recipe address, so two settings produce two files that coexist rather
@@ -422,13 +434,13 @@ def _refuse_without_media_raw(
 
 
 def _refuse_unresolvable_sources(
-    ds: "Dataset", entries: Sequence[tuple[str, str]]
+    ds: "Dataset", entries: Sequence[tuple[str, str]], target: Target
 ) -> None:
-    """Decline a scope holding a source this op could not name or read.
+    """Decline a scope holding a source this op could not name or read for *target*.
 
     Two refusals, both :func:`_source_uuids_for`'s: a source with no
     ``video_uuid``, which means the index has not been re-probed, and an
-    imgstore, which has no elementary stream to hand ffmpeg. The uuids
+    imgstore under the ``analysis`` target, which ``export-store`` serves. The uuids
     themselves are discarded -- since the identity stopped covering them this
     call is here for what it refuses.
 
@@ -443,7 +455,7 @@ def _refuse_unresolvable_sources(
     handler, which records a lost entry and carries on.
     """
     for entry in entries:
-        _ = _source_uuids_for(ds, entry)
+        _ = _source_uuids_for(ds, entry, target)
 
 
 def _sources_for(
@@ -474,7 +486,9 @@ def _names_recipe_output(
     return named.name == dest.name and named.is_file()
 
 
-def _source_uuids_for(ds: "Dataset", entry: tuple[str, str]) -> list[str]:
+def _source_uuids_for(
+    ds: "Dataset", entry: tuple[str, str], target: Target
+) -> list[str]:
     """Every source's identity for one entry, read from the index rather than probed.
 
     The index is what routing reads, and keeping it current is the re-probe
@@ -486,15 +500,11 @@ def _source_uuids_for(ds: "Dataset", entry: tuple[str, str]) -> list[str]:
     uuids: list[str] = []
     for _, source_path, row in _sources_for(ds, entry):
         cells = row_mapping(row)
-        # An explicit refusal, not an implicit one. Until a store minted a
-        # video_uuid the empty-uuid check below was the only thing keeping one
-        # out of this path -- and ffmpeg would have been handed a directory. Now
-        # that check passes, so the kind has to be named. Whether a store can be
-        # transcoded at all is a separate question.
-        if str(cells.get("media_type", "")) == "imgstore":
+        if target == "analysis" and is_store_row(cells):
             raise TranscodeError(
-                f"{group}/{sequence}: {source_path} is an imgstore, which has "
-                f"no elementary stream to transcode"
+                f"{group}/{sequence}: {source_path} is an imgstore, which mosaic "
+                f"reads natively for analysis; run export-store for the plain "
+                f"video that a tool opens"
             )
         source_uuid = media_row_uuid(cells)
         if not source_uuid:
@@ -504,6 +514,124 @@ def _source_uuids_for(ds: "Dataset", entry: tuple[str, str]) -> list[str]:
             )
         uuids.append(source_uuid)
     return uuids
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class _Written:
+    """A derivative that was written, with what its index row records."""
+
+    path: Path
+    facts: MediaFacts
+    verdict: Verdict
+    encoder: str
+
+
+def _transcode_video(
+    ctx: "JobContext",
+    params: TranscodeParams,
+    source: Path,
+    row: "pd.Series",
+    dest: Path,
+    encoding: EncodingParameters,
+    thresholds: Thresholds,
+    on_fraction: Callable[[float], None],
+) -> _Written | None:
+    """Run the operation that *source* needs, or ``None`` when it needs none."""
+    facts = series_facts_or_none(row)
+    if facts is None:
+        facts = probe_media(source)
+
+    def on_progress(progress: TranscodeProgress) -> None:
+        if progress.fraction is not None:
+            on_fraction(progress.fraction)
+
+    result: TranscodeResult = run_transcode(
+        source,
+        dest,
+        params.target,
+        facts,
+        derive(facts, CHROME_149, thresholds),
+        profile=CHROME_149,
+        thresholds=thresholds,
+        encoding=encoding,
+        allow_hardware=params.allow_hardware,
+        on_progress=on_progress,
+        cancel_check=ctx.cancel_token.is_cancelled,
+    )
+    if not result.performed or result.output_path is None:
+        return None
+    if result.output_facts is None or result.output_verdict is None:
+        message = (
+            f"transcode of {source} reported performed but returned no "
+            f"output facts/verdict"
+        )
+        raise TranscodeError(message)
+    return _Written(
+        result.output_path,
+        result.output_facts,
+        result.output_verdict,
+        result.encoder_name,
+    )
+
+
+def _encode_store_playback(
+    ctx: "JobContext",
+    store: Path,
+    row: "pd.Series",
+    dest: Path,
+    encoding: EncodingParameters,
+    thresholds: Thresholds,
+    on_fraction: Callable[[float], None],
+) -> _Written:
+    """Encode the store or division of *row* into *dest* for a browser to stream.
+
+    The rate settings and the keyframe interval are *encoding*'s, so the recipe
+    hash covers them as it does for a video. The encode runs on the CPU:
+    ``allow_hardware`` permits a hardware encoder and does not require one, and the
+    writer's hardware rate scale is not *encoding*'s.
+
+    The file is written under a hidden name of its own and renamed to *dest* once it
+    holds every frame and a browser can play it, so two runs of one store do not
+    write one file.
+    """
+    partial = dest.with_name(f".{dest.stem}.{uuid4().hex[:8]}.mp4")
+
+    def report(written: int, total: int) -> None:
+        ctx.check_cancel()
+        on_fraction(written / total)
+
+    try:
+        encoded = encode_store(
+            store,
+            partial,
+            facts=series_facts_or_none(row),
+            window=media_row_key(row_mapping(row)).window,
+            av1_crf=encoding.quality,
+            av1_preset=encoding.cpu_preset,
+            keyframe_interval=encoding.keyframe_interval,
+            faststart=True,
+            on_frames=report,
+        )
+        if encoded.written != encoded.expected:
+            message = (
+                f"{store}: encoded {encoded.written} frames but the store reports "
+                f"{encoded.expected}"
+            )
+            raise TranscodeError(message)
+        facts = probe_media(partial, thresholds)
+        verdict = derive(facts, CHROME_149, thresholds)
+        if verdict.stream_transcode == "required":
+            listing = ", ".join(sorted(verdict.stream_reasons))
+            message = (
+                f"the playback file of {store} still cannot play in the browser "
+                f"({listing})"
+            )
+            raise TranscodeError(message)
+        _ = partial.replace(dest)
+    except BaseException:
+        partial.unlink(missing_ok=True)
+        raise
+    return _Written(dest, facts, verdict, encoded.encoder)
 
 
 @register_op
@@ -569,7 +697,7 @@ class TranscodeOp(Op[TranscodeParams]):
         """
         entries = sorted(scope.entries)
         _refuse_without_media_raw(ds, entries)
-        _refuse_unresolvable_sources(ds, entries)
+        _refuse_unresolvable_sources(ds, entries, params.target)
         thresholds = media_thresholds()
         encoding = (
             ANALYSIS_ENCODING if params.target == "analysis" else PLAYBACK_ENCODING
@@ -664,17 +792,12 @@ class TranscodeOp(Op[TranscodeParams]):
         overwrite: bool,
     ) -> int:
         """Transcode one entry's sources, returning the progress ticks so far."""
-        source_uuids = _source_uuids_for(ds, (group, sequence))
+        source_uuids = _source_uuids_for(ds, (group, sequence), params.target)
         for i, (video_order, source, row) in enumerate(sources):
             ctx.check_cancel()
             ctx.progress.on_phase(
                 "transcode", f"{group}/{sequence}[{i}]: {params.target}"
             )
-
-            facts = series_facts_or_none(row)
-            if facts is None:
-                facts = probe_media(source)
-            verdict = derive(facts, CHROME_149, thresholds)
 
             dest = (
                 transcode_root / f"{source_uuids[i]}.{recipe_hash}.{params.target}.mp4"
@@ -708,42 +831,33 @@ class TranscodeOp(Op[TranscodeParams]):
                 ctx.heartbeat(done=done_ticks + (i + 1) * _TICKS_PER_SOURCE)
                 continue
 
-            def _on_progress(
-                progress: TranscodeProgress, index: int = i, base: int = done_ticks
+            def _on_fraction(
+                fraction: float, base: int = done_ticks + i * _TICKS_PER_SOURCE
             ) -> None:
-                if progress.fraction is not None:
-                    done = (
-                        base
-                        + index * _TICKS_PER_SOURCE
-                        + int(progress.fraction * _TICKS_PER_SOURCE)
-                    )
-                    ctx.heartbeat(done=done)
+                ctx.heartbeat(done=base + int(fraction * _TICKS_PER_SOURCE))
 
-            result: TranscodeResult = run_transcode(
-                source,
-                dest,
-                params.target,
-                facts,
-                verdict,
-                profile=CHROME_149,
-                thresholds=thresholds,
-                encoding=encoding,
-                allow_hardware=params.allow_hardware,
-                on_progress=_on_progress,
-                cancel_check=ctx.cancel_token.is_cancelled,
-            )
+            written: _Written | None
+            if is_store_row(row_mapping(row)):
+                written = _encode_store_playback(
+                    ctx, source, row, dest, encoding, thresholds, _on_fraction
+                )
+            else:
+                written = _transcode_video(
+                    ctx,
+                    params,
+                    source,
+                    row,
+                    dest,
+                    encoding,
+                    thresholds,
+                    _on_fraction,
+                )
 
             ctx.heartbeat(done=done_ticks + (i + 1) * _TICKS_PER_SOURCE)
-            if not result.performed or result.output_path is None:
+            if written is None:
                 continue
-            if result.output_facts is None or result.output_verdict is None:
-                message = (
-                    f"transcode of {source} reported performed but returned no "
-                    f"output facts/verdict"
-                )
-                raise TranscodeError(message)
 
-            output_path = result.output_path
+            output_path = written.path
             derivative_rel = relative_to_anchor(output_path, media_root)
             # The back-link row first, the forward link last. The forward link is
             # what the reuse gate reads, so writing it last makes it a completion
@@ -756,12 +870,12 @@ class TranscodeOp(Op[TranscodeParams]):
                 sequence,
                 source,
                 output_path,
-                result.output_facts,
-                result.output_verdict,
+                written.facts,
+                written.verdict,
                 video_order,
                 source_video_uuid=source_uuids[i],
                 recipe_hash=recipe_hash,
-                encoder=result.encoder_name,
+                encoder=written.encoder,
             )
             set_forward_link(ds, source, source_uuids[i], derivative_rel, params.target)
 

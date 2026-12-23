@@ -345,6 +345,7 @@ _FILE_SITES: Final = _listing(
     core/pipeline/store_export.py | write_export | .replace | partial | an export published from its partial name
     core/pipeline/stream_copy.py | write_concat_listing | .write_text | listing | a concat listing for ffmpeg
     core/pipeline/subprocess_util.py | LineChild.__init__ | .open | log_path | a child process's log
+    core/pipeline/transcode.py | _encode_store_playback | .replace | partial | a store's playback file published from its partial name
     core/pipeline/verified_view.py | _shipped | atomic_write | copy | a private copy of a verified frame, which a pool's worker process reads in place of the index
     core/pipeline/verify.py | _scratch_directory | .write_text | root / SCRATCH_MARKER | a verification scratch directory's marker
     core/pipeline/visibility.py | OsView.rename | .replace | source | the shared-file view's rename, which publishes an index when index_commit.py or generations.py calls it under the index lock; an exception to rw-safe-concurrency, because the view cannot take that lock, and a view call from any other module fails the check

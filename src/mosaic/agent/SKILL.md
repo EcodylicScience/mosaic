@@ -1339,6 +1339,11 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
   pixels per second. Give the number of animals as `max_tracks` (and `max_instances` to
   cap detections) for SLEAP, and as `track_max_individuals` for TRex. `max_tracks` needs
   no `candidates_method` beside it: unset, that resolves to `local_queues`.
+- A browser cannot play an imgstore. `mosaic run --kind transcode --params
+  '{"target": "playback"}'` writes one mp4 for each store, or each division of one, and
+  links it as that row's playback file. The `analysis` target refuses a store, which
+  mosaic reads directly. `mosaic inventory` counts a store without a playback file
+  under `needs_transcode:image_store`.
 - TRex, SLEAP and Lightning Pose read one file. A multi-clip entry or an imgstore
   needs an `export-joined` or `export-store` run first. A join is labeled at its first
   clip's frame rate. For another label, make a variant with `preprocess`, params

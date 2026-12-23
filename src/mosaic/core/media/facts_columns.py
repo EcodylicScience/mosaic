@@ -217,8 +217,20 @@ def transcode_reasons(row: Mapping[str, object], target: Target) -> tuple[str, .
     return tuple(reason for reason in cell.split(",") if reason)
 
 
+def is_store_row(row: Mapping[str, object]) -> bool:
+    """Whether *row* indexes an image store, or one division of a store."""
+    return read_link_cell(row, "media_type") == "imgstore"
+
+
 def transcode_required(row: Mapping[str, object], target: Target) -> bool:
-    """Does this row need a derivative before it can be read for *target*?"""
+    """Does this row need a derivative before it can be read for *target*?
+
+    A store always needs one for ``playback``, because a browser streams one file
+    and a store is a directory. Its verdict cells say nothing of this: mosaic
+    reads a store natively for analysis.
+    """
+    if target == "playback" and is_store_row(row):
+        return True
     return read_link_cell(row, verdict_column_for_target(target)) == TRANSCODE_REQUIRED
 
 
@@ -243,8 +255,8 @@ def media_row_uuid(row: Mapping[str, object]) -> str:
 
     The match key for a media row, on both sides of a comparison: it survives a
     rename, where a path does not. There is no path fallback -- a row carrying
-    no uuid matches nothing and carries no derivative link. After a re-probe the
-    only rows without one are imgstores, which never hold a derivative link.
+    no uuid matches nothing and carries no derivative link. A re-probe gives every
+    readable row one, an imgstore's and each of its divisions' included.
     """
     return read_link_cell(row, "video_uuid")
 

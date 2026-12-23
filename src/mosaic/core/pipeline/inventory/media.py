@@ -36,6 +36,7 @@ from typing import TYPE_CHECKING
 from mosaic.core.entry import CameraEntry, Entry
 from mosaic.core.media.facts_columns import (
     derivative_path_for_target,
+    is_store_row,
     media_row_uuid,
     read_link_cell,
     transcode_reasons,
@@ -79,6 +80,9 @@ __all__ = [
 UNRECORDED_REASON = "unrecorded"
 """The reason counted for a row that needs a transcode and records none."""
 
+STORE_REASON = "image_store"
+"""The reason counted for an image store that has no playback file."""
+
 
 def noted_media_index(ds: Dataset, reader: IndexReader) -> Path | None:
     """Return the originals index, noted on *reader*, or ``None`` without media.
@@ -116,8 +120,7 @@ def media_derivative_record(
     """Whether every in-scope media row can be read for *target*.
 
     Keyed on ``video_uuid``, which is what a derivative links back by and what
-    survives a rename. A row carrying none -- an imgstore, or a row not yet
-    probed -- falls back to its stored path so it is still nameable rather than
+    survives a rename. A row carrying none -- one not yet probed -- falls back to its stored path so it is still nameable rather than
     silently dropped from the target.
 
     Two remedies are reported separately rather than as one "incomplete" count,
@@ -131,6 +134,9 @@ def media_derivative_record(
     reasons were recorded counts under ``needs_transcode:unrecorded``, and
     ``mosaic reprobe-media --apply`` fills it. A row with several reasons counts
     under each.
+
+    A store, or a division of one, is counted for ``playback`` alone, under
+    ``needs_transcode:image_store`` until it has a playback file.
     """
     index_path = noted_media_index(ds, reader)
     if index_path is None:
@@ -147,9 +153,9 @@ def media_derivative_record(
     wanted = scope.selector.entry_pairs
 
     for row in read_media_index(index_path):
-        if read_link_cell(row, "media_type") == "imgstore":
-            # A store is read natively and has no elementary stream to transcode,
-            # so it is not a row this coverage can be short of.
+        store = is_store_row(row)
+        if store and target == "analysis":
+            # A store is read natively, so analysis coverage cannot be short of it.
             continue
         entry = (read_link_cell(row, "group"), read_link_cell(row, "sequence"))
         if wanted is not None and entry not in wanted:
@@ -174,7 +180,8 @@ def media_derivative_record(
                 covered.add(key)
             else:
                 needs_transcode.add(key)
-                for reason in transcode_reasons(row, target) or (UNRECORDED_REASON,):
+                unrecorded = STORE_REASON if store else UNRECORDED_REASON
+                for reason in transcode_reasons(row, target) or (unrecorded,):
                     needs_transcode_by_reason.setdefault(reason, set()).add(key)
             continue
 
