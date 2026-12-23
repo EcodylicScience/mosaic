@@ -264,12 +264,14 @@ No run id, recipe hash, entry name, index column or existing golden line moves.
 
 ## Unreleased: labels for every parameter, and corrected parameter descriptions
 
-No run id, recipe hash, entry name, index column or golden line moves. No behavior,
-default or unit changes. Every parameter of the built-in steps and converters has a
-label, except the fields inside the plan that `retire-recipes` takes in `retirement`,
-which nobody fills in by hand. See "descriptive names and focus lists for parameters"
-below.
+No run id, recipe hash, entry name, index column or golden line moves. No default or
+unit changes, and no built-in step behaves differently. Every parameter of the built-in
+steps and converters has a label, except the fields inside the plan that
+`retire-recipes` takes in `retirement`, which nobody fills in by hand. See "descriptive
+names and focus lists for parameters" below.
 
+- Changed: the params of a feature definition may hold `HidraHead`, which was refused
+  before. An older toolkit refuses to load such a definition.
 - Fixed: the description of `match_thresh` of every Ultralytics tracker said that it is
   a similarity that must be reached. It is the highest cost of an association, 1 minus
   the overlap, so raising it accepts weaker matches. Check a value that was tuned by
@@ -558,7 +560,7 @@ No run id, recipe hash, entry name, index column or golden line moves.
   that draws a form, published in the params schema as `x-mosaic-descriptive-name`. A
   client without support for it shows the field's name.
 - Added: a label on every parameter of the features, label and track converters, media
-  steps and operations, and on the fields of the models that a parameter holds. The
+  steps and operations, and on the fields of the models that a parameter holds. Most
   fields inside the plan that `retire-recipes` takes in `retirement` have none.
 - Added: `Params.focus_parameters` lists the fields that a person sets first, published
   as `x-mosaic-focus-parameters`. A focus list is not yet set on any feature.

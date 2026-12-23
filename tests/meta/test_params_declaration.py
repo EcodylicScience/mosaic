@@ -35,9 +35,10 @@ describe different sets of fields.
 ``x-mosaic-descriptive-name``, and every field of ``DECLARED_MODELS`` publishes
 one. So does every field of a model in the ``$defs`` of a params schema, which
 reaches a model that is not a ``DeclaredModel``, except the models that
-``UNLABELED_DEF_MODELS`` names with a reason. Labels are held to a form, and one field name has one label across all
-models unless ``NAMES_WITH_SEVERAL_LABELS`` says why not. A
-``Params`` model's focus list is short and names fields that reach something.
+``UNLABELED_DEF_MODELS`` names with a reason. Labels are held to a form, and one
+field name has one label across all models unless ``NAMES_WITH_SEVERAL_LABELS``
+says why not. A ``Params`` model's focus list is short and names fields that
+reach something.
 Each of these checks is a function over a mapping of models, and each is also
 run on sample models, because the shipped models alone cannot show that a rule
 refuses anything.
