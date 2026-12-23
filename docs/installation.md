@@ -447,6 +447,14 @@ uv sync --python 3.13
 export MOSAIC_KPMS_LICENSE_ACCEPTED=1
 ```
 
+On a Mac, run `uv sync --python 3.12` instead. The locked matplotlib has no Mac wheel
+for Python 3.13 and does not compile there. The environment needs Apple silicon and
+macOS 13 or later, because the locked JAX has no wheel for an Intel Mac.
+
+On Linux the environment includes JAX's CUDA packages, and a fit uses an NVIDIA GPU.
+Without one, which is always the case on a Mac, a fit takes days. Use a Mac for small
+fits and tests.
+
 Built in the clone that mosaic is installed from, mosaic finds the interpreter by
 itself. Built anywhere else, name it:
 `export MOSAIC_KPMS_PYTHON=/path/to/env/bin/python`, or, for a conda environment,
@@ -643,7 +651,7 @@ native-Windows build and need **WSL2**:
 | Capability                                                        | Native Windows          | WSL2 / Linux | macOS |
 | ----------------------------------------------------------------- | ----------------------- | ------------ | ----- |
 | Core analysis (indexing, tracks, features, clustering, ARHMM, XGBoost, visualization) | Yes | Yes | Yes |
-| keypoint-MoSeq (`kpms`)                                           | Untested                | Yes          | Yes   |
+| keypoint-MoSeq (`kpms`)                                           | Untested                | Yes; a fit without an NVIDIA GPU takes days | Apple silicon, macOS 13+; a fit takes days |
 | VAME (`vame`)                                                     | Untested, CPU only from PyPI | Yes     | Apple silicon, macOS 14+ |
 | FERAL (`feral`) -- `decord`                                       | Untested                | Yes          | Yes   |
 | GPU kNN (`faiss`, `faiss-gpu`)                                    | No (`faiss-cpu` works)  | Yes          | n/a   |

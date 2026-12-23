@@ -36,18 +36,33 @@ why this environment is separate at all.
 
 ## Install
 
-From the repository root:
+From the repository root, on Linux:
 
 ```bash
 cd src/mosaic/behavior/feature_library/external
 uv sync --python 3.13
 ```
 
+On a Mac:
+
+```bash
+cd src/mosaic/behavior/feature_library/external
+uv sync --python 3.12
+```
+
+The Mac command names Python 3.12 because the locked matplotlib 3.8.4 has no Mac
+wheel for Python 3.13 and does not compile there. The Mac needs Apple silicon and
+macOS 13 or later: the locked JAX has no wheel for an Intel Mac.
+
+On Linux the lock includes JAX's CUDA packages, which are not published for a Mac,
+and a fit uses an NVIDIA GPU. Without one a fit takes days, so use a Mac for small
+fits and tests.
+
 The build works from a source checkout only. This directory is excluded from
 the uv workspace, and its non-Python files are not part of the installed wheel.
 
-`uv sync` resolves from `uv.lock` and will refresh that file if it has drifted
-from `pyproject.toml`; a diff there after installing is expected.
+`uv sync` installs the versions in `uv.lock`. It rewrites that file only when the
+file no longer matches `pyproject.toml`.
 
 ## Confirm the license terms are met
 

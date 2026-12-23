@@ -1,7 +1,7 @@
 [project]
 name = "mosaic-kpms-env"
 version = "0.1.0"
-description = "Isolated environment for keypoint-moseq (CPU)"
+description = "Isolated environment for keypoint-moseq"
 requires-python = ">=3.11"
 dependencies = [
     # keypoint-moseq is licensed by the Harvard University Office of Technology
@@ -11,7 +11,8 @@ dependencies = [
     # bundled into a packaged mosaic installer. This file declares an
     # environment the user builds; it does not ship one. See ../README.md and
     # NOTICE.
-    "keypoint-moseq",
+    # Pinned: a newer release can fit a different model under the same run id.
+    "keypoint-moseq==0.6.8",
     "lark",
     "pydantic",
 ]
@@ -28,4 +29,9 @@ override-dependencies = [
     "bokeh>=3.4",
     "panel>=1.4",
     "holoviews>=1.19",
+    # keypoint-moseq 0.6.8 requires the CUDA packages of jax on every platform,
+    # and they publish Linux wheels only. These entries replace that requirement,
+    # so their versions must be the locked jax version.
+    "jax-cuda12-pjrt==0.6.2; sys_platform == 'linux'",
+    "jax-cuda12-plugin==0.6.2; sys_platform == 'linux'",
 ]
