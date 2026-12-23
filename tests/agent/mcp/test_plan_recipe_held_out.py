@@ -16,7 +16,7 @@ from mosaic.agent.mcp.spec import call_tool
 from mosaic.core.dataset import Dataset
 from mosaic.core.json_value import JsonValue
 from mosaic.core.pipeline.error_envelope import ErrorEnvelope
-from tests.helpers import RecordingStarter, calms21_dataset
+from tests.helpers import RecordingStarter, calms21_dataset, without_column_cautions
 
 RECIPE: dict[str, JsonValue] = {
     "schema_version": 1,
@@ -79,8 +79,9 @@ def test_a_fit_over_the_test_group_is_a_problem_the_plan_shows(
         ("templates", "scope")
     ]
     assert "'test' (test)" in plan.problems[0].message
-    assert [caution.where for caution in plan.cautions] == ["scope"]
-    assert "'test' (test), 'train' (train)" in plan.cautions[0].message
+    cautions = without_column_cautions(plan.cautions)
+    assert [caution.where for caution in cautions] == ["scope"]
+    assert "'test' (test), 'train' (train)" in cautions[0].message
 
 
 def test_the_fit_scoped_to_the_train_group_has_no_problem(

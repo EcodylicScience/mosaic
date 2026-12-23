@@ -91,6 +91,7 @@ from mosaic.core.pipeline.tracks_index import (
 )
 from mosaic.tracking.trex.params import TrexParams
 from tests.helpers import (
+    without_column_cautions,
     APPLYING_NAME,
     APPLYING_STORAGE,
     APPLYING_SOURCE,
@@ -1161,10 +1162,9 @@ def test_a_plan_over_the_whole_dataset_is_cautioned(tracked: Dataset) -> None:
     wire = plan_wire(plan)
 
     assert plan.covers_dataset
-    assert [(caution.step, caution.where) for caution in wire.cautions] == [
-        ("", "scope")
-    ]
-    assert "all 2 entries" in wire.cautions[0].message
+    cautions = without_column_cautions(wire.cautions)
+    assert [(caution.step, caution.where) for caution in cautions] == [("", "scope")]
+    assert "all 2 entries" in cautions[0].message
     assert wire.problems == ()
 
 
@@ -1174,7 +1174,7 @@ def test_a_plan_over_named_entries_is_not_cautioned(tracked: Dataset) -> None:
     )
 
     assert not plan.covers_dataset
-    assert plan_wire(plan).cautions == ()
+    assert without_column_cautions(plan_wire(plan).cautions) == []
 
 
 def test_a_step_asked_for_more_than_large_scope_entries_is_cautioned(
@@ -1190,7 +1190,8 @@ def test_a_step_asked_for_more_than_large_scope_entries_is_cautioned(
         scope=Scope(entries=[("", sequence) for sequence in sequences]),
     )
 
-    assert [str(caution) for caution in plan_wire(plan).cautions] == [
+    cautions = without_column_cautions(plan_wire(plan).cautions)
+    assert [str(caution) for caution in cautions] == [
         f"step 'speed' scope: asked for {LARGE_SCOPE_ENTRIES + 1} entries, more "
         f"than {LARGE_SCOPE_ENTRIES}"
     ]

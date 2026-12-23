@@ -29,7 +29,10 @@ when an input may contain it. The tracks may contain each column allowed by a sc
 They may also contain columns outside every schema and feature declaration, such as
 SLEAP's `poseP0`. A column that an undeclared feature may produce is a caution too. A
 caution does not block a run. A step whose feature does not declare its requirements is
-listed as unchecked, and the columns that it reads are not checked. The same declaration
+listed as unchecked, and the columns that it reads are not checked. Some output columns
+follow from a column of the input, as `angvel` of `speed-angvel` follows from `ANGLE`. A
+plan reads the columns of the tracks tables and cautions at a step whose output will or
+may lack such a column. The same declaration
 is checked against each entry's merged frame before the feature runs. Validation and
 execution therefore agree on the columns a feature reads. The sharpest refusal is a
 multi-input join of mismatched entity granularity. Merging such inputs on the frame

@@ -767,6 +767,7 @@ from tests.helpers.recipes import (
     speed_heading_recipe,
     speed_recipe,
     speed_recipe_stepping,
+    without_column_cautions,
     verify_saves_without,
 )
 from tests.helpers.model_state import (
@@ -2188,6 +2189,7 @@ __all__ = [
     "speed_heading_recipe",
     "speed_recipe",
     "speed_recipe_stepping",
+    "without_column_cautions",
     "store_dataset",
     "stub_join",
     "stub_media_dataset",

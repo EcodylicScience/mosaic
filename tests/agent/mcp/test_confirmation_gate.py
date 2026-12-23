@@ -56,6 +56,7 @@ from mosaic.core.pipeline.parallelism import (
 )
 from mosaic.runlog import JsonlRunLog, new_execution_id, run_log_path
 from tests.helpers import (
+    without_column_cautions,
     CHAIN_RECIPE,
     CONVERT_LABELS_STEP,
     CONVERT_TRACKS_STEP,
@@ -482,9 +483,8 @@ def test_a_whole_dataset_submission_asks_nothing_and_its_plan_cautions_it(
 
     submitted = _submit(backend, dataset, SPEED_RECIPE)
 
-    assert [(caution.step, caution.where) for caution in plan.cautions] == [
-        ("", "scope")
-    ]
+    cautions = without_column_cautions(plan.cautions)
+    assert [(caution.step, caution.where) for caution in cautions] == [("", "scope")]
     assert isinstance(submitted, SubmittedPipeline), submitted
     assert starter.started == [submitted.request_id]
 
@@ -508,7 +508,8 @@ def test_a_step_asked_for_more_than_a_hundred_entries_is_cautioned_and_submits_u
 
     submitted = _submit(backend, large, SPEED_RECIPE, entries=entries)
 
-    assert [caution.step for caution in plan.cautions] == ["speed"]
+    cautions = without_column_cautions(plan.cautions)
+    assert [caution.step for caution in cautions] == ["speed"]
     assert isinstance(submitted, SubmittedPipeline), submitted
     assert starter.started == [submitted.request_id]
 

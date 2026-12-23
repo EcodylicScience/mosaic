@@ -70,11 +70,13 @@ from .wire import (
 
 __all__ = [
     "ColumnSet",
+    "LackingColumn",
     "UNKNOWN_COLUMNS",
     "column_holders",
     "converter_tracks_columns",
     "copied_columns",
     "declared_vocabulary",
+    "lacking_columns",
     "may_share_summary_key",
     "measured_columns",
     "merged_input",
@@ -568,6 +570,65 @@ def _conditional_outcomes(
     param = _param_outcome(conditional.when_param, values, conditional.when_equals)
     each, whole = _presence_outcomes(conditional.when_present, count, values, merged)
     return [_combined((param, one)) for one in each], _combined((param, whole))
+
+
+@dataclass(frozen=True, slots=True)
+class LackingColumn:
+    """An output column that a step will not write for lack of an input column.
+
+    Attributes:
+        column: The output column.
+        needs: The input columns and families it follows from.
+        certain: Whether the input lacks them. Otherwise it may lack them.
+    """
+
+    column: str
+    needs: NamedColumns
+    certain: bool
+
+
+def lacking_columns(
+    provides: Provides, merged: ColumnSet, values: ParamValues
+) -> Iterator[LackingColumn]:
+    """The named columns of *provides* whose input column *merged* does not guarantee.
+
+    Read from each conditional entry with a ``when_present`` whose params
+    condition is met, and so whose columns the step is set to write. Left out
+    are the columns a step only copies from its input, the identity and
+    bookkeeping columns, and the families, which follow the dimensions of the
+    input's measurements.
+
+    Args:
+        provides: The step's declared output.
+        merged: The columns of the step's merged input.
+        values: The step's params, every field the declaration reads included.
+    """
+    for conditional in provides.conditional:
+        ref = conditional.when_present
+        if ref is None or ref == conditional.column:
+            continue
+        if (
+            _param_outcome(conditional.when_param, values, conditional.when_equals)
+            != "met"
+        ):
+            continue
+        columns = resolve_names(conditional.column, values).columns
+        needs = resolve_names(ref, values)
+        if not needs.columns and not needs.prefixes:
+            continue
+        each, _ = _presence_outcomes(ref, len(columns), values, merged)
+        # Paired by position, as :func:`_presence_outcomes` pairs them.
+        paired = len(columns) > 1 and len(needs.columns) == len(columns)
+        for position, (column, outcome) in enumerate(zip(columns, each, strict=True)):
+            if outcome == "met" or column in NON_PAYLOAD_COLS:
+                continue
+            yield LackingColumn(
+                column=column,
+                needs=NamedColumns(columns=(needs.columns[position],))
+                if paired and not needs.prefixes
+                else needs,
+                certain=outcome == "unmet",
+            )
 
 
 def output_columns(

@@ -43,6 +43,7 @@ from mosaic.core.pipeline.graph import (
 from mosaic.core.scope import Scope
 from mosaic.runlog import JsonlRunLog, new_execution_id, run_log_path
 from tests.helpers import (
+    without_column_cautions,
     LOOSE,
     SPEED_RECIPE,
     add_tracks_variant,
@@ -303,7 +304,9 @@ def test_cautions_and_whole_dataset_leave_the_fingerprint_unchanged(
         tracked, speed_recipe(), scope=Scope(entries=[("", "seq_a"), ("", "seq_b")])
     )
 
-    assert plan_wire(whole).cautions != plan_wire(named).cautions == ()
+    whole_cautions = without_column_cautions(plan_wire(whole).cautions)
+    named_cautions = without_column_cautions(plan_wire(named).cautions)
+    assert whole_cautions != named_cautions == []
     assert plan_fingerprint(whole) == plan_fingerprint(named)
 
 

@@ -666,6 +666,7 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   them in a tracks table. Run `speed-angvel`, or `heading` with its method chosen.
   `speed-angvel` writes `angvel` only over a table with an `ANGLE` column. Without one,
   write it with `derive-columns`, as `arctan2` of the front keypoint minus the rear one.
+  A plan cautions at the step when `angvel` will or may be missing.
   `speed-angvel` refuses the output of `heading`, which has no positions.
 - Keypoints are optional. Features defined on keypoints refuse a table without them.
 - `track-subsample` with `method: kmeans` or `clips` clusters each row's pose in the
@@ -1981,6 +1982,12 @@ project directory, or `mosaic agent install --desktop` for Claude Desktop
   and so does a `resample-tracks`, `assign-arenas` or `assign-identities` step whose
   `source_tracks_run_id` names it. A feature with no `tracks` step reads whichever
   variant each entry holds, and keeps the caution.
+- A plan cautions where a step's output will or may lack a column that follows from a
+  column of its input, such as `angvel` from `ANGLE`. The step runs and writes the rest.
+  Tell the user, and add the step that writes the input column, as the caution says, if
+  they need the missing one. `conditional_provides` of `describe_step_types` lists such
+  columns with their conditions, beside `provides`. `validate_recipe` does not report
+  this caution.
 - A plan of about 40 steps or more is over the read limit. Plan it with `limit` (about
   25) and then `cursor`, the previous page's `next_cursor`, until `next_cursor` is
   empty, and show the user every page. Every page carries the whole plan's fingerprint;

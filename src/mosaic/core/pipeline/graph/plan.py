@@ -196,6 +196,7 @@ from .validate import (
     MEDIA_FIELD,
     RecipeInvalid,
     check_recipe,
+    missing_column_cautions,
     one_run_problems,
     pair_rules,
     reject_unless_valid,
@@ -644,6 +645,8 @@ class Plan:
             Kept for :func:`~.heldout.deferred_fit_cautions`, which cannot read
             groups out of a scope that selects no entries yet. Not part of the
             wire or the fingerprint.
+        column_cautions: The steps whose output will or may lack a column that
+            follows from an input column (:func:`~.validate.missing_column_cautions`).
         reach_cautions: The classifiers planned for block cross-validation whose
             ``cv_gap_frames`` cannot be checked, because a step above them
             declares no reach or one no params bound (:func:`~.reach.reach_findings`).
@@ -708,6 +711,7 @@ class Plan:
     deferred_by: str | None = None
     scanned_files: int = field(default=0, compare=False)
     reach_cautions: tuple[Problem, ...] = ()
+    column_cautions: tuple[Problem, ...] = ()
     bound: frozenset[str] = frozenset()
     pinned: frozenset[str] = frozenset()
     refit: frozenset[str] = frozenset()
@@ -895,8 +899,10 @@ class _Findings:
         problems: The plan-time problems found while walking the steps.
         tracks: The columns of the tracks that each step reads, keyed by step
             id, for the steps whose tables were read.
-        read: The columns read for each tracks variant, ``None`` naming the
-            variant of each entry. Each is read once per plan.
+        step_tracks: The same columns over each step's own entries, which a step
+            scope narrows.
+        read: The column names of each table of a tracks variant, ``None``
+            naming the variant of each entry. Each is read once per plan.
         ambiguous_labels: The entry of two labeled variants that each step
             reading labels with no variant named met, keyed by step id.
     """
@@ -904,10 +910,16 @@ class _Findings:
     problems: list[Problem] = field(default_factory=list)
     ambiguous_labels: dict[str, AmbiguousLabelsVariant] = field(default_factory=dict)
     tracks: dict[str, ColumnSet] = field(default_factory=dict)
-    read: dict[str | None, ColumnSet | None] = field(default_factory=dict)
+    step_tracks: dict[str, ColumnSet] = field(default_factory=dict)
+    read: dict[str | None, dict[Entry, tuple[str, ...]]] = field(default_factory=dict)
 
     def read_tracks(
-        self, ds: Dataset, step_id: str, variant: str | None, target: frozenset[Entry]
+        self,
+        ds: Dataset,
+        step_id: str,
+        variant: str | None,
+        target: frozenset[Entry],
+        step_entries: frozenset[Entry],
     ) -> None:
         """Record the columns of the tracks that *step_id* reads, from their tables.
 
@@ -923,12 +935,17 @@ class _Findings:
                     ds, variant, Scope(entries=sorted(target))
                 )
             except (AmbiguousTracksVariant, MixedTrackSchemas):
-                self.read[variant] = None
-            else:
-                self.read[variant] = measured_columns(tables.values())
-        columns = self.read[variant]
+                tables = {}
+            self.read[variant] = tables
+        tables = self.read[variant]
+        columns = measured_columns(tables.values())
         if columns is not None:
             self.tracks[step_id] = columns
+        own = measured_columns(
+            names for entry, names in tables.items() if entry in step_entries
+        )
+        if own is not None:
+            self.step_tracks[step_id] = own
 
 
 @dataclass(slots=True)
@@ -1450,7 +1467,11 @@ def plan_pipeline(
                     # A tracks reference to a producer whose identity is unresolved
                     # does not name a variant, and its tables cannot be read.
                     findings.read_tracks(
-                        ds, step.id, step_plan.spec.tracks_run_id, target
+                        ds,
+                        step.id,
+                        step_plan.spec.tracks_run_id,
+                        target,
+                        step_entries,
                     )
                 if (
                     TRACKS_INPUT in step.inputs
@@ -1576,6 +1597,13 @@ def plan_pipeline(
             deferred_by=deferred_by,
             scanned_files=0 if target else _scanned_tracks_files(ds),
             reach_cautions=reached.cautions,
+            column_cautions=missing_column_cautions(
+                recipe,
+                catalog,
+                tracks=findings.step_tracks,
+                skip=exempt,
+                ignore_unavailable=ignore_unavailable,
+            ),
             bound=frozenset(bind),
             pinned=frozenset(step_id for step_id in pins if step_id in planned),
             refit=asked,

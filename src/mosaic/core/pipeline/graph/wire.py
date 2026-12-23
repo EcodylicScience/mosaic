@@ -56,6 +56,7 @@ __all__ = [
     "CatalogEntry",
     "CatalogIndex",
     "CatalogIndexEntry",
+    "ConditionalProvide",
     "CleanupPlanWire",
     "ColumnNames",
     "ColumnProvider",
@@ -367,6 +368,11 @@ def _is_unset(value: object) -> bool:
     return value is None or value is False or value == ""
 
 
+def _is_empty(value: tuple[object, ...]) -> bool:
+    """Whether *value* holds nothing."""
+    return not value
+
+
 class ParamRow(GraphModel):
     """One params field of a step type, as a table row.
 
@@ -405,12 +411,32 @@ class ParamRow(GraphModel):
     help_card: str = Field(default="", exclude_if=_is_unset)
 
 
+class ConditionalProvide(GraphModel):
+    """One column that a step type's output holds only under a condition.
+
+    A dump leaves out the conditions that are unset. A column with neither is
+    one that the data decides.
+
+    Attributes:
+        column: The label of the column, or of the columns.
+        when_param: The params field that must be set, or hold *when_equals*.
+        when_equals: The value that *when_param* must hold, ``None`` when any
+            set value does.
+        when_present: The label of the input column that must be present.
+    """
+
+    column: str
+    when_param: str = Field(default="", exclude_if=_is_unset)
+    when_equals: str | int | float | None = Field(default=None, exclude_if=_is_unset)
+    when_present: str = Field(default="", exclude_if=_is_unset)
+
+
 class StepTypeDetail(CatalogIndexEntry):
     """One step type in detail: its index row, what it consumes, and its params.
 
-    A dump leaves out ``passthrough``, ``payload_families``, ``unavailable`` and
-    ``license_note`` when they are false or ``None``, so a detail without one
-    reads as that.
+    A dump leaves out ``passthrough``, ``payload_families``, ``unavailable``,
+    ``license_note`` and ``conditional_provides`` when they are false, ``None`` or
+    empty, so a detail without one reads as that.
 
     Attributes:
         consumes: What a step of it reads: ``tracks``, ``features``, ``media``,
@@ -437,6 +463,9 @@ class StepTypeDetail(CatalogIndexEntry):
         temporal_reach_by_option: For a step type whose reach follows one choice,
             such as the network of a sequence classifier, the reach of each
             choice at its own defaults, by the choice's name. Empty otherwise.
+        conditional_provides: The columns that its output holds only under a
+            condition, beside those of ``provides``, under its default params.
+            Columns that it only copies from its input are left out.
         params: One row per params field.
         params_schema: Its params model as JSON Schema without titles or class
             docstrings, given only when asked for. ``None`` otherwise.
@@ -453,6 +482,9 @@ class StepTypeDetail(CatalogIndexEntry):
     follows_ids: bool = False
     temporal_reach: Reach = "undeclared"
     temporal_reach_by_option: dict[str, Reach] = {}
+    conditional_provides: tuple[ConditionalProvide, ...] = Field(
+        default=(), exclude_if=_is_empty
+    )
     params: tuple[ParamRow, ...] = ()
     params_schema: dict[str, JsonValue] | None = None
 

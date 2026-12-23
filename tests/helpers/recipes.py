@@ -13,11 +13,17 @@ A converting recipe starts by converting a dataset's CalMS21 tracks and labels.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING
 
 from mosaic.core.json_value import JsonValue
-from mosaic.core.pipeline.graph import Recipe, read_recipe, recipe_digest, save_recipe
+from mosaic.core.pipeline.graph import (
+    Problem,
+    Recipe,
+    read_recipe,
+    recipe_digest,
+    save_recipe,
+)
 from tests.helpers.golden import golden_path, read_golden
 
 if TYPE_CHECKING:
@@ -159,6 +165,15 @@ def guppies_recipe() -> Recipe:
 def speed_recipe() -> Recipe:
     """The speed recipe, parsed."""
     return Recipe.model_validate(SPEED_RECIPE)
+
+
+def without_column_cautions(cautions: Iterable[Problem]) -> list[Problem]:
+    """*cautions* without those on a column that a step's output will not hold.
+
+    ``speed-angvel`` over tracks without ``ANGLE`` draws one, which a test of
+    another caution leaves aside.
+    """
+    return [c for c in cautions if "missing from its output" not in c.message]
 
 
 def speed_recipe_stepping(step_size: int) -> Recipe:

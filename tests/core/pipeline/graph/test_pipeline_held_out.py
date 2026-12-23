@@ -30,7 +30,12 @@ from mosaic.core.pipeline.graph import (
     submit_request,
 )
 from mosaic.core.scope import Scope
-from tests.helpers import CONVERT_LABELS_STEP, CONVERT_TRACKS_STEP, calms21_dataset
+from tests.helpers import (
+    CONVERT_LABELS_STEP,
+    CONVERT_TRACKS_STEP,
+    calms21_dataset,
+    without_column_cautions,
+)
 
 TRAIN = Scope(groups=["train"])
 TEST = Scope(groups=["test"])
@@ -177,7 +182,8 @@ def test_a_dataset_without_splits_plans_as_it_did(split: Dataset) -> None:
 
     assert plan.problems == ()
     assert plan.splits == {}
-    assert [caution.message for caution in plan_wire(plan).cautions] == [
+    cautions = without_column_cautions(plan_wire(plan).cautions)
+    assert [caution.message for caution in cautions] == [
         "the plan covers all 3 entries of the dataset"
     ]
 
@@ -282,7 +288,7 @@ def test_a_graph_that_converts_first_cautions_the_fit_it_cannot_yet_check(
     )
 
     plan = plan_pipeline(ds, recipe, refuse=False)
-    cautions = plan_wire(plan).cautions
+    cautions = without_column_cautions(plan_wire(plan).cautions)
 
     assert plan.deferred_by == "tracks"
     assert plan.problems == ()
@@ -311,7 +317,7 @@ def test_a_scoped_fit_over_a_graph_that_converts_first_has_no_such_caution(
 
     plan = plan_pipeline(ds, recipe, step_scopes={"templates": TRAIN}, refuse=False)
 
-    assert [c.step for c in plan_wire(plan).cautions[1:]] == []
+    assert [c.step for c in without_column_cautions(plan_wire(plan).cautions)[1:]] == []
 
 
 def _converting(tmp_path: Path) -> Dataset:
@@ -350,7 +356,10 @@ def test_a_fit_below_an_unresolved_fit_is_cautioned_too(tmp_path: Path) -> None:
     # The apply step is given a model, so it fits nothing and covers no entries.
     assert not plan.step("apply").scope_dependent
     assert not plan.step("apply").fits
-    assert [c.step for c in plan_wire(plan).cautions[1:]] == ["fit", "hmm"]
+    assert [c.step for c in without_column_cautions(plan_wire(plan).cautions)[1:]] == [
+        "fit",
+        "hmm",
+    ]
 
 
 def test_a_step_bound_to_a_run_is_not_cautioned_over_a_graph_that_converts_first(
@@ -373,7 +382,7 @@ def test_a_step_bound_to_a_run_is_not_cautioned_over_a_graph_that_converts_first
     plan = plan_pipeline(ds, recipe, request=request, refuse=False)
 
     assert plan.bound == {"templates"}
-    assert [c.step for c in plan_wire(plan).cautions[1:]] == []
+    assert [c.step for c in without_column_cautions(plan_wire(plan).cautions)[1:]] == []
 
 
 @pytest.mark.parametrize(
@@ -396,7 +405,7 @@ def test_a_step_scope_naming_the_test_group_is_refused_before_the_conversion(
     assert plan.deferred_by == "tracks"
     assert _problems(plan) == [("templates", "step_scopes.templates")]
     assert "'test' (test)" in plan.problems[0].message
-    assert [c.step for c in plan_wire(plan).cautions[1:]] == []
+    assert [c.step for c in without_column_cautions(plan_wire(plan).cautions)[1:]] == []
 
 
 def test_a_request_scope_naming_the_test_group_is_refused_before_the_conversion(
@@ -411,7 +420,7 @@ def test_a_request_scope_naming_the_test_group_is_refused_before_the_conversion(
 
     assert plan.deferred_by == "tracks"
     assert _problems(plan) == [("templates", "scope")]
-    assert [c.step for c in plan_wire(plan).cautions[1:]] == []
+    assert [c.step for c in without_column_cautions(plan_wire(plan).cautions)[1:]] == []
 
 
 def test_a_sequences_scope_over_a_graph_that_converts_first_stays_a_caution(
@@ -430,7 +439,9 @@ def test_a_sequences_scope_over_a_graph_that_converts_first_stays_a_caution(
     )
 
     assert plan.problems == ()
-    assert [c.step for c in plan_wire(plan).cautions[1:]] == ["templates"]
+    assert [c.step for c in without_column_cautions(plan_wire(plan).cautions)[1:]] == [
+        "templates"
+    ]
     assert narrowed.problems == ()
 
 
@@ -549,7 +560,7 @@ def test_the_caution_counts_groups_that_have_no_role(split: Dataset) -> None:
 def test_a_narrowed_plan_has_no_whole_dataset_caution(roled: Dataset) -> None:
     plan = plan_pipeline(roled, _recipe(SPEED), scope=TRAIN)
 
-    assert plan_wire(plan).cautions == ()
+    assert without_column_cautions(plan_wire(plan).cautions) == []
 
 
 # --- the refit set --------------------------------------------------------------

@@ -80,7 +80,7 @@ from ..input_join import InputJoin
 from ..label_controls import LABEL_CONTROL_FIELDS
 from ..refusal import ToolUnavailable
 from ..track_space import feature_track_spaces
-from ..types.data_config import COLUMNS
+from ..types.data_config import COLUMNS, NON_PAYLOAD_COLS
 from ..feature_levels import EmitsLevel
 from .columns import provided_wire, requires_wire, tracks_provides
 from .compatibility import (
@@ -107,6 +107,7 @@ from .wire import (
     CatalogEntry,
     CatalogIndex,
     CatalogIndexEntry,
+    ConditionalProvide,
     ColumnNames,
     DefinitionWire,
     EditorCatalog,
@@ -1346,6 +1347,7 @@ def step_type_detail(
         follows_ids=declared.follows_ids,
         temporal_reach=declared.temporal_reach,
         temporal_reach_by_option=dict(declared.temporal_reach_by_option),
+        conditional_provides=_conditional_provides(entry),
         params=()
         if schema is None
         else param_rows(schema, entry.reference_fields, help_cards_of(entry.name)),
@@ -1354,6 +1356,34 @@ def step_type_detail(
             if detail == "schema" and schema is not None
             else None
         ),
+    )
+
+
+def _conditional_provides(entry: CatalogEntry) -> tuple[ConditionalProvide, ...]:
+    """The columns that *entry*'s output holds under a condition.
+
+    A column that the output copies from its input is left out: one present
+    exactly when its input has it, and an identity or bookkeeping column that
+    follows from another.
+    """
+    if entry.provides is None:
+        return ()
+    return tuple(
+        ConditionalProvide(
+            column=conditional.names.label,
+            when_param=conditional.when_param,
+            when_equals=conditional.when_equals,
+            when_present=""
+            if conditional.when_present is None
+            else conditional.when_present.label,
+        )
+        for conditional in entry.provides.conditional
+        if conditional.when_present != conditional.names
+        and not (
+            conditional.when_present is not None
+            and conditional.names.columns
+            and NON_PAYLOAD_COLS.issuperset(conditional.names.columns)
+        )
     )
 
 

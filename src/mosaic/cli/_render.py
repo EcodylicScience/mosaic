@@ -9,7 +9,11 @@ from typing import TYPE_CHECKING, cast
 import typer
 
 if TYPE_CHECKING:
-    from mosaic.core.pipeline.graph import RecordedErrorWire, StepTypeDetail
+    from mosaic.core.pipeline.graph import (
+        ConditionalProvide,
+        RecordedErrorWire,
+        StepTypeDetail,
+    )
 
 DIGEST_PREFIX_LENGTH = 12
 """How many characters of a definition's digest a command prints."""
@@ -66,6 +70,19 @@ _STEP_TYPE_HEADER = (
 )
 
 
+def _conditional_phrase(entry: ConditionalProvide) -> str:
+    """One conditional column with its conditions, as a person reads it."""
+    conditions: list[str] = []
+    if entry.when_param:
+        holds = "set" if entry.when_equals is None else str(entry.when_equals)
+        conditions.append(f"{entry.when_param} is {holds}")
+    if entry.when_present:
+        conditions.append(f"the input has {entry.when_present}")
+    if not conditions:
+        return entry.column
+    return f"{entry.column} when {' and '.join(conditions)}"
+
+
 def render_step_type_detail(detail: StepTypeDetail) -> None:
     """Print a step type's facts, a table of its params, and any schema.
 
@@ -82,6 +99,10 @@ def render_step_type_detail(detail: StepTypeDetail) -> None:
             items = cast("tuple[object, ...]", value)
             value = ", ".join(str(item) for item in items)
         facts[key] = value
+    if detail.conditional_provides:
+        facts["conditional_provides"] = "; ".join(
+            _conditional_phrase(entry) for entry in detail.conditional_provides
+        )
     render_kv(facts)
     typer.echo("")
     if not detail.params:

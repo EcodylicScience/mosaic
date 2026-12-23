@@ -180,7 +180,8 @@ class SpeedAngvel:
     Turning:
       ``angvel`` and ``angvel_step`` are computed from ``ANGLE``, the body angle
       in radians. Over a table without that column the run succeeds, writes no
-      turning column and gives no warning. A ``derive-columns`` step above this
+      turning column and gives no warning, and a plan of a recipe cautions about
+      it. A ``derive-columns`` step above this
       one can write it and pass the positions through: name the column ``ANGLE``
       and compute ``arctan2`` of the front keypoint minus the rear one, such as
       ``arctan2(poseY0 - poseY1, poseX0 - poseX1)`` with keypoint 0 in front and

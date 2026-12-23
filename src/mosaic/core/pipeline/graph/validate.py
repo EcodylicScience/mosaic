@@ -56,7 +56,7 @@ still checked.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, ClassVar, Final
 
@@ -97,6 +97,7 @@ from .columns import (
     UNKNOWN_COLUMNS,
     ColumnSet,
     copied_columns,
+    lacking_columns,
     merged_input,
     names_wire,
     need_status,
@@ -199,6 +200,7 @@ __all__ = [
     "join_problem",
     "level_caution",
     "merge_cautions",
+    "missing_column_cautions",
     "one_run_problems",
     "patch_validation_report",
     "pair_rules",
@@ -498,6 +500,80 @@ def check_recipe(
         The problems found, empty when the recipe is well formed.
     """
     return _examine(recipe, catalog, tracks, ignore_unavailable).problems
+
+
+def missing_column_cautions(
+    recipe: Recipe,
+    catalog: DeclarationCatalog,
+    *,
+    tracks: Mapping[str, ColumnSet],
+    skip: Collection[str] = (),
+    ignore_unavailable: bool = False,
+) -> tuple[Problem, ...]:
+    """A caution for the columns that a step of *recipe* will or may not write.
+
+    A column that a declaration conditions on an input column
+    (:func:`~.columns.lacking_columns`) is left out of the output when the input
+    lacks it, and the step succeeds. It is a caution and never a problem,
+    because the rest of the output may be all that is wanted. Only a plan asks:
+    without the columns of a dataset's tracks, the schemas allow most columns
+    and guarantee few, so validation would caution on any recipe.
+
+    Args:
+        recipe: The graph. Read only.
+        catalog: The declarations to check against.
+        tracks: The columns of the tracks that each step reads, keyed by step
+            id, as :func:`check_recipe` takes them.
+        skip: Steps that are not executed.
+        ignore_unavailable: As :func:`check_recipe` takes it.
+
+    Returns:
+        One caution per step for each set of input columns it lacks, or may.
+    """
+    walk = _examine(recipe, catalog, tracks, ignore_unavailable).walk
+    cautions: list[Problem] = []
+    for step in recipe.steps:
+        if not isinstance(step, FeatureStepSpec) or step.id in skip:
+            continue
+        declared = walk.catalog.get(step.feature)
+        values = walk.values.get(step.id)
+        if declared is None or declared.provides is None or values is None:
+            continue
+        grouped: dict[tuple[NamedColumns, bool], list[str]] = {}
+        for lacking in lacking_columns(
+            declared.provides, walk.merged_columns(step), values
+        ):
+            grouped.setdefault((lacking.needs, lacking.certain), []).append(
+                lacking.column
+            )
+        cautions.extend(
+            Problem(step.id, "inputs", _lacking_message(columns, needs, certain))
+            for (needs, certain), columns in grouped.items()
+        )
+    return tuple(cautions)
+
+
+def _lacking_message(columns: list[str], needs: NamedColumns, certain: bool) -> str:
+    """Which *columns* a step's output lacks, why, and what would add them."""
+    named = and_listed([repr(column) for column in columns])
+    needed = and_listed(
+        [
+            *(repr(column) for column in needs.columns),
+            *(f"{prefix}*" for prefix in needs.prefixes),
+        ]
+    )
+    will, has = ("will", "has") if certain else ("may", "may have")
+    message = (
+        f"{named} {will} be missing from its output, because its input {has} no "
+        f"{needed}"
+    )
+    if needs.prefixes:
+        return message
+    them = "it" if len(columns) == 1 else "them"
+    return (
+        f"{message}. If you need {them}, add a derive-columns step above this one "
+        f"that writes {needed}"
+    )
 
 
 @dataclass(frozen=True, slots=True)
