@@ -35,7 +35,10 @@ covers that package. Layering and the `Params` hashing rule are in the root guid
 ## Upward imports
 
 `core` imports upward only inside functions, at the sites below. Any other upward
-import is a layering break.
+import is a layering break. `tests/meta/test_core_upward_imports.py` lists each import
+whose module is spelled in the source, by file and enclosing scope. A new one joins
+both lists. The last two sites below build the module name at run time, as
+`toolkit_model_for_ref` does, so no scan sees them and only this list names them.
 
 - `core/__init__.py` `__getattr__` re-exports `register_feature` on first access, which
   keeps `core` and `behavior` out of an import cycle.

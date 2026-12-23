@@ -12,12 +12,6 @@ resolved against the file's own package, and a call of ``import_module`` or
 performs. So does a string naming a module of the other package, the spelling
 of a ``lazy_export`` table and of ``REGISTERING_MODULES``. A module name built
 at run time is out of reach of any static scan.
-
-The deprecated ``behavior.tracking`` alias is the one exception: the module
-``__getattr__`` of ``behavior/__init__.py`` imports ``mosaic.tracking`` when it
-is asked for ``tracking``. An import of the alias itself, such as ``from
-mosaic.behavior import tracking``, reaches ``mosaic.tracking`` through it and
-counts as an import across.
 """
 
 from __future__ import annotations
@@ -41,20 +35,6 @@ from tests.helpers import (
 ACROSS: Final = {"behavior": "mosaic.tracking", "tracking": "mosaic.behavior"}
 """Each package under ``src/mosaic``, mapped to the package it may not import."""
 
-ALIASES: Final = {"mosaic.behavior.tracking": "mosaic.tracking"}
-"""Each deprecated alias module, mapped to the module its access imports."""
-
-DEPRECATED_ALIAS: Final = (
-    "behavior/__init__.py",
-    ("__getattr__", "if name == 'tracking'"),
-    "from mosaic import tracking",
-)
-"""The one import across: its file, the scope it sits in and its statement.
-
-Matched whole, so the same statement elsewhere in the file, another import in
-the ``tracking`` branch, or a second name in the statement is an offender.
-"""
-
 
 @dataclass(frozen=True, slots=True)
 class Import:
@@ -62,20 +42,11 @@ class Import:
 
     Attributes:
         path: The file, relative to ``src/mosaic``.
-        found: The import, with each alias module it reaches read as the module
-            the alias imports.
+        found: The import.
     """
 
     path: str
     found: ReachedImport
-
-
-def _unaliased(module: str) -> str:
-    """*module*, spelled through the module its alias imports, if it has one."""
-    for alias, target in ALIASES.items():
-        if module == alias or module.startswith(f"{alias}."):
-            return target + module[len(alias) :]
-    return module
 
 
 def imports(tree: ast.Module, path: Path) -> list[Import]:
@@ -86,25 +57,11 @@ def imports(tree: ast.Module, path: Path) -> list[Import]:
     """
     relative = path.relative_to(SOURCE_ROOT)
     return [
-        Import(
-            relative.as_posix(),
-            ReachedImport(
-                found.line,
-                found.scope,
-                found.statement,
-                tuple(_unaliased(module) for module in found.reaches),
-            ),
-        )
+        Import(relative.as_posix(), found)
         for found in imports_reaching(
             tree, package_of(path), literal_packages=sorted(ACROSS.values())
         )
     ]
-
-
-def _exempt(imported: Import) -> bool:
-    """Whether *imported* is the deprecated alias, at its place and as written."""
-    found = imported.found
-    return (imported.path, found.scope, found.statement) == DEPRECATED_ALIAS
 
 
 def _across(where: str, source: str) -> list[Import]:
@@ -136,32 +93,13 @@ def test_no_module_imports_the_other_analysis_package(package: str) -> None:
         f"({imported.found.statement})"
         for path in paths
         for imported in imports(source_tree(path), path)
-        if (module := imported.found.into(other)) and not _exempt(imported)
+        if (module := imported.found.into(other))
     ]
 
     assert paths, f"no module found under {SOURCE_ROOT / package}"
     assert offenders == [], (
         f"mosaic.{package} imports {other}, and the two exchange data only "
         f"through files on disk: {offenders}"
-    )
-
-
-def test_the_exemption_names_the_deprecated_alias() -> None:
-    """The exemption lasts only as long as the alias it was written for.
-
-    Left behind after the alias goes, it would admit a new import of the same
-    spelling at the same place.
-    """
-    path = SOURCE_ROOT / DEPRECATED_ALIAS[0]
-    found = [
-        imported.found.into(ACROSS["behavior"])
-        for imported in imports(source_tree(path), path)
-        if _exempt(imported)
-    ]
-
-    assert found == ["mosaic.tracking"], (
-        f"{DEPRECATED_ALIAS[0]} no longer imports {DEPRECATED_ALIAS[2]!r} in "
-        f"{' / '.join(DEPRECATED_ALIAS[1])}; remove DEPRECATED_ALIAS with the alias"
     )
 
 
@@ -253,18 +191,6 @@ def test_the_exemption_names_the_deprecated_alias() -> None:
             id="dunder-import-fromlist",
         ),
         pytest.param(
-            "behavior/feature_library/example.py",
-            "from mosaic.behavior import tracking",
-            "mosaic.tracking",
-            id="through-the-alias",
-        ),
-        pytest.param(
-            "behavior/feature_library/example.py",
-            "from .. import tracking",
-            "mosaic.tracking",
-            id="through-the-alias-relative",
-        ),
-        pytest.param(
             "tracking/__init__.py",
             '_MODULE_OF = {"X": "mosaic.behavior.feature_library"}',
             "mosaic.behavior.feature_library",
@@ -330,44 +256,3 @@ def test_the_scan_passes_over_an_import_inside_the_boundary(
     where: str, source: str
 ) -> None:
     assert _across(where, source) == []
-
-
-@pytest.mark.parametrize(
-    ("source", "exempt"),
-    [
-        pytest.param(
-            "def __getattr__(name):\n"
-            '    if name == "tracking":\n'
-            "        from mosaic import tracking\n"
-            "        return tracking",
-            True,
-            id="the-alias",
-        ),
-        pytest.param("from mosaic import tracking", False, id="module-level"),
-        pytest.param(
-            "def __getattr__(name):\n"
-            '    if name == "media":\n'
-            "        from mosaic import tracking",
-            False,
-            id="another-branch",
-        ),
-        pytest.param(
-            "def __getattr__(name):\n"
-            '    if name == "tracking":\n'
-            "        import mosaic.tracking",
-            False,
-            id="another-spelling",
-        ),
-        pytest.param(
-            "def __getattr__(name):\n"
-            '    if name == "tracking":\n'
-            "        from mosaic.tracking import sleap",
-            False,
-            id="a-submodule",
-        ),
-    ],
-)
-def test_the_exemption_admits_the_alias_alone(source: str, exempt: bool) -> None:
-    found = _across(DEPRECATED_ALIAS[0], source)
-
-    assert [_exempt(imported) for imported in found] == [exempt]

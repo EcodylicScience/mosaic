@@ -1,0 +1,151 @@
+"""``core`` imports upward only at the listed sites.
+
+``core`` is the foundation: ``behavior``, ``tracking``, ``cli`` and ``agent``
+import it. An import the other way is deferred into a function, so that it makes
+no cycle and ``core`` stays cheap to import, and each one is listed here by its
+file and the scope it sits in.
+
+The scan is :func:`~tests.helpers.source_scan.imports_reaching`, which reads a
+literal ``import_module`` call and a string naming a module as the imports they
+are. A module name built at run time is out of its reach. Those sites are listed
+in ``src/mosaic/core/AGENTS.md``.
+"""
+
+from __future__ import annotations
+
+import ast
+from collections.abc import Iterator
+from typing import Final
+
+import pytest
+
+from tests.helpers import (
+    SOURCE_ROOT,
+    imports_reaching,
+    is_third_party_source,
+    package_of,
+    source_tree,
+)
+
+UPWARD: Final = ("mosaic.agent", "mosaic.behavior", "mosaic.cli", "mosaic.tracking")
+"""The packages built on ``core``."""
+
+Site = tuple[str, tuple[str, ...], str]
+"""A file under ``src/mosaic``, the scope in it and the module imported there."""
+
+_REGISTRY: Final = "mosaic.behavior.feature_library.registry"
+_FEATURES: Final = "mosaic.behavior.feature_library"
+_RESOLVE: Final = "core/pipeline/graph/resolve.py"
+
+ALLOWED: Final[frozenset[Site]] = frozenset(
+    {
+        ("core/__init__.py", ("if TYPE_CHECKING",), _REGISTRY),
+        (
+            "core/__init__.py",
+            ("__getattr__", "if name == 'register_feature'"),
+            _REGISTRY,
+        ),
+        (
+            "core/label_converter.py",
+            ("ensure_label_converters_registered",),
+            "mosaic.behavior.label_library",
+        ),
+        (_RESOLVE, ("feature_class_for_slug",), _FEATURES),
+        (_RESOLVE, ("op_class_for_kind",), "mosaic.tracking"),
+        (_RESOLVE, ("builtin_declaration_catalog",), _FEATURES),
+        (_RESOLVE, ("builtin_declaration_catalog",), "mosaic.tracking"),
+        (_RESOLVE, ("fill_builtin_registries",), _FEATURES),
+        (_RESOLVE, ("fill_builtin_registries",), "mosaic.tracking"),
+        (_RESOLVE, ("registry_snapshot",), _FEATURES),
+    }
+)
+
+
+def _upward(where: str, source: ast.Module) -> Iterator[tuple[Site, int]]:
+    """Each upward import of *source*, the file at *where*, with its line."""
+    package = package_of(SOURCE_ROOT / where)
+    for found in imports_reaching(source, package, literal_packages=UPWARD):
+        for upward in UPWARD:
+            if module := found.into(upward):
+                yield (where, found.scope, module), found.line
+
+
+def _core_imports() -> list[tuple[Site, int]]:
+    """Every upward import of ``core``, outside installed third-party source."""
+    return [
+        imported
+        for path in sorted((SOURCE_ROOT / "core").rglob("*.py"))
+        if not is_third_party_source(path, SOURCE_ROOT)
+        for imported in _upward(
+            path.relative_to(SOURCE_ROOT).as_posix(), source_tree(path)
+        )
+    ]
+
+
+def test_core_imports_upward_only_at_the_listed_sites() -> None:
+    offenders = [
+        f"{where}:{line} imports {module} in {' / '.join(scope) or 'the module'}"
+        for (where, scope, module), line in _core_imports()
+        if (where, scope, module) not in ALLOWED
+    ]
+
+    assert offenders == [], (
+        f"core is the layer {', '.join(UPWARD)} are built on; an upward import "
+        f"is a layering break unless it is listed here: {offenders}"
+    )
+
+
+def test_every_listed_site_still_imports_upward() -> None:
+    """A site left behind would admit a new import at the same place."""
+    stale = ALLOWED - {site for site, _ in _core_imports()}
+
+    assert stale == set(), f"remove from ALLOWED: {sorted(stale)}"
+
+
+@pytest.mark.parametrize(
+    ("source", "scope", "module"),
+    [
+        pytest.param(
+            "from mosaic import tracking", (), "mosaic.tracking", id="from-mosaic"
+        ),
+        pytest.param(
+            "def f():\n    from ...cli import _context",
+            ("f",),
+            "mosaic.cli",
+            id="relative-in-a-function",
+        ),
+        pytest.param(
+            "class C:\n    def f(self):\n        import_module('mosaic.agent')",
+            ("C", "f"),
+            "mosaic.agent",
+            id="import-module-in-a-method",
+        ),
+        pytest.param(
+            '_MODULE_OF = {"X": "mosaic.behavior.feature_library:FEATURES"}',
+            (),
+            "mosaic.behavior.feature_library",
+            id="lazy-export-table",
+        ),
+    ],
+)
+def test_the_scan_finds_an_upward_import(
+    source: str, scope: tuple[str, ...], module: str
+) -> None:
+    where = "core/pipeline/example.py"
+
+    assert [site for site, _ in _upward(where, ast.parse(source))] == [
+        (where, scope, module)
+    ]
+
+
+@pytest.mark.parametrize(
+    "where",
+    [
+        pytest.param("core/label_converter.py", id="another-function"),
+        pytest.param("core/example.py", id="another-file"),
+    ],
+)
+def test_a_listed_import_elsewhere_is_not_listed(where: str) -> None:
+    source = "def f():\n    import_module('mosaic.behavior.label_library')"
+
+    assert [site in ALLOWED for site, _ in _upward(where, ast.parse(source))] == [False]

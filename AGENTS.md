@@ -61,9 +61,7 @@ python scripts/gen_docs_reference.py --write
 
 `core` is the foundation: the data model, schemas, the pipeline engine and media I/O.
 `behavior` and `tracking` import `core` and do not import each other. They exchange data
-only through files on disk. The deprecated `behavior.tracking` alias in
-`behavior/__init__.py` is the one exception
-(`tests/meta/test_behavior_tracking_layering.py`).
+only through files on disk (`tests/meta/test_behavior_tracking_layering.py`).
 
 `mosaic.agent` is an adapter beside `mosaic.cli`. It may import `core`, `behavior` and
 `tracking`, and no module under those three imports it
@@ -71,7 +69,7 @@ only through files on disk. The deprecated `behavior.tracking` alias in
 
 `core` imports upward only inside functions, at the sites listed in
 [src/mosaic/core/AGENTS.md](src/mosaic/core/AGENTS.md#upward-imports). Any other upward
-import is a layering break.
+import is a layering break (`tests/meta/test_core_upward_imports.py`).
 
 ## Registries
 

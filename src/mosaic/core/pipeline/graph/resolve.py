@@ -15,9 +15,10 @@ from ``mosaic.behavior.feature_library``, and :func:`op_class_for_kind` and
 are imports from ``core`` upward, made only to fill a registry, and kept inside a
 call so that importing this package stays cheap and ``core`` imports neither
 ``behavior`` nor ``tracking`` at module scope.
-``tests/meta/test_graph_imports.py`` checks the feature-library imports. No test
-checks the ``mosaic.tracking`` ones. :func:`toolkit_model_for_ref` imports the
-module of a toolkit model that a feature definition names, also inside the call.
+``tests/meta/test_core_upward_imports.py`` lists these imports, and
+``tests/meta/test_graph_imports.py`` keeps the feature library out of the rest of
+the package. :func:`toolkit_model_for_ref` imports the module of a toolkit model
+that a feature definition names, also inside the call.
 :func:`fill_builtin_registries` and :func:`registry_snapshot` fill and read every
 registry, for the check that a definition's source registers nothing.
 

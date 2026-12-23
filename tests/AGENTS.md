@@ -121,8 +121,10 @@ CONTRIBUTING.md gives the conditions of `test_suite_layout.py` and
 - `test_behavior_tracking_layering.py`: a module under `behavior` that imports
   `mosaic.tracking`, or one under `tracking` that imports `mosaic.behavior`, by any
   statement, relative import, literal `import_module` or `__import__` call, or
-  string naming a module of the other package, other than the deprecated alias in
-  `behavior/__init__.py`; or that alias gone while its exemption remains.
+  string naming a module of the other package.
+- `test_core_upward_imports.py`: a module under `core` that imports `behavior`,
+  `tracking`, `cli` or `agent`, by any of those spellings, at a file and scope that its
+  `ALLOWED` does not list; or a listed site that no longer imports.
 - `test_agent_never_writes_splits.py`: a module under `mosaic.agent` whose syntax tree
   stores an attribute or item named `splits`, calls `set_splits`, `remove_splits`,
   `mutate_manifest`, `write_manifest` or `save`, or updates `splits` through
