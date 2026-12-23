@@ -1,9 +1,9 @@
 """The resources that the local server offers, and how each one is read.
 
 A resource is a document a client reads by URI: the agent guide, the step-type
-catalog, and per dataset its manifest, inventory, stored recipes, requests,
-attempts, run-logs, recorded params, run reports and the previews of declared run
-tables. :data:`RESOURCES` declares each by its URI template. The server matches a
+catalog, the parameter help cards, and per dataset its manifest, inventory, stored
+recipes, requests, attempts, run-logs, recorded params, run reports and the previews
+of declared run tables. :data:`RESOURCES` declares each by its URI template. The server matches a
 URI against the templates and calls the spec's reader with the variables that the
 match bound. A reader returns the text and its media type, or raises
 :class:`~mosaic.agent.mcp.local.ToolFailure` with the envelope that names the
@@ -176,6 +176,12 @@ def _read_catalog(backend: LocalBackend, _variables: UriVariables) -> ResourceTe
 
 def _read_catalog_entry(backend: LocalBackend, variables: UriVariables) -> ResourceText:
     return _json(backend.step_type_entry(_variable(variables, "name")))
+
+
+def _read_help_card(_backend: LocalBackend, variables: UriVariables) -> ResourceText:
+    from mosaic.core.pipeline.graph import read_help_cards
+
+    return _json(read_help_cards(_variable(variables, "name")))
 
 
 def _read_manifest(backend: LocalBackend, variables: UriVariables) -> ResourceText:
@@ -463,6 +469,19 @@ RESOURCES: Final[tuple[ResourceSpec, ...]] = (
         description="One built-in feature or op in full, with its params schema.",
         mime_type="application/json",
         read=_read_catalog_entry,
+    ),
+    ResourceSpec(
+        uri="mosaic://help/{name}",
+        name="help-card",
+        description=(
+            "How to choose a parameter's value: what the setting does, how to choose "
+            "it for one's own data, the value to start from and on what basis, how to "
+            "check it and the mistake it invites. {name} is a card (wavelet.f_max), a "
+            "parameter (individual-wavelet.f_max) or a step type (ffgroups, all its "
+            "cards). Only some parameters have a card."
+        ),
+        mime_type="application/json",
+        read=_read_help_card,
     ),
     ResourceSpec(
         uri=f"{_DATASET_URI}/manifest",

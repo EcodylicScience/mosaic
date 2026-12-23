@@ -103,9 +103,14 @@ follows mosaic's main branch, which may differ from this installation.
    catalog <name>` (the same for any op), `mosaic tracking list`, `mosaic tracking
    describe <kind> --json`, and `mosaic pipeline catalog --json`, which also says why
    a feature is unavailable here and what to install.
-4. **The generated reference** (https://ecodylicscience.github.io/mosaic/reference/):
+4. **The help cards** on choosing a parameter's value: `mosaic features help <name>`,
+   or through MCP the resource `mosaic://help/{name}`. `<name>` is a card, a parameter
+   (`individual-wavelet.f_max`) or a step type, and `mosaic features help` lists them.
+   Only some parameters have a card. Read the card before you propose a value for a
+   covered parameter, and tell the user when its basis is a starting point.
+5. **The generated reference** (https://ecodylicscience.github.io/mosaic/reference/):
    features with their class paths, ops, media steps, the CLI and the track formats.
-5. **`help(obj)`** or the docstring in the source. No Python API reference is published.
+6. **`help(obj)`** or the docstring in the source. No Python API reference is published.
 
 When `mosaic` is not on `PATH`, run `<python> -m mosaic` with the interpreter below.
 

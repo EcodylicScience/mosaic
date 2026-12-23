@@ -391,7 +391,8 @@ recipe runs it.
   `current`, so `submit_pipeline` with the reviewed fingerprint returns `conflict`.
   Plan again and show the new plan.
 
-The server also offers resources (the agent guide, the step-type catalog, and per
+The server also offers resources (the agent guide, the step-type catalog, the
+[help cards](reference/help-cards.md) on choosing a parameter's value, and per
 dataset its manifest, inventory, recipes, requests, run-logs, recorded params and a
 run's report, such as the `metrics.json` that `evaluate-labels` writes, and the
 preview of a table a run declares, such as its `confusion.parquet`) and prompts for
@@ -399,7 +400,9 @@ building a pipeline, diagnosing a dataset, explaining a request, comparing runs 
 summarizing a dataset. A report or a table is read, not computed, so it takes no tool.
 A table's resource is
 `mosaic://dataset/{id}/artifacts/feature/{name}/{run_id}/tables/{table}`, with `?limit`
-for the rows to return. The guide resource is the same text as `mosaic agent guide` and
+for the rows to return. A help card's resource is `mosaic://help/{name}`, where
+`{name}` is a card, a parameter or a step type, and it holds what
+`mosaic features help <name> --json` prints. The guide resource is the same text as `mosaic agent guide` and
 the installed `SKILL.md`, so an agent reads it once.
 
 ### Result sizes

@@ -8,6 +8,20 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: help cards on choosing a parameter's value
+
+No run id of a built-in step, recipe hash, entry name, index column or golden line
+moves.
+
+- Added: help cards for some parameters, one YAML file each in
+  `mosaic/core/help_cards/`. A card says how to choose the value, what to start from
+  and on what basis, and how to check the choice.
+- Added: `mosaic features help [NAME]` prints the cards of a card name, a parameter
+  or a step type, and lists all cards without a name. `--json` prints them as
+  `{"cards": [...]}`.
+- Added: the MCP resource `mosaic://help/{name}`, the same document.
+- Added: the reference page "Help cards".
+
 ## Unreleased: a playback file for an image store
 
 No run id, recipe hash, op version, entry name, index column or golden line moves.

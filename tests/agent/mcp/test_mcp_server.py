@@ -37,8 +37,10 @@ from mosaic.agent.mcp.spec import (
     tool_spec,
 )
 from mosaic.core.dataset import Dataset
+from mosaic.core.help_cards import load_help_cards
 from mosaic.core.json_value import JsonValue
 from mosaic.core.pipeline import preview as preview_module
+from mosaic.core.pipeline.error_envelope import ErrorEnvelope
 from mosaic.core.pipeline.graph import run_pipeline, submit_request
 from mosaic.core.pipeline.index import feature_run_root
 from mosaic.core.pipeline.inventory import FeatureRunRef
@@ -47,6 +49,7 @@ from mosaic.core.pipeline.preview import RunTablePreview, preview_run_table
 from mosaic.core.pipeline.run_matrix import RunNotFound
 from mosaic.runlog import JsonlRunLog, run_log_path
 from tests.helpers import (
+    invoke_json,
     SPEED_RECIPE,
     RecordingStarter,
     add_tracks_variant,
@@ -1074,6 +1077,7 @@ def test_the_resources_and_templates_are_listed_and_read(
             "mosaic://guide",
             "mosaic://catalog",
             "mosaic://catalog/speed-angvel",
+            "mosaic://help/ffgroups",
             f"{base}/manifest",
             f"{base}/inventory?status=absent,partial",
             f"{base}/recipes/{request.recipe_digest}",
@@ -1090,7 +1094,8 @@ def test_the_resources_and_templates_are_listed_and_read(
     listed, templates, read = _session(backend, body)
 
     assert listed == ["mosaic://guide", "mosaic://catalog"]
-    assert len(templates) == 10
+    assert len(templates) == 11
+    assert "mosaic://help/{name}" in templates
     template_base = base.replace(uuid, "{id}")
     assert f"{template_base}/artifacts/feature/{{name}}/{{run_id}}/report" in templates
     assert (
@@ -1104,6 +1109,39 @@ def test_the_resources_and_templates_are_listed_and_read(
     assert len(read[f"{base}/runs/{execution_id}/log?tail=1"].splitlines()) == 1
     params = json.loads(read[f"{base}/{PARAMS}"])
     assert params["state"] == "absent"
+
+
+@pytest.mark.parametrize(
+    "name", ["wavelet.f_max", "individual-wavelet.f_max", "ffgroups"]
+)
+def test_a_help_resource_returns_what_the_command_prints(
+    backend: LocalBackend, name: str
+) -> None:
+    async def body(client: Client) -> str:
+        (contents,) = (await client.read_resource(f"mosaic://help/{name}")).contents
+        assert isinstance(contents, types.TextResourceContents)
+        assert contents.mime_type == "application/json"
+        return contents.text
+
+    printed = invoke_json(["features", "help", name, "--json"])
+
+    assert json.loads(_session(backend, body)) == printed
+
+
+def test_an_unknown_help_name_is_not_found_and_lists_the_cards(
+    backend: LocalBackend,
+) -> None:
+    async def body(client: Client) -> MCPError:
+        with pytest.raises(MCPError) as raised:
+            _ = await client.read_resource("mosaic://help/nothing")
+        return raised.value
+
+    refused = _session(backend, body)
+
+    assert refused.code == -32002
+    envelope = ErrorEnvelope.model_validate(refused.data)
+    assert envelope.detail is not None
+    assert envelope.detail["cards"] == [card.name for card in load_help_cards()]
 
 
 def test_a_run_log_tail_drops_the_nul_bytes_of_a_zero_filled_gap(
