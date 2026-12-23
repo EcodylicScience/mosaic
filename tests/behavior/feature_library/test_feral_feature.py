@@ -25,6 +25,9 @@ import pandas as pd
 import pytest
 from pydantic import ValidationError
 
+from mosaic.behavior.feature_library.extract_labeled_templates import (
+    ExtractLabeledTemplates,
+)
 from mosaic.behavior.feature_library import feral_feature
 from mosaic.behavior.feature_library.feral_feature import (
     FeralAnswer,
@@ -55,6 +58,7 @@ from mosaic.behavior.feature_library.feral_feature import (
     validation_entries,
 )
 from mosaic.behavior.feature_library.registry import FEATURES
+from mosaic.behavior.feature_library.trajectory_smooth import TrajectorySmooth
 from mosaic.behavior.visualization_library.egocentric_crop import EgocentricCrop
 from mosaic.behavior.visualization_library.interaction_crop import (
     InteractionCropPipeline,
@@ -67,11 +71,14 @@ from mosaic.core.dataset import (
     new_dataset_manifest,
 )
 from mosaic.core.media.store_division import StoreWindow
+from mosaic.core.media.video_io import open_frame_reader
+from mosaic.core.pipeline.entry_cameras import CameraUnknown
 from mosaic.core.pipeline.graph import ColumnSet
 from mosaic.core.pipeline.graph.columns import measured_columns, output_columns
 from mosaic.core.pipeline.progress import NullProgressCallback
 from mosaic.core.pipeline.fit_scope import reported_fit_entries
 from mosaic.core.pipeline.refusal import ToolUnavailable
+from mosaic.core.pipeline.run import AllEntriesFailed, run_feature
 from mosaic.core.revision_labels import LabelInput
 from mosaic.core.pipeline.types import (
     DependencyLookup,
@@ -81,11 +88,21 @@ from mosaic.core.pipeline.types import (
 )
 from mosaic_media import MediaProbeError
 from tests.helpers import (
+    add_labels,
+    CAMERA_CODE_BASES,
     Event,
+    add_tracks_row,
     clip_facts,
+    entry_error_lines,
     hide_package,
+    latest_events,
+    make_dataset,
+    read_frame_code,
+    result_run_root,
+    track_table,
     write_multi_label_labels,
     write_sparse_labels,
+    write_two_camera_entry,
 )
 
 if TYPE_CHECKING:
@@ -437,7 +454,12 @@ def loaded(monkeypatch: pytest.MonkeyPatch) -> _LoadedModels:
 
 
 def _templates_run(
-    root: Path, train: Sequence[str], test: Sequence[str], *, provenance: bool = True
+    root: Path,
+    train: Sequence[str],
+    test: Sequence[str],
+    *,
+    provenance: bool = True,
+    group: str = "g",
 ) -> Path:
     """The ``templates.parquet`` of a run with its provenance, as ``artifact_paths`` names it."""
     root.mkdir(parents=True, exist_ok=True)
@@ -446,7 +468,7 @@ def _templates_run(
     if provenance:
         pd.DataFrame(
             {
-                "group": "g",
+                "group": group,
                 "sequence": [*train, *test],
                 "split": ["train"] * len(train) + ["test"] * len(test),
             }
@@ -1743,6 +1765,12 @@ class _WeightlessModel:
 
     def state_dict(self) -> dict[str, object]:
         return {}
+
+    def parameters(self) -> Iterator[torch.Tensor]:
+        """One tensor on the CPU, from which ``apply`` reads the device."""
+        import torch
+
+        yield torch.zeros(1)
 
 
 class _FitCalls:
@@ -4299,6 +4327,11 @@ def _sequence_of(
     _ = video.write_bytes(b"")
     _resolves(monkeypatch, _media([video], frame_counts=(16,), placement=first_frame))
 
+    def rows(self: Dataset, group: str, sequence: str) -> pd.DataFrame:
+        return pd.DataFrame({"camera": [""]})
+
+    monkeypatch.setattr(Dataset, "match_media_rows", rows)
+
 
 @pytest.mark.feral
 @pytest.mark.skipif(not _HAS_FERAL, reason="requires the feral package")
@@ -4721,3 +4754,279 @@ class TestCropCodecDecode:
         )
         with pytest.raises(decord_error, match="cannot find video stream"):
             _ = _decoded_through_feral(path)
+
+
+# --- The camera of a sequence video ------------------------------------------
+
+_LEFT_VARIANT = "convert-left.0.1-1111111111"
+_RIGHT_VARIANT = "convert-right.0.1-2222222222"
+_CLIP_FRAMES = 6
+
+
+def _two_cameras(tmp_path: Path) -> Dataset:
+    """Entries ``s`` and ``t``, each with a ``left`` and a ``right`` clip."""
+    ds = make_dataset(tmp_path / "ds")
+    write_two_camera_entry(ds, sequences=("s", "t"))
+    return ds
+
+
+def _tracked(ds: Dataset, variant: str, camera: str, sequence: str) -> None:
+    table = track_table("", sequence, n_rows=_CLIP_FRAMES, n_ids=1)
+    add_tracks_row(ds, variant, table, sequence=sequence, camera=camera)
+
+
+def _codes(camera: str, sequence: str) -> set[int]:
+    """The code of the first frame of the clip of *camera* of *sequence*."""
+    return {CAMERA_CODE_BASES[camera] + (1000 if sequence == "t" else 0)}
+
+
+def _stand_in_videos(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Replace FERAL's frame counter and decoder in ``fit`` and ``apply``."""
+
+    def count() -> Callable[[str], int | None]:
+        return _counting(_CLIP_FRAMES)
+
+    monkeypatch.setattr(feral_feature, "_feral_get_frame_count", count)
+
+
+def _stand_in_apply(ds: Dataset, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """An imported model that answers each frame with its video's first frame code.
+
+    Returns the ``model_dir`` of the checkpoint.
+    """
+    import torch
+
+    model_dir = ds.base_dir / "imported"
+    model_dir.mkdir(parents=True, exist_ok=True)
+    _ = (model_dir / "model_best.pt").write_bytes(b"")
+
+    def read_imported(*_args: object) -> tuple[object, ...]:
+        return (
+            {},
+            _NESTED_CONFIG,
+            {2: "walk", 5: "run"},
+            False,
+            recorded_chunk_geometry([]),
+        )
+
+    def build(*_args: object) -> torch.nn.Module:
+        return torch.nn.Linear(1, 1)
+
+    def load(*_args: object) -> None:
+        return None
+
+    def normalize() -> Callable[[object], object]:
+        return lambda batch: batch
+
+    def frame_ids() -> Callable[[int, int, int, int], list[list[int]]]:
+        return lambda total, shift, length, step: [list(range(total))]
+
+    def probabilities(
+        model: object,
+        batch_frames: Sequence[Sequence[int]],
+        video_path: Path,
+        *_args: object,
+        **_kwargs: object,
+    ) -> list[np.ndarray]:
+        with open_frame_reader(video_path, target="raw") as reader:
+            code = read_frame_code(next(iter(reader))[1])
+        return [np.full((len(frames), 2), code) for frames in batch_frames]
+
+    monkeypatch.setattr(feral_feature, "_check_feral", lambda: None)
+    monkeypatch.setattr(feral_feature, "_read_imported", read_imported)
+    monkeypatch.setattr(feral_feature, "_build_network", build)
+    monkeypatch.setattr(feral_feature, "_load_into", load)
+    monkeypatch.setattr(feral_feature, "_feral_normalize_frames", normalize)
+    monkeypatch.setattr(feral_feature, "_feral_get_frame_ids", frame_ids)
+    monkeypatch.setattr(feral_feature, "chunk_probabilities", probabilities)
+    _stand_in_videos(monkeypatch)
+    return model_dir
+
+
+def _sequence_feral(model_dir: Path, *inputs: Result) -> FeralFeature:
+    return FeralFeature(
+        FeralFeature.Inputs(inputs or ("tracks",)),
+        {"model_dir": str(model_dir), "chunk_length": 2, "device": "cpu"},
+    )
+
+
+def _read_codes(
+    ds: Dataset, result: Result, sequence: str, column: str = "prob_2"
+) -> set[int]:
+    """The frame codes of the videos that a run's rows of *sequence* were read from."""
+    path = next(result_run_root(ds, result).glob(f"*{sequence}.parquet"))
+    return {int(value) for value in pd.read_parquet(path)[column]}
+
+
+@pytest.mark.feral
+@pytest.mark.media
+@pytest.mark.usefixtures("requires_ffmpeg")
+class TestCameraOfSequenceVideos:
+    """A sequence input reads the video of the camera behind its coordinates."""
+
+    @pytest.mark.parametrize("camera", ["left", "right"])
+    def test_the_video_of_the_camera_of_the_tracks_row_is_read(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, camera: str
+    ) -> None:
+        ds = _two_cameras(tmp_path)
+        other = {"left": "right", "right": "left"}[camera]
+        for sequence in ("s", "t"):
+            _tracked(ds, _RIGHT_VARIANT, camera, sequence)
+            _tracked(ds, _LEFT_VARIANT, other, sequence)
+        model_dir = _stand_in_apply(ds, monkeypatch)
+
+        result = run_feature(
+            ds, _sequence_feral(model_dir), tracks_run_id=_RIGHT_VARIANT
+        )
+        beside = run_feature(
+            ds, _sequence_feral(model_dir), tracks_run_id=_LEFT_VARIANT
+        )
+
+        assert not result.failed_entries
+        for sequence in ("s", "t"):
+            assert _read_codes(ds, result, sequence) == _codes(camera, sequence)
+            assert _read_codes(ds, beside, sequence) == _codes(other, sequence)
+        assert result.run_id != beside.run_id
+
+    def test_the_video_of_the_camera_behind_a_feature_result_is_read(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ds = _two_cameras(tmp_path)
+        for sequence in ("s", "t"):
+            _tracked(ds, _RIGHT_VARIANT, "right", sequence)
+            _tracked(ds, _LEFT_VARIANT, "left", sequence)
+        smoothed = run_feature(ds, TrajectorySmooth(), tracks_run_id=_RIGHT_VARIANT)
+        model_dir = _stand_in_apply(ds, monkeypatch)
+
+        result = run_feature(ds, _sequence_feral(model_dir, smoothed))
+
+        assert not result.failed_entries
+        assert _read_codes(ds, result, "s") == _codes("right", "s")
+
+    def test_an_unknown_camera_fails_its_entry(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ds = _two_cameras(tmp_path)
+        _tracked(ds, _RIGHT_VARIANT, "right", "s")
+        _tracked(ds, _RIGHT_VARIANT, "", "t")
+        model_dir = _stand_in_apply(ds, monkeypatch)
+
+        result = run_feature(
+            ds, _sequence_feral(model_dir), tracks_run_id=_RIGHT_VARIANT
+        )
+
+        assert result.failed_entries == ("t",)
+        assert result.execution_id is not None
+        errors = "\n".join(entry_error_lines(ds, result.execution_id))
+        assert "no camera is known for the coordinates that feral reads" in errors
+
+    def test_inputs_from_two_cameras_are_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ds = _two_cameras(tmp_path)
+        for sequence in ("s", "t"):
+            _tracked(ds, _RIGHT_VARIANT, "right", sequence)
+            _tracked(ds, _LEFT_VARIANT, "left", sequence)
+        left = run_feature(ds, TrajectorySmooth(), tracks_run_id=_LEFT_VARIANT)
+        right = run_feature(ds, TrajectorySmooth(), tracks_run_id=_RIGHT_VARIANT)
+        model_dir = _stand_in_apply(ds, monkeypatch)
+
+        with pytest.raises(AllEntriesFailed):
+            _ = run_feature(ds, _sequence_feral(model_dir, left, right))
+
+        errors = "\n".join(str(e["error"]) for e in latest_events(ds, "entry_error"))
+        assert "more than one of them (left, right)" in errors
+
+    @pytest.mark.parametrize("camera", ["left", "right", ""])
+    def test_fit_reads_the_videos_of_the_camera_it_is_handed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, camera: str
+    ) -> None:
+        ds = _two_cameras(tmp_path)
+        calls = _stand_in_feral(monkeypatch)
+        _stand_in_videos(monkeypatch)
+        labels = _entry_files(
+            tmp_path / "labels",
+            {("", sequence): _pair_events(2, 5, count=2) for sequence in ("s", "t")},
+        )
+        feature = FeralFeature(
+            FeralFeature.Inputs(("tracks",)),
+            {
+                **_TRAINING_SOURCE,
+                "training": {"val_fraction": 0},
+                "unlabeled_as": 2,
+                "chunk_length": 2,
+                "device": "cpu",
+            },
+        )
+        feature.bind_dataset(ds)
+        feature.set_tracks_cameras(
+            {("", "s"): camera, ("", "t"): camera} if camera else {}
+        )
+        feature.set_mixed_cameras({})
+        templates = _templates_run(tmp_path / "templates", ["s"], ["t"], group="")
+        assert not feature.load_state(
+            tmp_path / "run", {"templates": templates}, {"labels": labels}
+        )
+        feature.bind_run_root(tmp_path / "run")
+        tables = [
+            (sequence, track_table("", sequence, n_rows=_CLIP_FRAMES, n_ids=1))
+            for sequence in ("s", "t")
+        ]
+        stream = InputStream(lambda: iter(tables), len(tables))
+
+        if not camera:
+            with pytest.raises(CameraUnknown):
+                feature.fit(stream)
+            return
+        feature.fit(stream)
+
+        ((_, labels_json, _),) = calls.trained
+        assert labels_json["splits"]["train"] == [f"media_raw/s/{camera}/clip0.mp4"]
+        assert labels_json["splits"]["test"] == [f"media_raw/t/{camera}/clip0.mp4"]
+
+    @pytest.mark.parametrize("camera", ["left", "right"])
+    def test_run_feature_trains_on_the_videos_of_the_camera_of_the_tracks(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, camera: str
+    ) -> None:
+        ds = _two_cameras(tmp_path)
+        other = {"left": "right", "right": "left"}[camera]
+        for sequence in ("s", "t"):
+            _tracked(ds, _RIGHT_VARIANT, camera, sequence)
+            _tracked(ds, _LEFT_VARIANT, other, sequence)
+            _ = add_labels(ds, "", sequence, _pair_events(0, 1, count=3))
+        smoothed = run_feature(ds, TrajectorySmooth(), tracks_run_id=_RIGHT_VARIANT)
+        templates = run_feature(
+            ds,
+            ExtractLabeledTemplates(
+                ExtractLabeledTemplates.Inputs((smoothed,)),
+                {"labels": {}, "n_total": 12, "test_fraction": 0.0},
+            ),
+        )
+        _ = _stand_in_apply(ds, monkeypatch)
+        calls = _stand_in_feral(monkeypatch)
+        feature = FeralFeature(
+            FeralFeature.Inputs(("tracks",)),
+            {
+                "templates": {
+                    "feature": templates.feature,
+                    "run_id": templates.run_id,
+                },
+                "labels": {},
+                "training": {"val_fraction": 0},
+                "unlabeled_as": 0,
+                "chunk_length": 2,
+                "device": "cpu",
+            },
+        )
+
+        result = run_feature(ds, feature, tracks_run_id=_RIGHT_VARIANT)
+
+        assert not result.failed_entries
+        ((_, labels_json, _),) = calls.trained
+        assert sorted(labels_json["splits"]["train"]) == [
+            f"media_raw/{sequence}/{camera}/clip0.mp4" for sequence in ("s", "t")
+        ]
+        for sequence in ("s", "t"):
+            assert _read_codes(ds, result, sequence, "prob_0") == _codes(
+                camera, sequence
+            )

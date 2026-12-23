@@ -349,16 +349,17 @@ class ReadsMediaScale(Protocol):
 
 @runtime_checkable
 class ReadsEntryVideo(SetsTracksCameras, Protocol):
-    """A feature that places the coordinates of its input on the entry's video.
+    """A feature that reads the video behind the coordinates of its input.
 
-    The crops and the overlay. ``run_feature`` hands one the camera of the tracks
-    behind each entry, and the feature reads that camera's video
-    (``entry_cameras.camera_of_coordinates``). ``set_mixed_cameras`` names the
-    entries whose inputs come from several cameras (``InputCameras.mixed``), for
-    the refusal. A process worker is handed the cameras and not those entries.
-    Mosaic's own features with the hook take ``set_scope``, so none of them runs
-    in one. A ``def:`` feature without it can, and there refuses such an entry
-    as having no known camera.
+    The crops, the overlay and ``feral`` over a sequence video. ``run_feature``
+    hands one the camera of the tracks behind each entry, and the feature reads
+    that camera's video (``entry_cameras.camera_of_coordinates``).
+    ``set_mixed_cameras`` names the entries whose inputs come from several
+    cameras (``InputCameras.mixed``), for the refusal. A process worker is handed
+    the cameras and not those entries. Mosaic's own features with the hook take
+    ``set_scope`` or are not parallelizable, so none of them runs in one. A
+    ``def:`` feature without it can, and there refuses such an entry as having no
+    known camera.
     """
 
     def set_mixed_cameras(self, by_entry: Mapping[Entry, tuple[str, ...]]) -> None: ...

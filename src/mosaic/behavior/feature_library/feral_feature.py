@@ -32,7 +32,9 @@ Where the videos come from
 --------------------------
 The step's input decides it. An ``interaction-crop-pipeline`` or
 ``egocentric-crop`` input supplies the crop videos under its run root. Any other
-input, ``tracks`` included, is read through the entry's own media.
+input, ``tracks`` included, is read through the entry's own media, of the camera
+that the input's coordinates came from. An entry of several cameras without one
+known camera is refused.
 
 Output is per-frame rows with ``prob_<class>`` probability columns and a
 ``predicted_label`` column.
@@ -98,6 +100,7 @@ from mosaic.core.pipeline.types import (
     TrackInput,
     path_lookup,
 )
+from mosaic.core.pipeline.entry_cameras import camera_of_coordinates
 from mosaic.core.pipeline.feature_levels import EmitsLevel
 from mosaic.core.params import (
     HASH_EXCLUDE,
@@ -750,6 +753,8 @@ def sequence_video(
     group: str,
     sequence: str,
     frame_count: Callable[[str], int | None],
+    *,
+    camera: str | None = None,
 ) -> FeralVideo:
     """The video of one entry's own media.
 
@@ -764,18 +769,21 @@ def sequence_video(
         sequence: The entry's sequence.
         frame_count: FERAL's frame count of the file at a path, ``None`` when
             OpenCV cannot count it.
+        camera: The camera whose video is read. ``None`` reads the entry's only
+            camera.
 
     Returns:
         The entry's video.
 
     Raises:
-        ValueError: The entry spans several cameras, files or a store window,
-            cannot be placed, has a missing video or one OpenCV cannot count,
-            or has a count that disagrees with the stored one.
+        ValueError: The entry spans several cameras with *camera* unset, spans
+            several files or a store window, cannot be placed, has a missing
+            video or one OpenCV cannot count, or has a count that disagrees with
+            the stored one.
     """
     entry = (group, sequence)
     try:
-        media = ds.resolve_media(group, sequence)
+        media = ds.resolve_media(group, sequence, camera=camera)
         first_frame = media.first_frame
     except MediaProbeError as exc:
         raise ValueError(
@@ -1137,7 +1145,11 @@ class FeralFeature:
         2. An **egocentric-crop** input (individual-level): one video per
            individual under the crop run's root.
         3. Any other input, ``tracks`` included: the entry's own media, which
-           must be one plain video file.
+           must be one plain video file of the camera that the input's
+           coordinates came from
+           (:func:`~mosaic.core.pipeline.entry_cameras.camera_of_coordinates`).
+           An entry of several cameras is refused when its inputs have no tracks
+           to take a camera from, record none, or come from several.
 
     **Precision convention**:
         Training's forward and backward passes and the per-epoch validation
@@ -1346,6 +1358,8 @@ class FeralFeature:
         self.params = self.Params.from_overrides(params)
         self.fits = self.params.templates is not None
         self._ds: Dataset | None = None
+        self._tracks_cameras: Mapping[Entry, str] = {}
+        self._mixed_cameras: Mapping[Entry, tuple[str, ...]] = {}
         self.progress_callback: TrainingProgressCallback | None = None
         self._reset()
 
@@ -1369,6 +1383,14 @@ class FeralFeature:
     def bind_dataset(self, ds: Dataset) -> None:
         """Store dataset reference for resolving media paths."""
         self._ds = ds
+
+    def set_tracks_cameras(self, by_entry: Mapping[Entry, str]) -> None:
+        """Receive the camera of the tracks behind each entry."""
+        self._tracks_cameras = by_entry
+
+    def set_mixed_cameras(self, by_entry: Mapping[Entry, tuple[str, ...]]) -> None:
+        """Receive the cameras of each entry whose inputs come from several."""
+        self._mixed_cameras = by_entry
 
     def bind_run_root(self, run_root: Path) -> None:
         """Keep the run root that ``fit`` writes its working files into.
@@ -1395,7 +1417,19 @@ class FeralFeature:
         mode = self._input_mode()
         if mode == "sequence":
             group, sequence = _entry_of(df)
-            return [sequence_video(ds, group, sequence, _feral_get_frame_count())]
+            camera = camera_of_coordinates(
+                ds,
+                group,
+                sequence,
+                coordinates=self._tracks_cameras.get((group, sequence), ""),
+                asked=None,
+                reader=self.name,
+                mixed=self._mixed_cameras.get((group, sequence), ()),
+            )
+            video = sequence_video(
+                ds, group, sequence, _feral_get_frame_count(), camera=camera
+            )
+            return [video]
         if self._input_root is None:
             raise ValueError(f"{self.name}: no crop run root was loaded for its input")
         videos, _ = crop_videos(mode, self._input_root, df, ds.base_dir)

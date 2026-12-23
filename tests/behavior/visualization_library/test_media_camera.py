@@ -44,11 +44,11 @@ from mosaic.core.helpers import make_entry_key
 from mosaic.core.media.video_io import open_frame_reader
 from mosaic.core.pipeline.entry_cameras import CameraUnknown
 from mosaic.core.pipeline.run import AllEntriesFailed, run_feature
-from mosaic.core.pipeline.tracks_index import write_tracks_row
 from mosaic.core.pipeline.types import Result
 from tests.helpers import (
     CAMERA_CODE_BASES,
     add_labels,
+    add_tracks_row,
     drop_camera_column,
     record_variant_camera,
     entry_error_lines,
@@ -91,22 +91,7 @@ def _tracks(sequence: str) -> pd.DataFrame:
 
 def _add_row(ds: Dataset, variant: str, sequence: str, camera: str) -> None:
     """Write the tracks of *sequence* into *variant*, recording *camera*."""
-    out = ds.get_root("tracks") / variant / f"{make_entry_key('', sequence)}.parquet"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    table = _tracks(sequence)
-    table.to_parquet(out)
-    write_tracks_row(
-        ds,
-        run_id=variant,
-        group="",
-        sequence=sequence,
-        out_path=out,
-        producer=variant.split(".")[0],
-        std_format="mosaic_v1",
-        n_rows=len(table),
-        carries_tracklets=None,
-        camera=camera,
-    )
+    add_tracks_row(ds, variant, _tracks(sequence), sequence=sequence, camera=camera)
 
 
 def _add_variants(

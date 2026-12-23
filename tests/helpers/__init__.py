@@ -394,6 +394,7 @@ from tests.helpers.conversion_memory import (
 from tests.helpers.column_contract import assert_writes_declared_columns, mirrored_rows
 from tests.helpers.cli import exited_with, failed_entries, invoke_json, invoke_ok
 from tests.helpers.datasets import (
+    add_tracks_row,
     copy_dataset,
     make_dataset,
     tracks_index_rows,
@@ -1817,6 +1818,7 @@ __all__ = [
     "add_feature_run",
     "add_alternating_labels",
     "add_labels",
+    "add_tracks_row",
     "add_multi_label_labels",
     "add_predictions",
     "add_segments_only_labels",

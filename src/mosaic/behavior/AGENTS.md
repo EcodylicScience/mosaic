@@ -110,11 +110,13 @@ own environments.
   which must then agree, where they name no one camera. A named camera that the media
   index does not list for the entry is refused. A feature takes the map through
   `set_tracks_cameras` (`SetsTracksCameras`), which process workers call.
-  A feature that places its input's coordinates on video (the crops and the overlay)
-  declares `set_mixed_cameras` (`ReadsEntryVideo`), takes the same map, and reads the
-  camera that `camera_of_coordinates` (`core/pipeline/entry_cameras.py`) returns. An
-  entry of several cameras without one known camera is refused with `camera_unknown`
-  (`tests/behavior/visualization_library/test_media_camera.py`).
+  A feature that reads the video behind its input's coordinates (the crops, the overlay
+  and `feral` over a sequence video) declares `set_mixed_cameras` (`ReadsEntryVideo`),
+  takes the same map, and reads the camera that `camera_of_coordinates`
+  (`core/pipeline/entry_cameras.py`) returns. An entry of several cameras without one
+  known camera is refused with `camera_unknown`
+  (`tests/behavior/visualization_library/test_media_camera.py`,
+  `tests/behavior/feature_library/test_feral_feature.py`).
 
 ## Relating individuals
 

@@ -163,10 +163,11 @@ reads it. `preprocess` and `extract-frames` read every camera, so such a camera 
 
 The tracks index records the camera of each table in its `camera` column, and the
 variant's `params.json` records it too. It is blank when the run named none, and for a
-converted table. `scale-to-cm` and `hidra` read the scale of that camera, and the
-overlay and the crops draw on its video. When no single camera is known for the
-coordinates on an entry of several, the overlay and the crops fail the entry with
-`camera_unknown`, and `scale-to-cm` and `hidra` need every camera to record one scale.
+converted table. `scale-to-cm` and `hidra` read the scale of that camera, the overlay
+and the crops draw on its video, and `feral` over a sequence video reads it. When no
+single camera is known for the coordinates on an entry of several, the overlay, the
+crops and `feral` fail the entry with `camera_unknown`, and `scale-to-cm` and `hidra`
+need every camera to record one scale.
 
 A release of mosaic without the `camera` column drops the column's cells when it writes
 the tracks index. The camera of such a table is then read from the variant's

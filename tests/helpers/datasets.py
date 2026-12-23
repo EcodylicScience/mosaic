@@ -14,8 +14,11 @@ import shutil
 from collections.abc import Sequence
 from pathlib import Path
 
+import pandas as pd
+
 from mosaic.core.dataset import Dataset, new_dataset_manifest
-from mosaic.core.pipeline.tracks_index import read_tracks_index
+from mosaic.core.helpers import make_entry_key
+from mosaic.core.pipeline.tracks_index import read_tracks_index, write_tracks_row
 
 
 def make_dataset(
@@ -95,3 +98,30 @@ def tracks_index_rows(ds: Dataset) -> list[tuple[str, ...]]:
     """The tracks index in file order, without the columns that record when."""
     index = read_tracks_index(ds).drop(columns=["started_at", "finished_at"])
     return [tuple(str(cell) for cell in row) for row in index.to_numpy().tolist()]
+
+
+def add_tracks_row(
+    ds: Dataset,
+    variant: str,
+    table: pd.DataFrame,
+    *,
+    group: str = "",
+    sequence: str,
+    camera: str,
+) -> None:
+    """Write *table* as the tracks of one entry in *variant*, recording *camera*."""
+    out = ds.get_root("tracks") / variant / f"{make_entry_key(group, sequence)}.parquet"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    table.to_parquet(out)
+    write_tracks_row(
+        ds,
+        run_id=variant,
+        group=group,
+        sequence=sequence,
+        out_path=out,
+        producer=variant.split(".")[0],
+        std_format="mosaic_v1",
+        n_rows=len(table),
+        carries_tracklets=None,
+        camera=camera,
+    )

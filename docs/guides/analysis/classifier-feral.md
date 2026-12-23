@@ -50,8 +50,11 @@ mosaic pipeline run -m dataset.yaml --recipe @feral-crops.json
 - **The input decides the videos.** An `egocentric-crop` or
   `interaction-crop-pipeline` input supplies its crop videos. A whole-sequence model
   takes the tracks as its input and reads each entry's own media, which must be one
-  plain video file. Both crop steps write `mp4v` clips on every host, the codec
-  `feral`'s decoder reads. A clip in AV1 fails to decode.
+  plain video file. On an entry of several cameras it is the video of the camera that
+  the input's coordinates came from
+  ([several cameras](../../concepts/tracks.md#several-cameras)). Both crop steps write
+  `mp4v` clips on every host, the codec `feral`'s decoder reads. A clip in AV1 fails to
+  decode.
 - **`labels` gives every frame its class.** `unlabeled_as` is the label value, in the
   original label space, that a frame no label covers trains as. Unset, a video that
   holds such a frame is left out. `training.val_fraction` of the train entries
