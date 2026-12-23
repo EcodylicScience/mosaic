@@ -53,6 +53,7 @@ from mosaic.runlog import read_run_records, read_runs, run_log_dir
 from tests.helpers import (
     RECORDING_GROUP,
     DividedRecording,
+    add_moving_tracks,
     add_tracks_variant,
     blank_signal,
     divided_recording,
@@ -773,6 +774,91 @@ def _uneven(df: pd.DataFrame) -> pd.DataFrame:
     return df.assign(time=df["time"].to_numpy() + jitter)
 
 
+class TestNearConstantInput:
+    """A fit needs an input that changes, or its states describe rounding noise."""
+
+    @staticmethod
+    def _flat(n: int = 200, **columns: float) -> pd.DataFrame:
+        """A series whose *columns* each hold one value on every row."""
+        df = _make_sequence_df("s1", n=n, n_features=0)
+        return df.assign(**columns)
+
+    @pytest.mark.parametrize("standardize", [True, False])
+    @pytest.mark.parametrize("pca_dim", [None, 2])
+    @pytest.mark.parametrize("n_lags", [0, 1])
+    def test_a_fit_on_constant_columns_alone_is_refused(
+        self, n_lags: int, pca_dim: int | None, standardize: bool
+    ) -> None:
+        feat = _make_feature(n_lags=n_lags, pca_dim=pca_dim, standardize=standardize)
+
+        with pytest.raises(ValueError, match="nearly constant") as raised:
+            _ = _fit(feat, [self._flat(f0=3.0, f1=0.0, f2=-250.0)])
+
+        assert "['f0', 'f1', 'f2']" in str(raised.value)
+
+    @pytest.mark.parametrize("start", [1000.0, 4000.0])
+    def test_a_constant_speed_from_float32_positions_is_refused(
+        self, start: float
+    ) -> None:
+        """Rounding alone gives such a speed a spread far above zero."""
+        positions = (start + 0.37 * np.arange(201)).astype(np.float32)
+        speed = np.diff(positions.astype(np.float64)) * 30.0
+        assert speed.std() > 1e-4
+
+        with pytest.raises(ValueError, match="nearly constant"):
+            _ = _fit(_make_feature(), [self._flat().assign(speed=speed)])
+
+    def test_one_collapsed_latent_column_is_refused_at_zero_lags(self) -> None:
+        with pytest.raises(ValueError, match="vame_z0"):
+            _ = _fit(_make_feature(n_lags=0), [self._flat(vame_z0=0.25)])
+
+    @pytest.mark.parametrize("n_lags", [0, 1])
+    def test_a_constant_column_beside_varying_ones_is_named_in_a_warning(
+        self, n_lags: int, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        df = _make_sequence_df("s1")
+        df["f1"] = 7.0
+
+        feat = _fit(_make_feature(n_lags=n_lags), [df])
+
+        warned = [
+            record.getMessage()
+            for record in caplog.records
+            if "nearly constant" in record.getMessage()
+        ]
+        assert len(warned) == 1
+        assert "['f1']" in warned[0]
+        assert len(feat.apply(df)) == len(df)
+
+    def test_varying_columns_are_not_warned_about(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        _ = _fit(_make_feature(), [_make_sequence_df("s1")])
+
+        assert "nearly constant" not in caplog.text
+
+    def test_a_stored_model_decodes_a_constant_input(self) -> None:
+        feat = _fit(_make_feature(), [_make_sequence_df("s1")])
+
+        result = feat.apply(self._flat(f0=1.0, f1=1.0, f2=1.0))
+
+        assert len(result) == 200
+
+    def test_a_refused_run_stores_no_model(self, tmp_path: Path) -> None:
+        """The fixture's animals move on straight lines at one speed."""
+        ds = make_dataset(tmp_path / "dataset")
+        add_tracks_variant(ds, "convert-test.0.1-aaaaaaaaaa", "s1", "s2", n_rows=60)
+        speeds = run_feature(ds, SpeedAngvel())
+        feature = ArHmmFeature(
+            inputs=ArHmmFeature.Inputs((speeds,)), params={"n_states": 3, "n_iter": 5}
+        )
+
+        with pytest.raises(ValueError, match="speed"):
+            _ = run_feature(ds, feature)
+
+        assert not list(ds.get_root("features").glob("arhmm*/*/arhmm_model.joblib"))
+
+
 class TestTimeAxis:
     """An uneven time axis is noticed, and the output keeps ``time``."""
 
@@ -890,7 +976,7 @@ class TestApplyMode:
     @pytest.fixture
     def dataset(self, tmp_path: Path) -> Dataset:
         ds = make_dataset(tmp_path / "dataset")
-        add_tracks_variant(ds, self._VARIANT, "s1", "s2", "s3", n_rows=60)
+        add_moving_tracks(ds, self._VARIANT, "s1", "s2", "s3")
         return ds
 
     @pytest.fixture
@@ -1121,7 +1207,7 @@ class TestFitReporting:
         self, tmp_path: Path
     ) -> None:
         ds = make_dataset(tmp_path / "dataset")
-        add_tracks_variant(ds, "convert-test.0.1-aaaaaaaaaa", "s1", "s2", n_rows=60)
+        add_moving_tracks(ds, "convert-test.0.1-aaaaaaaaaa", "s1", "s2")
         speeds = run_feature(ds, SpeedAngvel())
         token = CancelToken()
         recorder = _IterationRecorder(token, cancel_after=1)
@@ -1164,7 +1250,7 @@ def test_a_step_in_its_fit_phase_shows_its_restart_iteration_and_log_likelihood(
     tmp_path: Path,
 ) -> None:
     ds = make_dataset(tmp_path / "dataset")
-    add_tracks_variant(ds, "convert-test.0.1-aaaaaaaaaa", "s1", "s2", n_rows=60)
+    add_moving_tracks(ds, "convert-test.0.1-aaaaaaaaaa", "s1", "s2")
     speeds = run_feature(ds, SpeedAngvel())
     n_iter, n_restarts = 5, 2
     feature = ArHmmFeature(

@@ -1971,6 +1971,26 @@ def add_tracks_variant(
         )
 
 
+def add_moving_tracks(
+    dataset: Dataset,
+    run_id: str,
+    *sequences: str,
+    n_rows: int = 60,
+) -> None:
+    """Write a variant of two animals whose speed and direction change, per sequence.
+
+    :func:`add_tracks_variant` moves each animal on a straight line at one speed,
+    which leaves a fit on its speeds nothing to learn.
+    """
+    for sequence in sequences:
+        table = track_table("", sequence, n_rows=n_rows, n_ids=2)
+        frame = table["frame"].to_numpy(dtype=np.float64)
+        identity = table["id"].to_numpy(dtype=np.float64)
+        table["X"] += 3.0 * np.sin(frame / 7.0 + identity)
+        table["Y"] += 3.0 * np.cos(frame / 11.0 - identity)
+        add_tracks_table(dataset, run_id, table, n_rows=n_rows)
+
+
 def add_counted_row(
     dataset: Dataset,
     producer: str,

@@ -1087,6 +1087,8 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   beside its states, so `fit-label-map` can score them (`prediction_column: syllable`).
   To segment `vame` latents with a Gaussian HMM, chain `vame` into `arhmm` with
   `n_lags: 0`: each state is then a Gaussian with its own mean and covariance.
+  An `arhmm` fit warns about each nearly constant input column (standard deviation at
+  most 0.001 of its root mean square) and fails when every column is one.
   `lightning-action` trains and predicts on each `(id1, id2, perspective)` as a
   sequence of its own, from the entries of its `templates` run's train split. Its scope
   is not part of its run id: the `templates` run names the training set, so a wider

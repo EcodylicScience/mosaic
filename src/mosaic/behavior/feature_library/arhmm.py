@@ -218,12 +218,19 @@ _BACKEND_DESCRIPTION = (
 # --- Missing values ---
 
 
+# A column whose spread is below this holds one value.
+_ZERO_SPREAD = 1e-10
+# A column whose spread is below this share of its size is nearly constant. A speed
+# taken from float32 positions a few thousand pixels from the origin spreads by some
+# 1e-4 of its size through rounding alone.
+_NEARLY_CONSTANT = 1e-3
+
+
 def _finite_moments(sequences: list[np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
     """Return the mean and standard deviation of each column over its finite values.
 
     Two passes over the sequences, so that no copy of all of them is made. A
-    column without a finite value has mean 0, and a standard deviation of
-    almost 0 is 1.
+    column without a finite value has mean 0 and standard deviation 0.
     """
     n_columns = sequences[0].shape[1]
     count = np.zeros(n_columns)
@@ -238,8 +245,35 @@ def _finite_moments(sequences: list[np.ndarray]) -> tuple[np.ndarray, np.ndarray
         finite = np.isfinite(sequence)
         squares += (np.where(finite, sequence - mean, 0.0) ** 2).sum(axis=0)
     std = np.sqrt(np.divide(squares, count, out=np.zeros(n_columns), where=count > 0))
-    std[std < 1e-10] = 1.0
     return mean, std
+
+
+def _check_spread(columns: list[str], mean: np.ndarray, std: np.ndarray) -> None:
+    """Warn about the nearly constant *columns*, and refuse when all of them are.
+
+    The moments are those of the input, before standardizing and PCA. Afterwards
+    rounding noise has the spread of a signal, and a component names no column.
+    The size of a column is its root mean square.
+
+    Raises:
+        ValueError: If every column is nearly constant, so EM has nothing to fit.
+    """
+    size = np.hypot(mean, std)
+    flat = std <= np.maximum(_ZERO_SPREAD, _NEARLY_CONSTANT * size)
+    named = [name for name, is_flat in zip(columns, flat) if is_flat]
+    if flat.all():
+        msg = (
+            f"[arhmm] every input column is nearly constant: {named}. There is "
+            "nothing to fit, and the states would describe rounding noise. Give "
+            "the model an input that changes."
+        )
+        raise ValueError(msg)
+    if named:
+        log.warning(
+            "[arhmm] these input columns are nearly constant, so the states say "
+            "little about them: %s",
+            named,
+        )
 
 
 def _fill_missing(arr: np.ndarray) -> np.ndarray:
@@ -343,6 +377,9 @@ class ArHmmFeature:
     ``movement-filter-interpolate``, or keep ``"entry"``. The model bundle then
     records the rows left out, as ``excluded``.
 
+    A fit warns about each input column that is nearly constant, and is refused
+    when every one is.
+
     Field documentation is on
     :class:`~mosaic.behavior.feature_library.arhmm.ArHmmFeature.Params`.
     """
@@ -354,9 +391,10 @@ class ArHmmFeature:
     fits = True
     name = "arhmm"
     # NOTE: bump only when the *model math* changes, not for a backend swap.
-    # Backends are numerically-equivalent implementations of the same algorithm,
-    # so a stable version lets numpy- and numba-computed runs share one cache
-    # entry (run_id = f"{version}-{params_hash}", and `backend` is HASH_EXCLUDE).
+    # Backends are numerically equivalent on input that varies, which a fit
+    # requires (``_check_spread``), so a stable version lets numpy- and
+    # numba-computed runs share one cache entry
+    # (run_id = f"{version}-{params_hash}", and `backend` is HASH_EXCLUDE).
     # 0.2: ``nn_id`` and ``attention_target_id``, track ids, are no longer
     # fitted (``BOOKKEEPING_COLS``).
     # 0.3: a pair table is read as one series per ``(id1, id2, perspective)``
@@ -431,8 +469,9 @@ class ArHmmFeature:
         columns: Annotated[
             PayloadColumnNames | None, Declared(PAYLOAD_COLUMNS_DESCRIPTION)
         ] = None
-        # HASH_EXCLUDE: backends are numerically equivalent, so this is dropped
-        # from the run_id hash (a numpy run and a numba run share one cache entry).
+        # HASH_EXCLUDE: backends are numerically equivalent on input that varies, so
+        # this is dropped from the run_id hash (a numpy run and a numba run share
+        # one cache entry).
         backend: Annotated[
             Literal["auto", "numpy", "numba"],
             HASH_EXCLUDE,
@@ -538,10 +577,14 @@ class ArHmmFeature:
                 file=sys.stderr,
             )
 
+        mean, std = _finite_moments(sequences)
+        _check_spread(self._feature_columns or [], mean, std)
+
         # Standardize over the finite values, then read a missing value as 0,
         # which is the column mean once standardized.
         if p.standardize:
-            self._scaler_mean, self._scaler_std = _finite_moments(sequences)
+            std[std < _ZERO_SPREAD] = 1.0
+            self._scaler_mean, self._scaler_std = mean, std
             sequences = [(s - self._scaler_mean) / self._scaler_std for s in sequences]
         if p.series == "entry":
             sequences = [_fill_missing(s) for s in sequences]

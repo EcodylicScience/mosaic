@@ -184,6 +184,11 @@ step. A sequence with no more rows than `n_lags` gets no states, and its rows ar
 of the result. A missing value reads as the mean of its column, or as 0 when
 `standardize` is off, and the standardizing counts only the values that are present.
 
+A fit needs input that changes. An input column is nearly constant when its standard
+deviation is at most 0.001 of its root mean square, as for the speed of an animal that
+moves at one pace. The fit warns about each such column, and fails when every column is
+one. Applying a stored model is not checked.
+
 `kpms` runs keypoint-MoSeq for the same purpose, fitting on keypoints rather than on
 derived features. It runs in an environment you build and is licensed for
 non-commercial research and academic use only — see
