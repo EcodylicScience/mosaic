@@ -157,9 +157,18 @@ _MAX_GAP_DESCRIPTION = (
 class IdentityReference(DeclaredModel):
     """Names one place where an identity is seen."""
 
-    identity: Annotated[str, Field(min_length=1), Declared(_IDENTITY_DESCRIPTION)]
-    entry: Annotated[EntryRef, Declared(_ENTRY_DESCRIPTION)]
-    id: Annotated[int | None, Declared(_ID_DESCRIPTION)] = None
+    identity: Annotated[
+        str,
+        Field(min_length=1),
+        Declared(_IDENTITY_DESCRIPTION, descriptive_name="Name of the individual"),
+    ]
+    entry: Annotated[
+        EntryRef,
+        Declared(_ENTRY_DESCRIPTION, descriptive_name="Entry with the individual"),
+    ]
+    id: Annotated[
+        int | None, Declared(_ID_DESCRIPTION, descriptive_name="Track ID of individual")
+    ] = None
 
     @property
     def track(self) -> tuple[Entry, int | None]:
@@ -186,13 +195,35 @@ class AssignIdentitiesParams(Params):
     """
 
     source_tracks_run_id: Annotated[
-        str, Field(min_length=1), Declared(_SOURCE_TRACKS_RUN_ID_DESCRIPTION)
+        str,
+        Field(min_length=1),
+        Declared(
+            _SOURCE_TRACKS_RUN_ID_DESCRIPTION, descriptive_name="Tracks variant to use"
+        ),
     ]
-    references: Annotated[list[IdentityReference], Declared(_REFERENCES_DESCRIPTION)]
-    min_similarity: Annotated[float, Declared(_MIN_SIMILARITY_DESCRIPTION)] = 0.5
-    min_margin: Annotated[float, Declared(_MIN_MARGIN_DESCRIPTION)] = 0.05
+    references: Annotated[
+        list[IdentityReference],
+        Declared(_REFERENCES_DESCRIPTION, descriptive_name="Entries of each identity"),
+    ]
+    min_similarity: Annotated[
+        float,
+        Declared(
+            _MIN_SIMILARITY_DESCRIPTION,
+            descriptive_name="Minimum appearance similarity",
+        ),
+    ] = 0.5
+    min_margin: Annotated[
+        float,
+        Declared(
+            _MIN_MARGIN_DESCRIPTION, descriptive_name="Minimum lead over second match"
+        ),
+    ] = 0.05
     max_gap: Annotated[
-        int, Field(ge=0), Declared(_MAX_GAP_DESCRIPTION, unit="frames")
+        int,
+        Field(ge=0),
+        Declared(
+            _MAX_GAP_DESCRIPTION, unit="frames", descriptive_name="Maximum gap length"
+        ),
     ] = 15
 
     @field_validator("references", check_fields=False)

@@ -228,7 +228,9 @@ class TrexParams(PhasedTrackerOpParams, MediaInputParams):
     # YOLO detection without a detect_model, which would run TREx's stock COCO
     # detector.
     detect_model: Annotated[
-        str | None, Declared(_DETECT_MODEL_DESCRIPTION), Phase("convert")
+        str | None,
+        Declared(_DETECT_MODEL_DESCRIPTION, descriptive_name="Detection model"),
+        Phase("convert"),
     ] = None
     # detect_type and meta_encoding stay str with examples rather than narrowing
     # to Literal: TREx owns both vocabularies and runs in a conda environment of
@@ -239,28 +241,41 @@ class TrexParams(PhasedTrackerOpParams, MediaInputParams):
         Declared(
             _DETECT_TYPE_DESCRIPTION,
             examples=["yolo", "background_subtraction", "points"],
+            descriptive_name="Detection method",
         ),
         Phase("convert"),
     ] = None
     detect_conf_threshold: Annotated[
         Probability | None,
-        Declared(_DETECT_CONF_THRESHOLD_DESCRIPTION),
+        Declared(
+            _DETECT_CONF_THRESHOLD_DESCRIPTION,
+            descriptive_name="Minimum detection confidence",
+        ),
         Phase("convert"),
     ] = None
     detect_iou_threshold: Annotated[
         Probability | None,
-        Declared(_DETECT_IOU_THRESHOLD_DESCRIPTION),
+        Declared(
+            _DETECT_IOU_THRESHOLD_DESCRIPTION,
+            descriptive_name="Maximum overlap between detections",
+        ),
         Phase("convert"),
     ] = None
     cm_per_pixel: Annotated[
         float | None,
         Field(gt=0.0),
-        Declared(_CM_PER_PIXEL_DESCRIPTION, unit="cm/px"),
+        Declared(
+            _CM_PER_PIXEL_DESCRIPTION, unit="cm/px", descriptive_name="Spatial scale"
+        ),
         Phase("convert"),
     ] = None
     meta_encoding: Annotated[
         str | None,
-        Declared(_META_ENCODING_DESCRIPTION, examples=["gray", "rgb8"]),
+        Declared(
+            _META_ENCODING_DESCRIPTION,
+            examples=["gray", "rgb8"],
+            descriptive_name="Pixel encoding",
+        ),
         Phase("convert"),
     ] = None
     # JsonValue rather than object on both pass-through dictionaries: they are
@@ -270,7 +285,10 @@ class TrexParams(PhasedTrackerOpParams, MediaInputParams):
     # rather than into hash_params with only a type name to report.
     convert_extra_settings: Annotated[
         dict[str, JsonValue] | None,
-        Declared(_CONVERT_EXTRA_SETTINGS_DESCRIPTION),
+        Declared(
+            _CONVERT_EXTRA_SETTINGS_DESCRIPTION,
+            descriptive_name="Extra TREx conversion settings",
+        ),
         Phase("convert"),
     ] = None
     # The conversion caps detections and the tracking phase reads the same cap,
@@ -278,51 +296,79 @@ class TrexParams(PhasedTrackerOpParams, MediaInputParams):
     track_max_individuals: Annotated[
         int | None,
         Field(ge=1),
-        Declared(_TRACK_MAX_INDIVIDUALS_DESCRIPTION),
+        Declared(
+            _TRACK_MAX_INDIVIDUALS_DESCRIPTION,
+            descriptive_name="Maximum number of individuals",
+        ),
         Phase("convert", "track"),
     ] = None
     track_max_speed: Annotated[
         float | None,
         Field(gt=0.0),
-        Declared(_TRACK_MAX_SPEED_DESCRIPTION, unit="cm/s"),
+        Declared(
+            _TRACK_MAX_SPEED_DESCRIPTION,
+            unit="cm/s",
+            descriptive_name="Maximum plausible speed",
+        ),
         Phase("track"),
     ] = None
     track_max_reassign_time: Annotated[
         float | None,
         Field(ge=0.0),
-        Declared(_TRACK_MAX_REASSIGN_TIME_DESCRIPTION, unit="s"),
+        Declared(
+            _TRACK_MAX_REASSIGN_TIME_DESCRIPTION,
+            unit="s",
+            descriptive_name="Maximum wait for lost individual",
+        ),
         Phase("track"),
     ] = None
     track_trusted_probability: Annotated[
         Probability | None,
-        Declared(_TRACK_TRUSTED_PROBABILITY_DESCRIPTION),
+        Declared(
+            _TRACK_TRUSTED_PROBABILITY_DESCRIPTION,
+            descriptive_name="Minimum tracklet probability",
+        ),
         Phase("track"),
     ] = None
     analysis_range: Annotated[
         tuple[int, int] | None,
-        Declared(_ANALYSIS_RANGE_DESCRIPTION),
+        Declared(
+            _ANALYSIS_RANGE_DESCRIPTION, descriptive_name="Frame range to analyze"
+        ),
         Phase("track"),
     ] = None
     visual_identification_model_path: Annotated[
         str | None,
-        Declared(_VISUAL_IDENTIFICATION_MODEL_PATH_DESCRIPTION),
+        Declared(
+            _VISUAL_IDENTIFICATION_MODEL_PATH_DESCRIPTION,
+            descriptive_name="Visual identification model",
+        ),
         Phase("track"),
     ] = None
-    auto_train: Annotated[bool, Declared(_AUTO_TRAIN_DESCRIPTION), Phase("track")] = (
-        False
-    )
+    auto_train: Annotated[
+        bool,
+        Declared(
+            _AUTO_TRAIN_DESCRIPTION, descriptive_name="Train visual identification"
+        ),
+        Phase("track"),
+    ] = False
     # A track key despite the detect_ prefix: it changes which columns are
     # exported, never what was detected. Naming the keypoints re-keys the
     # tracking run -- the cheap phase -- and reuses the .pv, the expensive one.
     detect_keypoint_count: Annotated[
         int | None,
         Field(ge=0),
-        Declared(_DETECT_KEYPOINT_COUNT_DESCRIPTION),
+        Declared(
+            _DETECT_KEYPOINT_COUNT_DESCRIPTION, descriptive_name="Number of keypoints"
+        ),
         Phase("track"),
     ] = None
     track_extra_settings: Annotated[
         dict[str, JsonValue] | None,
-        Declared(_TRACK_EXTRA_SETTINGS_DESCRIPTION),
+        Declared(
+            _TRACK_EXTRA_SETTINGS_DESCRIPTION,
+            descriptive_name="Extra TREx tracking settings",
+        ),
         Phase("track"),
     ] = None
 

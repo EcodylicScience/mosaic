@@ -718,37 +718,74 @@ class PoseTrainParams(Params):
     there is a field for it here.
     """
 
-    data: Annotated[str, Declared(_DATA_DESCRIPTION)]
-    model: Annotated[str, Declared(_MODEL_DESCRIPTION)] = "yolo11n-pose.pt"
-    base_model: Annotated[str, Declared(BASE_MODEL_DESCRIPTION)] = ""
-    epochs: Annotated[int, Declared(EPOCHS_DESCRIPTION, unit="epochs")] = 300
-    imgsz: Annotated[int, Declared(_IMGSZ_DESCRIPTION, unit="px")] = 640
-    patience: Annotated[int, Declared(_PATIENCE_DESCRIPTION, unit="epochs")] = 50
-    resume: Annotated[bool, Declared(_RESUME_DESCRIPTION)] = False
+    data: Annotated[
+        str, Declared(_DATA_DESCRIPTION, descriptive_name="Training dataset file")
+    ]
+    model: Annotated[
+        str, Declared(_MODEL_DESCRIPTION, descriptive_name="Default starting model")
+    ] = "yolo11n-pose.pt"
+    base_model: Annotated[
+        str,
+        Declared(BASE_MODEL_DESCRIPTION, descriptive_name="Weights to fine-tune from"),
+    ] = ""
+    epochs: Annotated[
+        int,
+        Declared(EPOCHS_DESCRIPTION, unit="epochs", descriptive_name="Training length"),
+    ] = 300
+    imgsz: Annotated[
+        int,
+        Declared(_IMGSZ_DESCRIPTION, unit="px", descriptive_name="Model input size"),
+    ] = 640
+    patience: Annotated[
+        int,
+        Declared(
+            _PATIENCE_DESCRIPTION,
+            unit="epochs",
+            descriptive_name="Early stopping patience",
+        ),
+    ] = 50
+    resume: Annotated[
+        bool,
+        Declared(_RESUME_DESCRIPTION, descriptive_name="Resume from last checkpoint"),
+    ] = False
     augmentation: Annotated[
         str | dict[str, JsonValue] | None,
         Declared(
             _AUGMENTATION_DESCRIPTION,
             examples=["standard", "none", "light", "medium", "heavy"],
+            descriptive_name="Data augmentation",
         ),
     ] = "standard"
     # Hashed: a different learning rate is a different model.
     train_overrides: Annotated[
-        dict[str, JsonValue] | None, Declared(_TRAIN_OVERRIDES_DESCRIPTION)
+        dict[str, JsonValue] | None,
+        Declared(
+            _TRAIN_OVERRIDES_DESCRIPTION, descriptive_name="Extra YOLO training options"
+        ),
     ] = None
 
     # Throughput / environment knobs, excluded from the run_id.
     device: Annotated[
         str,
         HASH_EXCLUDE,
-        Declared(_DEVICE_DESCRIPTION, examples=["cpu", "0"]),
+        Declared(
+            _DEVICE_DESCRIPTION,
+            examples=["cpu", "0"],
+            descriptive_name="Compute device",
+        ),
     ] = "0"
-    batch: Annotated[int, HASH_EXCLUDE, Declared(_BATCH_DESCRIPTION)] = 16
+    batch: Annotated[
+        int, HASH_EXCLUDE, Declared(_BATCH_DESCRIPTION, descriptive_name="Batch size")
+    ] = 16
     workers: Annotated[
         int | None,
         HASH_EXCLUDE,
         Field(ge=0),
-        Declared(LOADER_WORKERS_DESCRIPTION, examples=[4, 8]),
+        Declared(
+            LOADER_WORKERS_DESCRIPTION,
+            examples=[4, 8],
+            descriptive_name="Number of data loading processes",
+        ),
     ] = None
 
     @model_validator(mode="after")
@@ -807,39 +844,96 @@ def _typed_field_advice(params: PoseTrainParams, shadowed: list[str]) -> str:
 
 class PointTrainParams(PoseTrainParams):
     # make_polo_data_yaml (pose_training/prep.py) writes no kpt_shape.
-    data: Annotated[str, Declared(_POINT_DATA_DESCRIPTION)]
+    data: Annotated[
+        str, Declared(_POINT_DATA_DESCRIPTION, descriptive_name="Training dataset file")
+    ]
     # POLO nano localizer config. Resolves to ``cfg/models/26/polo26.yaml`` at scale ``n``
     # (Locate task) in the mooch443/POLO fork; matches the deployed ``polo26n`` detector.
-    model: Annotated[str, Declared(_MODEL_DESCRIPTION)] = "polo26n.yaml"
-    loc: Annotated[float, Declared(_LOC_DESCRIPTION)] = 5.0
-    loc_loss: Annotated[str, Declared(_LOC_LOSS_DESCRIPTION, examples=["mse"])] = "mse"
-    dor: Annotated[float, Declared(_DOR_DESCRIPTION)] = 0.8
+    model: Annotated[
+        str, Declared(_MODEL_DESCRIPTION, descriptive_name="Default starting model")
+    ] = "polo26n.yaml"
+    loc: Annotated[
+        float,
+        Declared(_LOC_DESCRIPTION, descriptive_name="Weight of localization loss"),
+    ] = 5.0
+    loc_loss: Annotated[
+        str,
+        Declared(
+            _LOC_LOSS_DESCRIPTION,
+            examples=["mse"],
+            descriptive_name="Localization loss type",
+        ),
+    ] = "mse"
+    dor: Annotated[
+        float,
+        Declared(_DOR_DESCRIPTION, descriptive_name="Distance-over-radius threshold"),
+    ] = 0.8
     backend: Annotated[
-        str, HASH_EXCLUDE, Declared(_BACKEND_DESCRIPTION, examples=["polo"])
+        str,
+        HASH_EXCLUDE,
+        Declared(
+            _BACKEND_DESCRIPTION, examples=["polo"], descriptive_name="Software backend"
+        ),
     ] = "polo"
 
 
 class LocalizerTrainParams(Params):
-    dataset_dir: Annotated[str, Declared(_DATASET_DIR_DESCRIPTION)]
-    base_model: Annotated[str, Declared(BASE_MODEL_DESCRIPTION)] = ""
-    num_classes: Annotated[int, Declared(_NUM_CLASSES_DESCRIPTION)] = 4
-    initial_channels: Annotated[int, Declared(_INITIAL_CHANNELS_DESCRIPTION)] = 32
-    freeze_encoder: Annotated[bool, Declared(_FREEZE_ENCODER_DESCRIPTION)] = False
-    epochs: Annotated[int, Declared(EPOCHS_DESCRIPTION, unit="epochs")] = 200
-    lr: Annotated[float, Declared(_LR_DESCRIPTION)] = 1e-3
+    dataset_dir: Annotated[
+        str,
+        Declared(_DATASET_DIR_DESCRIPTION, descriptive_name="Training patch folder"),
+    ]
+    base_model: Annotated[
+        str,
+        Declared(BASE_MODEL_DESCRIPTION, descriptive_name="Weights to fine-tune from"),
+    ] = ""
+    num_classes: Annotated[
+        int, Declared(_NUM_CLASSES_DESCRIPTION, descriptive_name="Number of classes")
+    ] = 4
+    initial_channels: Annotated[
+        int,
+        Declared(_INITIAL_CHANNELS_DESCRIPTION, descriptive_name="Base network width"),
+    ] = 32
+    freeze_encoder: Annotated[
+        bool,
+        Declared(
+            _FREEZE_ENCODER_DESCRIPTION, descriptive_name="Freeze all but output layers"
+        ),
+    ] = False
+    epochs: Annotated[
+        int,
+        Declared(EPOCHS_DESCRIPTION, unit="epochs", descriptive_name="Training length"),
+    ] = 200
+    lr: Annotated[
+        float, Declared(_LR_DESCRIPTION, descriptive_name="Learning rate")
+    ] = 1e-3
     early_stopping_patience: Annotated[
-        int, Declared(_EARLY_STOPPING_PATIENCE_DESCRIPTION, unit="epochs")
+        int,
+        Declared(
+            _EARLY_STOPPING_PATIENCE_DESCRIPTION,
+            unit="epochs",
+            descriptive_name="Maximum training without improvement",
+        ),
     ] = 20
-    augment: Annotated[bool, Declared(_AUGMENT_DESCRIPTION)] = True
-    seed: Annotated[int, Declared(_SEED_DESCRIPTION)] = 42
+    augment: Annotated[
+        bool, Declared(_AUGMENT_DESCRIPTION, descriptive_name="Apply data augmentation")
+    ] = True
+    seed: Annotated[
+        int, Declared(_SEED_DESCRIPTION, descriptive_name="Random seed")
+    ] = 42
     # Throughput / environment knobs, excluded from the run_id.
     device: Annotated[
         str,
         HASH_EXCLUDE,
-        Declared(_DEVICE_DESCRIPTION, examples=["cpu", "0"]),
+        Declared(
+            _DEVICE_DESCRIPTION,
+            examples=["cpu", "0"],
+            descriptive_name="Compute device",
+        ),
     ] = "0"
     batch_size: Annotated[
-        int, HASH_EXCLUDE, Declared(_LOCALIZER_BATCH_SIZE_DESCRIPTION)
+        int,
+        HASH_EXCLUDE,
+        Declared(_LOCALIZER_BATCH_SIZE_DESCRIPTION, descriptive_name="Batch size"),
     ] = 128
 
 

@@ -240,53 +240,101 @@ class GlobalIdentityModel:
     class Params(Params):
         # Pre-fitted model reference: when set (and resolvable), fit is skipped.
         model: Annotated[
-            ClassifierIdentityArtifact | None, Declared(_MODEL_DESCRIPTION)
+            ClassifierIdentityArtifact | None,
+            Declared(_MODEL_DESCRIPTION, descriptive_name="Trained model to use"),
         ] = None
 
         # Primary: explicit identity -> sequences mapping
         identities: Annotated[
-            dict[str, list[str]] | None, Declared(_CLASSIFIER_IDENTITIES_DESCRIPTION)
+            dict[str, list[str]] | None,
+            Declared(
+                _CLASSIFIER_IDENTITIES_DESCRIPTION,
+                descriptive_name="Entries of each identity",
+            ),
         ] = None
         # Convenience shortcut: treat each group as one identity
         group_as_identity: Annotated[
-            bool, Declared(_CLASSIFIER_GROUP_AS_IDENTITY_DESCRIPTION)
+            bool,
+            Declared(
+                _CLASSIFIER_GROUP_AS_IDENTITY_DESCRIPTION,
+                descriptive_name="Use groups as identities",
+            ),
         ] = False
 
         # Backbone selection. Changing ``model_name`` is a licensing decision as
         # well as an accuracy one -- see the module docstring.
-        model_name: Annotated[str, Declared(_MODEL_NAME_DESCRIPTION)] = (
-            DEFAULT_MODEL_NAME
-        )
+        model_name: Annotated[
+            str, Declared(_MODEL_NAME_DESCRIPTION, descriptive_name="Backbone network")
+        ] = DEFAULT_MODEL_NAME
         # None means follow the backbone's declared input size.
         image_size: Annotated[
-            tuple[int, int] | None, Declared(_IMAGE_SIZE_DESCRIPTION, unit="px")
+            tuple[int, int] | None,
+            Declared(
+                _IMAGE_SIZE_DESCRIPTION, unit="px", descriptive_name="Model input size"
+            ),
         ] = None
         channels: Annotated[
-            int, Declared(_CLASSIFIER_CHANNELS_DESCRIPTION, examples=[1, 3])
+            int,
+            Declared(
+                _CLASSIFIER_CHANNELS_DESCRIPTION,
+                examples=[1, 3],
+                descriptive_name="Number of image channels",
+            ),
         ] = 3
-        freeze_backbone: Annotated[bool, Declared(_FREEZE_BACKBONE_DESCRIPTION)] = True
+        freeze_backbone: Annotated[
+            bool,
+            Declared(
+                _FREEZE_BACKBONE_DESCRIPTION, descriptive_name="Freeze the backbone"
+            ),
+        ] = True
 
         # Training
-        epochs: Annotated[int, Declared(_EPOCHS_DESCRIPTION, unit="epochs")] = 30
-        learning_rate: Annotated[float, Declared(LEARNING_RATE_DESCRIPTION)] = 0.001
-        batch_size: Annotated[int, Declared(_BATCH_SIZE_DESCRIPTION)] = 32
-        val_split: Annotated[float, Declared(_VAL_SPLIT_DESCRIPTION)] = Field(
-            default=0.2, ge=0.0, lt=1.0
-        )
+        epochs: Annotated[
+            int,
+            Declared(
+                _EPOCHS_DESCRIPTION, unit="epochs", descriptive_name="Training length"
+            ),
+        ] = 30
+        learning_rate: Annotated[
+            float, Declared(LEARNING_RATE_DESCRIPTION, descriptive_name="Learning rate")
+        ] = 0.001
+        batch_size: Annotated[
+            int, Declared(_BATCH_SIZE_DESCRIPTION, descriptive_name="Batch size")
+        ] = 32
+        val_split: Annotated[
+            float,
+            Declared(
+                _VAL_SPLIT_DESCRIPTION,
+                descriptive_name="Fraction held out for validation",
+            ),
+        ] = Field(default=0.2, ge=0.0, lt=1.0)
 
         # Sampling
         max_images_per_identity: Annotated[
-            int, Declared(_MAX_IMAGES_PER_IDENTITY_DESCRIPTION)
+            int,
+            Declared(
+                _MAX_IMAGES_PER_IDENTITY_DESCRIPTION,
+                descriptive_name="Maximum crops per identity",
+            ),
         ] = Field(default=2000, ge=1)
 
         # Export
-        weights_name: Annotated[str, Declared(_CLASSIFIER_WEIGHTS_NAME_DESCRIPTION)] = (
-            "identity_classifier"
-        )
+        weights_name: Annotated[
+            str,
+            Declared(
+                _CLASSIFIER_WEIGHTS_NAME_DESCRIPTION,
+                descriptive_name="Checkpoint file name",
+            ),
+        ] = "identity_classifier"
 
         # The EgocentricCrop run's directory (contains group__sequence/ subdirs).
         # Fitting needs it: nothing resolves it from the input Result.
-        crop_root: Annotated[str | None, Declared(CROP_ROOT_DESCRIPTION)] = None
+        crop_root: Annotated[
+            str | None,
+            Declared(
+                CROP_ROOT_DESCRIPTION, descriptive_name="Folder of egocentric crops"
+            ),
+        ] = None
 
     def __init__(
         self,

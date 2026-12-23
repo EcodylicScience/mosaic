@@ -213,63 +213,144 @@ class InteractionCropPipeline:
     class Params(Params):
         # Crop parameters (mirror EgocentricCrop)
         crop_size: Annotated[
-            tuple[int, int], Declared(CROP_SIZE_DESCRIPTION, unit="px")
+            tuple[int, int],
+            Declared(CROP_SIZE_DESCRIPTION, unit="px", descriptive_name="Crop size"),
         ] = (192, 192)
-        pose: Annotated[PoseConfig, Declared(POSE_CONFIG_DESCRIPTION)] = Field(
-            default_factory=PoseConfig
-        )
+        pose: Annotated[
+            PoseConfig,
+            Declared(POSE_CONFIG_DESCRIPTION, descriptive_name="Keypoint settings"),
+        ] = Field(default_factory=PoseConfig)
         center_mode: Annotated[
             str | int,
             Declared(
                 CENTER_MODE_DESCRIPTION,
                 keypoint="index",
                 examples=["default", "xy", "pose0"],
+                descriptive_name="Center point method",
             ),
         ] = "default"
         center_offset_px: Annotated[
-            float, Declared(CENTER_OFFSET_PX_DESCRIPTION, unit="px")
+            float,
+            Declared(
+                CENTER_OFFSET_PX_DESCRIPTION,
+                unit="px",
+                descriptive_name="Crop shift along heading",
+            ),
         ] = 0.0
-        rotate_to_heading: Annotated[bool, Declared(ROTATE_TO_HEADING_DESCRIPTION)] = (
-            True
-        )
+        rotate_to_heading: Annotated[
+            bool,
+            Declared(
+                ROTATE_TO_HEADING_DESCRIPTION, descriptive_name="Rotate crop to heading"
+            ),
+        ] = True
         heading_points: Annotated[
-            tuple[int, int], Declared(HEADING_POINTS_DESCRIPTION, keypoint="index")
+            tuple[int, int],
+            Declared(
+                HEADING_POINTS_DESCRIPTION,
+                keypoint="index",
+                descriptive_name="Heading keypoint pair",
+            ),
         ] = (3, 6)
-        margin_factor: Annotated[float, Declared(MARGIN_FACTOR_DESCRIPTION)] = 1.5
-        angle_col: Annotated[str | None, Declared(ANGLE_COL_DESCRIPTION)] = None
+        margin_factor: Annotated[
+            float,
+            Declared(
+                MARGIN_FACTOR_DESCRIPTION,
+                descriptive_name="Crop enlargement before rotation",
+            ),
+        ] = 1.5
+        angle_col: Annotated[
+            str | None,
+            Declared(ANGLE_COL_DESCRIPTION, descriptive_name="Heading angle column"),
+        ] = None
         interpolation: Annotated[
             int,
-            Declared(INTERPOLATION_FLAG_DESCRIPTION, examples=[0, 1, 2, 3, 4]),
+            Declared(
+                INTERPOLATION_FLAG_DESCRIPTION,
+                examples=[0, 1, 2, 3, 4],
+                descriptive_name="Image interpolation method",
+            ),
         ] = 1  # cv2.INTER_LINEAR
-        background_color: Annotated[int, Declared(BACKGROUND_COLOR_DESCRIPTION)] = 0
+        background_color: Annotated[
+            int,
+            Declared(
+                BACKGROUND_COLOR_DESCRIPTION,
+                descriptive_name="Fill value for empty pixels",
+            ),
+        ] = 0
         # Post-processing
-        body_mask: Annotated[bool, Declared(BODY_MASK_DESCRIPTION)] = False
+        body_mask: Annotated[
+            bool, Declared(BODY_MASK_DESCRIPTION, descriptive_name="Apply body mask")
+        ] = False
         body_mask_length_px: Annotated[
-            int, Declared(BODY_MASK_LENGTH_PX_DESCRIPTION, unit="px")
+            int,
+            Declared(
+                BODY_MASK_LENGTH_PX_DESCRIPTION,
+                unit="px",
+                descriptive_name="Body mask length",
+            ),
         ] = 96
         body_mask_width_px: Annotated[
-            int, Declared(BODY_MASK_WIDTH_PX_DESCRIPTION, unit="px")
+            int,
+            Declared(
+                BODY_MASK_WIDTH_PX_DESCRIPTION,
+                unit="px",
+                descriptive_name="Body mask width",
+            ),
         ] = 64
-        use_clahe: Annotated[bool, Declared(USE_CLAHE_DESCRIPTION)] = False
-        clahe_clip_limit: Annotated[float, Declared(CLAHE_CLIP_LIMIT_DESCRIPTION)] = 2.0
+        use_clahe: Annotated[
+            bool,
+            Declared(
+                USE_CLAHE_DESCRIPTION,
+                descriptive_name="Apply CLAHE contrast enhancement",
+            ),
+        ] = False
+        clahe_clip_limit: Annotated[
+            float,
+            Declared(CLAHE_CLIP_LIMIT_DESCRIPTION, descriptive_name="CLAHE clip limit"),
+        ] = 2.0
         clahe_tile_grid_size: Annotated[
-            int, Declared(CLAHE_TILE_GRID_SIZE_DESCRIPTION)
+            int,
+            Declared(
+                CLAHE_TILE_GRID_SIZE_DESCRIPTION,
+                descriptive_name="CLAHE tiles per side",
+            ),
         ] = 25
-        grayscale: Annotated[bool, Declared(GRAYSCALE_DESCRIPTION)] = False
+        grayscale: Annotated[
+            bool,
+            Declared(GRAYSCALE_DESCRIPTION, descriptive_name="Convert to grayscale"),
+        ] = False
         # Which individuals in the pair to crop
         crop_both_individuals: Annotated[
-            bool, Declared(_CROP_BOTH_INDIVIDUALS_DESCRIPTION)
+            bool,
+            Declared(
+                _CROP_BOTH_INDIVIDUALS_DESCRIPTION,
+                descriptive_name="Crop both individuals",
+            ),
         ] = True
         # Output
         output_fps: Annotated[
-            float | None, Declared(OUTPUT_FPS_DESCRIPTION, unit="fps")
+            float | None,
+            Declared(
+                OUTPUT_FPS_DESCRIPTION, unit="fps", descriptive_name="Output frame rate"
+            ),
         ] = None
-        output_root: Annotated[str | None, Declared(_OUTPUT_ROOT_DESCRIPTION)] = None
+        output_root: Annotated[
+            str | None,
+            Declared(_OUTPUT_ROOT_DESCRIPTION, descriptive_name="Output folder"),
+        ] = None
         center_columns: Annotated[
-            tuple[str, str] | None, Declared(_CENTER_COLUMNS_DESCRIPTION)
+            tuple[str, str] | None,
+            Declared(
+                _CENTER_COLUMNS_DESCRIPTION, descriptive_name="Crop center columns"
+            ),
         ] = None
         clahe_tile_px: Annotated[
-            int | None, Declared(_CLAHE_TILE_PX_DESCRIPTION, unit="px")
+            int | None,
+            Declared(
+                _CLAHE_TILE_PX_DESCRIPTION,
+                unit="px",
+                descriptive_name="CLAHE tile size",
+            ),
         ] = None
 
         @model_validator(mode="after")

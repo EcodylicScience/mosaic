@@ -171,29 +171,61 @@ class ConvertPointsParams(Params):
     """
 
     source_format: Annotated[
-        Literal["cvat_points"], Declared(_SOURCE_FORMAT_DESCRIPTION)
+        Literal["cvat_points"],
+        Declared(_SOURCE_FORMAT_DESCRIPTION, descriptive_name="Source file format"),
     ] = "cvat_points"
     # dataset-resolvable inputs (relative to the dataset root, or absolute)
-    cvat_xml: Annotated[str, Declared(_CVAT_XML_DESCRIPTION)]
-    images_dir: Annotated[str, Declared(_IMAGES_DIR_DESCRIPTION)]
+    cvat_xml: Annotated[
+        str, Declared(_CVAT_XML_DESCRIPTION, descriptive_name="CVAT annotation file")
+    ]
+    images_dir: Annotated[
+        str, Declared(_IMAGES_DIR_DESCRIPTION, descriptive_name="Folder of images")
+    ]
     # class + POLO radius config
-    class_names: Annotated[list[str], Declared(_CLASS_NAMES_DESCRIPTION)]
-    radii: Annotated[dict[str, float], Declared(_RADII_DESCRIPTION, unit="px")]
-    class_attribute: Annotated[str, Declared(_CLASS_ATTRIBUTE_DESCRIPTION)] = "class"
+    class_names: Annotated[
+        list[str], Declared(_CLASS_NAMES_DESCRIPTION, descriptive_name="Class names")
+    ]
+    radii: Annotated[
+        dict[str, float],
+        Declared(
+            _RADII_DESCRIPTION, unit="px", descriptive_name="Detection radius per class"
+        ),
+    ]
+    class_attribute: Annotated[
+        str,
+        Declared(
+            _CLASS_ATTRIBUTE_DESCRIPTION, descriptive_name="Attribute naming the class"
+        ),
+    ] = "class"
     # split
-    split: Annotated[tuple[float, float, float], Declared(_SPLIT_DESCRIPTION)] = (
+    split: Annotated[
+        tuple[float, float, float],
+        Declared(
+            _SPLIT_DESCRIPTION, descriptive_name="Training, validation, test fractions"
+        ),
+    ] = (
         0.8,
         0.15,
         0.05,
     )
     split_by: Annotated[
         str,
-        Declared(_SPLIT_BY_DESCRIPTION, examples=["group", "image"]),
+        Declared(
+            _SPLIT_BY_DESCRIPTION,
+            examples=["group", "image"],
+            descriptive_name="What stays in one split",
+        ),
     ] = "group"
-    seed: Annotated[int, Declared(_SEED_DESCRIPTION)] = 42
+    seed: Annotated[
+        int, Declared(_SEED_DESCRIPTION, descriptive_name="Random seed")
+    ] = 42
     # execution knobs (excluded from the run_id -- behavior/throughput only)
     symlink_images: Annotated[
-        bool, HASH_EXCLUDE, Declared(_SYMLINK_IMAGES_DESCRIPTION)
+        bool,
+        HASH_EXCLUDE,
+        Declared(
+            _SYMLINK_IMAGES_DESCRIPTION, descriptive_name="Link images without copying"
+        ),
     ] = True
 
 

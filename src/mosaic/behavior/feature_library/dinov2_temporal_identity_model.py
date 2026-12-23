@@ -233,68 +233,123 @@ class GlobalIdentityDinoV2Temporal:
 
         # Pre-fitted model reference: when set (and resolvable), fit is skipped.
         model: Annotated[
-            DinoV2TemporalIdentityArtifact | None, Declared(_MODEL_DESCRIPTION)
+            DinoV2TemporalIdentityArtifact | None,
+            Declared(_MODEL_DESCRIPTION, descriptive_name="Trained model to use"),
         ] = None
 
         # Primary: explicit identity -> sequences mapping
         identities: Annotated[
-            dict[str, list[str]] | None, Declared(IDENTITIES_DESCRIPTION)
+            dict[str, list[str]] | None,
+            Declared(
+                IDENTITIES_DESCRIPTION, descriptive_name="Entries of each identity"
+            ),
         ] = None
-        group_as_identity: Annotated[bool, Declared(GROUP_AS_IDENTITY_DESCRIPTION)] = (
-            False
-        )
+        group_as_identity: Annotated[
+            bool,
+            Declared(
+                GROUP_AS_IDENTITY_DESCRIPTION,
+                descriptive_name="Use groups as identities",
+            ),
+        ] = False
 
         # Backbone + temporal head
         backbone: Annotated[
             str,
             Declared(
-                _BACKBONE_DESCRIPTION, examples=["dinov2_vits14", "dinov2_vitb14"]
+                _BACKBONE_DESCRIPTION,
+                examples=["dinov2_vits14", "dinov2_vitb14"],
+                descriptive_name="Backbone network",
             ),
         ] = "dinov2_vits14"
-        temporal_head: Annotated[TemporalHead, Declared(_TEMPORAL_HEAD_DESCRIPTION)] = (
-            "gru"
-        )
-        embedding_dim: Annotated[int, Declared(_EMBEDDING_DIM_DESCRIPTION)] = Field(
-            default=128, ge=16
-        )
-        clip_len: Annotated[int, Declared(_CLIP_LEN_DESCRIPTION, unit="frames")] = (
-            Field(default=8, ge=2)
-        )
+        temporal_head: Annotated[
+            TemporalHead,
+            Declared(
+                _TEMPORAL_HEAD_DESCRIPTION,
+                descriptive_name="Temporal aggregation method",
+            ),
+        ] = "gru"
+        embedding_dim: Annotated[
+            int,
+            Declared(
+                _EMBEDDING_DIM_DESCRIPTION,
+                descriptive_name="Number of embedding dimensions",
+            ),
+        ] = Field(default=128, ge=16)
+        clip_len: Annotated[
+            int,
+            Declared(
+                _CLIP_LEN_DESCRIPTION, unit="frames", descriptive_name="Clip length"
+            ),
+        ] = Field(default=8, ge=2)
         # defaults to clip_len at runtime
         clip_stride: Annotated[
-            int | None, Declared(_CLIP_STRIDE_DESCRIPTION, unit="frames")
+            int | None,
+            Declared(
+                _CLIP_STRIDE_DESCRIPTION,
+                unit="frames",
+                descriptive_name="Step between clip starts",
+            ),
         ] = None
 
         # Image preprocessing
         image_size: Annotated[
-            tuple[int, int], Declared(_IMAGE_SIZE_DESCRIPTION, unit="px")
+            tuple[int, int],
+            Declared(
+                _IMAGE_SIZE_DESCRIPTION, unit="px", descriptive_name="Model input size"
+            ),
         ] = (224, 224)
-        channels: Annotated[int, Declared(CHANNELS_DESCRIPTION, examples=[1, 3])] = 3
+        channels: Annotated[
+            int,
+            Declared(
+                CHANNELS_DESCRIPTION,
+                examples=[1, 3],
+                descriptive_name="Number of image channels",
+            ),
+        ] = 3
 
         # Training
-        epochs: Annotated[int, Declared(_EPOCHS_DESCRIPTION, unit="epochs")] = Field(
-            default=50, ge=1
-        )
-        learning_rate: Annotated[float, Declared(LEARNING_RATE_DESCRIPTION)] = 1e-3
-        batch_size: Annotated[int, Declared(_BATCH_SIZE_DESCRIPTION)] = Field(
-            default=32, ge=1
-        )
-        val_split: Annotated[float, Declared(_VAL_SPLIT_DESCRIPTION)] = Field(
-            default=0.2, ge=0.0, lt=1.0
-        )
+        epochs: Annotated[
+            int,
+            Declared(
+                _EPOCHS_DESCRIPTION, unit="epochs", descriptive_name="Training length"
+            ),
+        ] = Field(default=50, ge=1)
+        learning_rate: Annotated[
+            float, Declared(LEARNING_RATE_DESCRIPTION, descriptive_name="Learning rate")
+        ] = 1e-3
+        batch_size: Annotated[
+            int, Declared(_BATCH_SIZE_DESCRIPTION, descriptive_name="Batch size")
+        ] = Field(default=32, ge=1)
+        val_split: Annotated[
+            float,
+            Declared(
+                _VAL_SPLIT_DESCRIPTION,
+                descriptive_name="Fraction held out for validation",
+            ),
+        ] = Field(default=0.2, ge=0.0, lt=1.0)
 
         # Sampling
         max_clips_per_identity: Annotated[
-            int, Declared(_MAX_CLIPS_PER_IDENTITY_DESCRIPTION)
+            int,
+            Declared(
+                _MAX_CLIPS_PER_IDENTITY_DESCRIPTION,
+                descriptive_name="Maximum clips per identity",
+            ),
         ] = Field(default=500, ge=1)
 
         # Export
-        weights_name: Annotated[str, Declared(WEIGHTS_NAME_DESCRIPTION)] = (
-            "dinov2_temporal_identity"
-        )
+        weights_name: Annotated[
+            str,
+            Declared(WEIGHTS_NAME_DESCRIPTION, descriptive_name="Checkpoint file name"),
+        ] = "dinov2_temporal_identity"
 
         # The EgocentricCrop run's directory. Fitting needs it.
-        crop_root: Annotated[str | None, Declared(CROP_ROOT_DESCRIPTION)] = None
+        crop_root: Annotated[
+            str | None,
+            Declared(
+                CROP_ROOT_DESCRIPTION, descriptive_name="Folder of egocentric crops"
+            ),
+        ] = None
 
     def __init__(
         self,

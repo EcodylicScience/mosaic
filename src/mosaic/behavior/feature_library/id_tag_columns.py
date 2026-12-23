@@ -102,16 +102,25 @@ class IdTagColumns:
         pass
 
     class Params(Params):
-        labels: Annotated[LabelsSource, Declared(_LABELS_DESCRIPTION)] = Field(
-            default_factory=lambda: LabelsSource(kind="id_tags")
-        )
+        labels: Annotated[
+            LabelsSource,
+            Declared(_LABELS_DESCRIPTION, descriptive_name="Labels to use"),
+        ] = Field(default_factory=lambda: LabelsSource(kind="id_tags"))
         label_kind: Annotated[
             str,
-            Declared(_LABEL_KIND_DESCRIPTION, examples=["behavior", "id_tags"]),
+            Declared(
+                _LABEL_KIND_DESCRIPTION,
+                examples=["behavior", "id_tags"],
+                descriptive_name="Label kind",
+            ),
         ] = "id_tags"
-        fields: Annotated[list[str] | None, Declared(_FIELDS_DESCRIPTION)] = None
+        fields: Annotated[
+            list[str] | None,
+            Declared(_FIELDS_DESCRIPTION, descriptive_name="Fields to add as columns"),
+        ] = None
         field_renames: Annotated[
-            dict[str, str] | None, Declared(_FIELD_RENAMES_DESCRIPTION)
+            dict[str, str] | None,
+            Declared(_FIELD_RENAMES_DESCRIPTION, descriptive_name="New column names"),
         ] = None
 
     def __init__(

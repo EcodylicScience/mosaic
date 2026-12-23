@@ -175,27 +175,57 @@ class PairFacing:
 
     class Params(Params):
         angle_thresh_deg: Annotated[
-            float, Declared(_ANGLE_THRESH_DEG_DESCRIPTION, unit="deg")
+            float,
+            Declared(
+                _ANGLE_THRESH_DEG_DESCRIPTION,
+                unit="deg",
+                descriptive_name="Maximum facing angle",
+            ),
         ] = 45.0
-        dist_thresh: Annotated[float, Declared(_DIST_THRESH_DESCRIPTION)] = 3.0
+        dist_thresh: Annotated[
+            float,
+            Declared(
+                _DIST_THRESH_DESCRIPTION, descriptive_name="Maximum facing distance"
+            ),
+        ] = 3.0
         cm_per_pixel: Annotated[
-            float | None, Declared(_CM_PER_PIXEL_DESCRIPTION, unit="cm/px")
+            float | None,
+            Declared(
+                _CM_PER_PIXEL_DESCRIPTION,
+                unit="cm/px",
+                descriptive_name="Spatial scale",
+            ),
         ] = None
         pose_head_index: Annotated[
-            int, Declared(_POSE_HEAD_INDEX_DESCRIPTION, keypoint="index")
+            int,
+            Declared(
+                _POSE_HEAD_INDEX_DESCRIPTION,
+                keypoint="index",
+                descriptive_name="Head keypoint index",
+            ),
         ] = 3
         pose_abdomen_index: Annotated[
-            int, Declared(_POSE_ABDOMEN_INDEX_DESCRIPTION, keypoint="index")
+            int,
+            Declared(
+                _POSE_ABDOMEN_INDEX_DESCRIPTION,
+                keypoint="index",
+                descriptive_name="Abdomen keypoint index",
+            ),
         ] = 5
         body_axis_from: Annotated[
             str,
             Declared(
                 _BODY_AXIS_FROM_DESCRIPTION,
                 examples=["head_to_abdomen", "abdomen_to_head"],
+                descriptive_name="Direction of body axis",
             ),
         ] = "head_to_abdomen"
-        x_prefix: Annotated[str, Declared(_X_PREFIX_DESCRIPTION)] = "poseX"
-        y_prefix: Annotated[str, Declared(_Y_PREFIX_DESCRIPTION)] = "poseY"
+        x_prefix: Annotated[
+            str, Declared(_X_PREFIX_DESCRIPTION, descriptive_name="Prefix of X columns")
+        ] = "poseX"
+        y_prefix: Annotated[
+            str, Declared(_Y_PREFIX_DESCRIPTION, descriptive_name="Prefix of Y columns")
+        ] = "poseY"
 
     def __init__(
         self,

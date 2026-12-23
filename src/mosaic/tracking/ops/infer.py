@@ -319,18 +319,52 @@ class _InferParamsBase(MediaInputParams):
     variant minted from one.
     """
 
-    model: Annotated[str, Declared(_MODEL_DESCRIPTION)]
-    conf_threshold: Annotated[float, Declared(_CONF_THRESHOLD_DESCRIPTION)] = 0.25
-    frame_step: Annotated[int, Declared(_FRAME_STEP_DESCRIPTION)] = 1
-    start_frame: Annotated[int, Declared(_START_FRAME_DESCRIPTION)] = 0
-    end_frame: Annotated[int | None, Declared(_END_FRAME_DESCRIPTION)] = None
-    max_frames: Annotated[int | None, Declared(_MAX_FRAMES_DESCRIPTION)] = None
-    convert_to_tracks: Annotated[bool, Declared(_CONVERT_TO_TRACKS_DESCRIPTION)] = True
-    device: Annotated[str, HASH_EXCLUDE, Declared(_DEVICE_DESCRIPTION)] = "0"
-    batch_size: Annotated[int, HASH_EXCLUDE, Declared(_BATCH_SIZE_DESCRIPTION)] = 8
-    save_images: Annotated[bool, HASH_EXCLUDE, Declared(_SAVE_IMAGES_DESCRIPTION)] = (
-        False
-    )
+    model: Annotated[
+        str, Declared(_MODEL_DESCRIPTION, descriptive_name="Trained model to use")
+    ]
+    conf_threshold: Annotated[
+        float,
+        Declared(
+            _CONF_THRESHOLD_DESCRIPTION, descriptive_name="Minimum detection confidence"
+        ),
+    ] = 0.25
+    frame_step: Annotated[
+        int,
+        Declared(
+            _FRAME_STEP_DESCRIPTION, descriptive_name="Step between processed frames"
+        ),
+    ] = 1
+    start_frame: Annotated[
+        int, Declared(_START_FRAME_DESCRIPTION, descriptive_name="Start frame")
+    ] = 0
+    end_frame: Annotated[
+        int | None, Declared(_END_FRAME_DESCRIPTION, descriptive_name="End frame")
+    ] = None
+    max_frames: Annotated[
+        int | None,
+        Declared(_MAX_FRAMES_DESCRIPTION, descriptive_name="Maximum number of frames"),
+    ] = None
+    convert_to_tracks: Annotated[
+        bool,
+        Declared(
+            _CONVERT_TO_TRACKS_DESCRIPTION, descriptive_name="Convert output to tracks"
+        ),
+    ] = True
+    device: Annotated[
+        str,
+        HASH_EXCLUDE,
+        Declared(_DEVICE_DESCRIPTION, descriptive_name="Compute device"),
+    ] = "0"
+    batch_size: Annotated[
+        int,
+        HASH_EXCLUDE,
+        Declared(_BATCH_SIZE_DESCRIPTION, descriptive_name="Batch size"),
+    ] = 8
+    save_images: Annotated[
+        bool,
+        HASH_EXCLUDE,
+        Declared(_SAVE_IMAGES_DESCRIPTION, descriptive_name="Write annotated images"),
+    ] = False
 
     window_fields = _WINDOW_FIELDS
 
@@ -347,7 +381,10 @@ class _UltralyticsInferParams(_InferParamsBase):
     they are declared here rather than on the base.
     """
 
-    imgsz: Annotated[ImageSize, Declared(_IMGSZ_DESCRIPTION, unit="px")] = FROM_TRAINING
+    imgsz: Annotated[
+        ImageSize,
+        Declared(_IMGSZ_DESCRIPTION, unit="px", descriptive_name="Model input size"),
+    ] = FROM_TRAINING
     max_det: MaxDetections = 300
     agnostic_nms: AgnosticNms = False
     precision: InferencePrecision = "fp32"
@@ -393,15 +430,24 @@ _LOCALIZER_IMGSZ_UNWIRED = "The localizer hands its network no image size"
 class LocalizerInferParams(_InferParamsBase):
     op_kind = "infer-localizer"
 
-    num_classes: Annotated[int, Declared(_NUM_CLASSES_DESCRIPTION)] = 4
-    initial_channels: Annotated[int, Declared(_INITIAL_CHANNELS_DESCRIPTION)] = 32
-    thresholds: Annotated[float, Declared(_THRESHOLDS_DESCRIPTION)] = 0.5
+    num_classes: Annotated[
+        int, Declared(_NUM_CLASSES_DESCRIPTION, descriptive_name="Number of classes")
+    ] = 4
+    initial_channels: Annotated[
+        int,
+        Declared(_INITIAL_CHANNELS_DESCRIPTION, descriptive_name="Base network width"),
+    ] = 32
+    thresholds: Annotated[
+        float,
+        Declared(_THRESHOLDS_DESCRIPTION, descriptive_name="Minimum peak confidence"),
+    ] = 0.5
     imgsz: Annotated[
         int,
         Declared(
             _LOCALIZER_IMGSZ_DESCRIPTION,
             unit="px",
             unwired=_LOCALIZER_IMGSZ_UNWIRED,
+            descriptive_name="Recorded image size (unused)",
         ),
     ] = DEFAULT_IMAGE_SIZE
 

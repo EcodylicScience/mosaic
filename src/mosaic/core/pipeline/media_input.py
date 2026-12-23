@@ -60,7 +60,11 @@ class MediaInputParams(Params):
     op kind that a refusal names.
     """
 
-    media: Annotated[str, IDENTITY_TERM, Declared(_MEDIA_DESCRIPTION)] = ""
+    media: Annotated[
+        str,
+        IDENTITY_TERM,
+        Declared(_MEDIA_DESCRIPTION, descriptive_name="Preprocessed video to read"),
+    ] = ""
     camera: Annotated[
         str,
         IDENTITY_TERM,

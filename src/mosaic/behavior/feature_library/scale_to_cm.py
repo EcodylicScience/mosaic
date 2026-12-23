@@ -211,15 +211,24 @@ class ScaleToCm:
 
     class Params(Params):
         cm_per_pixel: Annotated[
-            float | None, Declared(_CM_PER_PIXEL_DESCRIPTION, unit="cm/px")
+            float | None,
+            Declared(
+                _CM_PER_PIXEL_DESCRIPTION,
+                unit="cm/px",
+                descriptive_name="Spatial scale",
+            ),
         ] = None
-        mode: Annotated[Literal["derive", "convert"], Declared(_MODE_DESCRIPTION)] = (
-            "derive"
-        )
-        suffix: Annotated[str, Declared(_SUFFIX_DESCRIPTION)] = "_cm"
+        mode: Annotated[
+            Literal["derive", "convert"],
+            Declared(_MODE_DESCRIPTION, descriptive_name="Output table type"),
+        ] = "derive"
+        suffix: Annotated[
+            str,
+            Declared(_SUFFIX_DESCRIPTION, descriptive_name="Suffix for scaled columns"),
+        ] = "_cm"
         columns: Annotated[
             Annotated[list[str], Field(min_length=1)] | None,
-            Declared(_COLUMNS_DESCRIPTION),
+            Declared(_COLUMNS_DESCRIPTION, descriptive_name="Columns to use"),
         ] = None
 
         @model_validator(mode="after")

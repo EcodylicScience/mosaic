@@ -1069,45 +1069,97 @@ class FeralTrainingConfig(DeclaredModel):
     defaults never apply.
     """
 
-    epochs: Annotated[int, Declared(_EPOCHS_DESCRIPTION)] = Field(default=10, ge=1)
-    val_fraction: Annotated[float, Declared(_VAL_FRACTION_DESCRIPTION)] = Field(
-        default=0.2, ge=0, lt=1
-    )
-    train_bs: Annotated[int, Declared(_TRAIN_BS_DESCRIPTION)] = Field(default=4, ge=1)
-    val_bs: Annotated[int, Declared(_VAL_BS_DESCRIPTION)] = Field(default=8, ge=1)
-    num_workers: Annotated[int, Declared(_NUM_WORKERS_DESCRIPTION)] = Field(
-        default=4, ge=0
-    )
-    lr: Annotated[float, Declared(_LR_DESCRIPTION)] = Field(default=4e-5, gt=0)
-    weight_decay: Annotated[float, Declared(_WEIGHT_DECAY_DESCRIPTION)] = Field(
-        default=0.1, ge=0
-    )
-    label_smoothing: Annotated[float, Declared(_LABEL_SMOOTHING_DESCRIPTION)] = Field(
-        default=0.1, ge=0, le=1
-    )
-    fc_drop_rate: Annotated[float, Declared(_FC_DROP_RATE_DESCRIPTION)] = Field(
-        default=0.5, ge=0, le=1
-    )
+    epochs: Annotated[
+        int, Declared(_EPOCHS_DESCRIPTION, descriptive_name="Training length")
+    ] = Field(default=10, ge=1)
+    val_fraction: Annotated[
+        float,
+        Declared(
+            _VAL_FRACTION_DESCRIPTION,
+            descriptive_name="Fraction held out for validation",
+        ),
+    ] = Field(default=0.2, ge=0, lt=1)
+    train_bs: Annotated[
+        int, Declared(_TRAIN_BS_DESCRIPTION, descriptive_name="Training batch size")
+    ] = Field(default=4, ge=1)
+    val_bs: Annotated[
+        int, Declared(_VAL_BS_DESCRIPTION, descriptive_name="Validation batch size")
+    ] = Field(default=8, ge=1)
+    num_workers: Annotated[
+        int,
+        Declared(
+            _NUM_WORKERS_DESCRIPTION,
+            descriptive_name="Number of data loading processes",
+        ),
+    ] = Field(default=4, ge=0)
+    lr: Annotated[
+        float, Declared(_LR_DESCRIPTION, descriptive_name="Learning rate")
+    ] = Field(default=4e-5, gt=0)
+    weight_decay: Annotated[
+        float, Declared(_WEIGHT_DECAY_DESCRIPTION, descriptive_name="Weight decay")
+    ] = Field(default=0.1, ge=0)
+    label_smoothing: Annotated[
+        float,
+        Declared(_LABEL_SMOOTHING_DESCRIPTION, descriptive_name="Label smoothing"),
+    ] = Field(default=0.1, ge=0, le=1)
+    fc_drop_rate: Annotated[
+        float,
+        Declared(_FC_DROP_RATE_DESCRIPTION, descriptive_name="Classifier dropout rate"),
+    ] = Field(default=0.5, ge=0, le=1)
     freeze_encoder_layers: Annotated[
-        int, Declared(_FREEZE_ENCODER_LAYERS_DESCRIPTION)
+        int,
+        Declared(
+            _FREEZE_ENCODER_LAYERS_DESCRIPTION,
+            descriptive_name="Number of frozen encoder layers",
+        ),
     ] = Field(default=14, ge=0)
-    class_weights: Annotated[str, Declared(_CLASS_WEIGHTS_DESCRIPTION)] = (
-        "inv_freq_sqrt"
-    )
-    ema_decay: Annotated[float | None, Declared(_EMA_DECAY_DESCRIPTION)] = 0.999
-    mixup_alpha: Annotated[float | None, Declared(_MIXUP_ALPHA_DESCRIPTION)] = 0.8
-    part_warmup: Annotated[float, Declared(_PART_WARMUP_DESCRIPTION)] = Field(
-        default=0.2, ge=0, le=1
-    )
-    patience: Annotated[int | None, Declared(_PATIENCE_DESCRIPTION)] = None
-    compile: Annotated[bool, Declared(_COMPILE_DESCRIPTION)] = True
-    do_aa: Annotated[bool, Declared(_DO_AA_DESCRIPTION)] = True
-    seed: Annotated[int, Declared(_SEED_DESCRIPTION)] = 0
-    part_sample: Annotated[float, Declared(_PART_SAMPLE_DESCRIPTION)] = Field(
-        default=1.0, gt=0, le=1
-    )
+    class_weights: Annotated[
+        str, Declared(_CLASS_WEIGHTS_DESCRIPTION, descriptive_name="Class weighting")
+    ] = "inv_freq_sqrt"
+    ema_decay: Annotated[
+        float | None,
+        Declared(
+            _EMA_DECAY_DESCRIPTION, descriptive_name="Weight averaging decay rate"
+        ),
+    ] = 0.999
+    mixup_alpha: Annotated[
+        float | None,
+        Declared(_MIXUP_ALPHA_DESCRIPTION, descriptive_name="MixUp augmentation alpha"),
+    ] = 0.8
+    part_warmup: Annotated[
+        float,
+        Declared(
+            _PART_WARMUP_DESCRIPTION, descriptive_name="Learning rate warmup fraction"
+        ),
+    ] = Field(default=0.2, ge=0, le=1)
+    patience: Annotated[
+        int | None,
+        Declared(_PATIENCE_DESCRIPTION, descriptive_name="Early stopping patience"),
+    ] = None
+    compile: Annotated[
+        bool,
+        Declared(
+            _COMPILE_DESCRIPTION, descriptive_name="Compile model before training"
+        ),
+    ] = True
+    do_aa: Annotated[
+        bool, Declared(_DO_AA_DESCRIPTION, descriptive_name="Apply data augmentation")
+    ] = True
+    seed: Annotated[
+        int, Declared(_SEED_DESCRIPTION, descriptive_name="Random seed")
+    ] = 0
+    part_sample: Annotated[
+        float,
+        Declared(
+            _PART_SAMPLE_DESCRIPTION, descriptive_name="Fraction of training data used"
+        ),
+    ] = Field(default=1.0, gt=0, le=1)
     multilabel_threshold: Annotated[
-        float, Declared(_MULTILABEL_THRESHOLD_DESCRIPTION)
+        float,
+        Declared(
+            _MULTILABEL_THRESHOLD_DESCRIPTION,
+            descriptive_name="Multilabel F1 probability threshold",
+        ),
     ] = Field(default=0.85, ge=0, le=1)
 
 
@@ -1237,19 +1289,35 @@ class FeralFeature:
     class Params(Params):
         # Training mode: the templates run, the labels and the training config
         templates: Annotated[
-            LabeledTemplatesRef | None, Declared(_TEMPLATES_DESCRIPTION)
+            LabeledTemplatesRef | None,
+            Declared(_TEMPLATES_DESCRIPTION, descriptive_name="Templates to fit on"),
         ] = None
         labels: Annotated[
-            GroundTruthLabelsSource | None, Declared(_LABELS_DESCRIPTION)
+            GroundTruthLabelsSource | None,
+            Declared(_LABELS_DESCRIPTION, descriptive_name="Labels to use"),
         ] = None
-        unlabeled_as: Annotated[int | None, Declared(_UNLABELED_AS_DESCRIPTION)] = None
+        unlabeled_as: Annotated[
+            int | None,
+            Declared(
+                _UNLABELED_AS_DESCRIPTION, descriptive_name="Label for unlabeled frames"
+            ),
+        ] = None
         training: Annotated[
-            FeralTrainingConfig | None, Declared(_TRAINING_DESCRIPTION)
+            FeralTrainingConfig | None,
+            Declared(_TRAINING_DESCRIPTION, descriptive_name="Training settings"),
         ] = None
         # Applying a trained run
-        model: Annotated[FeralModelArtifact | None, Declared(_MODEL_DESCRIPTION)] = None
+        model: Annotated[
+            FeralModelArtifact | None,
+            Declared(_MODEL_DESCRIPTION, descriptive_name="Trained model to use"),
+        ] = None
         # Importing a checkpoint trained outside mosaic
-        model_dir: Annotated[Path | None, Declared(_MODEL_DIR_DESCRIPTION)] = None
+        model_dir: Annotated[
+            Path | None,
+            Declared(
+                _MODEL_DIR_DESCRIPTION, descriptive_name="Folder of external checkpoint"
+            ),
+        ] = None
         # Shared model config. The backbone also selects the pretrained weights
         # FERAL downloads from the HuggingFace hub on first use. The default's
         # model card declares MIT; per-entry licenses are in NOTICE.
@@ -1261,18 +1329,47 @@ class FeralFeature:
                     "facebook/vjepa2-vitl-fpc32-256-diving48",
                     "vjepa2_vitl_diving48",
                 ],
+                descriptive_name="Backbone network",
             ),
         ] = "facebook/vjepa2-vitl-fpc32-256-diving48"
-        predict_per_item: Annotated[int, Declared(_PREDICT_PER_ITEM_DESCRIPTION)] = 64
+        predict_per_item: Annotated[
+            int,
+            Declared(
+                _PREDICT_PER_ITEM_DESCRIPTION,
+                descriptive_name="Predictions per video chunk",
+            ),
+        ] = 64
         # Inference hyperparameters
         chunk_length: Annotated[
-            int, Declared(_CHUNK_LENGTH_DESCRIPTION, unit="frames")
+            int,
+            Declared(
+                _CHUNK_LENGTH_DESCRIPTION,
+                unit="frames",
+                descriptive_name="Video chunk length",
+            ),
         ] = 64
         chunk_shift: Annotated[
-            int, Declared(_CHUNK_SHIFT_DESCRIPTION, unit="frames")
+            int,
+            Declared(
+                _CHUNK_SHIFT_DESCRIPTION,
+                unit="frames",
+                descriptive_name="Step between chunk starts",
+            ),
         ] = 32
-        chunk_step: Annotated[int, Declared(_CHUNK_STEP_DESCRIPTION, unit="frames")] = 1
-        resize_to: Annotated[int, Declared(_RESIZE_TO_DESCRIPTION, unit="px")] = 256
+        chunk_step: Annotated[
+            int,
+            Declared(
+                _CHUNK_STEP_DESCRIPTION,
+                unit="frames",
+                descriptive_name="Step within a chunk",
+            ),
+        ] = 1
+        resize_to: Annotated[
+            int,
+            Declared(
+                _RESIZE_TO_DESCRIPTION, unit="px", descriptive_name="Model input size"
+            ),
+        ] = 256
         # Which hardware runs the model, not what the model computes. apply()
         # takes its device from the loaded model, and fit() reads cfg["device"]
         # from the in-memory config it builds. The saved config records the
@@ -1286,7 +1383,11 @@ class FeralFeature:
         device: Annotated[
             str,
             HASH_EXCLUDE,
-            Declared(_DEVICE_DESCRIPTION, examples=["cpu", "cuda"]),
+            Declared(
+                _DEVICE_DESCRIPTION,
+                examples=["cpu", "cuda"],
+                descriptive_name="Compute device",
+            ),
         ] = "cuda"
         # Chunks per forward pass during apply(). Pure throughput knob:
         # batching is numerically equivalent to the per-chunk path
@@ -1296,7 +1397,11 @@ class FeralFeature:
         # HASH_EXCLUDE: omitted from the run_id hash (it doesn't affect output),
         # so changing it never invalidates cached FERAL outputs.
         infer_batch_size: Annotated[
-            int, HASH_EXCLUDE, Declared(_INFER_BATCH_SIZE_DESCRIPTION)
+            int,
+            HASH_EXCLUDE,
+            Declared(
+                _INFER_BATCH_SIZE_DESCRIPTION, descriptive_name="Prediction batch size"
+            ),
         ] = 4
         # Production inference precision override. Default False = full float32,
         # matching the class-level "Precision convention". Set True for ~1.5-2x
@@ -1305,17 +1410,28 @@ class FeralFeature:
         # id and recorded in the run's params.json, so re-runs and downstream
         # readers know which precision regime produced the parquets.
         inference_autocast: Annotated[
-            bool, Declared(_INFERENCE_AUTOCAST_DESCRIPTION)
+            bool,
+            Declared(
+                _INFERENCE_AUTOCAST_DESCRIPTION,
+                descriptive_name="Predict in reduced precision",
+            ),
         ] = False
         # Class configuration (read from the model when None)
         class_names: Annotated[
-            dict[str, str] | None, Declared(_CLASS_NAMES_DESCRIPTION)
+            dict[str, str] | None,
+            Declared(_CLASS_NAMES_DESCRIPTION, descriptive_name="Class names"),
         ] = None
         # Decision threshold (matches XgboostFeature pattern)
         decision_threshold: Annotated[
-            float | None, Declared(_DECISION_THRESHOLD_DESCRIPTION)
+            float | None,
+            Declared(
+                _DECISION_THRESHOLD_DESCRIPTION,
+                descriptive_name="Class probability threshold",
+            ),
         ] = None
-        default_class: Annotated[int, Declared(_DEFAULT_CLASS_DESCRIPTION)] = 0
+        default_class: Annotated[
+            int, Declared(_DEFAULT_CLASS_DESCRIPTION, descriptive_name="Fallback class")
+        ] = 0
 
         @model_validator(mode="after")
         def _check_mode(self) -> Self:

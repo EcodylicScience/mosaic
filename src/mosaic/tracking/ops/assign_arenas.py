@@ -93,7 +93,10 @@ class AssignArenasParams(Params):
     """
 
     source_tracks_run_id: Annotated[
-        str | None, Declared(SOURCE_TRACKS_RUN_ID_DESCRIPTION)
+        str | None,
+        Declared(
+            SOURCE_TRACKS_RUN_ID_DESCRIPTION, descriptive_name="Tracks variant to use"
+        ),
     ] = None
 
 

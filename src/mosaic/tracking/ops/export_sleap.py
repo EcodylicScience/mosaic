@@ -133,23 +133,60 @@ class ExportSleapParams(Params):
     of the references.
     """
 
-    model: Annotated[list[str], Declared(_MODEL_DESCRIPTION)]
-    peak_threshold: Annotated[Probability, Declared(_PEAK_THRESHOLD_DESCRIPTION)] = 0.2
-    max_instances: Annotated[int, Field(ge=1), Declared(_MAX_INSTANCES_DESCRIPTION)] = (
-        20
-    )
+    model: Annotated[
+        list[str], Declared(_MODEL_DESCRIPTION, descriptive_name="Trained model to use")
+    ]
+    peak_threshold: Annotated[
+        Probability,
+        Declared(
+            _PEAK_THRESHOLD_DESCRIPTION, descriptive_name="Minimum peak confidence"
+        ),
+    ] = 0.2
+    max_instances: Annotated[
+        int,
+        Field(ge=1),
+        Declared(
+            _MAX_INSTANCES_DESCRIPTION, descriptive_name="Maximum instances per frame"
+        ),
+    ] = 20
     input_scale: Annotated[
-        float | None, Field(gt=0), Declared(_INPUT_SCALE_DESCRIPTION, examples=[0.5])
+        float | None,
+        Field(gt=0),
+        Declared(
+            _INPUT_SCALE_DESCRIPTION,
+            examples=[0.5],
+            descriptive_name="Image resize factor",
+        ),
     ] = None
     input_height: Annotated[
-        int, Field(ge=1), Declared(_INPUT_HEIGHT_DESCRIPTION, unit="px", examples=[480])
+        int,
+        Field(ge=1),
+        Declared(
+            _INPUT_HEIGHT_DESCRIPTION,
+            unit="px",
+            examples=[480],
+            descriptive_name="Frame height",
+        ),
     ]
     input_width: Annotated[
-        int, Field(ge=1), Declared(_INPUT_WIDTH_DESCRIPTION, unit="px", examples=[640])
+        int,
+        Field(ge=1),
+        Declared(
+            _INPUT_WIDTH_DESCRIPTION,
+            unit="px",
+            examples=[640],
+            descriptive_name="Frame width",
+        ),
     ]
     # An execution knob: how long to wait for output, not what was exported.
     idle_timeout: Annotated[
-        float, HASH_EXCLUDE, Declared(_IDLE_TIMEOUT_DESCRIPTION, unit="s")
+        float,
+        HASH_EXCLUDE,
+        Declared(
+            _IDLE_TIMEOUT_DESCRIPTION,
+            unit="s",
+            descriptive_name="Maximum time without output",
+        ),
     ] = 1800
 
     @override

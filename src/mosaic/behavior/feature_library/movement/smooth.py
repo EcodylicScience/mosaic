@@ -134,34 +134,58 @@ class MovementSmooth:
 
     class Params(MovementParams):
         method: Annotated[
-            Literal["rolling", "savgol"], Declared(_METHOD_DESCRIPTION)
+            Literal["rolling", "savgol"],
+            Declared(_METHOD_DESCRIPTION, descriptive_name="Smoothing method"),
         ] = "savgol"
-        window: Annotated[int, Declared(_WINDOW_DESCRIPTION, unit="frames")] = 5
+        window: Annotated[
+            int,
+            Declared(
+                _WINDOW_DESCRIPTION, unit="frames", descriptive_name="Window length"
+            ),
+        ] = 5
         # rolling-specific
         statistic: Annotated[
-            Literal["median", "mean", "max", "min"], Declared(_STATISTIC_DESCRIPTION)
+            Literal["median", "mean", "max", "min"],
+            Declared(_STATISTIC_DESCRIPTION, descriptive_name="Statistic to compute"),
         ] = "median"
         min_periods: Annotated[
-            int | None, Declared(_MIN_PERIODS_DESCRIPTION, unit="frames")
+            int | None,
+            Declared(
+                _MIN_PERIODS_DESCRIPTION,
+                unit="frames",
+                descriptive_name="Minimum observations per window",
+            ),
         ] = None
         rolling_edges: Annotated[
             Literal["min_periods", "zero_padded"],
-            Declared(_ROLLING_EDGES_DESCRIPTION),
+            Declared(
+                _ROLLING_EDGES_DESCRIPTION,
+                descriptive_name="Rolling mean edge handling",
+            ),
         ] = "min_periods"
         # savgol-specific
-        polyorder: Annotated[int, Declared(_POLYORDER_DESCRIPTION)] = 2
+        polyorder: Annotated[
+            int, Declared(_POLYORDER_DESCRIPTION, descriptive_name="Polynomial order")
+        ] = 2
         savgol_mode: Annotated[
             str,
             Declared(
                 _SAVGOL_MODE_DESCRIPTION,
                 examples=["mirror", "constant", "nearest", "wrap", "interp"],
+                descriptive_name="Savitzky-Golay edge handling",
             ),
         ] = "nearest"
         # shared
-        include_centroid: Annotated[bool, Declared(_INCLUDE_CENTROID_DESCRIPTION)] = (
-            True
-        )
-        fps: Annotated[float | None, Declared(_FPS_DESCRIPTION, unit="fps")] = None
+        include_centroid: Annotated[
+            bool,
+            Declared(
+                _INCLUDE_CENTROID_DESCRIPTION, descriptive_name="Include body center"
+            ),
+        ] = True
+        fps: Annotated[
+            float | None,
+            Declared(_FPS_DESCRIPTION, unit="fps", descriptive_name="Frame rate"),
+        ] = None
 
         @override
         def identity_dump(self) -> dict[str, object]:

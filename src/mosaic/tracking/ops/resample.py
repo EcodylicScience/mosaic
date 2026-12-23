@@ -143,15 +143,24 @@ class ResampleTracksParams(Params):
     target_fps: Annotated[
         float,
         Field(gt=0.0, allow_inf_nan=False),
-        Declared(_TARGET_FPS_DESCRIPTION, unit="fps"),
+        Declared(
+            _TARGET_FPS_DESCRIPTION, unit="fps", descriptive_name="Target frame rate"
+        ),
     ]
     source_tracks_run_id: Annotated[
-        str | None, Declared(SOURCE_TRACKS_RUN_ID_DESCRIPTION)
+        str | None,
+        Declared(
+            SOURCE_TRACKS_RUN_ID_DESCRIPTION, descriptive_name="Tracks variant to use"
+        ),
     ] = None
     prefilter: Annotated[
         float | None,
         Field(gt=0.0, allow_inf_nan=False),
-        Declared(_PREFILTER_DESCRIPTION, unit="units/s"),
+        Declared(
+            _PREFILTER_DESCRIPTION,
+            unit="units/s",
+            descriptive_name="Maximum plausible speed",
+        ),
     ] = None
 
 

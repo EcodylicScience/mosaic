@@ -122,21 +122,34 @@ class GlobalWardClustering:
         _require: ClassVar[InputRequire] = "any"
 
     class Params(GlobalModelParams[WardModelArtifact]):
-        templates: Annotated[TemplatesRef | None, Declared(_TEMPLATES_DESCRIPTION)] = (
-            None
-        )
-        model: Annotated[WardModelArtifact | None, Declared(_MODEL_DESCRIPTION)] = (
-            Field(default_factory=WardModelArtifact)
-        )
-        n_clusters: Annotated[int, Declared(_N_CLUSTERS_DESCRIPTION)] = Field(
-            default=20, ge=1
-        )
-        method: Annotated[str, Declared(_METHOD_DESCRIPTION, examples=["ward"])] = (
-            "ward"
-        )
-        pair_filter: Annotated[NNResult | None, Declared(PAIR_FILTER_DESCRIPTION)] = (
-            None
-        )
+        templates: Annotated[
+            TemplatesRef | None,
+            Declared(_TEMPLATES_DESCRIPTION, descriptive_name="Templates to fit on"),
+        ] = None
+        model: Annotated[
+            WardModelArtifact | None,
+            Declared(_MODEL_DESCRIPTION, descriptive_name="Trained model to use"),
+        ] = Field(default_factory=WardModelArtifact)
+        n_clusters: Annotated[
+            int,
+            Declared(
+                _N_CLUSTERS_DESCRIPTION, descriptive_name="Maximum number of clusters"
+            ),
+        ] = Field(default=20, ge=1)
+        method: Annotated[
+            str,
+            Declared(
+                _METHOD_DESCRIPTION,
+                examples=["ward"],
+                descriptive_name="Linkage method",
+            ),
+        ] = "ward"
+        pair_filter: Annotated[
+            NNResult | None,
+            Declared(
+                PAIR_FILTER_DESCRIPTION, descriptive_name="Nearest-neighbor pair filter"
+            ),
+        ] = None
 
     def __init__(
         self,

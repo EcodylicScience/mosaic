@@ -837,79 +837,179 @@ class TrainSleapParams(Params):
     for it here.
     """
 
-    labels: Annotated[str, Declared(_LABELS_DESCRIPTION)]
-    base_model: Annotated[str, Declared(_BASE_MODEL_DESCRIPTION)] = ""
-    head: Annotated[SleapHead, Declared(_HEAD_DESCRIPTION)]
-    backbone: Annotated[SleapBackbone, Declared(_BACKBONE_DESCRIPTION)] = "unet"
-    max_epochs: Annotated[int, Declared(EPOCHS_DESCRIPTION, unit="epochs")] = 200
-    seed: Annotated[int, Declared(_SEED_DESCRIPTION)] = 42
+    labels: Annotated[
+        str, Declared(_LABELS_DESCRIPTION, descriptive_name="Labels to use")
+    ]
+    base_model: Annotated[
+        str,
+        Declared(_BASE_MODEL_DESCRIPTION, descriptive_name="Weights to fine-tune from"),
+    ] = ""
+    head: Annotated[
+        SleapHead, Declared(_HEAD_DESCRIPTION, descriptive_name="Prediction head")
+    ]
+    backbone: Annotated[
+        SleapBackbone,
+        Declared(_BACKBONE_DESCRIPTION, descriptive_name="Backbone network"),
+    ] = "unet"
+    max_epochs: Annotated[
+        int,
+        Declared(
+            EPOCHS_DESCRIPTION,
+            unit="epochs",
+            descriptive_name="Maximum training length",
+        ),
+    ] = 200
+    seed: Annotated[
+        int, Declared(_SEED_DESCRIPTION, descriptive_name="Random seed")
+    ] = 42
     validation_fraction: Annotated[
-        float, Declared(_VALIDATION_FRACTION_DESCRIPTION)
+        float,
+        Declared(
+            _VALIDATION_FRACTION_DESCRIPTION,
+            descriptive_name="Fraction held out for validation",
+        ),
     ] = 0.1
     batch_size: Annotated[
-        int | None, Field(ge=1), Declared(_BATCH_SIZE_DESCRIPTION, examples=[16, 64])
+        int | None,
+        Field(ge=1),
+        Declared(
+            _BATCH_SIZE_DESCRIPTION, examples=[16, 64], descriptive_name="Batch size"
+        ),
     ] = None
     backbone_size: Annotated[
-        SleapBackboneSize | None, Declared(_BACKBONE_SIZE_DESCRIPTION)
+        SleapBackboneSize | None,
+        Declared(_BACKBONE_SIZE_DESCRIPTION, descriptive_name="Backbone size"),
     ] = None
     pretrained_backbone: Annotated[
-        bool | None, Declared(_PRETRAINED_BACKBONE_DESCRIPTION)
+        bool | None,
+        Declared(
+            _PRETRAINED_BACKBONE_DESCRIPTION,
+            descriptive_name="Start from ImageNet weights",
+        ),
     ] = None
     stem_stride: Annotated[
-        int | None, Field(ge=1), Declared(_STEM_STRIDE_DESCRIPTION, examples=[2, 4])
+        int | None,
+        Field(ge=1),
+        Declared(
+            _STEM_STRIDE_DESCRIPTION, examples=[2, 4], descriptive_name="Stem stride"
+        ),
     ] = None
     max_stride: Annotated[
-        int | None, Field(ge=1), Declared(_MAX_STRIDE_DESCRIPTION, examples=[16, 64])
+        int | None,
+        Field(ge=1),
+        Declared(
+            _MAX_STRIDE_DESCRIPTION,
+            examples=[16, 64],
+            descriptive_name="Maximum backbone stride",
+        ),
     ] = None
-    optimizer: Annotated[SleapOptimizer | None, Declared(_OPTIMIZER_DESCRIPTION)] = None
+    optimizer: Annotated[
+        SleapOptimizer | None,
+        Declared(_OPTIMIZER_DESCRIPTION, descriptive_name="Training optimizer"),
+    ] = None
     learning_rate: Annotated[
-        float | None, Field(gt=0), Declared(_LEARNING_RATE_DESCRIPTION)
+        float | None,
+        Field(gt=0),
+        Declared(_LEARNING_RATE_DESCRIPTION, descriptive_name="Learning rate"),
     ] = None
     ensure_grayscale: Annotated[
-        bool | None, Declared(_ENSURE_GRAYSCALE_DESCRIPTION)
+        bool | None,
+        Declared(
+            _ENSURE_GRAYSCALE_DESCRIPTION, descriptive_name="Convert to grayscale"
+        ),
     ] = None
-    cache_images: Annotated[bool | None, Declared(_CACHE_IMAGES_DESCRIPTION)] = None
+    cache_images: Annotated[
+        bool | None,
+        Declared(_CACHE_IMAGES_DESCRIPTION, descriptive_name="Keep images in memory"),
+    ] = None
     input_scale: Annotated[
-        float | None, Field(gt=0), Declared(_INPUT_SCALE_DESCRIPTION, examples=[0.5])
+        float | None,
+        Field(gt=0),
+        Declared(
+            _INPUT_SCALE_DESCRIPTION,
+            examples=[0.5],
+            descriptive_name="Image resize factor",
+        ),
     ] = None
     filters: Annotated[
-        int | None, Field(ge=1), Declared(_FILTERS_DESCRIPTION, examples=[16, 32])
+        int | None,
+        Field(ge=1),
+        Declared(
+            _FILTERS_DESCRIPTION,
+            examples=[16, 32],
+            descriptive_name="Base network width",
+        ),
     ] = None
     rotation: Annotated[
         float | None,
         Field(ge=0, le=180),
-        Declared(_ROTATION_DESCRIPTION, unit="degrees", examples=[180]),
+        Declared(
+            _ROTATION_DESCRIPTION,
+            unit="degrees",
+            examples=[180],
+            descriptive_name="Maximum rotation angle",
+        ),
     ] = None
     filters_rate: Annotated[
         float | None,
         Field(gt=0),
-        Declared(_FILTERS_RATE_DESCRIPTION, examples=[1.5, 2.0]),
+        Declared(
+            _FILTERS_RATE_DESCRIPTION,
+            examples=[1.5, 2.0],
+            descriptive_name="Network width growth rate",
+        ),
     ] = None
     output_stride: Annotated[
-        int | None, Field(ge=1), Declared(_OUTPUT_STRIDE_DESCRIPTION, examples=[2, 4])
+        int | None,
+        Field(ge=1),
+        Declared(
+            _OUTPUT_STRIDE_DESCRIPTION,
+            examples=[2, 4],
+            descriptive_name="Confidence map stride",
+        ),
     ] = None
     sleap_overrides: Annotated[
-        dict[str, JsonValue] | None, Declared(_SLEAP_OVERRIDES_DESCRIPTION)
+        dict[str, JsonValue] | None,
+        Declared(
+            _SLEAP_OVERRIDES_DESCRIPTION,
+            descriptive_name="SLEAP configuration overrides",
+        ),
     ] = None
     # Execution knobs: where and how fast, not what was trained.
     device: Annotated[
         str,
         HASH_EXCLUDE,
         Declared(
-            _DEVICE_DESCRIPTION, examples=["auto", "cpu", "gpu", "mps", "0", "0,1"]
+            _DEVICE_DESCRIPTION,
+            examples=["auto", "cpu", "gpu", "mps", "0", "0,1"],
+            descriptive_name="Compute device",
         ),
     ] = "auto"
     idle_timeout: Annotated[
-        float, HASH_EXCLUDE, Declared(SLEAP_IDLE_TIMEOUT_DESCRIPTION, unit="s")
+        float,
+        HASH_EXCLUDE,
+        Declared(
+            SLEAP_IDLE_TIMEOUT_DESCRIPTION,
+            unit="s",
+            descriptive_name="Maximum time without output",
+        ),
     ] = 1800
     max_runtime: Annotated[
-        float | None, HASH_EXCLUDE, Declared(MAX_RUNTIME_DESCRIPTION, unit="s")
+        float | None,
+        HASH_EXCLUDE,
+        Declared(
+            MAX_RUNTIME_DESCRIPTION, unit="s", descriptive_name="Maximum run time"
+        ),
     ] = None
     num_workers: Annotated[
         int | None,
         HASH_EXCLUDE,
         Field(ge=0),
-        Declared(_NUM_WORKERS_DESCRIPTION, examples=[4, 8]),
+        Declared(
+            _NUM_WORKERS_DESCRIPTION,
+            examples=[4, 8],
+            descriptive_name="Number of data loading processes",
+        ),
     ] = None
 
     def train_settings(self) -> SleapTrainSettings:

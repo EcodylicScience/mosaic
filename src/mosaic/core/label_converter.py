@@ -236,7 +236,11 @@ class LabelConvertParams(Params):
     group_from: Annotated[
         GroupPolicy,
         HASH_EXCLUDE,
-        Declared(_GROUP_FROM_DESCRIPTION, examples=["infile", "filename"]),
+        Declared(
+            _GROUP_FROM_DESCRIPTION,
+            examples=["infile", "filename"],
+            descriptive_name="Source of group name",
+        ),
     ] = DEFAULT_GROUP_POLICY
 
     @field_validator("group_from", mode="before")

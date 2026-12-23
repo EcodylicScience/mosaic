@@ -156,22 +156,35 @@ _FIT_MOMENTUM_DESCRIPTION = "The momentum during the refinement phase."
 class TSNEFitConfig(DeclaredModel):
     """openTSNE fitting parameters."""
 
-    learning_rate: Annotated[float | str, Declared(_FIT_LEARNING_RATE_DESCRIPTION)] = (
-        "auto"
-    )
+    learning_rate: Annotated[
+        float | str,
+        Declared(_FIT_LEARNING_RATE_DESCRIPTION, descriptive_name="Learning rate"),
+    ] = "auto"
     exaggeration_iters: Annotated[
-        int, Declared(_FIT_EXAGGERATION_ITERS_DESCRIPTION)
+        int,
+        Declared(
+            _FIT_EXAGGERATION_ITERS_DESCRIPTION,
+            descriptive_name="Early exaggeration iterations",
+        ),
     ] = Field(default=250, ge=1)
-    exaggeration: Annotated[float, Declared(_FIT_EXAGGERATION_DESCRIPTION)] = Field(
-        default=12, gt=0
-    )
+    exaggeration: Annotated[
+        float,
+        Declared(_FIT_EXAGGERATION_DESCRIPTION, descriptive_name="Exaggeration factor"),
+    ] = Field(default=12, gt=0)
     exaggeration_momentum: Annotated[
-        float, Declared(_FIT_EXAGGERATION_MOMENTUM_DESCRIPTION)
+        float,
+        Declared(
+            _FIT_EXAGGERATION_MOMENTUM_DESCRIPTION,
+            descriptive_name="Early exaggeration momentum",
+        ),
     ] = Field(default=0.5, ge=0)
-    iters: Annotated[int, Declared(_FIT_ITERS_DESCRIPTION)] = Field(default=750, ge=1)
-    momentum: Annotated[float, Declared(_FIT_MOMENTUM_DESCRIPTION)] = Field(
-        default=0.8, ge=0
-    )
+    iters: Annotated[
+        int, Declared(_FIT_ITERS_DESCRIPTION, descriptive_name="Number of iterations")
+    ] = Field(default=750, ge=1)
+    momentum: Annotated[
+        float,
+        Declared(_FIT_MOMENTUM_DESCRIPTION, descriptive_name="Optimizer momentum"),
+    ] = Field(default=0.8, ge=0)
 
 
 _MAP_K_DESCRIPTION = (
@@ -204,20 +217,29 @@ _MAP_CHUNK_SIZE_DESCRIPTION = (
 class TSNEMapConfig(DeclaredModel):
     """Parameters for mapping new points into the fitted embedding."""
 
-    k: Annotated[int, Declared(_MAP_K_DESCRIPTION)] = Field(default=25, ge=1)
-    iters: Annotated[int, Declared(_MAP_ITERS_DESCRIPTION)] = Field(default=100, ge=1)
-    learning_rate: Annotated[float, Declared(_MAP_LEARNING_RATE_DESCRIPTION)] = Field(
-        default=1.0, gt=0
-    )
-    exaggeration: Annotated[float, Declared(_MAP_EXAGGERATION_DESCRIPTION)] = Field(
-        default=2.0, gt=0
-    )
-    momentum: Annotated[float, Declared(_MAP_MOMENTUM_DESCRIPTION)] = Field(
-        default=0.0, ge=0
-    )
-    chunk_size: Annotated[int, Declared(_MAP_CHUNK_SIZE_DESCRIPTION)] = Field(
-        default=50_000, ge=1
-    )
+    k: Annotated[
+        int,
+        Declared(_MAP_K_DESCRIPTION, descriptive_name="Number of nearest neighbors"),
+    ] = Field(default=25, ge=1)
+    iters: Annotated[
+        int, Declared(_MAP_ITERS_DESCRIPTION, descriptive_name="Number of iterations")
+    ] = Field(default=100, ge=1)
+    learning_rate: Annotated[
+        float,
+        Declared(_MAP_LEARNING_RATE_DESCRIPTION, descriptive_name="Learning rate"),
+    ] = Field(default=1.0, gt=0)
+    exaggeration: Annotated[
+        float,
+        Declared(_MAP_EXAGGERATION_DESCRIPTION, descriptive_name="Exaggeration factor"),
+    ] = Field(default=2.0, gt=0)
+    momentum: Annotated[
+        float,
+        Declared(_MAP_MOMENTUM_DESCRIPTION, descriptive_name="Optimizer momentum"),
+    ] = Field(default=0.0, ge=0)
+    chunk_size: Annotated[
+        int,
+        Declared(_MAP_CHUNK_SIZE_DESCRIPTION, descriptive_name="Rows mapped at once"),
+    ] = Field(default=50_000, ge=1)
 
 
 class TSNEModelBundle(TypedDict):
@@ -318,24 +340,40 @@ class GlobalTSNE:
     class Params(GlobalModelParams[TSNEModelArtifact]):
         """Global t-SNE parameters."""
 
-        model: Annotated[TSNEModelArtifact | None, Declared(_MODEL_DESCRIPTION)] = None
-        random_state: Annotated[int, Declared(_RANDOM_STATE_DESCRIPTION)] = 42
-        perplexity: Annotated[int, Declared(_PERPLEXITY_DESCRIPTION)] = Field(
-            default=50, ge=1
-        )
+        model: Annotated[
+            TSNEModelArtifact | None,
+            Declared(_MODEL_DESCRIPTION, descriptive_name="Trained model to use"),
+        ] = None
+        random_state: Annotated[
+            int, Declared(_RANDOM_STATE_DESCRIPTION, descriptive_name="Random seed")
+        ] = 42
+        perplexity: Annotated[
+            int,
+            Declared(_PERPLEXITY_DESCRIPTION, descriptive_name="Perplexity of t-SNE"),
+        ] = Field(default=50, ge=1)
         knn_method: Annotated[
             str,
-            Declared(_KNN_METHOD_DESCRIPTION, examples=["annoy", "faiss", "faiss-gpu"]),
+            Declared(
+                _KNN_METHOD_DESCRIPTION,
+                examples=["annoy", "faiss", "faiss-gpu"],
+                descriptive_name="Nearest-neighbor search method",
+            ),
         ] = "annoy"
-        n_jobs: Annotated[int, HASH_EXCLUDE, Declared(_N_JOBS_DESCRIPTION)] = Field(
-            default=8, ge=1
-        )
-        fit: Annotated[TSNEFitConfig, Declared(_FIT_DESCRIPTION)] = Field(
-            default_factory=TSNEFitConfig
-        )
-        mapping: Annotated[TSNEMapConfig, Declared(_MAPPING_DESCRIPTION)] = Field(
-            default_factory=TSNEMapConfig
-        )
+        n_jobs: Annotated[
+            int,
+            HASH_EXCLUDE,
+            Declared(_N_JOBS_DESCRIPTION, descriptive_name="Number of CPU threads"),
+        ] = Field(default=8, ge=1)
+        fit: Annotated[
+            TSNEFitConfig,
+            Declared(_FIT_DESCRIPTION, descriptive_name="Embedding fit settings"),
+        ] = Field(default_factory=TSNEFitConfig)
+        mapping: Annotated[
+            TSNEMapConfig,
+            Declared(
+                _MAPPING_DESCRIPTION, descriptive_name="New point mapping settings"
+            ),
+        ] = Field(default_factory=TSNEMapConfig)
 
     def __init__(
         self,

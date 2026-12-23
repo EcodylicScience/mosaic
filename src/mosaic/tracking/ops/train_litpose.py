@@ -130,40 +130,86 @@ _TYPED_PATHS: Final[Mapping[str, str]] = {
 class TrainLitposeParams(Params):
     """Parameters for the ``train-litpose`` op."""
 
-    project: Annotated[str, Declared(_PROJECT_DESCRIPTION)]
+    project: Annotated[
+        str,
+        Declared(
+            _PROJECT_DESCRIPTION, descriptive_name="Lightning Pose project folder"
+        ),
+    ]
     # A location, left out of identity_dump(). The file's content digest enters
     # the payload instead, distinguishing two configs at one path and
     # unifying one config reachable at two paths. See the extra argument of
     # train_run_id.
-    base_config: Annotated[str, IDENTITY_TERM, Declared(_BASE_CONFIG_DESCRIPTION)] = ""
-    base_model: Annotated[str, Declared(BASE_MODEL_DESCRIPTION)] = ""
-    model_type: Annotated[LitposeModelType, Declared(_MODEL_TYPE_DESCRIPTION)] = (
-        "heatmap"
-    )
+    base_config: Annotated[
+        str,
+        IDENTITY_TERM,
+        Declared(_BASE_CONFIG_DESCRIPTION, descriptive_name="Base configuration file"),
+    ] = ""
+    base_model: Annotated[
+        str,
+        Declared(BASE_MODEL_DESCRIPTION, descriptive_name="Weights to fine-tune from"),
+    ] = ""
+    model_type: Annotated[
+        LitposeModelType,
+        Declared(_MODEL_TYPE_DESCRIPTION, descriptive_name="Prediction head"),
+    ] = "heatmap"
     backbone: Annotated[
         str,
-        Declared(_BACKBONE_DESCRIPTION, examples=["resnet50_animal_ap10k", "resnet50"]),
+        Declared(
+            _BACKBONE_DESCRIPTION,
+            examples=["resnet50_animal_ap10k", "resnet50"],
+            descriptive_name="Backbone network",
+        ),
     ] = "resnet50_animal_ap10k"
-    max_epochs: Annotated[int, Declared(EPOCHS_DESCRIPTION, unit="epochs")] = 300
+    max_epochs: Annotated[
+        int,
+        Declared(
+            EPOCHS_DESCRIPTION,
+            unit="epochs",
+            descriptive_name="Maximum training length",
+        ),
+    ] = 300
     litpose_overrides: Annotated[
-        dict[str, JsonValue] | None, Declared(_LITPOSE_OVERRIDES_DESCRIPTION)
+        dict[str, JsonValue] | None,
+        Declared(
+            _LITPOSE_OVERRIDES_DESCRIPTION,
+            descriptive_name="Lightning Pose configuration overrides",
+        ),
     ] = None
     device: Annotated[
         str,
         HASH_EXCLUDE,
-        Declared(_DEVICE_DESCRIPTION, examples=["auto", "0", "0,1"]),
+        Declared(
+            _DEVICE_DESCRIPTION,
+            examples=["auto", "0", "0,1"],
+            descriptive_name="Compute device",
+        ),
     ] = "auto"
     idle_timeout: Annotated[
-        float, HASH_EXCLUDE, Declared(IDLE_TIMEOUT_DESCRIPTION, unit="s")
+        float,
+        HASH_EXCLUDE,
+        Declared(
+            IDLE_TIMEOUT_DESCRIPTION,
+            unit="s",
+            descriptive_name="Maximum time without output",
+        ),
     ] = 1800
     max_runtime: Annotated[
-        float | None, HASH_EXCLUDE, Declared(MAX_RUNTIME_DESCRIPTION, unit="s")
+        float | None,
+        HASH_EXCLUDE,
+        Declared(
+            MAX_RUNTIME_DESCRIPTION, unit="s", descriptive_name="Maximum run time"
+        ),
     ] = None
     num_workers: Annotated[
         int | None,
         HASH_EXCLUDE,
         Field(ge=0),
-        Declared(LOADER_WORKERS_DESCRIPTION, examples=[4, 8]),
+        Declared(
+            LOADER_WORKERS_DESCRIPTION,
+            examples=[4, 8],
+            descriptive_name="Number of data loading processes",
+        ),
     ] = None
 
     # A consumer that sets the device itself narrows the field out of the model it

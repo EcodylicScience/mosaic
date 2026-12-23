@@ -193,71 +193,155 @@ class EgocentricCrop:
         pass
 
     class Params(Params):
-        target_id: Annotated[int | None, Declared(_TARGET_ID_DESCRIPTION)] = None
+        target_id: Annotated[
+            int | None,
+            Declared(_TARGET_ID_DESCRIPTION, descriptive_name="Individual to crop"),
+        ] = None
         center_mode: Annotated[
             str | int,
             Declared(
                 CENTER_MODE_DESCRIPTION,
                 keypoint="index",
                 examples=["default", "xy", "pose0"],
+                descriptive_name="Center point method",
             ),
         ] = "default"
-        pose: Annotated[PoseConfig, Declared(POSE_CONFIG_DESCRIPTION)] = Field(
-            default_factory=PoseConfig
-        )
+        pose: Annotated[
+            PoseConfig,
+            Declared(POSE_CONFIG_DESCRIPTION, descriptive_name="Keypoint settings"),
+        ] = Field(default_factory=PoseConfig)
         crop_size: Annotated[
-            tuple[int, int], Declared(CROP_SIZE_DESCRIPTION, unit="px")
+            tuple[int, int],
+            Declared(CROP_SIZE_DESCRIPTION, unit="px", descriptive_name="Crop size"),
         ] = (256, 256)
-        rotate_to_heading: Annotated[bool, Declared(ROTATE_TO_HEADING_DESCRIPTION)] = (
-            True
-        )
+        rotate_to_heading: Annotated[
+            bool,
+            Declared(
+                ROTATE_TO_HEADING_DESCRIPTION, descriptive_name="Rotate crop to heading"
+            ),
+        ] = True
         heading_points: Annotated[
-            tuple[int, int], Declared(HEADING_POINTS_DESCRIPTION, keypoint="index")
+            tuple[int, int],
+            Declared(
+                HEADING_POINTS_DESCRIPTION,
+                keypoint="index",
+                descriptive_name="Heading keypoint pair",
+            ),
         ] = (3, 6)
-        margin_factor: Annotated[float, Declared(MARGIN_FACTOR_DESCRIPTION)] = 1.5
+        margin_factor: Annotated[
+            float,
+            Declared(
+                MARGIN_FACTOR_DESCRIPTION,
+                descriptive_name="Crop enlargement before rotation",
+            ),
+        ] = 1.5
         # Center offset along heading direction (pixels)
         center_offset_px: Annotated[
-            float, Declared(CENTER_OFFSET_PX_DESCRIPTION, unit="px")
+            float,
+            Declared(
+                CENTER_OFFSET_PX_DESCRIPTION,
+                unit="px",
+                descriptive_name="Crop shift along heading",
+            ),
         ] = 0.0
         # Body masking
-        body_mask: Annotated[bool, Declared(BODY_MASK_DESCRIPTION)] = False
+        body_mask: Annotated[
+            bool, Declared(BODY_MASK_DESCRIPTION, descriptive_name="Apply body mask")
+        ] = False
         body_mask_length_px: Annotated[
-            int, Declared(BODY_MASK_LENGTH_PX_DESCRIPTION, unit="px")
+            int,
+            Declared(
+                BODY_MASK_LENGTH_PX_DESCRIPTION,
+                unit="px",
+                descriptive_name="Body mask length",
+            ),
         ] = 96
         body_mask_width_px: Annotated[
-            int, Declared(BODY_MASK_WIDTH_PX_DESCRIPTION, unit="px")
+            int,
+            Declared(
+                BODY_MASK_WIDTH_PX_DESCRIPTION,
+                unit="px",
+                descriptive_name="Body mask width",
+            ),
         ] = 64
         # CLAHE contrast enhancement
-        use_clahe: Annotated[bool, Declared(USE_CLAHE_DESCRIPTION)] = False
-        clahe_clip_limit: Annotated[float, Declared(CLAHE_CLIP_LIMIT_DESCRIPTION)] = 2.0
+        use_clahe: Annotated[
+            bool,
+            Declared(
+                USE_CLAHE_DESCRIPTION,
+                descriptive_name="Apply CLAHE contrast enhancement",
+            ),
+        ] = False
+        clahe_clip_limit: Annotated[
+            float,
+            Declared(CLAHE_CLIP_LIMIT_DESCRIPTION, descriptive_name="CLAHE clip limit"),
+        ] = 2.0
         clahe_tile_grid_size: Annotated[
-            int, Declared(CLAHE_TILE_GRID_SIZE_DESCRIPTION)
+            int,
+            Declared(
+                CLAHE_TILE_GRID_SIZE_DESCRIPTION,
+                descriptive_name="CLAHE tiles per side",
+            ),
         ] = 25
         # Grayscale output
-        grayscale: Annotated[bool, Declared(GRAYSCALE_DESCRIPTION)] = False
+        grayscale: Annotated[
+            bool,
+            Declared(GRAYSCALE_DESCRIPTION, descriptive_name="Convert to grayscale"),
+        ] = False
         # Keypoint transformation
         transform_keypoints: Annotated[
-            bool, Declared(_TRANSFORM_KEYPOINTS_DESCRIPTION)
+            bool,
+            Declared(
+                _TRANSFORM_KEYPOINTS_DESCRIPTION,
+                descriptive_name="Write keypoints in crop coordinates",
+            ),
         ] = False
         # Output settings
         output_mode: Annotated[
             str,
-            Declared(_OUTPUT_MODE_DESCRIPTION, examples=["video", "frames", "both"]),
+            Declared(
+                _OUTPUT_MODE_DESCRIPTION,
+                examples=["video", "frames", "both"],
+                descriptive_name="Output format",
+            ),
         ] = "video"
         output_fps: Annotated[
-            float | None, Declared(OUTPUT_FPS_DESCRIPTION, unit="fps")
+            float | None,
+            Declared(
+                OUTPUT_FPS_DESCRIPTION, unit="fps", descriptive_name="Output frame rate"
+            ),
         ] = None
-        output_root: Annotated[str | None, Declared(_OUTPUT_ROOT_DESCRIPTION)] = None
+        output_root: Annotated[
+            str | None,
+            Declared(_OUTPUT_ROOT_DESCRIPTION, descriptive_name="Output folder"),
+        ] = None
         frame_format: Annotated[
             str,
-            Declared(_FRAME_FORMAT_DESCRIPTION, examples=["png", "jpg"]),
+            Declared(
+                _FRAME_FORMAT_DESCRIPTION,
+                examples=["png", "jpg"],
+                descriptive_name="Image file format",
+            ),
         ] = "png"
         interpolation: Annotated[
             int,
-            Declared(INTERPOLATION_FLAG_DESCRIPTION, examples=[0, 1, 2, 3, 4]),
+            Declared(
+                INTERPOLATION_FLAG_DESCRIPTION,
+                examples=[0, 1, 2, 3, 4],
+                descriptive_name="Image interpolation method",
+            ),
         ] = 1  # cv2.INTER_LINEAR
-        background_color: Annotated[int, Declared(BACKGROUND_COLOR_DESCRIPTION)] = 0
-        angle_col: Annotated[str | None, Declared(ANGLE_COL_DESCRIPTION)] = None
+        background_color: Annotated[
+            int,
+            Declared(
+                BACKGROUND_COLOR_DESCRIPTION,
+                descriptive_name="Fill value for empty pixels",
+            ),
+        ] = 0
+        angle_col: Annotated[
+            str | None,
+            Declared(ANGLE_COL_DESCRIPTION, descriptive_name="Heading angle column"),
+        ] = None
 
     def __init__(
         self,

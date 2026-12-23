@@ -558,38 +558,70 @@ class HidraFeature:
         pass
 
     class Params(Params):
-        pose: Annotated[PoseConfig, Declared(POSE_CONFIG_DESCRIPTION)] = Field(
-            default_factory=PoseConfig
-        )
+        pose: Annotated[
+            PoseConfig,
+            Declared(POSE_CONFIG_DESCRIPTION, descriptive_name="Keypoint settings"),
+        ] = Field(default_factory=PoseConfig)
         keypoint_map: Annotated[
             dict[str, HidraBodypart],
-            Declared(_KEYPOINT_MAP_DESCRIPTION, keypoint="name"),
+            Declared(
+                _KEYPOINT_MAP_DESCRIPTION,
+                keypoint="name",
+                descriptive_name="Keypoint mapping",
+            ),
         ] = Field(default_factory=dict)
-        heads: Annotated[list[HidraHead], Declared(_HEADS_DESCRIPTION)] = Field(
-            default_factory=list
-        )
+        heads: Annotated[
+            list[HidraHead],
+            Declared(_HEADS_DESCRIPTION, descriptive_name="HiDRA heads to report"),
+        ] = Field(default_factory=list)
         pix_per_cm: Annotated[
-            float | None, Declared(_PIX_PER_CM_DESCRIPTION, unit="px/cm")
+            float | None,
+            Declared(
+                _PIX_PER_CM_DESCRIPTION, unit="px/cm", descriptive_name="Spatial scale"
+            ),
         ] = Field(default=None, gt=0)
-        min_confidence: Annotated[float, Declared(_MIN_CONFIDENCE_DESCRIPTION)] = 0.0
-        configs: Annotated[list[HidraConfig] | None, Declared(_CONFIGS_DESCRIPTION)] = (
-            None
-        )
-        threshold: Annotated[float | None, Declared(_THRESHOLD_DESCRIPTION)] = Field(
-            default=None, ge=0, le=1
-        )
-        weights_revision: Annotated[str, Declared(_WEIGHTS_REVISION_DESCRIPTION)] = (
-            DEFAULT_WEIGHTS_REVISION
-        )
-        models_root: Annotated[
-            str | None, HASH_EXCLUDE, Declared(_MODELS_ROOT_DESCRIPTION)
+        min_confidence: Annotated[
+            float,
+            Declared(
+                _MIN_CONFIDENCE_DESCRIPTION,
+                descriptive_name="Minimum keypoint confidence",
+            ),
+        ] = 0.0
+        configs: Annotated[
+            list[HidraConfig] | None,
+            Declared(_CONFIGS_DESCRIPTION, descriptive_name="Ensemble members to run"),
         ] = None
-        gpu: Annotated[int | None, HASH_EXCLUDE, Declared(_GPU_DESCRIPTION)] = None
+        threshold: Annotated[
+            float | None,
+            Declared(_THRESHOLD_DESCRIPTION, descriptive_name="Decision threshold"),
+        ] = Field(default=None, ge=0, le=1)
+        weights_revision: Annotated[
+            str,
+            Declared(
+                _WEIGHTS_REVISION_DESCRIPTION, descriptive_name="Model weights revision"
+            ),
+        ] = DEFAULT_WEIGHTS_REVISION
+        models_root: Annotated[
+            str | None,
+            HASH_EXCLUDE,
+            Declared(_MODELS_ROOT_DESCRIPTION, descriptive_name="Model weights folder"),
+        ] = None
+        gpu: Annotated[
+            int | None,
+            HASH_EXCLUDE,
+            Declared(_GPU_DESCRIPTION, descriptive_name="GPU device index"),
+        ] = None
         hidra_conda_env: Annotated[
-            str | None, HASH_EXCLUDE, Declared(_HIDRA_CONDA_ENV_DESCRIPTION)
+            str | None,
+            HASH_EXCLUDE,
+            Declared(
+                _HIDRA_CONDA_ENV_DESCRIPTION, descriptive_name="HiDRA conda environment"
+            ),
         ] = None
         hidra_bin: Annotated[
-            str | None, HASH_EXCLUDE, Declared(_HIDRA_BIN_DESCRIPTION)
+            str | None,
+            HASH_EXCLUDE,
+            Declared(_HIDRA_BIN_DESCRIPTION, descriptive_name="Path to HiDRA program"),
         ] = None
 
         @model_validator(mode="after")

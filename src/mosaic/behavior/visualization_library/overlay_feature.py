@@ -207,32 +207,70 @@ class Overlay:
         """
 
         labels: Annotated[
-            GroundTruthLabelsSource | None, Declared(_LABELS_DESCRIPTION)
+            GroundTruthLabelsSource | None,
+            Declared(_LABELS_DESCRIPTION, descriptive_name="Labels to use"),
         ] = Field(default_factory=GroundTruthLabelsSource)
-        color_by: Annotated[str | None, Declared(_COLOR_BY_DESCRIPTION)] = None
+        color_by: Annotated[
+            str | None,
+            Declared(_COLOR_BY_DESCRIPTION, descriptive_name="Feature to color by"),
+        ] = None
         label_maps: Annotated[
-            dict[str, dict[str, str]], Declared(_LABEL_MAPS_DESCRIPTION)
+            dict[str, dict[str, str]],
+            Declared(
+                _LABEL_MAPS_DESCRIPTION, descriptive_name="Display names of labels"
+            ),
         ] = Field(default_factory=dict)
-        hide_unlabeled: Annotated[bool, Declared(_HIDE_UNLABELED_DESCRIPTION)] = False
-        start: Annotated[int, Declared(_START_DESCRIPTION)] = 0
-        end: Annotated[int | None, Declared(_END_DESCRIPTION)] = None
-        downscale: Annotated[float, Declared(_DOWNSCALE_DESCRIPTION)] = 1.0
+        hide_unlabeled: Annotated[
+            bool,
+            Declared(
+                _HIDE_UNLABELED_DESCRIPTION,
+                descriptive_name="Hide unlabeled individuals",
+            ),
+        ] = False
+        start: Annotated[
+            int, Declared(_START_DESCRIPTION, descriptive_name="Start frame")
+        ] = 0
+        end: Annotated[
+            int | None, Declared(_END_DESCRIPTION, descriptive_name="End frame")
+        ] = None
+        downscale: Annotated[
+            float,
+            Declared(_DOWNSCALE_DESCRIPTION, descriptive_name="Frame resize factor"),
+        ] = 1.0
         show_individual_bboxes: Annotated[
-            bool, Declared(_SHOW_INDIVIDUAL_BBOXES_DESCRIPTION)
+            bool,
+            Declared(
+                _SHOW_INDIVIDUAL_BBOXES_DESCRIPTION,
+                descriptive_name="Draw individual bounding boxes",
+            ),
         ] = True
         pair_box_feature: Annotated[
-            str | None, Declared(_PAIR_BOX_FEATURE_DESCRIPTION)
+            str | None,
+            Declared(
+                _PAIR_BOX_FEATURE_DESCRIPTION, descriptive_name="Feature for pair boxes"
+            ),
         ] = None
         pair_box_behaviors: Annotated[
-            list[str], Declared(_PAIR_BOX_BEHAVIORS_DESCRIPTION)
+            list[str],
+            Declared(
+                _PAIR_BOX_BEHAVIORS_DESCRIPTION,
+                descriptive_name="Behaviors that draw pair boxes",
+            ),
         ] = Field(default_factory=list)
         hide_individual_bboxes_for_pair: Annotated[
-            bool, Declared(_HIDE_INDIVIDUAL_BBOXES_FOR_PAIR_DESCRIPTION)
+            bool,
+            Declared(
+                _HIDE_INDIVIDUAL_BBOXES_FOR_PAIR_DESCRIPTION,
+                descriptive_name="Hide boxes inside pair boxes",
+            ),
         ] = False
-        draw_options: Annotated[dict[str, Any], Declared(_DRAW_OPTIONS_DESCRIPTION)] = (
-            Field(default_factory=dict)
-        )
-        camera: Annotated[str | None, Declared(_CAMERA_DESCRIPTION)] = None
+        draw_options: Annotated[
+            dict[str, Any],
+            Declared(_DRAW_OPTIONS_DESCRIPTION, descriptive_name="Drawing options"),
+        ] = Field(default_factory=dict)
+        camera: Annotated[
+            str | None, Declared(_CAMERA_DESCRIPTION, descriptive_name="Camera name")
+        ] = None
 
         @model_validator(mode="after")
         def _labels_as_written(self) -> Overlay.Params:

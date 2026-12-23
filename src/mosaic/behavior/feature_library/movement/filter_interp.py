@@ -87,7 +87,11 @@ class MovementFilterInterpolate:
 
     class Params(MovementParams):
         confidence_threshold: Annotated[
-            float, Declared(_CONFIDENCE_THRESHOLD_DESCRIPTION)
+            float,
+            Declared(
+                _CONFIDENCE_THRESHOLD_DESCRIPTION,
+                descriptive_name="Minimum keypoint confidence",
+            ),
         ] = 0.6
         interpolation_method: Annotated[
             str,
@@ -109,15 +113,27 @@ class MovementFilterInterpolate:
                     "akima",
                     "makima",
                 ],
+                descriptive_name="Gap interpolation method",
             ),
         ] = "linear"
         max_gap: Annotated[
-            int | None, Declared(_MAX_GAP_DESCRIPTION, unit="frames")
+            int | None,
+            Declared(
+                _MAX_GAP_DESCRIPTION,
+                unit="frames",
+                descriptive_name="Maximum gap length",
+            ),
         ] = None
-        include_centroid: Annotated[bool, Declared(_INCLUDE_CENTROID_DESCRIPTION)] = (
-            True
-        )
-        fps: Annotated[float | None, Declared(_FPS_DESCRIPTION, unit="fps")] = None
+        include_centroid: Annotated[
+            bool,
+            Declared(
+                _INCLUDE_CENTROID_DESCRIPTION, descriptive_name="Include body center"
+            ),
+        ] = True
+        fps: Annotated[
+            float | None,
+            Declared(_FPS_DESCRIPTION, unit="fps", descriptive_name="Frame rate"),
+        ] = None
 
     def __init__(
         self,

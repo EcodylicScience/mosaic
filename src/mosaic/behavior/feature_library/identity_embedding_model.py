@@ -214,46 +214,74 @@ class GlobalIdentityEmbedding:
 
         # Pre-fitted model reference: when set (and resolvable), fit is skipped.
         model: Annotated[
-            EmbeddingIdentityArtifact | None, Declared(_MODEL_DESCRIPTION)
+            EmbeddingIdentityArtifact | None,
+            Declared(_MODEL_DESCRIPTION, descriptive_name="Trained model to use"),
         ] = None
 
         # Primary: explicit identity -> sequences mapping
         identities: Annotated[
-            dict[str, list[str]] | None, Declared(IDENTITIES_DESCRIPTION)
+            dict[str, list[str]] | None,
+            Declared(
+                IDENTITIES_DESCRIPTION, descriptive_name="Entries of each identity"
+            ),
         ] = None
         # Convenience shortcut: treat each group as one identity
-        group_as_identity: Annotated[bool, Declared(GROUP_AS_IDENTITY_DESCRIPTION)] = (
-            False
-        )
+        group_as_identity: Annotated[
+            bool,
+            Declared(
+                GROUP_AS_IDENTITY_DESCRIPTION,
+                descriptive_name="Use groups as identities",
+            ),
+        ] = False
 
         # Backbone selection. Changing ``model_name`` is a licensing decision as
         # well as an accuracy one -- see the class docstring.
-        model_name: Annotated[str, Declared(_MODEL_NAME_DESCRIPTION)] = (
-            DEFAULT_MODEL_NAME
-        )
+        model_name: Annotated[
+            str, Declared(_MODEL_NAME_DESCRIPTION, descriptive_name="Backbone network")
+        ] = DEFAULT_MODEL_NAME
         # None means follow the backbone's declared input size.
         image_size: Annotated[
-            tuple[int, int] | None, Declared(_IMAGE_SIZE_DESCRIPTION, unit="px")
+            tuple[int, int] | None,
+            Declared(
+                _IMAGE_SIZE_DESCRIPTION, unit="px", descriptive_name="Model input size"
+            ),
         ] = None
-        channels: Annotated[int, Declared(CHANNELS_DESCRIPTION, examples=[1, 3])] = 3
+        channels: Annotated[
+            int,
+            Declared(
+                CHANNELS_DESCRIPTION,
+                examples=[1, 3],
+                descriptive_name="Number of image channels",
+            ),
+        ] = 3
 
         # Inference
-        batch_size: Annotated[int, Declared(_BATCH_SIZE_DESCRIPTION)] = Field(
-            default=32, ge=1
-        )
+        batch_size: Annotated[
+            int, Declared(_BATCH_SIZE_DESCRIPTION, descriptive_name="Batch size")
+        ] = Field(default=32, ge=1)
 
         # Sampling
         max_images_per_identity: Annotated[
-            int, Declared(_MAX_IMAGES_PER_IDENTITY_DESCRIPTION)
+            int,
+            Declared(
+                _MAX_IMAGES_PER_IDENTITY_DESCRIPTION,
+                descriptive_name="Maximum crops per identity",
+            ),
         ] = Field(default=2000, ge=1)
 
         # Export
-        weights_name: Annotated[str, Declared(WEIGHTS_NAME_DESCRIPTION)] = (
-            "identity_embedding"
-        )
+        weights_name: Annotated[
+            str,
+            Declared(WEIGHTS_NAME_DESCRIPTION, descriptive_name="Checkpoint file name"),
+        ] = "identity_embedding"
 
         # The EgocentricCrop run's directory. Fitting needs it.
-        crop_root: Annotated[str | None, Declared(CROP_ROOT_DESCRIPTION)] = None
+        crop_root: Annotated[
+            str | None,
+            Declared(
+                CROP_ROOT_DESCRIPTION, descriptive_name="Folder of egocentric crops"
+            ),
+        ] = None
 
     def __init__(
         self,

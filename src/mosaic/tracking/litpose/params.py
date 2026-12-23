@@ -78,12 +78,18 @@ class LitposeParams(TrackerOpParams, MediaInputParams):
     # model: one external Lightning Pose model directory (config.yaml plus a
     # checkpoint under tb_logs/). Part of the run_id identity -- via a content
     # digest of the weights + config, never the path itself.
-    model_path: Annotated[str, Declared(_MODEL_PATH_DESCRIPTION)]
+    model_path: Annotated[
+        str, Declared(_MODEL_PATH_DESCRIPTION, descriptive_name="Trained model to use")
+    ]
     # Hydra config overrides applied at inference time. Identity, because they
     # change the produced keypoints. JsonValue rather than object, so an
     # unrepresentable value is rejected at params construction.
     litpose_overrides: Annotated[
-        dict[str, JsonValue] | None, Declared(_LITPOSE_OVERRIDES_DESCRIPTION)
+        dict[str, JsonValue] | None,
+        Declared(
+            _LITPOSE_OVERRIDES_DESCRIPTION,
+            descriptive_name="Lightning Pose configuration overrides",
+        ),
     ] = None
     # execution knobs -- throughput/environment only, excluded from the run_id.
     # fp16/bf16 change the forward pass numerically but are a "how it ran" choice,
@@ -91,7 +97,11 @@ class LitposeParams(TrackerOpParams, MediaInputParams):
     precision: Annotated[
         str,
         HASH_EXCLUDE,
-        Declared(_PRECISION_DESCRIPTION, examples=["fp32", "fp16", "bf16"]),
+        Declared(
+            _PRECISION_DESCRIPTION,
+            examples=["fp32", "fp16", "bf16"],
+            descriptive_name="Numerical precision",
+        ),
     ] = "fp32"
 
     @field_validator("litpose_overrides", check_fields=False)

@@ -194,7 +194,7 @@ class EntryFrames(EntryRef):
     indices: Annotated[
         tuple[Annotated[int, Field(ge=0)], ...],
         Field(min_length=1),
-        Declared(_ENTRY_INDICES_DESCRIPTION),
+        Declared(_ENTRY_INDICES_DESCRIPTION, descriptive_name="Frame indices"),
     ]
 
 
@@ -320,50 +320,115 @@ class ExtractFramesParams(Params):
     mosaic-api does for the fields it owns.
     """
 
-    method: Annotated[ExtractionMethod, Declared(_METHOD_DESCRIPTION)] = "kmeans"
+    method: Annotated[
+        ExtractionMethod,
+        Declared(_METHOD_DESCRIPTION, descriptive_name="Frame selection method"),
+    ] = "kmeans"
     n_frames: Annotated[
-        int | None, Field(validate_default=True), Declared(_N_FRAMES_DESCRIPTION)
+        int | None,
+        Field(validate_default=True),
+        Declared(_N_FRAMES_DESCRIPTION, descriptive_name="Number of frames to choose"),
     ] = None
     frames: Annotated[
         tuple[EntryFrames, ...] | None,
         Field(validate_default=True),
         IDENTITY_TERM,
-        Declared(_FRAMES_DESCRIPTION),
+        Declared(_FRAMES_DESCRIPTION, descriptive_name="Frames to write"),
     ] = None
     exclude: Annotated[
         tuple[EntryFrames, ...] | None,
         IDENTITY_TERM,
-        Declared(_EXCLUDE_DESCRIPTION),
+        Declared(_EXCLUDE_DESCRIPTION, descriptive_name="Frames to exclude"),
     ] = None
     exclude_spacing: Annotated[
         int,
         Field(ge=0),
         IDENTITY_TERM,
-        Declared(_EXCLUDE_SPACING_DESCRIPTION, unit="frames"),
+        Declared(
+            _EXCLUDE_SPACING_DESCRIPTION,
+            unit="frames",
+            descriptive_name="Exclusion distance",
+        ),
     ] = 0
-    start_frame: Annotated[int | None, Declared(_START_FRAME_DESCRIPTION)] = None
-    end_frame: Annotated[int | None, Declared(_END_FRAME_DESCRIPTION)] = None
-    candidate_step: Annotated[int, Declared(_CANDIDATE_STEP_DESCRIPTION)] = 1
-    crop: Annotated[tuple[int, int, int, int] | None, Declared(_CROP_DESCRIPTION)] = (
-        None
-    )
-    random_state: Annotated[int, Declared(_RANDOM_STATE_DESCRIPTION)] = 42
+    start_frame: Annotated[
+        int | None, Declared(_START_FRAME_DESCRIPTION, descriptive_name="Start frame")
+    ] = None
+    end_frame: Annotated[
+        int | None, Declared(_END_FRAME_DESCRIPTION, descriptive_name="End frame")
+    ] = None
+    candidate_step: Annotated[
+        int,
+        Declared(
+            _CANDIDATE_STEP_DESCRIPTION,
+            descriptive_name="Step between candidate frames",
+        ),
+    ] = 1
+    crop: Annotated[
+        tuple[int, int, int, int] | None,
+        Declared(_CROP_DESCRIPTION, descriptive_name="Crop rectangle"),
+    ] = None
+    random_state: Annotated[
+        int, Declared(_RANDOM_STATE_DESCRIPTION, descriptive_name="Random seed")
+    ] = 42
     kmeans_resize: Annotated[
-        tuple[int, int], Declared(_KMEANS_RESIZE_DESCRIPTION, unit="px")
+        tuple[int, int],
+        Declared(
+            _KMEANS_RESIZE_DESCRIPTION,
+            unit="px",
+            descriptive_name="Clustering image size",
+        ),
     ] = (64, 64)
-    kmeans_grayscale: Annotated[bool, Declared(_KMEANS_GRAYSCALE_DESCRIPTION)] = True
+    kmeans_grayscale: Annotated[
+        bool,
+        Declared(
+            _KMEANS_GRAYSCALE_DESCRIPTION,
+            descriptive_name="Cluster on grayscale frames",
+        ),
+    ] = True
     kmeans_max_candidates: Annotated[
-        int | None, Declared(_KMEANS_MAX_CANDIDATES_DESCRIPTION)
+        int | None,
+        Declared(
+            _KMEANS_MAX_CANDIDATES_DESCRIPTION,
+            descriptive_name="Maximum number of candidate frames",
+        ),
     ] = 5000
-    kmeans_batch_size: Annotated[int, Declared(_KMEANS_BATCH_SIZE_DESCRIPTION)] = 1024
-    kmeans_max_iter: Annotated[int, Declared(_KMEANS_MAX_ITER_DESCRIPTION)] = 100
-    kmeans_n_init: Annotated[str | int, Declared(_KMEANS_N_INIT_DESCRIPTION)] = "auto"
-    revision: Annotated[int, IDENTITY_TERM, Declared(_REVISION_DESCRIPTION)] = 0
+    kmeans_batch_size: Annotated[
+        int,
+        Declared(
+            _KMEANS_BATCH_SIZE_DESCRIPTION, descriptive_name="Clustering batch size"
+        ),
+    ] = 1024
+    kmeans_max_iter: Annotated[
+        int,
+        Declared(
+            _KMEANS_MAX_ITER_DESCRIPTION, descriptive_name="Maximum k-means iterations"
+        ),
+    ] = 100
+    kmeans_n_init: Annotated[
+        str | int,
+        Declared(
+            _KMEANS_N_INIT_DESCRIPTION,
+            descriptive_name="Number of k-means initializations",
+        ),
+    ] = "auto"
+    revision: Annotated[
+        int,
+        IDENTITY_TERM,
+        Declared(_REVISION_DESCRIPTION, descriptive_name="Revision number"),
+    ] = 0
     parallel_workers: Annotated[
-        int | str | None, HASH_EXCLUDE, Declared(_PARALLEL_WORKERS_DESCRIPTION)
+        int | str | None,
+        HASH_EXCLUDE,
+        Declared(
+            _PARALLEL_WORKERS_DESCRIPTION, descriptive_name="Number of parallel cameras"
+        ),
     ] = "auto"
     parallel_mode: Annotated[
-        ParallelMode, HASH_EXCLUDE, Declared(_PARALLEL_MODE_DESCRIPTION)
+        ParallelMode,
+        HASH_EXCLUDE,
+        Declared(
+            _PARALLEL_MODE_DESCRIPTION, descriptive_name="Parallel execution mode"
+        ),
     ] = "thread"
 
     @field_validator("n_frames", check_fields=False)

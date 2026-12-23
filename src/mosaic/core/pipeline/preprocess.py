@@ -200,19 +200,34 @@ class PreprocessParams(Params):
     under the same identifier.
     """
 
-    steps: Annotated[list[MediaStepSpec], Declared(_STEPS_DESCRIPTION)]
+    steps: Annotated[
+        list[MediaStepSpec],
+        Declared(_STEPS_DESCRIPTION, descriptive_name="Processing steps"),
+    ]
     # The shape of a run identifier is not checked here, because a recipe validates
     # its steps with a placeholder that stands for a reference to another step.
-    media: Annotated[str, Declared(_MEDIA_DESCRIPTION)] = ""
+    media: Annotated[
+        str, Declared(_MEDIA_DESCRIPTION, descriptive_name="Preprocessed video to read")
+    ] = ""
     fps: Annotated[
         float | None,
         Field(gt=0.0, allow_inf_nan=False),
-        Declared(_FPS_DESCRIPTION, unit="fps"),
+        Declared(_FPS_DESCRIPTION, unit="fps", descriptive_name="Frame rate"),
     ] = None
-    codec: Annotated[VariantCodec, Declared(_CODEC_DESCRIPTION)] = "av1"
-    quality: Annotated[int | None, Field(ge=0), Declared(_QUALITY_DESCRIPTION)] = None
+    codec: Annotated[
+        VariantCodec, Declared(_CODEC_DESCRIPTION, descriptive_name="Video codec")
+    ] = "av1"
+    quality: Annotated[
+        int | None,
+        Field(ge=0),
+        Declared(_QUALITY_DESCRIPTION, descriptive_name="Compression level (CRF)"),
+    ] = None
     allow_hardware: Annotated[
-        bool, HASH_EXCLUDE, Declared(_ALLOW_HARDWARE_DESCRIPTION)
+        bool,
+        HASH_EXCLUDE,
+        Declared(
+            _ALLOW_HARDWARE_DESCRIPTION, descriptive_name="Allow hardware encoding"
+        ),
     ] = False
 
     @model_validator(mode="after")

@@ -267,7 +267,7 @@ published beside it. Listing a field here keeps the prose and drops the rest."""
 
 DESCRIPTIVE_NAME_KEY = "x-mosaic-descriptive-name"
 
-MISSING_LABEL_CEILING = 483
+MISSING_LABEL_CEILING = 0
 """Only ever lowered. The (model, field) pairs of ``DECLARED_MODELS`` that
 publish no descriptive name. A label on a base class counts for every subclass
 that inherits it."""
@@ -284,14 +284,20 @@ NAMES_WITH_SEVERAL_LABELS: dict[str, str] = {
     "categories": "Values of a data column in the aggregates, scoring categories in a labels source.",
     "columns": "Derive-columns defines the columns it creates; every other model names existing ones.",
     "head": "A body part, a behavior of a multi-head classifier, a pose model's head or a network, by model.",
+    "heads": "A list of published behavior heads in HiDRA, the layout of the outputs in the classifier.",
+    "imgsz": "The size given to the network, or a value that infer-localizer only records.",
+    "interpolation": "Resampling of a rotated image in the crops, filling of missing positions elsewhere.",
+    "k": "Neighbors that place a new point in t-SNE, clusters in k-means.",
     "keypoints": "A mapping between two keypoint lists in the keypoint map, a selection of keypoints elsewhere.",
     "kind": "The format of a file, the type of a shape or the kind of labels, by model.",
     "method": "Each model chooses the method of a different computation.",
     "mode": "How columns combine, what kind of prediction is scored, or what table is written, by model.",
     "model": "A trained model to use, the start of a training, or a tracker's source of appearance.",
     "pose": "One pose of an annotation set in two operations, the keypoint columns of a table elsewhere.",
+    "pose_head_index": "The head in pair-facing, the keypoint used as the position in pair-interaction-filter.",
     "radius": "The radius of a labeled point in one model, of a neighborhood of individuals in the other.",
     "source": "How body length is measured in body-length, a fixed tag of the source elsewhere.",
+    "steps": "A list of image and frame operations in preprocess, how long training runs in the classifiers.",
     "strategy": "How templates are selected in one place, how several classes are fitted in the other.",
     "target": "The software a dataset is written for in one model, the use of a video in the other.",
     "threshold": "Applies to keypoint confidence, to a behavior probability or to any column value, by model.",

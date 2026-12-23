@@ -211,7 +211,10 @@ class SleapParams(TrackerOpParams, MediaInputParams):
     # model: one external model directory, or two for top-down (centroid, then
     # centered-instance). Part of the run_id identity -- via a content digest of
     # the weights, never the paths themselves.
-    model_paths: Annotated[list[str], Declared(_MODEL_PATHS_DESCRIPTION)]
+    model_paths: Annotated[
+        list[str],
+        Declared(_MODEL_PATHS_DESCRIPTION, descriptive_name="Trained models to use"),
+    ]
     # tracking (part of the run_id identity). Named for the sleap-nn options
     # they are sent as, and every one is sent with `-t`, because `predict`
     # resolves an unset candidates method, features and scoring method from the
@@ -219,51 +222,108 @@ class SleapParams(TrackerOpParams, MediaInputParams):
     # OKS, hungarian matching and a five-frame window. A track cap resolves to
     # `local_queues` under `predict`, so an unset `candidates_method` resolves
     # to `local_queues` beside `max_tracks` and to `fixed_window` otherwise.
-    tracking: Annotated[bool, Declared(_TRACKING_DESCRIPTION)] = True
-    use_flow: Annotated[bool, Declared(_USE_FLOW_DESCRIPTION)] = False
+    tracking: Annotated[
+        bool,
+        Declared(
+            _TRACKING_DESCRIPTION, descriptive_name="Track identities across frames"
+        ),
+    ] = True
+    use_flow: Annotated[
+        bool,
+        Declared(_USE_FLOW_DESCRIPTION, descriptive_name="Shift poses by optical flow"),
+    ] = False
     candidates_method: Annotated[
-        SleapCandidatesMethod | None, Declared(_CANDIDATES_METHOD_DESCRIPTION)
+        SleapCandidatesMethod | None,
+        Declared(
+            _CANDIDATES_METHOD_DESCRIPTION,
+            descriptive_name="Source of match candidates",
+        ),
     ] = None
-    features: Annotated[SleapFeatures, Declared(_FEATURES_DESCRIPTION)] = "keypoints"
+    features: Annotated[
+        SleapFeatures,
+        Declared(
+            _FEATURES_DESCRIPTION, descriptive_name="Features compared for matching"
+        ),
+    ] = "keypoints"
     scoring_method: Annotated[
-        SleapScoringMethod, Declared(_SCORING_METHOD_DESCRIPTION)
+        SleapScoringMethod,
+        Declared(_SCORING_METHOD_DESCRIPTION, descriptive_name="Match scoring method"),
     ] = "oks"
     track_matching_method: Annotated[
-        SleapMatchingMethod, Declared(_TRACK_MATCHING_METHOD_DESCRIPTION)
+        SleapMatchingMethod,
+        Declared(
+            _TRACK_MATCHING_METHOD_DESCRIPTION,
+            descriptive_name="Track assignment method",
+        ),
     ] = "hungarian"
     # No unit: it counts frames under fixed_window and instances per track
     # under local_queues.
     tracking_window_size: Annotated[
-        int, Declared(_TRACKING_WINDOW_SIZE_DESCRIPTION)
+        int,
+        Declared(
+            _TRACKING_WINDOW_SIZE_DESCRIPTION, descriptive_name="Tracking window size"
+        ),
     ] = 5
-    max_tracks: Annotated[int | None, Declared(_MAX_TRACKS_DESCRIPTION)] = None
-    max_instances: Annotated[int | None, Declared(_MAX_INSTANCES_DESCRIPTION)] = None
-    peak_threshold: Annotated[float, Declared(_PEAK_THRESHOLD_DESCRIPTION)] = 0.2
-    input_scale: Annotated[
-        float | None, Field(gt=0), Declared(_INPUT_SCALE_DESCRIPTION)
+    max_tracks: Annotated[
+        int | None,
+        Declared(_MAX_TRACKS_DESCRIPTION, descriptive_name="Maximum number of tracks"),
     ] = None
-    runtime: Annotated[SleapRuntime, Declared(_RUNTIME_DESCRIPTION)] = "checkpoint"
-    precision: Annotated[SleapPrecision, Declared(_PRECISION_DESCRIPTION)] = "fp32"
+    max_instances: Annotated[
+        int | None,
+        Declared(
+            _MAX_INSTANCES_DESCRIPTION, descriptive_name="Maximum instances per frame"
+        ),
+    ] = None
+    peak_threshold: Annotated[
+        float,
+        Declared(
+            _PEAK_THRESHOLD_DESCRIPTION, descriptive_name="Minimum peak confidence"
+        ),
+    ] = 0.2
+    input_scale: Annotated[
+        float | None,
+        Field(gt=0),
+        Declared(_INPUT_SCALE_DESCRIPTION, descriptive_name="Image resize factor"),
+    ] = None
+    runtime: Annotated[
+        SleapRuntime, Declared(_RUNTIME_DESCRIPTION, descriptive_name="Model runtime")
+    ] = "checkpoint"
+    precision: Annotated[
+        SleapPrecision,
+        Declared(_PRECISION_DESCRIPTION, descriptive_name="Numerical precision"),
+    ] = "fp32"
     analysis_range: Annotated[
-        tuple[int, int] | None, Declared(_ANALYSIS_RANGE_DESCRIPTION)
+        tuple[int, int] | None,
+        Declared(
+            _ANALYSIS_RANGE_DESCRIPTION, descriptive_name="Frame range to analyze"
+        ),
     ] = None
     # JsonValue rather than object, so an unrepresentable value is rejected at
     # params construction (where pydantic names the field) instead of deep inside
     # hash_params. Every representable value still validates and none changes the
     # digest.
     sleap_extra_settings: Annotated[
-        dict[str, JsonValue] | None, Declared(_SLEAP_EXTRA_SETTINGS_DESCRIPTION)
+        dict[str, JsonValue] | None,
+        Declared(
+            _SLEAP_EXTRA_SETTINGS_DESCRIPTION, descriptive_name="Extra SLEAP settings"
+        ),
     ] = None
     # execution knobs -- throughput/environment only, excluded from the run_id.
-    batch_size: Annotated[int, HASH_EXCLUDE, Declared(_BATCH_SIZE_DESCRIPTION)] = (
-        SLEAP_DEFAULT_BATCH_SIZE
-    )
+    batch_size: Annotated[
+        int,
+        HASH_EXCLUDE,
+        Declared(_BATCH_SIZE_DESCRIPTION, descriptive_name="Batch size"),
+    ] = SLEAP_DEFAULT_BATCH_SIZE
     # cpu / cuda / mps / a CUDA index / None (auto). Where it ran, not what it
     # produced.
     device: Annotated[
         str | None,
         HASH_EXCLUDE,
-        Declared(_DEVICE_DESCRIPTION, examples=["cpu", "cuda", "mps", "auto", "0"]),
+        Declared(
+            _DEVICE_DESCRIPTION,
+            examples=["cpu", "cuda", "mps", "auto", "0"],
+            descriptive_name="Compute device",
+        ),
     ] = None
 
     @field_validator("device", check_fields=False)

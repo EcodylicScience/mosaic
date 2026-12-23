@@ -508,68 +508,139 @@ class LightningActionFeature(FitReporting):
 
     class Params(GlobalModelParams[LightningActionModelArtifact, LabeledTemplatesRef]):
         templates: Annotated[
-            LabeledTemplatesRef | None, Declared(_TEMPLATES_DESCRIPTION)
+            LabeledTemplatesRef | None,
+            Declared(_TEMPLATES_DESCRIPTION, descriptive_name="Templates to fit on"),
         ] = None
         model: Annotated[
-            LightningActionModelArtifact | None, Declared(_MODEL_DESCRIPTION)
+            LightningActionModelArtifact | None,
+            Declared(_MODEL_DESCRIPTION, descriptive_name="Trained model to use"),
         ] = Field(default_factory=LightningActionModelArtifact)
         labels: Annotated[
-            GroundTruthLabelsSource | None, Declared(_LABELS_DESCRIPTION)
+            GroundTruthLabelsSource | None,
+            Declared(_LABELS_DESCRIPTION, descriptive_name="Labels to use"),
         ] = None
         # --- Network architecture ---
         head: Annotated[
-            Literal["temporalmlp", "rnn", "dtcn"], Declared(_HEAD_DESCRIPTION)
+            Literal["temporalmlp", "rnn", "dtcn"],
+            Declared(_HEAD_DESCRIPTION, descriptive_name="Network architecture"),
         ] = "dtcn"
         num_hid_units: Annotated[
-            int, Field(ge=1), Declared(_NUM_HID_UNITS_DESCRIPTION)
+            int,
+            Field(ge=1),
+            Declared(
+                _NUM_HID_UNITS_DESCRIPTION, descriptive_name="Number of hidden units"
+            ),
         ] = 64
-        rnn_type: Annotated[Literal["lstm", "gru"], Declared(_RNN_TYPE_DESCRIPTION)] = (
-            "lstm"
-        )
-        bidirectional: Annotated[bool, Declared(_BIDIRECTIONAL_DESCRIPTION)] = False
-        num_layers: Annotated[int, Field(ge=1), Declared(_NUM_LAYERS_DESCRIPTION)] = 2
+        rnn_type: Annotated[
+            Literal["lstm", "gru"],
+            Declared(_RNN_TYPE_DESCRIPTION, descriptive_name="Recurrent cell type"),
+        ] = "lstm"
+        bidirectional: Annotated[
+            bool,
+            Declared(
+                _BIDIRECTIONAL_DESCRIPTION, descriptive_name="Read in both directions"
+            ),
+        ] = False
+        num_layers: Annotated[
+            int,
+            Field(ge=1),
+            Declared(_NUM_LAYERS_DESCRIPTION, descriptive_name="Number of layers"),
+        ] = 2
         num_lags: Annotated[
-            int, Field(ge=1), Declared(_NUM_LAGS_DESCRIPTION, unit="frames")
+            int,
+            Field(ge=1),
+            Declared(
+                _NUM_LAGS_DESCRIPTION,
+                unit="frames",
+                descriptive_name="Number of temporal lags",
+            ),
         ] = 4
         activation: Annotated[
             str,
             Declared(
                 _ACTIVATION_DESCRIPTION,
                 examples=["relu", "lrelu", "sigmoid", "tanh", "linear"],
+                descriptive_name="Activation function",
             ),
         ] = "lrelu"
         dropout_rate: Annotated[
-            float, Field(ge=0, le=1), Declared(_DROPOUT_RATE_DESCRIPTION)
+            float,
+            Field(ge=0, le=1),
+            Declared(_DROPOUT_RATE_DESCRIPTION, descriptive_name="Dropout rate"),
         ] = 0.1
         # --- Training ---
         sequence_length: Annotated[
-            int, Field(ge=10), Declared(_SEQUENCE_LENGTH_DESCRIPTION, unit="frames")
+            int,
+            Field(ge=10),
+            Declared(
+                _SEQUENCE_LENGTH_DESCRIPTION,
+                unit="frames",
+                descriptive_name="Training window length",
+            ),
         ] = 500
         num_epochs: Annotated[
-            int, Field(ge=1), Declared(_NUM_EPOCHS_DESCRIPTION, unit="epochs")
+            int,
+            Field(ge=1),
+            Declared(
+                _NUM_EPOCHS_DESCRIPTION,
+                unit="epochs",
+                descriptive_name="Training length",
+            ),
         ] = 200
-        batch_size: Annotated[int, Field(ge=1), Declared(_BATCH_SIZE_DESCRIPTION)] = 32
+        batch_size: Annotated[
+            int,
+            Field(ge=1),
+            Declared(_BATCH_SIZE_DESCRIPTION, descriptive_name="Batch size"),
+        ] = 32
         learning_rate: Annotated[
-            float, Field(gt=0), Declared(_LEARNING_RATE_DESCRIPTION)
+            float,
+            Field(gt=0),
+            Declared(_LEARNING_RATE_DESCRIPTION, descriptive_name="Learning rate"),
         ] = 1e-3
         weight_decay: Annotated[
-            float, Field(ge=0), Declared(_WEIGHT_DECAY_DESCRIPTION)
+            float,
+            Field(ge=0),
+            Declared(_WEIGHT_DECAY_DESCRIPTION, descriptive_name="Weight decay"),
         ] = 0.0
         optimizer: Annotated[
-            Literal["Adam", "AdamW"], Declared(_OPTIMIZER_DESCRIPTION)
+            Literal["Adam", "AdamW"],
+            Declared(_OPTIMIZER_DESCRIPTION, descriptive_name="Training optimizer"),
         ] = "Adam"
-        weight_classes: Annotated[bool, Declared(_WEIGHT_CLASSES_DESCRIPTION)] = True
+        weight_classes: Annotated[
+            bool,
+            Declared(
+                _WEIGHT_CLASSES_DESCRIPTION, descriptive_name="Balance classes in loss"
+            ),
+        ] = True
         device: Annotated[
-            str, Declared(_DEVICE_DESCRIPTION, examples=["cpu", "gpu"])
+            str,
+            Declared(
+                _DEVICE_DESCRIPTION,
+                examples=["cpu", "gpu"],
+                descriptive_name="Compute device",
+            ),
         ] = "gpu"
-        random_state: Annotated[int, Declared(_RANDOM_STATE_DESCRIPTION)] = 42
+        random_state: Annotated[
+            int, Declared(_RANDOM_STATE_DESCRIPTION, descriptive_name="Random seed")
+        ] = 42
         # HASH_EXCLUDE: how batches are loaded changes the speed, not the model.
         num_workers: Annotated[
-            int, Field(ge=1), HASH_EXCLUDE, Declared(_NUM_WORKERS_DESCRIPTION)
+            int,
+            Field(ge=1),
+            HASH_EXCLUDE,
+            Declared(
+                _NUM_WORKERS_DESCRIPTION,
+                descriptive_name="Number of data loading processes",
+            ),
         ] = 1
         # --- Cross-validation ---
         cv_folds: Annotated[
-            int | None, Field(ge=2), Declared(_CV_FOLDS_DESCRIPTION)
+            int | None,
+            Field(ge=2),
+            Declared(
+                _CV_FOLDS_DESCRIPTION,
+                descriptive_name="Number of cross-validation folds",
+            ),
         ] = None
         cv_seed: CvSeed = 0
         cv_unit: CvUnit = "sequence"
@@ -579,7 +650,9 @@ class LightningActionFeature(FitReporting):
         cv_continuous_groups: CvContinuousGroups = ()
         # --- Inference ---
         decision_threshold: DecisionThreshold = None
-        default_class: Annotated[int, Declared(_DEFAULT_CLASS_DESCRIPTION)]
+        default_class: Annotated[
+            int, Declared(_DEFAULT_CLASS_DESCRIPTION, descriptive_name="Fallback class")
+        ]
 
         @model_validator(mode="after")
         def _labels_belong_to_a_fit(self) -> Self:

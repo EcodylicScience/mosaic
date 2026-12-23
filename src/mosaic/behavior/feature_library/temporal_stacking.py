@@ -283,40 +283,76 @@ class TemporalStackingFeature:
         pass
 
     class Params(Params):
-        half: Annotated[int, Declared(_HALF_DESCRIPTION, unit="frames")] = Field(
-            default=60, ge=0
-        )
-        skip: Annotated[int, Declared(_SKIP_DESCRIPTION, unit="frames")] = Field(
-            default=5, ge=1
-        )
+        half: Annotated[
+            int,
+            Declared(
+                _HALF_DESCRIPTION,
+                unit="frames",
+                descriptive_name="Half-width of window",
+            ),
+        ] = Field(default=60, ge=0)
+        skip: Annotated[
+            int,
+            Declared(
+                _SKIP_DESCRIPTION,
+                unit="frames",
+                descriptive_name="Step between time offsets",
+            ),
+        ] = Field(default=5, ge=1)
         use_temporal_stack: Annotated[
-            bool, Declared(_USE_TEMPORAL_STACK_DESCRIPTION)
+            bool,
+            Declared(
+                _USE_TEMPORAL_STACK_DESCRIPTION,
+                descriptive_name="Stack columns over time",
+            ),
         ] = True
         sigma_stack: Annotated[
-            float, Declared(_SIGMA_STACK_DESCRIPTION, unit="frames")
+            float,
+            Declared(
+                _SIGMA_STACK_DESCRIPTION,
+                unit="frames",
+                descriptive_name="Smoothing standard deviation",
+            ),
         ] = 30.0
-        add_pool: Annotated[bool, Declared(_ADD_POOL_DESCRIPTION)] = True
+        add_pool: Annotated[
+            bool,
+            Declared(_ADD_POOL_DESCRIPTION, descriptive_name="Add pooled statistics"),
+        ] = True
         pool_stats: Annotated[
             tuple[str, ...],
             Declared(
                 _POOL_STATS_DESCRIPTION,
                 examples=[("mean",), ("mean", "std", "variance")],
+                descriptive_name="Pooled statistics to compute",
             ),
         ] = ("mean",)
         sigma_pool: Annotated[
-            float, Declared(_SIGMA_POOL_DESCRIPTION, unit="frames")
+            float,
+            Declared(
+                _SIGMA_POOL_DESCRIPTION,
+                unit="frames",
+                descriptive_name="Pooling window standard deviation",
+            ),
         ] = 30.0
-        fps: Annotated[float | None, Declared(_FPS_DESCRIPTION, unit="fps")] = Field(
-            default=None, gt=0
-        )
-        win_sec: Annotated[float, Declared(_WIN_SEC_DESCRIPTION, unit="s")] = Field(
-            default=0.5, gt=0
-        )
-        pair_filter: Annotated[NNResult | None, Declared(PAIR_FILTER_DESCRIPTION)] = (
-            None
-        )
+        fps: Annotated[
+            float | None,
+            Declared(_FPS_DESCRIPTION, unit="fps", descriptive_name="Frame rate"),
+        ] = Field(default=None, gt=0)
+        win_sec: Annotated[
+            float,
+            Declared(
+                _WIN_SEC_DESCRIPTION, unit="s", descriptive_name="Pooling window width"
+            ),
+        ] = Field(default=0.5, gt=0)
+        pair_filter: Annotated[
+            NNResult | None,
+            Declared(
+                PAIR_FILTER_DESCRIPTION, descriptive_name="Nearest-neighbor pair filter"
+            ),
+        ] = None
         columns: Annotated[
-            PayloadColumnNames | None, Declared(PAYLOAD_COLUMNS_DESCRIPTION)
+            PayloadColumnNames | None,
+            Declared(PAYLOAD_COLUMNS_DESCRIPTION, descriptive_name="Columns to use"),
         ] = None
 
         @model_validator(mode="before")
