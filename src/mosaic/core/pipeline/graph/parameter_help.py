@@ -116,6 +116,17 @@ def read_help_cards(name: str | None = None) -> HelpCards:
     return HelpCards(cards=tuple(map(_joined, cards)))
 
 
+def help_cards_of(step_type: str) -> dict[str, str]:
+    """Each parameter path of *step_type* that a card covers, and the card's name."""
+    prefix = f"{step_type}."
+    return {
+        target.removeprefix(prefix): card.name
+        for card in load_help_cards()
+        for target in card.applies_to
+        if target.startswith(prefix)
+    }
+
+
 def _matching(name: str, cards: tuple[HelpCard, ...]) -> tuple[HelpCard, ...]:
     """The cards that *name* names as a card, a parameter or a step type."""
     # A card's name that is also a parameter is a card of that parameter, so the

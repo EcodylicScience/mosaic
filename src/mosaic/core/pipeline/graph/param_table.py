@@ -383,6 +383,7 @@ def param_fields(
 def param_rows(
     schema: Mapping[str, JsonValue],
     reference_fields: Mapping[str, ReferenceKind] | None = None,
+    help_cards: Mapping[str, str] | None = None,
 ) -> tuple[ParamRow, ...]:
     """One row per params field of *schema*, nested models as dotted paths.
 
@@ -398,6 +399,7 @@ def param_rows(
         reference_fields: The top-level fields that accept a step reference.
             A ``result`` field is typed as the reference a recipe writes and is
             not expanded. An ``identifier`` field keeps its own type.
+        help_cards: The name of the help card of each path that has one.
 
     Returns:
         The rows, in declaration order, each nested row after its parent.
@@ -405,6 +407,7 @@ def param_rows(
     from .wire import ParamRow
 
     references = reference_fields or {}
+    cards = help_cards or {}
     nested = schema.get("$defs")
     defs: dict[str, Mapping[str, JsonValue]] = {
         name: spec
@@ -414,40 +417,25 @@ def param_rows(
     models = {name: spec for name, spec in defs.items() if is_model(spec)}
     aliases = {name: spec for name, spec in defs.items() if not is_model(spec)}
     rows: list[ParamRow] = []
-
-    def walk(model: Mapping[str, JsonValue], prefix: str, depth: int) -> None:
-        properties = model.get("properties")
-        if not isinstance(properties, dict):
-            return
-        required = _required_names(model)
-        for name, raw in properties.items():
-            spec: Mapping[str, JsonValue] = raw if isinstance(raw, dict) else {}
-            if "x-mosaic-unwired" in spec:
-                continue
-            path = f"{prefix}{name}"
-            is_result = depth == 1 and references.get(name) == "result"
-            rows.append(
-                ParamRow(
-                    path=path,
-                    descriptive_name=str(
-                        spec.get("x-mosaic-descriptive-name", "") or ""
-                    ),
-                    type=(
-                        _result_type(spec, models)
-                        if is_result
-                        else type_text(spec, aliases)
-                    ),
-                    required=name in required,
-                    constructed=name not in required and "default" not in spec,
-                    default=spec.get("default"),
-                    constraints=constraints_text(spec),
-                    description=description_text(spec),
-                    reference="result" if is_result else None,
-                )
+    for field in param_fields(schema, references):
+        spec = field.spec
+        is_result = references.get(field.path) == "result"
+        rows.append(
+            ParamRow(
+                path=field.path,
+                descriptive_name=str(spec.get("x-mosaic-descriptive-name", "") or ""),
+                type=(
+                    _result_type(spec, models)
+                    if is_result
+                    else type_text(spec, aliases)
+                ),
+                required=field.required,
+                constructed=not field.required and "default" not in spec,
+                default=spec.get("default"),
+                constraints=constraints_text(spec),
+                description=description_text(spec),
+                reference="result" if is_result else None,
+                help_card=cards.get(field.path, ""),
             )
-            inner = None if is_result else _nested_model(spec, models)
-            if inner is not None and depth < MAX_PARAM_DEPTH:
-                walk(inner, f"{path}.", depth + 1)
-
-    walk(schema, "", 1)
+        )
     return tuple(rows)

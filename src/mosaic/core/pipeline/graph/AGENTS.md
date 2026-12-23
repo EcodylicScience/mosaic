@@ -969,16 +969,16 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
 - `step_type_detail` extends an index row with one `ParamRow` per wired params
   field, nested models as dotted paths, and gives the compacted schema only under
   `detail="schema"`. Unwired fields stay in that schema and on the reference pages.
-  A row carries its field's descriptive name, read off the schema key, and leaves it
-  out of a dump when there is none. The CLI and the MCP print the detail, and
-  mosaic-api reads `CatalogEntry` and `EditorCatalog`, which `step_type_detail` leaves
-  unchanged (`test_pipeline_step_type_detail.py`).
+  A row carries its field's descriptive name, read off the schema key, and in
+  `help_card` the help card that covers it (`help_cards_of`, `parameter_help.py`), and
+  leaves either out of a dump when there is none. The CLI and the MCP print the detail,
+  and mosaic-api reads `CatalogEntry` and `EditorCatalog`, which `step_type_detail`
+  leaves unchanged (`test_pipeline_step_type_detail.py`).
 - `read_help_cards` (`parameter_help.py`) joins each help card of
   `mosaic.core.help_cards` to the unit, default and `required` of its parameters,
-  read from the params schema through `param_fields`, which lists the same paths
-  as `param_rows`. A change to the rows one gives is made to both
-  (`test_pipeline_parameter_help.py`, which also checks that every card names
-  parameters of the catalog and records the default of each).
+  read from the params schema through `param_fields`, the walk that `param_rows`
+  builds its rows from. `test_pipeline_parameter_help.py` checks that every card
+  names parameters of the catalog and records the default of each.
 - `param_table.py` reads rows off a JSON Schema with the standard library only,
   because `agent/mcp/spec.py` imports its schema walker. The docs generator
   renders its parameter tables with the same helpers and Markdown markup, so a

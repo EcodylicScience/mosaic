@@ -2066,7 +2066,10 @@ TOOLS: Final[tuple[ToolSpec, ...]] = (
             "and any license restriction. names (up to "
             f"{MAX_DESCRIBED_STEP_TYPES}) returns each "
             "one's params as a flat table: dotted paths for nested fields, "
-            "type, default, constraints and meaning. A field marked reference "
+            "type, default, constraints and meaning. A param with help_card has "
+            "advice on choosing its value: read mosaic://help/<help_card>, or run "
+            "mosaic features help <help_card>, before you propose one. "
+            "A field marked reference "
             '\'result\' takes {"step": "<id>"} naming another step, with an '
             'optional pattern. Any string field may take {"step": "<id>"}, '
             "which substitutes that step's run or model id. detail 'schema' "

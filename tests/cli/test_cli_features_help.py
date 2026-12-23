@@ -163,3 +163,23 @@ def test_a_name_close_to_nothing_points_to_the_list(as_json: bool) -> None:
         envelope = ErrorEnvelope.model_validate_json(result.stdout)
         assert envelope.message in result.stderr
         assert envelope.message.endswith("lists all cards.")
+
+
+_DESCRIBED_COLUMNS = ["path", "type", "default", "constraints", "description"]
+
+
+@pytest.mark.parametrize(
+    ("step_type", "columns"),
+    [
+        ("ffgroups", [*_DESCRIBED_COLUMNS[:-1], "help_card", "description"]),
+        ("heading", _DESCRIBED_COLUMNS),
+    ],
+)
+def test_a_params_table_has_a_help_card_column_where_a_param_has_one(
+    step_type: str, columns: list[str]
+) -> None:
+    lines = invoke_ok(["features", "describe", step_type]).stdout.splitlines()
+
+    (header,) = [line for line in lines if line.startswith("path\t")]
+
+    assert header.split("\t") == columns

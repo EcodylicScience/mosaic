@@ -21,6 +21,10 @@ moves.
   `{"cards": [...]}`.
 - Added: the MCP resource `mosaic://help/{name}`, the same document.
 - Added: the reference page "Help cards".
+- Added: a param row of `describe_step_types` and of
+  `mosaic features describe --json` names its card in `help_card`. A row without a
+  card has no such key. The parameter table of `mosaic features describe` and
+  `mosaic pipeline catalog <name>` has a `help_card` column when a param has a card.
 - Fixed: `ffgroups.distance_cutoff` no longer declares the unit `px`, and its
   description says that it is in position units. The feature uses the unit of the
   tracks.

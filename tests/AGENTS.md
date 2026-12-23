@@ -87,16 +87,14 @@ CONTRIBUTING.md gives the conditions of `test_suite_layout.py` and
   object other than the one its table names.
 - `test_core_params_is_a_leaf.py`: `core.entry`, `core.individuals` or
   `core.strict_model` importing mosaic, `core.params` beyond `strict_model`,
-  `core.help_cards` beyond pydantic, yaml, the standard library and
-  `strict_model`, or
-  `import mosaic.core.help_cards` loading numpy or pandas, or
-  `core.regions` beyond pydantic, the standard library, `params` and
-  `strict_model`, `core.region_geometry` beyond numpy, the standard library and
-  `regions`, `mosaic.entry_points` or `core.length_columns` importing anything
-  but the standard library, `agent/mcp/spec.py` importing
-  `core.region_geometry`, `core/expressions.py` importing anything outside the
-  standard library at module scope, or `import mosaic.core.expressions` loading
-  numpy.
+  `core.regions` beyond pydantic, the standard library, `params` and `strict_model`,
+  `core.region_geometry` beyond numpy, the standard library and `regions`,
+  `mosaic.entry_points` or `core.length_columns` importing anything but the standard
+  library, `agent/mcp/spec.py` importing `core.region_geometry`, `core/expressions.py`
+  importing anything outside the standard library at module scope,
+  `import mosaic.core.expressions` loading numpy, or `core.help_cards` importing anything
+  beyond pydantic, yaml, the standard library and `strict_model`, or loading numpy or
+  pandas.
 - `test_identity_terms.py`: a payload function reading a `HASH_EXCLUDE` field, an
   `IDENTITY_TERM` field that no payload function reads.
 - `test_params_declaration.py`: a parameter field without a description

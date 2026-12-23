@@ -90,6 +90,8 @@ def render_step_type_detail(detail: StepTypeDetail) -> None:
         columns = ["path", "type", "default", "constraints", "description"]
         if any(row.descriptive_name for row in detail.params):
             columns.insert(1, "name")
+        if any(row.help_card for row in detail.params):
+            columns.insert(columns.index("description"), "help_card")
         render_table(
             [
                 {
@@ -104,6 +106,7 @@ def render_step_type_detail(detail: StepTypeDetail) -> None:
                         else json.dumps(row.default)
                     ),
                     "constraints": row.constraints,
+                    "help_card": row.help_card,
                     "description": row.description,
                 }
                 for row in detail.params

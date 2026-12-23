@@ -4,7 +4,8 @@
 resource class, whether its output depends on its scope, and one row per params
 field. Nested models read as dotted paths, and a field that takes a run reference
 is typed as a recipe writes one. ``detail="schema"`` adds the params JSON Schema
-without titles or class docstrings.
+without titles or class docstrings. A row whose parameter has a help card names
+the card.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ import pytest
 from pydantic import BaseModel, Field
 
 from mosaic.behavior.feature_library import FEATURES
+from mosaic.core.help_cards import load_help_cards
 from mosaic.core.json_value import JsonValue
 from mosaic.core.params import Declared, DeclaredModel, Params
 from mosaic.core.pipeline.graph import (
@@ -27,17 +29,22 @@ from mosaic.core.pipeline.graph import (
     catalog_index,
     compact_params_schema,
     declaration_catalog,
+    editor_catalog,
     param_rows,
+    read_help_cards,
     step_type_detail,
 )
 from mosaic.core.pipeline.graph.resolve import (
     builtin_declaration_catalog,
     builtin_editor_catalog,
 )
+from mosaic.core.pipeline.definitions.scope import definition_scope
 from mosaic.core.pipeline.graph.param_table import description_text
+from mosaic.core.pipeline.graph.parameter_help import help_cards_of
 from mosaic.core.pipeline.types.feature import DependencyLookup, InputStream
 from mosaic.core.pipeline.feature_levels import EmitsLevel
 from mosaic.core.pipeline.types.inputs import InputsLike
+from tests.helpers import MINIMAL_NAME, MINIMAL_SOURCE, defined_dataset
 
 
 def _keys_outside_property_maps(value: JsonValue) -> set[str]:
@@ -325,3 +332,54 @@ def test_the_reference_text_of_an_unwired_field_keeps_its_note() -> None:
 def test_an_unknown_name_is_not_found() -> None:
     with pytest.raises(StepTypeNotFound):
         _ = step_type_detail("no-such-step-type")
+
+
+def test_the_rows_with_a_help_card_are_the_cards_targets() -> None:
+    pointed = {
+        f"{entry.name}.{row.path}": row.help_card
+        for entry in editor_catalog().entries
+        for row in step_type_detail(entry.name).params
+        if row.help_card
+    }
+
+    assert pointed == {
+        target: card.name for card in load_help_cards() for target in card.applies_to
+    }
+    for name in set(pointed.values()):
+        assert [card.name for card in read_help_cards(name).cards] == [name]
+
+
+def test_a_row_without_a_card_dumps_no_help_card_key() -> None:
+    rows = {row.path: row for row in step_type_detail("ffgroups").params}
+
+    assert "help_card" not in rows["window_size"].model_dump()
+    dumped = rows["distance_cutoff"].model_dump()
+    assert dumped["help_card"] == "ffgroups.distance_cutoff"
+
+
+_INHERITING_SOURCE = MINIMAL_SOURCE.replace(
+    "from mosaic.core.params import Params as ParamsBase\n",
+    "from mosaic.behavior.feature_library.ffgroups import FFGroups\n",
+).replace("class Params(ParamsBase):", "class Params(FFGroups.Params):")
+"""A definition whose params inherit a covered parameter of ``ffgroups``."""
+
+
+def test_a_definition_that_inherits_a_covered_param_names_no_card(
+    tmp_path: Path,
+) -> None:
+    dataset = defined_dataset(tmp_path, {MINIMAL_NAME: _INHERITING_SOURCE})
+
+    with definition_scope(dataset, load=False):
+        detail = step_type_detail(f"def:{MINIMAL_NAME}")
+
+    rows = {row.path: row for row in detail.params}
+    assert "distance_cutoff" in rows
+    assert not [row.path for row in rows.values() if row.help_card]
+
+
+def test_a_definition_gets_no_card_of_the_step_type_it_is_named_after() -> None:
+    assert help_cards_of("def:ffgroups") == {}
+    assert help_cards_of("ffgroups") == {
+        "distance_cutoff": "ffgroups.distance_cutoff",
+        "min_event_duration": "ffgroups.min_event_duration",
+    }

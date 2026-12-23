@@ -402,7 +402,8 @@ A table's resource is
 `mosaic://dataset/{id}/artifacts/feature/{name}/{run_id}/tables/{table}`, with `?limit`
 for the rows to return. A help card's resource is `mosaic://help/{name}`, where
 `{name}` is a card, a parameter or a step type, and it holds what
-`mosaic features help <name> --json` prints. The guide resource is the same text as `mosaic agent guide` and
+`mosaic features help <name> --json` prints. In `describe_step_types`, a param that
+has a card names it in `help_card`. The guide resource is the same text as `mosaic agent guide` and
 the installed `SKILL.md`, so an agent reads it once.
 
 ### Result sizes

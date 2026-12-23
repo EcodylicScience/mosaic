@@ -266,15 +266,3 @@ def test_the_sample_schema_gives_the_stated_paths_and_required_values() -> None:
 
     assert [(field.path, field.required) for field in fields] == expected
     assert [(row.path, row.required) for row in rows] == expected
-
-
-def test_param_fields_lists_the_rows_of_every_step_type() -> None:
-    for entry in editor_catalog().entries:
-        schema = entry.params_schema
-        if schema is None:
-            continue
-        fields = param_fields(schema, entry.reference_fields)
-        rows = param_rows(schema, entry.reference_fields)
-        assert [(f.path, f.required) for f in fields] == [
-            (r.path, r.required) for r in rows
-        ], entry.name

@@ -345,6 +345,15 @@ def test_a_preview_points_to_the_report_for_pooled_scores() -> None:
     assert "/report" in spec.description
 
 
+def test_the_step_type_description_says_how_to_read_a_help_card() -> None:
+    spec = tool_spec("describe_step_types")
+    assert spec is not None
+
+    assert "help_card" in spec.description
+    assert "mosaic://help/" in spec.description
+    assert "mosaic features help" in spec.description
+
+
 def test_an_unknown_tool_is_not_found() -> None:
     refused = call_tool(LocalBackend([], warm=False), "delete_set", {})
 

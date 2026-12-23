@@ -90,8 +90,8 @@ class StepTypes(StrictModel):
         details: Under ``fields`` and ``schema``, the step types in detail. A
             detail names ``passthrough``, ``payload_families``, ``unavailable`` and
             ``license_note``, and a param row ``descriptive_name``, ``required``,
-            ``constructed``, ``constraints`` and ``reference``, only when they are
-            set. One left out is false, empty or null.
+            ``constructed``, ``constraints``, ``reference`` and ``help_card``, only
+            when they are set. One left out is false, empty or null.
         unknown: The names asked for that no step type has.
         total: How many step types the search matches, or the names described.
         next_cursor: The cursor of the next page, ``None`` on the last and for

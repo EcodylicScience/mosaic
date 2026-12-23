@@ -371,8 +371,8 @@ class ParamRow(GraphModel):
     """One params field of a step type, as a table row.
 
     A dump leaves out ``descriptive_name``, ``required``, ``constructed``,
-    ``constraints`` and ``reference`` when they are false, empty or ``None``, so a
-    row without one reads as that.
+    ``constraints``, ``reference`` and ``help_card`` when they are false, empty or
+    ``None``, so a row without one reads as that.
 
     Attributes:
         path: The field's name, dotted through the models that hold it:
@@ -390,6 +390,7 @@ class ParamRow(GraphModel):
             nothing reads, why.
         reference: ``result`` when the field takes a reference to another
             step's run, which the type shows as a recipe writes it.
+        help_card: The help card on choosing its value, empty when it has none.
     """
 
     path: str
@@ -401,6 +402,7 @@ class ParamRow(GraphModel):
     constraints: str = Field(default="", exclude_if=_is_unset)
     description: str = ""
     reference: Literal["result"] | None = Field(default=None, exclude_if=_is_unset)
+    help_card: str = Field(default="", exclude_if=_is_unset)
 
 
 class StepTypeDetail(CatalogIndexEntry):

@@ -1316,6 +1316,7 @@ def step_type_detail(
         StepTypeNotFound: When the catalog has no step type of that name.
     """
     from .param_table import compact_params_schema, param_rows
+    from .parameter_help import help_cards_of
 
     entry = describe_step_type(name)
     declared = entry.declaration
@@ -1344,7 +1345,9 @@ def step_type_detail(
         follows_ids=declared.follows_ids,
         temporal_reach=declared.temporal_reach,
         temporal_reach_by_option=dict(declared.temporal_reach_by_option),
-        params=() if schema is None else param_rows(schema, entry.reference_fields),
+        params=()
+        if schema is None
+        else param_rows(schema, entry.reference_fields, help_cards_of(entry.name)),
         params_schema=(
             compact_params_schema(schema)
             if detail == "schema" and schema is not None

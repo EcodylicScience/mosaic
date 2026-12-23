@@ -1879,7 +1879,9 @@ project directory, or `mosaic agent install --desktop` for Claude Desktop
 - Find step types with `describe_step_types`, which lists them by category with a
   summary each, or with a query. Search by the measure's common name first, since step
   types carry keywords. Then call it with `names=[...]` for the params of the ones you
-  choose, and `detail: "summary"` for the columns they read and write. `lane` shortens
+  choose, and `detail: "summary"` for the columns they read and write. A param with
+  `help_card` has a help card: read `mosaic://help/<help_card>` before you propose a
+  value. `lane` shortens
   the listing to the step types of one queue, such as `feature-compute`. It is no test
   of what the host can run: the `transcode` lane (`preprocess`, `transcode`,
   `export-store`, `export-joined`) and `tracks` also run without a GPU, so search

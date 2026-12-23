@@ -3,9 +3,9 @@
 A resource is a document a client reads by URI: the agent guide, the step-type
 catalog, the parameter help cards, and per dataset its manifest, inventory, stored
 recipes, requests, attempts, run-logs, recorded params, run reports and the previews
-of declared run tables. :data:`RESOURCES` declares each by its URI template. The server matches a
-URI against the templates and calls the spec's reader with the variables that the
-match bound. A reader returns the text and its media type, or raises
+of declared run tables. :data:`RESOURCES` declares each by its URI template. The
+server matches a URI against the templates and calls the spec's reader with the
+variables that the match bound. A reader returns the text and its media type, or raises
 :class:`~mosaic.agent.mcp.local.ToolFailure` with the envelope that names the
 fault. It may instead let a :class:`~mosaic.core.pipeline.error_kind.ClassifiedError`
 of the library propagate, which the server's binding turns into the same envelope.
