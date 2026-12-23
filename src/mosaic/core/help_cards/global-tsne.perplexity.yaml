@@ -1,0 +1,36 @@
+applies_to:
+  - global-tsne.perplexity
+does: >-
+  Sets roughly how many neighbors each point tries to stay close to on the map. Low
+  values show small local groups. High values show broader structure.
+how_to_choose: >-
+  Try a low, a middle and a high value and keep what appears in all of them. Keep it
+  well below the number of templates. Mosaic does not stop you: a value as large as the
+  number of templates is replaced by about a third of it, with only a log message, and
+  one just below can collapse the map.
+starting_point:
+  basis: source
+  value: >-
+    Between 5 and 50, with several values compared.
+  reason: >-
+    Van der Maaten and Hinton call 5 to 50 typical and say that SNE, the method t-SNE
+    builds on, is fairly robust to changes in this value. Wattenberg et al. show that
+    maps can still look different within that range, so one map is not enough.
+how_to_check: >-
+  Color the map by something you know, such as speed or a labeled behavior. Trust a
+  group more if it appears at several perplexities and with other templates. Changing
+  only random_state here is a weak test, because the map starts from nearly the same
+  layout.
+common_mistake: >-
+  Reading distances and sizes off the map. The gap between two groups and the area of a
+  group can mean nothing. Compare groups with the original measurements instead.
+sources:
+  - citation: >-
+      van der Maaten L, Hinton G (2008). Visualizing data using t-SNE. J. Mach. Learn.
+      Res. 9: 2579-2605.
+    url: https://www.jmlr.org/papers/volume9/vandermaaten08a/vandermaaten08a.pdf
+    where: Section 2 (typical values)
+  - citation: >-
+      Wattenberg M, Viégas F, Johnson I (2016). How to use t-SNE effectively. Distill 1(10).
+    doi: 10.23915/distill.00002
+    where: Sections 1 to 3

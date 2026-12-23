@@ -1,0 +1,27 @@
+applies_to:
+  - vame.pose_confidence
+does: >-
+  Sets how sure the pose tracker must be of a body point. Points below this are replaced
+  by a straight line between the good points around them.
+how_to_choose: >-
+  Look at your tracker's confidence values first. Trackers use different scales, so a
+  value that suits one can reject nearly everything from another. Choose a value that
+  separates clearly wrong points from good ones.
+starting_point:
+  basis: starting_point
+  value: >-
+    No general value. Read it off a histogram of your own confidence values.
+  reason: >-
+    The right value depends on your tracker's confidence scale. Mosaic's example recipe
+    for mice uses 0.1 and the default is 0.99. No reason is recorded for 0.1, so it
+    shows use, not suitability.
+how_to_check: >-
+  Work out the share of points below the value for each body part. Then watch some
+  rejected points in the video: most should be wrong. The fit report lists the sessions
+  that were left out. For long gaps it gives only the number of rows, so also check
+  which frames have no VAME output.
+common_mistake: >-
+  Keeping the default of 0.99 with a tracker that is rarely that sure. Good points are
+  then replaced by straight lines, or whole stretches are left out. If the tracks have
+  no confidence values, every point counts as sure and this setting does nothing.
+sources: []

@@ -1,0 +1,25 @@
+applies_to:
+  - temporal-stack.sigma_stack
+does: >-
+  Smooths each measurement over time before it is copied into the window, with a
+  bell-shaped average. The number, in frames, is the standard deviation of the bell, so
+  the average reaches about four times as far on each side. 0 turns it off. The averaged
+  columns (add_pool) are smoothed separately.
+how_to_choose: >-
+  Keep it well below the length of the shortest behavior you want to detect.
+starting_point:
+  basis: starting_point
+  value: >-
+    Set it yourself. Start small, or at 0 if your measurements are already smooth.
+  reason: >-
+    The default of 30 is a full second at 30 frames per second, which flattens brief
+    movements. Mosaic's example classifier for mice uses 5, about 0.17 s, which shows
+    use, not suitability.
+how_to_check: >-
+  Plot a measurement before and after the step, around a short behavior. The peak should
+  still be visible.
+common_mistake: >-
+  Keeping the default of 30. A movement that lasts one frame shrinks to about 1% of its
+  height, against about 8% with 5. A missing value also spreads to all frames within
+  about four times this number, plus the window.
+sources: []

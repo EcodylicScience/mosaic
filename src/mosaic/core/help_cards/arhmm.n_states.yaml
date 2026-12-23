@@ -1,0 +1,41 @@
+applies_to:
+  - arhmm.n_states
+does: >-
+  Sets the largest number of behavior states the model may use. After fitting, states
+  that cover less than 1% of the frames are removed by default.
+how_to_choose: >-
+  Set it somewhat above the number of behaviors you expect. Do not count on extra states
+  to disappear: they often split one behavior into several. More states take longer to
+  fit.
+starting_point:
+  basis: starting_point
+  value: >-
+    No general value. Start somewhat above what you expect, then compare with a lower
+    and a higher number.
+  reason: >-
+    Luxem et al. did something similar with VAME: they first fitted 100 states, found
+    that 50 were used at least 1% of the time, and fitted again with 50. Mosaic removes
+    the rare states but does not fit again. Mosaic's example recipes for mice allow 20,
+    which shows use, not suitability.
+how_to_check: >-
+  Watch clips of each state. If several states show the same behavior, try a lower
+  number or merge them. If one state mixes behaviors, try a higher number. Also check
+  how long states last. For rodents, the Keypoint-MoSeq authors recommend a typical
+  (median) duration of about 0.4 s in their own, related model.
+common_mistake: >-
+  Losing a rare behavior to the 1% rule. If you care about something that fills less
+  than 1% of the video, lower prune_threshold. If states flicker, raising sticky_weight
+  is more direct than changing n_states.
+sources:
+  - citation: >-
+      Luxem K, Mocellin P, Fuhrmann F, Kürsch J, Miller SR, Palop JJ, Remy S, Bauer P
+      (2022). Identifying behavioral structure from deep variational embeddings of
+      animal motion. Commun. Biol. 5: 1267.
+    doi: 10.1038/s42003-022-04080-7
+    where: >-
+      Methods, "Motif identification" (100 states, 1% rule) and "VAME workflow: model
+      inference" (fitted again with 50)
+  - citation: >-
+      Keypoint-MoSeq documentation, FAQs.
+    url: https://keypoint-moseq.readthedocs.io/en/latest/FAQs.html
+    where: Choosing the target syllable duration

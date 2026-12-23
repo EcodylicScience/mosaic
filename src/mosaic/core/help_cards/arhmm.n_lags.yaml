@@ -1,0 +1,25 @@
+applies_to:
+  - arhmm.n_lags
+does: >-
+  Sets how many previous rows the model uses to predict the next one. With 1 or more, a
+  state is a way of moving. With 0, a state is a typical set of values, without regard
+  to how they change.
+how_to_choose: >-
+  Use 0 when each row already describes a stretch of time, such as VAME output. Use 1 or
+  more for measurements of single frames, such as positions and speeds. More lags
+  describe longer movements but need more data.
+starting_point:
+  basis: starting_point
+  value: >-
+    1 for measurements of single frames, 0 for VAME output. Compare with 3.
+  reason: >-
+    1 is the smallest value that lets a state describe movement. Mosaic's example
+    recipes for mice use 3 at 30 frames per second (0.1 s), which shows use, not
+    suitability.
+how_to_check: >-
+  Fit with 1 and with 3 and compare how long states last and what the clips show. If
+  they look the same, keep the smaller number.
+common_mistake: >-
+  Forgetting that lags count rows. Three lags are 0.1 s at 30 frames per second and 0.03
+  s at 100. Sequences with no more rows than n_lags get no states.
+sources: []

@@ -1,0 +1,25 @@
+applies_to:
+  - nn-delta-bins.max_for_avg
+does: >-
+  Chooses which neighbors enter the two response curves. The turning curve uses
+  neighbors from 0 to this distance ahead. The speed curve uses neighbors within half
+  this distance to the left or right.
+how_to_choose: >-
+  Think in body lengths, then convert to the unit of your tracks. Use a distance at
+  which you expect the animals to react to each other, and keep it at or below binmax.
+starting_point:
+  basis: starting_point
+  value: >-
+    No general value. Use the distance at which you expect the animals to react to each
+    other.
+  reason: >-
+    It depends on the species and the question. Mosaic's example recipe for golden
+    shiners uses 75 pixels, about two body lengths and half of its binmax, which shows
+    use, not suitability.
+how_to_check: >-
+  Repeat with a somewhat smaller and a larger value. The shape of the curves should stay
+  the same. If it does not, report more than one.
+common_mistake: >-
+  Forgetting that it does not limit the maps, only the two curves. The turning curve
+  also ignores every neighbor behind the animal.
+sources: []

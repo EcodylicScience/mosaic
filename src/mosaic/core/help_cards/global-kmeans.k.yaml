@@ -1,0 +1,25 @@
+applies_to:
+  - global-kmeans.k
+does: >-
+  Sets how many groups the frames are divided into. Every frame without missing values
+  gets a group, and k-means returns the number you ask for, whether or not the behavior
+  has that many kinds. Frames with a missing value are left out of the result.
+how_to_choose: >-
+  Decide how fine you want the groups. A small k merges similar behaviors. A large k
+  splits one behavior into several groups, which you can merge afterwards by watching
+  them.
+starting_point:
+  basis: starting_point
+  value: >-
+    No general value. Run several values and compare.
+  reason: >-
+    No number of groups is right in general. Mosaic's example recipes for mice use 30 on
+    wavelet measurements and 15 on VAME output, which shows use, not suitability.
+how_to_check: >-
+  Watch several clips from each group. Clips in one group should look alike, and two
+  groups that look the same can be merged. Repeat with another random_state: be careful
+  with groups that change, because they may not be well separated.
+common_mistake: >-
+  Treating the number of groups as a finding, such as saying that mice have 30
+  behaviors. You chose it. Also, k cannot be larger than the number of templates.
+sources: []

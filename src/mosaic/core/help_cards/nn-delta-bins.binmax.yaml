@@ -1,0 +1,25 @@
+applies_to:
+  - nn-delta-bins.binmax
+does: >-
+  Sets how far the map of neighbor positions reaches in each direction from the focal
+  animal. Neighbors farther away are left out.
+how_to_choose: >-
+  Think in body lengths, then convert to the unit of your tracks. Reach far enough to
+  include most nearest neighbors. A larger map with the same nbins has coarser squares,
+  so raise nbins with it.
+starting_point:
+  basis: starting_point
+  value: >-
+    No general value. Use the distance that contains most of your nearest neighbors.
+  reason: >-
+    Mosaic's example recipe for golden shiners uses 150 pixels, about four body lengths,
+    which shows use, not suitability.
+how_to_check: >-
+  Look at the count in each square of the occupancy map. By default, the turn and speed
+  maps count every neighbor twice. Squares at the edge should hold few neighbors, and
+  squares in the middle enough to average. Do not interpret squares with very few.
+common_mistake: >-
+  Keeping the default of 14. It is a plain number in the unit of your tracks. In the
+  golden shiner example, where a body is about 40 pixels long, it would leave out every
+  neighbor more than about a third of a body length away in either direction.
+sources: []

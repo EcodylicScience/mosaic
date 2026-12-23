@@ -1,0 +1,28 @@
+applies_to:
+  - individual-aggregate.bin_s
+  - sequence-aggregate.bin_s
+does: >-
+  Splits each recording into time bins of this many seconds and writes one summary per
+  bin, for each animal in individual-aggregate. Left unset, each recording gives one
+  summary, or one per animal with individual-aggregate.
+how_to_choose: >-
+  Take the slowest change you want to see, such as settling in after transfer, and make
+  the bin clearly shorter than it. Then make sure that a bin still holds enough of the
+  behavior to average. If you only compare animals or treatments, leave it unset.
+starting_point:
+  basis: starting_point
+  value: >-
+    No general value. Unset, unless you ask how something changes over time.
+  reason: >-
+    The right length depends on the change you study. Mosaic's example recipes use 60 s
+    for mice, fruit flies and golden shiners, which shows use, not suitability.
+how_to_check: >-
+  Plot the summary against bin_start for a few animals. If neighboring bins jump up and
+  down without a pattern, the bins are too short. If a change you can see in the video
+  is flattened, they are too long.
+common_mistake: >-
+  Comparing the last bin with the others. It usually covers less recording, so sums,
+  counts and durations are lower there, although bin_end still shows the full length.
+  The first bin is also shorter if the recording does not start at time 0. Also, bins of
+  one animal are repeated measures and not independent samples.
+sources: []

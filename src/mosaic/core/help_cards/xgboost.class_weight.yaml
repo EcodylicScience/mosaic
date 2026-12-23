@@ -1,0 +1,34 @@
+applies_to:
+  - xgboost.class_weight
+does: >-
+  Sets how much each behavior counts in training. balanced gives rare behaviors more
+  weight, so that missing them costs as much overall as missing common ones. null counts
+  every frame equally.
+how_to_choose: >-
+  Use balanced if you want rare behaviors to be found. Use null if you need the
+  predicted probabilities to match how often the behavior really occurs. That works only
+  if the training frames keep the real proportions, so do not limit common behaviors
+  with n_per_class.
+starting_point:
+  basis: starting_point
+  value: >-
+    balanced, if finding rare behaviors matters most.
+  reason: >-
+    The XGBoost documentation suggests balancing when you care only about an overall
+    score (AUC), and says not to rebalance when you need the right probability. It does
+    not discuss rare behaviors. Mosaic's example classifier for mice uses balanced,
+    which shows use, not suitability.
+how_to_check: >-
+  Look at each behavior separately on held-out recordings: how many of its frames were
+  found, and how many detections were wrong. Balancing usually finds more and adds false
+  detections.
+common_mistake: >-
+  Reading the probabilities of a balanced model as real chances. Rare behaviors come out
+  too likely. The weights follow the training frames, so if n_per_class already evened
+  out the behaviors, balanced changes little with the default strategy. With one_vs_rest
+  it still raises the probabilities.
+sources:
+  - citation: >-
+      XGBoost documentation, Notes on Parameter Tuning.
+    url: https://xgboost.readthedocs.io/en/stable/tutorials/param_tuning.html
+    where: Handle Imbalanced Dataset

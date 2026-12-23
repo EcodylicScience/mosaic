@@ -5,7 +5,8 @@ package. :mod:`mosaic.core.regions` declares shapes and regions of interest on
 that vocabulary and stays as light, and :mod:`mosaic.core.region_geometry`
 adds numpy to it alone. :mod:`mosaic.core.individuals` splits a tracks table
 into its individuals for both ``core.pipeline`` and the feature library, and
-imports neither.
+imports neither. :mod:`mosaic.core.help_cards` reads the parameter help cards and
+knows parameter names as text only.
 
 The checks below read each file's own ast rather than measuring an import at
 run time, because an ast walk covers the full tree and so catches an import
@@ -31,6 +32,7 @@ import pytest
 import mosaic.core.arenas as arenas_module
 import mosaic.core.entry as entry_module
 import mosaic.core.expressions as expressions_module
+import mosaic.core.help_cards as help_cards_module
 import mosaic.core.individuals as individuals_module
 import mosaic.core.length_columns as length_columns_module
 import mosaic.core.params as params_module
@@ -48,6 +50,7 @@ from tests.helpers import (
 
 LEAF_MODULES = (
     entry_module,
+    help_cards_module,
     individuals_module,
     params_module,
     region_geometry_module,
@@ -136,6 +139,24 @@ def test_individuals_has_no_mosaic_imports() -> None:
     the import path of a module that the pipeline imports.
     """
     assert _mosaic_imports(Path(individuals_module.__file__)) == set()
+
+
+def test_help_cards_imports_only_strict_model() -> None:
+    """``core.help_cards`` imports pydantic, yaml, the standard library and, in
+    mosaic, ``mosaic.core.strict_model``.
+
+    The cards name parameters of the feature library, which ``core`` may not
+    import, so the store holds those names as text.
+    """
+    path = Path(help_cards_module.__file__)
+    assert _mosaic_imports(path) == {"mosaic.core.strict_model"}
+    assert _outside_standard_library(path) == ["mosaic", "pydantic", "yaml"]
+
+
+def test_importing_help_cards_leaves_pandas_and_numpy_unloaded() -> None:
+    """Importing ``mosaic.core.help_cards`` in a fresh interpreter loads neither."""
+    loaded = modules_loaded_by("import mosaic.core.help_cards", ("numpy", "pandas"))
+    assert loaded == []
 
 
 def test_strict_model_has_no_mosaic_imports() -> None:

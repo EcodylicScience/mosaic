@@ -1,0 +1,33 @@
+applies_to:
+  - speed-angvel.smooth_window
+does: >-
+  Averages each animal's speed over this many consecutive rows and writes the result as
+  speed_smooth. The speed column stays unsmoothed. Left unset, there is no speed_smooth.
+how_to_choose: >-
+  Decide in seconds, then convert. Take the shortest movement you want to keep, such as
+  a dart or a brief stop, and make the window shorter than it. Multiply those seconds by
+  the frame rate and round to an odd number of rows, at least 3, so that the average is
+  centered on its row. The same number of rows is a different time at another frame
+  rate.
+starting_point:
+  basis: starting_point
+  value: No general value. Compare a short and a longer window on your own tracks.
+  reason: >-
+    The right window depends on your frame rate, your tracking jitter and the shortest
+    movement you study. Mosaic's example recipes use 5 rows for golden shiners at 30
+    frames per second (0.17 s), 5 rows for fruit flies at about 54 (0.09 s) and 15 rows
+    for mice at 30 (0.5 s). They do not record why, so they show use, not suitability.
+how_to_check: >-
+  Plot speed and speed_smooth together for one animal, over a stretch where it rests and
+  one where it moves fast. The jitter at rest should shrink and the fast movement should
+  keep its height and timing. If the peak drops clearly, shorten the window.
+common_mistake: >-
+  Reading speed_smooth beside missing positions. Where a row has no position, the
+  missing speed enters the average as 0, so values within half a window of it usually
+  come out too low. The same happens at the start of every track. If the gap is within
+  one window of the end of a track, the last values can also come out too high. Fill
+  short gaps before this step. Ignore speed_smooth within half a window of any remaining
+  gap or track start, and in the whole last window of a track if a gap falls in it.
+  Also, steps with a speed_col setting do not choose speed_smooth by themselves. Name it
+  there if you want it.
+sources: []

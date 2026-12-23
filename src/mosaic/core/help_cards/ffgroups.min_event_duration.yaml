@@ -1,0 +1,25 @@
+applies_to:
+  - ffgroups.min_event_duration
+does: >-
+  Sets how long the same animals must stay together to count as an event. An animal that
+  stays alone that long also counts as one. This setting changes only the event column.
+  Group membership and group size are still given for every frame.
+how_to_choose: >-
+  Decide in seconds how long a group must last to mean something, longer than two
+  animals need to walk or swim past each other. Multiply by the frame rate.
+starting_point:
+  basis: starting_point
+  value: >-
+    No general value. Start with how long a chance encounter lasts in your videos.
+  reason: >-
+    The default of 1 keeps nearly every brief contact. Mosaic's example recipe for fruit
+    flies uses 27 frames, about 0.5 s, which shows use, not suitability.
+how_to_check: >-
+  Keep only events with a group_size of 2 or more, then watch some of the shortest. If
+  they are animals passing by, raise the value. Then see how much the number of these
+  events changes when you raise it further.
+common_mistake: >-
+  Expecting short groups to disappear from group_size. They stay there, and event is -1
+  for them. Also, the value is the last frame minus the first, so 27 needs 28 frames in
+  a row. To count real groups, leave out events with group_size 1.
+sources: []

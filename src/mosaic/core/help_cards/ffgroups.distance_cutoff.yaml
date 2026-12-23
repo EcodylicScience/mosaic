@@ -1,0 +1,38 @@
+applies_to:
+  - ffgroups.distance_cutoff
+does: >-
+  Two animals closer than this are linked, and everyone joined by a chain of links is
+  one group. Two animals in one group can therefore be much farther apart than the
+  cutoff. The distance is first averaged over a few frames (window_size, 5 by default),
+  so a very brief approach may not count.
+how_to_choose: >-
+  Think in body lengths, then convert to the unit of your tracks. Measure a typical body
+  length in that unit and multiply. Use a distance at which you would call two animals
+  together when you watch the video. The distance runs between the tracked points, such
+  as heads or body centers, not between body edges.
+starting_point:
+  basis: starting_point
+  value: >-
+    No general value. One study of wild three-spined sticklebacks used about four body
+    lengths.
+  reason: >-
+    To choose which video sections to track, Ward et al. counted wild three-spined
+    sticklebacks as one shoal when each fish was within 100 mm, about four body lengths,
+    of at least one other. This is the same linking rule, but they did not use it to
+    split groups frame by frame, and they give no reason for the distance. Mosaic's
+    example recipes use about two body lengths for golden shiners and for fruit flies,
+    which shows use, not suitability.
+how_to_check: >-
+  Draw the groups on a few video frames, some crowded and some spread out, and compare them
+  with what you see. Then repeat with a cutoff somewhat smaller and larger. If the group
+  sizes change a lot, report the result for more than one cutoff.
+common_mistake: >-
+  Keeping the default of 50. It is a plain number in the unit of your tracks, so it means 50
+  pixels in one dataset and 50 centimeters in another. In a dense crowd, chains of links can
+  also join nearly everyone into one group.
+sources:
+  - citation: >-
+      Ward AJW, Schaerf TM, Herbert-Read JE, Morrell L, Sumpter DJT, Webster MM (2017). Local interactions and global properties of wild, free-ranging stickleback
+      shoals. R. Soc. Open Sci. 4: 170043.
+    doi: 10.1098/rsos.170043
+    where: Section 2, third paragraph (just before section 2.1)

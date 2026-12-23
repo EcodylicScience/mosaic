@@ -1,0 +1,26 @@
+applies_to:
+  - extract-labeled-templates.n_per_class
+does: >-
+  Limits how many labeled frames of each behavior are used to train a classifier. One
+  number applies to every behavior. A list by behavior sets each one, and inside that
+  list null takes all frames of a behavior. The limit applies separately to the training
+  and the test recordings.
+how_to_choose: >-
+  Take all frames of the rare behaviors and limit the common ones, so that the common
+  ones do not dominate. Training takes longer with more frames.
+starting_point:
+  basis: starting_point
+  value: >-
+    null for rare behaviors and a limit for common ones.
+  reason: >-
+    Mosaic's example classifier for mice does this: all attack and mount frames, 40,000
+    of investigation and 60,000 of other, which shows use, not suitability.
+how_to_check: >-
+  Compare how many frames each behavior contributed, then look at the score of each
+  behavior on held-out recordings, not only the average.
+common_mistake: >-
+  Counting frames as independent examples. Frames of one bout are nearly the same, so,
+  for example, 1,000 frames from three bouts teach little. A behavior with fewer labeled
+  frames than the limit gives only what it has, and a behavior missing from the list
+  gives none.
+sources: []

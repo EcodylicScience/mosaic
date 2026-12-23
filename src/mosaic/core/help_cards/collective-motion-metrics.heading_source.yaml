@@ -1,0 +1,27 @@
+applies_to:
+  - collective-motion-metrics.heading_source
+does: >-
+  Chooses which direction counts as an animal's heading when polarization and rotation
+  are computed: where its body points (orientation) or where it moves (velocity). auto
+  uses the body if the tracks have an ANGLE column with values, and movement otherwise.
+how_to_choose: >-
+  Use orientation if your tracker measured the body axis well. Use velocity if it did
+  not, or if you ask about movement itself. The direction of movement is unreliable when
+  animals barely move.
+starting_point:
+  basis: starting_point
+  value: >-
+    orientation if you trust the ANGLE column, otherwise velocity.
+  reason: >-
+    Naming it avoids mixing the two between datasets. Mosaic's example recipe for golden
+    shiners uses orientation, the body axis measured by the tracker, which shows use,
+    not suitability.
+how_to_check: >-
+  Draw the heading on some frames and compare it with the animals. The output has a
+  heading_source column that says which one was used.
+common_mistake: >-
+  Comparing groups or studies in which one used the body and the other movement. An
+  animal that drifts, backs up or is pushed has two different headings. With auto, this
+  can happen without a warning. A single ANGLE value is enough for auto to choose the
+  body. Frames without ANGLE then get no polarization.
+sources: []

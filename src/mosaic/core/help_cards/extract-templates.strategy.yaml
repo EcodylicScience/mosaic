@@ -1,0 +1,27 @@
+applies_to:
+  - extract-templates.strategy
+does: >-
+  Chooses how the example frames are picked. random gives every frame the same chance,
+  so common behaviors dominate. farthest_first picks frames that differ most from each
+  other, so rare postures and movements are better covered.
+how_to_choose: >-
+  Use random where the templates should reflect how often things happen, as when fitting
+  a scaler. Use farthest_first for a map or clusters in which rare behaviors should get
+  their own place.
+starting_point:
+  basis: starting_point
+  value: >-
+    random for scaling. farthest_first, with a larger pool.size, for a map.
+  reason: >-
+    This follows what each method does. Mosaic's example recipes that map mouse behavior
+    do the same and pick 3,000 from a pool of 20,000. Its VAME recipe uses random for
+    clusters. This shows use, not suitability.
+how_to_check: >-
+  Watch the video at a few of the picked frames. With farthest_first, make sure that
+  they are real behavior and not tracking errors.
+common_mistake: >-
+  Choosing farthest_first without setting pool.size. The pool then holds exactly
+  n_templates frames, nothing is left to choose from, and the result is the same as
+  random. Also, frames with tracking errors differ from all others, so farthest_first
+  tends to pick them. Clean the tracks first.
+sources: []

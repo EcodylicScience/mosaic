@@ -86,7 +86,10 @@ CONTRIBUTING.md gives the conditions of `test_suite_layout.py` and
   through `lazy_export` that equals a submodule basename, or that resolves to an
   object other than the one its table names.
 - `test_core_params_is_a_leaf.py`: `core.entry`, `core.individuals` or
-  `core.strict_model` importing mosaic, `core.params` beyond `strict_model`, or
+  `core.strict_model` importing mosaic, `core.params` beyond `strict_model`,
+  `core.help_cards` beyond pydantic, yaml, the standard library and
+  `strict_model`, or
+  `import mosaic.core.help_cards` loading numpy or pandas, or
   `core.regions` beyond pydantic, the standard library, `params` and
   `strict_model`, `core.region_geometry` beyond numpy, the standard library and
   `regions`, `mosaic.entry_points` or `core.length_columns` importing anything

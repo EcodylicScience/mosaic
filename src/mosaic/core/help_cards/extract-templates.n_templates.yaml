@@ -1,0 +1,29 @@
+applies_to:
+  - extract-templates.n_templates
+does: >-
+  Sets how many example frames are picked. The scaling, map or clusters are fitted on
+  these frames only and then applied to every frame that has no missing values.
+how_to_choose: >-
+  Pick enough that a rare behavior still appears many times. With random picks, a
+  behavior that fills 1% of the video gets about 1% of the templates: 20 of 2,000. More
+  templates take more time and memory.
+starting_point:
+  basis: starting_point
+  value: >-
+    No general value. Start with a number you can compute quickly, then check whether
+    the result changes with twice as many.
+  reason: >-
+    Mosaic's example recipes for mice use 5,000 to fit the scaling and 3,000 for the
+    map, which shows use, not suitability.
+how_to_check: >-
+  Repeat with another random_state and with twice as many templates. The main groups
+  should stay the same. The step also reports how many templates came from each
+  recording.
+common_mistake: >-
+  Expecting this number to limit the picks when pool.size is also set. With random
+  picks, pool.size then decides how many are written. Also, long recordings contribute
+  more templates than short ones. pool.max_entry_fraction limits this in the pool, most
+  closely with pool.allocation set to exact. The final templates can still exceed it,
+  above all with farthest_first or with few or very short recordings, so check the
+  reported number from each recording.
+sources: []

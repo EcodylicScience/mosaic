@@ -11,6 +11,8 @@ covers that package. Layering and the `Params` hashing rule are in the root guid
   (`tests/meta/test_core_lazy_exports.py`).
 - `entry`, `params`, `strict_model` and `individuals` are leaves, and `length_columns`
   imports the standard library only (`tests/meta/test_core_params_is_a_leaf.py`).
+  `help_cards` imports pydantic, yaml, the standard library and `strict_model`
+  (same test).
   `manifest.py` and `track_converter.py` import nothing from `dataset.py`.
 - `expressions` parses at module scope with the standard library alone and imports
   numpy inside `evaluate`, so the column contract reads an expression's names without
@@ -557,6 +559,21 @@ importing `mosaic.tracking` registers neither.
   A field re-declared with a new `Declared` needs its label written again.
   `tests/meta/test_params_declaration.py` checks labels and lists against these rules,
   and lets the count of unlabeled fields only fall.
+
+## Parameter help cards
+
+- A card is one YAML file in `help_cards/`, named `<topic>.yaml` with a dot in the
+  topic, such as `wavelet.f_max.yaml`. The stem is the card's name, and the file
+  sets no `name`. `applies_to` lists the parameters it covers, each in one card
+  only. `help_cards/__init__.py` defines the keys, and
+  `tests/core/test_help_cards.py` holds what the loader and the shipped cards
+  must satisfy.
+- `starting_point.basis` is `source`, which needs at least one source, or
+  `starting_point`, a value that its `reason` and `how_to_check` support.
+- A source states `citation`, `where` and exactly one of `doi`, `url` (`https`,
+  public host) and `path` (in this repository, relative).
+- A value that a recipe uses shows use, not suitability.
+- A card has no field for a unit.
 
 ## Media I/O
 

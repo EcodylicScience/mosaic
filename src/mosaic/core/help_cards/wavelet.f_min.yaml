@@ -1,0 +1,40 @@
+applies_to:
+  - individual-wavelet.f_min
+  - pair-wavelet.f_min
+does: >-
+  Sets the slowest rhythm the wavelet step measures, in cycles per second. Slower
+  changes get no column of their own.
+how_to_choose: >-
+  Take the slowest repeated movement you care about and count its cycles per second. A
+  movement that repeats every 2 seconds is 0.5 Hz. Do not go lower than you need,
+  because slow rhythms are measured over long stretches of video and lose more data at
+  every gap.
+starting_point:
+  basis: starting_point
+  value: >-
+    Just below the slowest repeated movement you study. Published studies used 0.5 Hz
+    for rats and 1 Hz for fruit flies.
+  reason: >-
+    The advice follows from what the setting does. As examples, Klibaite et al. used 0.5
+    Hz for each rat's own actions and Berman et al. 1 Hz for single fruit flies. Neither
+    gives a reason.
+how_to_check: >-
+  Look at how many rows are blank in the f0 columns, which hold the lowest frequency. If
+  much of the recording is blank there, raise f_min or fill short gaps first. For pairs,
+  also look for missing frames in the table itself: pair-wavelet joins the rows on both
+  sides of them, so nothing is blank there.
+common_mistake: >-
+  Keeping a low f_min with tracks that have gaps. With the default wavelet, one missing
+  value blanks about 40 s on each side at 0.2 Hz, the default, and about 1.6 s at 5 Hz.
+  Steps that need complete rows then lose that time.
+sources:
+  - citation: >-
+      Klibaite U, Li T, Aldarondo D, Akoad JF, Ölveczky BP, Dunn TW (2024). Mapping the
+      landscape of social behavior. bioRxiv, version 1.
+    doi: 10.1101/2024.09.27.615451
+    where: Methods, individual behavioral mapping (50 Hz video) and Figure 3 legend (0.5 to 20 Hz)
+  - citation: >-
+      Berman GJ, Choi DM, Bialek W, Shaevitz JW (2014). Mapping the stereotyped
+      behaviour of freely moving fruit flies. J. R. Soc. Interface 11: 20140672.
+    doi: 10.1098/rsif.2014.0672
+    where: Section 2 (100 Hz camera) and section 3.3 (1 to 50 Hz)

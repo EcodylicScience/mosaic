@@ -1,0 +1,42 @@
+applies_to:
+  - individual-wavelet.f_max
+  - pair-wavelet.f_max
+does: >-
+  Sets the fastest rhythm the wavelet step measures, in cycles per second. Movements that
+  repeat faster than this get no column of their own.
+how_to_choose: >-
+  Stay at or below half the frame rate, the fastest rhythm a video can show: 15 Hz at 30
+  frames per second, 25 Hz at 50. Within that limit, go high enough to include the
+  fastest repeated movement you care about. Count its cycles per second in slowed-down
+  video. If you analyze speeds, allow for twice that number.
+starting_point:
+  basis: source
+  value: Half the frame rate as the upper limit, lower if the movement you study is slower.
+  reason: >-
+    Berman et al. set the maximum to half the frame rate, 50 Hz for fruit flies filmed
+    at 100 frames per second. Klibaite et al. stayed below it when mapping each rat's
+    own actions, 20 Hz at 50 frames per second. They give no reason for that limit. Both
+    values are for single animals. For pairs, the Klibaite preprint gives two different
+    ranges, so it is no guide there.
+how_to_check: >-
+  Pick a bout whose rhythm you can count in the video, such as grooming. Compare it with
+  a bout without that rhythm: the frequency that stands out should match your count.
+  Slow drift can make the lowest frequencies strongest overall. In a speed column, a
+  back-and-forth movement appears at twice your count, because speed peaks on each
+  stroke. The output columns are numbered from f_min (f0) to f_max.
+common_mistake: >-
+  Setting f_max above half the frame rate. Mosaic does not refuse it, and the extra
+  columns can show false rhythms: a 4 Hz movement filmed at 30 frames per second can
+  also appear near 26 Hz. The default of 5 Hz has the opposite problem and leaves out
+  faster movements.
+sources:
+  - citation: >-
+      Berman GJ, Choi DM, Bialek W, Shaevitz JW (2014). Mapping the stereotyped behaviour
+      of freely moving fruit flies. J. R. Soc. Interface 11: 20140672.
+    doi: 10.1098/rsif.2014.0672
+    where: Section 2 (100 Hz camera) and section 3.3 (1 to 50 Hz, the Nyquist frequency)
+  - citation: >-
+      Klibaite U, Li T, Aldarondo D, Akoad JF, Ölveczky BP, Dunn TW (2024). Mapping the
+      landscape of social behavior. bioRxiv, version 1.
+    doi: 10.1101/2024.09.27.615451
+    where: Methods, individual behavioral mapping (50 Hz video) and Figure 3 legend (0.5 to 20 Hz)
