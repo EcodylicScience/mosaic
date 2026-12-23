@@ -104,7 +104,7 @@ from .rows_file import IndexMutation
 from .run_log import JsonlRunLog, run_log_path
 from .toolenv import failed_tool_streams
 from .verified_view import process_view
-from .visibility import OS_VIEW
+from .visibility import OS_VIEW, directory_changes_allowed
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
@@ -1839,9 +1839,14 @@ def _tracked_attempt(
         if recorder is not None:
             if records_before:
                 recorder.record(records_before)
-        # An untracked attempt keeps no run-log that says whether it is over, so its
-        # writes name their process.
-        with writing_attempt(execution_id) if run_log is not None else nullcontext():
+        # An attempt with a run-log stamps its temporary files with its id, and its
+        # waits may change the dataset's directories. An untracked attempt keeps no
+        # run-log that says whether it is over, so its writes name their process.
+        tracked = run_log is not None
+        with (
+            writing_attempt(execution_id) if tracked else nullcontext(),
+            directory_changes_allowed(ds.base_dir) if tracked else nullcontext(),
+        ):
             yield ctx
     except (Cancelled, KeyboardInterrupt):
         if run_log is not None:

@@ -1181,3 +1181,22 @@ def test_emptying_a_claimed_run_root_keeps_the_marker_and_every_token(
     assert sorted(path.name for path in root.iterdir()) == sorted(
         [INFLIGHT_MARKER_NAME, token]
     )
+
+
+def test_emptying_a_run_root_skips_a_file_that_is_gone_before_it_is_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A writer that waits for a file here creates and removes a temporary file of
+    its own, which can leave the root after it was listed."""
+    root = _planted(tmp_path / "root", _marker(), files=["passing"])
+
+    def judged_after_its_owner_removed_it(name: str) -> bool:
+        if name == "passing":
+            (root / name).unlink()
+        return is_claim_file(name)
+
+    monkeypatch.setattr(entry_claim, "is_claim_file", judged_after_its_owner_removed_it)
+
+    empty_claimed_run_root(root)
+
+    assert [path.name for path in root.iterdir()] == [INFLIGHT_MARKER_NAME]

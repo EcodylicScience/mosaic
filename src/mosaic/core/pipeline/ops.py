@@ -26,6 +26,7 @@ when an optional extra is absent.
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import dataclass
 from importlib import import_module
 from typing import (
@@ -46,6 +47,7 @@ from mosaic.core.pipeline.job import Cancelled, CancelToken, JobContext, job_con
 from mosaic.core.pipeline.parallelism import ParallelSettings, effective_parallel
 from mosaic.core.params import Params
 from mosaic.core.pipeline.subprocess_util import ProcessCancelled
+from mosaic.core.pipeline.visibility import directory_changes_allowed
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
@@ -759,12 +761,16 @@ def run_op(
     # The seam every op reads its scope from, and the one place a scope is
     # refused. Resolved here so one enumeration answers for every op, and checked
     # here so no op implements an arity rule of its own.
-    resolved = resolve_op_scope(ds, op_cls, scope)
-    check_scope_takes(kind, op.scope_takes, resolved)
+    # Both may wait for another host's file before the attempt opens. A run that
+    # keeps a run-log may change directories to end such a wait.
+    with directory_changes_allowed(ds.base_dir) if track else nullcontext():
+        resolved = resolve_op_scope(ds, op_cls, scope)
+        check_scope_takes(kind, op.scope_takes, resolved)
+        target = f"{kind}-republish" if republish else op.target(p, resolved)
     with job_context(
         ds,
         kind=kind,
-        target=f"{kind}-republish" if republish else op.target(p, resolved),
+        target=target,
         execution_id=execution_id,
         owner=owner,
         track=track,

@@ -31,8 +31,12 @@ from tests.helpers import (
     INDEX_NAME,
     LONG_AGO,
     RecordingView,
+    SimulatedShare,
     SteppedClock,
     commit_expecting,
+    expect_attempted_entries,
+    shown_after_change,
+    written_unseen,
     execution_id,
     key_append,
     logged_events,
@@ -336,3 +340,77 @@ def test_a_rows_file_whose_task_is_not_in_the_array_is_refused_and_nothing_commi
 
     assert not (ds.base_dir / INDEX_NAME).exists()
     assert len(logged_events(ds.base_dir, COMMIT, "failed")) == 1
+
+
+# --- A mount that hides a file until its directory changes ----------------------------
+
+
+def a_hiding_mount(ds: Dataset) -> tuple[SimulatedShare, RecordingView]:
+    share = SimulatedShare(ds.base_dir)
+    host = share.host("committer")
+    host.faults.hidden_until_changed = True
+    return share, RecordingView(host)
+
+
+def rows_file_of(ds: Dataset, attempt: str) -> Path:
+    (path,) = (ds.base_dir / ".mosaic" / "rows" / BATCH).glob(f"{attempt}.*.jsonl")
+    return path
+
+
+def test_the_commit_of_an_array_takes_the_rows_of_a_hidden_file(ds: Dataset) -> None:
+    _ = task_attempt(ds, 1, 0, "a", run_id="a")
+    hidden = task_attempt(ds, 2, 1, "b", run_id="b")
+    expect_attempted_entries(ds, batch=BATCH, tasks=2)
+    share, view = a_hiding_mount(ds)
+    written_unseen(share, rows_file_of(ds, hidden))
+
+    ran = commit_expecting(ds, 2, view=view, without_record=True)
+
+    assert ran.outcome.status == "finished"
+    assert sorted(keys_of(ds)) == ["a", "b"]
+
+
+def test_a_rows_file_hidden_after_the_commit_started_is_found_by_a_later_change(
+    ds: Dataset,
+) -> None:
+    _ = task_attempt(ds, 1, 0, "a", run_id="a")
+    late = task_attempt(ds, 2, 1, "b", run_id="b")
+    expect_attempted_entries(ds, batch=BATCH, tasks=2)
+    rows = rows_file_of(ds, late)
+    data = rows.read_bytes()
+    rows.unlink()
+    share, view = a_hiding_mount(ds)
+    appeared: list[float] = []
+
+    def appear(clock: SteppedClock) -> None:
+        if clock.now >= 5.0 and not appeared:
+            appeared.append(clock.now)
+            share.host("worker").write_bytes(rows, data)
+
+    ran = commit_expecting(ds, 2, view=view, on_sleep=appear, without_record=True)
+
+    assert ran.outcome.status == "finished"
+    assert sorted(keys_of(ds)) == ["a", "b"]
+
+
+def test_an_array_waits_for_a_change_to_settle_before_it_resolves_a_task(
+    ds: Dataset,
+) -> None:
+    """A visible failed attempt must not resolve a task whose rerun is still hidden."""
+    failed = task_attempt(ds, 1, 0, "x", at=DAY_1)
+    rerun = task_attempt(ds, 2, 0, "y", at=DAY_2, run_id="s")
+    expect_attempted_entries(ds, batch=BATCH, tasks=1)
+    view = RecordingView(OS_VIEW)
+    clock = SteppedClock()
+    hook = shown_after_change(view, clock, rows_file_of(ds, rerun), after=5.0)
+
+    ran = commit_expecting(
+        ds, 1, view=view, hook=hook, clock=clock, without_record=True
+    )
+
+    assert ran.outcome.status == "finished"
+    assert ran.outcome.attempts == (failed, rerun)
+    assert keys_of(ds) == ["x", "y"]
+    # The change settles at LIMIT / 4, and the first look of the backoff after
+    # that is at 15 s.
+    assert ran.link_times == [15.0]

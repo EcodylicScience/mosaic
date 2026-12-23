@@ -74,6 +74,7 @@ from ..definitions.scope import definition_scope
 from ..definitions.store import is_definition_slug
 from ..refusal import Refusal, RefusalReason, StepRefused
 from ..run import ApplyPhase, run_feature
+from ..visibility import directory_changes_allowed
 from .claims import FileFailureStore
 from ..gpu_lease import leased_card
 from .input_size import step_entry_sizes
@@ -304,8 +305,11 @@ def execute_step(
             it, no step that runs reads it, or its plan reads complete. It then
             writes the run-log an ordinary attempt writes for each, under the
             step's own execution id. Any other step is declined before anything
-            is written, so this never computes: it reaches no preflight,
-            quarantine narrowing or run. A tool that the catalog lacks does not
+            is written, apart from the temporary files that a long wait for a
+            parent creates and removes
+            (:func:`~mosaic.core.pipeline.visibility.directory_changes_allowed`),
+            so this never computes: it reaches no preflight, quarantine
+            narrowing or run. A tool that the catalog lacks does not
             stop a settle, since no tool runs, and a cancelled *cancel_token*
             stops it before the record is written. A step that only quarantine
             narrowing under ``allow_partial`` would leave complete is declined.
@@ -467,21 +471,23 @@ def _execute(
     and the ordinary attempt that follows meets the refusal and records it.
     """
     try:
-        ready = _before_run(
-            ds,
-            request,
-            step_id,
-            attempt=attempt,
-            overwrite=overwrite,
-            refit=refit,
-            store=store,
-            inventory=inventory,
-            catalog=catalog,
-            owner=owner,
-            subset=subset,
-            settle_only=settle_only,
-            cancel_token=cancel_token,
-        )
+        # The waits for the parents run before the step's attempt opens.
+        with directory_changes_allowed(ds.base_dir):
+            ready = _before_run(
+                ds,
+                request,
+                step_id,
+                attempt=attempt,
+                overwrite=overwrite,
+                refit=refit,
+                store=store,
+                inventory=inventory,
+                catalog=catalog,
+                owner=owner,
+                subset=subset,
+                settle_only=settle_only,
+                cancel_token=cancel_token,
+            )
     except Refusal as refusal:
         if settle_only:
             raise SettleDeclined(

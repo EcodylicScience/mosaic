@@ -43,6 +43,7 @@ from mosaic.core.pipeline.row_families import PendingFinish
 from mosaic.core.pipeline.visibility import (
     VISIBILITY_LIMIT_VARIABLE,
     FileStat,
+    OS_VIEW,
     OsView,
     SharedView,
     visibility_limit,
@@ -60,8 +61,10 @@ from tests.helpers import (
     index_text,
     key_append,
     link_record,
+    record_numbers,
     records_of,
     replace_file,
+    written_unseen,
 )
 
 
@@ -556,7 +559,8 @@ def test_a_file_that_matches_no_record_is_waited_on_with_backoff_and_then_refuse
     assert str(index) in message
     assert content_digest(index_text("written", "elsewhere")) in message
     assert "1" in message
-    assert clock.sleeps[:5] == [1.0, 2.0, 4.0, 8.0, 15.0]
+    # The directory change at half the limit starts the backoff over.
+    assert clock.sleeps[:5] == [1.0, 2.0, 4.0, 8.0, 1.0]
     assert sum(clock.sleeps) == 30.0
     assert build.bases == []
     assert index.read_bytes() == index_text("written", "elsewhere")
@@ -977,3 +981,24 @@ def test_a_renewal_that_finds_a_newer_record_builds_again_without_linking_the_ol
     assert calls == 2
     assert spy.links() == ["3.json"]
     assert index.read_bytes() == index_text("a", "x", "b")
+
+
+def test_a_fence_whose_newest_record_is_hidden_commits_the_next_generation(
+    tmp_path: Path, index: Path
+) -> None:
+    index.parent.mkdir(parents=True, exist_ok=True)
+    share = SimulatedShare(tmp_path)
+    reader = share.host("reader")
+    reader.faults.hidden_until_changed = True
+    _ = commit_over(OS_VIEW, tmp_path, index, Appending("a"), SteppedClock())
+    _ = commit_over(
+        share.host("writer"), tmp_path, index, Appending("b"), SteppedClock()
+    )
+    newest = generation_directory(tmp_path, index) / "2.json"
+    written_unseen(share, newest, host="writer")
+
+    with visibility_limit(30):
+        _ = commit_over(reader, tmp_path, index, Appending("c"), SteppedClock())
+
+    assert index.read_bytes() == index_text("a", "b", "c")
+    assert record_numbers(tmp_path, index) == [0, 1, 2, 3]

@@ -45,7 +45,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final, Literal
 
-from mosaic.core.pipeline.visibility import OS_VIEW, FileStat, SharedView
+import pytest
+
+from mosaic.core.pipeline.visibility import OS_VIEW, FileStat, OsView, SharedView
 
 __all__ = [
     "UNPARSABLE_READ",
@@ -55,6 +57,9 @@ __all__ = [
     "RecordingView",
     "SimulatedShare",
     "SteppedClock",
+    "absent_until_changed",
+    "shown_after_change",
+    "written_unseen",
 ]
 
 ReadOutcome = Literal["enoent", "empty", "unparsable", "einval"]
@@ -555,3 +560,76 @@ def _absent(path: Path) -> FileNotFoundError:
 
 def _refused(path: Path) -> OSError:
     return OSError(errno.EINVAL, os.strerror(errno.EINVAL), str(path))
+
+
+def written_unseen(share: SimulatedShare, path: Path, *, host: str = "worker") -> None:
+    """Write the file *path* again as the newest change *host* made to its directory.
+
+    A host whose faults set ``hidden_until_changed`` then misses the file until the
+    directory changes.
+    """
+    data = path.read_bytes()
+    path.unlink()
+    share.host(host).write_bytes(path, data)
+
+
+def absent_until_changed(monkeypatch: pytest.MonkeyPatch, path: Path) -> list[Path]:
+    """Take the file *path* away until :class:`OsView` changes its directory.
+
+    It stands for a file hidden on such a mount from the code that reads through
+    this host's operating system and takes no view.
+
+    Returns:
+        The directories changed through :class:`OsView`, which grows as they are.
+    """
+    data = path.read_bytes()
+    path.unlink()
+    changed: list[Path] = []
+    change = OsView.change_directory
+
+    def changing(view: OsView, directory: Path) -> None:
+        change(view, directory)
+        changed.append(directory)
+        if directory == path.parent.resolve() and not path.exists():
+            _ = path.write_bytes(data)
+
+    monkeypatch.setattr(OsView, "change_directory", changing)
+    return changed
+
+
+def shown_after_change(
+    view: RecordingView,
+    clock: SteppedClock,
+    path: Path,
+    *,
+    after: float,
+    since: float = 0.0,
+) -> Callable[[str, Path], None]:
+    """Hide *path* from *view* until a while after a change of its directory.
+
+    A mount shows a hidden file some seconds after the change, not at once.
+
+    Args:
+        view: The view that misses the file.
+        clock: The clock that the seconds are counted on.
+        path: The file.
+        after: How long after the change the file is seen.
+        since: The earliest time of a change that shows it.
+
+    Returns:
+        The hook that shows it, which the view must call before each operation.
+    """
+    view.invisible.add(path)
+    changed: list[float] = []
+
+    def hook(operation: str, seen: Path) -> None:
+        if (
+            operation == "change_directory"
+            and seen == path.parent.resolve()
+            and clock.now >= since
+        ):
+            changed.append(clock.now)
+        if changed and clock.now >= changed[0] + after:
+            view.invisible.discard(path)
+
+    return hook

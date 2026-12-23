@@ -338,6 +338,7 @@ def run_command(
         dropped_in_scope,
     )
     from mosaic.core.pipeline.refusal import Refusal
+    from mosaic.core.pipeline.visibility import directory_changes_allowed
     from mosaic.tracking import register_ops
 
     ds = load_dataset(manifest)
@@ -350,215 +351,222 @@ def run_command(
     # The --feature arm and the --kind arm read one selector. A tag selection is
     # lowered against the revision that the feature run then reads.
     scope_choice = command_line_scope(entries, groups, sequences, scope_json)
-    chosen = resolve_choices(ds, scope_choice, None, as_json=as_json)
-    scope = chosen.scope
+    # A run writes the dataset, so its waits for other batches and for the files
+    # it reads may change the dataset's directories.
+    with directory_changes_allowed(ds.base_dir):
+        chosen = resolve_choices(ds, scope_choice, None, as_json=as_json)
+        scope = chosen.scope
 
-    exec_id = execution_id or new_execution_id()
-    token = CancelToken()
-    install_signal_handler(token)
+        exec_id = execution_id or new_execution_id()
+        token = CancelToken()
+        install_signal_handler(token)
 
-    payload: dict[str, object]
-    parents_dropped: tuple[DroppedEntry, ...] = ()
-    try:
-        if graph_request is None:
-            # A step waits for its parents' commits where it plans, and refuses
-            # their dropped entries unless its request allows partial input. A
-            # feature or an op run reads the indexes the batches wrote, so it
-            # waits first, reports the dropped entries of its scope and goes on.
-            parents_dropped = dropped_in_scope(
-                await_parent_batches(ds, after_batches_from_environment(), scope=scope),
-                scope,
-            )
-            _report_parents_dropped(parents_dropped)
-        if graph_request is not None:
-            from mosaic.core.entry import entry_token
-            from mosaic.core.pipeline.graph import (
-                execute_step,
-                load_request,
-            )
-
-            # The request is found from the manifest's parent rather than from a
-            # flag of its own: a second path is one a queue cannot translate for
-            # a substrate that mounts the dataset somewhere else.
-            request = load_request(ds.base_dir, graph_request)
-            step_id = cast("str", step)
-            if subset is not None and exec_id == request.execution_of(step_id):
-                fail(
-                    f"--execution-id {exec_id} is the attempt the request assigned "
-                    f"step {step_id!r}, whose run-log is the step's status. Run "
-                    f"--probe or --step-entries under an id of its own.",
-                    code=2,
-                )
-            log(f"[mosaic] execution_id={exec_id} running step {step_id}")
-            with stdout_to_stderr():
-                outcome = execute_step(
-                    ds,
-                    request,
-                    step_id,
-                    execution_id=exec_id,
-                    overwrite=overwrite,
-                    refit=refit,
-                    owner=owner,
-                    cancel_token=token,
-                    parallel=parallel,
-                    subset=subset,
-                )
-            payload = {
-                "execution_id": exec_id,
-                "request_id": request.request_id,
-                "step": outcome.step_id,
-                "run_id": outcome.run_id,
-                "status": attempt_outcome("finished", len(outcome.failed_entries)),
-                "state": outcome.state,
-                "cache_hit": outcome.state in ("cached", "bound", "unread"),
-                "covered": outcome.covered,
-                "target": outcome.target,
-                "failed_entries": list(outcome.failed_entries),
-                "subset": outcome.subset,
-                "entries_asked": [
-                    entry_token(group, sequence)
-                    for group, sequence in outcome.entries_asked
-                ],
-                **_unmatched_counts(ds, exec_id),
-            }
-        elif feature is not None:
-            # Only the build of a definition loads its source. The run reads the
-            # sidecars. A definition it builds is therefore the only one imported.
-            with definition_scope(ds, load=is_definition_slug(feature)):
-                feat = build_feature(
-                    feature, load_json_arg(inputs), params_dict, as_json=as_json
-                )
-            from mosaic.core.pipeline.run import run_feature
-
-            log(f"[mosaic] execution_id={exec_id} running {feature}")
-            with stdout_to_stderr(), parents_dropped_for_job(parents_dropped):
-                result = run_feature(
-                    ds,
-                    feat,
-                    scope=None if scope.is_unset else scope,
-                    overwrite=overwrite,
-                    refit=refit,
-                    tracks_run_id=tracks_run_id,
-                    labels_run_id=labels_run_id,
-                    tag_revision=chosen.tag_revision,
-                    execution_id=exec_id,
-                    owner=owner,
-                    cancel_token=token,
-                    parallel_workers=None if parallel is None else parallel.workers,
-                    parallel_mode="thread" if parallel is None else parallel.mode,
-                    min_free_memory_fraction=(
-                        0.0 if parallel is None else parallel.min_free_memory_fraction
+        payload: dict[str, object]
+        parents_dropped: tuple[DroppedEntry, ...] = ()
+        try:
+            if graph_request is None:
+                # A step waits for its parents' commits where it plans, and refuses
+                # their dropped entries unless its request allows partial input. A
+                # feature or an op run reads the indexes the batches wrote, so it
+                # waits first, reports the dropped entries of its scope and goes on.
+                parents_dropped = dropped_in_scope(
+                    await_parent_batches(
+                        ds, after_batches_from_environment(), scope=scope
                     ),
-                    admission_margin=(
-                        0.0 if parallel is None else parallel.admission_margin
-                    ),
+                    scope,
                 )
-            # "partial" rather than "finished" when entities were lost. It is
-            # deliberately not a new *terminal* status: `partial` is absent from
-            # `runlog.TERMINAL_STATUSES` on purpose, because mosaic-api's sweeper
-            # treats that set as terminal and would reap a live run. The exit code
-            # stays 0, so `terminal_status_for_exit` still records `finished` in
-            # the ledger -- with `entries_failed` and the per-entity errors
-            # alongside it, which is what a reader needs and what stderr could
-            # never carry under the queue.
-            payload = {
-                "execution_id": result.execution_id,
-                "feature": result.feature,
-                "run_id": result.run_id,
-                "status": attempt_outcome(
-                    "finished", len(result.failed_entries) + len(parents_dropped)
-                ),
-                "cache_hit": result.cache_hit,
-                "failed_entries": list(result.failed_entries),
-                "entries_written": result.entries_written,
-                **_unmatched_counts(ds, exec_id),
-                **_parents_dropped_fields(parents_dropped),
-            }
-        else:
-            if inputs is not None:
-                fail(
-                    "--inputs is not supported with --kind (ops declare inputs in Params)."
+                _report_parents_dropped(parents_dropped)
+            if graph_request is not None:
+                from mosaic.core.entry import entry_token
+                from mosaic.core.pipeline.graph import (
+                    execute_step,
+                    load_request,
                 )
-            if tracks_run_id is not None or labels_run_id is not None:
-                fail(
-                    "--tracks-run-id / --labels-run-id are not supported with --kind; "
-                    "an op produces these rather than reading them."
-                )
-            op_kind = cast("str", kind)
-            from mosaic.core.pipeline.ops import run_op
 
-            log(f"[mosaic] execution_id={exec_id} running {op_kind}")
-            with stdout_to_stderr(), parents_dropped_for_job(parents_dropped):
-                run_id = run_op(
-                    ds,
-                    op_kind,
-                    params_dict or {},
-                    scope=scope,
-                    overwrite=overwrite,
-                    republish=republish,
-                    execution_id=exec_id,
-                    owner=owner,
-                    cancel_token=token,
-                    parallel=parallel,
-                )
-            facts = attempt_facts(ds, exec_id)
-            payload = {
-                "execution_id": exec_id,
-                "kind": op_kind,
-                "run_id": run_id,
-                **facts,
-                **_parents_dropped_fields(parents_dropped),
-            }
-    except Cancelled:
-        if as_json:
-            emit_json({"execution_id": exec_id, "status": "cancelled"})
-        else:
-            log(f"[mosaic] cancelled {exec_id}")
-        raise typer.Exit(code=130) from None
-    except Refusal as refusal:
-        # A step declining to run, a tracker refusing a file's codec, or the wait
-        # for a parent's commit. A reserved exit code rather than a new terminal
-        # status: that set is read by three repositories and mosaic-api's sweeper
-        # reaps it, so the ledger row stays ``failed`` and the reason is recorded in
-        # ``error_json``. The run-log of a step or a tracker holds it. The wait for
-        # a parent's commit of a --feature or --kind run ends before the run-log
-        # opens, as a scope refusal does, so the exit code and the --json report
-        # carry the reason and the attempt has no run-log.
-        exit_refused(exec_id, refusal, step_id=step or "", as_json=as_json)
-    except ScopeRefused as refusal:
-        # The checker owns the sentence; this command owns the flags that answer it.
-        message = with_command_line_scope(str(refusal), RUN_SCOPE_FLAGS_REMEDY)
-        fail_classified(refusal, as_json=as_json, message=message, step=step or "")
-    except ClassifiedError as error:
-        # Before the arms below, whose bases a classified error may also have,
-        # so that --json reports its kind.
-        fail_classified(error, as_json=as_json, step=step or "")
-    except KeyError as exc:
-        fail(str(exc))
-    except ImportError as exc:
-        fail(
-            f"Missing optional dependency for this operation: {exc}. "
-            "Install the matching extra (e.g. pip install "
-            "'mosaic-behavior[deep-learning]')."
-        )
-    except FileNotFoundError as exc:
-        fail(str(exc))
-    except OSError as exc:
-        # An attempt that wrote a run-log began, and its failure is recorded and
-        # keeps its traceback. One that has no run-log never began: the process
-        # claim of the id, taken before the run-log opens, could not be taken.
-        if read_run(run_log_dir_for(ds), exec_id) is not None:
-            raise
-        fail(f"[mosaic] {type(exc).__name__}: {exc}")
-    except ValidationError as exc:
-        fail(f"Invalid params: {terse(exc)}")
-    except ValueError as exc:
-        # An invalid input chain (a Result that is not track-shaped), and
-        # anything else raised as a plain ValueError. The two ValueError
-        # subclasses this command answers in its own words -- ValidationError
-        # and ScopeRefused -- are caught above. This arm takes the rest, and
-        # renders it as a message rather than a traceback.
-        fail(str(exc))
+                # The request is found from the manifest's parent rather than from a
+                # flag of its own: a second path is one a queue cannot translate for
+                # a substrate that mounts the dataset somewhere else.
+                request = load_request(ds.base_dir, graph_request)
+                step_id = cast("str", step)
+                if subset is not None and exec_id == request.execution_of(step_id):
+                    fail(
+                        f"--execution-id {exec_id} is the attempt the request assigned "
+                        f"step {step_id!r}, whose run-log is the step's status. Run "
+                        f"--probe or --step-entries under an id of its own.",
+                        code=2,
+                    )
+                log(f"[mosaic] execution_id={exec_id} running step {step_id}")
+                with stdout_to_stderr():
+                    outcome = execute_step(
+                        ds,
+                        request,
+                        step_id,
+                        execution_id=exec_id,
+                        overwrite=overwrite,
+                        refit=refit,
+                        owner=owner,
+                        cancel_token=token,
+                        parallel=parallel,
+                        subset=subset,
+                    )
+                payload = {
+                    "execution_id": exec_id,
+                    "request_id": request.request_id,
+                    "step": outcome.step_id,
+                    "run_id": outcome.run_id,
+                    "status": attempt_outcome("finished", len(outcome.failed_entries)),
+                    "state": outcome.state,
+                    "cache_hit": outcome.state in ("cached", "bound", "unread"),
+                    "covered": outcome.covered,
+                    "target": outcome.target,
+                    "failed_entries": list(outcome.failed_entries),
+                    "subset": outcome.subset,
+                    "entries_asked": [
+                        entry_token(group, sequence)
+                        for group, sequence in outcome.entries_asked
+                    ],
+                    **_unmatched_counts(ds, exec_id),
+                }
+            elif feature is not None:
+                # Only the build of a definition loads its source. The run reads the
+                # sidecars. A definition it builds is therefore the only one imported.
+                with definition_scope(ds, load=is_definition_slug(feature)):
+                    feat = build_feature(
+                        feature, load_json_arg(inputs), params_dict, as_json=as_json
+                    )
+                from mosaic.core.pipeline.run import run_feature
+
+                log(f"[mosaic] execution_id={exec_id} running {feature}")
+                with stdout_to_stderr(), parents_dropped_for_job(parents_dropped):
+                    result = run_feature(
+                        ds,
+                        feat,
+                        scope=None if scope.is_unset else scope,
+                        overwrite=overwrite,
+                        refit=refit,
+                        tracks_run_id=tracks_run_id,
+                        labels_run_id=labels_run_id,
+                        tag_revision=chosen.tag_revision,
+                        execution_id=exec_id,
+                        owner=owner,
+                        cancel_token=token,
+                        parallel_workers=None if parallel is None else parallel.workers,
+                        parallel_mode="thread" if parallel is None else parallel.mode,
+                        min_free_memory_fraction=(
+                            0.0
+                            if parallel is None
+                            else parallel.min_free_memory_fraction
+                        ),
+                        admission_margin=(
+                            0.0 if parallel is None else parallel.admission_margin
+                        ),
+                    )
+                # "partial" rather than "finished" when entities were lost. It is
+                # deliberately not a new *terminal* status: `partial` is absent from
+                # `runlog.TERMINAL_STATUSES` on purpose, because mosaic-api's sweeper
+                # treats that set as terminal and would reap a live run. The exit code
+                # stays 0, so `terminal_status_for_exit` still records `finished` in
+                # the ledger -- with `entries_failed` and the per-entity errors
+                # alongside it, which is what a reader needs and what stderr could
+                # never carry under the queue.
+                payload = {
+                    "execution_id": result.execution_id,
+                    "feature": result.feature,
+                    "run_id": result.run_id,
+                    "status": attempt_outcome(
+                        "finished", len(result.failed_entries) + len(parents_dropped)
+                    ),
+                    "cache_hit": result.cache_hit,
+                    "failed_entries": list(result.failed_entries),
+                    "entries_written": result.entries_written,
+                    **_unmatched_counts(ds, exec_id),
+                    **_parents_dropped_fields(parents_dropped),
+                }
+            else:
+                if inputs is not None:
+                    fail(
+                        "--inputs is not supported with --kind (ops declare inputs in Params)."
+                    )
+                if tracks_run_id is not None or labels_run_id is not None:
+                    fail(
+                        "--tracks-run-id / --labels-run-id are not supported with --kind; "
+                        "an op produces these rather than reading them."
+                    )
+                op_kind = cast("str", kind)
+                from mosaic.core.pipeline.ops import run_op
+
+                log(f"[mosaic] execution_id={exec_id} running {op_kind}")
+                with stdout_to_stderr(), parents_dropped_for_job(parents_dropped):
+                    run_id = run_op(
+                        ds,
+                        op_kind,
+                        params_dict or {},
+                        scope=scope,
+                        overwrite=overwrite,
+                        republish=republish,
+                        execution_id=exec_id,
+                        owner=owner,
+                        cancel_token=token,
+                        parallel=parallel,
+                    )
+                facts = attempt_facts(ds, exec_id)
+                payload = {
+                    "execution_id": exec_id,
+                    "kind": op_kind,
+                    "run_id": run_id,
+                    **facts,
+                    **_parents_dropped_fields(parents_dropped),
+                }
+        except Cancelled:
+            if as_json:
+                emit_json({"execution_id": exec_id, "status": "cancelled"})
+            else:
+                log(f"[mosaic] cancelled {exec_id}")
+            raise typer.Exit(code=130) from None
+        except Refusal as refusal:
+            # A step declining to run, a tracker refusing a file's codec, or the wait
+            # for a parent's commit. A reserved exit code rather than a new terminal
+            # status: that set is read by three repositories and mosaic-api's sweeper
+            # reaps it, so the ledger row stays ``failed`` and the reason is recorded in
+            # ``error_json``. The run-log of a step or a tracker holds it. The wait for
+            # a parent's commit of a --feature or --kind run ends before the run-log
+            # opens, as a scope refusal does, so the exit code and the --json report
+            # carry the reason and the attempt has no run-log.
+            exit_refused(exec_id, refusal, step_id=step or "", as_json=as_json)
+        except ScopeRefused as refusal:
+            # The checker owns the sentence; this command owns the flags that answer it.
+            message = with_command_line_scope(str(refusal), RUN_SCOPE_FLAGS_REMEDY)
+            fail_classified(refusal, as_json=as_json, message=message, step=step or "")
+        except ClassifiedError as error:
+            # Before the arms below, whose bases a classified error may also have,
+            # so that --json reports its kind.
+            fail_classified(error, as_json=as_json, step=step or "")
+        except KeyError as exc:
+            fail(str(exc))
+        except ImportError as exc:
+            fail(
+                f"Missing optional dependency for this operation: {exc}. "
+                "Install the matching extra (e.g. pip install "
+                "'mosaic-behavior[deep-learning]')."
+            )
+        except FileNotFoundError as exc:
+            fail(str(exc))
+        except OSError as exc:
+            # An attempt that wrote a run-log began, and its failure is recorded and
+            # keeps its traceback. One that has no run-log never began: the process
+            # claim of the id, taken before the run-log opens, could not be taken.
+            if read_run(run_log_dir_for(ds), exec_id) is not None:
+                raise
+            fail(f"[mosaic] {type(exc).__name__}: {exc}")
+        except ValidationError as exc:
+            fail(f"Invalid params: {terse(exc)}")
+        except ValueError as exc:
+            # An invalid input chain (a Result that is not track-shaped), and
+            # anything else raised as a plain ValueError. The two ValueError
+            # subclasses this command answers in its own words -- ValidationError
+            # and ScopeRefused -- are caught above. This arm takes the rest, and
+            # renders it as a message rather than a traceback.
+            fail(str(exc))
 
     if as_json:
         emit_json(payload)

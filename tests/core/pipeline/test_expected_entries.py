@@ -27,7 +27,12 @@ from mosaic.core.pipeline.expected_entries import (
 )
 from mosaic.core.pipeline.generations import IndexFenceUnsupported
 from mosaic.core.pipeline.index_commit import forget_pending
-from mosaic.core.pipeline.visibility import OS_VIEW, OsView, VISIBILITY_LIMIT_VARIABLE
+from mosaic.core.pipeline.visibility import (
+    OS_VIEW,
+    OsView,
+    VISIBILITY_LIMIT_VARIABLE,
+    visibility_limit,
+)
 from tests.helpers import (
     BATCH,
     INDEX_NAME,
@@ -38,6 +43,7 @@ from tests.helpers import (
     SimulatedShare,
     make_dataset,
     write_attempt,
+    written_unseen,
 )
 
 
@@ -496,3 +502,21 @@ def test_a_record_with_no_rows_file_names_no_attempt_and_no_task(ds: Dataset) ->
     assert ran.outcome.status == "failed"
     assert ran.outcome.reason == "tasks_missing"
     assert ran.outcome.missing_tasks == (0, 1)
+
+
+def test_a_record_that_a_writer_cannot_see_is_read_after_its_name_is_taken(
+    ds: Dataset,
+) -> None:
+    share = SimulatedShare(ds.base_dir)
+    reader = share.host("reader")
+    reader.faults.hidden_until_changed = True
+    record = expected_record_path(ds.base_dir, BATCH)
+    written = write_expected_entries(ds.base_dir, BATCH, TASKS, written_by=WRITER)
+    written_unseen(share, record)
+
+    with visibility_limit(1):
+        found = write_expected_entries(
+            ds.base_dir, BATCH, TASKS, written_by="a second writer", view=reader
+        )
+
+    assert found == written

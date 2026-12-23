@@ -963,3 +963,29 @@ def test_the_permission_does_not_reach_another_thread(tmp_path: Path) -> None:
         here = change_directories([tmp_path])
 
     assert (seen, here) == ([False], True)
+
+
+def test_the_os_view_takes_a_temporary_file_already_removed_as_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another host removing it must not read as a directory that is missing."""
+    mkstemp = tempfile.mkstemp
+
+    def removed_at_once(
+        suffix: str | None = None,
+        prefix: str | None = None,
+        dir: str | Path | None = None,
+    ) -> tuple[int, str]:
+        descriptor, name = mkstemp(suffix=suffix, prefix=prefix, dir=dir)
+        Path(name).unlink()
+        return descriptor, name
+
+    monkeypatch.setattr(tempfile, "mkstemp", removed_at_once)
+    view = RecordingView(OsView())
+    directory = tmp_path / "records"
+    directory.mkdir()
+
+    with directory_changes_allowed(tmp_path):
+        assert change_directories([directory], view=view)
+
+    assert view.count("change_directory") == 1

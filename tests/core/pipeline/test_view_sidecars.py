@@ -26,6 +26,7 @@ from mosaic.core.pipeline.generations import (
 )
 from mosaic.core.pipeline.graph.parents import pinned_parents
 from mosaic.core.pipeline.inventory.params import read_run_params
+from mosaic.core.pipeline.job import job_context
 from mosaic.core.pipeline.rows_file import FeatureParams
 from mosaic.core.pipeline.verified_view import (
     VerifiedView,
@@ -35,6 +36,7 @@ from mosaic.core.pipeline.verified_view import (
 from mosaic.core.pipeline.visibility import OS_VIEW, VISIBILITY_LIMIT_VARIABLE
 from tests.helpers import (
     INDEX_NAME,
+    SimulatedShare,
     SteppedClock,
     commit,
     execution_id,
@@ -42,6 +44,7 @@ from tests.helpers import (
     record_numbers,
     replace_file,
     write_attempt,
+    written_unseen,
 )
 
 
@@ -371,3 +374,32 @@ def test_the_readers_of_run_logs_keep_their_parameters() -> None:
         "clock",
         "sleep",
     ]
+
+
+def test_a_sidecar_read_inside_an_attempt_finds_a_hidden_generation_record(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(VISIBILITY_LIMIT_VARIABLE, str(LIMIT))
+    _commit(ds, 1, _record(RUN, "e1", ("g", "a")))
+    _commit(ds, 2, _record(RUN, "e2", ("g", "b")))
+    index = ds.base_dir / INDEX_NAME
+    share = SimulatedShare(ds.base_dir)
+    host = share.host("reader")
+    host.faults.hidden_until_changed = True
+    directory = generation_directory(ds.base_dir, index)
+    written_unseen(share, directory / f"{record_numbers(ds.base_dir, index)[-1]}.json")
+    path = _root(ds) / "params.json"
+    clock = SteppedClock()
+
+    with job_context(ds, kind="feature", target="speed"):
+        data = VerifiedView().read_sidecar(
+            path,
+            index=index,
+            base_dir=ds.base_dir,
+            view=host,
+            clock=clock,
+            sleep=clock.sleep,
+        )
+
+    assert data == path.read_bytes()
+    assert clock.now < LIMIT

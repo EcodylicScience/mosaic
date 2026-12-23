@@ -1020,6 +1020,9 @@ from tests.helpers.shared_fs import (
     RecordingView,
     SimulatedShare,
     SteppedClock,
+    absent_until_changed,
+    shown_after_change,
+    written_unseen,
 )
 from tests.helpers.shards import (
     Shard,
@@ -1517,6 +1520,9 @@ __all__ = [
     "RecordingView",
     "SimulatedShare",
     "SteppedClock",
+    "absent_until_changed",
+    "shown_after_change",
+    "written_unseen",
     "copy_dataset",
     "tracks_index_rows",
     "tree_bytes",

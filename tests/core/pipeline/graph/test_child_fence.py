@@ -29,7 +29,10 @@ from mosaic.core.pipeline.index_commit import forget_pending
 from mosaic.core.pipeline.parent_commits import await_parent_batches
 from mosaic.core.pipeline.rows_file import Append, row_cells
 from mosaic.core.pipeline.verified_view import VerifiedView
-from mosaic.core.pipeline.visibility import VISIBILITY_LIMIT_VARIABLE
+from mosaic.core.pipeline.visibility import (
+    VISIBILITY_LIMIT_VARIABLE,
+    directory_changes_allowed,
+)
 from mosaic.core.scope import Scope
 from mosaic.tracking.frame_extraction.frame_runs import (
     FramesIndexRow,
@@ -47,6 +50,7 @@ from tests.helpers import (
     ENTRY_INDEX,
     Fresh,
     SteppedClock,
+    absent_until_changed,
     attempt,
     commit,
     entry_append,
@@ -490,3 +494,18 @@ def test_a_frames_camera_whose_directory_still_matches_is_accepted_at_once(
 
     assert check(ds, clock) == ()
     assert clock.sleeps == []
+
+
+def test_a_fenced_output_directory_is_changed_before_it_is_judged(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A file of the directory that this host does not see yet is waited for."""
+    directories = fenced_commit(ds)
+    changed = absent_until_changed(monkeypatch, directories[S1] / "frames.bin")
+    clock = SteppedClock()
+
+    with directory_changes_allowed(ds.base_dir):
+        assert check(ds, clock) == ()
+
+    assert directories[S1].resolve() in changed
+    assert clock.now < LIMIT

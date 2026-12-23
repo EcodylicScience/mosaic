@@ -68,6 +68,7 @@ from tests.helpers import (
     FENCED_INDEX as INDEX,
     SteppedClock,
     WrittenAttempt,
+    absent_until_changed,
     attempt,
     bytes_digest,
     fenced_append,
@@ -1318,3 +1319,21 @@ def test_a_replaced_output_of_a_camera_with_no_record_is_the_loss_of_that_camera
 
     assert dropped_of(ds) == (per_camera.lost("rear"),)
     assert fenced_of(ds) == [per_camera.fenced("rear")]
+
+
+def test_the_commit_changes_a_fenced_output_directory_before_it_judges_it(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A file of the directory that this host does not see yet is waited for."""
+    directory = put_directory(ds, S1, {"frames.bin": b"rowed"})
+    row = row_of(S1, output_digest(directory), name=key_of(S1))
+    written = attempt(ds, 1, [row])
+    _ = take_over_token(directory, execution_id(1))
+    changed = absent_until_changed(monkeypatch, directory / "frames.bin")
+
+    ran = commit(ds, [written])
+
+    assert ran.outcome.status == "finished"
+    assert ran.outcome.entries_dropped == ()
+    assert digests_of(ds) == {S1: [row.output_digest]}
+    assert directory.resolve() in changed

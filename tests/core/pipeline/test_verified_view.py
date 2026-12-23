@@ -23,6 +23,7 @@ from mosaic.core.pipeline.generations import (
     content_digest,
     generation_directory,
     verified_index_read,
+    verified_index_snapshot,
 )
 from mosaic.core.pipeline.index_commit import (
     ROWS_BATCH_VARIABLE,
@@ -31,6 +32,7 @@ from mosaic.core.pipeline.index_commit import (
     overlaid_index,
     read_index_frame,
 )
+from mosaic.core.pipeline.job import job_context
 from mosaic.core.pipeline.verified_view import VerifiedView, process_view
 from mosaic.core.pipeline.visibility import (
     OS_VIEW,
@@ -41,14 +43,17 @@ from tests.helpers import (
     INDEX_NAME,
     Appending,
     RecordingView,
+    SimulatedShare,
     SteppedClock,
     age_records,
     commit_over,
     index_text,
     key_append,
     link_record,
+    make_dataset,
     record_numbers,
     replace_file,
+    written_unseen,
 )
 
 LIMIT: Final = 30.0
@@ -437,3 +442,63 @@ def test_a_held_frame_whose_record_is_gone_is_forgotten(
 
     assert keys_of(view.read(index)) == ["x"]
     assert view.held_generation(index) == newest(tmp_path, index)
+
+
+# --- A record that the mount hides until its directory changes ------------------------
+
+
+def a_hidden_newest_record(root: Path, index: Path) -> RecordingView:
+    """Commit two generations, and return a view that misses the newer record."""
+    index.parent.mkdir(parents=True, exist_ok=True)
+    _ = commit_keys(root, index, "a")
+    _ = commit_keys(root, index, "b")
+    share = SimulatedShare(root)
+    host = share.host("reader")
+    host.faults.hidden_until_changed = True
+    record = generation_directory(root, index) / f"{newest(root, index)}.json"
+    written_unseen(share, record)
+    return RecordingView(host)
+
+
+def test_a_read_inside_an_attempt_finds_a_hidden_generation_record(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    index = ds.base_dir / INDEX_NAME
+    view = a_hidden_newest_record(ds.base_dir, index)
+    clock = SteppedClock()
+
+    with job_context(ds, kind="feature", target="speed"):
+        frame = VerifiedView().read(index, view=view, clock=clock, sleep=clock.sleep)
+
+    assert keys_of(frame) == ["a", "b"]
+    assert clock.now < LIMIT
+
+
+def test_an_attempt_changes_nothing_in_a_linked_dataset(tmp_path: Path) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    linked = make_dataset(tmp_path / "linked")
+    index = linked.base_dir / INDEX_NAME
+    view = a_hidden_newest_record(linked.base_dir, index)
+    clock = SteppedClock()
+
+    with (
+        job_context(ds, kind="feature", target="speed"),
+        pytest.raises(IndexGenerationStale),
+    ):
+        _ = VerifiedView().read(index, view=view, clock=clock, sleep=clock.sleep)
+
+    assert view.count("change_directory") == 0
+
+
+def test_a_snapshot_read_outside_a_writer_changes_no_directory(tmp_path: Path) -> None:
+    index = tmp_path / INDEX_NAME
+    view = a_hidden_newest_record(tmp_path, index)
+    clock = SteppedClock()
+
+    with pytest.raises(IndexGenerationStale):
+        _ = verified_index_snapshot(
+            view, tmp_path, index, clock=clock, sleep=clock.sleep
+        )
+
+    assert view.count("change_directory") == 0

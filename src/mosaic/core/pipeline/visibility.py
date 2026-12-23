@@ -275,7 +275,7 @@ class OsView:
         try:
             os.close(descriptor)
         finally:
-            Path(name).unlink()
+            Path(name).unlink(missing_ok=True)
 
 
 OS_VIEW: Final = OsView()
@@ -535,7 +535,7 @@ def settled_outcomes[K: Hashable, V](
             refreshed before every look.
         also_changed: Directories to change besides *directories*, as
             :func:`wait_until` takes it.
-        view: The view the directories are refreshed through.
+        view: The view the directories are refreshed and changed through.
         clock: A monotonic clock, in seconds.
         sleep: The pause, in seconds.
     """

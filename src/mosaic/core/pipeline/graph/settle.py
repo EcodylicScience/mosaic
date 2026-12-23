@@ -14,7 +14,9 @@ that has nothing to compute to read as finished without a job. Its contract:
   narrowing would leave complete, is declined.
 * It writes nothing unless it settles. A decline, a refusal, a cancel and any other
   error leave the dataset as it was, and a step whose run-log exists is left to
-  whoever wrote it.
+  whoever wrote it. The measurement does not change directories. The call that records
+  the step is a writer. A long wait in it may create and remove a temporary file in a
+  directory it reads.
 """
 
 from __future__ import annotations

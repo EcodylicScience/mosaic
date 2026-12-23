@@ -22,7 +22,7 @@ from __future__ import annotations
 import socket
 import subprocess
 import sys
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Final
@@ -34,19 +34,36 @@ from mosaic.core.pipeline.commit import APPEND_VISIBILITY_SECONDS, RowsNotVisibl
 from mosaic.core.pipeline.index_commit import forget_pending, read_index_frame
 from mosaic.core.pipeline.markers import current_boot_id
 from mosaic.core.pipeline.rows_file import IndexMutation, RowsFileCorrupt
-from mosaic.core.pipeline.visibility import VISIBILITY_LIMIT_VARIABLE
-from mosaic.runlog import now_iso
+from mosaic.core.pipeline.visibility import (
+    DIRECTORY_CHANGE_AFTER_SECONDS,
+    DIRECTORY_CHANGE_SETTLES_SECONDS,
+    OS_VIEW,
+    VISIBILITY_LIMIT_VARIABLE,
+)
+from mosaic.runlog import DroppedEntry, now_iso, run_log_path
 from tests.helpers import (
     BATCH,
     INDEX_NAME,
+    ENTRY_INDEX,
     LONG_AGO,
     Ending,
+    Ran,
+    RecordingView,
+    SimulatedShare,
     SteppedClock,
     WrittenAttempt,
     commit,
+    entry_append,
+    entry_end_line,
+    entry_start_line,
     execution_id,
+    expect_entries,
+    expected_record_path,
     key_append,
     make_dataset,
+    shown_after_change,
+    written_unseen,
+    write_attempt,
     write_process,
     write_run_log,
     zero_fill_line,
@@ -437,3 +454,402 @@ def test_an_attempt_whose_lines_name_no_process_waits_the_limit_after_its_end(
 
     assert keys_of(ds) == ["a"]
     assert ran.link_times == [LIMIT]
+
+
+# --- A mount that hides a file until its directory changes ----------------------------
+
+
+def a_hiding_mount(ds: Dataset) -> tuple[SimulatedShare, RecordingView]:
+    """A share of the dataset, and the committing host's view of it, which misses
+    another host's newest file until its directory changes."""
+    share = SimulatedShare(ds.base_dir)
+    host = share.host("committer")
+    host.faults.hidden_until_changed = True
+    return share, RecordingView(host)
+
+
+@pytest.mark.parametrize(
+    ("ending", "linked_at"),
+    [("own", 0.0), ("killed", DIRECTORY_CHANGE_SETTLES_SECONDS)],
+)
+def test_a_commit_placed_late_takes_the_rows_of_a_hidden_file(
+    ds: Dataset, ending: Ending, linked_at: float
+) -> None:
+    """A reported count is complete as soon as the file is visible. Without one,
+    the commit waits for the change to settle."""
+    written = a_killed_attempt(ds, 1, "a", "b", ending=ending)
+    writes_its_last_line(ds, written, LONG_AGO)
+    share, view = a_hiding_mount(ds)
+    written_unseen(share, written.path)
+
+    ran = commit(ds, [written], view=view)
+
+    assert ran.outcome.status == "finished"
+    assert keys_of(ds) == ["a", "b"]
+    assert ran.link_times == [linked_at]
+
+
+def test_a_commit_finds_the_run_log_that_the_mount_hides(ds: Dataset) -> None:
+    written = a_killed_attempt(ds, 1, "a", at=now_iso(), ending="own")
+    share, view = a_hiding_mount(ds)
+    written_unseen(share, run_log_path(ds.base_dir, written.execution_id))
+
+    ran = commit(ds, [written], view=view)
+
+    assert ran.outcome.status == "finished"
+    assert keys_of(ds) == ["a"]
+
+
+def test_a_run_log_hidden_after_the_commit_started_is_found_by_a_later_change(
+    ds: Dataset,
+) -> None:
+    written = a_killed_attempt(ds, 1, "a", at=now_iso(), ending="own")
+    log = run_log_path(ds.base_dir, written.execution_id)
+    text = log.read_bytes()
+    log.unlink()
+    share, view = a_hiding_mount(ds)
+    clock = SteppedClock()
+    appeared: list[float] = []
+
+    def appear(operation: str, path: Path) -> None:
+        if clock.now >= 10.0 and not appeared:
+            appeared.append(clock.now)
+            share.host("worker").write_bytes(log, text)
+
+    ran = commit(ds, [written], view=view, hook=appear, clock=clock)
+
+    assert ran.outcome.status == "finished"
+    assert keys_of(ds) == ["a"]
+    assert DIRECTORY_CHANGE_AFTER_SECONDS <= clock.now < LIMIT
+
+
+def test_a_finished_commit_placed_again_finds_a_hidden_run_log(ds: Dataset) -> None:
+    written = a_killed_attempt(ds, 1, "a", at=now_iso(), ending="own")
+    assert commit(ds, [written]).outcome.status == "finished"
+    share, view = a_hiding_mount(ds)
+    written_unseen(share, run_log_path(ds.base_dir, written.execution_id))
+
+    ran = commit(ds, [written], view=view)
+
+    assert ran.outcome.status == "finished"
+    assert ran.clock.now < LIMIT
+
+
+@pytest.mark.parametrize(
+    ("limit", "earliest", "latest"), [(LIMIT, 15.0, 15.0), (10.0, 2.5, 5.0)]
+)
+@pytest.mark.parametrize("ending", ["own", "killed"])
+def test_a_rows_file_that_is_really_missing_ends_the_wait_once_a_change_has_settled(
+    ds: Dataset,
+    monkeypatch: pytest.MonkeyPatch,
+    ending: Ending,
+    limit: float,
+    earliest: float,
+    latest: float,
+) -> None:
+    monkeypatch.setenv(VISIBILITY_LIMIT_VARIABLE, str(limit))
+    written = a_killed_attempt(ds, 1, "a", ending=ending)
+    writes_its_last_line(ds, written, LONG_AGO)
+    written.path.unlink()
+    clock = SteppedClock()
+
+    if ending == "own":
+        with pytest.raises(RowsFileCorrupt):
+            _ = commit(ds, [written], clock=clock)
+    else:
+        assert commit(ds, [written], clock=clock).outcome.status == "finished"
+        assert not (ds.base_dir / INDEX_NAME).exists()
+
+    assert earliest <= clock.now <= latest
+
+
+def test_a_limit_of_zero_changes_no_directory_and_holds_nothing(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(VISIBILITY_LIMIT_VARIABLE, "0")
+    written = a_killed_attempt(ds, 1, "a")
+    writes_its_last_line(ds, written, LONG_AGO)
+    view = RecordingView(OS_VIEW)
+
+    ran = commit(ds, [written], view=view)
+
+    assert ran.outcome.status == "finished"
+    assert ran.clock.sleeps == []
+    assert view.count("change_directory") == 0
+
+
+def an_attempt_that_ends_late_in_the_wait(
+    ds: Dataset,
+    monkeypatch: pytest.MonkeyPatch,
+    clock: SteppedClock,
+    view: RecordingView,
+) -> tuple[WrittenAttempt, Callable[[str, Path], None]]:
+    """A killed attempt that the commit reads alive until 7 s, under a limit of 100 s,
+    whose rows file is shown 10 s after the change that the wait makes at 100 s.
+
+    The deadline of the attempt is 107 s, 7 s after that change.
+    """
+    monkeypatch.setenv(VISIBILITY_LIMIT_VARIABLE, "100")
+    written = a_killed_attempt(ds, 1, "a", at=now_iso())
+    log = run_log_path(ds.base_dir, written.execution_id)
+    shown = shown_after_change(view, clock, written.path, after=10.0, since=90.0)
+    ended: list[float] = []
+
+    def hook(operation: str, path: Path) -> None:
+        shown(operation, path)
+        if clock.now >= 5.0 and not ended and path != log:
+            ended.append(clock.now)
+            _ = write_run_log(
+                ds.base_dir,
+                written.execution_id,
+                [{"t": seconds_after_start(clock), "ev": "failed", "error": "killed"}],
+            )
+
+    return written, hook
+
+
+def test_a_deadline_that_passes_just_after_a_change_waits_for_the_change_to_settle(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = SteppedClock()
+    view = RecordingView(OS_VIEW)
+    written, hook = an_attempt_that_ends_late_in_the_wait(ds, monkeypatch, clock, view)
+
+    ran = commit(ds, [written], view=view, hook=hook, clock=clock)
+
+    assert ran.outcome.status == "finished"
+    assert keys_of(ds) == ["a"]
+    assert ran.link_times == [100.0 + DIRECTORY_CHANGE_SETTLES_SECONDS]
+
+
+def test_a_look_that_runs_past_the_settle_time_does_not_end_the_wait(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = SteppedClock()
+    view = RecordingView(OS_VIEW)
+    written, hook = an_attempt_that_ends_late_in_the_wait(ds, monkeypatch, clock, view)
+    slowed: list[float] = []
+
+    def slow(operation: str, path: Path) -> None:
+        hook(operation, path)
+        if (
+            operation == "read_bytes"
+            and path == written.path
+            and clock.now >= 105.0
+            and not slowed
+        ):
+            slowed.append(clock.now)
+            clock.now += 10.0
+
+    ran = commit(ds, [written], view=view, hook=slow, clock=clock)
+
+    assert slowed
+    assert ran.outcome.status == "finished"
+    assert keys_of(ds) == ["a"]
+
+
+# --- Looks that take longer than the interval between two changes ---------------------
+
+
+SLOW_LOOK: Final = DIRECTORY_CHANGE_AFTER_SECONDS + 10.0
+"""A look longer than the interval, so that the wait changes after every look."""
+
+
+def slow_looks(
+    ds: Dataset, written: WrittenAttempt, clock: SteppedClock
+) -> Callable[[str, Path], None]:
+    """Make each read of the run-log of *written*, one a look, take ``SLOW_LOOK``.
+
+    A commit that is still waiting after ten limits fails the test.
+    """
+    log = run_log_path(ds.base_dir, written.execution_id)
+
+    def hook(operation: str, path: Path) -> None:
+        if operation == "read_bytes" and path == log:
+            assert clock.now < 10 * LIMIT, "the commit does not end"
+            clock.now += SLOW_LOOK
+
+    return hook
+
+
+@pytest.mark.parametrize("at", ["long ago", "now"])
+@pytest.mark.parametrize("ending", ["own", "killed"])
+def test_slow_looks_still_end_the_wait_for_a_missing_rows_file(
+    ds: Dataset, ending: Ending, at: str
+) -> None:
+    """An attempt of long ago is past its deadline at the first look. The deadline of
+    one of now passes while the commit waits."""
+    written = a_killed_attempt(
+        ds, 1, "a", at=LONG_AGO if at == "long ago" else now_iso(), ending=ending
+    )
+    if at == "long ago":
+        writes_its_last_line(ds, written, LONG_AGO)
+    written.path.unlink()
+    clock = SteppedClock()
+    hook = slow_looks(ds, written, clock)
+
+    if ending == "own":
+        with pytest.raises(RowsFileCorrupt):
+            _ = commit(ds, [written], hook=hook, clock=clock)
+    else:
+        ran = commit(ds, [written], hook=hook, clock=clock)
+        assert ran.outcome.status == "finished"
+        assert not (ds.base_dir / INDEX_NAME).exists()
+
+
+def test_slow_looks_take_the_rows_of_a_file_that_the_change_shows(
+    ds: Dataset,
+) -> None:
+    written = a_killed_attempt(ds, 1, "a", "b")
+    writes_its_last_line(ds, written, LONG_AGO)
+    share, view = a_hiding_mount(ds)
+    written_unseen(share, written.path)
+    clock = SteppedClock()
+
+    ran = commit(
+        ds, [written], view=view, hook=slow_looks(ds, written, clock), clock=clock
+    )
+
+    assert ran.outcome.status == "finished"
+    assert keys_of(ds) == ["a", "b"]
+
+
+def test_a_deadline_that_moves_later_drops_the_hold_of_the_earlier_one(
+    ds: Dataset,
+) -> None:
+    """The attempt is held at the first look. A line that then appears moves the
+    deadline to 121 s, a second after the wait's change at 120 s, so the attempt
+    is held again for that change to settle."""
+    written = a_killed_attempt(ds, 1, "a")
+    writes_its_last_line(ds, written, LONG_AGO)
+    later = seconds_from_now(121.0 - (LIMIT + 2 * INTERVAL + APPEND_VISIBILITY_SECONDS))
+    clock = SteppedClock()
+    appended: list[float] = []
+
+    def write_a_line(operation: str, path: Path) -> None:
+        if clock.now >= 1.0 and not appended:
+            appended.append(clock.now)
+            writes_its_last_line(ds, written, later)
+
+    ran = commit(ds, [written], hook=write_a_line, clock=clock)
+
+    assert appended[0] < DIRECTORY_CHANGE_SETTLES_SECONDS
+    assert ran.outcome.status == "finished"
+    assert keys_of(ds) == ["a"]
+    assert ran.link_times == [
+        DIRECTORY_CHANGE_AFTER_SECONDS + DIRECTORY_CHANGE_SETTLES_SECONDS
+    ]
+
+
+# --- A batch of one, whose record the mount may hide ----------------------------------
+
+
+S1: Final = ("g", "s1")
+S2: Final = ("g", "s2")
+
+
+def a_batch_of_one(ds: Dataset, *, ending: Ending) -> WrittenAttempt:
+    """Write the one attempt of the batch named for it, which rows ``S1`` alone."""
+    name = execution_id(1)
+    key = "__".join(S1)
+    return write_attempt(
+        ds.base_dir,
+        name,
+        name,
+        [entry_append([S1])],
+        ending=ending,
+        run_id="r",
+        extra_lines=[entry_start_line(key), entry_end_line(key, rowed=True)],
+    )
+
+
+def commit_of_one(
+    ds: Dataset,
+    written: WrittenAttempt,
+    clock: SteppedClock,
+    view: RecordingView,
+    hook: Callable[[str, Path], None],
+) -> Ran:
+    return commit(
+        ds,
+        [written],
+        batch=written.execution_id,
+        view=view,
+        hook=hook,
+        clock=clock,
+    )
+
+
+def test_a_batch_of_one_waits_for_its_hidden_record_and_lists_an_unreached_entry(
+    ds: Dataset,
+) -> None:
+    written = a_batch_of_one(ds, ending="killed")
+    _ = expect_entries(ds, [S1, S2], batch=written.execution_id)
+    clock = SteppedClock()
+    view = RecordingView(OS_VIEW)
+    record = expected_record_path(ds.base_dir, written.execution_id)
+    shown = shown_after_change(view, clock, record, after=5.0)
+
+    ran = commit_of_one(ds, written, clock, view, shown)
+
+    assert ran.outcome.entries_dropped == (
+        DroppedEntry(ENTRY_INDEX, "r", S2, "not_reached"),
+    )
+
+
+def test_a_slow_look_for_a_hidden_record_is_followed_by_another(
+    ds: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A first look that runs past the limit still leaves one after the change has
+    settled."""
+    monkeypatch.setenv(VISIBILITY_LIMIT_VARIABLE, "10")
+    written = a_batch_of_one(ds, ending="own")
+    _ = expect_entries(ds, [S1, S2], batch=written.execution_id)
+    clock = SteppedClock()
+    view = RecordingView(OS_VIEW)
+    record = expected_record_path(ds.base_dir, written.execution_id)
+    shown = shown_after_change(view, clock, record, after=5.0)
+    slowed: list[float] = []
+
+    def slow(operation: str, path: Path) -> None:
+        shown(operation, path)
+        if operation == "read_bytes" and path == record and not slowed:
+            slowed.append(clock.now)
+            clock.now += 20.0
+
+    ran = commit_of_one(ds, written, clock, view, slow)
+
+    assert slowed
+    assert [item.entry for item in ran.outcome.entries_dropped] == [S2]
+
+
+@pytest.mark.parametrize(
+    ("limit", "earliest", "latest"), [(LIMIT, 15.0, 15.0), (10.0, 2.5, 5.0)]
+)
+def test_a_batch_of_one_with_no_record_finishes_once_the_change_has_settled(
+    ds: Dataset,
+    monkeypatch: pytest.MonkeyPatch,
+    limit: float,
+    earliest: float,
+    latest: float,
+) -> None:
+    monkeypatch.setenv(VISIBILITY_LIMIT_VARIABLE, str(limit))
+    written = a_batch_of_one(ds, ending="own")
+
+    ran = commit(ds, [written], batch=written.execution_id)
+
+    assert ran.outcome.status == "finished"
+    assert ran.outcome.entries_dropped == ()
+    assert earliest <= ran.clock.now <= latest
+
+
+def test_a_record_of_a_batch_of_one_that_is_visible_is_not_waited_for(
+    ds: Dataset,
+) -> None:
+    written = a_batch_of_one(ds, ending="own")
+    _ = expect_entries(ds, [S1], batch=written.execution_id)
+
+    ran = commit(ds, [written], batch=written.execution_id)
+
+    assert ran.outcome.status == "finished"
+    assert ran.clock.sleeps == []

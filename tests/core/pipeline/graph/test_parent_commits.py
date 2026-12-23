@@ -70,6 +70,7 @@ from tests.helpers import (
     ENTRY_INDEX,
     RecordingView,
     SteppedClock,
+    absent_until_changed,
     add_tracks_variant,
     assert_tree_unchanged,
     camera_append,
@@ -77,6 +78,7 @@ from tests.helpers import (
     commit,
     entry_append,
     entry_end_line,
+    enter_attempt_mode,
     entry_error_line,
     execution_id,
     exited_with,
@@ -515,7 +517,7 @@ def test_the_check_reads_only_the_entries_of_the_childs_scope(ds: Dataset) -> No
 
 
 def test_a_commit_whose_terminal_has_no_expected_field_is_not_checked(
-    ds: Dataset,
+    ds: Dataset, capsys: pytest.CaptureFixture[str]
 ) -> None:
     committed_batch(ds, BATCH_ONE, 1, [S1], rowed=[S1, S2])
     log = commit_log(ds, BATCH_ONE)
@@ -525,16 +527,24 @@ def test_a_commit_whose_terminal_has_no_expected_field_is_not_checked(
         if "entries_dropped" in event:
             event["entries_dropped"] = []
     log.write_text("".join(json.dumps(event) + "\n" for event in lines))
+    expected_record_path(ds.base_dir, BATCH_ONE).unlink()
 
     assert await_on(ds, SteppedClock(), BATCH_ONE) == ()
+    assert "not checked" not in capsys.readouterr().err
 
 
-def test_a_batch_with_no_record_is_not_checked(ds: Dataset) -> None:
+def test_a_batch_whose_record_cannot_be_seen_is_named_and_not_checked(
+    ds: Dataset, capsys: pytest.CaptureFixture[str]
+) -> None:
     committed_batch(ds, BATCH_ONE, 1, [S1], rowed=[S1, S2])
     omit_dropped_from_commit_log(ds, BATCH_ONE)
     expected_record_path(ds.base_dir, BATCH_ONE).unlink()
 
     assert await_on(ds, SteppedClock(), BATCH_ONE) == ()
+
+    error = capsys.readouterr().err
+    assert BATCH_ONE in error
+    assert "not checked" in error
 
 
 def test_the_check_writes_nothing(ds: Dataset) -> None:
@@ -1337,3 +1347,79 @@ def test_a_regressed_parent_generation_reaches_its_refusal_within_one_run(
     )
 
     _ = parent_refusal(result, "regressed", digest)
+
+
+# --- A mount that hides a file until its directory changes ----------------------------
+
+
+def test_a_step_finds_a_parent_commit_run_log_that_the_mount_hides(
+    tracked: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    request = submit_request(tracked, chain_recipe()).request
+    log = write_commit_log(
+        tracked.base_dir, BATCH_ONE, "started", "committed", "finished"
+    )
+    a_step_after(monkeypatch, BATCH_ONE)
+    changed = absent_until_changed(monkeypatch, log)
+
+    with visibility_limit(2):
+        outcome = execute_step(tracked, request, "speed")
+
+    assert outcome.state == "ran"
+    assert log.parent.resolve() in changed
+
+
+def test_a_step_finds_a_parent_run_log_that_the_mount_hides(
+    tracked: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    request = submit_request(tracked, chain_recipe()).request
+    _ = execute_step(tracked, request, "speed")
+    log = run_log_path(tracked.base_dir, request.execution_of("speed"))
+    _ = enter_attempt_mode(monkeypatch, BATCH_ONE)
+    changed = absent_until_changed(monkeypatch, log)
+
+    with visibility_limit(2):
+        outcome = execute_step(tracked, request, "templates")
+
+    assert outcome.state == "ran"
+    assert log.exists()
+    assert log.parent.resolve() in changed
+
+
+def test_a_feature_run_finds_a_commit_run_log_that_the_mount_hides(
+    tracked: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log = write_commit_log(
+        tracked.base_dir, BATCH_ONE, "started", "committed", "finished"
+    )
+    a_step_after(monkeypatch, BATCH_ONE)
+    monkeypatch.setenv(VISIBILITY_LIMIT_VARIABLE, "2")
+    changed = absent_until_changed(monkeypatch, log)
+
+    result = RUNNER.invoke(
+        app,
+        ["run", "-m", str(tracked.manifest_path), "--feature", "speed-angvel"],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert log.parent.resolve() in changed
+
+
+@pytest.mark.parametrize("read", ["sizing", "wait"])
+def test_a_reader_outside_a_writer_changes_no_directory(
+    tracked: Dataset, monkeypatch: pytest.MonkeyPatch, read: str
+) -> None:
+    request = submit_request(tracked, chain_recipe()).request
+    log = write_commit_log(
+        tracked.base_dir, BATCH_ONE, "started", "committed", "finished"
+    )
+    a_step_after(monkeypatch, BATCH_ONE)
+    changed = absent_until_changed(monkeypatch, log)
+
+    with visibility_limit(0.5), pytest.raises(StepRefused):
+        if read == "sizing":
+            _ = step_input_size(tracked, request, "speed")
+        else:
+            _ = await_parent_batches(tracked, [BATCH_ONE])
+
+    assert changed == []

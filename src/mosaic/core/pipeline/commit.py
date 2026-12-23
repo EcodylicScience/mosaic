@@ -32,6 +32,20 @@ writes are in this host's page cache. A file named by a ``rows`` or ``rows_final
 and by no visible ``started`` belongs to a start that a gap in the run-log hides. It
 waits the same limit before it is read.
 
+**Hidden files.** A commit enters
+:func:`~mosaic.core.pipeline.visibility.directory_changes_allowed`, which lets its long
+waits change the directories they read. A commit of attempts other than its own changes
+the batch's rows directory and the run-log directory once when it starts, because it may
+be placed after every deadline has passed. A change settles after
+:data:`~mosaic.core.pipeline.visibility.DIRECTORY_CHANGE_SETTLES_SECONDS`, or a quarter
+of the visibility limit when that is sooner. The first look that finds an attempt past
+its deadline holds it until the latest change by then has settled, and a later change
+does not move the hold. While it is held, the passed deadline does not take a rows file
+that is missing, short or without a reported count, except of a process dead on this
+host. The tasks of an array are not resolved before the opening change has settled, and
+a batch of one is not taken to hold no record of its expected entries before then. A
+limit of 0 skips the change and the hold.
+
 **Order.** The attempts apply in the order the caller gave, a process's records in
 sequence order and the processes of one attempt in the order its run-log first names
 them. A pass applies only the prefix of that order that ends at the first attempt that
@@ -315,6 +329,10 @@ from .rows_file import (
 )
 from .sidecar_rules import SIDECAR_RULES
 from .visibility import (
+    BACKOFF_FIRST_SECONDS,
+    DIRECTORY_CHANGE_SETTLES_SECONDS,
+    change_directories,
+    directory_changes_allowed,
     OS_VIEW,
     Judgement,
     Observation,
@@ -1162,7 +1180,7 @@ def _commit(
 ) -> CommitOutcome:
     """Claim the commit of *batch* and run it, as :func:`commit_batch` describes."""
     commit_id = commit_execution_id(batch)
-    with _commit_claim(ds, batch) as claimed:
+    with directory_changes_allowed(ds.base_dir), _commit_claim(ds, batch) as claimed:
         if not claimed:
             return CommitOutcome(batch, commit_id, "held", {}, (), "commit_held")
         ended = batch_commit_state(ds.base_dir, batch)
@@ -2158,6 +2176,10 @@ class _Commit:
         ] = {}
         self.listed: dict[str, int] = {}
         self.committed_frames: dict[tuple[str, int | None], pd.DataFrame] = {}
+        self.opened_at: float | None = None
+        self.changed_at: float | None = None
+        self.looked_at = 0.0
+        self.holds: dict[str, float] = {}
 
     def run(self) -> CommitOutcome:
         """Pass until every attempt is committed.
@@ -2171,6 +2193,7 @@ class _Commit:
             ExpectedEntriesMissing: The batch owes a record of its expected entries
                 and holds none.
         """
+        self._change_at_start()
         self._require_record()
         if self.tasks is not None:
             self.attempts, self.left_out = self._attempts_of_tasks(self.tasks)
@@ -2180,19 +2203,41 @@ class _Commit:
 
         def look() -> Observation[None]:
             nonlocal passes
-            if self._pass(self.clock(), visibility_limit_seconds()):
+            self.looked_at = self.clock()
+            if self._pass(self.looked_at, visibility_limit_seconds()):
                 passes += 1
             return Observation(None, not self._pending_attempts())
 
         def ended_attempts_wait_until() -> float | None:
-            """When the deadline of the last attempt to be over passes."""
-            waiting = [
-                deadline
-                for name in self._pending_attempts()
-                if (deadline := self._deadline(name, visibility_limit_seconds()))
-                is not None
+            """When the last attempt to be over has had its deadline and its hold.
+
+            An attempt is looked at once from its deadline on, which fixes its hold,
+            and once from its hold on.
+            """
+            waiting: list[float] = []
+            for name in self._pending_attempts():
+                deadline = self._deadline(name, visibility_limit_seconds())
+                if deadline is None:
+                    continue
+                floor = self._floor_to_look_after(self.holds.get(name, deadline))
+                waiting.append(deadline if floor is None else max(deadline, floor))
+            return max(waiting, default=None)
+
+        def directories_of_a_change() -> tuple[Path, ...]:
+            indexes = sorted(
+                set(self.ledgers)
+                | set(self.latest)
+                | {index for index, _ in self.pairs}
+            )
+            of_indexes = [
+                directory
+                for index in indexes
+                for directory in (
+                    generation_directory(self.base_dir, self.base_dir / index),
+                    (self.base_dir / index).parent,
+                )
             ]
-            return max(waiting) if waiting else None
+            return self._changing((*self._batch_directories(), *of_indexes))
 
         _ = wait_until(
             look,
@@ -2200,6 +2245,7 @@ class _Commit:
             progress=lambda: passes,
             directories=(),
             not_before=ended_attempts_wait_until,
+            also_changed=directories_of_a_change,
             view=self.view,
             clock=self.clock,
             sleep=self.sleep,
@@ -2231,12 +2277,77 @@ class _Commit:
             files_left_out=self.left_out,
         )
 
+    def _batch_directories(self) -> tuple[Path, Path]:
+        """The directories of the rows files and the run-logs of the batch."""
+        return (
+            self.base_dir / ".mosaic" / "rows" / self.batch,
+            run_log_dir(self.base_dir),
+        )
+
+    def _change_at_start(self) -> None:
+        """Change the batch's directories once, when the attempts are not this process.
+
+        A commit placed after its attempts ended does not wait for them, so a file
+        that the mount hides would read as absent. The commit of an attempt's own
+        rows reads what its own host wrote.
+        """
+        if self.own is not None or visibility_limit_seconds() <= 0:
+            return
+        if change_directories(self._batch_directories(), view=self.view):
+            self.opened_at = self.changed_at = self.clock()
+
+    def _changing(self, directories: tuple[Path, ...]) -> tuple[Path, ...]:
+        """*directories*, noting that a wait is about to change them."""
+        self.changed_at = self.clock()
+        return directories
+
+    def _settled_at(self, changed_at: float | None) -> float | None:
+        """When the files that a change at *changed_at* shows can all be read.
+
+        A quarter of the limit is half the interval between the changes of a wait,
+        so under a short limit too a change settles before the next one, when the
+        looks are shorter than that interval.
+        """
+        if changed_at is None:
+            return None
+        return changed_at + min(
+            DIRECTORY_CHANGE_SETTLES_SECONDS, visibility_limit_seconds() / 4
+        )
+
+    def _floor_to_look_after(self, moment: float | None) -> float | None:
+        """The time a wait must not end before, so that a look begins from *moment* on.
+
+        ``None`` once the last look began at or after it. A look that began before
+        it and ran past it is followed by one more.
+        """
+        if moment is None or self.looked_at >= moment:
+            return None
+        now = self.clock()
+        return moment if moment > now else now + BACKOFF_FIRST_SECONDS
+
+    def _past_hold(self, name: str, deadline: float | None, now: float) -> bool:
+        """Is attempt *name* past its deadline and past the hold that follows it?
+
+        A file that a change just showed may not be readable yet, so the first look
+        that finds the deadline passed holds the attempt until the latest change has
+        settled. A later change does not move the hold: a look that takes longer than
+        the interval between two changes would otherwise never get past it.
+        """
+        if deadline is None or now < deadline:
+            _ = self.holds.pop(name, None)
+            return False
+        settled_at = self._settled_at(self.changed_at)
+        hold = now if settled_at is None else max(now, settled_at)
+        return now >= self.holds.setdefault(name, hold)
+
     def _require_record(self) -> None:
         """Read the batch's record, which every batch but a batch of one owes.
 
         A batch that owes it waits for the record for the visibility limit, as the
-        commit waits for any other file of the batch. An array of tasks names no
-        attempt before its tasks resolve. It is never a batch of one.
+        commit waits for any other file of the batch. A batch of one may hold one all
+        the same, so it takes a missing record only from a look that began once the
+        opening change had settled. An array of tasks names no attempt before its tasks
+        resolve. It is never a batch of one.
 
         Raises:
             ExpectedEntriesMissing: The batch owes a record and holds none.
@@ -2246,14 +2357,21 @@ class _Commit:
         owes = self.attempts != (self.batch,)
 
         def look() -> Observation[ExpectedEntries | None]:
+            self.looked_at = self.clock()
             found = read_expected_entries(self.base_dir, self.batch, view=self.view)
-            return Observation(found, found is not None or not owes)
+            settled_at = self._settled_at(self.opened_at)
+            settled = settled_at is None or self.looked_at >= settled_at
+            return Observation(found, found is not None or (not owes and settled))
 
         self.record = wait_until(
             look,
             what=f"the expected entries of batch {self.batch}",
             progress=None,
             directories=(self.base_dir / ".mosaic" / "rows" / self.batch,),
+            not_before=lambda: self._floor_to_look_after(
+                self._settled_at(self.opened_at)
+            ),
+            also_changed=lambda: self._changing(()),
             view=self.view,
             clock=self.clock,
             sleep=self.sleep,
@@ -2294,19 +2412,31 @@ class _Commit:
 
         def look() -> Observation[_TaskScan]:
             nonlocal resolved_before, changes, latest
-            scan = self._scan_tasks(count, self.clock(), visibility_limit_seconds())
+            self.looked_at = self.clock()
+            scan = self._scan_tasks(count, self.looked_at, visibility_limit_seconds())
             latest = scan
             if scan.resolved != resolved_before:
                 resolved_before = scan.resolved
                 changes += 1
-            return Observation(scan, len(scan.resolved) == count)
+            # A task whose failed attempt is listed must not resolve while the
+            # rows file of its rerun is still hidden.
+            settled_at = self._settled_at(self.opened_at)
+            settled = settled_at is None or self.looked_at >= settled_at
+            return Observation(scan, settled and len(scan.resolved) == count)
+
+        def tasks_wait_until() -> float | None:
+            floor = self._floor_to_look_after(self._settled_at(self.opened_at))
+            blocked = None if latest is None else latest.blocked_until
+            floors = [item for item in (floor, blocked) if item is not None]
+            return max(floors) if floors else None
 
         observed = wait_until(
             look,
             what=f"the tasks of batch {self.batch}",
             progress=lambda: changes,
             directories=(),
-            not_before=lambda: None if latest is None else latest.blocked_until,
+            not_before=tasks_wait_until,
+            also_changed=lambda: self._changing(self._batch_directories()),
             view=self.view,
             clock=self.clock,
             sleep=self.sleep,
@@ -2683,11 +2813,11 @@ class _Commit:
         if not read.ended:
             _ = self.ended_at.pop(name, None)
             _ = self.writer_ends.pop(name, None)
+            _ = self.holds.pop(name, None)
             return None
         _ = self.ended_at.setdefault(name, now)
         self._note_writer_end(name, read, now, wall, limit)
-        deadline = self._deadline(name, limit)
-        waited = deadline is not None and now >= deadline
+        waited = self._past_hold(name, self._deadline(name, limit), now)
         files: list[_File] = []
         for process in read.processes:
             taken = self._taken(name, process, read.skipped, waited, limit)
@@ -3373,14 +3503,13 @@ class _Commit:
         and at twice the limit from the first look an entry whose outcome has not
         held is dropped as replaced.
         """
-        parents = sorted(
+        outputs = sorted(
             {
-                self.ds.resolve_path(
-                    self._output_of(key, self._committed_rows(key[0]))
-                ).parent
+                self.ds.resolve_path(self._output_of(key, self._committed_rows(key[0])))
                 for key in keys
             }
         )
+        parents = sorted({output.parent for output in outputs})
 
         def judge(key: _Key) -> Judgement[_Verdict]:
             frame = self._committed_rows(key[0])
@@ -3395,6 +3524,7 @@ class _Commit:
             at_bound=_Verdict("drop"),
             what="the outputs of the fenced entries",
             directories=parents,
+            also_changed=lambda: [output for output in outputs if output.is_dir()],
             view=self.view,
             clock=self.clock,
             sleep=self.sleep,

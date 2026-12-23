@@ -169,6 +169,21 @@ def test_a_dry_run_names_what_it_would_copy_and_writes_nothing(
 # --- A copy -----------------------------------------------------------------------
 
 
+def test_a_copy_leaves_behind_temporary_files_at_every_depth(
+    src: Dataset, dst: Dataset
+) -> None:
+    """A writer that waits in a run root creates and removes a temporary file there."""
+    for directory in (model_run_root(src, KIND, RUN_ID), _weights(src).parent):
+        _ = (directory / ".x.tmp").write_bytes(b"")
+
+    report = copy_run_root(src, dst, kind=KIND, run_id=RUN_ID, dry_run=False)
+
+    assert report.files == COPIED_FILES
+    assert sorted(file_digests(model_run_root(dst, KIND, RUN_ID))) == sorted(
+        [*COPIED_FILES, ORIGIN_MARKER_NAME]
+    )
+
+
 def test_the_copied_files_equal_the_source_without_its_markers(
     src: Dataset, dst: Dataset
 ) -> None:

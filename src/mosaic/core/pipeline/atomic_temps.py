@@ -14,8 +14,10 @@ runs no handler and leaves it. The file's name says who wrote it, so that
     as a pool worker. The pid is checked on the host and in the pid namespace that
     ``locality`` names, within the boot ``boot`` names.
 
-A name that fits neither came from an older version. Its writer is unknown, so the
-file goes only once it is older than :data:`UNNAMED_TEMP_MIN_AGE_SECONDS`.
+A name that fits neither came from an older version, or from a wait that changed its
+directory (:meth:`~mosaic.core.pipeline.visibility.OsView.change_directory`). Its
+writer is unknown, so the file goes only once it is older than
+:data:`UNNAMED_TEMP_MIN_AGE_SECONDS`.
 
 The prefix and the suffix are those of :func:`~mosaic.core.pipeline.markers.is_atomic_temp`,
 so every filter that skips a temporary file skips these.

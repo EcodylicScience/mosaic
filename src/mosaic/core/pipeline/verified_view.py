@@ -494,6 +494,7 @@ class VerifiedView:
             look,
             path=path,
             directories=(path.parent,),
+            also_changed=(generation_directory(root, path),),
             what=f"a record that matches the index {path}",
             digest_of=unmatched_digest,
             refuse=refuse,
@@ -558,6 +559,7 @@ class VerifiedView:
             look,
             path=path,
             directories=(path.parent,),
+            also_changed=(generation_directory(root, index),),
             what=f"a record that matches the sidecar {path}",
             digest_of=lambda shown: content_digest(shown.data or b""),
             refuse=lambda shown: shown.refusal(root, index),
@@ -574,6 +576,7 @@ class VerifiedView:
         *,
         path: Path,
         directories: tuple[Path, ...],
+        also_changed: tuple[Path, ...] = (),
         what: str,
         digest_of: Callable[[V], str],
         refuse: Callable[[V], IndexGenerationStale],
@@ -594,6 +597,9 @@ class VerifiedView:
             look: One look at the file.
             path: The file.
             directories: The directories the wait refreshes before each look.
+            also_changed: The directories a permitted wait changes besides
+                *directories*, as :func:`~mosaic.core.pipeline.visibility.wait_until`
+                takes them.
             what: The thing waited for, named in the debug log.
             digest_of: The digest of the content an unmatched look shows.
             refuse: The error for an unmatched look.
@@ -634,6 +640,7 @@ class VerifiedView:
                     what=what,
                     progress=None,
                     directories=directories,
+                    also_changed=lambda: also_changed,
                     view=view,
                     clock=clock,
                     sleep=sleep,

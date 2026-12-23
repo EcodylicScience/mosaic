@@ -53,6 +53,7 @@ from tests.helpers import (
     records_of,
     replace_file,
     rows_build,
+    file_digests,
     tree_snapshot,
     wall_clock_of,
     write_attempt,
@@ -238,7 +239,8 @@ def test_repair_leaves_a_regressed_index_while_its_writer_is_live(
     tmp_path: Path, index: Path
 ) -> None:
     files = _regressed(tmp_path, index)
-    before = tree_snapshot(tmp_path)
+    paths = sorted(tree_snapshot(tmp_path))
+    digests = file_digests(tmp_path)
     clock = SteppedClock()
 
     with pytest.raises(IndexGenerationStale) as raised:
@@ -247,7 +249,9 @@ def test_repair_leaves_a_regressed_index_while_its_writer_is_live(
     assert raised.value.regressed
     assert clock.now >= LIMIT
     assert index.read_bytes() == files[0]
-    assert_tree_unchanged(tmp_path, before)
+    # The wait changes directories, which moves their times and leaves no file.
+    assert sorted(tree_snapshot(tmp_path)) == paths
+    assert file_digests(tmp_path) == digests
 
 
 def test_repair_of_an_index_that_matches_its_newest_record_writes_nothing(

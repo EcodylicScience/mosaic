@@ -27,9 +27,9 @@ names of its parents' batches (``MOSAIC_AFTER_BATCHES``, or ``mosaic run
 5. returns the entries the commits dropped and the ones it found unaccounted or
    replaced, which its preflight reads as its parents' failed entries.
 
-The check of step 3 is skipped for a batch with no expected record visible here, for
-a batch with an attempt whose run-log cannot be read here (named on standard error),
-and for a commit whose terminal event reports no ``expected``. The check of step 4 is
+The check of step 3 is skipped for a batch with no expected record visible here or with
+an attempt whose run-log cannot be read here (both named on standard error), and for a
+commit whose terminal event reports no ``expected``. The check of step 4 is
 skipped for a row that records no digest, which is read unchecked, and for an entry
 outside the child's scope. An entry of an index that no registered family with an
 output matches is not checked and standard error names it, so a process that reads
@@ -358,6 +358,11 @@ def _unaccounted(
         return []
     record = read_expected_entries(base_dir, batch, view=view)
     if record is None:
+        print(
+            f"[mosaic] the accounting of batch {batch} is not checked: its record of "
+            f"expected entries cannot be read here.",
+            file=sys.stderr,
+        )
         return []
     selected = None if scope is None else scope.selecting()
     entries = sorted(
@@ -598,6 +603,7 @@ def _replaced_outputs(
         at_bound=False,
         what="the outputs of the fenced entries",
         directories=sorted({check.path.parent for check in checks}),
+        also_changed=lambda: [check.path for check in checks if check.path.is_dir()],
         view=view,
         clock=clock,
         sleep=sleep,

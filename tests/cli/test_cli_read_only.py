@@ -94,7 +94,15 @@ from mosaic.core.pipeline.tracks_index import (
     tracks_index_path,
     write_tracks_row,
 )
-from mosaic.core.pipeline.visibility import VISIBILITY_LIMIT_VARIABLE, OsView
+from mosaic.core.pipeline.parent_commits import AFTER_BATCHES_VARIABLE
+from mosaic.core.pipeline import reconcile
+from mosaic.core.pipeline.reconcile import IdentityReconciler, ReconcileReport
+from mosaic.core.pipeline.refusal import REFUSED_EXIT_CODE
+from mosaic.core.pipeline.visibility import (
+    VISIBILITY_LIMIT_VARIABLE,
+    OsView,
+    change_directories,
+)
 from mosaic.core.pipeline.tracks_raw_index import (
     load_tracks_raw_index_frame,
 )
@@ -1821,3 +1829,52 @@ def test_a_cli_read_over_a_regressed_index_leaves_it_as_it_is(
     _invoke_read(regressed, verb)
 
     assert_tree_unchanged(regressed.root, before)
+
+
+def test_sizing_a_step_after_a_batch_that_is_not_visible_writes_nothing(
+    populated: ReadDataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(AFTER_BATCHES_VARIABLE, "array-404")
+    monkeypatch.setenv(VISIBILITY_LIMIT_VARIABLE, "0.5")
+    before = tree_snapshot(populated.root)
+    command = CLI_READS["pipeline input-size"](populated)
+
+    result = CliRunner().invoke(
+        app, [*command, "--manifest", str(populated.dataset.manifest_path), "--json"]
+    )
+
+    assert result.exit_code == REFUSED_EXIT_CODE, result.output
+    assert_tree_unchanged(populated.root, before)
+
+
+@pytest.mark.parametrize("apply", [False, True])
+@pytest.mark.parametrize("through", ["verb", "method"])
+def test_reconcile_changes_directories_only_when_it_applies(
+    populated: ReadDataset,
+    monkeypatch: pytest.MonkeyPatch,
+    through: str,
+    apply: bool,
+) -> None:
+    """The permission is observed inside the pass, which the method runs."""
+    permitted: list[bool] = []
+    run = reconcile.run_reconcile
+
+    def noted(
+        reconcilers: list[IdentityReconciler],
+        *,
+        apply: bool,
+        stop_on_error: bool = False,
+    ) -> ReconcileReport:
+        permitted.append(change_directories([populated.dataset.base_dir]))
+        return run(reconcilers, apply=apply, stop_on_error=stop_on_error)
+
+    monkeypatch.setattr(reconcile, "run_reconcile", noted)
+
+    if through == "method":
+        _ = populated.dataset.reconcile(apply=apply)
+    else:
+        flags = ["--apply"] if apply else []
+        manifest = str(populated.dataset.manifest_path)
+        _ = invoke_ok(["reconcile", *flags, "--manifest", manifest])
+
+    assert permitted == [apply]

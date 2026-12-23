@@ -43,6 +43,7 @@ from .visibility import (
     SharedView,
     read_visible,
     wait_until,
+    directory_changes_allowed,
 )
 
 __all__ = [
@@ -237,13 +238,14 @@ def _found_after_exists(
         return Observation(found, found is not None)
 
     path = _path(base_dir, batch)
-    seen = wait_until(
-        look,
-        what=f"the expected entries of batch {batch}",
-        progress=None,
-        directories=[path.parent],
-        view=view,
-    )
+    with directory_changes_allowed(base_dir):
+        seen = wait_until(
+            look,
+            what=f"the expected entries of batch {batch}",
+            progress=None,
+            directories=[path.parent],
+            view=view,
+        )
     if seen.value is None:
         msg = (
             f"{path} exists but this host could not read it within the visibility limit"

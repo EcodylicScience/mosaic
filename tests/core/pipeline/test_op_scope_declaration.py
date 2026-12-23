@@ -14,6 +14,7 @@ import pytest
 from mosaic.core.dataset import Dataset
 from mosaic.core.entry import Entry
 from mosaic.core.params import Params
+from mosaic.core.pipeline import ops
 from mosaic.core.pipeline.graph.compatibility import TRACKS_DECLARATION
 from mosaic.core.pipeline.graph.resolve import declaration_catalog
 from mosaic.core.pipeline.ops import (
@@ -27,6 +28,7 @@ from mosaic.core.pipeline.ops import (
     list_ops,
     register_op,
 )
+from mosaic.core.pipeline.visibility import change_directories
 from mosaic.core.scope import Scope
 from mosaic.tracking import register_ops
 from tests.helpers import add_tracks_variant, make_dataset, minimal_op_params
@@ -545,6 +547,40 @@ class TestPublished:
         """The dataset's tracks are a producer rather than a step."""
         assert TRACKS_DECLARATION.scope_takes == ""
         assert TRACKS_DECLARATION.scope_dependent is False
+
+
+class _Planned(Exception):
+    """Raised by the replaced ``target``, so that no attempt starts."""
+
+
+@pytest.mark.parametrize("track", [True, False])
+def test_run_op_plans_with_directory_changes_allowed_for_a_tracked_attempt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, track: bool
+) -> None:
+    """The scope and the target are read before the attempt opens, and may wait."""
+    ds = make_dataset(tmp_path)
+    permitted: list[bool] = []
+    resolve = ops.resolve_op_scope
+
+    def noted_scope(
+        dataset: Dataset, op_cls: type[Op[Params]], scope: Scope | None
+    ) -> object:
+        permitted.append(change_directories([dataset.base_dir]))
+        return resolve(dataset, op_cls, scope)
+
+    def noted_target(self: Op[Params], params: Params, scope: object) -> str:
+        permitted.append(change_directories([ds.base_dir]))
+        raise _Planned
+
+    monkeypatch.setattr(ops, "resolve_op_scope", noted_scope)
+    monkeypatch.setattr(OPS["convert-tracks"], "target", noted_target)
+
+    with pytest.raises(_Planned):
+        _ = ops.run_op(
+            ds, "convert-tracks", minimal_op_params("convert-tracks"), track=track
+        )
+
+    assert permitted == [track, track]
 
 
 class TestOpInterface:

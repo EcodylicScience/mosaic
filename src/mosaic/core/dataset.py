@@ -6787,10 +6787,16 @@ class Dataset:
         """
         from .pipeline.commit import refuse_uncommitted_rows
         from .pipeline.dataset_lock import exclusive_dataset_lock
+        from .pipeline.visibility import directory_changes_allowed
 
         if not apply:
             return self._reconcile_pass(only, stop_on_error, apply=False)
-        with exclusive_dataset_lock(self.base_dir, purpose="reconcile --apply"):
+        # An applying pass writes the dataset, so its verified reads may change
+        # its directories.
+        with (
+            exclusive_dataset_lock(self.base_dir, purpose="reconcile --apply"),
+            directory_changes_allowed(self.base_dir),
+        ):
             refuse_uncommitted_rows(self.base_dir)
             return self._reconcile_pass(only, stop_on_error, apply=True)
 

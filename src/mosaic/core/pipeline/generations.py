@@ -133,6 +133,7 @@ from .visibility import (
     stat_visible,
     visibility_limit_seconds,
     wait_until,
+    directory_changes_allowed,
 )
 
 __all__ = [
@@ -2492,15 +2493,16 @@ def _settled[V](
         IndexGenerationStale: No look committed within the visibility limit.
     """
     try:
-        observed = wait_until(
-            fence.look,
-            what=f"a generation of {fence.index}",
-            progress=fence.progress,
-            directories=(fence.directory, fence.index.parent),
-            view=view,
-            clock=clock,
-            sleep=sleep,
-        )
+        with directory_changes_allowed(fence.base_dir):
+            observed = wait_until(
+                fence.look,
+                what=f"a generation of {fence.index}",
+                progress=fence.progress,
+                directories=(fence.directory, fence.index.parent),
+                view=view,
+                clock=clock,
+                sleep=sleep,
+            )
     finally:
         fence.discard()
     last = observed.value

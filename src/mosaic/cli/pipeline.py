@@ -1747,7 +1747,7 @@ def settle_command(
     narrowing alone would leave complete, one that an attempt would refuse, one
     whose inputs are not ready, an op and one whose run-log exists are left as they
     are, and the report says why. Only a settled step leaves a file: its run-log.
-    A refusal, a cancel and any other error write nothing.
+    A refusal, a cancel and any other error leave no file.
 
     The command records under the step's own execution id and treats the step as
     one that does not overwrite. Do not call it for an overwrite step. It opens

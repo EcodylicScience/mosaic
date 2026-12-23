@@ -887,7 +887,9 @@ def empty_claimed_run_root(run_root: Path) -> None:
         if child.is_dir() and not child.is_symlink():
             shutil.rmtree(child)
         else:
-            child.unlink()
+            # A writer that waits for a file here creates and removes a temporary
+            # file of its own.
+            child.unlink(missing_ok=True)
 
 
 @contextmanager
