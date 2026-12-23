@@ -448,12 +448,20 @@ export MOSAIC_KPMS_LICENSE_ACCEPTED=1
 ```
 
 On a Mac, run `uv sync --python 3.12` instead. The locked matplotlib has no Mac wheel
-for Python 3.13 and does not compile there. The environment needs Apple silicon and
-macOS 13 or later, because the locked JAX has no wheel for an Intel Mac.
+for Python 3.13 and does not compile there. The environment needs Apple silicon,
+because the locked JAX has no wheel for an Intel Mac, and macOS 13 or later, because
+the locked OpenCV wheel needs it.
 
-On Linux the environment includes JAX's CUDA packages, and a fit uses an NVIDIA GPU.
-Without one, which is always the case on a Mac, a fit takes days. Use a Mac for small
-fits and tests.
+On Linux a fit uses an NVIDIA GPU only if CUDA 12 and cuDNN are installed on the
+machine. The environment includes JAX's CUDA plugin, but not those libraries. To see
+which devices JAX finds, run this in the same directory:
+
+```bash
+.venv/bin/python -c "import jax; print(jax.devices())"
+```
+
+If the list has no CUDA device, a fit runs on the CPU and takes days. This is always
+the case on a Mac. Use a Mac for small fits and tests.
 
 Built in the clone that mosaic is installed from, mosaic finds the interpreter by
 itself. Built anywhere else, name it:
