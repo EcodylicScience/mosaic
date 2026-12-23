@@ -442,39 +442,52 @@ def sidecar_format_version(
 
 
 def without_descriptive_names(
-    params: tuple[ParamRecord, ...],
+    params: tuple[ParamRecord, ...], *, description_and_unit: bool = False
 ) -> tuple[ParamRecord, ...]:
     """Return *params* with no ``descriptive_name`` in any record, at any depth.
 
     Only the records change. A recorded default is data, and keeps a key named
     ``descriptive_name``.
+
+    Args:
+        params: The records of a params model.
+        description_and_unit: Clear ``description`` and ``unit`` of each record
+            as well.
     """
+    cleared: dict[str, object] = {"descriptive_name": ""}
+    if description_and_unit:
+        cleared |= {"description": None, "unit": ""}
+    return _cleared_records(params, cleared)
+
+
+def _cleared_records(
+    params: tuple[ParamRecord, ...], cleared: Mapping[str, object]
+) -> tuple[ParamRecord, ...]:
+    """Return *params* with the values *cleared* in every record, at any depth."""
     return tuple(
-        record.model_copy(
-            update={"descriptive_name": "", "type": _without_names_in(record.type)}
-        )
+        record.model_copy(update={**cleared, "type": _cleared_in(record.type, cleared)})
         for record in params
     )
 
 
-def _without_names_in(node: TypeNode) -> TypeNode:
-    """Return the type tree *node* with no ``descriptive_name`` in its records."""
+def _cleared_in(node: TypeNode, cleared: Mapping[str, object]) -> TypeNode:
+    """Return the type tree *node* with the values *cleared* in its records."""
     match node:
         case ModelType(fields=fields):
-            return node.model_copy(update={"fields": without_descriptive_names(fields)})
+            return node.model_copy(update={"fields": _cleared_records(fields, cleared)})
         case ListType(item=item):
-            return node.model_copy(update={"item": _without_names_in(item)})
+            return node.model_copy(update={"item": _cleared_in(item, cleared)})
         case TupleType(items=tuple() as items):
             return node.model_copy(
-                update={"items": tuple(_without_names_in(each) for each in items)}
+                update={"items": tuple(_cleared_in(each, cleared) for each in items)}
             )
         case TupleType(item=item) if item is not None:
-            return node.model_copy(update={"item": _without_names_in(item)})
+            return node.model_copy(update={"item": _cleared_in(item, cleared)})
         case DictType(value=value):
-            return node.model_copy(update={"value": _without_names_in(value)})
+            return node.model_copy(update={"value": _cleared_in(value, cleared)})
         case UnionType(of=members):
             return node.model_copy(
-                update={"of": tuple(_without_names_in(each) for each in members)}
+                update={"of": tuple(_cleared_in(each, cleared) for each in members)}
             )
         case _:
             return node

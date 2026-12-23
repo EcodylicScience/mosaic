@@ -364,15 +364,22 @@ def _differing_fields(
     is ``None`` differs also when only one side declares it, because a declared ``None``
     is not an undeclared attribute.
 
-    The ``descriptive_name`` of a parameter record is left out of both sides. A class
-    can inherit a label from a toolkit model, which may gain or reword one after the
-    definition was stored, and a label changes nothing that the step computes.
+    The ``descriptive_name``, ``description`` and ``unit`` of a parameter record are
+    left out of both sides, at any depth. A class can inherit them from a toolkit
+    model, which may add, reword or drop one after the definition was stored, and
+    none of them changes what the step computes.
     """
     from mosaic.core.json_object import JSON_OBJECT
 
     fields: set[str] = set(_COMPARED)
     loaded, stored = (
-        sidecar.model_copy(update={"params": without_descriptive_names(sidecar.params)})
+        sidecar.model_copy(
+            update={
+                "params": without_descriptive_names(
+                    sidecar.params, description_and_unit=True
+                )
+            }
+        )
         for sidecar in (loaded, stored)
     )
     loaded_facts = _canonical_contract(

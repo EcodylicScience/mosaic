@@ -5,6 +5,8 @@ from __future__ import annotations
 import hashlib
 import importlib
 import json
+from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Final
 
@@ -48,6 +50,7 @@ from tests.helpers import (
     built_by_class,
     defined_dataset,
     label_field,
+    redeclare_field,
 )
 
 SCALED_SOURCE: Final = MINIMAL_SOURCE.replace(
@@ -632,19 +635,109 @@ def test_a_definition_stored_with_toolkit_labels_loads(
     assert _label_of(getattr(cls, "Params"), "front_idx") == expected
 
 
-def test_a_changed_description_beside_a_gained_label_is_a_mismatch(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def _reword_inherited_description(
+    monkeypatch: pytest.MonkeyPatch, model: type[BaseModel], field: str
+) -> None:
+    redeclare_field(
+        monkeypatch,
+        model,
+        field,
+        lambda declared: replace(declared, description="Another description."),
+    )
+
+
+def _drop_inherited_unit(
+    monkeypatch: pytest.MonkeyPatch, model: type[BaseModel], field: str
+) -> None:
+    redeclare_field(
+        monkeypatch, model, field, lambda declared: replace(declared, unit="")
+    )
+
+
+@pytest.mark.parametrize(
+    ("change", "model", "field"),
+    [
+        (_reword_inherited_description, HeadingFeature.Params, "front_idx"),
+        (_reword_inherited_description, SamplingConfig, "smooth_win"),
+        (_drop_inherited_unit, SamplingConfig, "smooth_win"),
+    ],
+    ids=["description", "nested description", "nested unit"],
+)
+def test_a_changed_inherited_description_or_unit_is_no_mismatch(
+    change: Callable[[pytest.MonkeyPatch, type[BaseModel], str], None],
+    model: type[BaseModel],
+    field: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dataset = defined_dataset(tmp_path, {MINIMAL_NAME: INHERITING_SOURCE})
+    path = _version_file(dataset, MINIMAL_NAME, INHERITING_SOURCE, "json")
+    stored = path.read_bytes()
+    change(monkeypatch, model, field)
+
+    cls = load_definition(_root(dataset), MINIMAL_NAME, _digest(INHERITING_SOURCE))
+
+    assert getattr(cls, "name") == f"def:{MINIMAL_NAME}"
+    assert path.read_bytes() == stored
+
+
+def _stored_record(stored: dict[str, JsonValue], field: str) -> dict[str, JsonValue]:
+    """The record of *field* in the params of a stored sidecar."""
+    params = stored["params"]
+    assert isinstance(params, list)
+    (found,) = [record for each in params if (record := _object(each))["name"] == field]
+    return found
+
+
+def _stored_nested_record(stored: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    """The record of ``smooth_win`` in the file's own model that ``direct`` holds."""
+    fields = _object(_stored_record(stored, "direct")["type"])["fields"]
+    assert isinstance(fields, list)
+    (found,) = [
+        record for each in fields if (record := _object(each))["name"] == "smooth_win"
+    ]
+    return found
+
+
+def test_a_stored_unit_the_toolkit_lacks_is_no_mismatch(tmp_path: Path) -> None:
+    dataset = defined_dataset(tmp_path, {MINIMAL_NAME: INHERITING_SOURCE})
+    path, stored = _stored_without_labels(dataset)
+    _stored_record(stored, "front_idx")["unit"] = "px"
+    _store(path, stored)
+
+    cls = load_definition(_root(dataset), MINIMAL_NAME, _digest(INHERITING_SOURCE))
+
+    assert getattr(cls, "name") == f"def:{MINIMAL_NAME}"
+
+
+@pytest.mark.parametrize(
+    ("nested", "key", "value"),
+    [
+        (False, "default", 5),
+        (False, "keypoint", "name"),
+        (True, "default", 5),
+        (True, "constraints", {"ge": 1}),
+        (True, "hash_excluded", True),
+    ],
+    ids=["default", "keypoint", "nested default", "nested constraint", "nested hash"],
+)
+def test_a_changed_param_fact_beside_reworded_text_is_still_a_mismatch(
+    nested: bool,
+    key: str,
+    value: JsonValue,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     dataset = defined_dataset(tmp_path, {MINIMAL_NAME: INHERITING_SOURCE})
     path, stored = _stored_without_labels(dataset)
-    params = stored["params"]
-    assert isinstance(params, list)
-    (front,) = [
-        record for each in params if (record := _object(each))["name"] == "front_idx"
-    ]
-    front["description"] = "Another description."
+    record = (
+        _stored_nested_record(stored) if nested else _stored_record(stored, "front_idx")
+    )
+    assert record.get(key) != value
+    record[key] = value
     _store(path, stored)
-    _label_inherited_fields(monkeypatch)
+    _reword_inherited_description(monkeypatch, HeadingFeature.Params, "front_idx")
+    _reword_inherited_description(monkeypatch, SamplingConfig, "smooth_win")
 
     with pytest.raises(DefinitionMismatch) as caught:
         _ = load_definition(_root(dataset), MINIMAL_NAME, _digest(INHERITING_SOURCE))

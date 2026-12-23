@@ -32,7 +32,7 @@ definition name of the same constant (``MINIMAL_NAME`` for ``MINIMAL_SOURCE``):
 from __future__ import annotations
 
 import sys
-from collections.abc import Generator, Mapping
+from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
 from dataclasses import replace
 from functools import reduce
@@ -46,7 +46,7 @@ import pytest
 from pydantic import BaseModel
 
 from mosaic.core.dataset import Dataset
-from mosaic.core.params import own_declaration
+from mosaic.core.params import Declared, own_declaration
 from mosaic.core.pipeline.definitions import loader
 from mosaic.core.pipeline.definitions.scope import (
     clear_definition_caches,
@@ -549,21 +549,38 @@ def defined_dataset(tmp_path: Path, sources: Mapping[str, str]) -> Dataset:
     return dataset
 
 
-def label_field(
-    monkeypatch: pytest.MonkeyPatch, model: type[BaseModel], field: str, label: str
+def redeclare_field(
+    monkeypatch: pytest.MonkeyPatch,
+    model: type[BaseModel],
+    field: str,
+    changed: Callable[[Declared], Declared],
 ) -> None:
-    """Give the ``Declared`` of *model*'s *field* a descriptive name for one test.
+    """Replace the ``Declared`` of *model*'s *field* with *changed* of it for one test.
 
-    Label the model before a subclass of it is created: the subclass copies the
+    Change the model before a subclass of it is created: the subclass copies the
     field as it then is.
     """
     info = model.model_fields[field]
     declared = own_declaration(info)
     assert declared is not None, f"{model.__name__}.{field} carries no Declared"
     metadata: list[object] = info.metadata
-    labeled = replace(declared, descriptive_name=label)
+    redeclared = changed(declared)
     monkeypatch.setattr(
-        info, "metadata", [labeled if each is declared else each for each in metadata]
+        info,
+        "metadata",
+        [redeclared if each is declared else each for each in metadata],
+    )
+
+
+def label_field(
+    monkeypatch: pytest.MonkeyPatch, model: type[BaseModel], field: str, label: str
+) -> None:
+    """Give the ``Declared`` of *model*'s *field* a descriptive name for one test."""
+    redeclare_field(
+        monkeypatch,
+        model,
+        field,
+        lambda declared: replace(declared, descriptive_name=label),
     )
 
 

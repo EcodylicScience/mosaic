@@ -8,6 +8,17 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: a reworded description no longer refuses a stored feature definition
+
+No run id, recipe hash, entry name, index column or golden line moves.
+
+- Fixed: the loader leaves the description and the unit of a params field out, at any
+  depth, when it compares a loaded feature definition with its stored sidecar. A
+  definition that inherits a toolkit `Params` or config model failed with
+  `definition_mismatch` once the toolkit reworded or dropped one, and defining its
+  source again reused the stored version. Type, default, constraints and the other
+  recorded facts are compared as before, and stored sidecars are not rewritten.
+
 ## Unreleased: descriptive names and focus lists for parameters
 
 No run id, recipe hash, entry name, index column or golden line moves.
