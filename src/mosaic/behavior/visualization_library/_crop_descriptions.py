@@ -46,7 +46,8 @@ HEADING_POINTS_DESCRIPTION = (
 )
 
 MARGIN_FACTOR_DESCRIPTION = (
-    "Extra margin for the pre-rotation crop, as a multiple of the final crop size."
+    "The side of the square region read around the center before rotation, as a "
+    "multiple of the larger side of the crop. Read only with rotate_to_heading."
 )
 
 CENTER_OFFSET_PX_DESCRIPTION = (

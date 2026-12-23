@@ -559,10 +559,11 @@ importing `mosaic.tracking` registers neither.
   A `Params` class lists up to five fields that a person sets first in
   `focus_parameters`, a `ClassVar` tuple in the order to show. The schema publishes
   them as `x-mosaic-descriptive-name` and `x-mosaic-focus-parameters`, and neither
-  enters the run identity. A client shows the field's name for a field without a label.
-  A field re-declared with a new `Declared` needs its label written again.
-  `tests/meta/test_params_declaration.py` checks labels and lists against these rules,
-  and lets the count of unlabeled fields only fall.
+  enters the run identity. Every declared field of the toolkit has a label. A
+  definition's field may have none, and a client then shows the field's name. A field
+  re-declared with a new `Declared` needs its label written again.
+  `tests/meta/test_params_declaration.py` checks labels and lists against these
+  rules.
 
 ## Parameter help cards
 

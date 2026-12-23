@@ -30,12 +30,11 @@ its ``minimum`` and ``maximum`` do appear in the schema.
 their disagreement is what would let ``identity_dump()`` and the published schema
 describe different sets of fields.
 
-**Descriptive names are held by a third ratchet.** A field's label is
+**Every field has a descriptive name.** A field's label is
 ``Declared(..., descriptive_name=...)``, published as
-``x-mosaic-descriptive-name``. ``MISSING_LABEL_CEILING`` bounds the (model,
-field) pairs of ``DECLARED_MODELS`` that publish none, and only ever comes down.
-The labels that exist are held to a form, and one field name has one label
-across all models unless ``NAMES_WITH_SEVERAL_LABELS`` says why not. A
+``x-mosaic-descriptive-name``, and every field of ``DECLARED_MODELS`` publishes
+one. Labels are held to a form, and one field name has one label across all
+models unless ``NAMES_WITH_SEVERAL_LABELS`` says why not. A
 ``Params`` model's focus list is short and names fields that reach something.
 Each of these checks is a function over a mapping of models, and each is also
 run on sample models, because the shipped models alone cannot show that a rule
@@ -266,11 +265,6 @@ FIELD_DESCRIPTION_CEILING = 0
 published beside it. Listing a field here keeps the prose and drops the rest."""
 
 DESCRIPTIVE_NAME_KEY = "x-mosaic-descriptive-name"
-
-MISSING_LABEL_CEILING = 0
-"""Only ever lowered. The (model, field) pairs of ``DECLARED_MODELS`` that
-publish no descriptive name. A label on a base class counts for every subclass
-that inherits it."""
 
 _MISSING_LABELS_NAMED = 10
 """How many unlabeled fields a failure names, so thousands cannot bury the fix."""
@@ -1072,31 +1066,28 @@ def descriptive_names(
             yield model_name, field, label, unit
 
 
-def missing_label_problem(models: Mapping[str, type[StrictModel]], ceiling: int) -> str:
-    """What to do where more than *ceiling* fields of *models* have no label.
+def missing_label_problem(models: Mapping[str, type[StrictModel]]) -> str:
+    """What to do where a field of *models* has no label.
 
-    Empty where the count is within the ceiling.
+    Empty where every field has one.
     """
     missing = sorted(
         f"{model}.{field}"
         for model, field, label, _ in descriptive_names(models)
         if not label
     )
-    if len(missing) <= ceiling:
+    if not missing:
         return ""
     named = ", ".join(missing[:_MISSING_LABELS_NAMED])
     rest = len(missing) - _MISSING_LABELS_NAMED
-    problem = (
-        f"{len(missing)} fields have no descriptive name, against a ceiling of "
-        f"{ceiling}. Label each parameter you added: "
+    return (
+        f"{len(missing)} fields have no descriptive name. Label each one: "
         f'Declared(..., descriptive_name="..."), two to five words without the '
-        f"unit. A new model counts the unlabeled fields it inherits too, and a "
+        f"unit. A model counts the unlabeled fields that it inherits, and a "
         f"label on the base class covers every subclass. The first unlabeled "
-        f"fields by name, not necessarily the new ones: {named}"
-        f"{f' and {rest} more' if rest > 0 else ''}. Lower "
-        f"MISSING_LABEL_CEILING when you label older fields."
+        f"fields by name: {named}"
+        f"{f' and {rest} more' if rest > 0 else ''}."
     )
-    return problem
 
 
 def label_form_problems(models: Mapping[str, type[StrictModel]]) -> list[str]:
@@ -1184,8 +1175,8 @@ def focus_list_problems(models: Mapping[str, type[Params]]) -> list[str]:
     return problems
 
 
-def test_the_missing_label_count_only_shrinks() -> None:
-    problem = missing_label_problem(DECLARED_MODELS, MISSING_LABEL_CEILING)
+def test_every_field_has_a_descriptive_name() -> None:
+    problem = missing_label_problem(DECLARED_MODELS)
     assert not problem, problem
 
 
@@ -1232,7 +1223,7 @@ def labeled_model(label: str, unit: str = "") -> type[Params]:
     return Sample
 
 
-def test_missing_labels_are_counted_per_model_and_field() -> None:
+def test_a_missing_label_is_reported_per_model_and_field() -> None:
     class Base(Params):
         labeled: Annotated[
             int, Declared("what it means", descriptive_name="Labeled value")
@@ -1244,19 +1235,21 @@ def test_missing_labels_are_counted_per_model_and_field() -> None:
 
     models = {"Base": Base, "Inheriting": Inheriting}
 
-    assert not missing_label_problem(models, 2)
-    problem = missing_label_problem(models, 1)
+    problem = missing_label_problem(models)
     assert "2 fields" in problem
-    assert "ceiling of 1" in problem
     assert "Base.bare, Inheriting.bare" in problem
     assert "Base.labeled" not in problem
     assert "Declared(..., descriptive_name=" in problem
 
 
+def test_a_labeled_model_reports_no_missing_label() -> None:
+    assert not missing_label_problem({"Sample": labeled_model("Minimum gap")})
+
+
 def test_a_missing_label_failure_names_at_most_ten_fields() -> None:
     models = {f"Model{index:02}": labeled_model("") for index in range(13)}
 
-    problem = missing_label_problem(models, 12)
+    problem = missing_label_problem(models)
 
     assert "Model09.value and 3 more" in problem
     assert "Model10.value" not in problem

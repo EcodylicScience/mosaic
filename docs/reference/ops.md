@@ -29,9 +29,9 @@ Version `0.1` &middot; `mosaic.tracking.ops.assign_arenas.AssignArenasOp`
 
 Name each tracks row's arena and keep each id in one arena.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `source_tracks_run_id` | `string` \| `None` | `null` |  | Which tracks variant to read, e.g. 'trex.0.1-abc123def0'. Unset resolves whichever variant the scope's entries hold, and refuses when they hold two. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `source_tracks_run_id` | Tracks variant to use | `string` \| `None` | `null` |  | Which tracks variant to read, e.g. 'trex.0.1-abc123def0'. Unset resolves whichever variant the scope's entries hold, and refuses when they hold two. |
 
 #### `assign-identities`
 
@@ -39,13 +39,13 @@ Version `0.1` &middot; `mosaic.tracking.ops.assign_identities.AssignIdentitiesOp
 
 Relabel a tracks variant with the identities its references name.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `source_tracks_run_id` | `string` | _required_ | min length `1` | The tracks variant to relabel, e.g. 'sleap.1.7-abc123def0'. Each scoped entry's row must record an appearance table. |
-| `references` | list of `IdentityReference` | _required_ |  | Where each identity is seen. At least two identities are named. |
-| `min_similarity` | `number` | `0.5` |  | A tracklet whose best prototype cosine is below this is not assigned. |
-| `min_margin` | `number` | `0.05` |  | A tracklet whose best cosine exceeds its second by less than this is not assigned. |
-| `max_gap` | `integer` | `15` | >= `0` | A source track whose consecutive rows are further apart than this is split into tracklets there. [frames] |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `source_tracks_run_id` | Tracks variant to use | `string` | _required_ | min length `1` | The tracks variant to relabel, e.g. 'sleap.1.7-abc123def0'. Each scoped entry's row must record an appearance table. |
+| `references` | Entries of each identity | list of `IdentityReference` | _required_ |  | Where each identity is seen. At least two identities are named. |
+| `min_similarity` | Minimum appearance similarity | `number` | `0.5` |  | A tracklet whose best prototype cosine is below this is not assigned. |
+| `min_margin` | Minimum lead over second match | `number` | `0.05` |  | A tracklet whose best cosine exceeds its second by less than this is not assigned. |
+| `max_gap` | Maximum gap length | `integer` | `15` | >= `0` | A source track whose consecutive rows are further apart than this is split into tracklets there. [frames] |
 
 ??? note "`EntryRef`"
 
@@ -56,11 +56,11 @@ Relabel a tracks variant with the identities its references name.
 
 ??? note "`IdentityReference`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `identity` | `string` | _required_ | min length `1` | The name of the individual seen in this reference. |
-    | `entry` | `EntryRef` | _required_ |  | The entry the individual is seen in. |
-    | `id` | `integer` \| `None` | `null` |  | The source track id of the individual in that entry. Unset means the individual is alone in the entry, and every row of the entry is that identity. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `identity` | Name of the individual | `string` | _required_ | min length `1` | The name of the individual seen in this reference. |
+    | `entry` | Entry with the individual | `EntryRef` | _required_ |  | The entry the individual is seen in. |
+    | `id` | Track ID of individual | `integer` \| `None` | `null` |  | The source track id of the individual in that entry. Unset means the individual is alone in the entry, and every row of the entry is that identity. |
 
 #### `convert-labels`
 
@@ -81,18 +81,18 @@ Version `0.3` &middot; `mosaic.tracking.ops.convert.ConvertPointsOp`
 
 Convert CVAT point annotations into a POLO point-detection dataset + ``data.yaml``.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `source_format` | `"cvat_points"` | `"cvat_points"` |  | Which annotation format this run converts. |
-| `cvat_xml` | `string` | _required_ |  | The CVAT 'for Images 1.1' XML export to convert. |
-| `images_dir` | `string` | _required_ |  | Directory of images whose filenames match the XML's image name attributes. |
-| `class_names` | list of `string` | _required_ |  | Ordered class names, index used as the class id. An empty list auto-detects names from the XML in order of first appearance. |
-| `radii` | `object` | _required_ |  | Detection radius for each class name. Every class the conversion resolves needs an entry, whether class_names named it or auto-detection found it. [px] |
-| `class_attribute` | `string` | `"class"` |  | Name of the XML attribute that names each point's class. Empty means single-class, with every point assigned class 0. |
-| `split` | tuple of (`number`, `number`, `number`) | `[0.8, 0.15, 0.05]` | min items `3`, max items `3` | Train, validation and test fractions of the annotated images. |
-| `split_by` | `string` | `"group"` |  | How images are grouped before the split is drawn. group keeps frames from the same video together in one split. |
-| `seed` | `integer` | `42` |  | Random seed for the train, validation and test split assignment. |
-| `symlink_images` | `boolean` | `true` |  | Symlink source images into the dataset instead of copying them. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `source_format` | Source file format | `"cvat_points"` | `"cvat_points"` |  | Which annotation format this run converts. |
+| `cvat_xml` | CVAT annotation file | `string` | _required_ |  | The CVAT 'for Images 1.1' XML export to convert. |
+| `images_dir` | Folder of images | `string` | _required_ |  | Directory of images whose filenames match the XML's image name attributes. |
+| `class_names` | Class names | list of `string` | _required_ |  | Ordered class names, index used as the class id. An empty list auto-detects names from the XML in order of first appearance. |
+| `radii` | Detection radius per class | `object` | _required_ |  | Detection radius for each class name. Every class the conversion resolves needs an entry, whether class_names named it or auto-detection found it. [px] |
+| `class_attribute` | Attribute naming the class | `string` | `"class"` |  | Name of the XML attribute that names each point's class. Empty means single-class, with every point assigned class 0. |
+| `split` | Training, validation, test fractions | tuple of (`number`, `number`, `number`) | `[0.8, 0.15, 0.05]` | min items `3`, max items `3` | Train, validation and test fractions of the annotated images. |
+| `split_by` | What stays in one split | `string` | `"group"` |  | How images are grouped before the split is drawn. group keeps frames from the same video together in one split. |
+| `seed` | Random seed | `integer` | `42` |  | Random seed for the train, validation and test split assignment. |
+| `symlink_images` | Link images without copying | `boolean` | `true` |  | Symlink source images into the dataset instead of copying them. |
 
 #### `convert-tracks`
 
@@ -115,14 +115,14 @@ Run Lightning Pose inference over scoped videos, bridging results into ``tracks/
 
 | Parameter | Name | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- | --- |
-| `media` |  | `string` | `""` |  | The run id of a preprocess media variant to read in place of the entry's original media. The tool reads that derived video, and its tracks are published in the entry's own pixels and frames. Empty reads the original recording from media_raw. A frame window cannot be combined with it. The variant's trim and decimate steps set the range. |
+| `media` | Preprocessed video to read | `string` | `""` |  | The run id of a preprocess media variant to read in place of the entry's original media. The tool reads that derived video, and its tracks are published in the entry's own pixels and frames. Empty reads the original recording from media_raw. A frame window cannot be combined with it. The variant's trim and decimate steps set the range. |
 | `camera` | Camera name | `string` | `""` |  | The camera to read of each entry, as the media index's camera cell names it: a recorder's serial, a capture of the entry pattern, or an assigned name. Empty reads an entry's only camera, whatever its name, and fails an entry of several cameras alone, naming them. A named camera fails alone each entry that the run's scope names and that lacks it, and an unscoped run leaves such entries out. The camera is part of the run's name, so two cameras are two runs and two tracks variants. |
 | `convert_to_tracks` | Convert output to tracks | `boolean` | `true` |  | Convert the tool's native output into a standardized tracks table once tracking finishes, instead of leaving the output where the tool wrote it. |
 | `idle_timeout` | Maximum time without output | `number` | `900` |  | How long a phase may go without a line of output from the tool before it is killed. A generous default, because an epoch on a large set is slow and a watchdog must not mistake slow for dead. [s] |
 | `max_runtime` | Maximum run time | `number` \| `None` | `null` |  | Absolute wall-clock ceiling for one phase. Unset leaves the ceiling to whatever queue submitted the run. [s] |
-| `model_path` |  | `string` | _required_ |  | A trained Lightning Pose model directory (config.yaml plus a checkpoint under tb_logs/). |
-| `litpose_overrides` |  | `object` \| `None` | `null` |  | Hydra config overrides applied at inference time. |
-| `precision` |  | `string` | `"fp32"` |  | The forward-pass precision: fp32, fp16, or bf16. |
+| `model_path` | Trained model to use | `string` | _required_ |  | A trained Lightning Pose model directory (config.yaml plus a checkpoint under tb_logs/). |
+| `litpose_overrides` | Lightning Pose configuration overrides | `object` \| `None` | `null` |  | Hydra config overrides applied at inference time. |
+| `precision` | Numerical precision | `string` | `"fp32"` |  | The forward-pass precision: fp32, fp16, or bf16. |
 
 #### `prepare-embedding-data`
 
@@ -209,11 +209,11 @@ Version `0.4` &middot; `mosaic.tracking.ops.resample.ResampleTracksOp`
 
 Place a dataset's tracks tables on one uniform frame rate.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `target_fps` | `number` | _required_ | > `0.0` | The uniform frame rate every table is re-gridded onto, which is what makes one constant expressed in frames mean one duration dataset-wide. [fps] |
-| `source_tracks_run_id` | `string` \| `None` | `null` |  | Which tracks variant to read, e.g. 'trex.0.1-abc123def0'. Unset resolves whichever variant the scope's entries hold, and refuses when they hold two. |
-| `prefilter` | `number` \| `None` | `null` |  | Displacement from the predecessor above which a native sample is rejected before interpolating. A rejected mis-detection is dropped instead of blended into its neighbors. Displacement is measured in 3D on a table with a Z column, and in the length the table's schema fixes (pixels, centimeters or meters). Unset interpolates the samples as they are. [units/s] |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `target_fps` | Target frame rate | `number` | _required_ | > `0.0` | The uniform frame rate every table is re-gridded onto, which is what makes one constant expressed in frames mean one duration dataset-wide. [fps] |
+| `source_tracks_run_id` | Tracks variant to use | `string` \| `None` | `null` |  | Which tracks variant to read, e.g. 'trex.0.1-abc123def0'. Unset resolves whichever variant the scope's entries hold, and refuses when they hold two. |
+| `prefilter` | Maximum plausible speed | `number` \| `None` | `null` |  | Speed above which a native sample is rejected before interpolating, taken as its displacement from the predecessor divided by the time between the two. A rejected mis-detection is dropped instead of blended into its neighbors. Displacement is measured in 3D on a table with a Z column, and in the length the table's schema fixes (pixels, centimeters or meters). Unset interpolates the samples as they are. [units/s] |
 
 #### `score-predictions`
 
@@ -267,29 +267,29 @@ Run SLEAP (infer + track) over scoped videos, bridging results into ``tracks/``.
 
 | Parameter | Name | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- | --- |
-| `media` |  | `string` | `""` |  | The run id of a preprocess media variant to read in place of the entry's original media. The tool reads that derived video, and its tracks are published in the entry's own pixels and frames. Empty reads the original recording from media_raw. A frame window cannot be combined with it. The variant's trim and decimate steps set the range. |
+| `media` | Preprocessed video to read | `string` | `""` |  | The run id of a preprocess media variant to read in place of the entry's original media. The tool reads that derived video, and its tracks are published in the entry's own pixels and frames. Empty reads the original recording from media_raw. A frame window cannot be combined with it. The variant's trim and decimate steps set the range. |
 | `camera` | Camera name | `string` | `""` |  | The camera to read of each entry, as the media index's camera cell names it: a recorder's serial, a capture of the entry pattern, or an assigned name. Empty reads an entry's only camera, whatever its name, and fails an entry of several cameras alone, naming them. A named camera fails alone each entry that the run's scope names and that lacks it, and an unscoped run leaves such entries out. The camera is part of the run's name, so two cameras are two runs and two tracks variants. |
 | `convert_to_tracks` | Convert output to tracks | `boolean` | `true` |  | Convert the tool's native output into a standardized tracks table once tracking finishes, instead of leaving the output where the tool wrote it. |
 | `idle_timeout` | Maximum time without output | `number` | `900` |  | How long a phase may go without a line of output from the tool before it is killed. A generous default, because an epoch on a large set is slow and a watchdog must not mistake slow for dead. [s] |
 | `max_runtime` | Maximum run time | `number` \| `None` | `null` |  | Absolute wall-clock ceiling for one phase. Unset leaves the ceiling to whatever queue submitted the run. [s] |
-| `model_paths` |  | list of `string` | _required_ |  | One trained SLEAP model directory, or two for a top-down model (centroid, then centered-instance). With runtime onnx or tensorrt, one export-sleap export, by run id or directory. |
-| `tracking` |  | `boolean` | `true` |  | Assign identities to detections across frames. When False, no tracker is attached. |
-| `use_flow` |  | `boolean` | `false` |  | Shift each candidate pose by optical flow before matching it to a detection, sent as --use_flow. |
-| `candidates_method` |  | `"fixed_window"` \| `"local_queues"` \| `None` | `null` |  | Where match candidates come from, sent as --candidates_method: fixed_window takes every instance of the last few frames, local_queues the last few instances of each track. Unset, it resolves to local_queues when max_tracks is set and to fixed_window otherwise. |
-| `features` |  | `"keypoints"` \| `"centroids"` \| `"bboxes"` \| `"image"` \| `"embeddings"` | `"keypoints"` |  | What a detection and a candidate are compared by, sent as --features: keypoints, centroids, bboxes, image or embeddings. embeddings compares the appearance vectors of an embedding model, and requires one as the last model. |
-| `scoring_method` |  | `"oks"` \| `"cosine_sim"` \| `"iou"` \| `"euclidean_dist"` | `"oks"` |  | How that comparison is scored, sent as --scoring_method: oks, cosine_sim, iou or euclidean_dist. |
-| `track_matching_method` |  | `"hungarian"` \| `"greedy"` | `"hungarian"` |  | How detections are assigned to tracks from those scores, sent as --track_matching_method: hungarian or greedy. |
-| `tracking_window_size` |  | `integer` | `5` |  | How many frames, or instances per track under local_queues, are kept as match candidates, sent as --tracking_window_size. |
-| `max_tracks` |  | `integer` \| `None` | `null` |  | The maximum number of tracks, sent as --max_tracks. sleap-nn enforces it only through local_queues candidates, which an unset candidates_method resolves to beside it. |
-| `max_instances` |  | `integer` \| `None` | `null` |  | The maximum number of instances to detect per frame. |
-| `peak_threshold` |  | `number` | `0.2` |  | The minimum confidence for a detected peak. |
-| `input_scale` |  | `number` \| `None` | `null` |  | The factor every frame is resized by before the model reads it, sent as --input_scale. Unset uses the scale each model was trained at. Lower is faster and less accurate. |
-| `runtime` |  | `"checkpoint"` \| `"onnx"` \| `"tensorrt"` | `"checkpoint"` |  | What runs the model: checkpoint runs the train-sleap models named in model_paths, onnx runs one export-sleap export, and tensorrt runs an engine built from one, sent as --runtime. An engine is built on the machine that runs it, at the first entry that predicts, and kept in MOSAIC_SLEAP_ENGINE_CACHE, else ~/.cache/mosaic/sleap-engines, for later runs. It needs a CUDA device, so cpu and mps are refused for device. An export bakes in its peak threshold, its instance cap, its input scale and the frame size it was traced at, so a run of one needs the same peak_threshold, at most that max_instances, no input_scale, and media of that size. |
-| `precision` |  | `"fp32"` \| `"fp16"` \| `"bf16"` | `"fp32"` |  | The precision the model runs at. fp32 runs on every runtime. fp16 is the build precision of a TensorRT engine, so it needs runtime tensorrt and a GPU with fast fp16. bf16 and fp16 on a checkpoint need sleap-nn 0.4, so this release accepts fp32 alone for a checkpoint or an ONNX export. |
-| `analysis_range` |  | tuple of (`integer`, `integer`) \| `None` | `null` |  | The first and last frame to analyze. Unset, SLEAP analyzes the whole video. |
-| `sleap_extra_settings` |  | `object` \| `None` | `null` |  | Additional sleap-nn predict options, sent as --key value pairs. A boolean value becomes a bare --key flag when true and is omitted when false, and a None value is skipped. |
-| `batch_size` |  | `integer` | `4` |  | The inference batch size. |
-| `device` |  | `string` \| `None` | `null` |  | The device to run inference on: cpu, cuda, mps, a CUDA index such as 0, or cuda:<index>. Unset and auto leave the choice to sleap-nn; a named device fails where it is absent. A GPU index counts within the GPUs the run may use: under a queue worker pinned to one GPU, or a cluster allocation, 0 is the first GPU it was given. A GPU step of a local request is given one card, which 0 names, and another index is refused. |
+| `model_paths` | Trained models to use | list of `string` | _required_ |  | One trained SLEAP model directory, or two for a top-down model (centroid, then centered-instance). With runtime onnx or tensorrt, one export-sleap export, by run id or directory. |
+| `tracking` | Track identities across frames | `boolean` | `true` |  | Assign identities to detections across frames. When False, no tracker is attached. |
+| `use_flow` | Shift poses by optical flow | `boolean` | `false` |  | Shift each candidate pose by optical flow before matching it to a detection, sent as --use_flow. |
+| `candidates_method` | Source of match candidates | `"fixed_window"` \| `"local_queues"` \| `None` | `null` |  | Where match candidates come from, sent as --candidates_method: fixed_window takes every instance of the last few frames, local_queues the last few instances of each track. Unset, it resolves to local_queues when max_tracks is set and to fixed_window otherwise. |
+| `features` | Features compared for matching | `"keypoints"` \| `"centroids"` \| `"bboxes"` \| `"image"` \| `"embeddings"` | `"keypoints"` |  | What a detection and a candidate are compared by, sent as --features: keypoints, centroids, bboxes, image or embeddings. embeddings compares the appearance vectors of an embedding model, and requires one as the last model. |
+| `scoring_method` | Match scoring method | `"oks"` \| `"cosine_sim"` \| `"iou"` \| `"euclidean_dist"` | `"oks"` |  | How that comparison is scored, sent as --scoring_method: oks, cosine_sim, iou or euclidean_dist. |
+| `track_matching_method` | Track assignment method | `"hungarian"` \| `"greedy"` | `"hungarian"` |  | How detections are assigned to tracks from those scores, sent as --track_matching_method: hungarian or greedy. |
+| `tracking_window_size` | Tracking window size | `integer` | `5` |  | How many frames, or instances per track under local_queues, are kept as match candidates, sent as --tracking_window_size. |
+| `max_tracks` | Maximum number of tracks | `integer` \| `None` | `null` |  | The maximum number of tracks, sent as --max_tracks. sleap-nn enforces it only through local_queues candidates, which an unset candidates_method resolves to beside it. |
+| `max_instances` | Maximum instances per frame | `integer` \| `None` | `null` |  | The maximum number of instances to detect per frame. |
+| `peak_threshold` | Minimum peak confidence | `number` | `0.2` |  | The minimum confidence for a detected peak. |
+| `input_scale` | Image resize factor | `number` \| `None` | `null` |  | The factor every frame is resized by before the model reads it, sent as --input_scale. Unset uses the scale each model was trained at. Lower is faster and less accurate. |
+| `runtime` | Model runtime | `"checkpoint"` \| `"onnx"` \| `"tensorrt"` | `"checkpoint"` |  | What runs the model: checkpoint runs the train-sleap models named in model_paths, onnx runs one export-sleap export, and tensorrt runs an engine built from one, sent as --runtime. An engine is built on the machine that runs it, at the first entry that predicts, and kept in MOSAIC_SLEAP_ENGINE_CACHE, else ~/.cache/mosaic/sleap-engines, for later runs. It needs a CUDA device, so cpu and mps are refused for device. An export bakes in its peak threshold, its instance cap, its input scale and the frame size it was traced at, so a run of one needs the same peak_threshold, at most that max_instances, no input_scale, and media of that size. |
+| `precision` | Numerical precision | `"fp32"` \| `"fp16"` \| `"bf16"` | `"fp32"` |  | The precision the model runs at. fp32 runs on every runtime. fp16 is the build precision of a TensorRT engine, so it needs runtime tensorrt and a GPU with fast fp16. bf16 and fp16 on a checkpoint need sleap-nn 0.4, so this release accepts fp32 alone for a checkpoint or an ONNX export. |
+| `analysis_range` | Frame range to analyze | tuple of (`integer`, `integer`) \| `None` | `null` |  | The first and last frame to analyze. Unset, SLEAP analyzes the whole video. |
+| `sleap_extra_settings` | Extra SLEAP settings | `object` \| `None` | `null` |  | Additional sleap-nn predict options, sent as --key value pairs. A boolean value becomes a bare --key flag when true and is omitted when false, and a None value is skipped. |
+| `batch_size` | Batch size | `integer` | `4` |  | The inference batch size. |
+| `device` | Compute device | `string` \| `None` | `null` |  | The device to run inference on: cpu, cuda, mps, a CUDA index such as 0, or cuda:<index>. Unset and auto leave the choice to sleap-nn; a named device fails where it is absent. A GPU index counts within the GPUs the run may use: under a queue worker pinned to one GPU, or a cluster allocation, 0 is the first GPU it was given. A GPU step of a local request is given one card, which 0 names, and another index is refused. |
 
 #### `trex`
 
@@ -299,27 +299,27 @@ Run TRex (convert + track) over scoped videos, bridging results into ``tracks/``
 
 | Parameter | Name | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- | --- |
-| `media` |  | `string` | `""` |  | The run id of a preprocess media variant to read in place of the entry's original media. The tool reads that derived video, and its tracks are published in the entry's own pixels and frames. Empty reads the original recording from media_raw. A frame window cannot be combined with it. The variant's trim and decimate steps set the range. |
+| `media` | Preprocessed video to read | `string` | `""` |  | The run id of a preprocess media variant to read in place of the entry's original media. The tool reads that derived video, and its tracks are published in the entry's own pixels and frames. Empty reads the original recording from media_raw. A frame window cannot be combined with it. The variant's trim and decimate steps set the range. |
 | `camera` | Camera name | `string` | `""` |  | The camera to read of each entry, as the media index's camera cell names it: a recorder's serial, a capture of the entry pattern, or an assigned name. Empty reads an entry's only camera, whatever its name, and fails an entry of several cameras alone, naming them. A named camera fails alone each entry that the run's scope names and that lacks it, and an unscoped run leaves such entries out. The camera is part of the run's name, so two cameras are two runs and two tracks variants. |
 | `convert_to_tracks` | Convert output to tracks | `boolean` | `true` |  | Convert the tool's native output into a standardized tracks table once tracking finishes, instead of leaving the output where the tool wrote it. |
 | `idle_timeout` | Maximum time without output | `number` | `900` |  | How long a phase may go without a line of output from the tool before it is killed. A generous default, because an epoch on a large set is slow and a watchdog must not mistake slow for dead. [s] |
 | `max_runtime` | Maximum run time | `number` \| `None` | `null` |  | Absolute wall-clock ceiling for one phase. Unset leaves the ceiling to whatever queue submitted the run. [s] |
-| `detect_model` |  | `string` \| `None` | `null` |  | A YOLO .pt path, or the run id of the training op that produced the weights. Identity records the training run id when the reference is one, and the weights' content digest when it is a bare path. Required when TREx detects with yolo, which it does when detect_type is unset. |
-| `detect_type` |  | `string` \| `None` | `null` |  | The detection algorithm. Known values are yolo, background_subtraction and points. Unset, TREx detects with yolo, which needs detect_model. |
-| `detect_conf_threshold` |  | `number` \| `None` | `null` |  | The minimum YOLO detection confidence. Unset, TREx applies 0.1. |
-| `detect_iou_threshold` |  | `number` \| `None` | `null` |  | The NMS IoU threshold for suppressing overlapping detections. TREx leaves it unset by default: unset preserves the upstream model's default postprocessing, and setting it may disable end-to-end NMS-free inference. A number here is a choice about the detector as well as a threshold. |
-| `cm_per_pixel` |  | `number` \| `None` | `null` |  | The spatial calibration factor. Unset, TREx 2.0.0 applies 1 and tracks in pixels. Set it to track in centimeters. [cm/px] |
-| `meta_encoding` |  | `string` \| `None` | `null` |  | The pixel encoding. Known values are gray and rgb8. |
-| `convert_extra_settings` |  | `object` \| `None` | `null` |  | Additional TREx parameters sent as -key value pairs for the conversion phase. A None value removes a parameter mosaic would otherwise send. |
-| `track_max_individuals` |  | `integer` \| `None` | `null` |  | The maximum number of simultaneous individuals to track. Unset, TREx applies 1024. |
-| `track_max_speed` |  | `number` \| `None` | `null` |  | The maximum plausible speed. Unset, TREx's conversion sets a quarter of the video width per second (video width * cm_per_pixel / 4), using the cm_per_pixel the conversion applied. When the conversion applied no scale (cm_per_pixel 1), the limit is a quarter of the width in pixels per second. [cm/s] |
-| `track_max_reassign_time` |  | `number` \| `None` | `null` |  | How long to wait before giving up on a lost individual. Unset, TREx applies its documented default of 0.5 seconds. [s] |
-| `track_trusted_probability` |  | `number` \| `None` | `null` |  | The probability below which the current tracklet ends and a new one starts. Unset, TREx applies 0.25. Lowering it produces longer tracklets held together by weaker evidence. |
-| `analysis_range` |  | tuple of (`integer`, `integer`) \| `None` | `null` |  | The frame range to analyze. -1 means the beginning or the end of the video. |
-| `visual_identification_model_path` |  | `string` \| `None` | `null` |  | Pre-trained identity weights (.pth, without the extension), or the run id of the identity-training op that produced them. Identity records the training run id when the reference is one, and the weights' content digest when it is a bare path. |
-| `auto_train` |  | `boolean` | `false` |  | Train visual identification automatically after tracking. |
-| `detect_keypoint_count` |  | `integer` \| `None` | `null` |  | How many keypoints detect_model reports. Set it whenever that model is a pose model, or the tracks come back without their keypoint columns. TREx derives the poseX<i> / poseY<i> names from a keypoint format it learns by loading the model, and mosaic converts and tracks as two invocations, so the exporting process has never loaded one. |
-| `track_extra_settings` |  | `object` \| `None` | `null` |  | Additional TREx parameters sent as -key value pairs for the tracking phase. A None value removes a parameter mosaic would otherwise send. |
+| `detect_model` | Detection model | `string` \| `None` | `null` |  | A YOLO .pt path, or the run id of the training op that produced the weights. Identity records the training run id when the reference is one, and the weights' content digest when it is a bare path. Required when TREx detects with yolo, which it does when detect_type is unset. |
+| `detect_type` | Detection method | `string` \| `None` | `null` |  | The detection algorithm. Known values are yolo, background_subtraction and points. Unset, TREx detects with yolo, which needs detect_model. |
+| `detect_conf_threshold` | Minimum detection confidence | `number` \| `None` | `null` |  | The minimum YOLO detection confidence. Unset, TREx applies 0.1. |
+| `detect_iou_threshold` | Maximum overlap between detections | `number` \| `None` | `null` |  | The NMS IoU threshold for suppressing overlapping detections. TREx leaves it unset by default: unset preserves the upstream model's default postprocessing, and setting it may disable end-to-end NMS-free inference. A number here is a choice about the detector as well as a threshold. |
+| `cm_per_pixel` | Spatial scale | `number` \| `None` | `null` |  | The spatial calibration factor. Unset, TREx 2.0.0 applies 1 and tracks in pixels. Set it to track in centimeters. [cm/px] |
+| `meta_encoding` | Pixel encoding | `string` \| `None` | `null` |  | The pixel encoding. Known values are gray and rgb8. |
+| `convert_extra_settings` | Extra TREx conversion settings | `object` \| `None` | `null` |  | Additional TREx parameters sent as -key value pairs for the conversion phase. A None value removes a parameter mosaic would otherwise send. |
+| `track_max_individuals` | Maximum number of individuals | `integer` \| `None` | `null` |  | The maximum number of simultaneous individuals to track. Unset, TREx applies 1024. |
+| `track_max_speed` | Maximum plausible speed | `number` \| `None` | `null` |  | The maximum plausible speed. Unset, TREx's conversion sets a quarter of the video width per second (video width * cm_per_pixel / 4), using the cm_per_pixel the conversion applied. When the conversion applied no scale (cm_per_pixel 1), the limit is a quarter of the width in pixels per second. [cm/s] |
+| `track_max_reassign_time` | Maximum wait for lost individual | `number` \| `None` | `null` |  | How long to wait before giving up on a lost individual. Unset, TREx applies its documented default of 0.5 seconds. [s] |
+| `track_trusted_probability` | Minimum tracklet probability | `number` \| `None` | `null` |  | The probability below which the current tracklet ends and a new one starts. Unset, TREx applies 0.25. Lowering it produces longer tracklets held together by weaker evidence. |
+| `analysis_range` | Frame range to analyze | tuple of (`integer`, `integer`) \| `None` | `null` |  | The frame range to analyze. -1 means the beginning or the end of the video. |
+| `visual_identification_model_path` | Visual identification model | `string` \| `None` | `null` |  | Pre-trained identity weights (.pth, without the extension), or the run id of the identity-training op that produced them. Identity records the training run id when the reference is one, and the weights' content digest when it is a bare path. |
+| `auto_train` | Train visual identification | `boolean` | `false` |  | Train visual identification automatically after tracking. |
+| `detect_keypoint_count` | Number of keypoints | `integer` \| `None` | `null` |  | How many keypoints detect_model reports. Set it whenever that model is a pose model, or the tracks come back without their keypoint columns. TREx derives the poseX<i> / poseY<i> names from a keypoint format it learns by loading the model, and mosaic converts and tracks as two invocations, so the exporting process has never loaded one. |
+| `track_extra_settings` | Extra TREx tracking settings | `object` \| `None` | `null` |  | Additional TREx parameters sent as -key value pairs for the tracking phase. A None value removes a parameter mosaic would otherwise send. |
 
 #### `ultralytics`
 
@@ -329,7 +329,7 @@ Track scoped videos with a YOLO model, bridging results into ``tracks/``.
 
 | Parameter | Name | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- | --- |
-| `media` |  | `string` | `""` |  | The run id of a preprocess media variant to read in place of the entry's original media. The tool reads that derived video, and its tracks are published in the entry's own pixels and frames. Empty reads the original recording from media_raw. A frame window cannot be combined with it. The variant's trim and decimate steps set the range. |
+| `media` | Preprocessed video to read | `string` | `""` |  | The run id of a preprocess media variant to read in place of the entry's original media. The tool reads that derived video, and its tracks are published in the entry's own pixels and frames. Empty reads the original recording from media_raw. A frame window cannot be combined with it. The variant's trim and decimate steps set the range. |
 | `camera` | Camera name | `string` | `""` |  | The camera to read of each entry, as the media index's camera cell names it: a recorder's serial, a capture of the entry pattern, or an assigned name. Empty reads an entry's only camera, whatever its name, and fails an entry of several cameras alone, naming them. A named camera fails alone each entry that the run's scope names and that lacks it, and an unscoped run leaves such entries out. The camera is part of the run's name, so two cameras are two runs and two tracks variants. |
 | `convert_to_tracks` | Convert output to tracks | `boolean` | `true` |  | Convert the tool's native output into a standardized tracks table once tracking finishes, instead of leaving the output where the tool wrote it. |
 | `idle_timeout` | Maximum time without output | `number` | `900` |  | How long a phase may go without a line of output from the tool before it is killed. A generous default, because an epoch on a large set is slow and a watchdog must not mistake slow for dead. [s] |
@@ -469,27 +469,27 @@ Version `0.1` &middot; `mosaic.tracking.frame_extraction.dataset_runs.ExtractFra
 
 Sample representative video frames as PNGs for annotation.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `method` | `"uniform"` \| `"kmeans"` \| `"list"` | `"kmeans"` |  | How the frames are chosen: 'uniform' spaces them evenly over the candidate range, 'kmeans' clusters the candidates by pixel content and keeps one frame per cluster, and 'list' writes exactly the frames listed in frames. |
-| `n_frames` | `integer` \| `None` | `null` |  | How many frames to write per camera. 20 when unset under 'uniform' and 'kmeans'. Refused by 'list', whose listed frames are what is written. |
-| `frames` | list of `EntryFrames` \| `None` | `null` |  | The frames to write under 'list', one item per entry, and refused by the other methods. The list chooses the entries: a run covers every listed entry, narrowed by its scope. Each item's frames apply to every camera of the entry. An index is below the frame_count of each camera's media, as Dataset.resolve_media_scope returns it. A camera whose frame_count is None has a clip with no counted frames, and listing frames for it is refused. |
-| `exclude` | list of `EntryFrames` \| `None` | `null` |  | Frames that 'uniform' and 'kmeans' do not write and sample around, one item per entry, on the axis of frames. Each item's frames apply to every camera of the entry, and an entry the run does not cover is ignored. An item with no frames is dropped. Refused by 'list'. An index is below the frame_count of each camera's media, as Dataset.resolve_media_scope returns it. A camera whose frame_count is None has a clip with no counted frames, and excluding frames from it is refused. |
-| `exclude_spacing` | `integer` | `0` | >= `0` | The largest distance from an excluded frame at which a candidate is removed too, so 0 removes each excluded frame alone. Refused above 0 when exclude is unset. [frames] |
-| `start_frame` | `integer` \| `None` | `null` |  | First frame of the range frames are chosen from, inclusive. Unset starts at the beginning of the video. Refused by 'list'. |
-| `end_frame` | `integer` \| `None` | `null` |  | Last frame of the range frames are chosen from, inclusive. Unset runs to the end of the video. Refused by 'list'. |
-| `candidate_step` | `integer` | `1` |  | Stride between candidate frames within the range. A wider stride samples a long recording without decoding every frame of it. |
-| `crop` | tuple of (`integer`, `integer`, `integer`, `integer`) \| `None` | `null` |  | Crop rectangle (x, y, width, height) applied to every written frame. Unset writes the full frame. |
-| `random_state` | `integer` | `42` |  | Seed for k-means and for breaking ties between candidates. |
-| `kmeans_resize` | tuple of (`integer`, `integer`) | `[64, 64]` | min items `2`, max items `2` | Width and height a candidate frame is resized to before its pixels become the clustering feature vector. [px] |
-| `kmeans_grayscale` | `boolean` | `true` |  | Convert a candidate frame to grayscale before flattening it into a feature vector, which clusters on layout instead of color. |
-| `kmeans_max_candidates` | `integer` \| `None` | `5000` |  | Cap on how many candidate frames are decoded for clustering; the stride widens to stay under it. Unset decodes every candidate in the range. |
-| `kmeans_batch_size` | `integer` | `1024` |  | How many feature vectors one mini-batch k-means update reads. |
-| `kmeans_max_iter` | `integer` | `100` |  | Ceiling on mini-batch k-means iterations. |
-| `kmeans_n_init` | `string` \| `integer` | `"auto"` |  | How many centroid seedings k-means tries before keeping the best. 'auto' leaves the count to scikit-learn. |
-| `revision` | `integer` | `0` |  | Bump to extract a second selection under the same settings. The extraction identifier includes a non-zero revision, a frames list, and an exclude with its exclude_spacing, and omits each when unset. Revision 0 reproduces every identifier already on disk. |
-| `parallel_workers` | `integer` \| `string` \| `None` | `"auto"` |  | How many cameras are extracted at once. 'auto' reads the machine, and an integer pins the count. |
-| `parallel_mode` | `"thread"` \| `"process"` | `"thread"` |  | Which executor runs the cameras: 'thread' shares one process, 'process' forks, which a decoder holding the interpreter lock needs. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `method` | Frame selection method | `"uniform"` \| `"kmeans"` \| `"list"` | `"kmeans"` |  | How the frames are chosen: 'uniform' spaces them evenly over the candidate range, 'kmeans' clusters the candidates by pixel content and keeps one frame per cluster, and 'list' writes exactly the frames listed in frames. |
+| `n_frames` | Number of frames to choose | `integer` \| `None` | `null` |  | How many frames to write per camera. 20 when unset under 'uniform' and 'kmeans'. Refused by 'list', whose listed frames are what is written. |
+| `frames` | Frames to write | list of `EntryFrames` \| `None` | `null` |  | The frames to write under 'list', one item per entry, and refused by the other methods. The list chooses the entries: a run covers every listed entry, narrowed by its scope. Each item's frames apply to every camera of the entry. An index is below the frame_count of each camera's media, as Dataset.resolve_media_scope returns it. A camera whose frame_count is None has a clip with no counted frames, and listing frames for it is refused. |
+| `exclude` | Frames to exclude | list of `EntryFrames` \| `None` | `null` |  | Frames that 'uniform' and 'kmeans' do not write and sample around, one item per entry, on the axis of frames. Each item's frames apply to every camera of the entry, and an entry the run does not cover is ignored. An item with no frames is dropped. Refused by 'list'. An index is below the frame_count of each camera's media, as Dataset.resolve_media_scope returns it. A camera whose frame_count is None has a clip with no counted frames, and excluding frames from it is refused. |
+| `exclude_spacing` | Exclusion distance | `integer` | `0` | >= `0` | The largest distance from an excluded frame at which a candidate is removed too, so 0 removes each excluded frame alone. Refused above 0 when exclude is unset. [frames] |
+| `start_frame` | Start frame | `integer` \| `None` | `null` |  | First frame of the range frames are chosen from, inclusive. Unset starts at the beginning of the video. Refused by 'list'. |
+| `end_frame` | End frame | `integer` \| `None` | `null` |  | Last frame of the range frames are chosen from, inclusive. Unset runs to the end of the video. Refused by 'list'. |
+| `candidate_step` | Step between candidate frames | `integer` | `1` |  | Stride between candidate frames within the range. A wider stride samples a long recording without decoding every frame of it. |
+| `crop` | Crop rectangle | tuple of (`integer`, `integer`, `integer`, `integer`) \| `None` | `null` |  | Crop rectangle (x, y, width, height) applied to every written frame. Unset writes the full frame. |
+| `random_state` | Random seed | `integer` | `42` |  | Seed for k-means and for breaking ties between candidates. |
+| `kmeans_resize` | Clustering image size | tuple of (`integer`, `integer`) | `[64, 64]` | min items `2`, max items `2` | Width and height a candidate frame is resized to before its pixels become the clustering feature vector. [px] |
+| `kmeans_grayscale` | Cluster on grayscale frames | `boolean` | `true` |  | Convert a candidate frame to grayscale before flattening it into a feature vector, which clusters on layout instead of color. |
+| `kmeans_max_candidates` | Maximum number of candidate frames | `integer` \| `None` | `5000` |  | Cap on how many candidate frames are decoded for clustering; the stride widens to stay under it. Unset decodes every candidate in the range. |
+| `kmeans_batch_size` | Clustering batch size | `integer` | `1024` |  | How many feature vectors one mini-batch k-means update reads. |
+| `kmeans_max_iter` | Maximum k-means iterations | `integer` | `100` |  | Ceiling on mini-batch k-means iterations. |
+| `kmeans_n_init` | Number of k-means initializations | `string` \| `integer` | `"auto"` |  | How many centroid seedings k-means tries before keeping the best. 'auto' leaves the count to scikit-learn. |
+| `revision` | Revision number | `integer` | `0` |  | Bump to extract a second selection under the same settings. The extraction identifier includes a non-zero revision, a frames list, and an exclude with its exclude_spacing, and omits each when unset. Revision 0 reproduces every identifier already on disk. |
+| `parallel_workers` | Number of parallel cameras | `integer` \| `string` \| `None` | `"auto"` |  | How many cameras are extracted at once. 'auto' reads the machine, and an integer pins the count. |
+| `parallel_mode` | Parallel execution mode | `"thread"` \| `"process"` | `"thread"` |  | Which executor runs the cameras: 'thread' shares one process, 'process' forks, which a decoder holding the interpreter lock needs. |
 
 ??? note "`EntryFrames`"
 
@@ -497,7 +497,7 @@ Sample representative video frames as PNGs for annotation.
     | --- | --- | --- | --- | --- | --- |
     | `group` | Group name | `string` | `""` |  | The entry's group; empty for a dataset with none. |
     | `sequence` | Sequence name | `string` | _required_ | min length `1` | The entry's sequence. |
-    | `indices` |  | list of `integer` | _required_ | min items `1` | Frame indices on the entry's media: 0 is its first frame, and an entry in several clips counts across them in order. A sequence of a continuous group counts from 0 too. A frame of its tracks is the index plus the sequence's first frame. Order and repeats do not matter. |
+    | `indices` | Frame indices | list of `integer` | _required_ | min items `1` | Frame indices on the entry's media: 0 is its first frame, and an entry in several clips counts across them in order. A sequence of a continuous group counts from 0 too. A frame of its tracks is the index plus the sequence's first frame. Order and repeats do not matter. |
 
 #### `select-frames`
 
@@ -536,7 +536,7 @@ Propose frames to annotate from a tracker or infer op's tracks of the full media
     | --- | --- | --- | --- | --- | --- |
     | `group` | Group name | `string` | `""` |  | The entry's group; empty for a dataset with none. |
     | `sequence` | Sequence name | `string` | _required_ | min length `1` | The entry's sequence. |
-    | `indices` |  | list of `integer` | _required_ | min items `1` | Frame indices on the entry's media: 0 is its first frame, and an entry in several clips counts across them in order. A sequence of a continuous group counts from 0 too. A frame of its tracks is the index plus the sequence's first frame. Order and repeats do not matter. |
+    | `indices` | Frame indices | list of `integer` | _required_ | min items `1` | Frame indices on the entry's media: 0 is its first frame, and an entry in several clips counts across them in order. A sequence of a continuous group counts from 0 too. A frame of its tracks is the index plus the sequence's first frame. Order and repeats do not matter. |
 
 ??? note "`JumpCriterion`"
 
@@ -570,22 +570,22 @@ Run a trained heatmap localizer over scoped videos, bridging into ``tracks/``.
 
 | Parameter | Name | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- | --- |
-| `media` |  | `string` | `""` |  | The run id of a preprocess media variant to read in place of the entry's original media. The tool reads that derived video, and its tracks are published in the entry's own pixels and frames. Empty reads the original recording from media_raw. A frame window cannot be combined with it. The variant's trim and decimate steps set the range. |
+| `media` | Preprocessed video to read | `string` | `""` |  | The run id of a preprocess media variant to read in place of the entry's original media. The tool reads that derived video, and its tracks are published in the entry's own pixels and frames. Empty reads the original recording from media_raw. A frame window cannot be combined with it. The variant's trim and decimate steps set the range. |
 | `camera` | Camera name | `string` | `""` |  | The camera to read of each entry, as the media index's camera cell names it: a recorder's serial, a capture of the entry pattern, or an assigned name. Empty reads an entry's only camera, whatever its name, and fails an entry of several cameras alone, naming them. A named camera fails alone each entry that the run's scope names and that lacks it, and an unscoped run leaves such entries out. The camera is part of the run's name, so two cameras are two runs and two tracks variants. |
-| `model` |  | `string` | _required_ |  | The weights to predict with, as a path or as the run identifier of the training run that produced them. |
-| `conf_threshold` |  | `number` | `0.25` |  | Minimum detection confidence a prediction must reach to be written. |
-| `frame_step` |  | `integer` | `1` |  | Stride between the frames predicted on. A wider stride covers a long recording without predicting on every frame of it. |
-| `start_frame` |  | `integer` | `0` |  | First frame to predict on, inclusive. |
-| `end_frame` |  | `integer` \| `None` | `null` |  | The frame that prediction stops before. Unset runs to the end of the video. |
-| `max_frames` |  | `integer` \| `None` | `null` |  | Ceiling on how many frames are predicted on per entry. Unset predicts on the whole range. |
-| `convert_to_tracks` |  | `boolean` | `true` |  | Bridge the predictions into a standardized tracks table once inference finishes, instead of leaving them in the run directory alone. |
-| `device` |  | `string` | `"0"` |  | Which accelerator the model runs on, in the tool's own spelling: a GPU index, or 'cpu'. A GPU index counts within the GPUs the run may use: under a queue worker pinned to one GPU, or a cluster allocation, 0 is the first GPU it was given. A GPU step of a local request is given one card, which 0 names, and another index is refused. |
-| `batch_size` |  | `integer` | `8` |  | How many frames the model reads in one forward pass. |
-| `save_images` |  | `boolean` | `false` |  | Write an annotated image per predicted frame beside the predictions, which is for inspecting a model rather than for any consumer downstream. |
-| `num_classes` |  | `integer` | `4` |  | How many output heatmap channels the localizer network has. Must match the architecture the referenced model was trained with. |
-| `initial_channels` |  | `integer` | `32` |  | Base channel width of the localizer network. Must match the architecture the referenced model was trained with. |
-| `thresholds` |  | `number` | `0.5` |  | Minimum confidence a detected peak must reach, applied to every class. |
-| `imgsz` |  | `integer` | `640` |  | An image size that the run identifier records, kept because the identifiers of existing runs contain it. The localizer reads each frame at its decoded size. [px] **Unwired:** The localizer hands its network no image size. |
+| `model` | Trained model to use | `string` | _required_ |  | The weights to predict with, as a path or as the run identifier of the training run that produced them. |
+| `conf_threshold` | Minimum detection confidence | `number` | `0.25` |  | A detection confidence that the run identifier records. The localizer keeps a peak by thresholds and does not read this value. **Unwired:** The localizer keeps its peaks by thresholds. |
+| `frame_step` | Step between processed frames | `integer` | `1` |  | Stride between the frames predicted on. A wider stride covers a long recording without predicting on every frame of it. |
+| `start_frame` | Start frame | `integer` | `0` |  | First frame to predict on, inclusive. |
+| `end_frame` | End frame | `integer` \| `None` | `null` |  | The frame that prediction stops before. Unset runs to the end of the video. |
+| `max_frames` | Maximum number of frames | `integer` \| `None` | `null` |  | Ceiling on how many frames are predicted on per entry. Unset predicts on the whole range. |
+| `convert_to_tracks` | Convert output to tracks | `boolean` | `true` |  | Bridge the predictions into a standardized tracks table once inference finishes, instead of leaving them in the run directory alone. |
+| `device` | Compute device | `string` | `"0"` |  | Which accelerator the model runs on, in the tool's own spelling: a GPU index, or 'cpu'. A GPU index counts within the GPUs the run may use: under a queue worker pinned to one GPU, or a cluster allocation, 0 is the first GPU it was given. A GPU step of a local request is given one card, which 0 names, and another index is refused. |
+| `batch_size` | Batch size | `integer` | `8` |  | A batch size that the localizer does not read. It runs its network on one frame at a time. **Unwired:** The localizer reads one frame at a time. |
+| `save_images` | Write annotated images | `boolean` | `false` |  | Write an annotated image per predicted frame beside the predictions, which is for inspecting a model rather than for any consumer downstream. |
+| `num_classes` | Number of classes | `integer` | `4` |  | How many output heatmap channels the localizer network has. Must match the architecture the referenced model was trained with. |
+| `initial_channels` | Base network width | `integer` | `32` |  | Base channel width of the localizer network. Must match the architecture the referenced model was trained with. |
+| `thresholds` | Minimum peak confidence | `number` | `0.5` |  | Minimum confidence a detected peak must reach, applied to every class. |
+| `imgsz` | Recorded image size (unused) | `integer` | `640` |  | An image size that the run identifier records, kept because the identifiers of existing runs contain it. The localizer reads each frame at its decoded size. [px] **Unwired:** The localizer hands its network no image size. |
 
 #### `infer-points`
 
@@ -595,19 +595,19 @@ Run a trained POLO point model over scoped videos, bridging into ``tracks/``.
 
 | Parameter | Name | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- | --- |
-| `media` |  | `string` | `""` |  | The run id of a preprocess media variant to read in place of the entry's original media. The tool reads that derived video, and its tracks are published in the entry's own pixels and frames. Empty reads the original recording from media_raw. A frame window cannot be combined with it. The variant's trim and decimate steps set the range. |
+| `media` | Preprocessed video to read | `string` | `""` |  | The run id of a preprocess media variant to read in place of the entry's original media. The tool reads that derived video, and its tracks are published in the entry's own pixels and frames. Empty reads the original recording from media_raw. A frame window cannot be combined with it. The variant's trim and decimate steps set the range. |
 | `camera` | Camera name | `string` | `""` |  | The camera to read of each entry, as the media index's camera cell names it: a recorder's serial, a capture of the entry pattern, or an assigned name. Empty reads an entry's only camera, whatever its name, and fails an entry of several cameras alone, naming them. A named camera fails alone each entry that the run's scope names and that lacks it, and an unscoped run leaves such entries out. The camera is part of the run's name, so two cameras are two runs and two tracks variants. |
-| `model` |  | `string` | _required_ |  | The weights to predict with, as a path or as the run identifier of the training run that produced them. |
-| `conf_threshold` |  | `number` | `0.25` |  | Minimum detection confidence a prediction must reach to be written. |
-| `frame_step` |  | `integer` | `1` |  | Stride between the frames predicted on. A wider stride covers a long recording without predicting on every frame of it. |
-| `start_frame` |  | `integer` | `0` |  | First frame to predict on, inclusive. |
-| `end_frame` |  | `integer` \| `None` | `null` |  | The frame that prediction stops before. Unset runs to the end of the video. |
-| `max_frames` |  | `integer` \| `None` | `null` |  | Ceiling on how many frames are predicted on per entry. Unset predicts on the whole range. |
-| `convert_to_tracks` |  | `boolean` | `true` |  | Bridge the predictions into a standardized tracks table once inference finishes, instead of leaving them in the run directory alone. |
-| `device` |  | `string` | `"0"` |  | Which accelerator the model runs on, in the tool's own spelling: a GPU index, or 'cpu'. A GPU index counts within the GPUs the run may use: under a queue worker pinned to one GPU, or a cluster allocation, 0 is the first GPU it was given. A GPU step of a local request is given one card, which 0 names, and another index is refused. |
-| `batch_size` |  | `integer` | `8` |  | How many frames the model reads in one forward pass. |
-| `save_images` |  | `boolean` | `false` |  | Write an annotated image per predicted frame beside the predictions, which is for inspecting a model rather than for any consumer downstream. |
-| `imgsz` |  | `"auto"` \| `integer` | `"auto"` |  | Longest side a frame is resized to before the model reads it. The default, auto, is the size recorded with the model's mosaic training, and 640 without that record. [px] |
+| `model` | Trained model to use | `string` | _required_ |  | The weights to predict with, as a path or as the run identifier of the training run that produced them. |
+| `conf_threshold` | Minimum detection confidence | `number` | `0.25` |  | Minimum detection confidence a prediction must reach to be written. |
+| `frame_step` | Step between processed frames | `integer` | `1` |  | Stride between the frames predicted on. A wider stride covers a long recording without predicting on every frame of it. |
+| `start_frame` | Start frame | `integer` | `0` |  | First frame to predict on, inclusive. |
+| `end_frame` | End frame | `integer` \| `None` | `null` |  | The frame that prediction stops before. Unset runs to the end of the video. |
+| `max_frames` | Maximum number of frames | `integer` \| `None` | `null` |  | Ceiling on how many frames are predicted on per entry. Unset predicts on the whole range. |
+| `convert_to_tracks` | Convert output to tracks | `boolean` | `true` |  | Bridge the predictions into a standardized tracks table once inference finishes, instead of leaving them in the run directory alone. |
+| `device` | Compute device | `string` | `"0"` |  | Which accelerator the model runs on, in the tool's own spelling: a GPU index, or 'cpu'. A GPU index counts within the GPUs the run may use: under a queue worker pinned to one GPU, or a cluster allocation, 0 is the first GPU it was given. A GPU step of a local request is given one card, which 0 names, and another index is refused. |
+| `batch_size` | Batch size | `integer` | `8` |  | How many frames the model reads in one forward pass. |
+| `save_images` | Write annotated images | `boolean` | `false` |  | Write an annotated image per predicted frame beside the predictions, which is for inspecting a model rather than for any consumer downstream. |
+| `imgsz` | Model input size | `"auto"` \| `integer` | `"auto"` |  | Longest side a frame is resized to before the model reads it. The default, auto, is the size recorded with the model's mosaic training, and 640 without that record. [px] |
 | `max_det` | Maximum detections per frame | `integer` | `300` | > `0` | The most detections kept from one frame. |
 | `agnostic_nms` | Suppress overlaps across classes | `boolean` | `false` |  | Suppress overlapping detections across classes instead of within each one. |
 | `precision` | Numerical precision | `"fp32"` \| `"fp16"` | `"fp32"` |  | The numeric precision inference runs at. fp16 halves the memory a batch needs and can move a detection across a threshold. |
@@ -621,19 +621,19 @@ Run a trained YOLO pose model over scoped videos, bridging into ``tracks/``.
 
 | Parameter | Name | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- | --- |
-| `media` |  | `string` | `""` |  | The run id of a preprocess media variant to read in place of the entry's original media. The tool reads that derived video, and its tracks are published in the entry's own pixels and frames. Empty reads the original recording from media_raw. A frame window cannot be combined with it. The variant's trim and decimate steps set the range. |
+| `media` | Preprocessed video to read | `string` | `""` |  | The run id of a preprocess media variant to read in place of the entry's original media. The tool reads that derived video, and its tracks are published in the entry's own pixels and frames. Empty reads the original recording from media_raw. A frame window cannot be combined with it. The variant's trim and decimate steps set the range. |
 | `camera` | Camera name | `string` | `""` |  | The camera to read of each entry, as the media index's camera cell names it: a recorder's serial, a capture of the entry pattern, or an assigned name. Empty reads an entry's only camera, whatever its name, and fails an entry of several cameras alone, naming them. A named camera fails alone each entry that the run's scope names and that lacks it, and an unscoped run leaves such entries out. The camera is part of the run's name, so two cameras are two runs and two tracks variants. |
-| `model` |  | `string` | _required_ |  | The weights to predict with, as a path or as the run identifier of the training run that produced them. |
-| `conf_threshold` |  | `number` | `0.25` |  | Minimum detection confidence a prediction must reach to be written. |
-| `frame_step` |  | `integer` | `1` |  | Stride between the frames predicted on. A wider stride covers a long recording without predicting on every frame of it. |
-| `start_frame` |  | `integer` | `0` |  | First frame to predict on, inclusive. |
-| `end_frame` |  | `integer` \| `None` | `null` |  | The frame that prediction stops before. Unset runs to the end of the video. |
-| `max_frames` |  | `integer` \| `None` | `null` |  | Ceiling on how many frames are predicted on per entry. Unset predicts on the whole range. |
-| `convert_to_tracks` |  | `boolean` | `true` |  | Bridge the predictions into a standardized tracks table once inference finishes, instead of leaving them in the run directory alone. |
-| `device` |  | `string` | `"0"` |  | Which accelerator the model runs on, in the tool's own spelling: a GPU index, or 'cpu'. A GPU index counts within the GPUs the run may use: under a queue worker pinned to one GPU, or a cluster allocation, 0 is the first GPU it was given. A GPU step of a local request is given one card, which 0 names, and another index is refused. |
-| `batch_size` |  | `integer` | `8` |  | How many frames the model reads in one forward pass. |
-| `save_images` |  | `boolean` | `false` |  | Write an annotated image per predicted frame beside the predictions, which is for inspecting a model rather than for any consumer downstream. |
-| `imgsz` |  | `"auto"` \| `integer` | `"auto"` |  | Longest side a frame is resized to before the model reads it. The default, auto, is the size recorded with the model's mosaic training, and 640 without that record. [px] |
+| `model` | Trained model to use | `string` | _required_ |  | The weights to predict with, as a path or as the run identifier of the training run that produced them. |
+| `conf_threshold` | Minimum detection confidence | `number` | `0.25` |  | Minimum detection confidence a prediction must reach to be written. |
+| `frame_step` | Step between processed frames | `integer` | `1` |  | Stride between the frames predicted on. A wider stride covers a long recording without predicting on every frame of it. |
+| `start_frame` | Start frame | `integer` | `0` |  | First frame to predict on, inclusive. |
+| `end_frame` | End frame | `integer` \| `None` | `null` |  | The frame that prediction stops before. Unset runs to the end of the video. |
+| `max_frames` | Maximum number of frames | `integer` \| `None` | `null` |  | Ceiling on how many frames are predicted on per entry. Unset predicts on the whole range. |
+| `convert_to_tracks` | Convert output to tracks | `boolean` | `true` |  | Bridge the predictions into a standardized tracks table once inference finishes, instead of leaving them in the run directory alone. |
+| `device` | Compute device | `string` | `"0"` |  | Which accelerator the model runs on, in the tool's own spelling: a GPU index, or 'cpu'. A GPU index counts within the GPUs the run may use: under a queue worker pinned to one GPU, or a cluster allocation, 0 is the first GPU it was given. A GPU step of a local request is given one card, which 0 names, and another index is refused. |
+| `batch_size` | Batch size | `integer` | `8` |  | How many frames the model reads in one forward pass. |
+| `save_images` | Write annotated images | `boolean` | `false` |  | Write an annotated image per predicted frame beside the predictions, which is for inspecting a model rather than for any consumer downstream. |
+| `imgsz` | Model input size | `"auto"` \| `integer` | `"auto"` |  | Longest side a frame is resized to before the model reads it. The default, auto, is the size recorded with the model's mosaic training, and 640 without that record. [px] |
 | `max_det` | Maximum detections per frame | `integer` | `300` | > `0` | The most detections kept from one frame. |
 | `agnostic_nms` | Suppress overlaps across classes | `boolean` | `false` |  | Suppress overlapping detections across classes instead of within each one. |
 | `precision` | Numerical precision | `"fp32"` \| `"fp16"` | `"fp32"` |  | The numeric precision inference runs at. fp16 halves the memory a batch needs and can move a detection across a threshold. |
@@ -669,15 +669,15 @@ Version `0.1` &middot; `mosaic.tracking.ops.export_sleap.ExportSleapOp` &middot;
 
 Store a SLEAP model, or a top-down pair, as one ONNX graph.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `model` | list of `string` | _required_ |  | One train-sleap run to export, or the two runs of a top-down model: the centroid model, then the centered_instance model. An embedding model is refused, because sleap-nn exports a model that runs on its own. |
-| `peak_threshold` | `number` | `0.2` | >= `0.0`, <= `1.0` | The minimum confidence of a detected peak, baked into the graph and sent as --peak-threshold. Changing it means exporting again. |
-| `max_instances` | `integer` | `20` | >= `1` | The most instances the graph returns per frame, baked into the graph and sent as --max-instances. Inference with the export enforces this cap: a frame with more animals loses the extra instances, so export with the cap the animals need. 20 is sleap-nn's own default. |
-| `input_scale` | `number` \| `None` | `null` |  | The factor every frame is resized by inside the graph, sent as --input-scale. Unset keeps the scale each model was trained at. Accepted for one model: on a top-down pair it would rescale the instance crops too. Lower is faster and less accurate. |
-| `input_height` | `integer` | _required_ | >= `1` | The frame height the graph is traced at, sent as --input-height. It must be the height of the media the export runs on. [px] |
-| `input_width` | `integer` | _required_ | >= `1` | The frame width the graph is traced at, sent as --input-width. It must be the width of the media the export runs on. [px] |
-| `idle_timeout` | `number` | `1800` |  | How long sleap-nn export may go without output before it is killed. An export traces the graph and then checks it against PyTorch, which is slow on a large model. [s] |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `model` | Trained model to use | list of `string` | _required_ |  | One train-sleap run to export, or the two runs of a top-down model: the centroid model, then the centered_instance model. An embedding model is refused, because sleap-nn exports a model that runs on its own. |
+| `peak_threshold` | Minimum peak confidence | `number` | `0.2` | >= `0.0`, <= `1.0` | The minimum confidence of a detected peak, baked into the graph and sent as --peak-threshold. Changing it means exporting again. |
+| `max_instances` | Maximum instances per frame | `integer` | `20` | >= `1` | The most instances the graph returns per frame, baked into the graph and sent as --max-instances. Inference with the export enforces this cap: a frame with more animals loses the extra instances, so export with the cap the animals need. 20 is sleap-nn's own default. |
+| `input_scale` | Image resize factor | `number` \| `None` | `null` |  | The factor every frame is resized by inside the graph, sent as --input-scale. Unset keeps the scale each model was trained at. Accepted for one model: on a top-down pair it would rescale the instance crops too. Lower is faster and less accurate. |
+| `input_height` | Frame height | `integer` | _required_ | >= `1` | The frame height the graph is traced at, sent as --input-height. It must be the height of the media the export runs on. [px] |
+| `input_width` | Frame width | `integer` | _required_ | >= `1` | The frame width the graph is traced at, sent as --input-width. It must be the width of the media the export runs on. [px] |
+| `idle_timeout` | Maximum time without output | `number` | `1800` |  | How long sleap-nn export may go without output before it is killed. An export traces the graph and then checks it against PyTorch, which is slow on a large model. [s] |
 
 #### `train-litpose`
 
@@ -685,19 +685,19 @@ Version `0.1` &middot; `mosaic.tracking.ops.train_litpose.TrainLitposeOp` &middo
 
 Train a Lightning Pose model, registering the directory it produces.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `project` | `string` | _required_ |  | A Lightning Pose project directory, written with the labeled data to train on. Its config.yaml supplies only the data half of the training configuration. |
-| `base_config` | `string` | `""` |  | The complete Lightning Pose config to train from, dataset-relative or absolute. Unset uses the template config included with mosaic. The project's own config.yaml supplies the data half and is merged over it. |
-| `base_model` | `string` | `""` |  | Weights to fine-tune from, as a path or as the run id of the training op that produced them. Identity records the training run id when the reference is one, and the weights' content digest when it is a bare path. |
-| `model_type` | `"heatmap"` \| `"heatmap_mhcrnn"` \| `"regression"` \| `"heatmap_multiview_transformer"` | `"heatmap"` |  | Which prediction head trains. heatmap_mhcrnn adds temporal context over five frames. The multiview transformer is for synchronized cameras. |
-| `backbone` | `string` | `"resnet50_animal_ap10k"` |  | The feature extractor. Defaults to a ResNet-50 pretrained on animal pose rather than ImageNet. |
-| `max_epochs` | `integer` | `300` |  | How long the model trains at most. [epochs] |
-| `litpose_overrides` | `object` \| `None` | `null` |  | Hydra key=value overrides applied last, for anything Lightning Pose exposes with no field here. A key set here wins over base_model and device, which only default their keys. A key naming model.model_type, model.backbone or training.max_epochs is refused, and so is the model or training section that holds them: set model_type, backbone or max_epochs instead. The data-loader worker count is refused here: set num_workers, which leaves the run identity alone. |
-| `device` | `string` | `"auto"` |  | Which CUDA devices train the model, as a comma-separated list of indices. auto takes whatever Lightning Pose finds. There is no cpu setting: Lightning Pose fixes its trainer's accelerator to gpu. A GPU index counts within the GPUs the run may use: under a queue worker pinned to one GPU, or a cluster allocation, 0 is the first GPU it was given. A GPU step of a local request is given one card, which 0 names, and another index is refused. |
-| `idle_timeout` | `number` | `1800` |  | How long the training subprocess may go without output before it is killed. A generous default, because an epoch on a large set is slow and a watchdog must not mistake slow for dead. [s] |
-| `max_runtime` | `number` \| `None` | `null` |  | Absolute wall-clock ceiling for the training run. Unset leaves the ceiling to whatever queue submitted the run, and idle_timeout still applies. [s] |
-| `num_workers` | `integer` \| `None` | `null` |  | Worker processes loading training data. Throughput only: excluded from the run identity, so changing it never retrains a model. Unset leaves the tool's own default. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `project` | Lightning Pose project folder | `string` | _required_ |  | A Lightning Pose project directory, written with the labeled data to train on. Its config.yaml supplies only the data half of the training configuration. |
+| `base_config` | Base configuration file | `string` | `""` |  | The complete Lightning Pose config to train from, dataset-relative or absolute. Unset uses the template config included with mosaic. The project's own config.yaml supplies the data half and is merged over it. |
+| `base_model` | Weights to fine-tune from | `string` | `""` |  | Weights to fine-tune from, as a path or as the run id of the training op that produced them. Identity records the training run id when the reference is one, and the weights' content digest when it is a bare path. |
+| `model_type` | Prediction head | `"heatmap"` \| `"heatmap_mhcrnn"` \| `"regression"` \| `"heatmap_multiview_transformer"` | `"heatmap"` |  | Which prediction head trains. heatmap_mhcrnn adds temporal context over five frames. The multiview transformer is for synchronized cameras. |
+| `backbone` | Backbone network | `string` | `"resnet50_animal_ap10k"` |  | The feature extractor. Defaults to a ResNet-50 pretrained on animal pose rather than ImageNet. |
+| `max_epochs` | Maximum training length | `integer` | `300` |  | How long the model trains at most. [epochs] |
+| `litpose_overrides` | Lightning Pose configuration overrides | `object` \| `None` | `null` |  | Hydra key=value overrides applied last, for anything Lightning Pose exposes with no field here. A key set here wins over base_model and device, which only default their keys. A key naming model.model_type, model.backbone or training.max_epochs is refused, and so is the model or training section that holds them: set model_type, backbone or max_epochs instead. The data-loader worker count is refused here: set num_workers, which leaves the run identity alone. |
+| `device` | Compute device | `string` | `"auto"` |  | Which CUDA devices train the model, as a comma-separated list of indices. auto takes whatever Lightning Pose finds. There is no cpu setting: Lightning Pose fixes its trainer's accelerator to gpu. A GPU index counts within the GPUs the run may use: under a queue worker pinned to one GPU, or a cluster allocation, 0 is the first GPU it was given. A GPU step of a local request is given one card, which 0 names, and another index is refused. |
+| `idle_timeout` | Maximum time without output | `number` | `1800` |  | How long the training subprocess may go without output before it is killed. A generous default, because an epoch on a large set is slow and a watchdog must not mistake slow for dead. [s] |
+| `max_runtime` | Maximum run time | `number` \| `None` | `null` |  | Absolute wall-clock ceiling for the training run. Unset leaves the ceiling to whatever queue submitted the run, and idle_timeout still applies. [s] |
+| `num_workers` | Number of data loading processes | `integer` \| `None` | `null` |  | Worker processes loading training data. Throughput only: excluded from the run identity, so changing it never retrains a model. Unset leaves the tool's own default. |
 
 #### `train-localizer`
 
@@ -705,20 +705,20 @@ Version `0.1` &middot; `mosaic.tracking.ops.train.TrainLocalizerOp`
 
 Train the heatmap localizer, registering the directory it produces.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `dataset_dir` | `string` | _required_ |  | The directory convert_coco_localizer writes its train and valid patch sets into. |
-| `base_model` | `string` | `""` |  | Weights to fine-tune from, as a path or as the run id of the training op that produced them. Identity records the training run id when the reference is one, and the weights' content digest when it is a bare path. |
-| `num_classes` | `integer` | `4` |  | The number of output heatmap channels. |
-| `initial_channels` | `integer` | `32` |  | The base channel width of the localizer network. |
-| `freeze_encoder` | `boolean` | `false` |  | Freeze every layer except the 1x1 output head. Useful when fine-tuning on a small dataset. |
-| `epochs` | `integer` | `200` |  | How long the model trains at most. [epochs] |
-| `lr` | `number` | `0.001` |  | The initial Adam learning rate. |
-| `early_stopping_patience` | `integer` | `20` |  | How long training continues without validation-loss improvement before stopping early. [epochs] |
-| `augment` | `boolean` | `true` |  | Apply the light augmentation preset -- flip and rotation -- during training. False applies none. |
-| `seed` | `integer` | `42` |  | The random seed for the training run. |
-| `device` | `string` | `"0"` |  | Which accelerator trains the model: a GPU index, or cpu. A GPU index counts within the GPUs the run may use: under a queue worker pinned to one GPU, or a cluster allocation, 0 is the first GPU it was given. A GPU step of a local request is given one card, which 0 names, and another index is refused. |
-| `batch_size` | `integer` | `128` |  | How many training patches the model reads in one forward pass. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `dataset_dir` | Training patch folder | `string` | _required_ |  | The directory convert_coco_localizer writes its train and valid patch sets into. |
+| `base_model` | Weights to fine-tune from | `string` | `""` |  | Weights to fine-tune from, as a path or as the run id of the training op that produced them. Identity records the training run id when the reference is one, and the weights' content digest when it is a bare path. |
+| `num_classes` | Number of classes | `integer` | `4` |  | The number of output heatmap channels. |
+| `initial_channels` | Base network width | `integer` | `32` |  | The base channel width of the localizer network. |
+| `freeze_encoder` | Freeze all but output layers | `boolean` | `false` |  | Freeze every layer except the two 1x1 convolutions of the output head, conv_reduce and conv_out. Useful when fine-tuning on a small dataset. |
+| `epochs` | Training length | `integer` | `200` |  | How long the model trains at most. [epochs] |
+| `lr` | Learning rate | `number` | `0.001` |  | The initial Adam learning rate. |
+| `early_stopping_patience` | Maximum training without improvement | `integer` | `20` |  | How long training continues without validation-loss improvement before stopping early. [epochs] |
+| `augment` | Apply data augmentation | `boolean` | `true` |  | Apply the light augmentation preset -- flip and rotation -- during training. False applies none. |
+| `seed` | Random seed | `integer` | `42` |  | The random seed for the training run. |
+| `device` | Compute device | `string` | `"0"` |  | Which accelerator trains the model: a GPU index, or cpu. A GPU index counts within the GPUs the run may use: under a queue worker pinned to one GPU, or a cluster allocation, 0 is the first GPU it was given. A GPU step of a local request is given one card, which 0 names, and another index is refused. |
+| `batch_size` | Batch size | `integer` | `128` |  | How many training patches the model reads in one forward pass. |
 
 #### `train-points`
 
@@ -726,24 +726,24 @@ Version `0.3` &middot; `mosaic.tracking.ops.train.TrainPointsOp`
 
 Train a POLO point-detection model, registering the directory it produces.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `data` | `string` | _required_ |  | Path to the data.yaml declaring the training dataset: its classes, per-class radii and splits. |
-| `model` | `string` | `"polo26n.yaml"` |  | What training starts from: a model config, a bare asset name, read from MOSAIC_PRETRAINED_DIR when that is set and fetched by Ultralytics otherwise, or a path to weights. base_model overrides it, and a resume overrides both with this run's last checkpoint. |
-| `base_model` | `string` | `""` |  | Weights to fine-tune from, as a path or as the run id of the training op that produced them. Identity records the training run id when the reference is one, and the weights' content digest when it is a bare path. |
-| `epochs` | `integer` | `300` |  | How long the model trains at most. [epochs] |
-| `imgsz` | `integer` | `640` |  | The side a training image is resized to before the model reads it. [px] |
-| `patience` | `integer` | `50` |  | How long training continues without improvement before stopping early. [epochs] |
-| `resume` | `boolean` | `false` |  | Continue training from this run's own last checkpoint instead of starting from the given weights. |
-| `augmentation` | `string` \| `object` \| `None` | `"standard"` |  | A preset name, or a dict with a preset key to start from one and override, or without one to replace the augmentation set outright. The default, standard, keeps Ultralytics' defaults and rotates up to 180 degrees. Null applies Ultralytics' defaults without rotation. A resumed run applies no augmentation. |
-| `train_overrides` | `object` \| `None` | `null` |  | Extra keyword arguments forwarded verbatim to yolo.train. Keys that would collide with a typed field or with an argument the op supplies are refused. |
-| `device` | `string` | `"0"` |  | Which accelerator trains the model: a GPU index, or cpu. A GPU index counts within the GPUs the run may use: under a queue worker pinned to one GPU, or a cluster allocation, 0 is the first GPU it was given. A GPU step of a local request is given one card, which 0 names, and another index is refused. |
-| `batch` | `integer` | `16` |  | How many training images the model reads in one forward pass. |
-| `workers` | `integer` \| `None` | `null` |  | Worker processes loading training data. Throughput only: excluded from the run identity, so changing it never retrains a model. Unset leaves the tool's own default. |
-| `loc` | `number` | `5.0` |  | The localization loss weight, a POLO train keyword. |
-| `loc_loss` | `string` | `"mse"` |  | Which localization loss POLO minimizes. |
-| `dor` | `number` | `0.8` |  | Distance-over-radius threshold of the point suppression POLO's validator applies during training. The checkpoint records it, and infer-points predicts with it unless the run sets its own. |
-| `backend` | `string` | `"polo"` |  | The point-detection backend. polo is the only value the op accepts. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `data` | Training dataset file | `string` | _required_ |  | Path to the data.yaml declaring the training dataset: its classes, per-class radii and splits. |
+| `model` | Default starting model | `string` | `"polo26n.yaml"` |  | What training starts from: a model config, a bare asset name, read from MOSAIC_PRETRAINED_DIR when that is set and fetched by Ultralytics otherwise, or a path to weights. base_model overrides it, and a resume overrides both with this run's last checkpoint. |
+| `base_model` | Weights to fine-tune from | `string` | `""` |  | Weights to fine-tune from, as a path or as the run id of the training op that produced them. Identity records the training run id when the reference is one, and the weights' content digest when it is a bare path. |
+| `epochs` | Training length | `integer` | `300` |  | How long the model trains at most. [epochs] |
+| `imgsz` | Model input size | `integer` | `640` |  | The side a training image is resized to before the model reads it. [px] |
+| `patience` | Early stopping patience | `integer` | `50` |  | How long training continues without improvement before stopping early. [epochs] |
+| `resume` | Resume from last checkpoint | `boolean` | `false` |  | Continue training from this run's own last checkpoint instead of starting from the given weights. |
+| `augmentation` | Data augmentation | `string` \| `object` \| `None` | `"standard"` |  | A preset name, or a dict with a preset key to start from one and override, or without one to replace the augmentation set outright. The default, standard, keeps Ultralytics' defaults and rotates up to 180 degrees. Null applies Ultralytics' defaults without rotation. A resumed run applies no augmentation. |
+| `train_overrides` | Extra YOLO training options | `object` \| `None` | `null` |  | Extra keyword arguments forwarded verbatim to yolo.train. Keys that would collide with a typed field or with an argument the op supplies are refused. |
+| `device` | Compute device | `string` | `"0"` |  | Which accelerator trains the model: a GPU index, or cpu. A GPU index counts within the GPUs the run may use: under a queue worker pinned to one GPU, or a cluster allocation, 0 is the first GPU it was given. A GPU step of a local request is given one card, which 0 names, and another index is refused. |
+| `batch` | Batch size | `integer` | `16` |  | How many training images the model reads in one forward pass. |
+| `workers` | Number of data loading processes | `integer` \| `None` | `null` |  | Worker processes loading training data. Throughput only: excluded from the run identity, so changing it never retrains a model. Unset leaves the tool's own default. |
+| `loc` | Weight of localization loss | `number` | `5.0` |  | The localization loss weight, a POLO train keyword. |
+| `loc_loss` | Localization loss type | `string` | `"mse"` |  | Which localization loss POLO minimizes. |
+| `dor` | Distance-over-radius threshold | `number` | `0.8` |  | Distance-over-radius threshold of the point suppression POLO's validator applies during training. The checkpoint records it, and infer-points predicts with it unless the run sets its own. |
+| `backend` | Software backend | `string` | `"polo"` |  | The point-detection backend. polo is the only value the op accepts. |
 
 #### `train-pose`
 
@@ -751,20 +751,20 @@ Version `0.3` &middot; `mosaic.tracking.ops.train.TrainPoseOp`
 
 Train a YOLO pose model, registering the directory it produces.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `data` | `string` | _required_ |  | Path to the data.yaml declaring the training dataset: its classes, keypoint shape and splits. |
-| `model` | `string` | `"yolo11n-pose.pt"` |  | What training starts from: a model config, a bare asset name, read from MOSAIC_PRETRAINED_DIR when that is set and fetched by Ultralytics otherwise, or a path to weights. base_model overrides it, and a resume overrides both with this run's last checkpoint. |
-| `base_model` | `string` | `""` |  | Weights to fine-tune from, as a path or as the run id of the training op that produced them. Identity records the training run id when the reference is one, and the weights' content digest when it is a bare path. |
-| `epochs` | `integer` | `300` |  | How long the model trains at most. [epochs] |
-| `imgsz` | `integer` | `640` |  | The side a training image is resized to before the model reads it. [px] |
-| `patience` | `integer` | `50` |  | How long training continues without improvement before stopping early. [epochs] |
-| `resume` | `boolean` | `false` |  | Continue training from this run's own last checkpoint instead of starting from the given weights. |
-| `augmentation` | `string` \| `object` \| `None` | `"standard"` |  | A preset name, or a dict with a preset key to start from one and override, or without one to replace the augmentation set outright. The default, standard, keeps Ultralytics' defaults and rotates up to 180 degrees. Null applies Ultralytics' defaults without rotation. A resumed run applies no augmentation. |
-| `train_overrides` | `object` \| `None` | `null` |  | Extra keyword arguments forwarded verbatim to yolo.train. Keys that would collide with a typed field or with an argument the op supplies are refused. |
-| `device` | `string` | `"0"` |  | Which accelerator trains the model: a GPU index, or cpu. A GPU index counts within the GPUs the run may use: under a queue worker pinned to one GPU, or a cluster allocation, 0 is the first GPU it was given. A GPU step of a local request is given one card, which 0 names, and another index is refused. |
-| `batch` | `integer` | `16` |  | How many training images the model reads in one forward pass. |
-| `workers` | `integer` \| `None` | `null` |  | Worker processes loading training data. Throughput only: excluded from the run identity, so changing it never retrains a model. Unset leaves the tool's own default. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `data` | Training dataset file | `string` | _required_ |  | Path to the data.yaml declaring the training dataset: its classes, keypoint shape and splits. |
+| `model` | Default starting model | `string` | `"yolo11n-pose.pt"` |  | What training starts from: a model config, a bare asset name, read from MOSAIC_PRETRAINED_DIR when that is set and fetched by Ultralytics otherwise, or a path to weights. base_model overrides it, and a resume overrides both with this run's last checkpoint. |
+| `base_model` | Weights to fine-tune from | `string` | `""` |  | Weights to fine-tune from, as a path or as the run id of the training op that produced them. Identity records the training run id when the reference is one, and the weights' content digest when it is a bare path. |
+| `epochs` | Training length | `integer` | `300` |  | How long the model trains at most. [epochs] |
+| `imgsz` | Model input size | `integer` | `640` |  | The side a training image is resized to before the model reads it. [px] |
+| `patience` | Early stopping patience | `integer` | `50` |  | How long training continues without improvement before stopping early. [epochs] |
+| `resume` | Resume from last checkpoint | `boolean` | `false` |  | Continue training from this run's own last checkpoint instead of starting from the given weights. |
+| `augmentation` | Data augmentation | `string` \| `object` \| `None` | `"standard"` |  | A preset name, or a dict with a preset key to start from one and override, or without one to replace the augmentation set outright. The default, standard, keeps Ultralytics' defaults and rotates up to 180 degrees. Null applies Ultralytics' defaults without rotation. A resumed run applies no augmentation. |
+| `train_overrides` | Extra YOLO training options | `object` \| `None` | `null` |  | Extra keyword arguments forwarded verbatim to yolo.train. Keys that would collide with a typed field or with an argument the op supplies are refused. |
+| `device` | Compute device | `string` | `"0"` |  | Which accelerator trains the model: a GPU index, or cpu. A GPU index counts within the GPUs the run may use: under a queue worker pinned to one GPU, or a cluster allocation, 0 is the first GPU it was given. A GPU step of a local request is given one card, which 0 names, and another index is refused. |
+| `batch` | Batch size | `integer` | `16` |  | How many training images the model reads in one forward pass. |
+| `workers` | Number of data loading processes | `integer` \| `None` | `null` |  | Worker processes loading training data. Throughput only: excluded from the run identity, so changing it never retrains a model. Unset leaves the tool's own default. |
 
 #### `train-sleap`
 
@@ -772,34 +772,34 @@ Version `0.3` &middot; `mosaic.tracking.ops.train_sleap.TrainSleapOp` &middot; r
 
 Train a SLEAP model, registering the directory it produces.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `labels` | `string` | _required_ |  | The .slp file, or the directory of train/ and val/ shards, to train on. |
-| `base_model` | `string` | `""` |  | Weights to fine-tune from, as a path or as the run id of the training op that produced them. Identity records the training run id when the reference is one, and the weights' content digest when it is a bare path. Both the backbone and the head start from these weights. The base must be a training of the same head. On a pose head, a fine-tune takes each unset architecture setting and the input scale from the base's training configuration, and a base named by path adds that file's content to the run's identity. |
-| `head` | `"single_instance"` \| `"centroid"` \| `"centered_instance"` \| `"bottomup"` \| `"multi_class_bottomup"` \| `"multi_class_topdown"` \| `"embedding"` | _required_ |  | Which task the network is trained for. centroid and centered_instance are the two halves of a top-down model, trained separately and passed to inference as a pair, the centroid first. A centered_instance model needs a centroid training beside it, and a sleap run refuses it alone. single_instance, bottomup and multi_class_bottomup are the heads that run alone. Choose single_instance when every labeled frame holds at most one animal, the centroid and centered_instance pair otherwise, and bottomup for one model of many animals. suggested_sleap_heads gives that choice from the most animals on one labeled frame. The multi_class_ heads add identity classification, so they need labels that carry it: a .slp whose instances have no track trains one of them against no classes at all, which succeeds and produces a model that learned nothing. An embedding model maps each detection's crop to an appearance vector, predicts no pose, and runs only as the last model of a sleap op model list. |
-| `backbone` | `"unet"` \| `"convnext"` \| `"swint"` | `"unet"` |  | The feature extractor architecture, independent of the head. |
-| `max_epochs` | `integer` | `200` |  | How long the model trains at most. [epochs] |
-| `seed` | `integer` | `42` |  | Seeds sleap-nn's initialization. |
-| `validation_fraction` | `number` | `0.1` |  | Fraction of labels held out for validation. It applies only when the labels have no validation file: a labels.val.slp beside the labels, as prepare-training-data writes, or .slp shards under val/ in a labels directory. |
-| `batch_size` | `integer` \| `None` | `null` |  | Samples per batch of the training and the validation loader. An embedding head draws each training batch from the objective's sampler, groups_per_batch times samples_per_group crops, so this sets its validation batch. Unset, a pose head keeps sleap-nn's default and an embedding head takes the value that trained the four-mice embedding model, 64. At sleap-nn's default of 4 an embedding run's validation pass is slow. |
-| `backbone_size` | `"tiny"` \| `"small"` \| `"base"` \| `"large"` \| `None` | `null` |  | The size of a convnext or swint backbone; swint has no large. Refused with unet. Unset, a pose head keeps sleap-nn's default and an embedding head takes the value that trained the four-mice embedding model, tiny. |
-| `pretrained_backbone` | `boolean` \| `None` | `null` |  | Whether a convnext or swint backbone starts from the ImageNet weights of its size. Refused true with unet. base_model's weights replace them. Unset, a pose head keeps sleap-nn's default and an embedding head takes the value that trained the four-mice embedding model, true. |
-| `stem_stride` | `integer` \| `None` | `null` |  | The stride of a convnext or swint stem; its kernel stays at 4, so ImageNet weights load at any stride. sleap-nn sets the backbone's max_stride to 16 times it. A stride of 2 fills about 20 GB of GPU memory under an embedding head. Refused with unet. Unset, a pose head keeps sleap-nn's default and an embedding head takes the value that trained the four-mice embedding model, 4. |
-| `max_stride` | `integer` \| `None` | `null` |  | The backbone's max_stride, at which an embedding head pools. On convnext and swint it must be 16 times the stem stride, which sleap-nn sets anyway. Unset on a pose head with a unet backbone and no base_model, it fills from the head's profile: 32 for bottomup, 8 for multi_class_bottomup, 16 for the others. Unset on a pose head otherwise, it keeps sleap-nn's default. With base_model on a pose head, it takes the value that the base's training configuration states, when it states one. An embedding head takes the value that trained the four-mice embedding model: 16 times the stem stride on convnext and swint, 16 on unet. A sleap_overrides key naming max_stride leaves it unset. sleap-nn raises max_stride to the largest head stride, so a value below the stride that output_stride gives a section is refused. |
-| `optimizer` | `"Adam"` \| `"AdamW"` \| `None` | `null` |  | The optimizer. Unset, a pose head keeps sleap-nn's default and an embedding head takes the value that trained the four-mice embedding model, AdamW. |
-| `learning_rate` | `number` \| `None` | `null` |  | The optimizer's learning rate. Unset, a pose head keeps sleap-nn's default and an embedding head takes the value that trained the four-mice embedding model, 1e-4. |
-| `ensure_grayscale` | `boolean` \| `None` | `null` |  | Whether the images are converted to one channel. Unset, a pose head keeps sleap-nn's default and an embedding head takes the value that trained the four-mice embedding model, false: color can tell animals apart. Set true for grayscale video. Refused true with pretrained_backbone on a pose head, which sleap-nn trains on RGB. |
-| `cache_images` | `boolean` \| `None` | `null` |  | Whether sleap-nn holds the decoded images in host memory, which is faster and costs about 17 GB for 2,880 RGB 1080p frames. Unset, a pose head keeps sleap-nn's default and an embedding head takes the value that trained the four-mice embedding model, false. |
-| `input_scale` | `number` \| `None` | `null` |  | The factor the images are resized by before training, which is the resolution the model trains at and the one inference reads back for each stage. Unset on a pose head without base_model, it fills from the head's profile: 0.5 for centroid, 1 for the others. A centroid model trained at a lower scale makes top-down inference faster. With base_model on a pose head, a fine-tune takes the scale of its base's training configuration when that states one. Otherwise, and on the embedding head, it stays unset, and sleap-nn applies its default of 1. A sleap_overrides key naming data_config.preprocessing.scale or the section holding it leaves it unset. Written as data_config.preprocessing.scale, so it is refused in sleap_overrides while set. |
-| `filters` | `integer` \| `None` | `null` |  | The base width of a unet backbone, the number of filters of its first level; the other levels grow from it, and a smaller width is faster and less accurate. Unset on a pose head with a unet backbone and no base_model, it fills from the head's profile: 24 for centered_instance, 16 for the others. Unset otherwise, it keeps sleap-nn's default of 32. With base_model on a pose head, it takes the value that the base's training configuration states, when it states one. Refused with convnext and swint, whose width is backbone_size, and with base_model, whose width a fine-tune keeps. A sleap_overrides key naming model_config.backbone_config.unet.filters leaves it unset. Written as that key, so it is refused in sleap_overrides while set. |
-| `rotation` | `number` \| `None` | `null` |  | The largest rotation that the training applies to a sample: each one turns by an angle drawn from minus this value to plus it. Unset on a pose head, it fills 180, with or without base_model. A sleap_overrides key naming rotation_min, rotation_max or the section holding them leaves it unset, but one naming data_config.use_augmentations_train does not. Refused with the embedding head, which keeps its own augmentation. Written as data_config.augmentation_config.geometric.rotation_min and rotation_max, beside data_config.use_augmentations_train: true, so the two rotation keys are refused in sleap_overrides while set. [degrees] |
-| `filters_rate` | `number` \| `None` | `null` |  | How fast the width of a unet backbone grows from one level to the next: each level multiplies the filters of the one above by this rate. Unset on a pose head with a unet backbone and no base_model, it fills from the head's profile: 1.5 for the multi_class_ heads, 2 for the others. Unset otherwise, it keeps sleap-nn's default. With base_model on a pose head, it takes the value that the base's training configuration states, when it states one. Refused with convnext and swint, whose width is backbone_size, and with base_model, whose width a fine-tune keeps. A sleap_overrides key naming model_config.backbone_config.unet.filters_rate leaves it unset. Written as that key, so it is refused in sleap_overrides while set. |
-| `output_stride` | `integer` \| `None` | `null` |  | The stride of the head's confidence maps, a power of two no larger than max_stride: a smaller stride gives finer maps and costs more memory. The other sections of the head follow it: pafs and class_maps at twice the stride, class_vectors at max_stride. Unset on a pose head with a unet backbone and no base_model, it fills from the head's profile: 4 for centered_instance and bottomup, 2 for the others. Unset otherwise, it keeps sleap-nn's default. With base_model on a pose head, it takes the stride of the base's backbone, and each section takes the stride that the base's training configuration states for it, when it states them. A sleap_overrides key naming the output_stride of a section of the head leaves it unset, and one naming the backbone's is refused, because sleap-nn replaces it with the smallest section stride. Refused when a section's stride is above max_stride, which sleap-nn would raise to it, and with the embedding head, which pools at max_stride. Written as the output_stride of the backbone and of each section of the head, so those keys are refused in sleap_overrides while set. |
-| `sleap_overrides` | `object` \| `None` | `null` |  | Hydra key=value overrides applied over the generated config, for anything sleap-nn exposes with no field here. A key the generated config does not carry is appended for you, so it needs no + prefix; a key written with an explicit + or ~ is passed through as written. A key set here wins over base_model and device, which only default their keys. A key naming a path that a field or the op sets is refused, and so is a section that holds one: the epochs, the seed, the validation fraction, the label files, where the model is saved, and the backbone and head sections other than the chosen ones, as well as the keys of each field that is set. A key inside the chosen backbone or head section tunes it and is accepted. The data-loader worker count is refused here: set num_workers, which leaves the run identity alone. An embedding run sizes its crops from the labels, and data_config.preprocessing.crop_size sets the size. sleap-nn raises trainer_config.train_steps_per_epoch to trainer_config.min_train_steps_per_epoch without a message. A shorter epoch sets both. |
-| `device` | `string` | `"auto"` |  | Which accelerator trains the model. auto leaves the choice to sleap-nn; cpu, gpu and mps each name a family; a comma-separated list of CUDA indices such as 0 or 0,1 names devices within the gpu family. A GPU index counts within the GPUs the run may use: under a queue worker pinned to one GPU, or a cluster allocation, 0 is the first GPU it was given. A GPU step of a local request is given one card, which 0 names, and another index is refused. |
-| `idle_timeout` | `number` | `1800` |  | How long the training subprocess may go without output before it is killed. A generous default, because an epoch on a large set is slow and a watchdog must not mistake slow for dead. After training ends, at the last epoch or by early stopping, sleap-nn predicts every labeled frame of the training and validation splits without printing, and the window must cover that pass, which grows with the labeled-frame count. [s] |
-| `max_runtime` | `number` \| `None` | `null` |  | Absolute wall-clock ceiling for the training run. Unset leaves the ceiling to whatever queue submitted the run, and idle_timeout still applies. [s] |
-| `num_workers` | `integer` \| `None` | `null` |  | Worker processes loading training data. Throughput only: excluded from the run identity, so changing it never retrains a model. Unset leaves the tool's own default. Sets both the training and the validation loader. sleap-nn's own caveat: under its default data pipeline, workers above 0 can fail on labels that read frames from video, which does not pickle. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `labels` | Labels to use | `string` | _required_ |  | The .slp file, or the directory of train/ and val/ shards, to train on. |
+| `base_model` | Weights to fine-tune from | `string` | `""` |  | Weights to fine-tune from, as a path or as the run id of the training op that produced them. Identity records the training run id when the reference is one, and the weights' content digest when it is a bare path. Both the backbone and the head start from these weights. The base must be a training of the same head. On a pose head, a fine-tune takes each unset architecture setting and the input scale from the base's training configuration, and a base named by path adds that file's content to the run's identity. |
+| `head` | Prediction head | `"single_instance"` \| `"centroid"` \| `"centered_instance"` \| `"bottomup"` \| `"multi_class_bottomup"` \| `"multi_class_topdown"` \| `"embedding"` | _required_ |  | Which task the network is trained for. centroid and centered_instance are the two halves of a top-down model, trained separately and passed to inference as a pair, the centroid first. A centered_instance model needs a centroid training beside it, and a sleap run refuses it alone. single_instance, bottomup and multi_class_bottomup are the heads that run alone. Choose single_instance when every labeled frame holds at most one animal, the centroid and centered_instance pair otherwise, and bottomup for one model of many animals. suggested_sleap_heads gives that choice from the most animals on one labeled frame. The multi_class_ heads add identity classification, so they need labels that carry it: a .slp whose instances have no track trains one of them against no classes at all, which succeeds and produces a model that learned nothing. An embedding model maps each detection's crop to an appearance vector, predicts no pose, and runs only as the last model of a sleap op model list. |
+| `backbone` | Backbone network | `"unet"` \| `"convnext"` \| `"swint"` | `"unet"` |  | The feature extractor architecture, independent of the head. |
+| `max_epochs` | Maximum training length | `integer` | `200` |  | How long the model trains at most. [epochs] |
+| `seed` | Random seed | `integer` | `42` |  | Seeds sleap-nn's initialization. |
+| `validation_fraction` | Fraction held out for validation | `number` | `0.1` |  | Fraction of labels held out for validation. It applies only when the labels have no validation file: a labels.val.slp beside the labels, as prepare-training-data writes, or .slp shards under val/ in a labels directory. |
+| `batch_size` | Batch size | `integer` \| `None` | `null` |  | Samples per batch of the training and the validation loader. An embedding head draws each training batch from the objective's sampler, groups_per_batch times samples_per_group crops, so this sets its validation batch. Unset, a pose head keeps sleap-nn's default and an embedding head takes the value that trained the four-mice embedding model, 64. At sleap-nn's default of 4 an embedding run's validation pass is slow. |
+| `backbone_size` | Backbone size | `"tiny"` \| `"small"` \| `"base"` \| `"large"` \| `None` | `null` |  | The size of a convnext or swint backbone; swint has no large. Refused with unet. Unset, a pose head keeps sleap-nn's default and an embedding head takes the value that trained the four-mice embedding model, tiny. |
+| `pretrained_backbone` | Start from ImageNet weights | `boolean` \| `None` | `null` |  | Whether a convnext or swint backbone starts from the ImageNet weights of its size. Refused true with unet. base_model's weights replace them. Unset, a pose head keeps sleap-nn's default and an embedding head takes the value that trained the four-mice embedding model, true. |
+| `stem_stride` | Stem stride | `integer` \| `None` | `null` |  | The stride of a convnext or swint stem; its kernel stays at 4, so ImageNet weights load at any stride. sleap-nn sets the backbone's max_stride to 16 times it. A stride of 2 fills about 20 GB of GPU memory under an embedding head. Refused with unet. Unset, a pose head keeps sleap-nn's default and an embedding head takes the value that trained the four-mice embedding model, 4. |
+| `max_stride` | Maximum backbone stride | `integer` \| `None` | `null` |  | The backbone's max_stride, at which an embedding head pools. On convnext and swint it must be 16 times the stem stride, which sleap-nn sets anyway. Unset on a pose head with a unet backbone and no base_model, it fills from the head's profile: 32 for bottomup, 8 for multi_class_bottomup, 16 for the others. Unset on a pose head otherwise, it keeps sleap-nn's default. With base_model on a pose head, it takes the value that the base's training configuration states, when it states one. An embedding head takes the value that trained the four-mice embedding model: 16 times the stem stride on convnext and swint, 16 on unet. A sleap_overrides key naming max_stride leaves it unset. sleap-nn raises max_stride to the largest head stride, so a value below the stride that output_stride gives a section is refused. |
+| `optimizer` | Training optimizer | `"Adam"` \| `"AdamW"` \| `None` | `null` |  | The optimizer. Unset, a pose head keeps sleap-nn's default and an embedding head takes the value that trained the four-mice embedding model, AdamW. |
+| `learning_rate` | Learning rate | `number` \| `None` | `null` |  | The optimizer's learning rate. Unset, a pose head keeps sleap-nn's default and an embedding head takes the value that trained the four-mice embedding model, 1e-4. |
+| `ensure_grayscale` | Convert to grayscale | `boolean` \| `None` | `null` |  | Whether the images are converted to one channel. Unset, a pose head keeps sleap-nn's default and an embedding head takes the value that trained the four-mice embedding model, false: color can tell animals apart. Set true for grayscale video. Refused true with pretrained_backbone on a pose head, which sleap-nn trains on RGB. |
+| `cache_images` | Keep images in memory | `boolean` \| `None` | `null` |  | Whether sleap-nn holds the decoded images in host memory, which is faster and costs about 17 GB for 2,880 RGB 1080p frames. Unset, a pose head keeps sleap-nn's default and an embedding head takes the value that trained the four-mice embedding model, false. |
+| `input_scale` | Image resize factor | `number` \| `None` | `null` |  | The factor the images are resized by before training, which is the resolution the model trains at and the one inference reads back for each stage. Unset on a pose head without base_model, it fills from the head's profile: 0.5 for centroid, 1 for the others. A centroid model trained at a lower scale makes top-down inference faster. With base_model on a pose head, a fine-tune takes the scale of its base's training configuration when that states one. Otherwise, and on the embedding head, it stays unset, and sleap-nn applies its default of 1. A sleap_overrides key naming data_config.preprocessing.scale or the section holding it leaves it unset. Written as data_config.preprocessing.scale, so it is refused in sleap_overrides while set. |
+| `filters` | Base network width | `integer` \| `None` | `null` |  | The base width of a unet backbone, the number of filters of its first level; the other levels grow from it, and a smaller width is faster and less accurate. Unset on a pose head with a unet backbone and no base_model, it fills from the head's profile: 24 for centered_instance, 16 for the others. Unset otherwise, it keeps sleap-nn's default of 32. With base_model on a pose head, it takes the value that the base's training configuration states, when it states one. Refused with convnext and swint, whose width is backbone_size, and with base_model, whose width a fine-tune keeps. A sleap_overrides key naming model_config.backbone_config.unet.filters leaves it unset. Written as that key, so it is refused in sleap_overrides while set. |
+| `rotation` | Maximum rotation angle | `number` \| `None` | `null` |  | The largest rotation that the training applies to a sample: each one turns by an angle drawn from minus this value to plus it. Unset on a pose head, it fills 180, with or without base_model. A sleap_overrides key naming rotation_min, rotation_max or the section holding them leaves it unset, but one naming data_config.use_augmentations_train does not. Refused with the embedding head, which keeps its own augmentation. Written as data_config.augmentation_config.geometric.rotation_min and rotation_max, beside data_config.use_augmentations_train: true, so the two rotation keys are refused in sleap_overrides while set. [degrees] |
+| `filters_rate` | Network width growth rate | `number` \| `None` | `null` |  | How fast the width of a unet backbone grows from one level to the next: each level multiplies the filters of the one above by this rate. Unset on a pose head with a unet backbone and no base_model, it fills from the head's profile: 1.5 for the multi_class_ heads, 2 for the others. Unset otherwise, it keeps sleap-nn's default. With base_model on a pose head, it takes the value that the base's training configuration states, when it states one. Refused with convnext and swint, whose width is backbone_size, and with base_model, whose width a fine-tune keeps. A sleap_overrides key naming model_config.backbone_config.unet.filters_rate leaves it unset. Written as that key, so it is refused in sleap_overrides while set. |
+| `output_stride` | Confidence map stride | `integer` \| `None` | `null` |  | The stride of the head's confidence maps, a power of two no larger than max_stride: a smaller stride gives finer maps and costs more memory. The other sections of the head follow it: pafs and class_maps at twice the stride, class_vectors at max_stride. Unset on a pose head with a unet backbone and no base_model, it fills from the head's profile: 4 for centered_instance and bottomup, 2 for the others. Unset otherwise, it keeps sleap-nn's default. With base_model on a pose head, it takes the stride of the base's backbone, and each section takes the stride that the base's training configuration states for it, when it states them. A sleap_overrides key naming the output_stride of a section of the head leaves it unset, and one naming the backbone's is refused, because sleap-nn replaces it with the smallest section stride. Refused when a section's stride is above max_stride, which sleap-nn would raise to it, and with the embedding head, which pools at max_stride. Written as the output_stride of the backbone and of each section of the head, so those keys are refused in sleap_overrides while set. |
+| `sleap_overrides` | SLEAP configuration overrides | `object` \| `None` | `null` |  | Hydra key=value overrides applied over the generated config, for anything sleap-nn exposes with no field here. A key the generated config does not carry is appended for you, so it needs no + prefix; a key written with an explicit + or ~ is passed through as written. A key set here wins over base_model and device, which only default their keys. A key naming a path that a field or the op sets is refused, and so is a section that holds one: the epochs, the seed, the validation fraction, the label files, where the model is saved, and the backbone and head sections other than the chosen ones, as well as the keys of each field that is set. A key inside the chosen backbone or head section tunes it and is accepted. The data-loader worker count is refused here: set num_workers, which leaves the run identity alone. An embedding run sizes its crops from the labels, and data_config.preprocessing.crop_size sets the size. sleap-nn raises trainer_config.train_steps_per_epoch to trainer_config.min_train_steps_per_epoch without a message. A shorter epoch sets both. |
+| `device` | Compute device | `string` | `"auto"` |  | Which accelerator trains the model. auto leaves the choice to sleap-nn; cpu, gpu and mps each name a family; a comma-separated list of CUDA indices such as 0 or 0,1 names devices within the gpu family. A GPU index counts within the GPUs the run may use: under a queue worker pinned to one GPU, or a cluster allocation, 0 is the first GPU it was given. A GPU step of a local request is given one card, which 0 names, and another index is refused. |
+| `idle_timeout` | Maximum time without output | `number` | `1800` |  | How long the training subprocess may go without output before it is killed. A generous default, because an epoch on a large set is slow and a watchdog must not mistake slow for dead. After training ends, at the last epoch or by early stopping, sleap-nn predicts every labeled frame of the training and validation splits without printing, and the window must cover that pass, which grows with the labeled-frame count. [s] |
+| `max_runtime` | Maximum run time | `number` \| `None` | `null` |  | Absolute wall-clock ceiling for the training run. Unset leaves the ceiling to whatever queue submitted the run, and idle_timeout still applies. [s] |
+| `num_workers` | Number of data loading processes | `integer` \| `None` | `null` |  | Worker processes loading training data. Throughput only: excluded from the run identity, so changing it never retrains a model. Unset leaves the tool's own default. Sets both the training and the validation loader. sleap-nn's own caveat: under its default data pipeline, workers above 0 can fail on labels that read frames from video, which does not pickle. |
 
 ## Media
 
@@ -811,14 +811,14 @@ Version `0.1` &middot; `mosaic.core.pipeline.preprocess.PreprocessOp` &middot; r
 
 Write one media variant file for each camera of each scoped entry.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `steps` | list of (`CropStep` \| `MaskStep` \| `TrimStep` \| `DecimateStep` \| `GrayscaleStep` \| `AdjustStep` \| `ClaheStep`) | _required_ |  | The steps applied to each frame, in order. Every position and frame number that a step names is in the entry media's pixels and frames, whatever the step's position in the list. Empty only with codec 'h264', which copies every frame of the source into H.264. |
-| `media` | `string` | `""` |  | The run identifier of a variant to read in place of the entry media. These steps then apply after that variant's. Empty reads the entry media. |
-| `fps` | `number` \| `None` | `null` |  | The frame rate that the output file is labeled at, which sets its frames' timestamps and therefore the time base of a tool's per-second thresholds. Unset, it is the rate that the kept frames were recorded at: the first clip's rate divided by the decimation. Under any other label the tracker's per-second columns are scaled by the label instead of the recording rate, and they are dropped when its table is mapped back. [fps] |
-| `codec` | `"av1"` \| `"h264"` | `"av1"` |  | The output codec. 'h264' is a fallback for a decoder without AV1 support, such as the DALI 2.3 video reader in Lightning Pose. It needs an ffmpeg built with libx264. |
-| `quality` | `integer` \| `None` | `null` |  | The encoder's constant rate factor, on the chosen codec's scale, where lower is better: SVT-AV1 CRF from 0 to 63 for 'av1', x264 CRF from 0 to 51 for 'h264'. Unset uses mosaic's default, 14 for AV1 and 16 for H.264. |
-| `allow_hardware` | `boolean` | `false` |  | Permit the av1_nvenc hardware encoder where the machine offers a usable one. The encode falls back to the CPU encoder where it does not, and an 'h264' variant always encodes on the CPU. As a permission, it leaves the variant's run identifier unchanged. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `steps` | Processing steps | list of (`CropStep` \| `MaskStep` \| `TrimStep` \| `DecimateStep` \| `GrayscaleStep` \| `AdjustStep` \| `ClaheStep`) | _required_ |  | The steps applied to each frame, in order. Every position and frame number that a step names is in the entry media's pixels and frames, whatever the step's position in the list. Empty only with codec 'h264', which copies every frame of the source into H.264. |
+| `media` | Preprocessed video to read | `string` | `""` |  | The run identifier of a variant to read in place of the entry media. These steps then apply after that variant's. Empty reads the entry media. |
+| `fps` | Frame rate | `number` \| `None` | `null` |  | The frame rate that the output file is labeled at, which sets its frames' timestamps and therefore the time base of a tool's per-second thresholds. Unset, it is the rate that the kept frames were recorded at: the first clip's rate divided by the decimation. Under any other label the tracker's per-second columns are scaled by the label instead of the recording rate, and they are dropped when its table is mapped back. [fps] |
+| `codec` | Video codec | `"av1"` \| `"h264"` | `"av1"` |  | The output codec. 'h264' is a fallback for a decoder without AV1 support, such as the DALI 2.3 video reader in Lightning Pose. It needs an ffmpeg built with libx264. |
+| `quality` | Compression level (CRF) | `integer` \| `None` | `null` |  | The encoder's constant rate factor, on the chosen codec's scale, where lower is better: SVT-AV1 CRF from 0 to 63 for 'av1', x264 CRF from 0 to 51 for 'h264'. Unset uses mosaic's default, 14 for AV1 and 16 for H.264. |
+| `allow_hardware` | Allow hardware encoding | `boolean` | `false` |  | Permit the av1_nvenc hardware encoder where the machine offers a usable one. The encode falls back to the CPU encoder where it does not, and an 'h264' variant always encodes on the CPU. As a permission, it leaves the variant's run identifier unchanged. |
 
 ??? note "`AdjustStep`"
 

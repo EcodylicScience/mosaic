@@ -48,6 +48,14 @@ _RECORDED_BY: dict[tuple[str, str], str] = {
     ): "test_boris_category_column.py::test_the_behavioral_category_reaches_the_file",
     (
         "tracking/ops/infer.py",
+        "batch_size",
+    ): "test_infer_op.py::test_the_localizer_reads_its_batch_size",
+    (
+        "tracking/ops/infer.py",
+        "conf_threshold",
+    ): "test_infer_op.py::test_the_localizer_reads_its_confidence_threshold",
+    (
+        "tracking/ops/infer.py",
         "imgsz",
     ): "test_infer_op.py::test_the_localizer_reads_its_image_size",
 }

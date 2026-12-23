@@ -426,10 +426,41 @@ _LOCALIZER_IMGSZ_DESCRIPTION = (
 
 _LOCALIZER_IMGSZ_UNWIRED = "The localizer hands its network no image size"
 
+_LOCALIZER_CONF_THRESHOLD_DESCRIPTION = (
+    "A detection confidence that the run identifier records. The localizer keeps "
+    "a peak by thresholds and does not read this value."
+)
+
+_LOCALIZER_CONF_THRESHOLD_UNWIRED = "The localizer keeps its peaks by thresholds"
+
+_LOCALIZER_BATCH_SIZE_DESCRIPTION = (
+    "A batch size that the localizer does not read. It runs its network on one "
+    "frame at a time."
+)
+
+_LOCALIZER_BATCH_SIZE_UNWIRED = "The localizer reads one frame at a time"
+
 
 class LocalizerInferParams(_InferParamsBase):
     op_kind = "infer-localizer"
 
+    conf_threshold: Annotated[
+        float,
+        Declared(
+            _LOCALIZER_CONF_THRESHOLD_DESCRIPTION,
+            unwired=_LOCALIZER_CONF_THRESHOLD_UNWIRED,
+            descriptive_name="Minimum detection confidence",
+        ),
+    ] = 0.25
+    batch_size: Annotated[
+        int,
+        HASH_EXCLUDE,
+        Declared(
+            _LOCALIZER_BATCH_SIZE_DESCRIPTION,
+            unwired=_LOCALIZER_BATCH_SIZE_UNWIRED,
+            descriptive_name="Batch size",
+        ),
+    ] = 8
     num_classes: Annotated[
         int, Declared(_NUM_CLASSES_DESCRIPTION, descriptive_name="Number of classes")
     ] = 4

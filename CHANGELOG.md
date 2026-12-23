@@ -262,11 +262,11 @@ No run id, recipe hash, entry name, index column or existing golden line moves.
   the unit of the offsets.
 - Unchanged: the `occupancy` metric of `nn-delta-bins`.
 
-## Unreleased: labels for most parameters, and corrected parameter descriptions
+## Unreleased: labels for every parameter, and corrected parameter descriptions
 
 No run id, recipe hash, entry name, index column or golden line moves. No behavior,
-default or unit changes. The labels are listed under "descriptive names and focus lists
-for parameters" below.
+default or unit changes. Every parameter of the built-in steps and converters has a
+label. See "descriptive names and focus lists for parameters" below.
 
 - Fixed: the description of `match_thresh` of every Ultralytics tracker said that it is
   a similarity that must be reached. It is the highest cost of an association, 1 minus
@@ -287,6 +287,18 @@ for parameters" below.
   value still missing in a kept row takes the column's median.
 - Fixed: `arhmm` `series` says that a missing value reads as 0, which is the column mean
   only with `standardize`.
+- Fixed: `downscale` of `overlay` says that it multiplies the frame's width
+  and height, so 0.5 halves them and 2 doubles them.
+- Fixed: `margin_factor` of `egocentric-crop` and
+  `interaction-crop-pipeline` is the side of the region read before rotation, as a
+  multiple of the larger side of the crop, and is read only with `rotate_to_heading`. It
+  was described as an extra margin.
+- Fixed: `freeze_encoder` of `train-localizer` says that the two 1x1 convolutions of the
+  output head stay trainable.
+- Fixed: `prefilter` of `resample-tracks` is a speed, not a displacement.
+- Changed: `conf_threshold` and `batch_size` of `infer-localizer`, which it does not
+  read, are marked `x-mosaic-unwired`. `describe_step_types` leaves them out of the
+  param rows, and they are still accepted.
 
 ## Unreleased: one tracks variant for each camera, and media variants that hold every camera
 
@@ -542,11 +554,8 @@ No run id, recipe hash, entry name, index column or golden line moves.
 - Added: `Declared(..., descriptive_name=...)` gives a parameter a label for a client
   that draws a form, published in the params schema as `x-mosaic-descriptive-name`. A
   client without support for it shows the field's name.
-- Added: labels on the parameters of most features, label and track converters, media
-  steps and tracking operations. The rest follow. Among the modules with unlabeled
-  parameters are the crop and overlay visualizations, `pair-facing`, `temporal-stack`,
-  `scale-to-cm`, `hidra`, the movement and identity features, and the training,
-  inference and conversion ops.
+- Added: a label on every parameter of the features, label and track converters, media
+  steps and tracking operations.
 - Added: `Params.focus_parameters` lists the fields that a person sets first, published
   as `x-mosaic-focus-parameters`. A focus list is not yet set on any feature.
 - Changed: a feature definition that records a label is written at sidecar format

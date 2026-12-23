@@ -254,6 +254,28 @@ def test_the_localizer_reads_its_image_size(
     assert first != second
 
 
+@pytest.mark.xfail(strict=True, reason="infer-localizer keeps its peaks by thresholds")
+def test_the_localizer_reads_its_confidence_threshold(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second = _localizer_calls(
+        tmp_path, monkeypatch, [{"conf_threshold": 0.25}, {"conf_threshold": 0.7}]
+    )
+
+    assert first != second
+
+
+@pytest.mark.xfail(strict=True, reason="infer-localizer reads one frame at a time")
+def test_the_localizer_reads_its_batch_size(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second = _localizer_calls(
+        tmp_path, monkeypatch, [{"batch_size": 8}, {"batch_size": 2}]
+    )
+
+    assert first != second
+
+
 def _positionless_predictions_for(
     monkeypatch: pytest.MonkeyPatch, sequences: set[str]
 ) -> None:

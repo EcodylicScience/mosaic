@@ -133,20 +133,20 @@ Version `0.5` &middot; `mosaic.behavior.feature_library.hidra_feature.HidraFeatu
 
 HiDRA's pretrained mouse social-behavior heads, per frame and ordered pair.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `pose` | `PoseConfig` | _constructed_ |  | Pose keypoint configuration: indices and column prefixes. |
-| `keypoint_map` | `object` | _constructed_ |  | Which HiDRA bodypart each keypoint is, keyed by keypoint name (pose.keypoint_names lists them by column number, so the name at 2 is the keypoint poseX2, and kp2 names it when those are unset). HiDRA reads tail_base, ear_right, ear_left, nose, neck, body_center and tail_tip, and treats a bodypart no keypoint maps to as unobserved. A keypoint left out is not sent. Two keypoints may not map to one bodypart. |
-| `heads` | list of `HidraHead` | _constructed_ |  | The HiDRA heads to report, each a lab and an action from the published heads. Each lab costs one pass of the five-config ensemble, whatever number of its actions are chosen. |
-| `pix_per_cm` | `number` \| `None` | `null` |  | Pixels per centimeter of the tracks, applied to every entry. HiDRA computes in centimeters, and a wrong scale lowers every head's accuracy. Unset, each entry's scale is the reciprocal of its media's cm_per_pixel, and an entry with none fails. Unset is refused for tracks already in centimeters or read from another feature: state the scale, 1 for centimeters. [px/cm] |
-| `min_confidence` | `number` | `0.0` |  | A keypoint whose confidence column is below this value is sent as unobserved. 0 sends every finite keypoint. |
-| `configs` | list of (`"11fps_4bp"` \| `"15fps_5bp"` \| `"19fps_6bp"` \| `"23fps_7bp"` \| `"27fps_6bp"`) \| `None` | `null` |  | The ensemble configs to run, or None for all five. A subset is faster and less accurate, and the bundled thresholds were calibrated on all five. |
-| `threshold` | `number` \| `None` | `null` |  | One decision threshold for every head, or None for HiDRA's per-head thresholds. |
-| `weights_revision` | `string` | `"b5b56d316117de5900832de2dea6f2b7fea6f75f"` |  | The Hugging Face revision of the Neuroethology/HiDRA weights. Probabilities from two revisions are not comparable. |
-| `models_root` | `string` \| `None` | `null` |  | The directory holding one subdirectory of weights per revision, or None for MOSAIC_HIDRA_MODELS_ROOT, and then ~/.cache/mosaic/hidra. |
-| `gpu` | `integer` \| `None` | `null` |  | The CUDA device index to run on, or None for HiDRA's choice. |
-| `hidra_conda_env` | `string` \| `None` | `null` |  | A conda environment with hidra-predict, or None to read MOSAIC_HIDRA_CONDA_ENV. |
-| `hidra_bin` | `string` \| `None` | `null` |  | The path of hidra-predict, or None to read MOSAIC_HIDRA_BIN and then $PATH. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `pose` | Keypoint settings | `PoseConfig` | _constructed_ |  | Pose keypoint configuration: indices and column prefixes. |
+| `keypoint_map` | Keypoint mapping | `object` | _constructed_ |  | Which HiDRA bodypart each keypoint is, keyed by keypoint name (pose.keypoint_names lists them by column number, so the name at 2 is the keypoint poseX2, and kp2 names it when those are unset). HiDRA reads tail_base, ear_right, ear_left, nose, neck, body_center and tail_tip, and treats a bodypart no keypoint maps to as unobserved. A keypoint left out is not sent. Two keypoints may not map to one bodypart. |
+| `heads` | HiDRA heads to report | list of `HidraHead` | _constructed_ |  | The HiDRA heads to report, each a lab and an action from the published heads. Each lab costs one pass of the five-config ensemble, whatever number of its actions are chosen. |
+| `pix_per_cm` | Spatial scale | `number` \| `None` | `null` |  | Pixels per centimeter of the tracks, applied to every entry. HiDRA computes in centimeters, and a wrong scale lowers every head's accuracy. Unset, each entry's scale is the reciprocal of its media's cm_per_pixel, and an entry with none fails. Unset is refused for tracks already in centimeters or read from another feature: state the scale, 1 for centimeters. [px/cm] |
+| `min_confidence` | Minimum keypoint confidence | `number` | `0.0` |  | A keypoint whose confidence column is below this value is sent as unobserved. 0 sends every finite keypoint. |
+| `configs` | Ensemble members to run | list of (`"11fps_4bp"` \| `"15fps_5bp"` \| `"19fps_6bp"` \| `"23fps_7bp"` \| `"27fps_6bp"`) \| `None` | `null` |  | The ensemble configs to run, or None for all five. A subset is faster and less accurate, and the bundled thresholds were calibrated on all five. |
+| `threshold` | Decision threshold | `number` \| `None` | `null` |  | One decision threshold for every head, or None for HiDRA's per-head thresholds. |
+| `weights_revision` | Model weights revision | `string` | `"b5b56d316117de5900832de2dea6f2b7fea6f75f"` |  | The Hugging Face revision of the Neuroethology/HiDRA weights. Probabilities from two revisions are not comparable. |
+| `models_root` | Model weights folder | `string` \| `None` | `null` |  | The directory holding one subdirectory of weights per revision, or None for MOSAIC_HIDRA_MODELS_ROOT, and then ~/.cache/mosaic/hidra. |
+| `gpu` | GPU device index | `integer` \| `None` | `null` |  | The CUDA device index to run on, or None for HiDRA's choice. |
+| `hidra_conda_env` | HiDRA conda environment | `string` \| `None` | `null` |  | A conda environment with hidra-predict, or None to read MOSAIC_HIDRA_CONDA_ENV. |
+| `hidra_bin` | Path to HiDRA program | `string` \| `None` | `null` |  | The path of hidra-predict, or None to read MOSAIC_HIDRA_BIN and then $PATH. |
 
 ??? note "`HidraHead`"
 
@@ -269,13 +269,13 @@ Version `0.2` &middot; `mosaic.behavior.feature_library.movement.filter_interp.M
 
 Filter low-confidence points and interpolate gaps using ``movement``.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `confidence_threshold` | `number` | `0.6` |  | Confidence cutoff below which a point is set to NaN. Skipped when the input has no confidence columns. |
-| `interpolation_method` | `string` | `"linear"` |  | Method used to interpolate over NaN gaps in position data. Known values are linear, nearest, zero, slinear, quadratic, cubic, quintic, polynomial, barycentric, krogh, pchip, spline, akima and makima. |
-| `max_gap` | `integer` \| `None` | `null` |  | The longest gap that is interpolated. Unset, gaps of any length are interpolated. [frames] |
-| `include_centroid` | `boolean` | `true` |  | Include the body center (X, Y) as an additional keypoint named centroid, alongside the pose keypoints. |
-| `fps` | `number` \| `None` | `null` |  | Frame rate used for the movement dataset's time dimension. Unset, the time dimension uses frame numbers instead of seconds. [fps] |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `confidence_threshold` | Minimum keypoint confidence | `number` | `0.6` |  | Confidence cutoff below which a point is set to NaN. Skipped when the input has no confidence columns. |
+| `interpolation_method` | Gap interpolation method | `string` | `"linear"` |  | Method used to interpolate over NaN gaps in position data. Known values are linear, nearest, zero, slinear, quadratic, cubic, quintic, polynomial, barycentric, krogh, pchip, spline, akima and makima. |
+| `max_gap` | Maximum gap length | `integer` \| `None` | `null` |  | The longest gap that is interpolated. Unset, gaps of any length are interpolated. [frames] |
+| `include_centroid` | Include body center | `boolean` | `true` |  | Include the body center (X, Y) as an additional keypoint named centroid, alongside the pose keypoints. |
+| `fps` | Frame rate | `number` \| `None` | `null` |  | Frame rate used for the movement dataset's time dimension. Unset, the time dimension uses frame numbers instead of seconds. [fps] |
 
 ### `movement-smooth`
 
@@ -283,17 +283,17 @@ Version `0.1` &middot; `mosaic.behavior.feature_library.movement.smooth.Movement
 
 Smooth trajectory positions using the ``movement`` library.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `method` | `"rolling"` \| `"savgol"` | `"savgol"` |  | The movement library filter used to smooth the trajectory. savgol applies a Savitzky-Golay filter, and rolling applies a rolling-window statistic. |
-| `window` | `integer` | `5` |  | The size of the smoothing window, as the number of observations covered by each window. [frames] |
-| `statistic` | `"median"` \| `"mean"` \| `"max"` \| `"min"` | `"median"` |  | Which statistic the rolling filter computes over each window. Read only when method is rolling. |
-| `min_periods` | `integer` \| `None` | `null` |  | Minimum observations required within a window for the rolling filter to produce a value there rather than a gap. Unset, it equals window. Read only when method is rolling. [frames] |
-| `rolling_edges` | `"min_periods"` \| `"zero_padded"` | `"min_periods"` |  | How the rolling mean treats the ends of a series. min_periods is the movement library's rolling filter, whose gaps follow the min_periods param. zero_padded averages a window that runs past an end as if the missing samples were 0, so a series keeps its length and its values near an end are pulled toward 0. It needs method rolling, statistic mean and an odd window. It refuses min_periods, an fps, and a polyorder or savgol_mode off its default, none of which it reads. It computes positions in float64 without the movement library, where min_periods and the savgol method round them to float32 first. A NaN sample makes NaN every output whose window covers it, and a series shorter than window is NaN throughout. |
-| `polyorder` | `integer` | `2` |  | The order of the polynomial fit within each smoothing window. Must be less than window. Read only when method is savgol. |
-| `savgol_mode` | `string` | `"nearest"` |  | The edge-padding mode for the Savitzky-Golay filter, forwarded to scipy.signal.savgol_filter. Read only when method is savgol. Known values are mirror, constant, nearest, wrap and interp. Any other value raises. interp also raises on a window with a NaN at its edge, under scipy 1.17 and later. |
-| `include_centroid` | `boolean` | `true` |  | Include the X/Y body center as an additional keypoint named centroid, alongside any pose keypoints. False on a table with no pose columns raises. |
-| `fps` | `number` \| `None` | `null` |  | Frame rate used to build the time axis. Unset, the time axis uses frame numbers instead. [fps] |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `method` | Smoothing method | `"rolling"` \| `"savgol"` | `"savgol"` |  | The movement library filter used to smooth the trajectory. savgol applies a Savitzky-Golay filter, and rolling applies a rolling-window statistic. |
+| `window` | Window length | `integer` | `5` |  | The size of the smoothing window, as the number of observations covered by each window. [frames] |
+| `statistic` | Statistic to compute | `"median"` \| `"mean"` \| `"max"` \| `"min"` | `"median"` |  | Which statistic the rolling filter computes over each window. Read only when method is rolling. |
+| `min_periods` | Minimum observations per window | `integer` \| `None` | `null` |  | Minimum observations required within a window for the rolling filter to produce a value there rather than a gap. Unset, it equals window. Read only when method is rolling. [frames] |
+| `rolling_edges` | Rolling mean edge handling | `"min_periods"` \| `"zero_padded"` | `"min_periods"` |  | How the rolling mean treats the ends of a series. min_periods is the movement library's rolling filter, whose gaps follow the min_periods param. zero_padded averages a window that runs past an end as if the missing samples were 0, so a series keeps its length and its values near an end are pulled toward 0. It needs method rolling, statistic mean and an odd window. It refuses min_periods, an fps, and a polyorder or savgol_mode off its default, none of which it reads. It computes positions in float64 without the movement library, where min_periods and the savgol method round them to float32 first. A NaN sample makes NaN every output whose window covers it, and a series shorter than window is NaN throughout. |
+| `polyorder` | Polynomial order | `integer` | `2` |  | The order of the polynomial fit within each smoothing window. Must be less than window. Read only when method is savgol. |
+| `savgol_mode` | Savitzky-Golay edge handling | `string` | `"nearest"` |  | The edge-padding mode for the Savitzky-Golay filter, forwarded to scipy.signal.savgol_filter. Read only when method is savgol. Known values are mirror, constant, nearest, wrap and interp. Any other value raises. interp also raises on a window with a NaN at its edge, under scipy 1.17 and later. |
+| `include_centroid` | Include body center | `boolean` | `true` |  | Include the X/Y body center as an additional keypoint named centroid, alongside any pose keypoints. False on a table with no pose columns raises. |
+| `fps` | Frame rate | `number` \| `None` | `null` |  | Frame rate used to build the time axis. Unset, the time axis uses frame numbers instead. [fps] |
 
 ### `nearest-neighbor`
 
@@ -422,16 +422,16 @@ Version `0.3` &middot; `mosaic.behavior.feature_library.pair_facing.PairFacing` 
 
 Per-frame directional facing metric for all ordered pairs of individuals.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `angle_thresh_deg` | `number` | `45.0` |  | The maximum angle_diff_deg for is_facing to be true. angle_diff_deg is the angle between the focal's body axis, directed as body_axis_from sets, and the line from the focal's head to the target's head. [deg] |
-| `dist_thresh` | `number` | `3.0` |  | The maximum distance for is_facing to be true, in the unit distance is reported in: centimeters when cm_per_pixel is set, pixels otherwise. |
-| `cm_per_pixel` | `number` \| `None` | `null` |  | The scale factor applied to the head-to-head distance. Unset, distance and dist_thresh are read directly from the tracks with no scaling applied. [cm/px] |
-| `pose_head_index` | `integer` | `3` |  | The pose keypoint index for the head, the number in the keypoint's column name: 3 is poseX3 and poseY3, and a table without that pair refuses. The default of 3 assumes the TRex bee layout described in the class docstring. |
-| `pose_abdomen_index` | `integer` | `5` |  | The pose keypoint index for the abdomen tip, the number in the keypoint's column name: 5 is poseX5 and poseY5, and a table without that pair refuses. The default of 5 assumes the TRex bee layout described in the class docstring. |
-| `body_axis_from` | `string` | `"head_to_abdomen"` |  | The direction convention for the body axis. Known values are head_to_abdomen and abdomen_to_head. head_to_abdomen reproduces the original BeesInADish computation, under which is_facing triggers when the abdomen points toward the target. abdomen_to_head flips the sign so is_facing triggers when the head points toward the target. |
-| `x_prefix` | `string` | `"poseX"` |  | The column name prefix for pose X coordinates. |
-| `y_prefix` | `string` | `"poseY"` |  | The column name prefix for pose Y coordinates. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `angle_thresh_deg` | Maximum facing angle | `number` | `45.0` |  | The maximum angle_diff_deg for is_facing to be true. angle_diff_deg is the angle between the focal's body axis, directed as body_axis_from sets, and the line from the focal's head to the target's head. [deg] |
+| `dist_thresh` | Maximum facing distance | `number` | `3.0` |  | The maximum distance for is_facing to be true, in the unit distance is reported in: centimeters when cm_per_pixel is set, pixels otherwise. |
+| `cm_per_pixel` | Spatial scale | `number` \| `None` | `null` |  | The scale factor applied to the head-to-head distance. Unset, distance and dist_thresh are read directly from the tracks with no scaling applied. [cm/px] |
+| `pose_head_index` | Head keypoint index | `integer` | `3` |  | The pose keypoint index for the head, the number in the keypoint's column name: 3 is poseX3 and poseY3, and a table without that pair refuses. The default of 3 assumes the TRex bee layout described in the class docstring. |
+| `pose_abdomen_index` | Abdomen keypoint index | `integer` | `5` |  | The pose keypoint index for the abdomen tip, the number in the keypoint's column name: 5 is poseX5 and poseY5, and a table without that pair refuses. The default of 5 assumes the TRex bee layout described in the class docstring. |
+| `body_axis_from` | Direction of body axis | `string` | `"head_to_abdomen"` |  | The direction convention for the body axis. Known values are head_to_abdomen and abdomen_to_head. head_to_abdomen reproduces the original BeesInADish computation, under which is_facing triggers when the abdomen points toward the target. abdomen_to_head flips the sign so is_facing triggers when the head points toward the target. |
+| `x_prefix` | Prefix of X columns | `string` | `"poseX"` |  | The column name prefix for pose X coordinates. |
+| `y_prefix` | Prefix of Y columns | `string` | `"poseY"` |  | The column name prefix for pose Y coordinates. |
 
 ### `pair-interaction-filter`
 
@@ -698,12 +698,12 @@ Version `0.3` &middot; `mosaic.behavior.feature_library.scale_to_cm.ScaleToCm` &
 
 Convert every length-bearing column into centimeters.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `cm_per_pixel` | `number` \| `None` | `null` |  | Override the dataset's recorded scale. A value that is not positive raises when the feature runs. Unset, the scale is read from the media index for the sequence being processed. [cm/px] |
-| `mode` | `"derive"` \| `"convert"` | `"derive"` |  | derive emits only the scaled columns, each under its own name plus suffix, alongside the metadata. convert returns the whole table with every length column converted in place, under its own name. |
-| `suffix` | `string` | `"_cm"` |  | Appended to each scaled column's name in derive mode. Names nothing in convert mode, which refuses a non-default value. |
-| `columns` | list of `string` \| `None` | `null` |  | Replace the length-bearing classifier with exactly these columns, scaling every one whether or not it is length-bearing. A name absent from the table raises. In convert mode, naming a subset leaves the unnamed length columns in pixels inside a table whose other lengths are centimeters. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `cm_per_pixel` | Spatial scale | `number` \| `None` | `null` |  | Override the dataset's recorded scale. A value that is not positive raises when the feature runs. Unset, the scale is read from the media index for the sequence being processed. [cm/px] |
+| `mode` | Output table type | `"derive"` \| `"convert"` | `"derive"` |  | derive emits only the scaled columns, each under its own name plus suffix, alongside the metadata. convert returns the whole table with every length column converted in place, under its own name. |
+| `suffix` | Suffix for scaled columns | `string` | `"_cm"` |  | Appended to each scaled column's name in derive mode. Names nothing in convert mode, which refuses a non-default value. |
+| `columns` | Columns to use | list of `string` \| `None` | `null` |  | Replace the length-bearing classifier with exactly these columns, scaling every one whether or not it is length-bearing. A name absent from the table raises. In convert mode, naming a subset leaves the unnamed length columns in pixels inside a table whose other lengths are centimeters. |
 
 ### `smooth-probabilities`
 
@@ -763,19 +763,19 @@ Version `0.8` &middot; `mosaic.behavior.feature_library.temporal_stacking.Tempor
 
 Build temporal context windows over the series of each individual or pair.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `half` | `integer` | `60` | >= `0` | Half-width of the temporal window. The full window spans -half to +half around each row. [frames] |
-| `skip` | `integer` | `5` | >= `1` | The step between time offsets in the stacking window. [frames] |
-| `use_temporal_stack` | `boolean` | `true` |  | Concatenate Gaussian-smoothed copies of each feature column at every offset in the window. False passes through the input feature columns unchanged. |
-| `sigma_stack` | `number` | `30.0` |  | The Gaussian smoothing sigma applied before stacking. 0 disables smoothing. [frames] |
-| `add_pool` | `boolean` | `true` |  | Append pooled statistics computed over a sliding Gaussian window. |
-| `pool_stats` | list of `string` | `["mean"]` |  | Which pooled statistics to compute over the sliding Gaussian window. Known values are mean, std and variance, matched case-insensitively. Any other value is ignored. |
-| `sigma_pool` | `number` | `30.0` |  | The Gaussian sigma for the pooling window. Non-positive computes it from win_sec and the frame rate measured from the time column. [frames] |
-| `fps` | `number` \| `None` | `null` |  | The frame rate that converts win_sec into a frame count. Unset, it is measured from the time column as the frame span over the time span, a table without one is refused, and a table whose steps are uneven is warned about, because the window reads its rows as evenly spaced. [fps] |
-| `win_sec` | `number` | `0.5` | > `0` | The width of the pooling window. [s] |
-| `pair_filter` | `NNResult` \| `None` | `null` |  | Unset, every row is read. A nearest-neighbor result narrows the input, while it loads, to rows where one individual in the pair is the other's nearest neighbor. On an input without id1/id2 columns, the filter has no effect. |
-| `columns` | list of `string` \| `None` | `null` |  | The payload columns to read. Unset, every numeric payload column of the input is read. A name of an identity or bookkeeping column, or of a column that the input lacks, raises. The order and repeats of the names do not change the run. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `half` | Half-width of window | `integer` | `60` | >= `0` | Half-width of the temporal window. The full window spans -half to +half around each row. [frames] |
+| `skip` | Step between time offsets | `integer` | `5` | >= `1` | The step between time offsets in the stacking window. [frames] |
+| `use_temporal_stack` | Stack columns over time | `boolean` | `true` |  | Concatenate Gaussian-smoothed copies of each feature column at every offset in the window. False passes through the input feature columns unchanged. |
+| `sigma_stack` | Smoothing standard deviation | `number` | `30.0` |  | The Gaussian smoothing sigma applied before stacking. 0 disables smoothing. [frames] |
+| `add_pool` | Add pooled statistics | `boolean` | `true` |  | Append pooled statistics computed over a sliding Gaussian window. |
+| `pool_stats` | Pooled statistics to compute | list of `string` | `["mean"]` |  | Which pooled statistics to compute over the sliding Gaussian window. Known values are mean, std and variance, matched case-insensitively. Any other value is ignored. |
+| `sigma_pool` | Pooling window standard deviation | `number` | `30.0` |  | The Gaussian sigma for the pooling window. Non-positive computes it from win_sec and the frame rate measured from the time column. [frames] |
+| `fps` | Frame rate | `number` \| `None` | `null` |  | The frame rate that converts win_sec into a frame count. Unset, it is measured from the time column as the frame span over the time span, a table without one is refused, and a table whose steps are uneven is warned about, because the window reads its rows as evenly spaced. [fps] |
+| `win_sec` | Pooling window width | `number` | `0.5` | > `0` | The width of the pooling window. [s] |
+| `pair_filter` | Nearest-neighbor pair filter | `NNResult` \| `None` | `null` |  | Unset, every row is read. A nearest-neighbor result narrows the input, while it loads, to rows where one individual in the pair is the other's nearest neighbor. On an input without id1/id2 columns, the filter has no effect. |
+| `columns` | Columns to use | list of `string` \| `None` | `null` |  | The payload columns to read. Unset, every numeric payload column of the input is read. A name of an identity or bookkeeping column, or of a column that the input lacks, raises. The order and repeats of the names do not change the run. |
 
 ??? note "`NNResult`"
 
@@ -1394,26 +1394,26 @@ Version `0.3` &middot; `mosaic.behavior.feature_library.feral_feature.FeralFeatu
 
 FERAL vision-transformer behavior classifier as a pipeline feature.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `templates` | `LabeledTemplatesRef` \| `None` | `null` |  | The extract-labeled-templates run whose train entries the model fits on and whose test entries it evaluates on. Only its template_provenance.parquet is read: the model trains on the videos of those entries, not on the sampled templates. An entry the run does not list never trains or tests. The run names the training set, so the step's scope is not part of its identity: a wider scope applies the fit it has and does not fit again. Exactly one of templates, model or model_dir. |
-| `labels` | `GroundTruthLabelsSource` \| `None` | `null` |  | The per-frame ground-truth labels that the frames of the videos are aligned to, resolved from labels/<kind>/index.csv. A frame no label covers takes unlabeled_as, or its video is left out when that is unset. Required with templates. |
-| `unlabeled_as` | `integer` \| `None` | `null` |  | The label value, in the original label space, that a frame without a label trains as, a masked class included. Unset, a video that holds such a frame is left out of its split. Only with templates. |
-| `training` | `FeralTrainingConfig` \| `None` | `null` |  | Training hyperparameters. Required with templates, and refused without it. |
-| `model` | `FeralModelArtifact` \| `None` | `null` |  | A trained feral run to apply in place of training: its feral_model.joblib. Exactly one of templates, model or model_dir. |
-| `model_dir` | `string` \| `None` | `null` |  | A directory that holds a checkpoint trained outside mosaic: model_best.pt and, optionally, config.json. Exactly one of templates, model or model_dir. |
-| `model_name` | `string` | `"facebook/vjepa2-vitl-fpc32-256-diving48"` |  | The FERAL backbone: a feral.backbones.BACKBONES key or the matching HuggingFace slug. An unrecognized value raises. The choice also selects the pretrained weights FERAL downloads from the HuggingFace hub on first use, whose license differs per entry; see NOTICE. Ignored with model, whose trained run records its own. With model_dir this is a fallback: a loaded config.json or checkpoint that records its own backbone overrides it. |
-| `predict_per_item` | `integer` | `64` |  | How many predictions the model emits per chunk. Ignored with model, whose trained run records its own. With model_dir this is a fallback: a loaded config.json or checkpoint that records its own value overrides it. |
-| `chunk_length` | `integer` | `64` |  | The length of one video chunk. A step given model or model_dir is refused when this differs from the length the model trained with, and a model_dir checkpoint that records no length keeps this value. [frames] |
-| `chunk_shift` | `integer` | `32` |  | The stride between the starts of consecutive chunks. A step that applies a model, through model or model_dir, strides by this value, whatever stride the model trained with. [frames] |
-| `chunk_step` | `integer` | `1` |  | The stride sampled within one chunk. A step given model or model_dir is refused when this differs from the stride the model trained with, and a model_dir checkpoint that records no stride keeps this value. [frames] |
-| `resize_to` | `integer` | `256` |  | The side a frame is resized to before the model reads it. A step given model or model_dir is refused when this differs from the side the model trained with, and a model_dir checkpoint that records no side keeps this value. [px] |
-| `device` | `string` | `"cuda"` |  | Which PyTorch device loads and runs the model. |
-| `infer_batch_size` | `integer` | `4` |  | How many chunks apply() reads in one forward pass. Batching is numerically equivalent to reading them one at a time. |
-| `inference_autocast` | `boolean` | `false` |  | Run apply()'s forward pass under bfloat16 autocast instead of full float32, roughly 1.5-2x faster at the cost of a recall shift of around 10 percentage points on threshold-sensitive classes. Read only when the model is on a CUDA device. |
-| `class_names` | `object` \| `None` | `null` |  | Class names, keyed by the original label value as text. Unset, the names a trained run recorded, or an imported checkpoint's metadata, are used. An imported checkpoint with neither needs this to name its classes. |
-| `decision_threshold` | `number` \| `None` | `null` |  | The minimum probability considered when choosing the predicted class. Unset, the predicted class is the argmax over every class. Set, the predicted class is default_class when every class falls below it. |
-| `default_class` | `integer` | `0` |  | The label value returned when decision_threshold is set and every class falls below it. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `templates` | Templates to fit on | `LabeledTemplatesRef` \| `None` | `null` |  | The extract-labeled-templates run whose train entries the model fits on and whose test entries it evaluates on. Only its template_provenance.parquet is read: the model trains on the videos of those entries, not on the sampled templates. An entry the run does not list never trains or tests. The run names the training set, so the step's scope is not part of its identity: a wider scope applies the fit it has and does not fit again. Exactly one of templates, model or model_dir. |
+| `labels` | Labels to use | `GroundTruthLabelsSource` \| `None` | `null` |  | The per-frame ground-truth labels that the frames of the videos are aligned to, resolved from labels/<kind>/index.csv. A frame no label covers takes unlabeled_as, or its video is left out when that is unset. Required with templates. |
+| `unlabeled_as` | Label for unlabeled frames | `integer` \| `None` | `null` |  | The label value, in the original label space, that a frame without a label trains as, a masked class included. Unset, a video that holds such a frame is left out of its split. Only with templates. |
+| `training` | Training settings | `FeralTrainingConfig` \| `None` | `null` |  | Training hyperparameters. Required with templates, and refused without it. |
+| `model` | Trained model to use | `FeralModelArtifact` \| `None` | `null` |  | A trained feral run to apply in place of training: its feral_model.joblib. Exactly one of templates, model or model_dir. |
+| `model_dir` | Folder of external checkpoint | `string` \| `None` | `null` |  | A directory that holds a checkpoint trained outside mosaic: model_best.pt and, optionally, config.json. Exactly one of templates, model or model_dir. |
+| `model_name` | Backbone network | `string` | `"facebook/vjepa2-vitl-fpc32-256-diving48"` |  | The FERAL backbone: a feral.backbones.BACKBONES key or the matching HuggingFace slug. An unrecognized value raises. The choice also selects the pretrained weights FERAL downloads from the HuggingFace hub on first use, whose license differs per entry; see NOTICE. Ignored with model, whose trained run records its own. With model_dir this is a fallback: a loaded config.json or checkpoint that records its own backbone overrides it. |
+| `predict_per_item` | Predictions per video chunk | `integer` | `64` |  | How many predictions the model emits per chunk. Ignored with model, whose trained run records its own. With model_dir this is a fallback: a loaded config.json or checkpoint that records its own value overrides it. |
+| `chunk_length` | Video chunk length | `integer` | `64` |  | The length of one video chunk. A step given model or model_dir is refused when this differs from the length the model trained with, and a model_dir checkpoint that records no length keeps this value. [frames] |
+| `chunk_shift` | Step between chunk starts | `integer` | `32` |  | The stride between the starts of consecutive chunks. A step that applies a model, through model or model_dir, strides by this value, whatever stride the model trained with. [frames] |
+| `chunk_step` | Step within a chunk | `integer` | `1` |  | The stride sampled within one chunk. A step given model or model_dir is refused when this differs from the stride the model trained with, and a model_dir checkpoint that records no stride keeps this value. [frames] |
+| `resize_to` | Model input size | `integer` | `256` |  | The side a frame is resized to before the model reads it. A step given model or model_dir is refused when this differs from the side the model trained with, and a model_dir checkpoint that records no side keeps this value. [px] |
+| `device` | Compute device | `string` | `"cuda"` |  | Which PyTorch device loads and runs the model. |
+| `infer_batch_size` | Prediction batch size | `integer` | `4` |  | How many chunks apply() reads in one forward pass. Batching is numerically equivalent to reading them one at a time. |
+| `inference_autocast` | Predict in reduced precision | `boolean` | `false` |  | Run apply()'s forward pass under bfloat16 autocast instead of full float32, roughly 1.5-2x faster at the cost of a recall shift of around 10 percentage points on threshold-sensitive classes. Read only when the model is on a CUDA device. |
+| `class_names` | Class names | `object` \| `None` | `null` |  | Class names, keyed by the original label value as text. Unset, the names a trained run recorded, or an imported checkpoint's metadata, are used. An imported checkpoint with neither needs this to name its classes. |
+| `decision_threshold` | Class probability threshold | `number` \| `None` | `null` |  | The minimum probability considered when choosing the predicted class. Unset, the predicted class is the argmax over every class. Set, the predicted class is default_class when every class falls below it. |
+| `default_class` | Fallback class | `integer` | `0` |  | The label value returned when decision_threshold is set and every class falls below it. |
 
 ??? note "`FeralModelArtifact`"
 
@@ -1430,28 +1430,28 @@ FERAL vision-transformer behavior classifier as a pipeline feature.
 
 ??? note "`FeralTrainingConfig`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `epochs` | `integer` | `10` | >= `1` | The number of training epochs. |
-    | `val_fraction` | `number` | `0.2` | >= `0`, < `1` | The fraction of the train entries of the templates run, drawn whole with the seed, that validate each epoch. The best epoch by validation frame-level mAP is kept. 0 trains without validation and keeps the last epoch. |
-    | `train_bs` | `integer` | `4` | >= `1` | The number of samples per training batch. |
-    | `val_bs` | `integer` | `8` | >= `1` | The number of samples per validation batch, also used when evaluating a test partition after training. |
-    | `num_workers` | `integer` | `4` | >= `0` | The number of subprocess workers for the training and validation data loaders, also used when evaluating a test partition after training. |
-    | `lr` | `number` | `4e-05` | > `0` | The learning rate for the AdamW optimizer. |
-    | `weight_decay` | `number` | `0.1` | >= `0` | The weight decay for the AdamW optimizer. |
-    | `label_smoothing` | `number` | `0.1` | >= `0`, <= `1` | The label smoothing factor for the cross-entropy loss. |
-    | `fc_drop_rate` | `number` | `0.5` | >= `0`, <= `1` | The dropout rate before the classifier head. |
-    | `freeze_encoder_layers` | `integer` | `14` | >= `0` | The number of backbone encoder layers frozen during fine-tuning. |
-    | `class_weights` | `string` | `"inv_freq_sqrt"` |  | The class-weighting scheme forwarded to FERAL's get_weights when building the loss weight tensor. |
-    | `ema_decay` | `number` \| `None` | `0.999` |  | The decay rate for an exponential moving average of the model weights. Unset, no EMA model is tracked. |
-    | `mixup_alpha` | `number` \| `None` | `0.8` |  | The alpha parameter for torchvision's MixUp training-batch augmentation. Unset, no MixUp is applied. |
-    | `part_warmup` | `number` | `0.2` | >= `0`, <= `1` | The fraction of total training steps spent in the cosine learning-rate schedule's warmup phase. |
-    | `patience` | `integer` \| `None` | `null` |  | The number of epochs without validation improvement before training stops early. Unset, training never stops early. |
-    | `compile` | `boolean` | `true` |  | Compile the model with torch.compile before training. |
-    | `do_aa` | `boolean` | `true` |  | Apply data augmentation when building the training dataset. |
-    | `seed` | `integer` | `0` |  | The random seed that draws the validation entries and seeds torch, numpy and Python's random before training starts. |
-    | `part_sample` | `number` | `1.0` | > `0`, <= `1` | The fraction of the training partition included when building the training dataset. |
-    | `multilabel_threshold` | `number` | `0.85` | >= `0`, <= `1` | The probability threshold for the F1 metrics of a multilabel model. A templates run trains a single-label model, so it never applies to one. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `epochs` | Training length | `integer` | `10` | >= `1` | The number of training epochs. |
+    | `val_fraction` | Fraction held out for validation | `number` | `0.2` | >= `0`, < `1` | The fraction of the train entries of the templates run, drawn whole with the seed, that validate each epoch. The best epoch by validation frame-level mAP is kept. 0 trains without validation and keeps the last epoch. |
+    | `train_bs` | Training batch size | `integer` | `4` | >= `1` | The number of samples per training batch. |
+    | `val_bs` | Validation batch size | `integer` | `8` | >= `1` | The number of samples per validation batch, also used when evaluating a test partition after training. |
+    | `num_workers` | Number of data loading processes | `integer` | `4` | >= `0` | The number of subprocess workers for the training and validation data loaders, also used when evaluating a test partition after training. |
+    | `lr` | Learning rate | `number` | `4e-05` | > `0` | The learning rate for the AdamW optimizer. |
+    | `weight_decay` | Weight decay | `number` | `0.1` | >= `0` | The weight decay for the AdamW optimizer. |
+    | `label_smoothing` | Label smoothing | `number` | `0.1` | >= `0`, <= `1` | The label smoothing factor for the cross-entropy loss. |
+    | `fc_drop_rate` | Classifier dropout rate | `number` | `0.5` | >= `0`, <= `1` | The dropout rate before the classifier head. |
+    | `freeze_encoder_layers` | Number of frozen encoder layers | `integer` | `14` | >= `0` | The number of backbone encoder layers frozen during fine-tuning. |
+    | `class_weights` | Class weighting | `string` | `"inv_freq_sqrt"` |  | The class-weighting scheme forwarded to FERAL's get_weights when building the loss weight tensor. |
+    | `ema_decay` | Weight averaging decay rate | `number` \| `None` | `0.999` |  | The decay rate for an exponential moving average of the model weights. Unset, no EMA model is tracked. |
+    | `mixup_alpha` | MixUp augmentation alpha | `number` \| `None` | `0.8` |  | The alpha parameter for torchvision's MixUp training-batch augmentation. Unset, no MixUp is applied. |
+    | `part_warmup` | Learning rate warmup fraction | `number` | `0.2` | >= `0`, <= `1` | The fraction of total training steps spent in the cosine learning-rate schedule's warmup phase. |
+    | `patience` | Early stopping patience | `integer` \| `None` | `null` |  | The number of epochs without validation improvement before training stops early. Unset, training never stops early. |
+    | `compile` | Compile model before training | `boolean` | `true` |  | Compile the model with torch.compile before training. |
+    | `do_aa` | Apply data augmentation | `boolean` | `true` |  | Apply data augmentation when building the training dataset. |
+    | `seed` | Random seed | `integer` | `0` |  | The random seed that draws the validation entries and seeds torch, numpy and Python's random before training starts. |
+    | `part_sample` | Fraction of training data used | `number` | `1.0` | > `0`, <= `1` | The fraction of the training partition included when building the training dataset. |
+    | `multilabel_threshold` | Multilabel F1 probability threshold | `number` | `0.85` | >= `0`, <= `1` | The probability threshold for the F1 metrics of a multilabel model. A templates run trains a single-label model, so it never applies to one. |
 
 ??? note "`GroundTruthLabelsSource`"
 
@@ -1541,25 +1541,25 @@ Version `0.1` &middot; `mosaic.behavior.feature_library.dinov2_temporal_identity
 
 Train a DINOv2 + temporal identity model from individual sequences.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `model` | `DinoV2TemporalIdentityArtifact` \| `None` | `null` |  | A pre-fitted DinoV2TemporalIdentityArtifact to load, such as a fit step scoped to the training groups. Unset, the model fits from the crops named by identities or group_as_identity over the entries in scope. Set, nothing is fitted, the entries in scope leave the run id, and a model that cannot be found is refused. |
-| `identities` | `object` \| `None` | `null` |  | An explicit mapping of identity name to the sequences containing that individual alone. Takes precedence over group_as_identity. |
-| `group_as_identity` | `boolean` | `false` |  | Treat each sequence's group name as its identity, instead of listing sequences explicitly under identities. Ignored when identities is set. |
-| `backbone` | `string` | `"dinov2_vits14"` |  | The DINOv2 model name loaded from the facebookresearch/dinov2 torch hub repository. |
-| `temporal_head` | `"gru"` \| `"perceiver"` \| `"pool"` | `"gru"` |  | Which head aggregates a clip's per-frame embeddings into one clip embedding. |
-| `embedding_dim` | `integer` | `128` | >= `16` | The output dimension of the temporal head. |
-| `clip_len` | `integer` | `8` | >= `2` | The length of one clip. [frames] |
-| `clip_stride` | `integer` \| `None` | `null` |  | Unset, the step between clip starts equals clip_len and clips do not overlap. Set, it names that step directly. [frames] |
-| `image_size` | tuple of (`integer`, `integer`) | `[224, 224]` | min items `2`, max items `2` | The crop resize target as (height, width). Must be a multiple of 14 for the DINOv2 patch size. [px] |
-| `channels` | `integer` | `3` |  | How many channels the crop image is read from disk with. 1 reads grayscale and is replicated to 3 channels before the backbone reads it. Any other value reads 3-channel RGB. |
-| `epochs` | `integer` | `50` | >= `1` | The number of optimization passes over the training clips. [epochs] |
-| `learning_rate` | `number` | `0.001` |  | The Adam learning rate. |
-| `batch_size` | `integer` | `32` | >= `1` | The training batch size. |
-| `val_split` | `number` | `0.2` | >= `0.0`, < `1.0` | The fraction of clips set aside for validation. 0 disables the split. |
-| `max_clips_per_identity` | `integer` | `500` | >= `1` | The cap on training clips kept per identity. |
-| `weights_name` | `string` | `"dinov2_temporal_identity"` |  | The filename stem for the exported checkpoint, written as {weights_name}.pth. |
-| `crop_root` | `string` \| `None` | `null` |  | The directory of the EgocentricCrop run to read, features/{storage}/{run_id}/, or the output_root that run was given. Fitting reads each sequence's crops from {group}__{sequence}/frames_id{id}/frame_{frame}.png under it, so the crops must be made with output_mode frames or both and frame_format png. Nothing else locates them: unset, fitting finds no crops and raises. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `model` | Trained model to use | `DinoV2TemporalIdentityArtifact` \| `None` | `null` |  | A pre-fitted DinoV2TemporalIdentityArtifact to load, such as a fit step scoped to the training groups. Unset, the model fits from the crops named by identities or group_as_identity over the entries in scope. Set, nothing is fitted, the entries in scope leave the run id, and a model that cannot be found is refused. |
+| `identities` | Entries of each identity | `object` \| `None` | `null` |  | An explicit mapping of identity name to the sequences containing that individual alone. Takes precedence over group_as_identity. |
+| `group_as_identity` | Use groups as identities | `boolean` | `false` |  | Treat each sequence's group name as its identity, instead of listing sequences explicitly under identities. Ignored when identities is set. |
+| `backbone` | Backbone network | `string` | `"dinov2_vits14"` |  | The DINOv2 model name loaded from the facebookresearch/dinov2 torch hub repository. |
+| `temporal_head` | Temporal aggregation method | `"gru"` \| `"perceiver"` \| `"pool"` | `"gru"` |  | Which head aggregates a clip's per-frame embeddings into one clip embedding. |
+| `embedding_dim` | Number of embedding dimensions | `integer` | `128` | >= `16` | The output dimension of the temporal head. |
+| `clip_len` | Clip length | `integer` | `8` | >= `2` | The length of one clip. [frames] |
+| `clip_stride` | Step between clip starts | `integer` \| `None` | `null` |  | Unset, the step between clip starts equals clip_len and clips do not overlap. Set, it names that step directly. [frames] |
+| `image_size` | Model input size | tuple of (`integer`, `integer`) | `[224, 224]` | min items `2`, max items `2` | The crop resize target as (height, width). Must be a multiple of 14 for the DINOv2 patch size. [px] |
+| `channels` | Number of image channels | `integer` | `3` |  | How many channels the crop image is read from disk with. 1 reads grayscale and is replicated to 3 channels before the backbone reads it. Any other value reads 3-channel RGB. |
+| `epochs` | Training length | `integer` | `50` | >= `1` | The number of optimization passes over the training clips. [epochs] |
+| `learning_rate` | Learning rate | `number` | `0.001` |  | The Adam learning rate. |
+| `batch_size` | Batch size | `integer` | `32` | >= `1` | The training batch size. |
+| `val_split` | Fraction held out for validation | `number` | `0.2` | >= `0.0`, < `1.0` | The fraction of clips set aside for validation. 0 disables the split. |
+| `max_clips_per_identity` | Maximum clips per identity | `integer` | `500` | >= `1` | The cap on training clips kept per identity. |
+| `weights_name` | Checkpoint file name | `string` | `"dinov2_temporal_identity"` |  | The filename stem for the exported checkpoint, written as {weights_name}.pth. |
+| `crop_root` | Folder of egocentric crops | `string` \| `None` | `null` |  | The directory of the EgocentricCrop run to read, features/{storage}/{run_id}/, or the output_root that run was given. Fitting reads each sequence's crops from {group}__{sequence}/frames_id{id}/frame_{frame}.png under it, so the crops must be made with output_mode frames or both and frame_format png. Nothing else locates them: unset, fitting finds no crops and raises. |
 
 ??? note "`DinoV2TemporalIdentityArtifact`"
 
@@ -1587,18 +1587,18 @@ Version `0.1` &middot; `mosaic.behavior.feature_library.identity_embedding_model
 
 Fit an identity model from frozen backbone embeddings + k-NN.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `model` | `EmbeddingIdentityArtifact` \| `None` | `null` |  | A pre-fitted EmbeddingIdentityArtifact to load, such as a fit step scoped to the training groups. Unset, the model fits from the crops named by identities or group_as_identity over the entries in scope. Set, nothing is fitted, the entries in scope leave the run id, and a model that cannot be found is refused. |
-| `identities` | `object` \| `None` | `null` |  | An explicit mapping of identity name to the sequences containing that individual alone. Takes precedence over group_as_identity. |
-| `group_as_identity` | `boolean` | `false` |  | Treat each sequence's group name as its identity, instead of listing sequences explicitly under identities. Ignored when identities is set. |
-| `model_name` | `string` | `"timm/swin_large_patch4_window12_384.ms_in22k_ft_in1k"` |  | A bare timm architecture tag or a Hugging Face hub id naming the frozen embedding backbone. Mosaic ships no weights, and whatever this names downloads at run time under its own license. |
-| `image_size` | tuple of (`integer`, `integer`) \| `None` | `null` |  | The crop resize target as (height, width). Unset, this follows the backbone's declared input size. [px] |
-| `channels` | `integer` | `3` |  | How many channels the crop image is read from disk with. 1 reads grayscale and is replicated to 3 channels before the backbone reads it. Any other value reads 3-channel RGB. |
-| `batch_size` | `integer` | `32` | >= `1` | The embedding batch size. |
-| `max_images_per_identity` | `integer` | `2000` | >= `1` | The cap on training crops kept per identity. |
-| `weights_name` | `string` | `"identity_embedding"` |  | The filename stem for the exported checkpoint, written as {weights_name}.pth. |
-| `crop_root` | `string` \| `None` | `null` |  | The directory of the EgocentricCrop run to read, features/{storage}/{run_id}/, or the output_root that run was given. Fitting reads each sequence's crops from {group}__{sequence}/frames_id{id}/frame_{frame}.png under it, so the crops must be made with output_mode frames or both and frame_format png. Nothing else locates them: unset, fitting finds no crops and raises. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `model` | Trained model to use | `EmbeddingIdentityArtifact` \| `None` | `null` |  | A pre-fitted EmbeddingIdentityArtifact to load, such as a fit step scoped to the training groups. Unset, the model fits from the crops named by identities or group_as_identity over the entries in scope. Set, nothing is fitted, the entries in scope leave the run id, and a model that cannot be found is refused. |
+| `identities` | Entries of each identity | `object` \| `None` | `null` |  | An explicit mapping of identity name to the sequences containing that individual alone. Takes precedence over group_as_identity. |
+| `group_as_identity` | Use groups as identities | `boolean` | `false` |  | Treat each sequence's group name as its identity, instead of listing sequences explicitly under identities. Ignored when identities is set. |
+| `model_name` | Backbone network | `string` | `"timm/swin_large_patch4_window12_384.ms_in22k_ft_in1k"` |  | A bare timm architecture tag or a Hugging Face hub id naming the frozen embedding backbone. Mosaic ships no weights, and whatever this names downloads at run time under its own license. |
+| `image_size` | Model input size | tuple of (`integer`, `integer`) \| `None` | `null` |  | The crop resize target as (height, width). Unset, this follows the backbone's declared input size. [px] |
+| `channels` | Number of image channels | `integer` | `3` |  | How many channels the crop image is read from disk with. 1 reads grayscale and is replicated to 3 channels before the backbone reads it. Any other value reads 3-channel RGB. |
+| `batch_size` | Batch size | `integer` | `32` | >= `1` | The embedding batch size. |
+| `max_images_per_identity` | Maximum crops per identity | `integer` | `2000` | >= `1` | The cap on training crops kept per identity. |
+| `weights_name` | Checkpoint file name | `string` | `"identity_embedding"` |  | The filename stem for the exported checkpoint, written as {weights_name}.pth. |
+| `crop_root` | Folder of egocentric crops | `string` \| `None` | `null` |  | The directory of the EgocentricCrop run to read, features/{storage}/{run_id}/, or the output_root that run was given. Fitting reads each sequence's crops from {group}__{sequence}/frames_id{id}/frame_{frame}.png under it, so the crops must be made with output_mode frames or both and frame_format png. Nothing else locates them: unset, fitting finds no crops and raises. |
 
 ??? note "`EmbeddingIdentityArtifact`"
 
@@ -1626,22 +1626,22 @@ Version `0.3` &middot; `mosaic.behavior.feature_library.identity_model.GlobalIde
 
 Train a visual identity model from individual animal sequences.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `model` | `ClassifierIdentityArtifact` \| `None` | `null` |  | Unset, the fit runs over the input scope. Set to a pre-fitted ClassifierIdentityArtifact, such as a fit step scoped to the training groups, nothing is fitted, the referenced training run enters this run's identity and the entries in scope do not, and a model that cannot be found is refused. |
-| `identities` | `object` \| `None` | `null` |  | The mapping from an identity name to the group/sequence entries that contain that individual alone. Takes priority over group_as_identity when both are given. |
-| `group_as_identity` | `boolean` | `false` |  | Derive one identity per group name from the input entries, used only when identities is unset. Fitting raises when neither is given. |
-| `model_name` | `string` | `"timm/swin_large_patch4_window12_384.ms_in22k_ft_in1k"` |  | A bare timm architecture tag or a Hugging Face hub id naming the backbone. Mosaic ships no weights, and whatever is named here is downloaded at run time under its own license. |
-| `image_size` | tuple of (`integer`, `integer`) \| `None` | `null` |  | Unset, the backbone's declared input size is used. Set, crops are resized to (height, width) before the backbone reads them. [px] |
-| `channels` | `integer` | `3` |  | The number of channels read from disk: 1 for grayscale, 3 for RGB. A grayscale image is replicated to 3 channels for the backbone. |
-| `freeze_backbone` | `boolean` | `true` |  | Train the classification head alone, leaving the pretrained backbone untouched. False fine-tunes the whole network end to end, which needs considerably more data. |
-| `epochs` | `integer` | `30` |  | How long the classifier trains. [epochs] |
-| `learning_rate` | `number` | `0.001` |  | The Adam learning rate. |
-| `batch_size` | `integer` | `32` |  | How many crops the classifier reads per training batch. |
-| `val_split` | `number` | `0.2` | >= `0.0`, < `1.0` | The fraction of collected images held out for validation. 0 disables the split, training on every image. |
-| `max_images_per_identity` | `integer` | `2000` | >= `1` | The most images used per identity. Balances classes by capping how many crops from any one identity enter training. |
-| `weights_name` | `string` | `"identity_classifier"` |  | The stem of the exported .pth checkpoint filename. |
-| `crop_root` | `string` \| `None` | `null` |  | The directory of the EgocentricCrop run to read, features/{storage}/{run_id}/, or the output_root that run was given. Fitting reads each sequence's crops from {group}__{sequence}/frames_id{id}/frame_{frame}.png under it, so the crops must be made with output_mode frames or both and frame_format png. Nothing else locates them: unset, fitting finds no crops and raises. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `model` | Trained model to use | `ClassifierIdentityArtifact` \| `None` | `null` |  | Unset, the fit runs over the input scope. Set to a pre-fitted ClassifierIdentityArtifact, such as a fit step scoped to the training groups, nothing is fitted, the referenced training run enters this run's identity and the entries in scope do not, and a model that cannot be found is refused. |
+| `identities` | Entries of each identity | `object` \| `None` | `null` |  | The mapping from an identity name to the group/sequence entries that contain that individual alone. Takes priority over group_as_identity when both are given. |
+| `group_as_identity` | Use groups as identities | `boolean` | `false` |  | Derive one identity per group name from the input entries, used only when identities is unset. Fitting raises when neither is given. |
+| `model_name` | Backbone network | `string` | `"timm/swin_large_patch4_window12_384.ms_in22k_ft_in1k"` |  | A bare timm architecture tag or a Hugging Face hub id naming the backbone. Mosaic ships no weights, and whatever is named here is downloaded at run time under its own license. |
+| `image_size` | Model input size | tuple of (`integer`, `integer`) \| `None` | `null` |  | Unset, the backbone's declared input size is used. Set, crops are resized to (height, width) before the backbone reads them. [px] |
+| `channels` | Number of image channels | `integer` | `3` |  | The number of channels read from disk: 1 for grayscale, 3 for RGB. A grayscale image is replicated to 3 channels for the backbone. |
+| `freeze_backbone` | Freeze the backbone | `boolean` | `true` |  | Train the classification head alone, leaving the pretrained backbone untouched. False fine-tunes the whole network end to end, which needs considerably more data. |
+| `epochs` | Training length | `integer` | `30` |  | How long the classifier trains. [epochs] |
+| `learning_rate` | Learning rate | `number` | `0.001` |  | The Adam learning rate. |
+| `batch_size` | Batch size | `integer` | `32` |  | How many crops the classifier reads per training batch. |
+| `val_split` | Fraction held out for validation | `number` | `0.2` | >= `0.0`, < `1.0` | The fraction of collected images held out for validation. 0 disables the split, training on every image. |
+| `max_images_per_identity` | Maximum crops per identity | `integer` | `2000` | >= `1` | The most images used per identity. Balances classes by capping how many crops from any one identity enter training. |
+| `weights_name` | Checkpoint file name | `string` | `"identity_classifier"` |  | The stem of the exported .pth checkpoint filename. |
+| `crop_root` | Folder of egocentric crops | `string` \| `None` | `null` |  | The directory of the EgocentricCrop run to read, features/{storage}/{run_id}/, or the output_root that run was given. Fitting reads each sequence's crops from {group}__{sequence}/frames_id{id}/frame_{frame}.png under it, so the crops must be made with output_mode frames or both and frame_format png. Nothing else locates them: unset, fitting finds no crops and raises. |
 
 ??? note "`ClassifierIdentityArtifact`"
 
@@ -1800,13 +1800,13 @@ Fit an openTSNE embedding on templates and map per-sequence data.
 | Parameter | Name | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- | --- |
 | `templates` | Templates to fit on | `TemplatesRef` \| `None` | `null` |  | The templates artifact to fit from. Exactly one of templates and model must be given. |
-| `model` |  | `TSNEModelArtifact` \| `None` | `null` |  | A pre-fitted t-SNE embedding artifact to load, skipping the fit. Exactly one of templates and model must be given. |
-| `random_state` |  | `integer` | `42` |  | The random seed for PCA initialization and embedding optimization, and for neighbor search when knn_method is annoy. |
-| `perplexity` |  | `integer` | `50` | >= `1` | The t-SNE perplexity, controlling the effective number of nearest neighbors each point is compared against. |
-| `knn_method` |  | `string` | `"annoy"` |  | The nearest-neighbor backend. Known values are annoy, faiss and faiss-gpu. Any other value falls back to annoy. |
-| `n_jobs` |  | `integer` | `8` | >= `1` | How many threads openTSNE uses to optimize the embedding and to map new points. It sets speed only and is not part of a run's identity. The Annoy neighbor search always builds with a fixed thread count. |
-| `fit` |  | `TSNEFitConfig` | _constructed_ |  | The embedding-fit parameters: learning rate, exaggeration schedule and momentum. |
-| `mapping` |  | `TSNEMapConfig` | _constructed_ |  | The parameters for mapping new points into the fitted embedding: neighbor count, iterations, learning rate, exaggeration, momentum and chunk size. |
+| `model` | Trained model to use | `TSNEModelArtifact` \| `None` | `null` |  | A pre-fitted t-SNE embedding artifact to load, skipping the fit. Exactly one of templates and model must be given. |
+| `random_state` | Random seed | `integer` | `42` |  | The random seed for PCA initialization and embedding optimization, and for neighbor search when knn_method is annoy. |
+| `perplexity` | Perplexity of t-SNE | `integer` | `50` | >= `1` | The t-SNE perplexity, controlling the effective number of nearest neighbors each point is compared against. |
+| `knn_method` | Nearest-neighbor search method | `string` | `"annoy"` |  | The nearest-neighbor backend. Known values are annoy, faiss and faiss-gpu. Any other value falls back to annoy. |
+| `n_jobs` | Number of CPU threads | `integer` | `8` | >= `1` | How many threads openTSNE uses to optimize the embedding and to map new points. It sets speed only and is not part of a run's identity. The Annoy neighbor search always builds with a fixed thread count. |
+| `fit` | Embedding fit settings | `TSNEFitConfig` | _constructed_ |  | The embedding-fit parameters: learning rate, exaggeration schedule and momentum. |
+| `mapping` | New point mapping settings | `TSNEMapConfig` | _constructed_ |  | The parameters for mapping new points into the fitted embedding: neighbor count, iterations, learning rate, exaggeration, momentum and chunk size. |
 
 ??? note "`JoblibLoadSpec`"
 
@@ -1828,25 +1828,25 @@ Fit an openTSNE embedding on templates and map per-sequence data.
 
 ??? note "`TSNEFitConfig`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `learning_rate` | `number` \| `string` | `"auto"` |  | The learning rate for the t-SNE embedding, forwarded to both optimization phases. The value auto makes openTSNE compute one from the template count and the exaggeration factor. |
-    | `exaggeration_iters` | `integer` | `250` | >= `1` | The number of iterations in the early exaggeration phase. |
-    | `exaggeration` | `number` | `12` | > `0` | The exaggeration factor during the early exaggeration phase, increasing the attractive force between nearby points to form more compact clusters. |
-    | `exaggeration_momentum` | `number` | `0.5` | >= `0` | The momentum during the early exaggeration phase. |
-    | `iters` | `integer` | `750` | >= `1` | The number of iterations in the refinement phase that follows early exaggeration. |
-    | `momentum` | `number` | `0.8` | >= `0` | The momentum during the refinement phase. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `learning_rate` | Learning rate | `number` \| `string` | `"auto"` |  | The learning rate for the t-SNE embedding, forwarded to both optimization phases. The value auto makes openTSNE compute one from the template count and the exaggeration factor. |
+    | `exaggeration_iters` | Early exaggeration iterations | `integer` | `250` | >= `1` | The number of iterations in the early exaggeration phase. |
+    | `exaggeration` | Exaggeration factor | `number` | `12` | > `0` | The exaggeration factor during the early exaggeration phase, increasing the attractive force between nearby points to form more compact clusters. |
+    | `exaggeration_momentum` | Early exaggeration momentum | `number` | `0.5` | >= `0` | The momentum during the early exaggeration phase. |
+    | `iters` | Number of iterations | `integer` | `750` | >= `1` | The number of iterations in the refinement phase that follows early exaggeration. |
+    | `momentum` | Optimizer momentum | `number` | `0.8` | >= `0` | The momentum during the refinement phase. |
 
 ??? note "`TSNEMapConfig`"
 
-    | Parameter | Type | Default | Constraints | Description |
-    | --- | --- | --- | --- | --- |
-    | `k` | `integer` | `25` | >= `1` | The number of nearest neighbors used to place a new point's initial position in the fitted embedding. |
-    | `iters` | `integer` | `100` | >= `1` | The number of optimization iterations when mapping a new point into the fitted embedding. |
-    | `learning_rate` | `number` | `1.0` | > `0` | The learning rate used when mapping a new point into the fitted embedding. |
-    | `exaggeration` | `number` | `2.0` | > `0` | The exaggeration factor used when mapping a new point into the fitted embedding. |
-    | `momentum` | `number` | `0.0` | >= `0` | The momentum used when mapping a new point into the fitted embedding. |
-    | `chunk_size` | `integer` | `50000` | >= `1` | How many rows apply() maps into the fitted embedding in one prepare_partial call. |
+    | Parameter | Name | Type | Default | Constraints | Description |
+    | --- | --- | --- | --- | --- | --- |
+    | `k` | Number of nearest neighbors | `integer` | `25` | >= `1` | The number of nearest neighbors used to place a new point's initial position in the fitted embedding. |
+    | `iters` | Number of iterations | `integer` | `100` | >= `1` | The number of optimization iterations when mapping a new point into the fitted embedding. |
+    | `learning_rate` | Learning rate | `number` | `1.0` | > `0` | The learning rate used when mapping a new point into the fitted embedding. |
+    | `exaggeration` | Exaggeration factor | `number` | `2.0` | > `0` | The exaggeration factor used when mapping a new point into the fitted embedding. |
+    | `momentum` | Optimizer momentum | `number` | `0.0` | >= `0` | The momentum used when mapping a new point into the fitted embedding. |
+    | `chunk_size` | Rows mapped at once | `integer` | `50000` | >= `1` | How many rows apply() maps into the fitted embedding in one prepare_partial call. |
 
 ??? note "`TSNEModelArtifact`"
 
@@ -1880,13 +1880,13 @@ Version `0.4` &middot; `mosaic.behavior.feature_library.global_ward.GlobalWardCl
 
 Ward hierarchical clustering on templates with per-sequence 1-NN assignment. It is a clustering stage of a behavioral map that follows the approach of Berman et al. (2014), MotionMapper, with Ward clustering in place of a watershed segmentation of a density estimate.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `templates` | `TemplatesRef` \| `None` | `null` |  | The templates artifact to cluster. Mutually exclusive with model. |
-| `model` | `WardModelArtifact` \| `None` | _constructed_ |  | A pre-fitted Ward clustering model artifact to load, skipping the fit. Mutually exclusive with templates. |
-| `n_clusters` | `integer` | `20` | >= `1` | The largest number of clusters cut from the Ward linkage tree. |
-| `method` | `string` | `"ward"` |  | The linkage method passed to scipy.cluster.hierarchy.linkage. ward is the only value the fit accepts, case-insensitively. Any other value raises. |
-| `pair_filter` | `NNResult` \| `None` | `null` |  | Unset, every row is read. A nearest-neighbor result narrows the input, while it loads, to rows where one individual in the pair is the other's nearest neighbor. On an input without id1/id2 columns, the filter has no effect. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `templates` | Templates to fit on | `TemplatesRef` \| `None` | `null` |  | The templates artifact to cluster. Mutually exclusive with model. |
+| `model` | Trained model to use | `WardModelArtifact` \| `None` | _constructed_ |  | A pre-fitted Ward clustering model artifact to load, skipping the fit. Mutually exclusive with templates. |
+| `n_clusters` | Maximum number of clusters | `integer` | `20` | >= `1` | The largest number of clusters cut from the Ward linkage tree. |
+| `method` | Linkage method | `string` | `"ward"` |  | The linkage method passed to scipy.cluster.hierarchy.linkage. ward is the only value the fit accepts, case-insensitively. Any other value raises. |
+| `pair_filter` | Nearest-neighbor pair filter | `NNResult` \| `None` | `null` |  | Unset, every row is read. A nearest-neighbor result narrows the input, while it loads, to rows where one individual in the pair is the other's nearest neighbor. On an input without id1/id2 columns, the filter has no effect. |
 
 ??? note "`JoblibLoadSpec`"
 
@@ -2014,28 +2014,28 @@ Supervised temporal action segmentation via lightning-action.
 
 | Parameter | Name | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- | --- |
-| `templates` |  | `LabeledTemplatesRef` \| `None` | `null` |  | The extract-labeled-templates run whose train entries the model fits on. Only its template_provenance.parquet is read: the model trains on the frame runs of those entries, not on the sampled templates. An entry the run lists as test, or does not list, never trains. The run names the training set, so the step's scope is not part of its identity: a wider scope applies the fit it has and does not fit again. Mutually exclusive with model. |
-| `model` |  | `LightningActionModelArtifact` \| `None` | _constructed_ |  | Pre-fitted model to load instead of training. Mutually exclusive with templates. |
-| `labels` |  | `GroundTruthLabelsSource` \| `None` | `null` |  | The per-frame ground-truth labels that the frames of the training entries are aligned to, resolved from labels/<kind>/index.csv. A frame no label covers is left out of training. Required with templates. |
-| `head` |  | `"temporalmlp"` \| `"rnn"` \| `"dtcn"` | `"dtcn"` |  | Temporal encoder architecture: dtcn (dilated temporal convolution), rnn (LSTM or GRU, a unidirectional LSTM unless rnn_type and bidirectional say otherwise), or temporalmlp. |
-| `num_hid_units` |  | `integer` | `64` | >= `1` | Number of hidden units in the temporal encoder's layers. |
-| `rnn_type` |  | `"lstm"` \| `"gru"` | `"lstm"` |  | Recurrent cell of the rnn head: lstm or gru. Ignored by the other heads. |
-| `bidirectional` |  | `boolean` | `false` |  | Whether the rnn head reads each window in both directions, which doubles the width of its output. The default reads forward only. Ignored by the other heads. |
-| `num_layers` |  | `integer` | `2` | >= `1` | Number of layers in the temporal encoder. |
-| `num_lags` |  | `integer` | `4` | >= `1` | Number of temporal lags the encoder convolves over. Used by the temporalmlp and dtcn heads and ignored by rnn. [frames] |
-| `activation` |  | `string` | `"lrelu"` |  | Activation function used in the temporal encoder. Known values are relu, lrelu, sigmoid, tanh and linear. |
-| `dropout_rate` |  | `number` | `0.1` | >= `0`, <= `1` | Dropout rate applied in the temporal encoder for regularization. |
-| `sequence_length` |  | `integer` | `500` | >= `10` | Length of each training window. A run of consecutive labeled rows trains in whole windows from its first row, so a run shorter than this does not train, and neither do the rows past a run's last whole window. It must exceed twice the context that the temporal encoder reads on each side of a row, or the loss is empty. [frames] |
-| `num_epochs` |  | `integer` | `200` | >= `1` | How long the model trains. [epochs] |
-| `batch_size` |  | `integer` | `32` | >= `1` | How many training sequence chunks the model reads in one forward pass. |
-| `learning_rate` |  | `number` | `0.001` | > `0` | The optimizer's learning rate. |
-| `weight_decay` |  | `number` | `0.0` | >= `0` | The optimizer's weight decay coefficient. |
-| `optimizer` |  | `"Adam"` \| `"AdamW"` | `"Adam"` |  | The optimizer used to train the network. |
-| `weight_classes` |  | `boolean` | `true` |  | Weight the training loss by inverse class frequency, to correct for class imbalance. |
-| `device` |  | `string` | `"gpu"` |  | Which device trains the model. Known values are cpu and gpu. The step is offered to a GPU worker whichever it is, and gpu trains on the CPU where the machine has no CUDA device. |
-| `random_state` |  | `integer` | `42` |  | The random seed for model initialization and training. The model fitted on every training run uses it as it is, and each fold's model a seed derived from it. |
-| `num_workers` |  | `integer` | `1` | >= `1` | Number of worker processes that load training batches. The workers pass batches through shared memory, so a container with the default 64 MB /dev/shm, such as a Docker container or a Kubernetes pod, needs the default of 1. A higher count loads faster where shared memory allows it. Prediction always loads in the calling process. |
-| `cv_folds` |  | `integer` \| `None` | `null` |  | Unset, one model is fitted and scores every entry. Set to K (at least 2), the training entries of the templates are dealt into K folds and K more package models are trained, each on the training runs outside one fold, so a fit costs K more GPU training runs. A training entry is then scored by the model that did not see it, and every other entry by the model fitted on all training runs. The fold of each entry is in cv_folds.parquet. With cv_unit block, the folds hold out blocks of frames and not whole entries. Needs templates and is refused beside model. |
+| `templates` | Templates to fit on | `LabeledTemplatesRef` \| `None` | `null` |  | The extract-labeled-templates run whose train entries the model fits on. Only its template_provenance.parquet is read: the model trains on the frame runs of those entries, not on the sampled templates. An entry the run lists as test, or does not list, never trains. The run names the training set, so the step's scope is not part of its identity: a wider scope applies the fit it has and does not fit again. Mutually exclusive with model. |
+| `model` | Trained model to use | `LightningActionModelArtifact` \| `None` | _constructed_ |  | Pre-fitted model to load instead of training. Mutually exclusive with templates. |
+| `labels` | Labels to use | `GroundTruthLabelsSource` \| `None` | `null` |  | The per-frame ground-truth labels that the frames of the training entries are aligned to, resolved from labels/<kind>/index.csv. A frame no label covers is left out of training. Required with templates. |
+| `head` | Network architecture | `"temporalmlp"` \| `"rnn"` \| `"dtcn"` | `"dtcn"` |  | Temporal encoder architecture: dtcn (dilated temporal convolution), rnn (LSTM or GRU, a unidirectional LSTM unless rnn_type and bidirectional say otherwise), or temporalmlp. |
+| `num_hid_units` | Number of hidden units | `integer` | `64` | >= `1` | Number of hidden units in the temporal encoder's layers. |
+| `rnn_type` | Recurrent cell type | `"lstm"` \| `"gru"` | `"lstm"` |  | Recurrent cell of the rnn head: lstm or gru. Ignored by the other heads. |
+| `bidirectional` | Read in both directions | `boolean` | `false` |  | Whether the rnn head reads each window in both directions, which doubles the width of its output. The default reads forward only. Ignored by the other heads. |
+| `num_layers` | Number of layers | `integer` | `2` | >= `1` | Number of layers in the temporal encoder. |
+| `num_lags` | Number of temporal lags | `integer` | `4` | >= `1` | Number of temporal lags the encoder convolves over. Used by the temporalmlp and dtcn heads and ignored by rnn. [frames] |
+| `activation` | Activation function | `string` | `"lrelu"` |  | Activation function used in the temporal encoder. Known values are relu, lrelu, sigmoid, tanh and linear. |
+| `dropout_rate` | Dropout rate | `number` | `0.1` | >= `0`, <= `1` | Dropout rate applied in the temporal encoder for regularization. |
+| `sequence_length` | Training window length | `integer` | `500` | >= `10` | Length of each training window. A run of consecutive labeled rows trains in whole windows from its first row, so a run shorter than this does not train, and neither do the rows past a run's last whole window. It must exceed twice the context that the temporal encoder reads on each side of a row, or the loss is empty. [frames] |
+| `num_epochs` | Training length | `integer` | `200` | >= `1` | How long the model trains. [epochs] |
+| `batch_size` | Batch size | `integer` | `32` | >= `1` | How many training sequence chunks the model reads in one forward pass. |
+| `learning_rate` | Learning rate | `number` | `0.001` | > `0` | The optimizer's learning rate. |
+| `weight_decay` | Weight decay | `number` | `0.0` | >= `0` | The optimizer's weight decay coefficient. |
+| `optimizer` | Training optimizer | `"Adam"` \| `"AdamW"` | `"Adam"` |  | The optimizer used to train the network. |
+| `weight_classes` | Balance classes in loss | `boolean` | `true` |  | Weight the training loss by inverse class frequency, to correct for class imbalance. |
+| `device` | Compute device | `string` | `"gpu"` |  | Which device trains the model. Known values are cpu and gpu. The step is offered to a GPU worker whichever it is, and gpu trains on the CPU where the machine has no CUDA device. |
+| `random_state` | Random seed | `integer` | `42` |  | The random seed for model initialization and training. The model fitted on every training run uses it as it is, and each fold's model a seed derived from it. |
+| `num_workers` | Number of data loading processes | `integer` | `1` | >= `1` | Number of worker processes that load training batches. The workers pass batches through shared memory, so a container with the default 64 MB /dev/shm, such as a Docker container or a Kubernetes pod, needs the default of 1. A higher count loads faster where shared memory allows it. Prediction always loads in the calling process. |
+| `cv_folds` | Number of cross-validation folds | `integer` \| `None` | `null` |  | Unset, one model is fitted and scores every entry. Set to K (at least 2), the training entries of the templates are dealt into K folds and K more package models are trained, each on the training runs outside one fold, so a fit costs K more GPU training runs. A training entry is then scored by the model that did not see it, and every other entry by the model fitted on all training runs. The fold of each entry is in cv_folds.parquet. With cv_unit block, the folds hold out blocks of frames and not whole entries. Needs templates and is refused beside model. |
 | `cv_seed` | Random seed for folds | `integer` | `0` |  | The seed that deals the training sequences into folds. It changes the folds and nothing else, so runs that differ in random_state are compared on the same folds. Other than 0 only with cv_folds. |
 | `cv_unit` | Unit held out in cross-validation | `"sequence"` \| `"block"` | `"sequence"` |  | What cross-validation holds out. sequence holds out whole training sequences. block cuts each labeled sequence into cv_blocks_per_sequence contiguous blocks of frames, deals the blocks into the folds, and holds one block out at a time, so that a dataset with one training sequence still has a cross-validated score. A block's frames are not independent of the frames beside it, so block is optimistic where sequences are the unit you generalize over; use cv_gap_frames to drop the frames around a held-out block from training. Only with cv_folds. |
 | `cv_blocks_per_sequence` | Cross-validation blocks per sequence | `integer` \| `None` | `null` |  | With cv_unit block, the blocks that each training sequence is cut into, at least 2. A sequence's blocks span its labeled frames, from the first labeled frame of any of its series to the last, and differ in length by at most one frame. Unset, the number of cv_folds, so that a single training sequence has one block per fold. The blocks of all the sequences are dealt into the folds together, so with several sequences a fold holds a near-equal count of blocks, not one block of each sequence. |
@@ -2043,7 +2043,7 @@ Supervised temporal action segmentation via lightning-action.
 | `cv_group_by` | Groups of entries kept together | `object` \| `None` | `null` |  | Ties training entries together, so that a fold holds out together the entries of one animal, one session or one recording. A mapping from an entry, group:sequence or a bare sequence of the empty group, to one tie key or a list of them. Entries that share a key fall into one fold, and so do entries linked through a chain of shared keys among the training entries. A training entry the mapping does not list is a tie by itself, and an entry outside the training set is ignored with a warning. Each tie goes whole to the fold with the fewest entries so far, the largest first, so folds may differ in size by more than one entry, and cv_folds may be at most the number of ties. Only with cv_folds and cv_unit sequence. |
 | `cv_continuous_groups` | Continuous groups in cross-validation | list of `string` | `[]` |  | The continuous groups that hold a training entry, whose sequences are divisions of one recording and fall in one fold. The run sets it from the dataset, so leave it unset. Only with cv_folds and cv_unit sequence. |
 | `decision_threshold` | Class probability threshold | `number` \| `object` \| `None` | `null` |  | Unset, the predicted class is the class with the highest probability. A float applies one probability threshold to every class, and a mapping from class to threshold applies a per-class one. A probability under its class's threshold counts as 0, so a mapping that omits a class gives that class threshold 0, which it always clears. Any row where no class clears its threshold is assigned default_class. To predict the positive class of a binary problem from probability t up, give the other class threshold 1.0: {"0": 1.0, "1": t}. {"1": t} alone changes nothing for a t under 0.5, because class 0 still wins wherever its probability is the higher. |
-| `default_class` |  | `integer` | _required_ |  | The class assigned to a row where decision_threshold is set and no class clears its threshold. A mapping that omits a class gives it threshold 0, so only a class listed with a threshold above 0 can fail to claim a row. A row with no probabilities takes it too, whether or not decision_threshold is set. It is also assigned to a frame that belongs to no series because its identity columns are missing. |
+| `default_class` | Fallback class | `integer` | _required_ |  | The class assigned to a row where decision_threshold is set and no class clears its threshold. A mapping that omits a class gives it threshold 0, so only a class listed with a threshold above 0 can fail to claim a row. A row with no probabilities takes it too, whether or not decision_threshold is set. It is also assigned to a frame that belongs to no series because its identity columns are missing. |
 
 ??? note "`GroundTruthLabelsSource`"
 
@@ -2601,31 +2601,31 @@ Version `0.4` &middot; `mosaic.behavior.visualization_library.egocentric_crop.Eg
 
 Generate egocentric (animal-centered) video crops.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `target_id` | `integer` \| `None` | `null` |  | ID of the individual to center the crop on. Unset, the feature processes every individual found in the tracks and writes a separate output for each. |
-| `center_mode` | `string` \| `integer` | `"default"` |  | How to compute the crop center. Known values are default, xy and pose0. default averages the pose points present on each row, and uses the body center where the table has no pose columns. xy uses the body center alone, even where pose points exist. pose0 uses the pose point numbered 0, and an integer uses the pose point with that number in its column name, so 3 reads poseX3 and poseY3. A table without that pair refuses. Reading the body center needs pixel coordinates, and so do the pose points. A run refuses an entry recorded in centimeters (the trex_v1 and mosaic_cm_v1 schemas) under every mode. An unrecorded schema is read as trex_v1. A schema that declares no coordinate space is cropped as pixels, with a warning. |
-| `pose` | `PoseConfig` | _constructed_ |  | Pose keypoint configuration: indices and column prefixes. |
-| `crop_size` | tuple of (`integer`, `integer`) | `[256, 256]` | min items `2`, max items `2` | Width and height of the output crop. [px] |
-| `rotate_to_heading` | `boolean` | `true` |  | Rotate the crop so the animal's heading aligns with the +x axis. |
-| `heading_points` | tuple of (`integer`, `integer`) | `[3, 6]` | min items `2`, max items `2` | Pose point indices used for heading, as (neck index, tail index), each the number in the pose point's column name: 3 is poseX3 and poseY3. The heading direction runs from the tail to the neck, the direction the animal faces. A table that has pose points but not both of these refuses, and a table with no pose points is cropped unrotated. Read only where rotate_to_heading is set or center_offset_px is not 0, and where angle_col supplies no heading. |
-| `margin_factor` | `number` | `1.5` |  | Extra margin for the pre-rotation crop, as a multiple of the final crop size. |
-| `center_offset_px` | `number` | `0.0` |  | Offset from the computed center along the heading direction, positive toward the head. Useful for centering on a specific body part instead of the detected center. [px] |
-| `body_mask` | `boolean` | `false` |  | Apply an elliptical mask isolating the focal individual. |
-| `body_mask_length_px` | `integer` | `96` |  | Full length of the body mask ellipse along its major axis. [px] |
-| `body_mask_width_px` | `integer` | `64` |  | Full length of the body mask ellipse along its minor axis. [px] |
-| `use_clahe` | `boolean` | `false` |  | Apply CLAHE (Contrast Limited Adaptive Histogram Equalization) to the crop. |
-| `clahe_clip_limit` | `number` | `2.0` |  | Clip limit for CLAHE contrast enhancement. |
-| `clahe_tile_grid_size` | `integer` | `25` |  | CLAHE tile grid size, applied to both width and height. |
-| `grayscale` | `boolean` | `false` |  | Convert the crop to single-channel grayscale. |
-| `transform_keypoints` | `boolean` | `false` |  | Transform pose keypoints into crop coordinates and include them in the output as poseX<i>_crop and poseY<i>_crop. |
-| `output_mode` | `string` | `"video"` |  | Output format. Known values are video, frames and both. video writes a single video file per individual, frames writes individual frame images, and both writes both. |
-| `output_fps` | `number` \| `None` | `null` |  | Output video frame rate. Unset, uses the source video frame rate. [fps] |
-| `output_root` | `string` \| `None` | `null` |  | Directory the crops are written to, under a <group>__<sequence> subdirectory. Unset, the crops go to the run root, or to media/egocentric_crops/ when the feature runs outside run_feature. |
-| `frame_format` | `string` | `"png"` |  | Image file format for frame outputs. Known values are png and jpg. |
-| `interpolation` | `integer` | `1` |  | OpenCV interpolation flag used when rotating the crop. Known values are cv2.INTER_NEAREST, cv2.INTER_LINEAR, cv2.INTER_CUBIC, cv2.INTER_AREA and cv2.INTER_LANCZOS4. |
-| `background_color` | `integer` | `0` |  | Fill value for pixels with no source content, for example 0 for black or 255 for white. It pads where the crop window extends past the frame, fills the border rotation introduces, and fills the whole crop where the center is not finite. |
-| `angle_col` | `string` \| `None` | `null` |  | Name of a track column recording a pre-computed heading angle, in degrees or radians (auto-detected). Unset, heading is derived from heading_points. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `target_id` | Individual to crop | `integer` \| `None` | `null` |  | ID of the individual to center the crop on. Unset, the feature processes every individual found in the tracks and writes a separate output for each. |
+| `center_mode` | Center point method | `string` \| `integer` | `"default"` |  | How to compute the crop center. Known values are default, xy and pose0. default averages the pose points present on each row, and uses the body center where the table has no pose columns. xy uses the body center alone, even where pose points exist. pose0 uses the pose point numbered 0, and an integer uses the pose point with that number in its column name, so 3 reads poseX3 and poseY3. A table without that pair refuses. Reading the body center needs pixel coordinates, and so do the pose points. A run refuses an entry recorded in centimeters (the trex_v1 and mosaic_cm_v1 schemas) under every mode. An unrecorded schema is read as trex_v1. A schema that declares no coordinate space is cropped as pixels, with a warning. |
+| `pose` | Keypoint settings | `PoseConfig` | _constructed_ |  | Pose keypoint configuration: indices and column prefixes. |
+| `crop_size` | Crop size | tuple of (`integer`, `integer`) | `[256, 256]` | min items `2`, max items `2` | Width and height of the output crop. [px] |
+| `rotate_to_heading` | Rotate crop to heading | `boolean` | `true` |  | Rotate the crop so the animal's heading aligns with the +x axis. |
+| `heading_points` | Heading keypoint pair | tuple of (`integer`, `integer`) | `[3, 6]` | min items `2`, max items `2` | Pose point indices used for heading, as (neck index, tail index), each the number in the pose point's column name: 3 is poseX3 and poseY3. The heading direction runs from the tail to the neck, the direction the animal faces. A table that has pose points but not both of these refuses, and a table with no pose points is cropped unrotated. Read only where rotate_to_heading is set or center_offset_px is not 0, and where angle_col supplies no heading. |
+| `margin_factor` | Crop enlargement before rotation | `number` | `1.5` |  | The side of the square region read around the center before rotation, as a multiple of the larger side of the crop. Read only with rotate_to_heading. |
+| `center_offset_px` | Crop shift along heading | `number` | `0.0` |  | Offset from the computed center along the heading direction, positive toward the head. Useful for centering on a specific body part instead of the detected center. [px] |
+| `body_mask` | Apply body mask | `boolean` | `false` |  | Apply an elliptical mask isolating the focal individual. |
+| `body_mask_length_px` | Body mask length | `integer` | `96` |  | Full length of the body mask ellipse along its major axis. [px] |
+| `body_mask_width_px` | Body mask width | `integer` | `64` |  | Full length of the body mask ellipse along its minor axis. [px] |
+| `use_clahe` | Apply CLAHE contrast enhancement | `boolean` | `false` |  | Apply CLAHE (Contrast Limited Adaptive Histogram Equalization) to the crop. |
+| `clahe_clip_limit` | CLAHE clip limit | `number` | `2.0` |  | Clip limit for CLAHE contrast enhancement. |
+| `clahe_tile_grid_size` | CLAHE tiles per side | `integer` | `25` |  | CLAHE tile grid size, applied to both width and height. |
+| `grayscale` | Convert to grayscale | `boolean` | `false` |  | Convert the crop to single-channel grayscale. |
+| `transform_keypoints` | Write keypoints in crop coordinates | `boolean` | `false` |  | Transform pose keypoints into crop coordinates and include them in the output as poseX<i>_crop and poseY<i>_crop. |
+| `output_mode` | Output format | `string` | `"video"` |  | Output format. Known values are video, frames and both. video writes a single video file per individual, frames writes individual frame images, and both writes both. |
+| `output_fps` | Output frame rate | `number` \| `None` | `null` |  | Output video frame rate. Unset, uses the source video frame rate. [fps] |
+| `output_root` | Output folder | `string` \| `None` | `null` |  | Directory the crops are written to, under a <group>__<sequence> subdirectory. Unset, the crops go to the run root, or to media/egocentric_crops/ when the feature runs outside run_feature. |
+| `frame_format` | Image file format | `string` | `"png"` |  | Image file format for frame outputs. Known values are png and jpg. |
+| `interpolation` | Image interpolation method | `integer` | `1` |  | OpenCV interpolation flag used when rotating the crop. Known values are cv2.INTER_NEAREST, cv2.INTER_LINEAR, cv2.INTER_CUBIC, cv2.INTER_AREA and cv2.INTER_LANCZOS4. |
+| `background_color` | Fill value for empty pixels | `integer` | `0` |  | Fill value for pixels with no source content, for example 0 for black or 255 for white. It pads where the crop window extends past the frame, fills the border rotation introduces, and fills the whole crop where the center is not finite. |
+| `angle_col` | Heading angle column | `string` \| `None` | `null` |  | Name of a track column recording a pre-computed heading angle, in degrees or radians (auto-detected). Unset, heading is derived from heading_points. |
 
 ??? note "`PoseConfig`"
 
@@ -2644,30 +2644,30 @@ Version `0.5` &middot; `mosaic.behavior.visualization_library.interaction_crop.I
 
 Generate egocentric crop videos for detected interaction segments.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `crop_size` | tuple of (`integer`, `integer`) | `[192, 192]` | min items `2`, max items `2` | Width and height of the output crop. [px] |
-| `pose` | `PoseConfig` | _constructed_ |  | Pose keypoint configuration: indices and column prefixes. |
-| `center_mode` | `string` \| `integer` | `"default"` |  | How to compute the crop center. Known values are default, xy and pose0. default averages the pose points present on each row, and uses the body center where the table has no pose columns. xy uses the body center alone, even where pose points exist. pose0 uses the pose point numbered 0, and an integer uses the pose point with that number in its column name, so 3 reads poseX3 and poseY3. A table without that pair refuses. Reading the body center needs pixel coordinates, and so do the pose points. A run refuses an entry recorded in centimeters (the trex_v1 and mosaic_cm_v1 schemas) under every mode. An unrecorded schema is read as trex_v1. A schema that declares no coordinate space is cropped as pixels, with a warning. |
-| `center_offset_px` | `number` | `0.0` |  | Offset from the computed center along the heading direction, positive toward the head. Useful for centering on a specific body part instead of the detected center. [px] |
-| `rotate_to_heading` | `boolean` | `true` |  | Rotate the crop so the animal's heading aligns with the +x axis. |
-| `heading_points` | tuple of (`integer`, `integer`) | `[3, 6]` | min items `2`, max items `2` | Pose point indices used for heading, as (neck index, tail index), each the number in the pose point's column name: 3 is poseX3 and poseY3. The heading direction runs from the tail to the neck, the direction the animal faces. A table that has pose points but not both of these refuses, and a table with no pose points is cropped unrotated. Read only where rotate_to_heading is set or center_offset_px is not 0, and where angle_col supplies no heading. |
-| `margin_factor` | `number` | `1.5` |  | Extra margin for the pre-rotation crop, as a multiple of the final crop size. |
-| `angle_col` | `string` \| `None` | `null` |  | Name of a track column recording a pre-computed heading angle, in degrees or radians (auto-detected). Unset, heading is derived from heading_points. |
-| `interpolation` | `integer` | `1` |  | OpenCV interpolation flag used when rotating the crop. Known values are cv2.INTER_NEAREST, cv2.INTER_LINEAR, cv2.INTER_CUBIC, cv2.INTER_AREA and cv2.INTER_LANCZOS4. |
-| `background_color` | `integer` | `0` |  | Fill value for pixels with no source content, for example 0 for black or 255 for white. It pads where the crop window extends past the frame, fills the border rotation introduces, and fills the whole crop where the center is not finite. |
-| `body_mask` | `boolean` | `false` |  | Apply an elliptical mask isolating the focal individual. |
-| `body_mask_length_px` | `integer` | `96` |  | Full length of the body mask ellipse along its major axis. [px] |
-| `body_mask_width_px` | `integer` | `64` |  | Full length of the body mask ellipse along its minor axis. [px] |
-| `use_clahe` | `boolean` | `false` |  | Apply CLAHE (Contrast Limited Adaptive Histogram Equalization) to the crop. |
-| `clahe_clip_limit` | `number` | `2.0` |  | Clip limit for CLAHE contrast enhancement. |
-| `clahe_tile_grid_size` | `integer` | `25` |  | CLAHE tile grid size, applied to both width and height. |
-| `grayscale` | `boolean` | `false` |  | Convert the crop to single-channel grayscale. |
-| `crop_both_individuals` | `boolean` | `true` |  | Crop both individuals of each pair. False keeps only the first perspective, halving the output. |
-| `output_fps` | `number` \| `None` | `null` |  | Output video frame rate. Unset, uses the source video frame rate. [fps] |
-| `output_root` | `string` \| `None` | `null` |  | Directory the crops are written to. Unset, the crops go to the run root, or to media/interaction_crops/ when the feature runs outside run_feature. |
-| `center_columns` | tuple of (`string`, `string`) \| `None` | `null` |  | An x and a y column, in pixels, that give the crop center on each row, such as TRex's X#head and Y#head, in place of center_mode. Smooth them with trajectory-smooth's position_columns for a steady crop. Unset, center_mode chooses the center. |
-| `clahe_tile_px` | `integer` \| `None` | `null` |  | CLAHE tile side in pixels, in place of clahe_tile_grid_size. With rotate_to_heading the region read before rotation (margin_factor times the crop) is converted to gray when grayscale is set, then equalized with as many tiles per side as this size fits, before it is rotated and cut, so the equalization sees the animal's surroundings as on a whole frame. Without rotate_to_heading the finished crop is equalized in tiles of this size. Unset, the finished crop is equalized over clahe_tile_grid_size tiles per side. [px] |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `crop_size` | Crop size | tuple of (`integer`, `integer`) | `[192, 192]` | min items `2`, max items `2` | Width and height of the output crop. [px] |
+| `pose` | Keypoint settings | `PoseConfig` | _constructed_ |  | Pose keypoint configuration: indices and column prefixes. |
+| `center_mode` | Center point method | `string` \| `integer` | `"default"` |  | How to compute the crop center. Known values are default, xy and pose0. default averages the pose points present on each row, and uses the body center where the table has no pose columns. xy uses the body center alone, even where pose points exist. pose0 uses the pose point numbered 0, and an integer uses the pose point with that number in its column name, so 3 reads poseX3 and poseY3. A table without that pair refuses. Reading the body center needs pixel coordinates, and so do the pose points. A run refuses an entry recorded in centimeters (the trex_v1 and mosaic_cm_v1 schemas) under every mode. An unrecorded schema is read as trex_v1. A schema that declares no coordinate space is cropped as pixels, with a warning. |
+| `center_offset_px` | Crop shift along heading | `number` | `0.0` |  | Offset from the computed center along the heading direction, positive toward the head. Useful for centering on a specific body part instead of the detected center. [px] |
+| `rotate_to_heading` | Rotate crop to heading | `boolean` | `true` |  | Rotate the crop so the animal's heading aligns with the +x axis. |
+| `heading_points` | Heading keypoint pair | tuple of (`integer`, `integer`) | `[3, 6]` | min items `2`, max items `2` | Pose point indices used for heading, as (neck index, tail index), each the number in the pose point's column name: 3 is poseX3 and poseY3. The heading direction runs from the tail to the neck, the direction the animal faces. A table that has pose points but not both of these refuses, and a table with no pose points is cropped unrotated. Read only where rotate_to_heading is set or center_offset_px is not 0, and where angle_col supplies no heading. |
+| `margin_factor` | Crop enlargement before rotation | `number` | `1.5` |  | The side of the square region read around the center before rotation, as a multiple of the larger side of the crop. Read only with rotate_to_heading. |
+| `angle_col` | Heading angle column | `string` \| `None` | `null` |  | Name of a track column recording a pre-computed heading angle, in degrees or radians (auto-detected). Unset, heading is derived from heading_points. |
+| `interpolation` | Image interpolation method | `integer` | `1` |  | OpenCV interpolation flag used when rotating the crop. Known values are cv2.INTER_NEAREST, cv2.INTER_LINEAR, cv2.INTER_CUBIC, cv2.INTER_AREA and cv2.INTER_LANCZOS4. |
+| `background_color` | Fill value for empty pixels | `integer` | `0` |  | Fill value for pixels with no source content, for example 0 for black or 255 for white. It pads where the crop window extends past the frame, fills the border rotation introduces, and fills the whole crop where the center is not finite. |
+| `body_mask` | Apply body mask | `boolean` | `false` |  | Apply an elliptical mask isolating the focal individual. |
+| `body_mask_length_px` | Body mask length | `integer` | `96` |  | Full length of the body mask ellipse along its major axis. [px] |
+| `body_mask_width_px` | Body mask width | `integer` | `64` |  | Full length of the body mask ellipse along its minor axis. [px] |
+| `use_clahe` | Apply CLAHE contrast enhancement | `boolean` | `false` |  | Apply CLAHE (Contrast Limited Adaptive Histogram Equalization) to the crop. |
+| `clahe_clip_limit` | CLAHE clip limit | `number` | `2.0` |  | Clip limit for CLAHE contrast enhancement. |
+| `clahe_tile_grid_size` | CLAHE tiles per side | `integer` | `25` |  | CLAHE tile grid size, applied to both width and height. |
+| `grayscale` | Convert to grayscale | `boolean` | `false` |  | Convert the crop to single-channel grayscale. |
+| `crop_both_individuals` | Crop both individuals | `boolean` | `true` |  | Crop both individuals of each pair. False keeps only the first perspective, halving the output. |
+| `output_fps` | Output frame rate | `number` \| `None` | `null` |  | Output video frame rate. Unset, uses the source video frame rate. [fps] |
+| `output_root` | Output folder | `string` \| `None` | `null` |  | Directory the crops are written to. Unset, the crops go to the run root, or to media/interaction_crops/ when the feature runs outside run_feature. |
+| `center_columns` | Crop center columns | tuple of (`string`, `string`) \| `None` | `null` |  | An x and a y column, in pixels, that give the crop center on each row, such as TRex's X#head and Y#head, in place of center_mode. Smooth them with trajectory-smooth's position_columns for a steady crop. Unset, center_mode chooses the center. |
+| `clahe_tile_px` | CLAHE tile size | `integer` \| `None` | `null` |  | CLAHE tile side in pixels, in place of clahe_tile_grid_size. With rotate_to_heading the region read before rotation (margin_factor times the crop) is converted to gray when grayscale is set, then equalized with as many tiles per side as this size fits, before it is rotated and cut, so the equalization sees the animal's surroundings as on a whole frame. Without rotate_to_heading the finished crop is equalized in tiles of this size. Unset, the finished crop is equalized over clahe_tile_grid_size tiles per side. [px] |
 
 ??? note "`PoseConfig`"
 
@@ -2686,21 +2686,21 @@ Version `0.2` &middot; `mosaic.behavior.visualization_library.overlay_feature.Ov
 
 Render one annotated video per sequence, from tracks and drawn labels.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `labels` | `GroundTruthLabelsSource` \| `None` | _constructed_ |  | The labels to draw as ground truth: a kind of converted labels, or revisions of a scoring. One class is drawn per frame as written, so behavior, remap and mask are not set. Unset, no ground truth is drawn, and an entry without labels is drawn without them. |
-| `color_by` | `string` \| `None` | `null` |  | Name of an input feature to color the drawing by, matched without regard to case, not the name of a column. An individual without a value of that input in a frame is drawn in gray, or skipped under hide_unlabeled. The reserved value gt colors by the ground-truth label. |
-| `label_maps` | `object` | _constructed_ |  | Names to render per feature, keyed by the label value written as text. They apply to individual and pair labels alike. |
-| `hide_unlabeled` | `boolean` | `false` |  | Skip drawing individuals that lack a label after filtering and mapping. A label from any drawn input counts. |
-| `start` | `integer` | `0` |  | The first frame to draw, on the tracks frame axis. A sequence of a continuous group starts at its first frame on that axis, and an earlier start draws from there. |
-| `end` | `integer` \| `None` | `null` |  | The last frame to draw, inclusive, on the tracks frame axis. Unset, drawing continues to the end of the video. |
-| `downscale` | `number` | `1.0` |  | Downscale factor applied to the frame, where 1.0 is no scaling. |
-| `show_individual_bboxes` | `boolean` | `true` |  | Draw a bounding box for each individual. Pose points and labels are drawn regardless. |
-| `pair_box_feature` | `string` \| `None` | `null` |  | Name of the pair-label feature that determines when to draw a union box around both individuals of a pair. |
-| `pair_box_behaviors` | list of `string` | _constructed_ |  | Behavior values that trigger drawing a pair-level box, as label_maps renames them. |
-| `hide_individual_bboxes_for_pair` | `boolean` | `false` |  | Skip drawing an individual's own bounding box when it is already inside a drawn pair box. |
-| `draw_options` | `object` | _constructed_ |  | Per-frame drawing options. Recognized keys are show_labels, point_radius, bbox_thickness and font_scale. |
-| `camera` | `string` \| `None` | `null` |  | Which camera of a synchronized recording to draw. Unset, the camera that the drawn coordinates were tracked on. A camera that differs from that one is refused, and so is a sequence of several cameras whose tracks record none. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `labels` | Labels to use | `GroundTruthLabelsSource` \| `None` | _constructed_ |  | The labels to draw as ground truth: a kind of converted labels, or revisions of a scoring. One class is drawn per frame as written, so behavior, remap and mask are not set. Unset, no ground truth is drawn, and an entry without labels is drawn without them. |
+| `color_by` | Feature to color by | `string` \| `None` | `null` |  | Name of an input feature to color the drawing by, matched without regard to case, not the name of a column. An individual without a value of that input in a frame is drawn in gray, or skipped under hide_unlabeled. The reserved value gt colors by the ground-truth label. |
+| `label_maps` | Display names of labels | `object` | _constructed_ |  | Names to render per feature, keyed by the label value written as text. They apply to individual and pair labels alike. |
+| `hide_unlabeled` | Hide unlabeled individuals | `boolean` | `false` |  | Skip drawing individuals that lack a label after filtering and mapping. A label from any drawn input counts. |
+| `start` | Start frame | `integer` | `0` |  | The first frame to draw, on the tracks frame axis. A sequence of a continuous group starts at its first frame on that axis, and an earlier start draws from there. |
+| `end` | End frame | `integer` \| `None` | `null` |  | The last frame to draw, inclusive, on the tracks frame axis. Unset, drawing continues to the end of the video. |
+| `downscale` | Frame resize factor | `number` | `1.0` |  | The factor that multiplies the frame's width and height: 0.5 halves them, 2 doubles them, and 1.0 keeps the frame's size. |
+| `show_individual_bboxes` | Draw individual bounding boxes | `boolean` | `true` |  | Draw a bounding box for each individual. Pose points and labels are drawn regardless. |
+| `pair_box_feature` | Feature for pair boxes | `string` \| `None` | `null` |  | Name of the pair-label feature that determines when to draw a union box around both individuals of a pair. |
+| `pair_box_behaviors` | Behaviors that draw pair boxes | list of `string` | _constructed_ |  | Behavior values that trigger drawing a pair-level box, as label_maps renames them. |
+| `hide_individual_bboxes_for_pair` | Hide boxes inside pair boxes | `boolean` | `false` |  | Skip drawing an individual's own bounding box when it is already inside a drawn pair box. |
+| `draw_options` | Drawing options | `object` | _constructed_ |  | Per-frame drawing options. Recognized keys are show_labels, point_radius, bbox_thickness and font_scale. |
+| `camera` | Camera name | `string` \| `None` | `null` |  | Which camera of a synchronized recording to draw. Unset, the camera that the drawn coordinates were tracked on. A camera that differs from that one is refused, and so is a sequence of several cameras whose tracks record none. |
 
 ??? note "`GroundTruthLabelsSource`"
 
@@ -2729,12 +2729,12 @@ Version `0.1` &middot; `mosaic.behavior.feature_library.id_tag_columns.IdTagColu
 
 Attach per-id label fields from labels/<label_kind> to each frame.
 
-| Parameter | Type | Default | Constraints | Description |
-| --- | --- | --- | --- | --- |
-| `labels` | `LabelsSource` | _constructed_ |  | The label dependency to load. Its kind is kept in sync with label_kind, which overwrites it when the two differ. |
-| `label_kind` | `string` | `"id_tags"` |  | The labels/<kind> subdirectory read for dependency resolution. Overwrites labels.kind at construction when the two differ. |
-| `fields` | list of `string` \| `None` | `null` |  | Which label fields to attach as columns. Unset, every field found in any labels file is attached, so every entry carries the same columns. A file's sequence metadata (its meta__ arrays) is not a field and is never attached. |
-| `field_renames` | `object` \| `None` | `null` |  | A mapping from a label field's original name to its output column name. Unset, every field keeps its original name. |
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `labels` | Labels to use | `LabelsSource` | _constructed_ |  | The label dependency to load. Its kind is kept in sync with label_kind, which overwrites it when the two differ. |
+| `label_kind` | Label kind | `string` | `"id_tags"` |  | The labels/<kind> subdirectory read for dependency resolution. Overwrites labels.kind at construction when the two differ. |
+| `fields` | Fields to add as columns | list of `string` \| `None` | `null` |  | Which label fields to attach as columns. Unset, every field found in any labels file is attached, so every entry carries the same columns. A file's sequence metadata (its meta__ arrays) is not a field and is never attached. |
+| `field_renames` | New column names | `object` \| `None` | `null` |  | A mapping from a label field's original name to its output column name. Unset, every field keeps its original name. |
 
 ??? note "`LabelsSource`"
 

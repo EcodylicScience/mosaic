@@ -96,7 +96,8 @@ _END_DESCRIPTION = (
 )
 
 _DOWNSCALE_DESCRIPTION = (
-    "Downscale factor applied to the frame, where 1.0 is no scaling."
+    "The factor that multiplies the frame's width and height: 0.5 halves them, "
+    "2 doubles them, and 1.0 keeps the frame's size."
 )
 
 _SHOW_INDIVIDUAL_BBOXES_DESCRIPTION = (

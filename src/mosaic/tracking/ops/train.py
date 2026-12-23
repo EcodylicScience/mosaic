@@ -684,8 +684,8 @@ _NUM_CLASSES_DESCRIPTION = "The number of output heatmap channels."
 _INITIAL_CHANNELS_DESCRIPTION = "The base channel width of the localizer network."
 
 _FREEZE_ENCODER_DESCRIPTION = (
-    "Freeze every layer except the 1x1 output head. Useful when fine-tuning "
-    "on a small dataset."
+    "Freeze every layer except the two 1x1 convolutions of the output head, "
+    "conv_reduce and conv_out. Useful when fine-tuning on a small dataset."
 )
 
 _LR_DESCRIPTION = "The initial Adam learning rate."
