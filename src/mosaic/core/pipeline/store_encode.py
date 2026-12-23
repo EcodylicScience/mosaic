@@ -61,8 +61,8 @@ def encode_store(
     *on_frames* is called with the frames written and the frames expected, every
     few frames. A caller checks for a cancel and reports progress there.
 
-    The caller compares ``written`` with ``expected``, and removes *dest* when the
-    encode raises.
+    The caller compares ``written`` with ``expected``. An encode that raises can
+    leave a partial *dest*, which is the caller's.
     """
     # A frame read is a raw read. The store branch of open_frame_reader calls no
     # gate at all -- target is the caller's declaration of intent -- and a

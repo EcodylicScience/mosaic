@@ -694,7 +694,7 @@ def test_a_source_with_no_uuid_refuses_to_transcode(
         _ = run_op(ds, "transcode", TranscodeParams(target="analysis"), scope=GS)
 
 
-def test_an_imgstore_refuses_to_transcode(
+def test_an_imgstore_refuses_an_analysis_transcode(
     tmp_path: Path, make_media_dataset: Callable[[Path], Dataset]
 ) -> None:
     """The refusal is explicit now that a store has a uuid to pass the other one.

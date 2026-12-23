@@ -27,6 +27,7 @@ from pathlib import Path
 
 from mosaic.core.media.facts_columns import (
     derivative_column_for_target,
+    is_store_row,
     media_row_uuid,
     read_link_cell,
 )
@@ -148,10 +149,7 @@ def prune_exports(
         if uuid:
             stores.setdefault(uuid, []).append(read_link_cell(row, "abs_path"))
     linked_store_uuids = {
-        uuid
-        for row in originals
-        if read_link_cell(row, "media_type") == "imgstore"
-        and (uuid := media_row_uuid(row))
+        uuid for row in originals if is_store_row(row) and (uuid := media_row_uuid(row))
     }
     recipes = set(export_recipes.values())
 

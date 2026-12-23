@@ -451,9 +451,9 @@ def _refuse_unresolvable_sources(
     ``TranscodeOp.run`` inherits the same refusal by calling ``plan_identity``
     first. That is what keeps
     ``test_a_source_with_no_uuid_refuses_to_transcode`` and
-    ``test_an_imgstore_refuses_to_transcode`` refusals of the run rather than
-    of one entry: ``_transcode_entry``'s own call sits inside the per-entry
-    handler, which records a lost entry and carries on.
+    ``test_an_imgstore_refuses_an_analysis_transcode`` refusals of the run
+    rather than of one entry: ``_transcode_entry``'s own call sits inside the
+    per-entry handler, which records a lost entry and carries on.
     """
     for entry in entries:
         _ = _source_uuids_for(ds, entry, target)
