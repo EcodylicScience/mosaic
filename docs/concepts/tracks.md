@@ -133,6 +133,36 @@ running count. It is not the `frame_number` the camera stamped on each frame, wh
 skips where the camera dropped frames. A camera log keyed by `frame_number` therefore
 has to be mapped through the store's own index before it is joined on `frame`.
 
+## Several cameras
+
+A sequence that several synchronized cameras recorded is one entry. A tracker or an
+`infer-*` op reads one camera of it, the one that its `camera` parameter names, by the
+media index's `camera` cell:
+
+```bash
+mosaic track trex -m dataset.yaml --set camera=left \
+    --set detect_type=background_subtraction
+mosaic track trex -m dataset.yaml --set camera=right \
+    --set detect_type=background_subtraction
+```
+
+`camera` is part of the run id. Two cameras give two runs and two tracks variants, and
+each variant counts `frame` on its own camera. An entry then holds two variants, so
+name the one that a feature reads with `tracks_run_id` (`--tracks-run-id`), or with a
+`tracks` step reference in a recipe.
+
+Unset, `camera` reads an entry's only camera, and an entry of several fails alone with
+`camera_required`, naming them. With `camera` set, a run whose scope names an entry that
+lacks that camera fails the entry with `camera_absent`, and an unscoped run leaves such
+entries out.
+
+The tracks index records the camera of each table in its `camera` column. It is blank
+when the run named none, and for a converted table. `scale-to-cm` and `hidra` read the
+scale of that camera, and the overlay and the crops draw on its video.
+`mosaic inventory --json` lists, under `untracked_cameras`, the cameras of multi-camera
+entries that no tracker or inference op has tracked, and under `cameras_unknown` the
+entries with such tracks of unknown camera.
+
 ## The schema families
 
 Six schemas are registered. Which one a table carries is declared by the converter or
@@ -147,9 +177,8 @@ tracker that produced it, and recorded in the tracks index.
 | `mosaic_world_v1` | meters | body center, with `Z` | 3D tracks in a right-handed world frame, +Z up, no `camera`. Its own family |
 | `trex_v1` | centimeters | head | Legacy. Registered so archived datasets keep resolving |
 
-The validator never rejects a column merely for being unknown, so additive columns —
-an optional `camera` axis, say — stay back-compatible. Only the named forbidden set is
-refused.
+The validator never rejects a column merely for being unknown, so additive columns
+stay back-compatible. Only the named forbidden set is refused.
 
 See the [track formats reference](../reference/track-formats.md) for the full column
 lists and every registered converter.

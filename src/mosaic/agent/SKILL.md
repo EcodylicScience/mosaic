@@ -1308,6 +1308,18 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
 
 - Tracker settings are `--set key=value`, and `mosaic tracking describe <kind> --json`
   lists them.
+- A sequence that several synchronized cameras recorded is one entry, and a tracker or
+  an `infer-*` op reads one camera of it per run. Name the camera with the `camera`
+  setting (`--set camera=<serial>` on `mosaic track`, `"camera"` in the `--params` of
+  `mosaic run` or in a recipe step's `params`), as the media index's `camera` cell
+  names it. Unset, such an entry fails with `camera_required`, which names its cameras;
+  ask the user which to track. A run whose scope names an entry that lacks the camera
+  fails it with `camera_absent`, and an unscoped run leaves it out. Each camera gives a
+  run id and a tracks variant of its own, on its own frames, so name the variant that a
+  feature reads with `tracks_run_id` (`--tracks-run-id`). The overlay, the crops,
+  `scale-to-cm` and `hidra` use the camera of the tracks. `preprocess` and
+  `extract-frames` write every camera
+  (https://ecodylicscience.github.io/mosaic/concepts/tracks/#several-cameras).
 - TRex detects with YOLO unless `detect_type` says otherwise, and refuses that without
   a `detect_model`, a `train-pose` or `train-points` run id or weights path. State
   `detect_type=background_subtraction` when the user has no detection model. Unset,
@@ -1571,6 +1583,12 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
   `complete` means it has all of them. A classifier applied through a step scope to the
   test groups is complete when it has the test groups. A run invoked without a scope was
   asked for every entry, and reads `partial` once the dataset gains a sequence.
+- On a dataset with several cameras, the inventory also lists `untracked_cameras`, the
+  cameras that no tracker or inference op has tracked, and `cameras_unknown`, the
+  entries with such tracks that record no camera. `mosaic inventory --json` lists both
+  whole. `get_inventory` gives their totals (`untracked_cameras_total`,
+  `cameras_unknown_total`) and names 20 of each in a listing, none under `ref`. Narrow
+  by `entries` to see the others.
 - Conversion is a recipe step: `convert-tracks` and `convert-labels` with
   `source_format`. Scan the sources first. A feature reads the converted tracks through
   `"tracks": {"step": <id>}` and the converted labels through

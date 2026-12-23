@@ -324,7 +324,7 @@ class UnresolvedEntry:
     Its media could not be routed to a file that the tool reads, its media
     variant could not be read, its sequence could not be placed on its
     recording's frame axis, the run could not read one camera of it, or an entry
-    indexed before it has its entry key.
+    that sorts before it has its entry key.
 
     Attributes:
         group: The entry's group.
@@ -335,7 +335,7 @@ class UnresolvedEntry:
         error: The error that routing the media, resolving the variant, placing
             the sequence or choosing the camera raised, or that names the entry
             which has the same key.
-        shares_key: Whether an entry indexed before this one has its key, so
+        shares_key: Whether an entry that sorts before this one has its key, so
             that the other entry's outcome is recorded under the same key.
     """
 
@@ -599,7 +599,7 @@ def shared_key_failures(
     Args:
         shared: The ``shared`` that ``Dataset.resolve_media_scope`` filled. A
             media scope and a run's scope name each of these entries as indexed,
-            because a nameless entry is indexed first and owns its key.
+            because a nameless entry sorts first and owns its key.
     """
     return tuple(
         UnresolvedEntry(

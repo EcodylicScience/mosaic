@@ -274,17 +274,22 @@ extraction, and mosaic's side of the external Ultralytics and POLO environments.
   `infer-*` op reads one camera of each entry, the one its `camera` param names, through
   `cameras_read` (`core/pipeline/entry_cameras.py`), called from `build_work_items`
   (`common/scope.py`) and the inference ops. `camera` is an identity term, so two
-  cameras are two run ids and two variants. An entry of several cameras with `camera`
-  unset fails alone with `camera_required`, and a scoped run fails an entry that lacks
-  the named camera with `camera_absent`. Both are `entry_error` events, joined to
-  `UnresolvedEntry` failures and to `never_handed`. An unscoped run leaves an entry
-  that lacks the camera out and states it nowhere
-  (`tests/tracking/common/test_tracker_scope.py`, `tests/tracking/ops/test_infer_camera.py`).
+  cameras are two run ids and two variants, each on the frame axis of its camera (its
+  frame index from 0, `media_frames`, `first_frame` and `time_offset`). An entry of
+  several cameras with `camera` unset fails alone with `camera_required`, and a scoped
+  run fails an entry that lacks the named camera with `camera_absent`. Both are
+  `entry_error` events, joined to `UnresolvedEntry` failures and to `never_handed`. An
+  unscoped run leaves an entry that lacks the camera out, and names the camera only
+  when it leaves out every entry (`unheld_camera_clause`)
+  (`tests/tracking/common/test_tracker_scope.py`,
+  `tests/tracking/ops/test_infer_camera.py`). `preprocess` and `extract-frames` read
+  every camera.
 - Two indexed entries can share an entry key, and their outputs one path. A consumer
   that writes by key passes `shared` to `Dataset.resolve_media_scope`, which keeps the
-  entry indexed first and records the other there, over every indexed entry, before
-  scope and routing. Trackers, the inference ops, `preprocess`, `extract-frames` and
-  the prerequisites plan do (`tests/tracking/common/test_shared_entry_names.py`).
+  entry that sorts first by `(group, sequence)` and records the other there, over every
+  indexed entry, before scope and routing. Trackers, the inference ops, `preprocess`,
+  `extract-frames` and the prerequisites plan do
+  (`tests/tracking/common/test_shared_entry_names.py`).
 - `frame` counts from the start of the entry, or of its group when the group is
   declared continuous. A tool reads the sequence's media, and `EntryAxis.place` moves
   its table onto the recording's axis by `ResolvedMedia.first_frame`, and its time

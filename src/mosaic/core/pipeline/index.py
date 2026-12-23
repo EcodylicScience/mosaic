@@ -999,15 +999,15 @@ class DriftReads:
     def variant_cameras(self, variants: Iterable[str], entry: Entry) -> set[str]:
         """The cameras of the tracks that one ``tracks`` input read of *entry*.
 
-        The rows of *variants* name them, and a blank row beside a named one does
-        not count, because an input reads one row per entry. A run records
+        The rows of *variants* name them, and a blank row beside a named one
+        does not count, because an input reads one row per entry. A run records
         labeled variants only, so an entry with no row of them and an unlabeled
-        row was read from that row, and no camera is known for it. Where the
-        entry has neither, as after its tables are deleted and the dataset
-        reindexed, the record of each variant names them. Which variant held the
-        entry is not recorded, so every one must then name a camera. An unlabeled
-        row that was deleted and reindexed away leaves nothing to say which kind
-        of row the entry had, so the records answer for it too.
+        row may have been read from that row, so no camera is known for it.
+        Where the entry has neither, as after its tables are deleted and the
+        dataset reindexed, the record of each variant names them. Which variant
+        held the entry is not recorded, so every one must then name a camera.
+        An unlabeled row that was deleted and reindexed away leaves nothing to
+        say which kind of row the entry had, so the records answer for it too.
 
         Args:
             variants: The tracks variants that the input's run recorded.

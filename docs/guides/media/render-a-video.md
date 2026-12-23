@@ -58,6 +58,12 @@ ds.run_feature(
 
 An overlay whose inputs hold no tracks draws the tracks variant that its results read.
 
+On a sequence of several cameras, the overlay and the crops below draw on the camera
+that the tracks were made from, so run them on the tracks variant of the camera you
+want, with `tracks_run_id` (`--tracks-run-id`). Tracks that record no camera, as
+converted tracks do, are refused for such a sequence. The overlay's `camera` parameter
+can only confirm the camera of the tracks.
+
 [The features reference](../../reference/features.md#overlay) lists every parameter.
 
 ## Animal-centered crops

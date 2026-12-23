@@ -1616,13 +1616,14 @@ _SHARED_NAMES: dict[str, tuple[list[MediaClip], Entry, Entry]] = {
         ("", "b"),
     ),
 }
-"""Clips of two entries with one key, then the entry indexed first and the later."""
+"""Clips of two entries with one key, the entry that sorts first and the other."""
 
 
 def _shared_key_message(later: Entry, first: Entry) -> str:
     return (
         f"{later!r} shares the output name {make_entry_key(*later)} with "
-        f"{first!r}, which is indexed first. Give {later!r}, not the other entry, "
+        f"{first!r}, which sorts first by group and sequence. Give {later!r}, not the "
+        "other entry, "
         "another name: rename the media file or folder that names it, then index "
         "the media again. For a declared media source, that is `mosaic scan`, "
         "after updating its file list if it has one."
@@ -1634,7 +1635,7 @@ def _shared_key_message(later: Entry, first: Entry) -> str:
 def test_the_later_of_two_entries_with_one_entry_key_fails(
     tmp_path: Path, case: str, alone: bool
 ) -> None:
-    """The entries are given in reverse, and the one indexed first is kept."""
+    """The entries are given in reverse, and the one that sorts first is kept."""
     clips, first, later = _SHARED_NAMES[case]
     ds = make_dataset(tmp_path / "ds")
     write_media_index(ds, clips)

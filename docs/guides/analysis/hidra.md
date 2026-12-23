@@ -77,13 +77,13 @@ result = ds.run_feature(hidra)
   tracks name no one camera, as for converted tracks, inputs of two cameras, or one
   input that names a camera beside one that names none, every camera must record one
   scale. A camera that the tracks name and that the media no longer lists for the
-  sequence is refused, whatever the other inputs name. The media scale is not part of the
-  run id. Each row records the scale its entry read, so after you change or clear it,
-  the next run predicts that entry again under the same run id and the inventory
+  sequence is refused, whatever the other inputs name. The media scale is not part of
+  the run id. Each row records the scale its entry read, so after you change or clear
+  it, the next run predicts that entry again under the same run id and the inventory
   reports the run `complete-but-drifted`. A run from before the toolkit recorded it
   gains the record, and predicts each media-scaled entry again once, only when you run
-  `hidra` directly with `mosaic run` or `run_feature`. A recipe that serves it does
-  not notice a later recalibration.
+  `hidra` directly with `mosaic run` or `run_feature`. A recipe that serves it does not
+  notice a later recalibration.
   Unset is refused for tracks already in centimeters, such as a `trex_v1` table or the
   `convert` output of `scale-to-cm`, and for tracks read from another feature's run
   stored before runs recorded the unit of their output, which may be `scale-to-cm`'s.

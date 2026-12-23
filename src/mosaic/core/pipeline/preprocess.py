@@ -743,7 +743,7 @@ def _plan_scope(
     """Check every camera of *entries* against the recipe without reading a frame.
 
     Each error is returned as its camera's failure. An entry whose key an entry
-    indexed before it owns fails once, with the ``FileNotFoundError`` of *reads*.
+    that sorts before it owns fails once, with the ``FileNotFoundError`` of *reads*.
 
     Args:
         ds: The dataset.
@@ -801,7 +801,7 @@ def preprocess_entry_failures(
         it, or a ``MediaVariantMissingError`` or ``MediaVariantDriftedError`` when the
         upstream variant lacks its file or is out of date. An entry whose media does
         not resolve is keyed once with the camera ``""``, with a ``FileNotFoundError``
-        or a ``MediaProbeError``. So is an entry whose key an entry indexed before it
+        or a ``MediaProbeError``. So is an entry whose key an entry that sorts before it
         owns, with a ``FileNotFoundError``. A camera that passes is absent.
     """
     reads = _read_scope(ds, params, entries)

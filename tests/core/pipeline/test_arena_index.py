@@ -140,7 +140,10 @@ class TestEntryArenaRow:
         _ = dataset.set_arena_layout(_one_arena(), group="rec", camera="side")
         rows = read_arena_index_rows(dataset)
 
-        with pytest.raises(ValueError, match="find 2 arena layouts"):
+        with pytest.raises(
+            ValueError,
+            match="assignment does not choose one by the camera of the tracks",
+        ):
             _ = entry_arena_row(dataset, ("rec", "s1"), {"top", "side"}, rows)
 
     def test_cameras_that_find_one_layout_are_not_refused(

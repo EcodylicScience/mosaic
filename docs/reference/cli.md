@@ -240,7 +240,7 @@ $ mosaic track [OPTIONS] {kind}
 **Options**:
 
 * `-m, --manifest <path>`: Path to the dataset manifest (dataset.yaml).  [required]
-* `--set <str>`: A tracker parameter, as key=value (repeatable). Values are read as JSON when they parse as JSON, else as a string. Run 'mosaic tracking describe <kind>' for the available keys.
+* `--set <str>`: A tracker parameter, as key=value (repeatable). Values are read as JSON when they parse as JSON, else as a string. A parameter that takes a string and no number keeps the text typed. Run 'mosaic tracking describe <kind>' for the available keys.
 * `--groups <str>`: Scope to these groups.
 * `--sequences <str>`: Scope to these sequences.
 * `--entries <str>`: Scope to group:sequence pairs (repeatable). A bare token is a sequence in the empty group.

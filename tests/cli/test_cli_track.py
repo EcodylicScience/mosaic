@@ -11,12 +11,14 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Annotated, Literal
 
 import pytest
+from pydantic import Field
 from typer.testing import CliRunner
 
 from mosaic.cli import app
-from mosaic.cli.track import tracker_kinds
+from mosaic.cli.track import read_set_value, tracker_kinds
 from mosaic.core.dataset import Dataset, new_dataset_manifest
 
 runner = CliRunner()
@@ -168,6 +170,129 @@ def test_a_json_value_is_read_as_json_not_as_a_string(manifest: Path) -> None:
     )
 
     assert result.exit_code == 0, result.output
+
+
+type _Serial = Annotated[str, Field(min_length=1)]
+
+
+@pytest.mark.parametrize(
+    "annotation",
+    [
+        str,
+        str | None,
+        Annotated[str, Field(pattern="[0-9a-z.]+")],
+        _Serial,
+        _Serial | None,
+        Literal["a", "b"],
+        Path,
+    ],
+)
+@pytest.mark.parametrize("text", ["23739656", "1e5", "12.50", "-3", "true", "NaN"])
+def test_a_value_for_a_string_keeps_the_text_typed(
+    annotation: object, text: str
+) -> None:
+    assert read_set_value(text, annotation) == text
+
+
+@pytest.mark.parametrize(
+    ("annotation", "text", "value"),
+    [
+        (str, '"23739656"', "23739656"),
+        (str, "007", "007"),
+        (str | None, "null", None),
+        (str, "[1]", [1]),
+        (int, "4", 4),
+        (float | None, "0.05", 0.05),
+        (str | int, "4", 4),
+        (Literal["auto"] | int, "true", True),
+        (str | bool, "true", True),
+        (str | bool, "5", "5"),
+        (bool, "false", False),
+        (None, "5", 5),
+    ],
+)
+def test_any_other_value_is_read_as_json(
+    annotation: object, text: str, value: object
+) -> None:
+    read = read_set_value(text, annotation)
+
+    assert (type(read), read) == (type(value), value)
+
+
+@pytest.mark.parametrize(
+    ("kind", "key", "text", "value"),
+    [
+        ("trex", "camera", "23739656", "23739656"),
+        ("sleap", "camera", "23739656", "23739656"),
+        ("ultralytics", "camera", "12.50", "12.50"),
+        ("litpose", "camera", "true", "true"),
+        ("ultralytics", "device", "0", "0"),
+        ("trex", "meta_encoding", "8", "8"),
+        ("trex", "cm_per_pixel", "0.05", 0.05),
+        ("trex", "detect_model", "null", None),
+        ("sleap", "camera", '"23739656"', "23739656"),
+    ],
+)
+def test_a_set_value_is_read_by_the_type_of_its_parameter(
+    manifest: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    key: str,
+    text: str,
+    value: object,
+) -> None:
+    import mosaic.core.pipeline.ops as ops_module
+
+    handed: list[object] = []
+
+    def capture(ds: object, kind: str, params: dict[str, object], **_: object) -> str:
+        handed.append(params[key])
+        return f"{kind}.0.1-0000000000"
+
+    monkeypatch.setattr(ops_module, "run_op", capture)
+
+    result = runner.invoke(
+        app, ["track", kind, "-m", str(manifest), "--set", f"{key}={text}"]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert [(type(found), found) for found in handed] == [(type(value), value)]
+
+
+def test_a_numeric_camera_serial_names_the_run_that_the_quoted_one_does(
+    manifest: Path,
+) -> None:
+    run_ids: list[object] = []
+    for token in ("camera=23739656", 'camera="23739656"'):
+        result = runner.invoke(
+            app,
+            [
+                "track",
+                "trex",
+                "-m",
+                str(manifest),
+                "--sequences",
+                "nonexistent",
+                "--set",
+                "detect_type=background_subtraction",
+                "--set",
+                token,
+                "--json",
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        run_ids.append(json.loads(result.stdout)["run_id"])
+
+    assert run_ids[0] == run_ids[1]
+
+
+def test_an_unknown_parameter_with_a_number_is_refused(manifest: Path) -> None:
+    result = runner.invoke(
+        app, ["track", "trex", "-m", str(manifest), "--set", "camra=5"]
+    )
+
+    assert result.exit_code == 1
+    assert "no parameter 'camra'" in result.stderr
 
 
 def test_the_deleted_command_is_gone(manifest: Path) -> None:

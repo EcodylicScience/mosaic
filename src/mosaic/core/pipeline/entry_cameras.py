@@ -20,8 +20,8 @@ the camera and skips the rest.
 
 Two entries of the media index can share an entry key, and their outputs one path,
 as ``(a, b__c)`` and ``(a__b, c)`` do, or a nameless entry whose file is ``b.mp4``
-and the entry ``b``. The entry that the index orders first owns the key
-(:func:`entry_key_owners`), and a consumer that writes by key loses the other
+and the entry ``b``. The entry that sorts first by ``(group, sequence)`` owns the
+key (:func:`entry_key_owners`), and a consumer that writes by key loses the other
 (:func:`shared_key_error`). ``Dataset.resolve_media_scope`` applies the rule to
 every entry the index names, before the run's scope and before routing. Ownership
 therefore depends on neither, nor on ``camera``: otherwise two runs could write one
@@ -200,7 +200,10 @@ class CamerasRead:
 
 
 def entry_key_owners(named: Iterable[tuple[Entry, str]]) -> dict[str, Entry]:
-    """Return the entry that owns each entry key, the one that the index orders first.
+    """Return the entry that owns each entry key, the one that sorts first.
+
+    Entries are sorted by ``(group, sequence)``, whatever order the index lists
+    them in.
 
     Args:
         named: Each indexed ``(group, sequence)`` with a key that it writes by,
@@ -215,15 +218,16 @@ def entry_key_owners(named: Iterable[tuple[Entry, str]]) -> dict[str, Entry]:
 def shared_key_error(entry: Entry, key: str, owner: Entry) -> FileNotFoundError:
     """Return the error that fails *entry*, whose *key* the entry *owner* owns.
 
-    The remedy renames *entry*. After a rename of *owner* instead, the output that
+    *owner* is the entry that sorts first by ``(group, sequence)``. The remedy
+    renames *entry*. After a rename of *owner* instead, the output that
     *owner* wrote under *key* could be read as that of *entry*.
     """
     message = (
-        f"{entry!r} shares the output name {key} with {owner!r}, which is indexed "
-        f"first. Give {entry!r}, not the other entry, another name: rename the "
-        "media file or folder that names it, then index the media again. For a "
-        "declared media source, that is `mosaic scan`, after updating its file "
-        "list if it has one."
+        f"{entry!r} shares the output name {key} with {owner!r}, which sorts "
+        f"first by group and sequence. Give {entry!r}, not the other entry, "
+        "another name: rename the media file or folder that names it, then index "
+        "the media again. For a declared media source, that is `mosaic scan`, "
+        "after updating its file list if it has one."
     )
     return FileNotFoundError(message)
 

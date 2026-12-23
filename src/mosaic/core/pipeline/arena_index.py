@@ -364,10 +364,10 @@ def entry_arena_row(
 ) -> IndexedLayout | None:
     """Return the one row of *entry*'s cameras, ``None`` without one.
 
-    A tracks table names no camera, so an entry of several cameras is assigned
-    when every camera that finds a row finds the same digest. A camera that
-    finds none is passed over. An entry without media rows looks up camera
-    ``""``.
+    The lookup does not read the camera that a tracks row records, so an entry of
+    several cameras is assigned when every camera that finds a row finds the same
+    digest. A camera that finds none is passed over. An entry without media rows
+    looks up camera ``""``.
 
     Args:
         ds: The dataset, which says what recording the entry belongs to.
@@ -386,8 +386,9 @@ def entry_arena_row(
     digests = {row.digest for row in found}
     if len(digests) > 1:
         message = (
-            f"the cameras of {entry!r} find {len(digests)} arena layouts, and its "
-            "tracks name no camera. Declare one layout for every camera."
+            f"the cameras of {entry!r} find {len(digests)} arena layouts, and "
+            "assignment does not choose one by the camera of the tracks. Declare "
+            "one layout for every camera."
         )
         raise ValueError(message)
     return found[0] if found else None

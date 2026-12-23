@@ -8,6 +8,135 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: one tracks variant for each camera, and media variants that hold every camera
+
+No existing run id, recipe hash, entry name or golden line moves. A tracker or `infer-*`
+run that names a camera has a run id of its own.
+
+### The camera that a tracker or an inference op reads
+
+- Added: the `camera` param of every tracker and `infer-*` op, the media index's
+  `camera` cell of the camera to read (`--set camera=NAME`). It is part of the run id
+  only when set, so two cameras give two runs and two tracks variants, each on the
+  frame axis of its camera. Its label is "Camera name".
+- Changed: with `camera` unset, an entry of several cameras fails alone with
+  `camera_required`. The run reads `partial`, or fails when it loses every entry.
+  Before, the run read its first camera alone. Rerunning such a tracker or recipe step
+  now fails those entries until its params name a camera. The tables that an earlier run
+  wrote for them stay.
+- A run whose scope names an entry without the named camera fails that entry with
+  `camera_absent`. An unscoped run leaves such entries out, and says so when no entry
+  holds the camera.
+- Fixed: `mosaic track --set key=value` keeps the text typed for a parameter that takes
+  a string and no number, so `--set camera=23739656` names the camera. Before, a number
+  or `true` was read as one and refused. In `--params` JSON, quote such a value.
+- Added: `camera_required` and `camera_absent` are refusal reasons (`RefusalReason`),
+  with the details `group`, `sequence`, `cameras` and `camera`. `camera_required` also
+  refuses a step that places coordinates on video and knows no one camera for them.
+  `camera_absent` also refuses such a step when the media index no longer lists the
+  camera of its coordinates.
+- Added: `mosaic prerequisites` and `plan_prerequisites` read `camera`, and refuse with
+  the new `RefusalCause` members `camera_required` and `camera_absent`. An unscoped plan
+  leaves out the entries without the named camera.
+- Added: a `camera` column in the tracks index and in every tracker run index, blank
+  when the run named none and for a converted table. An op that derives a variant copies
+  its source's cell. An older index is read with the column blank.
+- Changed: a tracks row with a blank camera on an entry of several cameras has an
+  unknown camera. `mosaic measure-tracks` does not establish its `media_frames`.
+
+### `preprocess` writes every camera
+
+- Changed: a `preprocess` run writes a file for each camera of each entry, where it
+  wrote the first camera's. Its counts are of cameras, kept files included, and a failed
+  camera is named `<entry key>/<camera>`. A recipe is refused for the whole run when it
+  fits no camera of an entry, and a camera that it does not fit beside one that it fits
+  fails alone.
+- Existing variants keep their ids. One that lacks a camera of an entry it covers reads
+  `partial`, and running its recipe again, directly or in a pipeline, adds the cameras.
+  A camera that the recipe can never fit keeps the step `partial`, and `--allow-partial`
+  lets the steps after it run on what was written.
+- Fixed: the commit of a batched run that writes a row per camera (`predict-frames`,
+  and now `preprocess`) judges each camera of an entry that an attempt marked written
+  under the entry's own name. Before, it judged the entry as a whole, so a replaced
+  output of one camera could go unreported.
+
+### Media scale, crops and overlays
+
+- Changed: `scale-to-cm` and `hidra` with their scale unset read the scale of the camera
+  that the tracks were made from, also through another feature's output, where they
+  read the first camera's. Where the tracks name no one camera, every camera of the
+  entry must record one scale. An existing run over such tracks, on an entry whose
+  cameras record different scales, reads `complete-but-drifted`, and a rerun refuses the
+  entry. A camera that the tracks name and that the media index no longer lists is
+  refused.
+- Fixed: `egocentric-crop` and `interaction-crop-pipeline` run on an entry of several
+  cameras, on the video of the camera of their tracks. They failed on every such entry.
+- Changed: `overlay` and `play_video` draw on the camera of the tracks, and `camera` is
+  no longer required. A `camera` that differs from the tracks', and results that come
+  from another camera's tracks, are refused. `play_video` with a supplied overlay over
+  two camera variants takes `tracks_run_id`.
+- Changed: the crops, `overlay` and `play_video` refuse an entry of several cameras
+  whose tracks record no camera, as tables tracked before this change do, also with
+  `camera` given. Track the entry again with `camera` set and read those tracks.
+- Re-render with `overwrite` any overlay made earlier with an explicit `camera=` over
+  tracks that record no camera. It keeps its run id and is served from cache, and it may
+  show one camera's coordinates on another's video.
+
+### Inventory
+
+- Added: `DatasetInventory.untracked_cameras` and `cameras_unknown`, and the same fields
+  of `InventoryWire` (`CameraEntryWire`, `CamerasUnknownWire`): the cameras of
+  multi-camera entries that no tracker or `infer-*` row names, and the entries with such
+  rows of unknown camera. `ArtifactRecord.camera` and `ArtifactWire.camera` name the
+  camera of a tracks variant or tracker run. `mosaic inventory` prints a note for each
+  list, and `--json` holds both whole.
+- Changed: MCP `get_inventory` returns `InventoryPage`, which adds
+  `untracked_cameras_total` and `cameras_unknown_total` to `InventoryWire`. A listing
+  names 20 entries of each list, and a call with `ref` names none.
+- Fixed: a groups or sequences selector of `get_inventory` also covers the multi-camera
+  entries that have no tracks table, so a media variant that lacks a camera of one reads
+  `partial` under it.
+
+### Entries that share an entry key
+
+- Changed: of two indexed entries with one entry key, such as `(a, b__c)` and
+  `(a__b, c)`, the one that sorts first by group and sequence is read, whichever was
+  indexed earlier, by trackers, `infer-*`, `preprocess`, `extract-frames` and the
+  prerequisites plan. The other fails, also in a run scoped to it alone. The error says
+  to rename it.
+
+### Breaking changes to the Python API
+
+- Removed: `mosaic.core.pipeline.consumed_camera`, with `one_camera_per_entry`,
+  `consumed_cameras`, `first_cameras` and `ConsumedMedia`. `resolve_entry_media` and
+  `ResolvedEntryMedia` moved to `mosaic.core.pipeline.entry_cameras`, which also has
+  `camera_read`, `cameras_read`, `CamerasRead`, `CameraRequired`, `CameraAbsent` and
+  `CameraUnknown`.
+- Removed: the `RefusalCause` member `multi_camera_variant`.
+- Changed: `write_tracks_row`, `TracksRowDraft` (which `write_tracks_rows` takes),
+  `publish_tracks_table` and the tracker bridges (`bridge_npz_to_tracks`,
+  `bridge_analysis_h5_to_tracks`, `bridge_csv_to_tracks`,
+  `bridge_predictions_to_tracks`) require `camera`.
+- Changed: `preprocess_entry_failures` keys each failure by
+  `((group, sequence), camera)`, where it keyed by `(group, sequence)`. The camera is
+  `""` for an entry whose media does not resolve or whose entry key another entry owns.
+- Changed: `cell_entry` and `held_rows` (`core.pipeline.row_families`) require the row
+  family.
+- Changed: `EgocentricCrop.fit` names its parameter `inputs`, where it named it
+  `X_iter`.
+- Added optional parameters: `shared` of `Dataset.resolve_media_scope`, `camera`,
+  `scoped` and `shared` of `build_work_items`, `camera` and `scoped` of
+  `resolve_work_items`, `follow` of `upstream_runs` and `camera` of
+  `infer_variant_payload`. `UnresolvedEntry.error` can also be a `CameraRequired`,
+  `CameraAbsent` or `FileNotFoundError`, and `MANIFEST_PLACEHOLDER`
+  (`core.pipeline.run_commands`) is public.
+- Changed: `entry_media_scales` and `entry_media_scale_cells` take a mapping of each
+  entry to the camera to read, or `None` for every camera. `entry_cm_per_pixel` and
+  `FeatureBuild` require `tracks_cameras`.
+- Added: a feature may implement `set_tracks_cameras` (`SetsTracksCameras`) to receive
+  the camera of the tracks behind each entry, and `set_mixed_cameras` with it
+  (`ReadsEntryVideo`) when it places coordinates on video.
+
 ## Unreleased: parameter and feature texts say what the code does
 
 No run id, recipe hash, entry name, index column or golden line moves. No behavior
@@ -62,8 +191,8 @@ No run id, recipe hash, entry name, index column or golden line moves.
 
 - Added: `Declared(..., descriptive_name=...)` gives a parameter a label for a client
   that draws a form, published in the params schema as `x-mosaic-descriptive-name`. A
-  client without support for it shows the field's name. Shipped parameters do not have
-  labels yet.
+  client without support for it shows the field's name. Of the shipped parameters, only
+  `camera` of the trackers and the `infer-*` ops has a label so far.
 - Added: `Params.focus_parameters` lists the fields that a person sets first, published
   as `x-mosaic-focus-parameters`. A focus list is not yet set on any feature.
 - Changed: a feature definition that records a label is written at sidecar format

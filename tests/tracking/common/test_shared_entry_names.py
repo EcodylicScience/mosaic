@@ -1,11 +1,12 @@
-"""Two entries with one entry key: the entry indexed first is read, the other lost.
+"""Two entries with one entry key: the entry that sorts first is read, the other lost.
 
 ``(a, b__c)`` and ``(a__b, c)`` both key as ``a__b__c``, and so do a nameless entry
 whose file is ``b.mp4`` and the entry ``b``. A media write refuses the first pair
 today, and an index written before that refusal holds it. A run reads the entry
-that the index orders first and fails the other alone with an ``entry_error``.
-Which entry that is does not depend on the camera that the params name, on
-whether the run's scope names that entry, or on whether its media can be read.
+that sorts first by ``(group, sequence)`` and fails the other alone with an
+``entry_error``. Which entry that is does not depend on the camera that the params
+name, on whether the run's scope names that entry, or on whether its media can be
+read.
 """
 
 from __future__ import annotations
@@ -51,7 +52,7 @@ _ATTEMPT = "exec-shared-name"
 
 @dataclass(frozen=True)
 class _Pair:
-    """Clips of two entries with one key, the entry indexed first and the later."""
+    """Clips of two entries with one key, the entry that sorts first and the other."""
 
     clips: list[MediaClip]
     first: Entry
@@ -105,7 +106,7 @@ def _lost_line(pair: _Pair) -> str:
         key = "b"
     return (
         f"{pair.later!r} shares the output name {key} with {pair.first!r}, "
-        "which is indexed first"
+        "which sorts first by group and sequence"
     )
 
 

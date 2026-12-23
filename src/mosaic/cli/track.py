@@ -21,8 +21,9 @@ recorded params must not carry a path that is valid on exactly one machine.
 from __future__ import annotations
 
 import json
-from pathlib import Path
-from typing import Annotated
+from pathlib import Path, PurePath
+from types import UnionType
+from typing import Annotated, Literal, TypeAliasType, Union, get_args, get_origin
 
 import typer
 from pydantic import ValidationError
@@ -41,7 +42,7 @@ from mosaic.cli._render import render_kv
 from mosaic.core.scope import Scope
 from mosaic.core.strict_model import terse
 
-__all__ = ["track_command", "tracker_kinds"]
+__all__ = ["read_set_value", "track_command", "tracker_kinds"]
 
 
 def tracker_kinds() -> list[str]:
@@ -63,19 +64,55 @@ def tracker_kinds() -> list[str]:
     )
 
 
-def _read_value(raw: str) -> object:
-    """Read one ``--set key=value`` token.
+def read_set_value(raw: str, annotation: object) -> object:
+    """Read the value of one ``--set key=value`` token.
 
-    JSON first, so a number, a list, a mapping or a null can be given verbatim;
-    a bare word that is not valid JSON stays the string it looks like, because
-    quoting every string on a command line would be its own annoyance. Pydantic
-    validates the result against the field's declared type, so a value of the
-    wrong shape is refused by name rather than coerced here.
+    JSON first, so a number, a list, a mapping or a null can be given verbatim.
+    A bare word that is not valid JSON stays the string it looks like, because
+    quoting every string on a command line would be its own annoyance. A number
+    or a boolean also stays the text typed when the parameter takes a string and
+    no number, such as a camera serial. Pydantic validates the result against
+    the field's declared type, so a value of the wrong shape is refused by name.
+
+    Args:
+        raw: The text after the ``=``.
+        annotation: The type that the parameter's field declares.
     """
     try:
-        return json.loads(raw)
+        value = json.loads(raw)
     except json.JSONDecodeError:
         return raw
+    if not isinstance(value, int | float):
+        return value
+    taken = _scalar_types(annotation)
+    if str not in taken or taken & {int, float} or type(value) in taken:
+        return value
+    return raw
+
+
+def _scalar_types(annotation: object) -> set[type]:
+    """Return which of ``str``, ``int``, ``float`` and ``bool`` *annotation* takes.
+
+    A path takes a string. Any other type takes none of the four.
+    """
+    if isinstance(annotation, TypeAliasType):
+        return _scalar_types(annotation.__value__)
+    origin = get_origin(annotation)
+    members: tuple[object, ...] = get_args(annotation)
+    if origin is Annotated:
+        return _scalar_types(members[0])
+    if origin is Literal:
+        return {type(member) for member in members}
+    if origin in (Union, UnionType):
+        return {taken for member in members for taken in _scalar_types(member)}
+    if not isinstance(annotation, type):
+        return set()
+    if issubclass(annotation, PurePath):
+        return {str}
+    for scalar in (str, bool, int, float):
+        if issubclass(annotation, scalar):
+            return {scalar}
+    return set()
 
 
 def track_command(
@@ -95,7 +132,8 @@ def track_command(
             "--set",
             help=(
                 "A tracker parameter, as key=value (repeatable). Values are read "
-                "as JSON when they parse as JSON, else as a string. Run "
+                "as JSON when they parse as JSON, else as a string. A parameter "
+                "that takes a string and no number keeps the text typed. Run "
                 "'mosaic tracking describe <kind>' for the available keys."
             ),
         ),
@@ -162,6 +200,10 @@ def track_command(
 
     ds = load_dataset(manifest)
     fields = OPS[kind].Params.model_json_schema().get("properties", {})
+    declared = {
+        field.alias or name: field.annotation
+        for name, field in OPS[kind].Params.model_fields.items()
+    }
 
     # --groups and --sequences are a cross product, and a group named with no
     # sequence means every sequence in it, which only the media index can
@@ -190,7 +232,7 @@ def track_command(
         if key not in fields:
             available = ", ".join(sorted(fields))
             fail(f"{kind} has no parameter {key!r}. Available: {available}.")
-        params[key] = _read_value(value)
+        params[key] = read_set_value(value, declared.get(key))
 
     exec_id = execution_id or new_execution_id()
     token_ = CancelToken()

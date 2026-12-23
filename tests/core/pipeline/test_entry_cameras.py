@@ -231,7 +231,7 @@ class TestTheRefusalsTravel:
         assert {"camera_required", "camera_absent"} <= set(members)
 
 
-def test_the_entry_indexed_first_owns_an_entry_key() -> None:
+def test_the_entry_that_sorts_first_owns_an_entry_key() -> None:
     named = [
         (("a__b", "c"), "a__b__c"),
         (("a", "b__c"), "a__b__c"),
@@ -248,8 +248,8 @@ def test_a_shared_key_error_names_both_entries_and_the_remedy() -> None:
     assert isinstance(error, FileNotFoundError)
     assert str(error) == (
         "('a__b', 'c') shares the output name a__b__c with ('a', 'b__c'), which "
-        "is indexed first. Give ('a__b', 'c'), not the other entry, another name: "
-        "rename the media file or folder that names it, then index the media "
-        "again. For a declared media source, that is `mosaic scan`, after updating "
-        "its file list if it has one."
+        "sorts first by group and sequence. Give ('a__b', 'c'), not the other "
+        "entry, another name: rename the media file or folder that names it, then "
+        "index the media again. For a declared media source, that is "
+        "`mosaic scan`, after updating its file list if it has one."
     )

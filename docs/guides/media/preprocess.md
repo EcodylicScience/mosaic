@@ -1,9 +1,9 @@
 # Pre-process media for a tracker
 
-A `preprocess` run writes a media variant, one new video per entry, made from the
-original recording by a list of steps. A tracker or an inference op reads the variant
-when its `media` parameter names it. The tracks it produces are published in the
-original video's pixels and frame numbers. Everything downstream reads them as it
+A `preprocess` run writes a media variant, one new video for each camera of each entry,
+made from the original recording by a list of steps. A tracker or an inference op reads
+the variant when its `media` parameter names it. The tracks it produces are published in
+the original video's pixels and frame numbers. Everything downstream reads them as it
 reads tracks of the original.
 
 Reasons to pre-process:
@@ -59,23 +59,36 @@ A variant needs a list of steps and the entries to cover.
 The steps apply in order. Every coordinate and frame number is a pixel or a frame of
 the original video, whatever the step's position in the list. The `trim` above keeps
 original frames 900 to 54899 although it follows the crop. A crop must lie inside the
-frame, and its width and height must be even. A recipe that does not fit an entry is
-refused before any video is written. [Media steps](../../reference/media-steps.md)
-lists every step and its parameters.
+frame, and its width and height must be even. A recipe that fits no camera of an entry
+is refused before any video is written.
+[Media steps](../../reference/media-steps.md) lists every step and its parameters.
 
 `preprocess` refuses to run without a scope, because an unscoped run re-encodes every
 entry in the dataset. Name entries, or whole groups with `Scope(groups=["day1"])` or
 `--groups day1`.
 
-The run id names the recipe. Running the same recipe again reuses the entries already
+The run id names the recipe. Running the same recipe again reuses the cameras already
 written and still current, and encodes the rest. Changing a step, `codec`, `quality` or
 `fps` gives a new variant beside the old one, under `media/preprocess/<run_id>/`.
 Each run saves its recipe there as `recipe.json`, which `--params @<path>` reads
 back.
 
 A variant reads imgstore recordings and multi-clip entries directly. It needs no
-`export-store` or `export-joined` run first, and the tracker reads the one variant
-file.
+`export-store` or `export-joined` run first, and the tracker reads one variant file.
+
+### Several cameras
+
+An entry of several cameras gets one file for each, at `<entry key>/<camera>.mp4` under
+the variant's directory. The steps apply to each camera in its own pixels and frames,
+and the run's counts are of cameras, those it keeps included. A camera that the recipe
+does not fit beside one that it fits fails alone, as does a camera whose media cannot be
+read. The run names it `<entry key>/<camera>`, and the other cameras are written.
+
+A variant that lacks a camera reads `partial`, also one written before mosaic wrote
+every camera. Running its recipe again, directly or as a step of a recipe, adds the
+cameras that it lacks under the same run id. A camera that the recipe can never fit
+keeps the step `partial`, and `--allow-partial` (`allow_partial=True`) lets the steps
+after it run on what was written.
 
 ### Chaining a variant from another
 
@@ -127,7 +140,8 @@ Set `media` to the variant's run id on `trex`, `sleap`, `litpose`, `ultralytics`
     ```
 
 The variant is part of the tracker's run id. Two variants of one entry track as two
-runs. An entry that the variant does not cover fails with a message naming the
+runs. On an entry of several cameras, set `camera` too, such as `--set camera=left`.
+An entry whose camera the variant does not cover fails with a message naming the
 `preprocess` command that writes it, and the other entries run.
 
 ### In a recipe
@@ -249,7 +263,7 @@ Variants are AV1 by default. Every tool reads H.264, and
 [Installation](../../installation.md#video-codecs-each-tool-reads) lists the tools that
 read AV1. Make a variant for Lightning Pose with `"codec": "h264"`. Lightning Pose
 reads AV1 on no GPU. An H.264 variant may have no steps, `{"steps": [], "codec":
-"h264"}`, which copies every frame of the entry media into one H.264 file. An AV1
+"h264"}`, which copies every frame of each camera's media into one H.264 file. An AV1
 variant needs at least one step. Over AV1 media, `mosaic prerequisites --kind litpose`
 plans the variant and prints the `litpose` command with `media` set to it.
 

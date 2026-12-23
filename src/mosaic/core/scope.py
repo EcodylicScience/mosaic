@@ -320,9 +320,9 @@ def camera_grain_refusal(scope: Scope | None) -> str:
     The camera axis is modeled here. One op narrows on it (``export-store``,
     through :attr:`Scope.cameras`) and one produces per-camera output without
     narrowing (``extract-frames``). Every other op reduces a camera-addressed
-    entry to its ``(group, sequence)`` pair, and a grain accepted on a wire then
-    covers every camera of the entry under a selector that named one, reporting
-    success.
+    entry to its ``(group, sequence)`` pair, so a grain accepted on a wire would
+    be ignored, and the run would not narrow to the camera that the selector
+    named.
 
     The sentence is audience-neutral. A caller reaching it is a command line, a
     queue building an argv, or a control plane constructing a spec in Python,
@@ -348,6 +348,6 @@ def camera_grain_refusal(scope: Scope | None) -> str:
     return (
         f"This scope narrows to the {noun} {listed}, which a submitted run "
         f"cannot honor. Name the entry without a camera. Only export-store "
-        f"reads the camera axis, and every other op covers every camera of the "
-        f"entry and reports success."
+        f"reads the camera axis of a scope. A tracker or infer-* op takes its "
+        f"camera as a parameter."
     )

@@ -1074,15 +1074,16 @@ are in `graph/AGENTS.md`.
   was itself deleted and reindexed away leaves nothing to say which kind of row the
   entry had, so the records answer. A `params.json` goes only with its variant
   directory, after which the camera is unknown. A blank scale cell is a row that read
-  none, an explicit scale or a row that predates the column. `drifted_entries` compares only a non-blank cell, because a read
-  does not import the feature. A row that predates the column therefore gains its cell
-  only when `run_feature` or `mosaic run` is called on its feature directly: the
-  inventory, `plan_pipeline` and a recipe or `Pipeline` rerun read it as current and
-  serve it, so a later recalibration stays invisible to a run served only through a
-  recipe. The cell leads the row's part of a downstream `consumed_input_composition`
-  (`input_part`, `media_scale=<cell>;`), so a feature below such a run recomputes, and
-  reads drifted, once the run has recomputed an entry under another scale. A blank cell
-  adds nothing to the part (`tests/behavior/feature_library/test_scale_to_cm.py`).
+  none, an explicit scale or a row that predates the column. `drifted_entries` compares
+  only a non-blank cell, because a read does not import the feature. A row that predates
+  the column therefore gains its cell only when `run_feature` or `mosaic run` is called
+  on its feature directly: the inventory, `plan_pipeline` and a recipe or `Pipeline`
+  rerun read it as current and serve it, so a later recalibration stays invisible to a
+  run served only through a recipe. The cell leads the row's part of a downstream
+  `consumed_input_composition` (`input_part`, `media_scale=<cell>;`), so a feature below
+  such a run recomputes, and reads drifted, once the run has recomputed an entry under
+  another scale. A blank cell adds nothing to the part
+  (`tests/behavior/feature_library/test_scale_to_cm.py`).
 - A step that reads a fit records the fit's state in `consumed_model_state`. A fit
   writes `state_digest` into `fit_scope.json` right after `save_state`: a blake2b over
   the files that `save_state` created or changed. The run root is listed before and
@@ -1744,6 +1745,9 @@ are in `graph/AGENTS.md`.
 
 - `write_media_variant_row` is the one writer of `media/preprocess/index.csv` and
   `read_media_variant_index` the one reader (`preprocess_index.py`).
+- `preprocess` writes a file for every camera of an entry, under one claim of the entry
+  (`media_variant_work_root`), and counts cameras. `MediaVariantRow` keys on camera and
+  is judged per camera.
 - A variant owes every camera that the media index lists for an entry it has a row for,
   so one that lacks a camera reads `partial`. `_variant_record` (`inventory/media.py`)
   is the one place that decides it, and a plan measures its step against that target

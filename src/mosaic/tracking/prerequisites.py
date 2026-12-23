@@ -116,7 +116,7 @@ type RefusalCause = Literal[
 """Why the planned runs leave an entry unreadable. A closed set.
 
 - ``no_media``: the entry's media is not indexed, or another entry with the same
-  entry key is indexed first and takes its output name.
+  entry key sorts first and takes its output name.
 - ``needs_analysis_transcode``: its media requires an analysis transcode that has
   not run.
 - ``unresolved_media``: its media or a store's metadata cannot be read.
@@ -252,7 +252,7 @@ def plan_prerequisites(
     An entry that lacks the named camera is refused with ``camera_absent`` when
     *entries* names it, and left out of an unscoped plan. The run labels each
     camera of a nameless entry by the camera's first file's stem, and reads each
-    label as an entry. Of two entries with one entry key, the one indexed first
+    label as an entry. Of two entries with one entry key, the one that sorts first
     is read. ``preprocess`` and ``extract-frames`` are answered for every camera.
 
     An op that reads a media variant needs one ``preprocess`` run of the

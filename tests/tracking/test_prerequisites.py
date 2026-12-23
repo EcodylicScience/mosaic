@@ -875,7 +875,7 @@ def test_entries_of_one_key_are_reduced_as_a_tracker_reduces_them(
 ) -> None:
     """``(a, b__c)`` and ``(a__b, c)`` write one output.
 
-    The first indexed entry is therefore read.
+    The entry that sorts first is therefore read.
     """
     ds = make_dataset(tmp_path / "ds")
     write_media_index(
@@ -897,7 +897,7 @@ def test_entries_of_one_key_are_reduced_as_a_tracker_reduces_them(
 def test_a_nameless_entry_owns_the_name_that_its_file_gives_it(
     tmp_path: Path, entries: list[Entry] | None
 ) -> None:
-    """The nameless entry is indexed before ``b``, and its file is ``b.mp4``."""
+    """The nameless entry sorts before ``b``, and its file is ``b.mp4``."""
     ds = make_dataset(tmp_path / "ds")
     write_media_index(
         ds,

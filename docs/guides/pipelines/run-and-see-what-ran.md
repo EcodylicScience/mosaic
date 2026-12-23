@@ -93,9 +93,9 @@ ds.run_feature(
 ```
 
 A pipeline's scope names `(group, sequence)` entries. `plan_pipeline`, `submit_request`
-and `run_pipeline` refuse a `Scope` that names a camera, `(group, sequence, camera)`,
-because each step would cover every camera of the entry. Name the entry without the
-camera.
+and `run_pipeline` refuse a `Scope` that names a camera, `(group, sequence, camera)`.
+Name the entry without the camera, and name the camera that a tracker or `infer-*` step
+reads in the `camera` of its `params`.
 
 ### Keep the entries when the dataset grows
 

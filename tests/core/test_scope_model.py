@@ -124,9 +124,8 @@ class TestCameraGrain:
 class TestCameraGrainRefusal:
     """Refuse a camera-addressed selector at every wire, in one shared sentence.
 
-    Sixteen of seventeen ops leave a camera narrowing unread. A grain accepted
-    on a wire covers every camera of the entry under a selector that names one,
-    and it reports success.
+    Only export-store narrows on the camera of a scope. Every other op would
+    ignore a grain accepted on a wire.
     """
 
     def test_an_absent_selector_is_not_refused(self) -> None:
@@ -146,6 +145,10 @@ class TestCameraGrainRefusal:
         refusal = camera_grain_refusal(Scope(entries=[("A", "one", "cam0")]))
         assert "camera" in refusal
         assert "cam0" in refusal, "the refusal names what was asked for"
+        assert refusal.endswith(
+            "Only export-store reads the camera axis of a scope. A tracker or "
+            "infer-* op takes its camera as a parameter."
+        )
 
     def test_the_refusal_names_every_camera_in_order(self) -> None:
         refusal = camera_grain_refusal(

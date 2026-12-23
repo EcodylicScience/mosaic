@@ -11353,7 +11353,7 @@ class Dataset:
                 returned. The rest of the scope still resolves from the one
                 read.
             shared: When given, as a consumer that writes by entry key gives it,
-                an entry whose key an entry indexed before it owns
+                an entry whose key an entry that sorts before it owns
                 (:func:`~mosaic.core.pipeline.entry_cameras.entry_key_owners`) is
                 recorded here under its ``(group, sequence)`` pair, mapped to
                 the error that fails it, and its cameras are not returned.

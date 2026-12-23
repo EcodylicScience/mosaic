@@ -37,6 +37,10 @@ Raw tool output lands under `_tracking/<tool>/<run_id>/`, which is working space
 `mosaic sweep-tracking` reclaims it once a run is finished and past its retention
 window. The standardized tables land under `tracks/` and stay.
 
+On a sequence of several cameras, name the one to track with `--set camera=<name>`.
+Each camera is a run of its own, see
+[Several cameras](../../concepts/tracks.md#several-cameras).
+
 ## Tracking parameters
 
 Each tracker declares its own parameters, and `--set` takes any of them:
@@ -54,7 +58,8 @@ defaults, and the ops reference has all four —
 [trex](../../reference/ops.md#trex), [sleap](../../reference/ops.md#sleap),
 [litpose](../../reference/ops.md#litpose),
 [ultralytics](../../reference/ops.md#ultralytics). A `--set` value is read as JSON when
-it parses as JSON, so a list or a dictionary passes on one flag.
+it parses as JSON, so a list or a dictionary passes on one flag. A parameter that takes
+a string and no number, such as `camera`, keeps the text as typed.
 
 An `ultralytics` run tracks at the number in `imgsz`. Under the default `"auto"` it
 tracks at the size recorded with the mosaic training of a model named by its training
