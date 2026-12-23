@@ -8,6 +8,21 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: the keypoint-MoSeq environment installs on a Mac
+
+No run id, recipe hash, op version, entry name, index column or golden line moves.
+
+- Fixed: the keypoint-MoSeq environment installs on a Mac with Apple silicon and
+  macOS 13 or later. Build it there with `uv sync --python 3.12`. JAX's CUDA plugin is
+  limited to Linux, where the environment still includes it. A fit on Linux uses an
+  NVIDIA GPU only if CUDA 12 and cuDNN are installed on the machine, as before. A long
+  fit on the CPU takes days.
+- Fixed: on a Mac, a `kpms` fit no longer opens plot windows and waits until they are
+  closed.
+- Changed: the environment pins `keypoint-moseq` 0.6.8, the version it already locked,
+  and its lock includes the `pydantic` that the runner needs. An environment that is
+  already built keeps working if it has `pydantic` 2.5 or later.
+
 ## Unreleased: help cards on choosing a parameter's value
 
 No run id of a built-in step, recipe hash, entry name, index column or golden line
