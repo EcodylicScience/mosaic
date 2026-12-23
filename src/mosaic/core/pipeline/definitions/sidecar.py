@@ -285,9 +285,13 @@ class ParamRecord(_Record):
             override into such a field only. The rebuilt field therefore keeps the form.
         hash_excluded: Whether the field is marked ``HASH_EXCLUDE``.
         description: The ``Declared`` description, ``None`` without a ``Declared``.
+            A field restated without one has its base class's, as it has the
+            ``unit`` and the ``descriptive_name``.
         unit: The ``Declared`` unit.
-        unwired: The ``Declared`` reason the field reaches nothing.
-        keypoint: The ``Declared`` keypoint kind of the field's value.
+        unwired: The reason the field reaches nothing, from the field's own
+            ``Declared``.
+        keypoint: The keypoint kind of the field's value, from the field's own
+            ``Declared``.
         descriptive_name: The ``Declared`` label, set only when the field has one.
     """
 

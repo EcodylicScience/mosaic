@@ -126,8 +126,9 @@ class Declared:
         descriptive_name: The label a person reads in place of the field's
             name, published as ``x-mosaic-descriptive-name``: two to five
             words, sentence case, without the unit. Empty publishes no key. A
-            field re-declared without one has none. The label is published only
-            and does not reach the run identity.
+            field re-declared with a new ``Declared`` does not inherit the
+            label, and a field restated without a ``Declared`` does. The label
+            is published only and does not reach the run identity.
     """
 
     description: str
@@ -255,9 +256,10 @@ def has_fields(model: BaseModel | type[BaseModel], *names: str) -> bool:
 def own_declaration(info: FieldInfo) -> Declared | None:
     """The :class:`Declared` in a field's own ``Annotated``, if it carries one.
 
-    The one place the metadata is searched. Its two readers ask different
-    questions of the same answer: :func:`_declared_for` wants the declaration,
-    and the schema pass below wants only whether there is one.
+    The one place the metadata is searched. :func:`declared_for` reads it up a
+    model's bases, the schema pass of :class:`DeclaredModel` asks only whether
+    there is one, and a feature definition's record takes ``unwired`` and
+    ``keypoint`` from the field's own declaration alone.
     """
     for entry in info.metadata:
         if isinstance(entry, Declared):
@@ -265,7 +267,7 @@ def own_declaration(info: FieldInfo) -> Declared | None:
     return None
 
 
-def _declared_for(model: type[BaseModel], field: str) -> Declared | None:
+def declared_for(model: type[BaseModel], field: str) -> Declared | None:
     """The :class:`Declared` for *field*, from the nearest class holding one.
 
     A subclass that re-annotates an inherited field replaces that field's whole
@@ -357,7 +359,7 @@ class DeclaredModel(StrictModel):
         cls.__mosaic_prose__ = prose
         described: list[tuple[str, Declared]] = []
         for name in cls.model_fields:
-            declared = _declared_for(cls, name)
+            declared = declared_for(cls, name)
             if declared is not None and declared.description:
                 described.append((name, declared))
         if not described:
@@ -417,7 +419,7 @@ class DeclaredModel(StrictModel):
         for name, info in cls.model_fields.items():
             if own_declaration(info) is not None:
                 continue
-            declared = _declared_for(cls, name)
+            declared = declared_for(cls, name)
             if declared is None:
                 continue
             field_schema = properties.get(name)

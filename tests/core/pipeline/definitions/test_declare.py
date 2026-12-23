@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import types
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 from datetime import date
 from functools import partial
 from pathlib import Path
@@ -24,18 +25,27 @@ from pydantic import (
 )
 
 from mosaic.behavior.feature_library.heading import HeadingFeature
+from mosaic.behavior.feature_library.types import SamplingConfig
 from mosaic.core.json_value import JsonValue
 from mosaic.core.narrowing import is_str_mapping
-from mosaic.core.params import HASH_EXCLUDE, Declared, DeclaredModel, NestedParams
+from mosaic.core.params import (
+    HASH_EXCLUDE,
+    Declared,
+    DeclaredModel,
+    NestedParams,
+    own_declaration,
+)
 from mosaic.core.params import Params as ParamsBase
 import mosaic.core.pipeline.definitions.declare as declare_module
 import mosaic.core.pipeline.definitions.sidecar as sidecar_module
 from mosaic.core.pipeline.definitions.declare import declare_class
 from mosaic.core.pipeline.definitions.scope import declared_class
 from mosaic.core.pipeline.definitions.sidecar import (
+    Constraints,
     DefinitionSidecar,
     ListType,
     LiteralType,
+    ModelType,
     ParamRecord,
     ScalarType,
     ToolkitModelType,
@@ -62,7 +72,7 @@ from mosaic.core.pipeline.types.inputs import TrackInput
 from mosaic.core.pipeline.types.labels import GroundTruthLabelsSource, LabelsSource
 from mosaic.core.pipeline.types.results import DefinitionModel, Result
 from mosaic.optional_dependency import OptionalModule
-from tests.helpers import label_field
+from tests.helpers import label_field, redeclare_field
 
 NAME: Final = "demo"
 DIGEST: Final = "b" * 64
@@ -1286,6 +1296,103 @@ def test_a_label_inherited_from_a_toolkit_model_is_recorded_at_format_four(
 
     assert sidecar.format_version == 4
     assert record_of(sidecar, "front_idx").descriptive_name == "Front keypoint"
+
+
+class RestatedSampling(SamplingConfig):
+    smooth_win: int = 2
+
+
+class RestatedParams(HeadingFeature.Params):
+    front_idx: int = 3
+    held: RestatedSampling = RestatedSampling()
+
+
+def _nested_record(sidecar: DefinitionSidecar, name: str) -> ParamRecord:
+    node = record_of(sidecar, name).type
+    assert isinstance(node, ModelType)
+    (record,) = node.fields
+    return record
+
+
+def _toolkit_text(model: type[BaseModel], field: str) -> tuple[str, str]:
+    declared = own_declaration(model.model_fields[field])
+    assert declared is not None and declared.description
+    return declared.description, declared.unit
+
+
+def test_a_restated_inherited_field_records_the_inherited_text(tmp_path: Path) -> None:
+    sidecar = declare(feature(Params=RestatedParams))
+
+    assert sidecar.format_version == 1
+    front = record_of(sidecar, "front_idx")
+    nested = _nested_record(sidecar, "held")
+    assert (front.description, front.unit) == _toolkit_text(
+        HeadingFeature.Params, "front_idx"
+    )
+    assert (nested.description, nested.unit) == _toolkit_text(
+        SamplingConfig, "smooth_win"
+    )
+    assert nested.unit == "frames"
+    rebuilt = rebuild_params_model(read_back(sidecar, tmp_path), toolkit_model)
+    schema = rebuilt.model_json_schema()
+    assert schema["properties"]["front_idx"]["description"] == front.description
+    held = schema["$defs"]["RestatedSampling"]["properties"]["smooth_win"]
+    assert (held["description"], held["x-mosaic-unit"]) == (
+        nested.description,
+        "frames",
+    )
+
+
+def test_a_restated_inherited_field_records_no_inherited_checked_fact(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    redeclare_field(
+        monkeypatch,
+        HeadingFeature.Params,
+        "front_idx",
+        lambda declared: replace(declared, unwired="Nothing reads it."),
+    )
+
+    class Restated(HeadingFeature.Params):
+        front_idx: int = 3
+        held: RestatedSampling = RestatedSampling()
+
+    sidecar = declare(feature(Params=Restated))
+
+    front = record_of(sidecar, "front_idx")
+    nested = _nested_record(sidecar, "held")
+    assert (front.keypoint, front.unwired, front.hash_excluded) == (None, "", False)
+    assert front.constraints == Constraints()
+    assert nested.constraints == Constraints()
+    assert record_of(sidecar, "rear_idx").keypoint == "index"
+
+
+def test_a_restated_inherited_field_records_the_inherited_label(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    label_field(monkeypatch, HeadingFeature.Params, "front_idx", "Front keypoint")
+    label_field(monkeypatch, SamplingConfig, "smooth_win", LABEL)
+
+    sidecar = declare(feature(Params=RestatedParams))
+
+    assert sidecar.format_version == 4
+    assert record_of(sidecar, "front_idx").descriptive_name == "Front keypoint"
+    assert _nested_record(sidecar, "held").descriptive_name == LABEL
+
+
+class RedeclaredParams(HeadingFeature.Params):
+    front_idx: Annotated[int, Declared("The nose.")] = 3
+
+
+def test_a_redeclared_inherited_field_records_its_own_declaration_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    label_field(monkeypatch, HeadingFeature.Params, "front_idx", "Front keypoint")
+
+    front = record_of(declare(feature(Params=RedeclaredParams)), "front_idx")
+
+    assert (front.description, front.unit, front.keypoint) == ("The nose.", "", None)
+    assert "descriptive_name" not in front.model_fields_set
 
 
 @pytest.mark.parametrize(

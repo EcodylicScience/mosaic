@@ -304,6 +304,18 @@ keeps its version. No environment lock changes.
   Ultralytics changed. It upgrades nothing. `src/mosaic/tracking/external/README.md`
   gives the checklist for upgrading a lock.
 
+## Unreleased: a feature definition records the text of a field it restates
+
+No run id, recipe hash, entry name, index column or golden line moves.
+
+- Fixed: a feature definition that restates a field of a toolkit `Params` or config
+  model without a `Declared`, such as `front_idx: int = 3` over `heading`'s params,
+  records the inherited description, unit and descriptive name, which its sidecar,
+  `describe_step_types` and `mosaic features describe` lacked. A definition already
+  stored loads as before and keeps its sidecar, without that text.
+
+## Unreleased: a reworded description no longer refuses a stored feature definition
+
 ## Unreleased: reworded toolkit text no longer refuses a stored feature definition
 
 No run id, recipe hash, entry name, index column or golden line moves.

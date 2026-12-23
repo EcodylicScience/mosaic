@@ -55,6 +55,7 @@ from mosaic.core.params import (
     HashExclude,
     NestedParams,
     Params,
+    declared_for,
     own_declaration,
 )
 from mosaic.core.pipeline._utils import canonical_json, identity_ready
@@ -839,7 +840,7 @@ class _ParamsWalker:
         self._model_findings(model, base, path)
         records: list[ParamRecord] = []
         for name, info in model.model_fields.items():
-            record = self._record(name, info, _join(path, name))
+            record = self._record(model, name, info, _join(path, name))
             if record is not None:
                 records.append(record)
         return tuple(records)
@@ -892,7 +893,9 @@ class _ParamsWalker:
                     f"{own.__name__} overrides identity_dump",
                 )
 
-    def _record(self, name: str, info: FieldInfo, path: str) -> ParamRecord | None:
+    def _record(
+        self, model: type[BaseModel], name: str, info: FieldInfo, path: str
+    ) -> ParamRecord | None:
         found = len(self._findings.found)
         node = self._type(info.annotation, path)
         constraints = self._constraints(info, path)
@@ -916,7 +919,12 @@ class _ParamsWalker:
         encoded = self._encode(node, default, path)
         if len(self._findings.found) > found:
             return None
-        declared = own_declaration(info)
+        # The text is the nearest declaration's, as in the class's schema.
+        # ``unwired`` and ``keypoint`` are the field's own: the loader compares
+        # them with the stored record, and inheriting them would refuse a stored
+        # definition that restates a field without them.
+        text = declared_for(model, name)
+        own = own_declaration(info)
         metadata: list[object] = info.metadata
         record = ParamRecord(
             name=name,
@@ -925,16 +933,16 @@ class _ParamsWalker:
             default=encoded,
             default_factory=info.default_factory is not None,
             hash_excluded=any(isinstance(entry, HashExclude) for entry in metadata),
-            description=None if declared is None else declared.description,
-            unit="" if declared is None else declared.unit,
-            unwired="" if declared is None else declared.unwired,
-            keypoint=None if declared is None else declared.keypoint,
+            description=None if text is None else text.description,
+            unit="" if text is None else text.unit,
+            unwired="" if own is None else own.unwired,
+            keypoint=None if own is None else own.keypoint,
         )
         # A sidecar holds the fields that are set, so a field without a label
         # leaves ``descriptive_name`` unset and keeps the sidecar's bytes.
-        if declared is None or not declared.descriptive_name:
+        if text is None or not text.descriptive_name:
             return record
-        return record.model_copy(update={"descriptive_name": declared.descriptive_name})
+        return record.model_copy(update={"descriptive_name": text.descriptive_name})
 
     def _model_field_findings(self, info: FieldInfo, path: str) -> None:
         """Refuse a ``model`` field that is not the one admitted form."""

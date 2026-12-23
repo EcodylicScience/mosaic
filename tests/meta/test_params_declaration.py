@@ -1397,7 +1397,7 @@ def test_a_re_annotated_field_keeps_its_parents_declaration() -> None:
     ``Result`` tree, the wider denominator, twenty-six models lost at least one
     declaration this way.
 
-    :func:`mosaic.core.params._declared_for` reads the nearest class in the
+    :func:`mosaic.core.params.declared_for` reads the nearest class in the
     method resolution order that still holds one, and both consumers go through
     it: the property a client reads, and the section ``help()`` prints.
     """

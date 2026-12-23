@@ -148,6 +148,18 @@ INHERITING_SOURCE: Final = (
 )
 """``MINIMAL_SOURCE`` whose params inherit toolkit fields, at the top and nested."""
 
+RESTATING_SOURCE: Final = INHERITING_SOURCE.replace(
+    '''    """The sampling settings, as a model of this file."""\n''',
+    '''    """The sampling settings, as a model of this file."""\n\n'''
+    "    smooth_win: int = 2\n",
+    1,
+).replace(
+    "        scale: float = 1.0\n",
+    "        scale: float = 1.0\n        front_idx: int = 3\n",
+    1,
+)
+"""``INHERITING_SOURCE`` restating an inherited field, at the top and nested."""
+
 TAGGED_SOURCE: Final = (
     MINIMAL_SOURCE.replace(
         "from mosaic.core.params import Params as ParamsBase\n",
@@ -752,6 +764,24 @@ def test_a_changed_param_fact_beside_reworded_text_is_still_a_mismatch(
         _ = load_definition(_root(dataset), MINIMAL_NAME, _digest(INHERITING_SOURCE))
 
     assert caught.value.fields == ("params",)
+
+
+def test_a_restated_field_stored_without_its_inherited_text_loads(
+    tmp_path: Path,
+) -> None:
+    dataset = defined_dataset(tmp_path, {MINIMAL_NAME: RESTATING_SOURCE})
+    path = _version_file(dataset, MINIMAL_NAME, RESTATING_SOURCE, "json")
+    stored = JSON_OBJECT.validate_json(path.read_bytes())
+    for record in (_stored_record(stored, "front_idx"), _stored_nested_record(stored)):
+        assert record["description"]
+        assert record["keypoint"] is None
+        record["description"] = None
+        record["unit"] = ""
+    _store(path, stored)
+
+    cls = load_definition(_root(dataset), MINIMAL_NAME, _digest(RESTATING_SOURCE))
+
+    assert getattr(cls, "name") == f"def:{MINIMAL_NAME}"
 
 
 @pytest.mark.parametrize("nested", [False, True], ids=["top level", "nested"])
