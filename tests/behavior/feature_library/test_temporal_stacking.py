@@ -1,6 +1,7 @@
-"""`temporal-stack` must not lose or mix a pair's perspective, or stack a track id.
+"""`temporal-stack` stacks each pair perspective and each individual alone.
 
-Two defects, both silent, both reached only through the pair branch of `apply`.
+It also stacks no track id. The first tests guard against two defects of the pair
+branch of `apply`, neither of which raised.
 
 The first is what the output *carries*. `feature_columns` excludes `perspective`
 from the measurements, and the passthrough set was spelled inline as
@@ -17,6 +18,10 @@ frame in one block, and sorting by frame interleaved them. The Gaussian smoothin
 and the offset stack then read *across* the two perspectives, so a row's own value
 and both of its neighbours came from the wrong one. Nothing raised; the numbers
 were simply somebody else's.
+
+A table with an `id` has the same hazard. Its rows are the series of several
+individuals, ordered by individual or by frame, and an offset or a smoothing that
+reads the table as one block takes values from another individual.
 """
 
 from __future__ import annotations
@@ -110,6 +115,137 @@ def test_an_individual_frame_keeps_its_metadata() -> None:
 
     assert {"frame", "time", "id", "group", "sequence"} <= set(out.columns)
     assert len(out) == 5
+
+
+OFFSETS: dict[str, object] = {"half": 6, "skip": 3}
+SMOOTHING: dict[str, object] = {"half": 0, "sigma_stack": 2.0}
+POOLING: dict[str, object] = {
+    "use_temporal_stack": False,
+    "add_pool": True,
+    "pool_stats": ("mean", "std", "variance"),
+    "sigma_pool": 4.0,
+}
+PARTS = pytest.mark.parametrize(
+    "part",
+    [OFFSETS, SMOOTHING, POOLING],
+    ids=["offsets", "smoothing", "pooling"],
+)
+
+LENGTHS = (40, 25, 31)
+"""The rows of each individual of :func:`_individuals`."""
+
+
+def _individuals(count: int, order: list[str]) -> pd.DataFrame:
+    """*count* individuals of :data:`LENGTHS` rows, sorted by *order*.
+
+    Each starts five frames after the one before, and its values lie 1,000 above
+    those of the one before.
+    """
+    noise = np.random.default_rng(7)
+    parts: list[pd.DataFrame] = []
+    for individual, length in enumerate(LENGTHS[:count]):
+        frames = np.arange(length) + 5 * individual
+        parts.append(
+            pd.DataFrame(
+                {
+                    "frame": frames,
+                    "time": frames / 30.0,
+                    "id": individual,
+                    "group": "g",
+                    "sequence": "s",
+                    "feat_0": 1000.0 * individual + noise.normal(size=length),
+                    "feat_1": -1000.0 * individual + np.arange(length),
+                }
+            )
+        )
+    return pd.concat(parts).sort_values(order, ignore_index=True)
+
+
+@PARTS
+@pytest.mark.parametrize(
+    "order", [["id", "frame"], ["frame", "id"]], ids=["by-individual", "by-frame"]
+)
+@pytest.mark.parametrize("count", [2, 3])
+def test_each_individual_stacks_as_it_does_alone(
+    count: int, order: list[str], part: dict[str, object]
+) -> None:
+    df = _individuals(count, order)
+    feature = _feature(**part)
+
+    out = feature.apply(df)
+
+    identity = ["frame", "time", "id", "group", "sequence"]
+    pd.testing.assert_frame_equal(out[identity], df[identity])
+    for individual in range(count):
+        rows = df["id"] == individual
+        alone = feature.apply(df[rows].reset_index(drop=True))
+        pd.testing.assert_frame_equal(
+            out[rows].reset_index(drop=True), alone, check_exact=True
+        )
+
+
+@PARTS
+def test_an_individual_stacks_in_frame_order(part: dict[str, object]) -> None:
+    """Shuffled rows get the values of the sorted table, in the shuffled order."""
+    df = _individuals(2, ["id", "frame"])
+    shuffled = df.sample(frac=1.0, random_state=0)
+    feature = _feature(**part)
+
+    out = feature.apply(shuffled)
+
+    assert out.index.equals(shuffled.index)
+    pd.testing.assert_frame_equal(out.sort_index(), feature.apply(df), check_exact=True)
+
+
+@PARTS
+def test_a_row_without_an_id_is_kept_with_missing_values(
+    part: dict[str, object],
+) -> None:
+    """The row belongs to no individual, and no other row reads it."""
+    df = _individuals(2, ["frame", "id"]).astype({"id": "float64"})
+    unnamed = np.zeros(len(df), dtype=bool)
+    unnamed[[0, 20, 21, 50]] = True
+    df.loc[unnamed, "id"] = np.nan
+    feature = _feature(**part)
+
+    out = feature.apply(df)
+
+    stacked = [column for column in out.columns if column.startswith("feat_")]
+    assert len(out) == len(df)
+    assert out.loc[unnamed, stacked].isna().all(axis=None)
+    assert out["frame"].tolist() == df["frame"].tolist()
+    pd.testing.assert_frame_equal(
+        out[~unnamed].reset_index(drop=True),
+        feature.apply(df[~unnamed].reset_index(drop=True)),
+        check_exact=True,
+    )
+
+
+def test_a_table_whose_ids_are_all_missing_keeps_its_rows_and_columns() -> None:
+    df = _individuals(1, ["id", "frame"])
+    feature = _feature(add_pool=True, pool_stats=("mean", "std", "variance"))
+
+    out = feature.apply(df.assign(id=np.nan))
+
+    stacked = [column for column in out.columns if column.startswith("feat_")]
+    assert list(out.columns) == list(feature.apply(df).columns)
+    assert len(out) == len(df)
+    assert out[stacked].isna().all(axis=None)
+
+
+def test_a_table_without_an_id_is_one_series_in_row_order() -> None:
+    df = _individuals(1, ["id", "frame"])
+    nameless = df.drop(columns="id").sample(frac=1.0, random_state=0)
+    renumbered = nameless.assign(frame=np.arange(len(df)), id=0)
+    values = [
+        f"feat_{column}__t{offset:+03d}" for column in (0, 1) for offset in (-1, 1)
+    ]
+
+    out = _feature().apply(nameless)
+
+    pd.testing.assert_frame_equal(
+        out[values], _feature().apply(renumbered)[values], check_exact=True
+    )
 
 
 def test_a_neighbor_id_is_neither_stacked_nor_carried() -> None:
@@ -219,3 +355,15 @@ def test_a_stack_that_fits_the_memory_limit_runs(
     monkeypatch.setattr(helpers, "usable_memory_bytes", lambda: (2**40, 2**40))
 
     assert len(_feature().apply(df)) == len(df)
+
+
+def test_the_memory_check_counts_the_rows_of_every_individual(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The estimate is the size of the one output array of all individuals."""
+    df = _individuals(3, ["id", "frame"])
+    # Two columns at three offsets, 4 bytes each: 24 bytes for each of the 96 rows.
+    monkeypatch.setattr(helpers, "usable_memory_bytes", lambda: (2000, 2000))
+
+    with pytest.raises(MemoryError, match=r"stacking 2 columns over 96 rows"):
+        _ = _feature().apply(df)

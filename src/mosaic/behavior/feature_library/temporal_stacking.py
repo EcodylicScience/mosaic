@@ -1,7 +1,7 @@
 """Temporal stacking feature.
 
-Builds temporal context windows over per-sequence feature data by stacking
-Gaussian-smoothed frames at time offsets and optional pooled statistics.
+Builds temporal context windows over the series of each individual or pair by
+stacking Gaussian-smoothed frames at time offsets and optional pooled statistics.
 """
 
 from __future__ import annotations
@@ -33,6 +33,7 @@ from mosaic.core.pipeline.types import (
     InputStream,
     NNResult,
     Result,
+    resolve_order_col,
 )
 from mosaic.core.pipeline.feature_levels import EmitsLevel
 from mosaic.core.params import Declared, Params
@@ -42,6 +43,7 @@ from .helpers import (
     check_memory_headroom,
     chosen_payload_columns,
     gaussian_radius,
+    iter_series_positions,
     meta_columns,
 )
 from ._pair_filter_descriptions import PAIR_FILTER_DESCRIPTION
@@ -50,22 +52,37 @@ from .types import PAYLOAD_COLUMNS_DESCRIPTION, PayloadColumnNames
 
 # --- Computation helpers ---
 
+_POOL_SUFFIXES = {"mean": "pool_mean", "variance": "pool_var", "std": "pool_std"}
+"""The column suffix of each pooled statistic, in the order of the output columns."""
 
-def _estimate_output_bytes(
-    num_rows: int,
-    num_input_cols: int,
-    num_offsets: int,
-    num_pool_stats: int,
-) -> int:
-    """Estimate output matrix size in bytes (float32)."""
-    stacked_cols = num_input_cols * num_offsets
-    pool_cols = num_input_cols * num_pool_stats
-    return num_rows * (stacked_cols + pool_cols) * 4
+
+def _offsets(half: int, skip: int) -> range:
+    """The time offsets of the stack, in frames."""
+    return range(-half, half + 1, skip)
+
+
+def _stacked_names(
+    params: TemporalStackingFeature.Params, base_names: list[str]
+) -> list[str]:
+    """The output columns of :func:`_temporal_stack` over *base_names*, in order."""
+    names = (
+        [
+            f"{name}__t{offset:+03d}"
+            for offset in _offsets(params.half, params.skip)
+            for name in base_names
+        ]
+        if params.use_temporal_stack
+        else list(base_names)
+    )
+    if params.add_pool:
+        for stat, suffix in _POOL_SUFFIXES.items():
+            if stat in params.pool_stats:
+                names.extend(f"{name}__{suffix}" for name in base_names)
+    return names
 
 
 def _temporal_stack(
     base: np.ndarray,
-    base_names: list[str],
     half: int,
     skip: int,
     sigma_stack: float,
@@ -75,38 +92,18 @@ def _temporal_stack(
     sigma_pool: float,
     rate: float | None,
     win_sec: float,
-) -> tuple[np.ndarray, list[str]]:
-    """Compute temporal stacking and pooled stats on a feature matrix.
+) -> np.ndarray:
+    """Compute temporal stacking and pooled stats on the rows of one series.
 
     Args:
-        base: Input feature matrix, shape (T, D).
-        base_names: Column names for each of the D features.
+        base: Input feature matrix, shape (T, D), its rows in time order.
 
     Returns:
-        A tuple ``(result, result_names)``. ``result`` is a float32 array of shape
-        (T, D_out), and ``result_names`` is a list of its D_out column names.
+        A float32 array of shape (T, D_out), whose columns
+        :func:`_stacked_names` names.
     """
-    num_rows, num_cols = base.shape
-    offsets = list(range(-half, half + 1, skip))
-
-    # Memory check
-    num_pool = (
-        sum(1 for s in pool_stats if s in ("mean", "std", "variance"))
-        if add_pool
-        else 0
-    )
-    estimated = _estimate_output_bytes(
-        num_rows, num_cols, len(offsets) if use_stack else 1, num_pool
-    )
-    check_memory_headroom(
-        estimated,
-        "temporal-stack",
-        f"stacking {num_cols} columns over {num_rows:,} rows",
-        "Narrow the input, or lower half or pool_stats.",
-    )
-
+    offsets = _offsets(half, skip)
     parts: list[np.ndarray] = []
-    names: list[str] = []
 
     # Temporal stack: smoothed copies at each time offset
     if use_stack:
@@ -117,41 +114,26 @@ def _temporal_stack(
             )
         if half > 0:
             padded = np.pad(smoothed, ((half, half), (0, 0)), mode="edge")
-            idx = np.arange(num_rows) + half
+            idx = np.arange(len(base)) + half
             stack = np.concatenate([padded[idx + off] for off in offsets], axis=1)
         else:
             stack = np.tile(smoothed, (1, len(offsets)))
         parts.append(stack)
-        for off in offsets:
-            names.extend([f"{name}__t{off:+03d}" for name in base_names])
     else:
         parts.append(base)
-        names.extend(base_names)
 
     # Pooled statistics
     if add_pool and pool_stats:
         if rate is None:
             raise ValueError("pooled statistics need the frame rate of the table")
-        pool_parts, pool_names = _pooled_stats(
-            base,
-            base_names,
-            pool_stats,
-            sigma_pool,
-            rate,
-            win_sec,
-        )
-        parts.extend(pool_parts)
-        names.extend(pool_names)
+        parts.extend(_pooled_stats(base, pool_stats, sigma_pool, rate, win_sec))
 
-    result = np.concatenate(parts, axis=1).astype(np.float32, copy=False)
-    return result, names
+    return np.concatenate(parts, axis=1).astype(np.float32, copy=False)
 
 
 def _pools(params: TemporalStackingFeature.Params) -> bool:
     """Whether the params ask for a pooled statistic that ``apply`` computes."""
-    return params.add_pool and any(
-        stat in ("mean", "std", "variance") for stat in params.pool_stats
-    )
+    return params.add_pool and any(stat in _POOL_SUFFIXES for stat in params.pool_stats)
 
 
 def _pool_window(sigma: float, fps: float, win_sec: float) -> tuple[float, float]:
@@ -165,15 +147,15 @@ def _pool_window(sigma: float, fps: float, win_sec: float) -> tuple[float, float
 
 def _pooled_stats(
     base: np.ndarray,
-    base_names: list[str],
     stats: tuple[str, ...],
     sigma: float,
     fps: float,
     win_sec: float,
-) -> tuple[list[np.ndarray], list[str]]:
-    """Compute pooled statistics over a sliding Gaussian window."""
-    if not stats:
-        return [], []
+) -> list[np.ndarray]:
+    """Compute pooled statistics over a sliding Gaussian window.
+
+    The statistics come in the order of :data:`_POOL_SUFFIXES`.
+    """
     sigma, truncate = _pool_window(sigma, fps, win_sec)
     mean_vals = gaussian_filter1d(
         base,
@@ -183,10 +165,8 @@ def _pooled_stats(
         truncate=truncate,
     )
     outputs: list[np.ndarray] = []
-    names: list[str] = []
     if "mean" in stats:
         outputs.append(mean_vals)
-        names.extend([f"{name}__pool_mean" for name in base_names])
     if "std" in stats or "variance" in stats:
         second = gaussian_filter1d(
             base**2,
@@ -198,11 +178,9 @@ def _pooled_stats(
         var = np.clip(second - mean_vals**2, 0.0, None)
         if "variance" in stats:
             outputs.append(var)
-            names.extend([f"{name}__pool_var" for name in base_names])
         if "std" in stats:
             outputs.append(np.sqrt(var))
-            names.extend([f"{name}__pool_std" for name in base_names])
-    return outputs, names
+    return outputs
 
 
 # --- Feature class ---
@@ -252,7 +230,12 @@ _WIN_SEC_DESCRIPTION = "The width of the pooling window."
 @final
 @register_feature
 class TemporalStackingFeature:
-    """Build temporal context windows over per-sequence feature data.
+    """Build temporal context windows over the series of each individual or pair.
+
+    The rows of one individual, or of one perspective of a pair, are stacked in
+    frame order without reading another's. A table with neither is one series in
+    the order of its rows. The rows of a table of individuals keep their order, and
+    a row with a missing ``id`` keeps its place with every output value missing.
 
     Field documentation is on
     :class:`~mosaic.behavior.feature_library.temporal_stacking.TemporalStackingFeature.Params`.
@@ -264,7 +247,8 @@ class TemporalStackingFeature:
     # stacked nor carried (``BOOKKEEPING_COLS``).
     # 0.7: ``label_id``, ``chunk_id`` and ``interaction_id``, label and counter
     # columns, are neither stacked nor carried (``BOOKKEEPING_COLS``).
-    version = "0.7"
+    # 0.8: each individual of a table with ``id`` is stacked alone.
+    version = "0.8"
     parallelizable = True
     scope_dependent = False
     relates: RelatesLevel = "arena-aware"
@@ -274,7 +258,8 @@ class TemporalStackingFeature:
     follows_ids: bool = True
     track_spaces: ClassVar[frozenset[TrackSpace]] = frozenset(TRACK_SPACES)
     # ``apply`` also sorts a pair input, one with ``id1`` and ``id2``, by
-    # ``frame``. A requirement cannot depend on the input's other columns.
+    # ``frame``, and each individual of an input with ``id`` by ``frame`` or
+    # ``time``. A requirement cannot depend on the input's other columns.
     # ``apply`` refuses each named column that the input lacks.
     requires: ClassVar[tuple[Requirement, ...]] = (
         Payload(),
@@ -423,11 +408,20 @@ class TemporalStackingFeature:
         cols: list[str],
         rate: float | None,
     ) -> pd.DataFrame:
-        meta = meta_columns(df)
+        """Stack each individual of *df* alone, or all of its rows without an ``id``."""
+        names = _stacked_names(self.params, cols)
+        # The output array covers every individual.
+        self._check_headroom(len(df), cols, names)
         base = df[cols].to_numpy(dtype=np.float32)
-        stacked, stacked_names = self._stack(base, cols, rate)
-        result = pd.DataFrame(stacked, columns=stacked_names, index=df.index)
-        for col in meta:
+        if "id" in df.columns:
+            # A row with a missing id is in no series, and stays NaN.
+            stacked = np.full((len(df), len(names)), np.nan, dtype=np.float32)
+            for positions in iter_series_positions(df, resolve_order_col(df)):
+                stacked[positions] = self._stack(base[positions], rate)
+        else:
+            stacked = self._stack(base, rate)
+        result = pd.DataFrame(stacked, columns=names, index=df.index)
+        for col in meta_columns(df):
             result[col] = df[col].values
         return result
 
@@ -438,12 +432,14 @@ class TemporalStackingFeature:
         rate: float | None,
     ) -> pd.DataFrame:
         meta = meta_columns(df)
+        names = _stacked_names(self.params, cols)
         parts: list[pd.DataFrame] = []
         for _, sub in df.groupby(self._pair_keys(df), sort=False):
             sub = sub.sort_values("frame").reset_index(drop=True)
+            self._check_headroom(len(sub), cols, names)
             base = sub[cols].to_numpy(dtype=np.float32)
-            stacked, stacked_names = self._stack(base, cols, rate)
-            part = pd.DataFrame(stacked, columns=stacked_names, index=sub.index)
+            stacked = self._stack(base, rate)
+            part = pd.DataFrame(stacked, columns=names, index=sub.index)
             for col in meta:
                 part[col] = sub[col].values
             parts.append(part)
@@ -466,16 +462,19 @@ class TemporalStackingFeature:
             keys.append("perspective")
         return keys
 
-    def _stack(
-        self,
-        base: np.ndarray,
-        base_names: list[str],
-        rate: float | None,
-    ) -> tuple[np.ndarray, list[str]]:
+    def _check_headroom(self, num_rows: int, cols: list[str], names: list[str]) -> None:
+        """Refuse to stack *cols* over *num_rows* rows where *names* do not fit in memory."""
+        check_memory_headroom(
+            num_rows * len(names) * np.dtype(np.float32).itemsize,
+            self.name,
+            f"stacking {len(cols)} columns over {num_rows:,} rows",
+            "Narrow the input, or lower half or pool_stats.",
+        )
+
+    def _stack(self, base: np.ndarray, rate: float | None) -> np.ndarray:
         params = self.params
         return _temporal_stack(
             base,
-            base_names,
             half=params.half,
             skip=params.skip,
             sigma_stack=params.sigma_stack,

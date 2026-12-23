@@ -26,6 +26,7 @@ from typing import Annotated, ClassVar, final
 import numpy as np
 import pandas as pd
 
+from mosaic.core.individuals import iter_series
 from mosaic.core.pipeline.types import (
     DependencyLookup,
     Inputs,
@@ -141,25 +142,13 @@ class MyPerSequenceFeature:
         """
         Compute features for a single (group, sequence).
 
-        For pair-aware inputs the df may contain multiple (id1, id2) pairs;
-        process each pair independently to avoid mixing contexts.
+        The df may contain several individuals, or several (id1, id2) pairs.
+        Process each one alone. A window then reads the rows of one animal.
         """
         if df.empty:
             return pd.DataFrame()
 
         order_col = resolve_order_col(df)
-
-        # Detect pair structure
-        has_pairs = "id1" in df.columns and "id2" in df.columns
-        if has_pairs:
-            # A pair's two perspectives are two separate time series that happen to
-            # share a pair id, so `perspective` is part of the key. Grouping without
-            # it interleaves them and every window reads across the two.
-            group_keys = ["id1", "id2"]
-            if "perspective" in df.columns:
-                group_keys.append("perspective")
-        else:
-            group_keys = None
 
         # Select numeric input columns. `feature_columns` is the one answer to
         # "which columns are measurements" -- spelling a set here is how a copy of
@@ -168,25 +157,22 @@ class MyPerSequenceFeature:
         if not numeric_cols:
             return pd.DataFrame()
 
-        # Process per-pair (or whole df if no pairs)
-        if group_keys:
-            blocks: list[pd.DataFrame] = []
-            for _group_vals, g in df.groupby(group_keys, sort=False):
-                block_out = self._process_block(g, numeric_cols, order_col)
-                if len(block_out):
-                    blocks.append(block_out)
-            return pd.concat(blocks, ignore_index=True) if blocks else pd.DataFrame()
-        else:
-            return self._process_block(df, numeric_cols, order_col)
+        # `iter_series` splits the rows by `id`, or by `id1`, `id2` and
+        # `perspective`, since a pair's two perspectives are two time series. A
+        # table with neither is one series. Each comes sorted by `order_col`, and
+        # a row whose id is missing is in none.
+        blocks = [
+            self._process_block(rows, numeric_cols)
+            for _, rows in iter_series(df, order_col)
+        ]
+        return pd.concat(blocks, ignore_index=True) if blocks else pd.DataFrame()
 
     def _process_block(
         self,
         df: pd.DataFrame,
         numeric_cols: list[str],
-        order_col: str,
     ) -> pd.DataFrame:
-        """Process a single block (one pair-perspective or one sequence)."""
-        df = df.sort_values(order_col).reset_index(drop=True)
+        """Process the rows of one individual or one pair-perspective, in time order."""
         X = df[numeric_cols].to_numpy(dtype=np.float32, copy=False)
 
         # --- YOUR LOGIC HERE ---
@@ -200,7 +186,7 @@ class MyPerSequenceFeature:
         if T_out != len(df):
             base = df.iloc[-T_out:].reset_index(drop=True)
         else:
-            base = df.reset_index(drop=True)
+            base = df
 
         # Build output DataFrame
         out_cols = [f"myfeat_{i}" for i in range(features.shape[1])]

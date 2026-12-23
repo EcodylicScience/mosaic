@@ -8,6 +8,42 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: `temporal-stack` stacks each individual of an entry alone
+
+`temporal-stack` changes version, which moves its run ids. In the run-id goldens only its
+two lines move, by their version segment. No other feature's version, recipe hash, entry
+name, index column or golden line moves.
+
+- Fixed: `temporal-stack` stacked an entry of several individuals as one block. The
+  offsets, the `sigma_stack` smoothing and the pooled statistics of a row read rows of
+  other individuals, without a warning. Each individual of a table with `id` is now
+  stacked alone, in frame order, and the rows keep the order of the input.
+- Wrong values: every stored run of `temporal-stack` 0.7 or older over entries with two
+  or more individuals and no `id1` and `id2`, unless it set neither an offset, nor
+  smoothing, nor a pooled statistic (the defaults set all three). In a table sorted by
+  individual, the rows near the ends of an individual's track are wrong. In a table
+  sorted by frame, as `nearest-neighbor`, `body-length` and `ffgroups` write it, nearly
+  every row is. After `speed-angvel`, whose first row per individual is empty, some of
+  those values are missing instead of mixed. The templates, scalers, clusters and
+  classifiers fitted on such a run are affected too.
+- Right values: a run over pair tables, over entries of one individual in frame order, or
+  over a table without `id`. The new version gives the same values.
+- Changed: a row with a missing `id` stays in the output, and each of its stacked and
+  pooled columns is missing. It was stacked with the rows beside it.
+- Refused: a table with `id` and neither a `frame` nor a `time` column. The step needs one
+  of them to order an individual's rows.
+- Version bump: `temporal-stack` 0.8.
+- One-time recompute: every `temporal-stack` run moves to a new run id and recomputes
+  once, runs with right values included, and so do the features downstream of it. The
+  old runs stay on disk under their run ids. A step that names an old run by its run id
+  keeps reading it. Point such a step at the new run.
+- Fixed: `feature_template__per_sequence.py` computed a table of several individuals as
+  one block. It now splits its input with `iter_series`. A feature or a `def:` definition
+  copied from it can have the fault: check that its `apply` splits the rows by `id`, and
+  bump its `version` with the correction.
+- Added: a conformance test compares each individual's rows with the rows that a feature
+  gives it alone, for the features that treat each individual on its own.
+
 ## Unreleased: the keypoint-MoSeq environment installs on a Mac
 
 No run id, recipe hash, op version, entry name, index column or golden line moves.

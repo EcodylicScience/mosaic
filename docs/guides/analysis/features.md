@@ -79,9 +79,9 @@ window covers it, so fill gaps first with `movement-filter-interpolate`. It need
 `fps`, and a `polyorder` or `savgol_mode` off its default, none of which it reads. The
 step still needs `movement` installed, though it computes without importing it.
 
-**Whatever came in.** `temporal-stack` (gives a frame its context window) and the
-global fitters below key their output the way their input was keyed, so they sit at
-whichever level you feed them.
+**Whatever came in.** `temporal-stack` (gives a frame its context window, each
+individual or pair stacked alone) and the global fitters below key their output the way
+their input was keyed. Their level is the level you feed them.
 
 **Pair.** One row per ordered pair per frame: the `pair-*` family — `pair-position`,
 `pair-egocentric`, `pair-keypoints` (each partner keypoint's position and velocity in

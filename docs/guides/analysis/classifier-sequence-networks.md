@@ -18,9 +18,11 @@ stacked_result = ds.run_feature(TemporalStackingFeature(
 ))
 ```
 
-`half=2, skip=1` gives each frame the two before and the two after. Feed
-`stacked_result` to `ExtractLabeledTemplates` and to the classifier in place of the raw
-features.
+`half=2, skip=1` gives each frame the two before and the two after. Each individual is
+stacked alone, and so is each perspective of a pair: the offsets, the smoothing and the
+pooled statistics of a row read the rows of its individual. A row with a missing `id`
+stays in the table with missing values. Feed `stacked_result` to
+`ExtractLabeledTemplates` and to the classifier in place of the raw features.
 
 `individual-wavelet` gives each individual a spectral context instead: the log power of
 the columns `cols` names at `n_freq` frequencies from `f_min` to `f_max`. Wavelets of

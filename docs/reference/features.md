@@ -759,9 +759,9 @@ Speed; angular velocity only with an ANGLE column (add one with derive-columns).
 
 ### `temporal-stack`
 
-Version `0.7` &middot; `mosaic.behavior.feature_library.temporal_stacking.TemporalStackingFeature` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
+Version `0.8` &middot; `mosaic.behavior.feature_library.temporal_stacking.TemporalStackingFeature` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
-Build temporal context windows over per-sequence feature data.
+Build temporal context windows over the series of each individual or pair.
 
 | Parameter | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- |

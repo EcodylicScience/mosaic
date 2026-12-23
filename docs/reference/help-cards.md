@@ -318,7 +318,7 @@ Basis: a starting point to check, not a published recommendation.
 
 **How to check.** Compare the classifier's score on held-out recordings with a shorter and a longer window. Look especially at when short behaviors start and end.
 
-**Common mistake.** Stacking several animals that share one table. Mosaic does not separate them for you: unless the table describes pairs, with id1 and id2, one animal's values enter another's window. Also, if half is not a multiple of skip, the frame's own value is left out.
+**Common mistake.** Choosing a half that is not a multiple of skip. The frame's own value is then left out.
 
 **Sources.** None.
 

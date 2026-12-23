@@ -24,6 +24,9 @@ process-capable feature therefore also runs over a second entry,
 applied the first entry must give the second the output that a fresh instance,
 loaded from the same state, gives it.
 
+A feature that treats each individual on its own writes the same rows of an individual
+with and without the others of the entry.
+
 Every registered feature declares both halves. A feature registered outside
 mosaic may declare neither, and validation then reports its steps as unchecked.
 """
@@ -1089,6 +1092,78 @@ def test_one_instance_applies_two_entries_as_fresh_instances_do(
 
     pd.testing.assert_frame_equal(ran.outputs[SECOND_SEQUENCE], expected)
     pd.testing.assert_frame_equal(worker.apply(ran.merged[SECOND_SEQUENCE]), expected)
+
+
+PAIRS_ONLY_BY_INPUT = frozenset({"temporal-stack"})
+"""Features that relate individuals only in the pairs of their input.
+
+Each declares ``arena-aware`` for that input, and reads a table of individuals one
+individual at a time.
+"""
+
+WITHOUT_INDIVIDUAL_ROWS = frozenset(
+    {"extract-labeled-templates", "extract-templates", "overlay"}
+)
+"""Features that declare rows of individuals and write an entry output without ``id``.
+
+The template steps write their sample beside the entries, and ``overlay`` a video.
+"""
+
+SELECTS_AMONG_INDIVIDUALS = frozenset({"track-subsample"})
+"""Features that keep a set number of an entry's rows, with their values unchanged.
+
+An individual keeps fewer rows beside others. The tables here have fewer rows than the
+default number, and a comparison of them would pass without a selection.
+"""
+
+
+def _reads_individuals_alone(cls: type) -> bool:
+    """Whether *cls* declares rows of individuals that depend on no other individual."""
+    alone = getattr(cls, "relates", None) == "none" or _slug(cls) in PAIRS_ONLY_BY_INPUT
+    return alone and getattr(cls, "emits", None) in ("individual", "as-input")
+
+
+READS_INDIVIDUALS_ALONE = [
+    _slug(cls)
+    for cls in FEATURE_CLASSES
+    if _reads_individuals_alone(cls)
+    and _slug(cls) not in WITHOUT_INDIVIDUAL_ROWS | SELECTS_AMONG_INDIVIDUALS
+]
+
+
+@pytest.mark.parametrize("order", [["frame", "id"], ["id", "frame"]], ids="-".join)
+@pytest.mark.parametrize("slug", READS_INDIVIDUALS_ALONE)
+def test_the_other_individuals_of_an_entry_do_not_change_an_individuals_rows(
+    slug: str, order: list[str], tmp_path: Path
+) -> None:
+    """The feature keeps its fit, and applies to the entry and to each individual."""
+    _skip_unless_runnable(slug)
+    ran = _run(_chain(slug), tmp_path, slug)[slug]
+    together = ran.merged[SEQUENCE].sort_values(order, ignore_index=True)
+
+    def rows_of(individual: object, table: pd.DataFrame) -> pd.DataFrame:
+        rows = ran.feature.apply(table)
+        own = rows[rows["id"] == individual]
+        assert not own.empty, f"{slug} writes no row of individual {individual}"
+        # A summary has a row per state or event in place of a frame.
+        if "frame" in own.columns:
+            own = own.sort_values("frame")
+        return own.reset_index(drop=True)
+
+    for individual, alone in together.groupby("id"):
+        pd.testing.assert_frame_equal(
+            rows_of(individual, together),
+            rows_of(individual, alone.reset_index(drop=True)),
+        )
+
+
+@pytest.mark.parametrize("slug", sorted(WITHOUT_INDIVIDUAL_ROWS))
+def test_a_feature_without_individual_rows_writes_no_id(
+    slug: str, tmp_path: Path
+) -> None:
+    ran = _run(_chain(slug), tmp_path, slug)[slug]
+
+    assert "id" not in ran.outputs[SEQUENCE].columns
 
 
 def _class_name(slug: str) -> str:
