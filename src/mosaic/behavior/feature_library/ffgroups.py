@@ -191,8 +191,8 @@ def _get_events_info(
 
 
 _DISTANCE_CUTOFF_DESCRIPTION = (
-    "The pairwise distance below which two individuals are linked. A "
-    "group is a connected component of those links."
+    "The pairwise distance, in position units, below which two individuals are "
+    "linked. A group is a connected component of those links."
 )
 
 _WINDOW_SIZE_DESCRIPTION = (
@@ -259,9 +259,9 @@ class FFGroups:
         pass
 
     class Params(Params):
-        distance_cutoff: Annotated[
-            float, Declared(_DISTANCE_CUTOFF_DESCRIPTION, unit="px")
-        ] = Field(default=50.0, gt=0)
+        distance_cutoff: Annotated[float, Declared(_DISTANCE_CUTOFF_DESCRIPTION)] = (
+            Field(default=50.0, gt=0)
+        )
         window_size: Annotated[
             int, Declared(_WINDOW_SIZE_DESCRIPTION, unit="frames")
         ] = Field(default=5, ge=1)

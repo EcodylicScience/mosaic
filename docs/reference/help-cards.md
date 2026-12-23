@@ -159,7 +159,7 @@ Basis: a starting point to check, not a published recommendation.
 
 ## `ffgroups.distance_cutoff`
 
-- `ffgroups.distance_cutoff`: px, default `50.0`
+- `ffgroups.distance_cutoff`: default `50.0`
 
 **What it does.** Two animals closer than this are linked, and everyone joined by a chain of links is one group. Two animals in one group can therefore be much farther apart than the cutoff. The distance is first averaged over a few frames (window_size, 5 by default), so a very brief approach may not count.
 

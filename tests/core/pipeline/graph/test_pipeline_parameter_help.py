@@ -146,6 +146,19 @@ def test_the_unit_and_default_are_the_schemas() -> None:
     assert not parameter.required
 
 
+def test_the_grouping_distance_is_in_the_unit_of_the_tracks() -> None:
+    (card,) = read_help_cards("ffgroups.distance_cutoff").cards
+    schema = describe_step_type("ffgroups").params_schema
+    assert schema is not None
+    properties = schema["properties"]
+    assert isinstance(properties, dict)
+    declared = properties["distance_cutoff"]
+    assert isinstance(declared, dict)
+
+    assert [p.unit for p in card.parameters] == [""]
+    assert "in position units" in str(declared["description"])
+
+
 def test_a_parameter_that_must_be_set_is_marked_required() -> None:
     (card,) = read_help_cards("extract-templates.n_templates").cards
 

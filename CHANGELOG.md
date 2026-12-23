@@ -21,6 +21,9 @@ moves.
   `{"cards": [...]}`.
 - Added: the MCP resource `mosaic://help/{name}`, the same document.
 - Added: the reference page "Help cards".
+- Fixed: `ffgroups.distance_cutoff` no longer declares the unit `px`, and its
+  description says that it is in position units. The feature uses the unit of the
+  tracks.
 
 ## Unreleased: a playback file for an image store
 

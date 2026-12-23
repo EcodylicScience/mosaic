@@ -110,7 +110,7 @@ Per-sequence fission-fusion grouping metrics.
 
 | Parameter | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- |
-| `distance_cutoff` | `number` | `50.0` | > `0` | The pairwise distance below which two individuals are linked. A group is a connected component of those links. [px] |
+| `distance_cutoff` | `number` | `50.0` | > `0` | The pairwise distance, in position units, below which two individuals are linked. A group is a connected component of those links. |
 | `window_size` | `integer` | `5` | >= `1` | The sliding-window size for smoothing the pairwise distance matrix before thresholding. Must be an odd number. [frames] |
 | `min_event_duration` | `integer` | `1` | >= `1` | The minimum span, last frame minus first, of a stable subgroup's contiguous run for it to be registered as an event. It affects only the event column, which is -1 outside an event. group_membership and group_size are not filtered by it. [frames] |
 
