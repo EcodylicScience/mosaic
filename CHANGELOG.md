@@ -8,6 +8,28 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: an arhmm fit refuses constant input, and a weekly check of external tool releases
+
+No run id, recipe hash, entry name, index column or golden line moves, and `arhmm`
+keeps its version. No environment lock changes.
+
+- Refused: an `arhmm` fit whose input columns are all nearly constant, meaning a
+  standard deviation of at most 0.001 of the column's root mean square. Such a fit
+  finishes today, with states that describe rounding noise and can differ between
+  machines. Running it again, or refitting it in `pipeline verify`, now fails.
+- Added: an `arhmm` fit warns, naming the columns, when only some are nearly constant.
+- Unchanged: a stored `arhmm` run stays as it is and is still reused, and applying a
+  stored model is not checked.
+- Documented: on a Mac, the warning that `AVFFrameReceiver` is implemented twice is
+  expected in the Ultralytics and POLO environments and needs no repair. Each holds two
+  ffmpeg builds on purpose, and a test keeps every external environment's lock from
+  adding another wheel known to load ffmpeg.
+- Added: a weekly `releases.yml` workflow lists the version mosaic has of each external
+  tool beside its newest release, runs mosaic's tests against the newest Ultralytics,
+  POLO, FERAL and lightning-action, and reports the detection defaults that the newest
+  Ultralytics changed. It upgrades nothing. `src/mosaic/tracking/external/README.md`
+  gives the checklist for upgrading a lock.
+
 ## Unreleased: a reworded description no longer refuses a stored feature definition
 
 No run id, recipe hash, entry name, index column or golden line moves.
