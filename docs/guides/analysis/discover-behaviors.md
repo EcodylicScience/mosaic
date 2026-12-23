@@ -144,10 +144,15 @@ out a column that encodes something you do not want to cluster on, such as `vx` 
 `vy`, which encode the direction of motion:
 
 ```json
+{"id": "speed", "type": "feature", "feature": "speed-angvel",
+ "inputs": ["tracks"], "params": {"smooth_window": 5}},
 {"id": "templates", "type": "feature", "feature": "extract-templates",
  "inputs": [{"step": "speed"}],
- "params": {"n_templates": 2000, "columns": ["speed", "angvel", "nn_dist"]}}
+ "params": {"n_templates": 2000, "columns": ["speed", "speed_smooth"]}}
 ```
+
+`speed-angvel` writes `speed_smooth` when `smooth_window` is set, and `angvel` when its
+input has an `ANGLE` column.
 
 From Python, pass the same list: `params={"n_templates": 2000, "columns": [...]}`.
 
