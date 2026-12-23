@@ -77,6 +77,7 @@ from mosaic.cli._io import (
     log,
     parse_labels_run_ids,
     parse_pins,
+    refuse_unknown_choices,
     resolve_choices,
     stdout_to_stderr,
     with_command_line_scope,
@@ -579,6 +580,9 @@ def plan_command(
         ds, entries_scope(entry, group, tags=tag), step_scope, as_json=as_json
     )
     scope = chosen.scope
+    refuse_unknown_choices(
+        ds, chosen, parsed, as_json=as_json, assumed_groups=assume_added or ()
+    )
     step_scopes = chosen.step_scopes
     tag_revision = chosen.tag_revision
     pins, applies_request_id = _pins_and_apply(pin, applies_request)
@@ -1146,6 +1150,7 @@ def run_command(
         ds, entries_scope(entry, group, tags=tag), step_scope, as_json=as_json
     )
     scope = chosen.scope
+    refuse_unknown_choices(ds, chosen, parsed, as_json=as_json)
     step_scopes = chosen.step_scopes
     tag_revision = chosen.tag_revision
     pins, applies_request_id = _pins_and_apply(pin, applies_request)
@@ -1459,6 +1464,7 @@ def submit_command(
         ds, entries_scope(entry, group, tags=tag), step_scope, as_json=as_json
     )
     scope = chosen.scope
+    refuse_unknown_choices(ds, chosen, parsed, as_json=as_json)
     step_scopes = chosen.step_scopes
     tag_revision = chosen.tag_revision
     pins, applies_request_id = _pins_and_apply(pin, applies_request)

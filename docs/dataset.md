@@ -1360,7 +1360,8 @@ the selection's digest, a checksum of its entries, so two selections can be comp
 A selection is a file under [`.mosaic/selections/`](#dataset-folder-layout) and is part
 of the dataset's record, so copy it with the dataset. An entry removed from the dataset
 later stays in the file, and a scope that names it behaves as a list of entries that
-names it. `mosaic describe` lists each selection with its entry count, date and note.
+names it, so `mosaic run` and `mosaic pipeline plan`, `submit` and `run`
+[refuse it](guides/pipelines/run-and-see-what-ran.md) and name the selection. `mosaic describe` lists each selection with its entry count, date and note.
 
 Name a selection as `@day1` or `{"selection": "day1"}` where you would name entries.
 [Keep the entries when the dataset

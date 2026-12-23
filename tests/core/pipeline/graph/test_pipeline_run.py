@@ -62,6 +62,7 @@ from mosaic.core.pipeline.run_log import (
 )
 from mosaic.core.scope import Scope
 from tests.helpers import (
+    add_raw_track_files,
     add_tracks_variant,
     catalog_without_contract,
     chain_recipe,
@@ -863,7 +864,12 @@ def test_run_executes_the_graph_and_then_finds_it_complete(
     assert json.loads(again.stdout)["complete"] is True
 
 
-def _run_short(tracked: Dataset, tmp_path: Path, *flags: str) -> Result:
+def _run_short(
+    tracked: Dataset,
+    tmp_path: Path,
+    *flags: str,
+    entries: Scope = UNCOMPUTABLE,
+) -> Result:
     """``mosaic pipeline run`` over a scope a step of CHAIN cannot fully cover."""
     return runner.invoke(
         app,
@@ -874,7 +880,10 @@ def _run_short(tracked: Dataset, tmp_path: Path, *flags: str) -> Result:
             f"@{_recipe_file(tmp_path, CHAIN)}",
             "--manifest",
             str(tracked.manifest_path),
-            *[f"--entry={group}:{sequence}" for group, sequence in UNCOMPUTABLE],
+            *[
+                f"--entry={group}:{sequence}"
+                for group, sequence in sorted(entries.entry_pairs or ())
+            ],
             *flags,
         ],
     )
@@ -883,6 +892,9 @@ def _run_short(tracked: Dataset, tmp_path: Path, *flags: str) -> Result:
 def test_run_refuses_a_shortfall_with_the_refusal_exit_code(
     tracked: Dataset, tmp_path: Path
 ) -> None:
+    # A scanned file names the third entry, so the command accepts it.
+    add_raw_track_files(tracked, trex=["seq_gone"])
+
     result = _run_short(tracked, tmp_path)
 
     assert result.exit_code == REFUSED_EXIT_CODE
@@ -899,7 +911,13 @@ def test_a_shortfall_is_a_json_refusal_under_json(
     The step here stalls: its attempt finishes, and the run refuses to go on
     because coverage did not move.
     """
-    result = _run_short(tracked, tmp_path, "--json")
+    # A scanned file names the entry, so the command accepts it, and no step can
+    # compute it.
+    add_raw_track_files(tracked, trex=["seq_gone"])
+
+    result = _run_short(
+        tracked, tmp_path, "--json", entries=Scope(entries=[("", "seq_gone")])
+    )
 
     assert result.exit_code == REFUSED_EXIT_CODE
     payload = json.loads(result.stdout)

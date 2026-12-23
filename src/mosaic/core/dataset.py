@@ -14293,6 +14293,8 @@ class Dataset:
 
     def _raw_track_rows(self) -> pd.DataFrame | None:
         """The rows of ``tracks_raw/index.csv``, ``None`` when it holds none to read."""
+        if not self.has_root("tracks_raw"):
+            return None
         raw_idx = self.get_root("tracks_raw") / "index.csv"
         if not raw_idx.exists():
             return None

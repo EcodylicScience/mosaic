@@ -78,6 +78,18 @@ records its entries and that revision. The tag values are not recorded. A tag im
 later changes neither the request nor its runs. Its runs have the ids of the same
 entries named with `--entry`.
 
+`mosaic run` with `--feature` or `--kind`, `mosaic pipeline plan`, `submit` and `run`,
+and the MCP `plan_recipe` and `submit_pipeline` refuse a name that the dataset does not
+hold: an entry, a group or a sequence, in the scope or in a step's scope, and a saved
+selection's entry that has since left the dataset. They also refuse groups and sequences
+that select no entry together. The command names up to five and writes nothing. It takes
+one entry for each `--entry` or `--entries`, so repeat the option. An entry that a scan
+lists before its conversion is held. A scanned file that names no sequence lists its
+entries when it is converted, so a recipe with a `convert-tracks` step that has yet to
+convert the file, and a `convert-tracks` run, accept a name it may hold. A plan also
+accepts a group that `--assume-added` (`assume_added`) names. Python calls are not
+checked.
+
 A scope key inside `--params` is refused. `--params` names the settings a feature's
 or an op's model validates, and a selector is not one of them.
 

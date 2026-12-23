@@ -1020,6 +1020,7 @@ class LocalBackend:
         tags = _tag_table(dataset, args.entries, args.step_entries)
         scope = _scope(dataset, args.entries, tags)
         step_scopes = _step_scopes(dataset, args.step_entries, tags)
+        _refuse_unknown_scopes(dataset, recipe, args, scope, step_scopes)
         with held.cache_lock:
             # A read, so it needs no --allow-cleanup. Planned with the binds, as
             # the submission plans, so its fingerprint is the submission's.
@@ -1100,6 +1101,7 @@ class LocalBackend:
         tag_revision = None if tags is None else tags.ref
         narrowing = _scope(dataset, args.entries, tags) or Scope()
         step_scopes = _step_scopes(dataset, args.step_entries, tags)
+        _refuse_unknown_scopes(dataset, recipe, args, narrowing, step_scopes)
         with held.cache_lock:
             cache = self._inventory(held)
             # Planned with the submission's binds, as submit_request plans.
@@ -2161,6 +2163,37 @@ def _step_scopes(
         if narrowed is not None:
             found[step_id] = narrowed
     return found
+
+
+def _refuse_unknown_scopes(
+    dataset: Dataset,
+    recipe: Recipe,
+    args: PlanRecipeInput | SubmitPipelineInput,
+    scope: Scope | None,
+    step_scopes: dict[str, Scope],
+) -> None:
+    """Refuse a scope or step scope that names what the dataset lacks.
+
+    Raises:
+        UnknownScopeNames: A name is not held, and no file that *recipe* has yet
+            to convert may hold it.
+    """
+    from mosaic.core._scope_names import pending_conversion_files, refuse_unknown_names
+
+    pending = pending_conversion_files(dataset, recipe)
+    if pending is None:
+        return
+    selections = _selection_names(args.entries, args.step_entries)
+    assumed = args.assume_added if isinstance(args, PlanRecipeInput) else ()
+    for step_id, chosen in [("", scope), *step_scopes.items()]:
+        refuse_unknown_names(
+            dataset,
+            chosen,
+            pending=pending,
+            assumed_groups=assumed,
+            selection=selections.get(step_id, ""),
+            step=step_id,
+        )
 
 
 def _selection_names(

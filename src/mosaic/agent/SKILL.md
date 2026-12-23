@@ -248,6 +248,9 @@ than that without asking the user.
 - `group` may be empty. It is a namespace, and it does not define analysis groups. To
   run over an arbitrary set, pass `Scope(entries=[(group, sequence), ...])` or
   `--entries group:sequence`. `groups` and `sequences` combine as a cross product.
+  `mosaic run`, `mosaic pipeline plan|submit|run`, `plan_recipe` and `submit_pipeline`
+  refuse an entry, group or sequence that the dataset does not hold, and name it. Each
+  `--entries` or `--entry` takes one entry: repeat the option.
 - A run, plan or read with no scope covers the entries the dataset holds when it runs,
   so more entries change what an earlier command computes. **Before a dataset grows,
   save the entries an analysis used as a selection**:

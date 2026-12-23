@@ -28,6 +28,7 @@ from mosaic.core.pipeline.parallelism import (
 from mosaic.user_paths import user_path
 
 if TYPE_CHECKING:
+    from mosaic.core.pipeline.graph.model import Recipe
     from pathlib import Path
 
     from mosaic.core.dataset import ConversionFailure, Dataset
@@ -758,6 +759,57 @@ def resolve_choices(
         tags=tags,
         selections=selections,
     )
+
+
+def refuse_unknown_choices(
+    ds: Dataset,
+    chosen: ResolvedChoices,
+    recipe: Recipe,
+    *,
+    as_json: bool,
+    assumed_groups: Sequence[str] = (),
+) -> None:
+    """Refuse a recipe command whose scopes name what the dataset lacks.
+
+    The scope and each step scope are checked
+    (:func:`~mosaic.core._scope_names.refuse_unknown_names`), allowing a name that
+    a file the recipe has yet to convert may hold. A refusal leaves as a
+    classified error.
+
+    Args:
+        ds: The open dataset.
+        chosen: The command's scope and step scopes as entries.
+        recipe: The recipe the command plans.
+        as_json: Whether ``--json`` was given.
+        assumed_groups: The groups that ``--assume-added`` names.
+    """
+    from mosaic.core._scope_names import (
+        UnknownScopeNames,
+        pending_conversion_files,
+        refuse_unknown_names,
+    )
+
+    if chosen.scope is None and not chosen.step_scopes:
+        return
+    pending = pending_conversion_files(ds, recipe)
+    if pending is None:
+        return
+    scopes: list[tuple[str, Scope | None]] = [
+        ("", chosen.scope),
+        *chosen.step_scopes.items(),
+    ]
+    try:
+        for step_id, scope in scopes:
+            refuse_unknown_names(
+                ds,
+                scope,
+                pending=pending,
+                assumed_groups=assumed_groups,
+                selection=chosen.selections.get(step_id, ""),
+                step=step_id,
+            )
+    except UnknownScopeNames as error:
+        fail_classified(error, as_json=as_json)
 
 
 def _selection_names(

@@ -13,7 +13,7 @@ the file by rename. A read-only open of a dataset lists and reads without creati
 the directory.
 
 The module imports the standard library, pydantic, ``entry``, ``scope``,
-``strict_model``, ``error_kind`` and ``index_lock`` at module scope, and loads no
+``_scope_names``, ``strict_model``, ``error_kind`` and ``index_lock`` at module scope, and loads no
 pandas. ``atomic_write`` is imported inside the function that needs it, because its
 module loads pandas.
 """
@@ -33,6 +33,7 @@ from mosaic.core.entry import Entry, validate_entry_name
 from mosaic.core.pipeline.error_kind import ClassifiedError, ErrorKind
 from mosaic.core.pipeline.index_lock import index_lock
 from mosaic.core.scope import Scope
+from mosaic.core._scope_names import not_in_dataset_message
 from mosaic.core.strict_model import StrictModel, located
 
 if TYPE_CHECKING:
@@ -68,7 +69,6 @@ MAX_NAME_BYTES: Final = 128
 
 _GUARD: Final = ".guard"
 _SUFFIX: Final = ".json"
-_SHOWN_MISSING: Final = 5
 
 
 class SelectionSummary(StrictModel):
@@ -352,16 +352,8 @@ def save_selection(
     universe = ds.nameable_entries()
     outside = [entry for entry in chosen if entry not in universe]
     if outside:
-        shown = ", ".join(
-            f"{group}:{sequence}" for group, sequence in outside[:_SHOWN_MISSING]
-        )
-        left = len(outside) - _SHOWN_MISSING
-        more = f" and {left} more" if left > 0 else ""
-        note = ds.unnamed_raw_files_note()
-        raise ValueError(
-            f"{len(outside)} of the entries are not in the dataset: {shown}{more}."
-            + (f" {note}." if note else "")
-        )
+        tokens = [f"{group}:{sequence}" for group, sequence in outside]
+        raise ValueError(not_in_dataset_message(ds, {"entries": tokens}))
     directory = selections_directory(ds)
     with index_lock(directory / _GUARD):
         for existing in _names(directory):

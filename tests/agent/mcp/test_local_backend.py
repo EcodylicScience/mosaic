@@ -1636,10 +1636,17 @@ def test_plan_recipe_step_entries_fingerprint_matches_submit(split: Dataset) -> 
 def test_plan_recipe_of_a_parent_narrowed_by_many_entries_stays_within_the_result_budget(
     split: Dataset,
 ) -> None:
+    padding = [f"p{index}" for index in range(1500)]
+    # Media alone names the padding, so the plan accepts it and covers none of it.
+    write_media_index(
+        split,
+        [
+            MediaClip(group="pad", sequence=name, filename=f"{name}.mp4")
+            for name in padding
+        ],
+    )
     backend = LocalBackend([split.manifest_path], warm=False)
-    padded = [["train", "s1"], ["train", "s2"]] + [
-        ["pad", f"p{index}"] for index in range(1500)
-    ]
+    padded = [["train", "s1"], ["train", "s2"]] + [["pad", name] for name in padding]
 
     plan = _call(
         backend,

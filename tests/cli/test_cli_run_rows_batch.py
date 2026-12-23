@@ -448,6 +448,24 @@ def test_an_entry_dropped_with_no_index_is_reported_by_the_run_it_names(
     assert reported_in(ds, out) == [[record_of(nameless)]]
 
 
+def test_an_entry_dropped_before_it_was_indexed_is_reported_and_not_refused(
+    dataset: tuple[Path, Dataset],
+) -> None:
+    """No index names the entry, so only the parent's report shows that it exists."""
+    manifest, ds = dataset
+    unindexed = DroppedEntry(FEATURE_INDEX, RUN, ("g", "gone"))
+    after_a_commit_that_dropped(ds, unindexed)
+
+    code, out, output = run_feature(
+        manifest, "--after-batch", "array-1", "--entries", "g:s1", "--entries", "g:gone"
+    )
+
+    assert code == 0, output
+    reported = PAYLOAD.validate_json(out)
+    assert reported["status"] == "partial"
+    assert reported["parents_dropped"] == [record_of(unindexed)]
+
+
 def test_the_report_follows_the_start_of_the_attempt_and_precedes_its_end(
     dataset: tuple[Path, Dataset],
 ) -> None:

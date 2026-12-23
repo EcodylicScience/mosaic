@@ -70,6 +70,7 @@ from mosaic.runlog import attempt_outcome, dropped_entry_fields, read_run
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
+    from mosaic.cli._io import ResolvedChoices
     from mosaic.core.pipeline.graph.subset import StepSubset
     from mosaic.runlog import DroppedEntry
 
@@ -376,6 +377,9 @@ def run_command(
                     scope,
                 )
                 _report_parents_dropped(parents_dropped)
+                _refuse_unknown_scope(
+                    ds, chosen, kind, params_dict, parents_dropped=parents_dropped
+                )
             if graph_request is not None:
                 from mosaic.core.entry import entry_token
                 from mosaic.core.pipeline.graph import (
@@ -572,6 +576,35 @@ def run_command(
         emit_json(payload)
     else:
         render_kv(payload)
+
+
+def _refuse_unknown_scope(
+    ds: Dataset,
+    chosen: ResolvedChoices,
+    kind: str | None,
+    params: dict[str, object] | None,
+    *,
+    parents_dropped: Sequence[DroppedEntry],
+) -> None:
+    """Refuse a feature or op run whose scope names what the dataset lacks.
+
+    An entry that a parent's commit dropped is reported as dropped instead. A
+    ``convert-tracks`` run lists the entries of a file that names none only when
+    it reads it, so it does not refuse a name such a file may hold.
+    """
+    from mosaic.core._scope_names import conversion_run_files, refuse_unknown_names
+
+    pending = conversion_run_files(ds, params or {}) if kind == "convert-tracks" else []
+    if pending is None:
+        return
+    dropped = [(item.entry[0], item.entry[1]) for item in parents_dropped]
+    refuse_unknown_names(
+        ds,
+        chosen.scope,
+        pending=pending,
+        assumed=dropped,
+        selection=chosen.selections.get("", ""),
+    )
 
 
 def _name_rows_batch(rows_batch: str | None) -> None:

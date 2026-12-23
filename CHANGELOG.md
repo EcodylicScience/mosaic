@@ -8,6 +8,21 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: a scope that names what the dataset lacks is refused
+
+No run id, recipe hash, entry name, index column or golden line moves.
+
+- Changed: `mosaic run` with `--feature` or `--kind`, `mosaic pipeline plan`, `submit`
+  and `run`, and the MCP `plan_recipe` and `submit_pipeline` refuse an entry, group or
+  sequence, in a scope or a step scope, that the dataset does not hold, and groups and
+  sequences that no entry is in together. They exit 1 before anything runs or is
+  recorded, name up to five, and report the kind `not_found` under `--json`. Before,
+  the run computed the other entries and reported `finished`, so a command that passed
+  with a misspelled or departed entry, a saved selection's among them, now fails. Entries
+  that a scan lists before conversion are held, and a name that a file not yet converted
+  may hold is accepted by the conversion and by a recipe that converts it. A plan accepts
+  a group that `--assume-added` names. Python calls are not checked.
+
 ## Unreleased: examples in `Declared`, and a plan that names the columns a step will lack
 
 No run id, recipe hash, op version, feature version, entry name, index column or golden
