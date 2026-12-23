@@ -31,8 +31,6 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Final
 
-from pydantic import ValidationError
-
 from mosaic.core.narrowing import is_str_mapping
 
 from ._utils import json_ready
@@ -48,6 +46,7 @@ __all__ = [
     "infer_variant_payload",
     "names_model_by_path",
     "read_tracks_variant",
+    "recipe_without_camera",
     "read_variant_sidecar",
     "recorded_camera",
     "recorded_media",
@@ -325,7 +324,7 @@ def read_variant_sidecar(path: Path) -> VariantSidecar | None:
         return None
     try:
         return VariantSidecar.model_validate_json(path.read_text())
-    except (OSError, ValidationError):
+    except (OSError, ValueError):
         return None
 
 
@@ -412,3 +411,26 @@ def recorded_camera(sidecar: VariantSidecar) -> str:
     """
     camera = sidecar.params.get("camera", "")
     return camera if isinstance(camera, str) else ""
+
+
+def recipe_without_camera(
+    run_id: str, sidecar: VariantSidecar
+) -> tuple[str, str, dict[str, object]] | None:
+    """Return what a variant was made with, apart from the camera it read.
+
+    Two variants of one recipe differ at most in their camera, so they are the
+    same processing of each camera.
+
+    Args:
+        run_id: The variant, whose name gives the producer and its version.
+        sidecar: The variant's record.
+
+    Returns:
+        The producer, its version and the recorded payload without its
+        ``camera`` term, or ``None`` for a *run_id* that names no version.
+    """
+    parsed = parse_op_run_id(run_id)
+    if parsed is None:
+        return None
+    payload = {name: term for name, term in sidecar.params.items() if name != "camera"}
+    return parsed.kind, parsed.version, payload

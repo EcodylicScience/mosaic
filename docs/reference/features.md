@@ -2687,7 +2687,7 @@ Render one annotated video per sequence, from tracks and drawn labels.
 | `pair_box_behaviors` | list of `string` | _constructed_ |  | Behavior values that trigger drawing a pair-level box, as label_maps renames them. |
 | `hide_individual_bboxes_for_pair` | `boolean` | `false` |  | Skip drawing an individual's own bounding box when it is already inside a drawn pair box. |
 | `draw_options` | `object` | _constructed_ |  | Per-frame drawing options. Recognized keys are show_labels, point_radius, bbox_thickness and font_scale. |
-| `camera` | `string` \| `None` | `null` |  | Which camera of a synchronized recording to draw. Required when the sequence spans more than one, because two views are not one timeline. The media resolver refuses to pick between them rather than concatenating them into a fabricated timeline. |
+| `camera` | `string` \| `None` | `null` |  | Which camera of a synchronized recording to draw. Unset, the camera that the drawn coordinates were tracked on. A camera that differs from that one is refused, and so is a sequence of several cameras whose tracks record none. |
 
 ??? note "`GroundTruthLabelsSource`"
 

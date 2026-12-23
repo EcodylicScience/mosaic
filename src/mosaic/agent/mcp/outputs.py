@@ -18,11 +18,55 @@ from mosaic.core.pipeline.graph import (
     StillNeeded,
     ValidationReport,
 )
+from mosaic.core.pipeline.inventory import InventoryWire
 from mosaic.core.strict_model import StrictModel
 
-from .spec import StepTypeDetailLevel, SuggestMode
+from .spec import CAMERA_SUMMARY_SAMPLE, StepTypeDetailLevel, SuggestMode
 
-__all__ = ["PatchedRecipe", "PlanPage", "PlanPageStep", "StepSuggestions", "StepTypes"]
+__all__ = [
+    "InventoryPage",
+    "PatchedRecipe",
+    "PlanPage",
+    "PlanPageStep",
+    "StepSuggestions",
+    "StepTypes",
+    "inventory_page",
+]
+
+
+class InventoryPage(InventoryWire):
+    """One page of a dataset's inventory, with each camera summary counted.
+
+    Attributes:
+        untracked_cameras_total: How many cameras ``untracked_cameras`` samples.
+        cameras_unknown_total: How many entries ``cameras_unknown`` samples.
+    """
+
+    untracked_cameras_total: int
+    cameras_unknown_total: int
+
+
+def inventory_page(wire: InventoryWire, *, listing: bool) -> InventoryPage:
+    """Return *wire* with each camera summary counted and cut to a sample.
+
+    Args:
+        wire: The inventory, its camera summaries whole.
+        listing: Whether the call lists artifacts. A listing samples
+            ``CAMERA_SUMMARY_SAMPLE`` entries of each summary, and a call for one
+            artifact names none.
+    """
+    sample = CAMERA_SUMMARY_SAMPLE if listing else 0
+    return InventoryPage(
+        artifacts=wire.artifacts,
+        unavailable_kinds=wire.unavailable_kinds,
+        errors=wire.errors,
+        total=wire.total,
+        next_cursor=wire.next_cursor,
+        untracked_cameras=wire.untracked_cameras[:sample],
+        cameras_unknown=wire.cameras_unknown[:sample],
+        untracked_cameras_total=len(wire.untracked_cameras),
+        cameras_unknown_total=len(wire.cameras_unknown),
+    )
 
 
 class StepTypes(StrictModel):

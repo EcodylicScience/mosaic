@@ -12,7 +12,13 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
-from .model import AnyRecord, Coverage, merged_coverage, reclassify
+from .model import (
+    AnyRecord,
+    Coverage,
+    merged_coverage,
+    reclassify,
+    shared_camera,
+)
 
 if TYPE_CHECKING:
     from mosaic.core.entry import Entry
@@ -190,6 +196,7 @@ def merged_record(
         coverage=coverage,
         link_id=link_id,
         rows=frozenset(rows),
+        camera=shared_camera(record.camera for record in records),
         orphan_rows=frozenset(orphan_rows - present),
         orphan_files=frozenset(orphan_files - rows),
         unfinished_rows=frozenset(rows - finished_keys),

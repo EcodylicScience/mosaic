@@ -10,7 +10,19 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Dict, Optional, Iterable, Any, Tuple
 import cv2
 
+from mosaic.core.helpers import make_entry_key
 from mosaic.core.media.window_support import require_playback_target
+from mosaic.core.pipeline.entry_cameras import camera_of_coordinates
+from mosaic.core.pipeline.index import (
+    DriftReads,
+    InputCameras,
+    latest_feature_run_root,
+)
+from mosaic.core.pipeline.tracks_index import (
+    AmbiguousTracksVariant,
+    entry_tracks_row,
+    read_camera,
+)
 from mosaic.core.revision_labels import LabelInput
 from mosaic.core.pipeline.track_space import require_pixel_positions
 from mosaic.user_paths import user_path
@@ -26,7 +38,8 @@ from .video_stream import render_stream
 from .visual_spec import apply_visualization_spec, playback_kwargs_from_spec
 
 if TYPE_CHECKING:
-    from mosaic.core.dataset import Dataset
+    from mosaic.core.dataset import Dataset, ResolvedMedia
+    from mosaic.core.entry import Entry
 
 
 def rename_labels(
@@ -94,6 +107,58 @@ def build_overlay(
     if visualization_spec:
         apply_visualization_spec(overlay, tracks_df, labels, visualization_spec)
     return overlay, tracks_df, labels
+
+
+def _drawn_camera(
+    ds: "Dataset", group: str, sequence: str, tracks_run_id: str | None
+) -> str | None:
+    """The camera that the tracks row of the drawn variant records.
+
+    ``""`` for a row that records none. ``None`` when there is no row to ask:
+    the entry has none, or it has one camera and two variants where
+    *tracks_run_id* names neither, which only a supplied overlay gets past.
+
+    Raises:
+        ValueError: The entry has several cameras, and two variants where
+            *tracks_run_id* names neither.
+    """
+    try:
+        row = entry_tracks_row(ds, group, sequence, tracks_run_id)
+    except AmbiguousTracksVariant as ambiguous:
+        rows = ds.match_media_rows(group, sequence)
+        if rows["camera"].fillna("").nunique() < 2:
+            return None
+        listing = ", ".join(repr(variant) for variant in ambiguous.variants)
+        message = (
+            f"{make_entry_key(group, sequence)} has several cameras and the tracks "
+            f"variants {listing}, and a supplied overlay does not say which it was "
+            "built from: pass tracks_run_id=<variant> to play_video"
+        )
+        raise ValueError(message) from ambiguous
+    if row.empty:
+        return None
+    return read_camera(row.iloc[0])
+
+
+def _cameras_behind(
+    ds: "Dataset",
+    entry: "Entry",
+    drawn: str,
+    feature_runs: Dict[str, Optional[str]],
+) -> InputCameras:
+    """The cameras of what one call draws over an entry of *drawn* tracks.
+
+    The drawn labels were computed on tracks too, so on an entry of several
+    cameras the runs of *feature_runs* are read beside the drawn row, as a run
+    reads its inputs. An unpinned run is the latest finished one.
+    """
+    if ds.match_media_rows(*entry)["camera"].fillna("").nunique() < 2:
+        return InputCameras(read={entry: drawn} if drawn else {}, mixed={})
+    runs = [
+        (name, run_id or latest_feature_run_root(ds, name)[0])
+        for name, run_id in feature_runs.items()
+    ]
+    return DriftReads(ds).input_camera_reads({entry: {drawn} if drawn else set()}, runs)
 
 
 def play_video(
@@ -168,11 +233,12 @@ def play_video(
             more than one, which is exactly the case worth looking at: a dataset tracked
             by two tools. Unset, the variant that the runs of *feature_runs* read is
             drawn where they read exactly one. ``""`` names the unlabelled tables.
-            Ignored when *overlay_data* is supplied, since that overlay was already
-            built from a chosen variant.
-        camera: Which camera of a synchronized multi-camera recording to draw. Required
-            when the sequence spans more than one; a single-camera sequence needs
-            nothing.
+            With *overlay_data* supplied, which was built from a chosen variant, it
+            names that variant for its camera.
+        camera: Which camera of a synchronized multi-camera recording to draw. Unset,
+            the camera that the tracks row of the drawn variant records. On a
+            sequence of several cameras, the runs of *feature_runs* must have read
+            tracks of that camera too.
 
     Returns:
         Path to the saved video file if output_path was provided.
@@ -221,11 +287,66 @@ def play_video(
         )
     )
 
-    # camera= rather than a bare resolve: a synchronized multi-camera recording is
-    # one sequence with several cameras, and resolve_media refuses to pick for
-    # you rather than concatenating two views into a fabricated timeline.
+    # The drawn positions are pixels of the camera that they were tracked on. A
+    # synchronized multi-camera recording is one sequence with several cameras,
+    # and two views are not one timeline.
+    drawn = _drawn_camera(
+        ds, group, sequence, tracks_run_id_of_runs(ds, feature_runs, tracks_run_id)
+    )
+    if drawn is not None:
+        behind = _cameras_behind(ds, (group, sequence), drawn, feature_runs)
+        camera = camera_of_coordinates(
+            ds,
+            group,
+            sequence,
+            coordinates=behind.read.get((group, sequence), ""),
+            asked=camera,
+            reader="play_video",
+            mixed=behind.mixed.get((group, sequence), ()),
+        )
     resolved = ds.resolve_media(group, sequence, camera=camera)
+    return render_overlay_video(
+        resolved,
+        overlay,
+        window_name=window_name or f"{group}:{sequence}",
+        start=start,
+        end=end,
+        downscale=downscale,
+        draw_options=draw_options,
+        show_individual_bboxes=show_individual_bboxes,
+        pair_box_feature=pair_box_feature,
+        pair_box_behaviors=pair_box_behaviors,
+        hide_individual_bboxes_for_pair=hide_individual_bboxes_for_pair,
+        output_path=output_path,
+        show_window=show_window,
+    )
 
+
+def render_overlay_video(
+    resolved: "ResolvedMedia",
+    overlay: dict[str, Any],
+    *,
+    window_name: str,
+    start: int = 0,
+    end: Optional[int] = None,
+    downscale: float = 1.0,
+    draw_options: Optional[dict[str, Any]] = None,
+    show_individual_bboxes: bool = True,
+    pair_box_feature: Optional[str] = None,
+    pair_box_behaviors: Optional[list[str]] = None,
+    hide_individual_bboxes_for_pair: bool = False,
+    output_path: Optional[Path | str] = None,
+    show_window: bool = False,
+) -> Optional[Path]:
+    """Draw *overlay* on the media of an entry whose camera the caller has chosen.
+
+    The frames are those of *resolved*. :func:`play_video` chooses the camera from
+    the tracks row, and the ``overlay`` feature from the inputs of its run.
+
+    Returns:
+        The written video, or ``None`` without *output_path* or when the encoder
+        could not be opened.
+    """
     stream = render_stream(
         resolved.paths,
         overlay,
@@ -258,7 +379,7 @@ def play_video(
                 "[play_video] warning: failed to open VideoWriter; skipping output file."
             )
 
-    win = window_name or f"{group}:{sequence}"
+    win = window_name
     try:
         stream_iter = iter(stream)
         paused = False
@@ -327,14 +448,13 @@ def play_video_with_spec(
 
     Any explicit kwargs are forwarded to play_video and override spec playback defaults.
 
-    ``tracks_run_id`` is taken here rather than forwarded: this wrapper builds the
-    overlay itself, and ``play_video`` ignores the argument once it is handed a
-    prebuilt one. Left in ``kwargs`` it would reach a parameter that does nothing
-    and silently read whichever variant the index happened to resolve.
+    ``tracks_run_id`` is taken here to build the overlay, and passed on so that
+    ``play_video`` draws on the camera of that variant.
     """
     require_playback_target(
         "play_video_with_spec", show_window=show_window, output_path=output_path
     )
+    tracks_run_id = kwargs.pop("tracks_run_id", None)
     overlay, _, _ = build_overlay(
         ds=ds,
         group=group,
@@ -345,7 +465,7 @@ def play_video_with_spec(
         label_maps=kwargs.pop("label_maps", None),
         hide_unlabeled=kwargs.pop("hide_unlabeled", False),
         visualization_spec=visualization_spec,
-        tracks_run_id=kwargs.pop("tracks_run_id", None),
+        tracks_run_id=tracks_run_id,
     )
     return play_video(
         ds=ds,
@@ -356,5 +476,6 @@ def play_video_with_spec(
         visualization_spec=visualization_spec,
         show_window=show_window,
         output_path=output_path,
+        tracks_run_id=tracks_run_id,
         **kwargs,
     )

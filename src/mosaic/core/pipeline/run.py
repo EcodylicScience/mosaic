@@ -231,6 +231,7 @@ from .types.feature import (
     BindsRunRoot,
     ReadsSeriesContext,
     SeriesContext,
+    ReadsEntryVideo,
     ReadsMediaScale,
     ReadsTags,
     ResumesFits,
@@ -4092,20 +4093,23 @@ def _run_feature_impl(
     _hand_tracklets(feature, tracklets)
 
     # The camera of the tracks behind each entry, for a run whose feature reads a
-    # media scale. Any other run reads no upstream record for it.
+    # media scale or the entry's video. Any other run reads no upstream record for it.
     reads_media_scale = isinstance(
         feature, ReadsMediaScale
     ) and feature.reads_media_scale(resolved)
-    scale_cameras_of: dict[Entry, str] = {}
-    if reads_media_scale:
-        scale_cameras_of = DriftReads(ds).input_cameras(
+    cameras_behind: dict[Entry, str] = {}
+    if reads_media_scale or isinstance(feature, ReadsEntryVideo):
+        input_cameras = DriftReads(ds).input_camera_reads(
             {
                 entry: {camera} if camera else set()
                 for entry, camera in resolved.tracks_cameras.items()
             },
             resolved.feature_inputs,
         )
-    _hand_tracks_cameras(feature, scale_cameras_of)
+        cameras_behind = input_cameras.read
+        if isinstance(feature, ReadsEntryVideo):
+            feature.set_mixed_cameras(input_cameras.mixed)
+    _hand_tracks_cameras(feature, cameras_behind)
 
     # Resolve dependencies
     artifact_paths, dependency_lookups = _resolve_dependencies(
@@ -4508,7 +4512,7 @@ def _run_feature_impl(
                 dependency_lookups=dependency_lookups,
                 manifest_path=ds.manifest_path,
                 tracklets=tracklets,
-                tracks_cameras=scale_cameras_of,
+                tracks_cameras=cameras_behind,
             )
 
         # The cell each row records: the digest of each fit the run read, and
@@ -4549,7 +4553,7 @@ def _run_feature_impl(
         scale_cells: dict[Entry, str] = {}
         if reads_media_scale:
             scale_cells = entry_media_scale_cells(
-                ds, scale_cameras(input_files, scale_cameras_of)
+                ds, scale_cameras(input_files, cameras_behind)
             )
 
         def media_scale_now(entry: Entry) -> str:
@@ -4558,7 +4562,7 @@ def _run_feature_impl(
                 return ""
             cell = scale_cells.get(entry)
             if cell is None:
-                cameras = scale_cameras([entry], scale_cameras_of)
+                cameras = scale_cameras([entry], cameras_behind)
                 cell = entry_media_scale_cells(ds, cameras)[entry]
                 scale_cells[entry] = cell
             return cell

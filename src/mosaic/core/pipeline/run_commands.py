@@ -13,9 +13,10 @@ from typing import TYPE_CHECKING, Final
 if TYPE_CHECKING:
     from mosaic.core.entry import Entry
 
-__all__ = ["mosaic_run_command"]
+__all__ = ["MANIFEST_PLACEHOLDER", "mosaic_run_command"]
 
-_MANIFEST_PLACEHOLDER: Final = "<manifest>"
+MANIFEST_PLACEHOLDER: Final = "<manifest>"
+"""The slot for a manifest path in a command that a message prints."""
 
 
 def mosaic_run_command(
@@ -23,7 +24,7 @@ def mosaic_run_command(
     entries: Iterable[Entry],
     *,
     params: str = "",
-    manifest: str = _MANIFEST_PLACEHOLDER,
+    manifest: str = MANIFEST_PLACEHOLDER,
 ) -> str:
     """Return the ``mosaic run`` line that runs op *kind* over *entries*, unindented.
 
@@ -38,7 +39,7 @@ def mosaic_run_command(
             omits ``--params``.
         manifest: The manifest path, for ``-m``.
     """
-    target = manifest if manifest == _MANIFEST_PLACEHOLDER else shlex.quote(manifest)
+    target = manifest if manifest == MANIFEST_PLACEHOLDER else shlex.quote(manifest)
     words = [f"mosaic run -m {target} --kind {kind}"]
     words.extend(
         f"--entries {shlex.quote(f'{group}:{sequence}')}"

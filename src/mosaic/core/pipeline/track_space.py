@@ -40,10 +40,8 @@ from mosaic.core.pipeline.refusal import Refusal
 from mosaic.core.pipeline.track_universe import run_is_track_shaped
 from mosaic.core.pipeline.tracks_index import (
     AmbiguousTracksVariant,
-    select_variant_rows,
-    tracks_rows,
+    entry_tracks_row,
 )
-from mosaic.core.pipeline.types import COLUMNS
 from mosaic.core.pipeline.types.feature import DeclaresOutputTrackSpace
 from mosaic.core.schema import schema_space, schema_spaces
 from mosaic.core.spaces import TRACK_SPACES, TrackSpace, is_track_space
@@ -292,13 +290,7 @@ def _recorded_schema(
     ds: Dataset, group: str, sequence: str, tracks_run_id: str | None
 ) -> str:
     """The schema an entry's tracks row records, chosen as the loader chooses."""
-    index = tracks_rows(ds)
-    if index.empty:
-        return ""
-    hit = index[
-        (index[COLUMNS.group_col] == group) & (index[COLUMNS.seq_col] == sequence)
-    ]
-    chosen = select_variant_rows(hit, tracks_run_id)
+    chosen = entry_tracks_row(ds, group, sequence, tracks_run_id)
     if chosen.empty:
         return ""
     return str(chosen["std_format"].iloc[0])

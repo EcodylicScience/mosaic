@@ -149,6 +149,7 @@ def list_inventory(
     else:
         render_table(rows, ["ref", "status", "coverage", "drift"])
     _print_notes(wire)
+    _print_camera_summaries(wire)
     if wire.next_cursor is not None:
         typer.echo(
             f"note: {len(wire.artifacts)} of {wire.total} artifacts listed; "
@@ -280,6 +281,25 @@ def _statuses(names: list[str] | None) -> list[ArtifactStatus] | None:
             f"Known statuses: {', '.join(ARTIFACT_STATUSES)}."
         )
     return [name for name in names if is_artifact_status(name)]
+
+
+def _print_camera_summaries(wire: InventoryWire) -> None:
+    """Print one line for each camera summary that holds anything."""
+    if wire.untracked_cameras:
+        typer.echo(
+            f"note: {len(wire.untracked_cameras)} camera(s) of multi-camera entries "
+            "have no tracker or inference tracks; --json lists them in "
+            "untracked_cameras",
+            err=True,
+        )
+    if wire.cameras_unknown:
+        resolved = sum(found.resolved for found in wire.cameras_unknown)
+        typer.echo(
+            f"note: {len(wire.cameras_unknown)} entry(ies) have tracker or inference "
+            f"tracks of unknown camera, {resolved} of them resolved; --json lists "
+            "them in cameras_unknown",
+            err=True,
+        )
 
 
 def _print_notes(wire: InventoryWire) -> None:

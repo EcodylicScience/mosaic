@@ -151,6 +151,7 @@ __all__ = [
     "consumed_roots_for",
     "count_cell",
     "encode_source_roots",
+    "entry_tracks_row",
     "FrameAxisFindings",
     "FrameAxisMismatch",
     "FrameAxisVerdict",
@@ -1173,6 +1174,25 @@ def _tracks_frame_of_text(base: pd.DataFrame) -> pd.DataFrame:
     if base.columns.empty:
         return empty_tracks_frame()
     return adopt_legacy_columns(base)
+
+
+def entry_tracks_row(
+    ds: Dataset, group: str, sequence: str, run_id: str | None
+) -> pd.DataFrame:
+    """The tracks row of one entry that the loader reads under *run_id*.
+
+    Returns:
+        The one row, or an empty frame when the entry has none.
+
+    Raises:
+        AmbiguousTracksVariant: If the entry holds two variants and *run_id* is
+            ``None``.
+    """
+    index = tracks_rows(ds)
+    if index.empty:
+        return index
+    hit = index[(index["group"] == group) & (index["sequence"] == sequence)]
+    return select_variant_rows(hit, run_id)
 
 
 def tracks_rows(ds: Dataset) -> pd.DataFrame:

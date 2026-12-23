@@ -818,6 +818,21 @@ class SeriesNow:
         return self._cells.get(key, EntryCells(roots="", tracks="", inputs=""))
 
 
+@dataclass(frozen=True, slots=True)
+class InputCameras:
+    """What the inputs of a run say of the camera behind each entry.
+
+    Attributes:
+        read: Per entry, the one camera that is read
+            (:meth:`DriftReads.input_cameras`).
+        mixed: Per entry, the cameras of one whose inputs name two or more, all of
+            them indexed. Such an entry has no camera in *read*.
+    """
+
+    read: dict[Entry, str]
+    mixed: dict[Entry, tuple[str, ...]]
+
+
 class DriftReads:
     """The index reads that several :func:`drifted_entries` calls share.
 
@@ -1047,6 +1062,14 @@ class DriftReads:
         direct: Mapping[Entry, AbstractSet[str]],
         feature_inputs: Iterable[tuple[str, str]],
     ) -> dict[Entry, str]:
+        """:attr:`InputCameras.read` of :meth:`input_camera_reads`."""
+        return self.input_camera_reads(direct, feature_inputs).read
+
+    def input_camera_reads(
+        self,
+        direct: Mapping[Entry, AbstractSet[str]],
+        feature_inputs: Iterable[tuple[str, str]],
+    ) -> InputCameras:
         """The camera of the tracks that each entry of a run's inputs was made from.
 
         What ``run_feature`` and the drift scan read a media scale by. A feature
@@ -1111,13 +1134,16 @@ class DriftReads:
                 if reads_tracks:
                     supply(entry, self.variant_cameras(variants, entry))
         read: dict[Entry, str] = {}
+        mixed: dict[Entry, tuple[str, ...]] = {}
         for entry, cameras in named.items():
             unlisted = sorted(cameras - self._listed_cameras(entry))
             if unlisted:
                 read[entry] = unlisted[0]
-            elif len(cameras) == 1 and entry not in unknown:
+            elif len(cameras) > 1:
+                mixed[entry] = tuple(sorted(cameras))
+            elif entry not in unknown:
                 (read[entry],) = cameras
-        return read
+        return InputCameras(read=read, mixed=mixed)
 
     def recorded_compositions(self) -> dict[Entry, dict[str, str]]:
         """Every entry's :func:`~.sequence_index.recorded_compositions`, read once."""

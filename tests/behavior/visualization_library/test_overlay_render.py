@@ -51,6 +51,7 @@ from mosaic.behavior.visualization_library.overlay_feature import Overlay
 from mosaic.behavior.visualization_library.playback import play_video
 from mosaic.core.dataset import Dataset
 from mosaic.core.media.video_io import open_frame_reader
+from mosaic.core.pipeline.entry_cameras import CameraUnknown
 from mosaic.core.pipeline.index import (
     feature_rows,
     feature_run_root,
@@ -324,14 +325,13 @@ def test_a_multicamera_sequence_must_name_a_camera(
     make_media_dataset: Callable[[Path], Dataset],
     make_imgstore: Callable[..., tuple[Path, list[np.ndarray]]],
 ) -> None:
-    """Two synced cameras are one sequence; the renderer must be told which."""
+    """Two synced cameras are one sequence; a table that records none is refused."""
     pytest.importorskip("imgstore")
-    from mosaic_media import MediaProbeError
 
     ds = _store_dataset(tmp_path, make_media_dataset, make_imgstore, ["CAMA", "CAMB"])
     _add_variant(ds, "ultralytics.8.4-aaaaaaaaaa", pose=True)
 
-    with pytest.raises(MediaProbeError, match="camera"):
+    with pytest.raises(CameraUnknown, match="camera"):
         play_video(
             ds,
             "",

@@ -187,7 +187,10 @@ is ``unmatched`` or ``regressed``, and ``command`` is the
 up. The verb wrote nothing. ``camera_required`` is an entry of several cameras that a
 tracker or an ``infer-*`` op reads with no ``camera`` parameter set, and
 ``camera_absent`` an entry that lacks the camera the parameter names, where the run's
-scope names the entry. Each is one entry's failure, not the run's: its ``group``,
+scope names the entry. ``camera_required`` is also an entry of several cameras whose
+coordinates have no one known camera, which a step that places them on video refuses,
+and ``camera_absent`` a camera of coordinates that the media index no longer lists.
+Each is one entry's failure, not the run's: its ``group``,
 ``sequence``, ``cameras`` (sorted) and ``camera`` details name the entry, its cameras
 and the camera asked for.
 

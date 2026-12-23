@@ -14,6 +14,7 @@ The crop extraction uses the same algorithms as EgocentricCrop
 from __future__ import annotations
 
 import threading
+from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Self, final
 
@@ -25,6 +26,7 @@ from pydantic import Field, model_validator
 
 from mosaic.core.media.preprocess.appearance import apply_clahe, make_clahe, to_gray
 from mosaic.core.pipeline._utils import FeatureMeta, ResolvedScope
+from mosaic.core.pipeline.entry_cameras import camera_of_coordinates
 from mosaic.core.pipeline.column_contract import (
     Column,
     ParamColumn,
@@ -37,7 +39,6 @@ from mosaic.core.pose_columns import (
 )
 from mosaic.core.pipeline.types import COLUMNS as C
 from mosaic.core.pipeline.feature_levels import EmitsLevel
-from mosaic.core.pipeline.track_space import require_pixel_positions
 from mosaic.core.pipeline.types import (
     DependencyLookup,
     Inputs,
@@ -71,6 +72,7 @@ from mosaic.behavior.visualization_library._crop_descriptions import (
     USE_CLAHE_DESCRIPTION,
 )
 from mosaic.behavior.visualization_library.helpers import (
+    require_pixel_inputs,
     CROP_CENTER_REQUIRES,
     crop_output_base,
     create_video_writer,
@@ -84,6 +86,7 @@ from mosaic.behavior.visualization_library.helpers import (
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset, ResolvedMedia
+    from mosaic.core.entry import Entry
 
 _CROP_BOTH_INDIVIDUALS_DESCRIPTION = (
     "Crop both individuals of each pair. False keeps only the first "
@@ -294,6 +297,8 @@ class InteractionCropPipeline:
         self.params = self.Params.from_overrides(params)
         self._ds = None
         self._scope: ResolvedScope = ResolvedScope()
+        self._tracks_cameras: Mapping[Entry, str] = {}
+        self._mixed_cameras: Mapping[Entry, tuple[str, ...]] = {}
         self._run_root: Path | None = None
         self._clahes = threading.local()
 
@@ -332,6 +337,14 @@ class InteractionCropPipeline:
 
     def set_scope(self, scope: ResolvedScope) -> None:
         self._scope = scope
+
+    def set_tracks_cameras(self, by_entry: Mapping[Entry, str]) -> None:
+        """Receive the camera of the tracks behind each entry."""
+        self._tracks_cameras = by_entry
+
+    def set_mixed_cameras(self, by_entry: Mapping[Entry, tuple[str, ...]]) -> None:
+        """Receive the cameras of each entry whose inputs come from several."""
+        self._mixed_cameras = by_entry
 
     # --- State (stateless) ---
 
@@ -395,16 +408,19 @@ class InteractionCropPipeline:
         # the same space -- so the check is unconditional. It used to run only
         # without keypoints or under ``xy``, which let a trex_v1 table, whose
         # keypoints are centimetres too, be cropped at centimetre coordinates.
-        require_pixel_positions(
+        require_pixel_inputs(ds, group, sequence, self.name, self._scope)
+
+        # Resolve video
+        camera = camera_of_coordinates(
             ds,
             group,
             sequence,
-            self.name,
-            schema=self._scope.tracks_schemas.get((group, sequence)),
+            coordinates=self._tracks_cameras.get((group, sequence), ""),
+            asked=None,
+            reader=self.name,
+            mixed=self._mixed_cameras.get((group, sequence), ()),
         )
-
-        # Resolve video
-        resolved = ds.resolve_media(group, sequence)
+        resolved = ds.resolve_media(group, sequence, camera=camera)
 
         # Group by interaction segment
         required = [

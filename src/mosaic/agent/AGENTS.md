@@ -32,6 +32,10 @@ the MCP server behind `mosaic agent serve`. The user documentation is
   keep the adapter to addressing, paging and the confirmation gate.
 - A failure returns the error envelope (`core/pipeline/error_envelope.py`). Dataset
   content (notes, tags, names, error text) is returned in typed fields only.
+- `get_inventory` returns `InventoryPage` (`mcp/outputs.py`), which counts the two
+  camera summaries of `InventoryWire` and names `CAMERA_SUMMARY_SAMPLE` entries of
+  each, none for a `ref`, since `limit`, `status_not` and `ref` do not narrow them.
+  The `inventory` resource and `mosaic inventory --json` keep both lists whole.
 - `call_tool` refuses a read tool's result above `MAX_RESULT_CHARS` with
   `result_too_large`, naming `request.narrowing(spec.narrowing)`, less a flag the call
   already set true. `ToolInput.narrowing` returns the static list unless an input
@@ -110,8 +114,9 @@ the MCP server behind `mosaic agent serve`. The user documentation is
   `DatasetChange.selection`. Null `entries` save every entry of `Dataset.nameable_entries`: the tracks index, the
   media index and the raw tracks rows that name a sequence. A `groups` or `sequences`
   selector enumerates the same set through `scope_entries` (`core/selections.py`), as
-  `mosaic selection save` does, and `_entry_scope`, which `get_inventory` shares, stays
-  on `reportable_universe`.
+  `mosaic selection save` does. `get_inventory` resolves them through `_entry_scope`
+  over `reportable_universe` and the entries of the inventory's camera summaries,
+  which may hold no tracks table.
   A selection is frozen and deleting one is the user's. `{"selection": name}` in
   `entries`, `step_entries` and a summary-mode `preview_output` resolves through
   `selection_scope` inside `_scope`, `_entry_scope` and `_step_scopes`, which take the

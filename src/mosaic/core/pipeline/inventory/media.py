@@ -80,7 +80,7 @@ UNRECORDED_REASON = "unrecorded"
 """The reason counted for a row that needs a transcode and records none."""
 
 
-def _media_index_path(ds: Dataset, reader: IndexReader) -> Path | None:
+def noted_media_index(ds: Dataset, reader: IndexReader) -> Path | None:
     """Return the originals index, noted on *reader*, or ``None`` without media.
 
     ``resolve_media_root`` falls back to ``"media"`` when ``media_raw`` is unset,
@@ -132,7 +132,7 @@ def media_derivative_record(
     ``mosaic reprobe-media --apply`` fills it. A row with several reasons counts
     under each.
     """
-    index_path = _media_index_path(ds, reader)
+    index_path = noted_media_index(ds, reader)
     if index_path is None:
         return _nothing_to_cover(target)
     # Derivatives are anchored under the ``media`` root. Without one, nothing can
@@ -379,7 +379,7 @@ def _media_entries(
     ds: Dataset, wanted: set[Entry] | None, reader: IndexReader
 ) -> frozenset[CameraEntry]:
     """Return each entry and camera in *wanted* that the media index names."""
-    index_path = _media_index_path(ds, reader)
+    index_path = noted_media_index(ds, reader)
     if index_path is None:
         return frozenset()
     found: set[CameraEntry] = set()

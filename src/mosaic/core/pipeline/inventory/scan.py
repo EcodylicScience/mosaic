@@ -19,7 +19,7 @@ from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from mosaic.core.entry import Entry
+from mosaic.core.entry import CameraEntry, Entry
 from mosaic.core.helpers import make_entry_key
 from mosaic.core.pipeline.dataset_indexes import feature_storages, label_kinds
 from mosaic.core.pipeline.generations import IndexGenerationStale
@@ -61,6 +61,7 @@ from ._linked import (
 )
 from ._read import IndexReader
 from ._runs import finish_state, run_records
+from .cameras import camera_summaries
 from .contributors import inventory_contributor, registered_inventory_kinds
 from .label_series import label_series_records
 from .media import media_derivative_record, media_variant_records
@@ -68,6 +69,7 @@ from .model import (
     AnyRecord,
     ArtifactKind,
     ArtifactStatus,
+    CamerasUnknown,
     Coverage,
     DatasetInventory,
     ArtifactRecord,
@@ -77,6 +79,7 @@ from .model import (
     TracksVariantRef,
     classify,
     merged_coverage,
+    shared_camera,
 )
 from .params import RunParams, linked_run_root, read_run_params
 
@@ -99,6 +102,7 @@ __all__ = [
     "feature_run_target",
     "inventory",
     "narrow_target",
+    "narrowed_camera_summaries",
     "reportable_universe",
     "run_covered_entries",
     "run_coverage",
@@ -190,6 +194,24 @@ def narrow_target(
         return universe & pairs
     selected = selector.selecting()
     return frozenset(entry for entry in universe if selected(entry))
+
+
+def narrowed_camera_summaries(
+    untracked: frozenset[CameraEntry],
+    unknown: tuple[CamerasUnknown, ...],
+    scope: Scope | None,
+) -> tuple[frozenset[CameraEntry], tuple[CamerasUnknown, ...]]:
+    """Return both camera summaries over the entries that *scope* names.
+
+    The narrowing of :func:`narrow_target`, over the entries the summaries hold.
+    """
+    entries = frozenset((group, sequence) for group, sequence, _ in untracked)
+    entries |= {(found.group, found.sequence) for found in unknown}
+    kept = narrow_target(entries, scope)
+    return (
+        frozenset(key for key in untracked if (key[0], key[1]) in kept),
+        tuple(f for f in unknown if (f.group, f.sequence) in kept),
+    )
 
 
 def entries_held(stems: set[str], candidates: frozenset[Entry]) -> set[Entry]:
@@ -619,6 +641,7 @@ def _variant_records(
                 run_id=run_id,
                 coverage=coverage,
                 status=_status_for(coverage, rows, files, drift, finished),
+                camera=shared_camera(row.get("camera", "") for row in run_rows),
                 index_path=index_path,
                 rows=rows,
                 orphan_rows=_orphan_rows(coverage, rows, files),
@@ -696,6 +719,11 @@ def inventory(
 ) -> DatasetInventory:
     """What this dataset holds: every artifact, its identity and its coverage.
 
+    With the ``tracks-variant`` kind, the result also summarizes the cameras of
+    multi-camera entries (:attr:`~.model.DatasetInventory.untracked_cameras` and
+    :attr:`~.model.DatasetInventory.cameras_unknown`), narrowed by *scope* and
+    not by *tracks_run_id*.
+
     A kind that a link provides, as ``LINKED_KIND`` maps it, is also read from
     each linked dataset of ``ds.lookup_order`` by the same builder or
     contributor, and the records of one artifact are joined by ref and measured
@@ -771,12 +799,22 @@ def inventory(
                 )
             )
 
+    untracked: frozenset[CameraEntry] = frozenset()
+    unknown: tuple[CamerasUnknown, ...] = ()
+    if "tracks-variant" in wanted:
+        untracked, unknown = narrowed_camera_summaries(
+            *camera_summaries(reading, links.of("tracks-variant"), reader, errors),
+            asked.selector,
+        )
+
     return DatasetInventory(
         dataset_root=Path(ds.base_dir),
         scope=asked,
         records=tuple(records),
         unavailable_kinds=frozenset(unavailable),
         errors=tuple(errors),
+        untracked_cameras=untracked,
+        cameras_unknown=unknown,
     )
 
 

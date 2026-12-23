@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, ClassVar, Final
 
 from pydantic import TypeAdapter, ValidationError
 
-from mosaic.core.entry import Entry
+from mosaic.core.entry import CameraEntry, Entry
 from mosaic.core.filter_bounds import TimeWindow
 from mosaic.core.json_object import JSON_OBJECT
 from mosaic.core.json_value import JsonValue
@@ -43,6 +43,7 @@ from .model import (
     ArtifactRecord,
     ArtifactRef,
     ArtifactStatus,
+    CamerasUnknown,
     Coverage,
     DatasetInventory,
     FeatureRunRef,
@@ -68,7 +69,12 @@ from .params import (
     linked_run_params,
     read_run_params,
 )
-from .scan import feature_run_target, narrow_target, reportable_universe
+from .scan import (
+    feature_run_target,
+    narrow_target,
+    narrowed_camera_summaries,
+    reportable_universe,
+)
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
@@ -366,6 +372,8 @@ class ArtifactWire(StrictModel):
         ref: The address that names this artifact alone, for a listing's
             ``ref``: its kind and the parts of its key, joined by ``/``.
         detail: The artifact in depth, when the listing asked for one ``ref``.
+        camera: The camera that every row of a tracks variant or a tracker run
+            names, ``""`` when there is no one such camera and for another kind.
     """
 
     kind: ArtifactKind
@@ -385,6 +393,32 @@ class ArtifactWire(StrictModel):
     notes: dict[str, int]
     ref: str
     detail: ArtifactDetailWire | None = None
+    camera: str = ""
+
+
+class CameraEntryWire(StrictModel):
+    """One camera of an entry."""
+
+    group: str
+    sequence: str
+    camera: str
+
+
+class CamerasUnknownWire(StrictModel):
+    """A multi-camera entry with tracker or ``infer-*`` rows of unknown camera.
+
+    Attributes:
+        group: The entry's group.
+        sequence: The entry's sequence.
+        variants: The tracks variants of those rows, sorted.
+        resolved: Whether every camera of the entry is tracked again by the
+            recipe of each of those variants.
+    """
+
+    group: str
+    sequence: str
+    variants: tuple[str, ...]
+    resolved: bool
 
 
 class InventoryWire(StrictModel):
@@ -400,6 +434,15 @@ class InventoryWire(StrictModel):
         errors: The scan's errors, as ``DatasetInventory.errors`` lists them.
         total: How many artifacts match the query, on every page.
         next_cursor: The cursor of the next page, ``None`` on the last.
+        untracked_cameras: Each camera of a multi-camera entry that no tracker or
+            ``infer-*`` row names, sorted, whole on every page.
+        cameras_unknown: Each multi-camera entry with such a row of unknown
+            camera, sorted by entry, whole on every page.
+
+    Both camera lists are empty when ``tracks-variant`` is not among the kinds
+    asked for or is in ``unavailable_kinds``, and when ``errors`` reports that the
+    cameras could not be read. An empty list then does not mean that every camera
+    is tracked.
     """
 
     artifacts: tuple[ArtifactWire, ...]
@@ -407,6 +450,8 @@ class InventoryWire(StrictModel):
     errors: tuple[str, ...]
     total: int
     next_cursor: str | None = None
+    untracked_cameras: tuple[CameraEntryWire, ...] = ()
+    cameras_unknown: tuple[CamerasUnknownWire, ...] = ()
 
 
 def key_sample(
@@ -536,6 +581,7 @@ class _Matched:
             notes={name: len(keys) for name, keys in sorted(record.extra.items())},
             ref=self.address,
             detail=_detail(record) if detailed else None,
+            camera=record.camera,
         )
 
 
@@ -564,7 +610,9 @@ def inventory_wire(
             from it. Never written to.
         inventory: The inventory to project, usually unscoped and held.
         kinds: Keep these kinds. A kind *inventory* did not read is listed in
-            ``unavailable_kinds``.
+            ``unavailable_kinds``. Without ``tracks-variant`` among them, both
+            camera summaries are empty. No other filter but *scope* and no page
+            narrows the summaries.
         scope: Narrow each entry-keyed artifact's target to the entries this
             selector names, as :func:`~.scan.inventory` narrows it under the
             same scope. A feature run is narrowed as ``build_manifest``
@@ -572,6 +620,7 @@ def inventory_wire(
             kind is narrowed by its entries alone, and the rows, orphans and
             drift of a frame run, a predictions run, a frame selection or a
             media variant with it. A kind not keyed by entry is reported whole.
+            Both camera summaries keep the entries the selector names.
         tracks_run_id: Keep the feature runs whose tracks variants contain it,
             each measured over that variant's entries. ``""`` names the
             unlabeled tables and keeps the runs whose tracks variants are known
@@ -650,6 +699,12 @@ def inventory_wire(
     if ref is not None and not matched:
         raise ArtifactNotFound(ref)
     matched.sort(key=_Matched.sort_key)
+    untracked: frozenset[CameraEntry] = frozenset()
+    unknown: tuple[CamerasUnknown, ...] = ()
+    if wanted is None or "tracks-variant" in wanted:
+        untracked, unknown = narrowed_camera_summaries(
+            inventory.untracked_cameras, inventory.cameras_unknown, scope
+        )
     remaining = [m for m in matched if after is None or m.sort_key() > after]
     page = remaining if limit is None else remaining[:limit]
     more = len(page) < len(remaining)
@@ -667,6 +722,19 @@ def inventory_wire(
         errors=inventory.errors,
         total=len(matched),
         next_cursor=_cursor_of(page[-1].sort_key()) if more else None,
+        untracked_cameras=tuple(
+            CameraEntryWire(group=group, sequence=sequence, camera=camera)
+            for group, sequence, camera in sorted(untracked)
+        ),
+        cameras_unknown=tuple(
+            CamerasUnknownWire(
+                group=found.group,
+                sequence=found.sequence,
+                variants=found.variants,
+                resolved=found.resolved,
+            )
+            for found in unknown
+        ),
     )
 
 

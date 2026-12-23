@@ -60,6 +60,7 @@ __all__ = [
     "ArtifactRef",
     "ArtifactStatus",
     "CameraRecord",
+    "CamerasUnknown",
     "Coverage",
     "DatasetInventory",
     "EntryRecord",
@@ -83,6 +84,7 @@ __all__ = [
     "is_artifact_status",
     "merged_coverage",
     "reclassify",
+    "shared_camera",
 ]
 
 Target = Literal["analysis", "playback"]
@@ -397,6 +399,36 @@ class ArtifactRecord[KeyT]:
     Filled for a feature run, a tracks variant and a frame run. Empty for every
     other kind and for an artifact no link adds to.
     """
+    camera: str = ""
+    """The camera that every row of a tracks variant or a tracker run names.
+
+    ``""`` when the rows name no camera, name different ones, or mix a named one
+    with a blank, and for every other kind.
+    """
+
+
+def shared_camera(cells: Iterable[str]) -> str:
+    """Return the camera that every one of *cells* names, else ``""``."""
+    named = set(cells)
+    return named.pop() if len(named) == 1 else ""
+
+
+@dataclass(frozen=True, slots=True)
+class CamerasUnknown:
+    """A multi-camera entry with tracker or ``infer-*`` rows of unknown camera.
+
+    Attributes:
+        group: The entry's group.
+        sequence: The entry's sequence.
+        variants: The tracks variants of those rows, sorted.
+        resolved: Whether every camera of the entry is tracked again by the
+            recipe of each of those variants.
+    """
+
+    group: str
+    sequence: str
+    variants: tuple[str, ...]
+    resolved: bool
 
 
 type EntryRecord = ArtifactRecord[Entry]
@@ -551,6 +583,16 @@ class DatasetInventory:
     reporting zero tracker runs would be a wrong answer rather than a missing one.
     """
     errors: tuple[str, ...] = ()
+    untracked_cameras: frozenset[CameraEntry] = frozenset()
+    """Each camera of a multi-camera entry that no tracker or ``infer-*`` row names.
+
+    Read when the ``tracks-variant`` kind is, and narrowed by the scope's entries.
+    """
+    cameras_unknown: tuple[CamerasUnknown, ...] = ()
+    """Each multi-camera entry with a tracker or ``infer-*`` row of unknown camera.
+
+    Read and narrowed as :attr:`untracked_cameras` is, and ordered by entry.
+    """
 
     def of_kind(self, kind: ArtifactKind) -> tuple[AnyRecord, ...]:
         """Every record of one kind, in the order they were scanned."""

@@ -132,7 +132,13 @@ if TYPE_CHECKING:
     from mosaic.runlog import AttemptOutcome, RunLogSnapshot
 
     from .config import CleanupClass
-    from .outputs import PatchedRecipe, PlanPage, StepSuggestions, StepTypes
+    from .outputs import (
+        InventoryPage,
+        PatchedRecipe,
+        PlanPage,
+        StepSuggestions,
+        StepTypes,
+    )
 
 __all__ = [
     "POLL_AFTER_MIN_SECONDS",
@@ -402,9 +408,16 @@ class LocalBackend:
         """Answer ``list_sequences``."""
         return answer(lambda: self._displayed(lambda: self._list_sequences(args)))
 
-    def get_inventory(self, args: GetInventoryInput) -> ToolResult[InventoryWire]:
+    def get_inventory(self, args: GetInventoryInput) -> ToolResult[InventoryPage]:
         """Answer ``get_inventory``."""
-        return answer(lambda: self._displayed(lambda: self._get_inventory(args)))
+        from .outputs import inventory_page
+
+        return answer(
+            lambda: inventory_page(
+                self._displayed(lambda: self._get_inventory(args)),
+                listing=args.ref is None,
+            )
+        )
 
     def describe_step_types(
         self, args: DescribeStepTypesInput
@@ -666,11 +679,14 @@ class LocalBackend:
         held = self._dataset(args.dataset)
         with held.shown_lock:
             found = self._inventory(held, shown=True).get()
+        summarized = frozenset(
+            (group, sequence) for group, sequence, _ in found.untracked_cameras
+        ) | frozenset((entry.group, entry.sequence) for entry in found.cameras_unknown)
         return inventory_wire(
             held.dataset,
             found,
             kinds=args.kinds,
-            scope=_entry_scope(held.dataset, args.entries),
+            scope=_entry_scope(held.dataset, args.entries, summarized),
             tracks_run_id=args.tracks_variant,
             status_not=args.status_not
             if args.status_not is not None or args.ref is not None
@@ -2108,14 +2124,20 @@ def _scope(
 
 
 def _entry_scope(
-    dataset: Dataset, entries: list[tuple[str, str]] | ScopeSelector | None
+    dataset: Dataset,
+    entries: list[tuple[str, str]] | ScopeSelector | None,
+    summarized: frozenset[tuple[str, str]],
 ) -> Scope | None:
     """Return the scope naming *entries*, a groups or sequences selector enumerated.
 
     The inventory narrows a tracks or labels variant by named entries alone,
     so a selector is resolved against the dataset's entries first, and every
-    kind of artifact is narrowed alike. Sequence tags select against the latest
-    revision of the tag table.
+    kind of artifact is narrowed alike. Those entries are the ones with a tracks
+    table and the *summarized* ones of the camera summaries, which may have none.
+    The other entry-keyed kinds, media variants and frame runs among them, are
+    narrowed over these entries too: a media variant that lacks a camera of an
+    untracked entry reads ``partial`` under a selector naming its group.
+    Sequence tags select against the latest revision of the tag table.
     """
     from mosaic.core.pipeline.inventory.scan import narrow_target, reportable_universe
     from mosaic.core.scope import Scope
@@ -2123,7 +2145,8 @@ def _entry_scope(
     scope = _scope(dataset, entries, _tag_table(dataset, entries))
     if scope is None or scope.entries is not None:
         return scope
-    return Scope(entries=sorted(narrow_target(reportable_universe(dataset), scope)))
+    universe = reportable_universe(dataset) | summarized
+    return Scope(entries=sorted(narrow_target(universe, scope)))
 
 
 def _step_scopes(

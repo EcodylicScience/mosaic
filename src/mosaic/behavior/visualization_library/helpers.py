@@ -15,12 +15,15 @@ from collections.abc import Callable, Hashable, Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from numbers import Integral, Real
 from pathlib import Path
-from typing import Tuple, Any, Final, Literal, Optional, Dict, overload
+from typing import TYPE_CHECKING, Tuple, Any, Final, Literal, Optional, Dict, overload
 import numpy as np
 import numpy.typing as npt
 import pandas as pd
 import cv2
 
+from mosaic.core.pipeline.manifest import tracks_variants_read
+from mosaic.core.pipeline.track_space import require_pixel_positions
+from mosaic.core.pipeline.tracks_index import entry_tracks_row
 from mosaic.core.pipeline.column_contract import AnyOf, Column, Requirement, Template
 from mosaic.core.pipeline.parquet_reader import (
     ParquetUnreadable,
@@ -30,6 +33,10 @@ from mosaic.core.pipeline.parquet_reader import (
 from mosaic.core.pipeline.types import COLUMNS, PoseConfig
 from mosaic.core.pose_columns import keypoint_suffixes, resolve_keypoint_pairs
 from mosaic.user_paths import user_path
+
+if TYPE_CHECKING:
+    from mosaic.core.dataset import Dataset
+    from mosaic.core.pipeline._utils import ResolvedScope
 
 
 CROP_CENTER_REQUIRES: Final[tuple[Requirement, ...]] = (
@@ -680,3 +687,29 @@ def infer_angle_degrees(angle_series: pd.Series) -> bool:
     abs_max = np.abs(valid).max()
     # If max absolute value > 2*pi, likely degrees
     return abs_max > 2 * np.pi
+
+
+def require_pixel_inputs(
+    ds: Dataset, group: str, sequence: str, who: str, scope: ResolvedScope
+) -> None:
+    """Refuse an entry whose inputs hold coordinates that are not image pixels.
+
+    A ``tracks`` input names the schema of its table. A run over feature results
+    alone asks the tables of the variants that the runs behind them read, since an
+    entry holds a variant for each camera that tracked it.
+
+    Raises:
+        ValueError: As :func:`require_pixel_positions` raises it.
+    """
+    schema = scope.tracks_schemas.get((group, sequence))
+    if schema is not None:
+        require_pixel_positions(ds, group, sequence, who, schema=schema)
+        return
+    behind = tracks_variants_read(ds, scope.tracks_variants, scope.feature_inputs)
+    holding = [
+        variant
+        for variant in sorted(behind or ())
+        if not entry_tracks_row(ds, group, sequence, variant).empty
+    ]
+    for variant in holding or [None]:
+        require_pixel_positions(ds, group, sequence, who, tracks_run_id=variant)

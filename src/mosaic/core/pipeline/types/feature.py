@@ -111,6 +111,7 @@ class Feature(Protocol):
       feature that resolves tracks itself.
     - ``set_tracklets(by_entry)``: see :class:`SetsTracklets`.
     - ``set_tracks_cameras(by_entry)``: see :class:`SetsTracksCameras`.
+    - ``set_mixed_cameras(by_entry)``: see :class:`ReadsEntryVideo`.
     - ``tag_read()``: see :class:`ReadsTags`.
     - ``output_track_space()``: see :class:`DeclaresOutputTrackSpace`.
     - ``progress_callback`` and ``cancel_token``: attributes that a trainer sets
@@ -322,7 +323,8 @@ class SetsTracksCameras(Protocol):
     of the tracks behind each entry (``DriftReads.input_cameras``): the camera that
     its tracks row records, and for a feature input that of the rows its upstream
     runs read. An entry with no one named camera has no item. Empty for a run that
-    reads no media scale. A process worker calls it on the instance it builds, with
+    reads neither a media scale (:class:`ReadsMediaScale`) nor an entry's video
+    (:class:`ReadsEntryVideo`). A process worker calls it on the instance it builds, with
     the same map.
     """
 
@@ -343,6 +345,23 @@ class ReadsMediaScale(Protocol):
     """
 
     def reads_media_scale(self, scope: ResolvedScope) -> bool: ...
+
+
+@runtime_checkable
+class ReadsEntryVideo(SetsTracksCameras, Protocol):
+    """A feature that places the coordinates of its input on the entry's video.
+
+    The crops and the overlay. ``run_feature`` hands one the camera of the tracks
+    behind each entry, and the feature reads that camera's video
+    (``entry_cameras.camera_of_coordinates``). ``set_mixed_cameras`` names the
+    entries whose inputs come from several cameras (``InputCameras.mixed``), for
+    the refusal. A process worker is handed the cameras and not those entries.
+    Mosaic's own features with the hook take ``set_scope``, so none of them runs
+    in one. A ``def:`` feature without it can, and there refuses such an entry
+    as having no known camera.
+    """
+
+    def set_mixed_cameras(self, by_entry: Mapping[Entry, tuple[str, ...]]) -> None: ...
 
 
 @runtime_checkable

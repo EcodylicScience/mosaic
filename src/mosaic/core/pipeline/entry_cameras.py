@@ -8,6 +8,10 @@ implementation. The module is in ``core`` because ``core`` may not import
 ``tracking``, and every consumer that must agree with a tracker about the camera
 it reads calls it.
 
+A step that places the coordinates of a table on video, such as a crop or an
+overlay, takes no camera of its own. It reads the camera that the coordinates came
+from, which :func:`camera_of_coordinates` decides.
+
 With ``camera`` unset a run reads an entry's only camera, whatever its value, and
 refuses an entry of several with :class:`CameraRequired`. With ``camera`` set it
 reads that camera, and refuses an entry that lacks it with :class:`CameraAbsent`
@@ -31,6 +35,7 @@ from typing import TYPE_CHECKING
 
 from mosaic.core.helpers import is_nameless_entry, make_entry_key
 from mosaic.core.pipeline.refusal import Refusal
+from mosaic.core.pipeline.run_commands import MANIFEST_PLACEHOLDER
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -44,8 +49,10 @@ if TYPE_CHECKING:
 __all__ = [
     "CameraAbsent",
     "CameraRequired",
+    "CameraUnknown",
     "CamerasRead",
     "ResolvedEntryMedia",
+    "camera_of_coordinates",
     "camera_read",
     "cameras_read",
     "entry_key_owners",
@@ -130,6 +137,49 @@ class CameraAbsent(_CameraRefused):
         )
 
 
+class CameraUnknown(_CameraRefused):
+    """An entry of several cameras whose coordinates have no one known camera.
+
+    The coordinates come from several cameras when *mixed* names them, and
+    otherwise from an unrecorded one.
+    """
+
+    def __init__(
+        self,
+        group: str,
+        sequence: str,
+        cameras: Iterable[str],
+        *,
+        reader: str,
+        mixed: Sequence[str] = (),
+    ) -> None:
+        names = sorted(cameras)
+        head = (
+            f"{make_entry_key(group, sequence)} has {len(names)} cameras "
+            f"({_listed(names)}), and "
+        )
+        if mixed:
+            rest = (
+                f"the inputs that {reader} reads come from more than one of them "
+                f"({_listed(mixed)}). Read inputs of one camera"
+            )
+        else:
+            rest = (
+                f"no camera is known for the coordinates that {reader} reads: a "
+                "tracks row or a run behind them records none. Run `mosaic "
+                f"reconcile -m {MANIFEST_PLACEHOLDER} --apply`, or track the entry "
+                "again with the camera parameter set and read those tracks"
+            )
+        super().__init__(
+            head + rest,
+            reason="camera_required",
+            group=group,
+            sequence=sequence,
+            cameras=names,
+            camera="",
+        )
+
+
 @dataclass(frozen=True)
 class CamerasRead:
     """What :func:`cameras_read` decided for each entry key of a scope.
@@ -205,6 +255,61 @@ def camera_read(
         if item.camera == camera:
             return item
     return CameraAbsent(first.group, first.sequence, names, camera)
+
+
+def camera_of_coordinates(
+    ds: Dataset,
+    group: str,
+    sequence: str,
+    *,
+    coordinates: str,
+    asked: str | None,
+    reader: str,
+    mixed: Sequence[str] = (),
+) -> str | None:
+    """Return the camera whose video a step places an entry's coordinates on.
+
+    Coordinates are pixels of the camera that they were tracked on, so a known
+    camera is the one read. Without one, an entry of one camera is read as *asked*
+    says, and an entry of several is refused.
+
+    Args:
+        ds: The dataset.
+        group: The entry's group.
+        sequence: The entry's sequence.
+        coordinates: The camera that the coordinates came from, ``""`` when it is
+            unknown.
+        asked: The camera that the caller names, or ``None``.
+        reader: The name of the step, for the message.
+        mixed: The cameras that the coordinates come from when they are several,
+            for the message.
+
+    Returns:
+        The ``camera`` argument of ``Dataset.resolve_media``.
+
+    Raises:
+        ValueError: If *asked* names another camera than *coordinates*.
+        CameraAbsent: If the media index no longer lists *coordinates*.
+        CameraUnknown: If *coordinates* is unknown and the entry has several
+            cameras.
+        FileNotFoundError: If the media index lists no media for the entry.
+    """
+    if coordinates and asked is not None and asked != coordinates:
+        message = (
+            f"{make_entry_key(group, sequence)}: camera={asked!r} differs from "
+            f"{coordinates!r}, the camera of the coordinates that {reader} reads. "
+            "Leave camera unset, or read tracks of the camera it names"
+        )
+        raise ValueError(message)
+    rows = ds.match_media_rows(group, sequence)
+    cameras = {str(camera) for camera in rows["camera"].fillna("")}
+    if coordinates:
+        if coordinates not in cameras:
+            raise CameraAbsent(group, sequence, cameras, coordinates)
+        return coordinates
+    if len(cameras) > 1:
+        raise CameraUnknown(group, sequence, cameras, reader=reader, mixed=mixed)
+    return asked
 
 
 def cameras_read(

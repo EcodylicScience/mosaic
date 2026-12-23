@@ -28,12 +28,18 @@ from mosaic.core.pipeline.graph import (
     ValidationReport,
     describe_duplicate,
 )
-from mosaic.core.pipeline.inventory import InventoryWire
 from mosaic.core.pipeline.preview import ArtifactPreview
 from mosaic.core.pipeline.run_summary import RunSummaryWire
 
-from .outputs import PatchedRecipe, PlanPage, StepSuggestions, StepTypes
+from .outputs import (
+    InventoryPage,
+    PatchedRecipe,
+    PlanPage,
+    StepSuggestions,
+    StepTypes,
+)
 from .spec import (
+    CAMERA_SUMMARY_SAMPLE,
     ActivityPage,
     DatasetChange,
     DatasetList,
@@ -71,7 +77,7 @@ def summarize(output: BaseModel) -> str:
             return _dataset_summary(output)
         case SequencePage():
             return _page(output.total, len(output.items), output.next_cursor, "entry")
-        case InventoryWire():
+        case InventoryPage():
             return _inventory(output)
         case StepTypes():
             return _step_types(output)
@@ -160,7 +166,20 @@ def _dataset_summary(summary: DatasetSummary) -> str:
     return f"Dataset {summary.uuid} holds {', '.join(known)}.{managed} {_STRUCTURED}"
 
 
-def _inventory(found: InventoryWire) -> str:
+def _camera_summaries(found: InventoryPage) -> str:
+    """Return the sentences counting the camera summaries, ``""`` without either."""
+    if not found.untracked_cameras_total and not found.cameras_unknown_total:
+        return ""
+    return (
+        f" Multi-camera entries: {found.untracked_cameras_total} untracked "
+        f"camera(s), {found.cameras_unknown_total} entry(ies) with tracks of "
+        f"unknown camera. A call without ref names up to {CAMERA_SUMMARY_SAMPLE} "
+        "of each. For the others, call again narrowed by entries. The dataset's "
+        "inventory resource, which lists both whole, can be very large."
+    )
+
+
+def _inventory(found: InventoryPage) -> str:
     statuses: dict[str, int] = {}
     for artifact in found.artifacts:
         statuses[artifact.status] = statuses.get(artifact.status, 0) + 1
@@ -175,6 +194,7 @@ def _inventory(found: InventoryWire) -> str:
         _page(found.total, len(found.artifacts), found.next_cursor, "artifact")
         + on_page
         + unavailable
+        + _camera_summaries(found)
     )
 
 

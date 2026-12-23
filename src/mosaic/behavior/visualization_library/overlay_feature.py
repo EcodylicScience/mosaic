@@ -22,6 +22,7 @@ body centre, which is what the renderer underneath already does.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar
 
@@ -32,6 +33,7 @@ from mosaic.core.pipeline._utils import FeatureMeta
 from mosaic.core.pipeline.behavior_reads import BEHAVIOR_ROOT
 from mosaic.core.pipeline.feature_levels import RelatesLevel
 from mosaic.core.helpers import make_entry_key
+from mosaic.core.pipeline.entry_cameras import camera_of_coordinates
 from mosaic.core.pipeline.column_contract import Column, Provides, Requirement
 from mosaic.core.pipeline.types import (
     COLUMNS,
@@ -48,10 +50,11 @@ from ..feature_library.helpers import entry_identity
 from ..feature_library.registry import register_feature
 from .data_loading import drawn_label_values, load_ground_truth_labels
 from .helpers import label_renamer, matching_feature, named_files_exist
-from .playback import build_overlay, play_video
+from .playback import build_overlay, render_overlay_video
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
+    from mosaic.core.entry import Entry
     from mosaic.core.pipeline.types.feature import DependencyLookup
 
 __all__ = ["Overlay"]
@@ -121,10 +124,10 @@ _DRAW_OPTIONS_DESCRIPTION = (
 )
 
 _CAMERA_DESCRIPTION = (
-    "Which camera of a synchronized recording to draw. Required when the "
-    "sequence spans more than one, because two views are not one "
-    "timeline. The media resolver refuses to pick between them rather "
-    "than concatenating them into a fabricated timeline."
+    "Which camera of a synchronized recording to draw. Unset, the camera that "
+    "the drawn coordinates were tracked on. A camera that differs from that one "
+    "is refused, and so is a sequence of several cameras whose tracks record "
+    "none."
 )
 
 
@@ -265,6 +268,8 @@ class Overlay:
         self._label_values: list[Any] | None = None
         self._ground_truth_values: list[Any] | None = None
         self._run_entries: frozenset[tuple[str, str]] = frozenset()
+        self._tracks_cameras: Mapping[Entry, str] = {}
+        self._mixed_cameras: Mapping[Entry, tuple[str, ...]] = {}
         self._labels_lookup: DependencyLookup = {}
 
         self.storage_feature_name: str = self.name
@@ -290,6 +295,14 @@ class Overlay:
         self._run_entries = frozenset(getattr(scope, "entries", ()))
         self._label_values = None
         self._ground_truth_values = None
+
+    def set_tracks_cameras(self, by_entry: Mapping[Entry, str]) -> None:
+        """Receive the camera of the tracks behind each entry."""
+        self._tracks_cameras = by_entry
+
+    def set_mixed_cameras(self, by_entry: Mapping[Entry, tuple[str, ...]]) -> None:
+        """Receive the cameras of each entry whose inputs come from several."""
+        self._mixed_cameras = by_entry
 
     # ----------------------- Feature protocol ---------------------
 
@@ -332,6 +345,15 @@ class Overlay:
         params = self.params
         out_path = self._run_root / f"{make_entry_key(group, sequence)}.mp4"
 
+        camera = camera_of_coordinates(
+            self._ds,
+            group,
+            sequence,
+            coordinates=self._tracks_cameras.get((group, sequence), ""),
+            asked=params.camera,
+            reader=self.name,
+            mixed=self._mixed_cameras.get((group, sequence), ()),
+        )
         feature_runs = self._feature_runs()
         ground_truth = self.ground_truth(group, sequence)
         overlay, tracks, _ = build_overlay(
@@ -347,12 +369,12 @@ class Overlay:
             label_values=self._colored_label_values(feature_runs),
             ground_truth_values=self.ground_truth_label_ids(),
         )
-        written = play_video(
-            self._ds,
-            group,
-            sequence,
-            feature_runs=feature_runs,
-            overlay_data=overlay,
+        # The camera is decided above, from every input of the run. play_video
+        # would decide it again from one tracks row.
+        written = render_overlay_video(
+            self._ds.resolve_media(group, sequence, camera=camera),
+            overlay,
+            window_name=f"{group}:{sequence}",
             start=params.start,
             end=params.end,
             downscale=params.downscale,
@@ -366,7 +388,6 @@ class Overlay:
             # queue as readily as under a notebook, and a window opened on a
             # worker is a job that never returns.
             show_window=False,
-            camera=params.camera,
         )
         if written is None:
             raise RuntimeError(

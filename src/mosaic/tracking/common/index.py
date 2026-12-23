@@ -46,6 +46,7 @@ from mosaic.core.pipeline.inventory.model import (
     InventoryScope,
     TrackerRunRef,
     classify,
+    shared_camera,
 )
 from mosaic.core.pipeline.tracking_roots import TRACKING_ROOTS
 
@@ -290,12 +291,14 @@ def tracker_run_records(
             continue
         rows_by_run: dict[str, set[Entry]] = {}
         present_by_run: dict[str, set[Entry]] = {}
+        cameras_by_run: dict[str, set[str]] = {}
         finished_by_run: dict[str, str] = {}
         started_by_run: dict[str, str] = {}
         for record in index_records(frame):
             run_id = record.get("run_id", "")
             entry = (record.get("group", ""), record.get("sequence", ""))
             rows_by_run.setdefault(run_id, set()).add(entry)
+            cameras_by_run.setdefault(run_id, set()).add(record.get("camera", ""))
             started_by_run.setdefault(run_id, record.get("started_at", ""))
             if record.get("finished_at", ""):
                 finished_by_run.setdefault(run_id, record.get("finished_at", ""))
@@ -328,6 +331,7 @@ def tracker_run_records(
                     rows=rows,
                     orphan_rows=rows - present,
                     drift=drift,
+                    camera=shared_camera(cameras_by_run[run_id]),
                     started_at=started_by_run.get(run_id, ""),
                     finished_at=finished,
                 )

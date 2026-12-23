@@ -10,6 +10,7 @@ and keypoint coordinate transformation into crop space.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar
@@ -22,6 +23,7 @@ from pydantic import Field
 from mosaic.core.pipeline.feature_levels import RelatesLevel
 from mosaic.core.media.preprocess.appearance import apply_clahe, make_clahe, to_gray
 from mosaic.core.pipeline._utils import FeatureMeta, ResolvedScope
+from mosaic.core.pipeline.entry_cameras import camera_of_coordinates
 from mosaic.core.pipeline.column_contract import (
     Column,
     Conditional,
@@ -39,10 +41,10 @@ from mosaic.core.pipeline.types import (
     POSE_CONFIG_DESCRIPTION,
     PoseConfig,
     Result,
+    InputStream,
     TrackInput,
 )
 from mosaic.core.pipeline.feature_levels import EmitsLevel
-from mosaic.core.pipeline.track_space import require_pixel_positions
 from mosaic.core.params import Declared, Params
 from mosaic.core.pipeline.types.feature import DependencyLookup
 
@@ -68,6 +70,7 @@ from ._crop_descriptions import (
     USE_CLAHE_DESCRIPTION,
 )
 from .helpers import (
+    require_pixel_inputs,
     CROP_CENTER_REQUIRES,
     crop_output_base,
     create_video_writer,
@@ -81,6 +84,7 @@ from .helpers import (
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset, ResolvedMedia
+    from mosaic.core.entry import Entry
 
 _TARGET_ID_DESCRIPTION = (
     "ID of the individual to center the crop on. Unset, the feature "
@@ -264,6 +268,8 @@ class EgocentricCrop:
         self.params = self.Params.from_overrides(params)
         self._ds = None
         self._scope: ResolvedScope = ResolvedScope()
+        self._tracks_cameras: Mapping[Entry, str] = {}
+        self._mixed_cameras: Mapping[Entry, tuple[str, ...]] = {}
         self._run_root: Path | None = None
 
         # Storage settings (for feature pipeline integration)
@@ -292,6 +298,14 @@ class EgocentricCrop:
         """Receive scope constraints from run_feature."""
         self._scope = scope
 
+    def set_tracks_cameras(self, by_entry: Mapping[Entry, str]) -> None:
+        """Receive the camera of the tracks behind each entry."""
+        self._tracks_cameras = by_entry
+
+    def set_mixed_cameras(self, by_entry: Mapping[Entry, tuple[str, ...]]) -> None:
+        """Receive the cameras of each entry whose inputs come from several."""
+        self._mixed_cameras = by_entry
+
     # ----------------------- Fit protocol ------------------------
 
     def needs_fit(self) -> bool:
@@ -300,7 +314,7 @@ class EgocentricCrop:
     def supports_partial_fit(self) -> bool:
         return False
 
-    def fit(self, X_iter) -> None:
+    def fit(self, inputs: InputStream) -> None:
         pass
 
     def partial_fit(self, df: pd.DataFrame) -> None:
@@ -377,16 +391,19 @@ class EgocentricCrop:
         # the same space -- so the check is unconditional. It used to run only
         # without keypoints or under ``xy``, which let a trex_v1 table, whose
         # keypoints are centimetres too, be cropped at centimetre coordinates.
-        require_pixel_positions(
+        require_pixel_inputs(ds, group, sequence, self.name, self._scope)
+
+        # Resolve video paths (supports multi-video sequences)
+        camera = camera_of_coordinates(
             ds,
             group,
             sequence,
-            self.name,
-            schema=self._scope.tracks_schemas.get((group, sequence)),
+            coordinates=self._tracks_cameras.get((group, sequence), ""),
+            asked=None,
+            reader=self.name,
+            mixed=self._mixed_cameras.get((group, sequence), ()),
         )
-
-        # Resolve video paths (supports multi-video sequences)
-        resolved = ds.resolve_media(group, sequence)
+        resolved = ds.resolve_media(group, sequence, camera=camera)
 
         # Determine which IDs to process
         if p.target_id is None:

@@ -15,6 +15,8 @@ from mosaic.core.pipeline.error_envelope import ErrorEnvelope
 from mosaic.core.pipeline.inventory import ARTIFACT_KINDS, InventoryWire
 from mosaic.core.selections import save_selection
 from tests.helpers import (
+    MediaClip,
+    add_tracks_table,
     add_tracks_variant,
     invoke_ok,
     kmeans_fit,
@@ -22,6 +24,8 @@ from tests.helpers import (
     old_merged_run,
     reconvert_entry,
     run_step,
+    track_table,
+    write_media_index,
 )
 
 runner = CliRunner()
@@ -335,3 +339,39 @@ def test_a_run_merged_before_summary_keys_joined_is_noted_as_reconcile_pending(
         f"note: 2 entry(ies) of {result.run_id} were merged before summary keys "
         "joined; run mosaic reconcile --apply"
     ) in listed.output
+
+
+def test_the_text_listing_names_each_camera_summary_once(tmp_path: Path) -> None:
+    ds = make_dataset(tmp_path)
+    write_media_index(
+        ds,
+        [
+            MediaClip(sequence="s", filename=f"{camera}.mp4", camera=camera)
+            for camera in ("left", "right")
+        ],
+    )
+
+    quiet = runner.invoke(app, ["inventory", "-m", str(ds.manifest_path)])
+    add_tracks_table(ds, "trex.0.1-aaaaaaaaaa", track_table("", "s"))
+    listed = runner.invoke(app, ["inventory", "-m", str(ds.manifest_path)])
+
+    assert quiet.exit_code == listed.exit_code == 0, listed.output
+    assert quiet.stderr.count("untracked_cameras") == 1
+    assert "cameras_unknown" not in quiet.output
+    assert listed.stderr.count("untracked_cameras") == 1
+    assert "2 camera(s)" in listed.stderr
+    assert listed.stderr.count("cameras_unknown") == 1
+    assert "1 entry(ies)" in listed.stderr
+
+
+def test_the_text_listing_of_a_single_camera_dataset_says_nothing_of_cameras(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path)
+    write_media_index(ds, ["s"])
+    add_tracks_table(ds, "trex.0.1-aaaaaaaaaa", track_table("", "s"))
+
+    listed = runner.invoke(app, ["inventory", "-m", str(ds.manifest_path)])
+
+    assert listed.exit_code == 0, listed.output
+    assert "camera" not in listed.output

@@ -83,13 +83,19 @@ from mosaic.runlog import AttemptLiveness, AttemptOutcome
 if TYPE_CHECKING:
     from mosaic.core.dataset_summary import DatasetSummary
     from mosaic.core.pipeline.graph import ValidationReport
-    from mosaic.core.pipeline.inventory import InventoryWire
     from mosaic.core.pipeline.preview import ArtifactPreview
     from mosaic.core.pipeline.run_summary import RunSummaryWire
 
-    from .outputs import PatchedRecipe, PlanPage, StepSuggestions, StepTypes
+    from .outputs import (
+        InventoryPage,
+        PatchedRecipe,
+        PlanPage,
+        StepSuggestions,
+        StepTypes,
+    )
 
 __all__ = [
+    "CAMERA_SUMMARY_SAMPLE",
     "CLEANUP_NOT_ALLOWED",
     "CONFIRMATION_CONDITIONS",
     "CONFIRMATION_DECLINED",
@@ -249,6 +255,14 @@ recipe saves dozens.
 
 MAX_RETIRED_RECIPES: Final = 8
 """The most recipes one call retires."""
+
+CAMERA_SUMMARY_SAMPLE: Final = 20
+"""The entries of each camera summary that a ``get_inventory`` listing names.
+
+A camera entry takes about 60 characters and an entry of unknown camera about 90,
+and both summaries grow with the dataset, so a whole one would pass
+:data:`MAX_RESULT_CHARS` at a few hundred entries. The totals count them all.
+"""
 
 MAX_PATCH_OPS: Final = 64
 """The most edits one ``patch_recipe`` call applies."""
@@ -2026,10 +2040,11 @@ TOOLS: Final[tuple[ToolSpec, ...]] = (
             "Report what a dataset holds: each computed artifact with its kind, "
             "status, coverage and recorded params. By default only artifacts that "
             "are not complete are listed, without params. Pass a listed ref to "
-            "report one artifact in depth, with its params." + _PAGING
+            "report one artifact in depth, with its params. A multi-camera dataset's "
+            "camera summaries come as totals, a listing naming a few of each." + _PAGING
         ),
         input_model=GetInventoryInput,
-        output=ModelRef("mosaic.core.pipeline.inventory", "InventoryWire"),
+        output=ModelRef("mosaic.agent.mcp.outputs", "InventoryPage"),
         annotations=READ,
         narrowing=("kinds", "entries", "status_not", "ref", "limit"),
     ),
@@ -2322,7 +2337,7 @@ class ToolBackend(Protocol):
         """Answer ``list_sequences``."""
         ...
 
-    def get_inventory(self, args: GetInventoryInput) -> ToolResult[InventoryWire]:
+    def get_inventory(self, args: GetInventoryInput) -> ToolResult[InventoryPage]:
         """Answer ``get_inventory``."""
         ...
 
