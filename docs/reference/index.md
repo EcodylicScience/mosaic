@@ -14,8 +14,9 @@ and need the name and the knobs.
 | [Media steps](media-steps.md) | 7 steps a `preprocess` run applies to make a media variant, with their parameters |
 | [CLI](cli.md) | Every `mosaic` command and flag |
 | [Track formats](track-formats.md) | 26 track converters, 6 schemas, 8 label converters |
+| [Help cards](help-cards.md) | 20 cards on how to choose the value of a parameter |
 
-These five pages are generated from the registries themselves by
+These six pages are generated from the registries and the help card files by
 `scripts/gen_docs_reference.py`. Continuous integration regenerates them and
 fails if the result differs from what is committed, so a count here cannot fall
 behind the code that produces it.

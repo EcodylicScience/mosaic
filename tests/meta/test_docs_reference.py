@@ -4,6 +4,9 @@ A feature whose prerequisite is a `RestrictedUse` lists the license note in the
 catalog. The reference renders a feature's docstring summary alone, so the license
 note of a restricted feature is rendered under its heading from the catalog.
 
+The help card page shows each card of :mod:`mosaic.core.help_cards` with the unit
+and default of its parameters, its basis and its sources as links.
+
 A parameter table gains a "Name" column where a field of that table has a label,
 and a focus line above it where its model has a focus list. A nested model's
 table and the top-level one are decided apart.
@@ -12,17 +15,22 @@ table and the top-level one are decided apart.
 from __future__ import annotations
 
 import importlib.util
+import json
 import re
 from types import ModuleType
 from typing import Annotated, ClassVar
 
 import pytest
 
+from mosaic.core.help_cards import load_help_cards
 from mosaic.core.params import Declared, Params
+from mosaic.core.pipeline.graph import describe_step_type, read_help_cards
+from mosaic.core.pipeline.graph.parameter_help import CardHelp
 from tests.helpers import REPO_ROOT
 
 GENERATOR = REPO_ROOT / "scripts" / "gen_docs_reference.py"
 FEATURES_PAGE = REPO_ROOT / "docs" / "reference" / "features.md"
+HELP_PAGE = REPO_ROOT / "docs" / "reference" / "help-cards.md"
 
 
 def _load_generator() -> ModuleType:
@@ -176,3 +184,124 @@ def test_a_pipe_in_a_label_is_escaped() -> None:
     assert _params_table(_Piped)[2] == (
         "| `window` | Left \\| right | `integer` | `3` |  | The window length. |"
     )
+
+
+def _help_page() -> str:
+    page: str = _load_generator().render_help_cards()
+    return page
+
+
+def _card_sections(page: str) -> dict[str, str]:
+    """The text under each ``## `name` `` heading of the help card page."""
+    parts = re.split(r"^## `([^`]+)`$", page, flags=re.M)
+    return dict(zip(parts[1::2], parts[2::2], strict=True))
+
+
+def test_the_help_page_has_a_heading_per_card() -> None:
+    names = [card.name for card in load_help_cards()]
+
+    assert list(_card_sections(_help_page())) == names
+
+
+def test_each_covered_parameter_is_listed_with_its_unit_and_default() -> None:
+    sections = _card_sections(_help_page())
+    for card in load_help_cards():
+        for target in card.applies_to:
+            step_type, _, field = target.partition(".")
+            schema = describe_step_type(step_type).params_schema
+            assert schema is not None
+            properties = schema["properties"]
+            assert isinstance(properties, dict)
+            declared = properties[field]
+            assert isinstance(declared, dict)
+            required = schema.get("required")
+            value = (
+                "required"
+                if isinstance(required, list) and field in required
+                else f"default `{json.dumps(declared.get('default'))}`"
+            )
+            unit = str(declared.get("x-mosaic-unit", ""))
+            line = f"- `{target}`: {', '.join(filter(None, [unit, value]))}\n"
+            assert line in sections[card.name]
+
+
+def test_every_section_of_a_card_is_on_the_page() -> None:
+    sections = _card_sections(_help_page())
+    for card in load_help_cards():
+        section = sections[card.name]
+        start = card.starting_point
+        texts = [
+            card.does,
+            card.how_to_choose,
+            start.value,
+            start.reason,
+            card.how_to_check,
+            card.common_mistake,
+            *(source.citation for source in card.sources),
+            *(source.where for source in card.sources),
+        ]
+        missing = [text for text in texts if text not in section]
+        assert not missing, (card.name, missing)
+
+
+def test_each_basis_is_stated_in_its_own_words() -> None:
+    sections = _card_sections(_help_page())
+    words = {
+        "source": "Basis: a source.",
+        "starting_point": (
+            "Basis: a starting point to check, not a published recommendation."
+        ),
+    }
+    bases = {card.starting_point.basis for card in load_help_cards()}
+    assert bases == set(words)
+    for card in load_help_cards():
+        assert words[card.starting_point.basis] in sections[card.name], card.name
+
+
+def test_a_source_links_to_its_doi_url_or_file() -> None:
+    (card,) = read_help_cards("wavelet.f_max").cards
+    places: list[dict[str, str]] = [
+        {"doi": "10.1000/abc"},
+        {"url": "https://example.org/a.html"},
+        {"path": "docs/dataset.md"},
+    ]
+    sources = [
+        {"citation": "A work.", "where": "Section 1", **place} for place in places
+    ]
+    three = CardHelp.model_validate({**card.model_dump(), "sources": sources})
+
+    text = "\n".join(_load_generator().help_card_section(three))
+
+    assert "[doi:10.1000/abc](https://doi.org/10.1000/abc)" in text
+    assert "[https://example.org/a.html](https://example.org/a.html)" in text
+    assert (
+        "[docs/dataset.md]"
+        "(https://github.com/EcodylicScience/mosaic/blob/main/docs/dataset.md)"
+    ) in text
+
+
+def test_a_card_without_sources_says_so_on_the_page() -> None:
+    section = _card_sections(_help_page())["nn-delta-bins.binmax"]
+
+    assert section.rstrip().endswith("**Sources.** None.")
+
+
+def test_the_help_page_says_how_to_read_it() -> None:
+    page = _help_page()
+    introduction = page.split("\n## ", 1)[0]
+
+    assert "src/mosaic/core/help_cards/" in page.split("-->", 1)[0]
+    assert "`mosaic features help <name>`" in introduction
+    assert "advice with a check" in introduction
+    assert "shows use only" in introduction
+
+
+def test_the_committed_help_page_is_the_rendered_one() -> None:
+    assert HELP_PAGE.read_text(encoding="utf-8") == _help_page()
+
+
+def test_the_index_lists_the_help_page() -> None:
+    index: str = _load_generator().render_index()
+
+    assert "| [Help cards](help-cards.md) |" in index
+    assert "six pages" in index

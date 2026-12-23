@@ -53,6 +53,10 @@ kmeans_result = ds.run_feature(GlobalKMeansClustering(
 ))
 ```
 
+The values above are examples. The [help cards](../../reference/help-cards.md) say how to
+choose the number of templates, the sampling strategy, the t-SNE perplexity and `k` for
+your own data.
+
 **Why templates.** Fitting an embedding on every frame of every sequence is neither
 affordable nor more informative than fitting on a representative sample.
 `strategy="random"` takes a plain subsample; `"farthest_first"` spreads the picks to

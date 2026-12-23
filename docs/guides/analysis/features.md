@@ -36,7 +36,9 @@ caching](../../concepts/reproducibility.md).
 ## What the library holds
 
 [The features reference](../../reference/features.md) is the complete list with every
-parameter, generated from the registry. Grouped by the question they answer:
+parameter, generated from the registry. For some parameters, such as the wavelet
+frequencies or the grouping distance, the [help cards](../../reference/help-cards.md) say
+how to choose a value for your own data. Grouped by the question they answer:
 
 **Individual.** `speed-angvel` (speed, and angular velocity where the input has an
 `ANGLE` column, which a [`derive-columns`](#row-arithmetic) step can write),
