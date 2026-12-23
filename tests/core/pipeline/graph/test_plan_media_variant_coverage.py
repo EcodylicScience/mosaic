@@ -2,8 +2,8 @@
 
 The cameras an entry owes are the ones that the media index lists for it. An entry
 with some of them written is short, and the step reads ``partial``: a run of the step
-adds the others, and a step below it runs on what is there only under
-``allow_partial``.
+adds the others. A step below it runs on what is there once one entry of the scope is
+whole. With no whole entry it runs only under ``allow_partial``.
 """
 
 from __future__ import annotations
@@ -187,14 +187,14 @@ def test_a_variant_that_holds_no_camera_of_the_scope_is_an_empty_upstream(
 # --- the run -------------------------------------------------------------------
 
 
-def _fail_right(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fail the encode of every variant file of the camera ``right``."""
+def _fail_right(monkeypatch: pytest.MonkeyPatch, *, of: str = "") -> None:
+    """Fail the encode of each variant file of ``right``, of the entry *of* if given."""
     real = preprocess.open_variant_writer
 
     def fail(
         params: PreprocessParams, path: Path, width: int, height: int, fps: float
     ) -> VariantWriter:
-        if ".right." in path.name:
+        if ".right." in path.name and of in ("", path.parent.name):
             raise TranscodeError("the encoder failed")
         return real(params, path, width, height, fps)
 
@@ -283,6 +283,27 @@ def test_a_step_below_a_lost_camera_runs_only_under_allow_partial(
     assert held == set()
     assert _states(allowed) == {"pre": "stalled", "below": "ran"}
     assert _cameras(ds, below) == {"left"}
+
+
+@pytest.mark.media
+def test_one_whole_entry_lets_a_step_below_run_without_allow_partial(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``s`` is written whole and ``t`` in part. The first submission runs ``below``."""
+    ds = make_dataset(tmp_path / "ds")
+    write_two_camera_entry(ds, sequences=("s", "t"))
+    _fail_right(monkeypatch, of="t")
+    both = Scope(entries=[("", "s"), ("", "t")])
+
+    run = run_pipeline(ds, _recipe(), scope=both)
+
+    assert _states(run) == {"pre": "ran", "below": "ran"}
+    below = _variant_of(plan_pipeline(ds, _recipe(), scope=both), "below")
+    assert set(media_variant_rows(ds, below)) == {
+        ("", "s", "left"),
+        ("", "s", "right"),
+        ("", "t", "left"),
+    }
 
 
 @pytest.mark.media

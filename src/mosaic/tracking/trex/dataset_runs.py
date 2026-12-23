@@ -954,7 +954,11 @@ def run_trex(
     convert_settings = phase_settings(settings, "convert")
 
     if not (work_items.items or work_items.failures):
-        print("[run_trex] No media entries match the given scope.", file=sys.stderr)
+        print(
+            f"[run_trex] No media entries match the given scope"
+            f"{work_items.unheld_camera}.",
+            file=sys.stderr,
+        )
         return minted.run_id
 
     def convert_and_track(job: EntryJob) -> TRexIndexRow | None:

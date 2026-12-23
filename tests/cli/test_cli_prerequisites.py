@@ -379,10 +379,30 @@ def test_the_op_command_omits_the_cameras_of_a_nameless_entry_kept_in_part(
     assert _scope_of(ds, _run_back(answer.command, monkeypatch)) == [("", "one")]
 
 
-def test_a_camera_that_the_variant_run_does_not_write_is_refused(
+def test_a_lost_entry_that_the_owner_labels_alike_keeps_the_op_command(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The variant's run over ``--entries :`` writes camera ``a`` of the entry."""
+    """The nameless entry's file is ``b.mp4``, so entry ``b`` is lost to it."""
+    ds = _dataset(
+        tmp_path,
+        [
+            MediaClip(sequence="", filename="b.mp4"),
+            MediaClip(sequence="b", filename="other.mp4"),
+        ],
+    )
+
+    answer = _answer(ds, "--kind", "trex")
+
+    assert [(r.sequence, r.cause) for r in answer.refusals] == [("b", "no_media")]
+    assert answer.entries == [("", "b")]
+    assert answer.command is not None
+    assert _scope_of(ds, _run_back(answer.command, monkeypatch)) == [("", "")]
+
+
+def test_the_variant_run_makes_every_camera_of_a_nameless_entry_readable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The variant's run over ``--entries :`` writes both cameras of the entry."""
     av1 = ("av1", "av1")
     ds = _dataset(
         tmp_path,
@@ -394,14 +414,54 @@ def test_a_camera_that_the_variant_run_does_not_write_is_refused(
 
     answer = _answer(ds, "--kind", "litpose")
 
-    assert [(r.sequence, r.camera, r.cause) for r in answer.refusals] == [
-        ("b-c0", "b", "multi_camera_variant")
-    ]
+    assert (answer.refusals, answer.entries) == ([], [("", "a-c0"), ("", "b-c0")])
     (run,) = answer.runs
     made = _run_back(run.command, monkeypatch)
     assert (made.kind, _scope_of(ds, made)) == ("preprocess", [("", "")])
-    assert answer.no_command is not None
-    assert answer.no_command.cause == "nameless_cameras"
+    assert answer.command is not None
+    assert _run_back(answer.command, monkeypatch).params == {"media": answer.media}
+
+
+def test_the_op_command_keeps_the_camera_that_the_params_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _dataset(
+        tmp_path,
+        [
+            MediaClip(sequence="two", camera="a", filename="a.mp4"),
+            MediaClip(sequence="two", camera="b", filename="b.mp4", codec="av1"),
+            _ONE_CLIP,
+        ],
+    )
+    params = {"model_path": "lp", "camera": "b"}
+
+    answer = _answer(ds, "--kind", "litpose", "--params", json.dumps(params))
+
+    assert (answer.refusals, answer.entries) == ([], [("", "two")])
+    assert answer.command is not None
+    assert _run_back(answer.command, monkeypatch).params == {
+        **params,
+        "media": answer.media,
+    }
+
+
+def test_an_entry_of_several_cameras_is_refused_until_one_is_named(
+    tmp_path: Path,
+) -> None:
+    ds = _dataset(
+        tmp_path,
+        [
+            MediaClip(sequence="two", camera="a", filename="a.mp4"),
+            MediaClip(sequence="two", camera="b", filename="b.mp4"),
+        ],
+    )
+
+    answer = _answer(ds, "--kind", "trex")
+
+    assert [(r.sequence, r.camera, r.cause) for r in answer.refusals] == [
+        ("two", "", "camera_required")
+    ]
+    assert answer.command is None
 
 
 # --- a withheld op command ------------------------------------------------------
@@ -455,8 +515,20 @@ def test_a_nameless_entry_kept_in_part_withholds_the_op_command(
             "empty_scope",
             "the scope selects an empty set of entries",
         ),
+        (
+            entry_clips("sess", camera="a"),
+            ["--params", '{"camera":"z"}'],
+            "empty_scope",
+            "no indexed entry holds camera 'z'",
+        ),
+        (
+            [],
+            ["--params", '{"camera":"z"}'],
+            "no_indexed_media",
+            "the media index of the dataset is absent or empty",
+        ),
     ],
-    ids=["no-media", "flags-name-nothing"],
+    ids=["no-media", "flags-name-nothing", "no-entry-holds-the-camera", "no-index"],
 )
 def test_an_empty_scope_withholds_the_op_command(
     tmp_path: Path,

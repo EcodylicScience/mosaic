@@ -629,6 +629,20 @@ class TestCameraRuns:
         assert entry_error_reasons(ds.base_dir, _ATTEMPT) == {}
         assert list(read_tracks_index(ds)["sequence"]) == ["multi"]
 
+    def test_an_unscoped_run_of_a_camera_that_no_entry_holds_names_the_cameras(
+        self, tmp_path: Path, tracker: str, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        ds = tracker_run_dataset(tmp_path, _TWO_CAMERAS)
+        params = {**TRACKER_RUNS[tracker][1](tmp_path), "camera": "cam9"}
+
+        _ = run_op(ds, tracker, params, execution_id=_ATTEMPT)
+
+        assert (
+            f"[run_{tracker}] No media entries match the given scope: no entry holds "
+            "camera 'cam9', and the indexed cameras are <unnamed>, cam0, cam1."
+        ) in capsys.readouterr().err
+        assert latest_snapshot(ds)["status"] == "finished"
+
     def test_a_run_over_entries_of_several_cameras_only_fails_with_one_error_each(
         self, tmp_path: Path, tracker: str
     ) -> None:

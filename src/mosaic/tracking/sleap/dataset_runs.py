@@ -1150,7 +1150,11 @@ def run_sleap(
         republish=republish,
     )
     if not (work_items.items or work_items.failures):
-        print("[run_sleap] No media entries match the given scope.", file=sys.stderr)
+        print(
+            f"[run_sleap] No media entries match the given scope"
+            f"{work_items.unheld_camera}.",
+            file=sys.stderr,
+        )
         return minted.run_id
 
     run_token = ctx.cancel_token if ctx is not None else cancel_token

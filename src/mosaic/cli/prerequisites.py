@@ -72,6 +72,8 @@ class _Answer:
         command: The op's command, or ``""`` when it is withheld.
         no_command: The cause that withholds the op's command, or ``None``.
         omitted: The entries of the plan that the op's command omits.
+        unheld_camera: The camera that the params of an unscoped plan name and no
+            indexed entry holds, or ``""``.
     """
 
     plan: PrerequisitePlan
@@ -79,6 +81,7 @@ class _Answer:
     command: str
     no_command: NoCommandCause | None
     omitted: tuple[Entry, ...]
+    unheld_camera: str = ""
 
     @property
     def no_command_reason(self) -> str:
@@ -89,6 +92,8 @@ class _Answer:
         if self.no_command is None:
             return ""
         because = _BECAUSE[self.no_command]
+        if self.unheld_camera:
+            because = f"no indexed entry holds camera {self.unheld_camera!r}"
         return f"The {self.plan.kind} command is withheld, because {because}."
 
     @property
@@ -198,6 +203,10 @@ def _answer(
         for run in plan.runs
     )
     op_scope = _op_scope(ds, plan, scoped=scoped)
+    camera = params.get("camera")
+    if op_scope == "no_indexed_media" and camera and _indexes_media(ds):
+        # An unscoped run skips each entry that lacks the camera it names.
+        return _Answer(plan, run_commands, "", "empty_scope", (), str(camera))
     if isinstance(op_scope, str):
         return _Answer(plan, run_commands, "", op_scope, ())
     named, omitted = op_scope
@@ -206,6 +215,13 @@ def _answer(
         plan.kind, named, params=_params_text(op_params), manifest=manifest
     )
     return _Answer(plan, run_commands, command, None, omitted)
+
+
+def _indexes_media(ds: Dataset) -> bool:
+    """Return whether the media index of *ds* lists an entry."""
+    from mosaic.core.pipeline.entry_cameras import resolve_entry_media
+
+    return bool(resolve_entry_media(ds, None))
 
 
 def _op_scope(

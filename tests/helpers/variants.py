@@ -12,7 +12,7 @@ counts those reads for a test to assert.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
@@ -139,29 +139,37 @@ CAMERA_CODE_BASES: Final = {"left": 0, "right": 100}
 """The frame code of each camera's first frame in :func:`write_two_camera_entry`."""
 
 
-def write_two_camera_entry(ds: Dataset, *, right_width: int = 64) -> None:
-    """Write and index ``s`` with a clip of 6 coded frames for ``left`` and ``right``.
+def write_two_camera_entry(
+    ds: Dataset, *, right_width: int = 64, sequences: Sequence[str] = ("s",)
+) -> None:
+    """Write and index each of *sequences* with a clip for ``left`` and ``right``.
 
-    The clips are 48 pixels high, and 64 wide unless *right_width* narrows the one of
-    ``right``, for a recipe that one camera does not fit.
+    Each clip has 6 coded frames, its own in every sequence. The clips are 48 pixels
+    high, and 64 wide unless *right_width* narrows those of ``right``, for a recipe
+    that one camera does not fit.
     """
-    media_root = ds.get_root("media_raw") / "s"
-    for camera, width in (("left", 64), ("right", right_width)):
-        base = CAMERA_CODE_BASES[camera]
+    media_raw = ds.get_root("media_raw")
+    for position, sequence in enumerate(sequences):
+        for camera, width in (("left", 64), ("right", right_width)):
+            base = CAMERA_CODE_BASES[camera] + 1000 * position
 
-        def paint(
-            frame: int, first: int = base, size: tuple[int, int] = (width, 48)
-        ) -> npt.NDArray[np.uint8]:
-            return paint_frame_code(first + frame, size)
+            def paint(
+                frame: int, first: int = base, size: tuple[int, int] = (width, 48)
+            ) -> npt.NDArray[np.uint8]:
+                return paint_frame_code(first + frame, size)
 
-        path = media_root / camera / "clip0.mp4"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        write_h264_mp4(path, frames=6, fps=30.0, size=(width, 48), paint=paint)
+            path = media_raw / sequence / camera / "clip0.mp4"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            write_h264_mp4(path, frames=6, fps=30.0, size=(width, 48), paint=paint)
     _ = ds.write_media_index(
         [
             MediaIndexScope(
-                directory=media_root / camera, group="", sequence="s", camera=camera
+                directory=media_raw / sequence / camera,
+                group="",
+                sequence=sequence,
+                camera=camera,
             )
+            for sequence in sequences
             for camera in CAMERA_CODE_BASES
         ],
         extensions=(".mp4",),
@@ -227,9 +235,12 @@ def count_index_reads(monkeypatch: pytest.MonkeyPatch) -> IndexReads:
         index_filename: str = "index.csv",
         *,
         errors: dict[Entry, MediaProbeError] | None = None,
+        shared: dict[Entry, FileNotFoundError] | None = None,
     ) -> list[ResolvedScopeEntry]:
         reads.media_scopes += 1
-        return resolve_media_scope(ds, entries, index_filename, errors=errors)
+        return resolve_media_scope(
+            ds, entries, index_filename, errors=errors, shared=shared
+        )
 
     def rows(ds: Dataset, index_filename: str = "index.csv") -> MediaRows:
         reads.media_rows += 1

@@ -14,6 +14,7 @@ import json
 import threading
 import time
 from collections.abc import Callable, Iterable, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Final
 
@@ -1537,7 +1538,7 @@ def test_the_per_entry_check_returns_the_refusal_of_one_camera_alone(
     assert "variant of s/right" in str(refused)
 
 
-def test_the_later_entry_with_a_shared_key_fails_at_each_of_its_cameras(
+def test_the_later_entry_with_a_shared_key_fails_once_for_all_its_cameras(
     tmp_path: Path,
 ) -> None:
     ds = make_dataset(tmp_path / "ds")
@@ -1558,7 +1559,7 @@ def test_the_later_entry_with_a_shared_key_fails_at_each_of_its_cameras(
         ds, _params([_GRAYSCALE]), [("a", "b__c"), ("a__b", "c")]
     )
 
-    assert list(failures) == [(("a__b", "c"), "left"), (("a__b", "c"), "right")]
+    assert list(failures) == [(("a__b", "c"), "")]
 
 
 def test_a_recipe_that_fits_no_camera_of_an_entry_refuses_the_run(
@@ -1618,24 +1619,52 @@ _SHARED_NAMES: dict[str, tuple[list[MediaClip], Entry, Entry]] = {
 """Clips of two entries with one key, then the entry indexed first and the later."""
 
 
+def _shared_key_message(later: Entry, first: Entry) -> str:
+    return (
+        f"{later!r} shares the output name {make_entry_key(*later)} with "
+        f"{first!r}, which is indexed first. Give {later!r}, not the other entry, "
+        "another name: rename the media file or folder that names it, then index "
+        "the media again. For a declared media source, that is `mosaic scan`, "
+        "after updating its file list if it has one."
+    )
+
+
+@pytest.mark.parametrize("alone", [False, True], ids=["both", "later-alone"])
 @pytest.mark.parametrize("case", sorted(_SHARED_NAMES))
 def test_the_later_of_two_entries_with_one_entry_key_fails(
-    tmp_path: Path, case: str
+    tmp_path: Path, case: str, alone: bool
 ) -> None:
     """The entries are given in reverse, and the one indexed first is kept."""
     clips, first, later = _SHARED_NAMES[case]
     ds = make_dataset(tmp_path / "ds")
     write_media_index(ds, clips)
 
-    failures = preprocess_entry_failures(ds, _params([_GRAYSCALE]), [later, first])
+    entries = [later] if alone else [later, first]
+    failures = preprocess_entry_failures(ds, _params([_GRAYSCALE]), entries)
 
     assert list(failures) == [(later, "")]
     shared = failures[(later, "")]
     assert isinstance(shared, FileNotFoundError)
-    assert str(shared) == (
-        f"{later!r} shares the output name {make_entry_key(*later)} with "
-        f"{first!r}, which is indexed first"
-    )
+    assert str(shared) == _shared_key_message(later, first)
+
+
+@pytest.mark.parametrize("case", sorted(_SHARED_NAMES))
+def test_an_owner_whose_media_cannot_be_routed_still_owns_its_entry_key(
+    tmp_path: Path, case: str
+) -> None:
+    """A rotated clip needs a transcode that has not run."""
+    clips, first, later = _SHARED_NAMES[case]
+    ds = make_dataset(tmp_path / "ds")
+    rotated = [
+        replace(clip, rotation=90) if clip.sequence != later[1] else clip
+        for clip in clips
+    ]
+    write_media_index(ds, rotated)
+
+    failures = preprocess_entry_failures(ds, _params([_GRAYSCALE]), [first, later])
+
+    assert list(failures) == [(first, ""), (later, "")]
+    assert str(failures[(later, "")]) == _shared_key_message(later, first)
 
 
 @pytest.mark.media
@@ -1678,6 +1707,26 @@ def test_a_run_encodes_only_the_first_of_two_entries_with_one_entry_key(
     assert list(media_variant_rows(ds, run_id)) == [("a", "b__c", "")]
     (line,) = entry_error_lines(ds, "shared")
     assert "('a__b', 'c') shares the output name a__b__c with ('a', 'b__c')" in line
+
+    variant = media_variant_path(ds, run_id, "a", "b__c", "")
+    before = (tree_snapshot(variant), variant.read_bytes(), _rows_text(ds, run_id))
+    with pytest.raises(AllEntriesFailed):
+        _ = run_op(
+            ds,
+            _KIND,
+            {"steps": [_GRAYSCALE]},
+            scope=Scope(entries=[("a__b", "c")]),
+            execution_id="later-alone",
+        )
+
+    (line,) = entry_error_lines(ds, "later-alone")
+    assert "('a__b', 'c') shares the output name a__b__c with ('a', 'b__c')" in line
+    after = (tree_snapshot(variant), variant.read_bytes(), _rows_text(ds, run_id))
+    assert after == before
+
+
+def _rows_text(ds: Dataset, run_id: str) -> str:
+    return repr(media_variant_rows(ds, run_id))
 
 
 # --- H.264 ------------------------------------------------------------------

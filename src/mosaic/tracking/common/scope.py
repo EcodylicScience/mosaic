@@ -45,7 +45,8 @@ reader needs one rate.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Mapping, Sequence
+from collections import Counter
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -61,6 +62,7 @@ from mosaic.core.pipeline.entry_cameras import (
     CameraAbsent,
     CameraRequired,
     cameras_read,
+    unheld_camera_clause,
 )
 from mosaic.core.pipeline.joined_export import (
     entry_source_uid,
@@ -88,11 +90,14 @@ __all__ = [
     "WorkItems",
     "build_work_items",
     "camera_failures",
+    "lost_keys",
     "never_handed_refusal",
     "record_unresolved",
     "refuse_unjoinable",
     "resolve_work_items",
     "run_entries",
+    "shadowed_keys",
+    "shared_key_failures",
     "unrouted_failures",
 ]
 
@@ -318,7 +323,8 @@ class UnresolvedEntry:
 
     Its media could not be routed to a file that the tool reads, its media
     variant could not be read, its sequence could not be placed on its
-    recording's frame axis, or the run could not read one camera of it.
+    recording's frame axis, the run could not read one camera of it, or an entry
+    indexed before it has its entry key.
 
     Attributes:
         group: The entry's group.
@@ -327,7 +333,10 @@ class UnresolvedEntry:
             differs from *group* and *sequence* for a nameless entry, which a
             scope labels by its first file's stem.
         error: The error that routing the media, resolving the variant, placing
-            the sequence or choosing the camera raised.
+            the sequence or choosing the camera raised, or that names the entry
+            which has the same key.
+        shares_key: Whether an entry indexed before this one has its key, so
+            that the other entry's outcome is recorded under the same key.
     """
 
     group: str
@@ -339,7 +348,9 @@ class UnresolvedEntry:
         | MediaProbeError
         | CameraRequired
         | CameraAbsent
+        | FileNotFoundError
     )
+    shares_key: bool = False
 
     @property
     def variant_unreadable(self) -> bool:
@@ -359,13 +370,56 @@ class UnresolvedEntry:
         return make_entry_key(self.group, self.sequence)
 
 
+def shadowed_keys(
+    failures: Iterable[UnresolvedEntry], handed: Iterable[str]
+) -> Counter[str]:
+    """Return the failures of *failures* that say nothing of their key's entry.
+
+    A failure of an entry that lost its key is recorded under the key of the entry
+    that owns it. Where the run also reads or fails the owner, the loss must not
+    count against the owner, so a run leaves it out of the keys it attempted and
+    lost. An unscoped run can leave the owner out. The loss is then the one
+    outcome of its key, and counts as any other.
+
+    Args:
+        failures: The entries that the run failed before its tool.
+        handed: The keys of the entries that the run hands to its tool.
+
+    Returns:
+        Per key, the number of its failures to leave out.
+    """
+    failures = tuple(failures)
+    owners = {
+        *handed,
+        *(failure.key for failure in failures if not failure.shares_key),
+    }
+    return Counter(
+        failure.key
+        for failure in failures
+        if failure.shares_key and failure.key in owners
+    )
+
+
+def lost_keys(
+    failed: Iterable[str], attempted: Collection[str], shadowed: Counter[str]
+) -> set[str]:
+    """Return the keys of *attempted* that *failed* records a loss of their own for.
+
+    Args:
+        failed: The key of each failure that the run recorded, repeated per failure.
+        attempted: The keys that the run attempted.
+        shadowed: What :func:`shadowed_keys` returned.
+    """
+    return {key for key in Counter(failed) - shadowed if key in attempted}
+
+
 def never_handed_refusal(kind: str, run_id: str, lost: Iterable[str]) -> str:
     """Return the refusal for a run of *kind* whose tool was handed no entry it lost.
 
     Each lost entry's media could not be routed, its media variant could not be
-    read, its sequence could not be placed on its recording's frame axis, or the
-    run could not read one camera of it. The tool did not run for it and wrote no
-    output to keep.
+    read, its sequence could not be placed on its recording's frame axis, the run
+    could not read one camera of it, or another entry has its key. The tool did
+    not run for it and wrote no output to keep.
 
     Args:
         kind: The op kind of the run.
@@ -387,14 +441,18 @@ class WorkItems:
         items: One work item per entry, in scope order.
         failures: The entries whose media cannot be routed, whose media variant
             is missing or out of date, whose sequence cannot be placed on its
-            recording's frame axis, and that the run cannot read at one camera.
-            They fail alone, and the other entries run.
+            recording's frame axis, that the run cannot read at one camera, and
+            whose entry key another entry owns. They fail alone, and the other
+            entries run.
         media: The media variant that the items read, or ``""`` for the entry media.
+        unheld_camera: What the run says when it skips every entry for lack of its
+            camera (:func:`~mosaic.core.pipeline.entry_cameras.unheld_camera_clause`).
     """
 
     items: tuple[TrackerWorkItem, ...]
     failures: tuple[UnresolvedEntry, ...] = ()
     media: str = ""
+    unheld_camera: str = ""
 
 
 def build_work_items(
@@ -406,6 +464,7 @@ def build_work_items(
     camera: str = "",
     scoped: bool = False,
     unrouted: Mapping[Entry, MediaProbeError] | None = None,
+    shared: Mapping[Entry, FileNotFoundError] | None = None,
 ) -> WorkItems:
     """Turn a resolved media scope into one work item per entry, read at one camera.
 
@@ -430,12 +489,15 @@ def build_work_items(
             *scope* because their media cannot be routed, each with its error
             (the ``errors`` argument of that method). Each is returned as a
             failure.
+        shared: The entries that the method left out of *scope* because another
+            entry owns their key (its ``shared`` argument). Each is returned as a
+            failure.
 
     Returns:
         The work items, each entry whose media cannot be routed, each entry
         whose variant is missing or out of date, each entry whose sequence
-        cannot be placed on its recording's frame axis, and each entry that the
-        run cannot read at one camera.
+        cannot be placed on its recording's frame axis, each entry that the run
+        cannot read at one camera, and each entry of *shared*.
 
     Raises:
         JoinedSourceMismatchError: If an entry has clips that disagree on frame
@@ -520,8 +582,34 @@ def build_work_items(
     )
     unroutable = unrouted_failures(ds, unrouted or {})
     refused = camera_failures(ds, scope, cameras.refused)
+    lost_names = shared_key_failures(shared or {})
     return WorkItems(
-        items=tuple(items), failures=(*unroutable, *refused, *failures), media=media
+        items=tuple(items),
+        failures=(*unroutable, *refused, *lost_names, *failures),
+        media=media,
+        unheld_camera=unheld_camera_clause(scope, camera, cameras),
+    )
+
+
+def shared_key_failures(
+    shared: Mapping[Entry, FileNotFoundError],
+) -> tuple[UnresolvedEntry, ...]:
+    """Return one failure for each entry of *shared*, in entry order.
+
+    Args:
+        shared: The ``shared`` that ``Dataset.resolve_media_scope`` filled. A
+            media scope and a run's scope name each of these entries as indexed,
+            because a nameless entry is indexed first and owns its key.
+    """
+    return tuple(
+        UnresolvedEntry(
+            group=group,
+            sequence=sequence,
+            run_entry=(group, sequence),
+            error=error,
+            shares_key=True,
+        )
+        for (group, sequence), error in sorted(shared.items())
     )
 
 
@@ -606,6 +694,7 @@ def record_unresolved(job: JobContext, failures: Iterable[UnresolvedEntry]) -> N
             MediaProbeError,
             CameraRequired,
             CameraAbsent,
+            FileNotFoundError,
         ) as exc:
             job.entry_failed(failure.key, exc)
 
@@ -641,7 +730,8 @@ def resolve_work_items(
         JoinedExportMissingError: As :func:`build_work_items` raises it.
     """
     unrouted: dict[Entry, MediaProbeError] = {}
-    scope = ds.resolve_media_scope(entries, errors=unrouted)
+    shared: dict[Entry, FileNotFoundError] = {}
+    scope = ds.resolve_media_scope(entries, errors=unrouted, shared=shared)
     return build_work_items(
         ds,
         scope,
@@ -650,6 +740,7 @@ def resolve_work_items(
         camera=camera,
         scoped=scoped,
         unrouted=unrouted,
+        shared=shared,
     )
 
 

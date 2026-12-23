@@ -280,6 +280,11 @@ extraction, and mosaic's side of the external Ultralytics and POLO environments.
   `UnresolvedEntry` failures and to `never_handed`. An unscoped run leaves an entry
   that lacks the camera out and states it nowhere
   (`tests/tracking/common/test_tracker_scope.py`, `tests/tracking/ops/test_infer_camera.py`).
+- Two indexed entries can share an entry key, and their outputs one path. A consumer
+  that writes by key passes `shared` to `Dataset.resolve_media_scope`, which keeps the
+  entry indexed first and records the other there, over every indexed entry, before
+  scope and routing. Trackers, the inference ops, `preprocess`, `extract-frames` and
+  the prerequisites plan do (`tests/tracking/common/test_shared_entry_names.py`).
 - `frame` counts from the start of the entry, or of its group when the group is
   declared continuous. A tool reads the sequence's media, and `EntryAxis.place` moves
   its table onto the recording's axis by `ResolvedMedia.first_frame`, and its time

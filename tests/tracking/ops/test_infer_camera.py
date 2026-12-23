@@ -17,6 +17,7 @@ import pytest
 from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline.expected_entries import read_expected_entries
 from mosaic.core.pipeline.index_commit import forget_pending
+from mosaic.core.json_value import JsonValue
 from mosaic.core.pipeline.ops import run_op
 from mosaic.core.pipeline.run import AllEntriesFailed
 from mosaic.core.pipeline.tracks_index import read_tracks_index
@@ -152,6 +153,19 @@ def test_an_unscoped_run_states_no_entry_that_lacks_the_camera(
     assert found.tasks == {"": (("", "multi"),)}
     assert entry_error_reasons(mixed.base_dir, _ATTEMPT) == {}
     assert list(read_tracks_index(mixed)["sequence"]) == ["multi"]
+
+
+def test_an_unscoped_run_of_a_camera_that_no_entry_holds_names_the_cameras(
+    mixed: Dataset, kind: str, model: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    params: dict[str, JsonValue] = {"model": str(model), "camera": "cam9"}
+    _ = run_op(mixed, kind, params, execution_id=_ATTEMPT)
+
+    assert (
+        f"[{kind}] No media entries match the given scope: no entry holds camera "
+        "'cam9', and the indexed cameras are <unnamed>, cam0, cam1."
+    ) in capsys.readouterr().out
+    assert latest_snapshot(mixed)["status"] == "finished"
 
 
 def test_a_run_that_refuses_every_entry_fails_with_one_error_for_each(

@@ -12,12 +12,15 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+
 from mosaic.core.dataset import Dataset, ResolvedMedia, ResolvedScopeEntry
 from mosaic.core.pipeline.entry_cameras import (
     CameraAbsent,
     CameraRequired,
     camera_read,
     cameras_read,
+    entry_key_owners,
+    shared_key_error,
 )
 from mosaic.core.pipeline._utils import new_execution_id
 from mosaic.core.pipeline.job import job_context
@@ -51,7 +54,10 @@ class TestCameraRead:
         message = str(refusal)
         assert "A__one" in message
         assert "a, b" in message
-        assert "--set camera=" in message
+        assert "the camera parameter must name one" in message
+        assert "--set camera=NAME to mosaic track" in message
+        assert '"camera": "NAME" in --params to mosaic run' in message
+        assert "mosaic prerequisites" in message
 
     def test_the_only_camera_is_read_whatever_its_value(self) -> None:
         only = _entry("A", "one", "23739656")
@@ -223,3 +229,27 @@ class TestTheRefusalsTravel:
         members = RefusalReason.__value__.__args__
 
         assert {"camera_required", "camera_absent"} <= set(members)
+
+
+def test_the_entry_indexed_first_owns_an_entry_key() -> None:
+    named = [
+        (("a__b", "c"), "a__b__c"),
+        (("a", "b__c"), "a__b__c"),
+        (("", "b"), "b"),
+        (("", ""), "b"),
+    ]
+
+    assert entry_key_owners(named) == {"a__b__c": ("a", "b__c"), "b": ("", "")}
+
+
+def test_a_shared_key_error_names_both_entries_and_the_remedy() -> None:
+    error = shared_key_error(("a__b", "c"), "a__b__c", ("a", "b__c"))
+
+    assert isinstance(error, FileNotFoundError)
+    assert str(error) == (
+        "('a__b', 'c') shares the output name a__b__c with ('a', 'b__c'), which "
+        "is indexed first. Give ('a__b', 'c'), not the other entry, another name: "
+        "rename the media file or folder that names it, then index the media "
+        "again. For a declared media source, that is `mosaic scan`, after updating "
+        "its file list if it has one."
+    )

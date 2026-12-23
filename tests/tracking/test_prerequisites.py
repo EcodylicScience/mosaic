@@ -10,6 +10,7 @@ entry is refused when the planned runs cannot clear a check that it fails.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 from pathlib import Path
 
 import pandas as pd
@@ -270,15 +271,144 @@ def test_a_superseded_join_is_built_again(tmp_path: Path) -> None:
 
 
 def test_a_several_camera_entry_is_refused_a_join(tmp_path: Path) -> None:
-    """``export-joined`` joins an entry of one camera. A tracker reads the first."""
+    """``export-joined`` joins an entry of one camera. The tracker reads ``b``."""
     ds = make_dataset(tmp_path / "ds")
     write_media_index(ds, [*entry_clips(camera="a"), *entry_clips(camera="b")])
 
-    plan = plan_prerequisites(ds, "trex")
+    plan = plan_prerequisites(ds, "trex", {"camera": "b"})
 
-    assert _refused(plan) == [("", "sess", "a", "multi_camera_join")]
+    assert _refused(plan) == [("", "sess", "b", "multi_camera_join")]
     assert "Read the camera through a media variant instead." in _reason(plan)
     assert (plan.runs, plan.entries) == ((), ())
+
+
+# --- the camera that the params name --------------------------------------------
+
+
+@pytest.mark.parametrize("entries", [None, [_ENTRY]], ids=["unscoped", "scoped"])
+@pytest.mark.parametrize("kind", ["trex", "infer-pose"])
+def test_an_entry_of_several_cameras_needs_the_params_to_name_one(
+    tmp_path: Path, kind: str, entries: list[Entry] | None
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    write_media_index(ds, [*entry_clips(camera="a"), *entry_clips(camera="b")])
+
+    plan = plan_prerequisites(ds, kind, entries=entries)
+
+    assert _refused(plan) == [("", "sess", "", "camera_required")]
+    assert "has 2 cameras (a, b)" in _reason(plan)
+    assert '"camera": "NAME" in --params to mosaic run' in _reason(plan)
+    assert (plan.runs, plan.entries) == ((), ())
+
+
+@pytest.mark.parametrize(
+    ("camera", "media", "runs"),
+    [("a", "", ()), ("b", _CODEC_VARIANT, (_preprocess_run(),))],
+)
+def test_the_named_camera_alone_decides_whether_a_variant_run_is_planned(
+    tmp_path: Path,
+    camera: str,
+    media: str,
+    runs: tuple[PrerequisiteRun, ...],
+) -> None:
+    """Lightning Pose is handed AV1 for camera ``b`` alone."""
+    ds = make_dataset(tmp_path / "ds")
+    write_media_index(
+        ds,
+        [
+            MediaClip(camera="a", filename="a.mp4"),
+            MediaClip(camera="b", filename="b.mp4", codec="av1"),
+        ],
+    )
+
+    plan = plan_prerequisites(ds, "litpose", {"camera": camera})
+
+    assert (plan.media, plan.runs, plan.refusals) == (media, runs, ())
+    assert plan.entries == (_ENTRY,)
+
+
+@pytest.mark.parametrize(("camera", "planned"), [("a", True), ("b", False)])
+def test_a_named_variant_is_planned_for_the_named_camera_alone(
+    tmp_path: Path, camera: str, planned: bool
+) -> None:
+    """Camera ``b`` has a current file of the variant, and camera ``a`` lacks one."""
+    ds = make_dataset(tmp_path / "ds")
+    write_media_index(
+        ds,
+        [
+            MediaClip(camera="a", filename="a.mp4", frame_count=12),
+            MediaClip(camera="b", filename="b.mp4", frame_count=12),
+        ],
+    )
+    variant = record_variant_recipe(ds, _GRAYSCALE)
+    _ = add_media_variant(ds, variant, "sess", camera="b")
+
+    plan = plan_prerequisites(ds, "trex", {"media": variant, "camera": camera})
+
+    runs = (_preprocess_run(recipe=_GRAYSCALE),) if planned else ()
+    assert (plan.runs, plan.refusals) == (runs, ())
+    assert plan.entries == (_ENTRY,)
+
+
+def test_an_entry_without_the_named_camera_is_refused_or_left_out(
+    tmp_path: Path,
+) -> None:
+    """A scope that names the entry refuses it. An unscoped run skips it."""
+    ds = make_dataset(tmp_path / "ds")
+    write_media_index(
+        ds,
+        [
+            *entry_clips(camera="a"),
+            *entry_clips(camera="b"),
+            *entry_clips("solo", camera="a"),
+        ],
+    )
+
+    unscoped = plan_prerequisites(ds, "ultralytics", {"camera": "b"})
+    scoped = plan_prerequisites(
+        ds, "ultralytics", {"camera": "b"}, entries=[_ENTRY, ("", "solo")]
+    )
+
+    assert (unscoped.refusals, unscoped.entries) == ((), (_ENTRY,))
+    assert _refused(scoped) == [("", "solo", "b", "camera_absent")]
+    assert "solo has no camera 'b'" in _reason(scoped)
+    assert scoped.entries == (_ENTRY,)
+
+
+def test_an_unscoped_plan_runs_nothing_for_an_entry_without_the_camera(
+    tmp_path: Path,
+) -> None:
+    """The join of ``solo`` is not the run's to make."""
+    ds = make_dataset(tmp_path / "ds")
+    write_media_index(ds, entry_clips("solo", camera="a"))
+
+    plan = plan_prerequisites(ds, "trex", {"camera": "b"})
+
+    assert (plan.runs, plan.refusals, plan.entries) == ((), (), ())
+
+
+def test_a_camera_that_is_not_a_string_is_refused(tmp_path: Path) -> None:
+    ds = make_dataset(tmp_path / "ds")
+
+    with pytest.raises(ValueError, match="camera names one camera"):
+        _ = plan_prerequisites(ds, "trex", {"camera": 3})
+
+
+def test_preprocess_is_answered_for_every_camera(tmp_path: Path) -> None:
+    """The recipe fits camera ``a`` and not camera ``b``, of an odd width."""
+    ds = make_dataset(tmp_path / "ds")
+    write_media_index(
+        ds,
+        [
+            MediaClip(camera="a", filename="a.mp4"),
+            MediaClip(camera="b", filename="b.mp4", width=641),
+        ],
+    )
+
+    plan = plan_prerequisites(ds, "preprocess", _CODEC_RECIPE)
+
+    assert _refused(plan) == [("", "sess", "b", "preprocess_refused")]
+    assert plan.runs == ()
 
 
 _NAMELESS_SCOPES = pytest.mark.parametrize(
@@ -372,8 +502,7 @@ def test_every_camera_of_a_several_camera_nameless_entry_is_refused_a_join(
         ("", labels[1], "b", "multi_camera_join"),
     ]
     ending = (
-        "A tool then reads one camera of the entry. Read that camera through a "
-        "media variant."
+        "Read the camera through a media variant instead."
         if kind == "trex"
         else "export-joined joins the clips of an entry of one camera."
     )
@@ -511,7 +640,7 @@ def test_a_store_without_an_identity_is_refused_an_export(tmp_path: Path) -> Non
 def test_the_store_of_every_camera_needs_an_identity_for_an_export(
     tmp_path: Path,
 ) -> None:
-    """``export-store`` exports every camera of the entry, the one not read too."""
+    """``export-store`` exports every camera of the entry, the unnamed ``b`` too."""
     ds = make_dataset(tmp_path / "ds")
     write_media_index(
         ds,
@@ -522,7 +651,7 @@ def test_the_store_of_every_camera_needs_an_identity_for_an_export(
     )
     _ = point_at_a_store(ds, "sess", ds.get_root("media_raw") / "sess.store")
 
-    plan = plan_prerequisites(ds, "trex")
+    plan = plan_prerequisites(ds, "trex", {"camera": "a"})
 
     assert _refused(plan) == [("", "sess", "a", "needs_media_reprobe")]
     assert plan.runs == ()
@@ -762,6 +891,61 @@ def test_entries_of_one_key_are_reduced_as_a_tracker_reduces_them(
     assert _refused(plan) == [("a__b", "c", "", "no_media")]
     assert "shares the output name" in _reason(plan)
     assert plan.entries == (("a", "b__c"),)
+
+
+@pytest.mark.parametrize("entries", [None, [("", ""), ("", "b")]])
+def test_a_nameless_entry_owns_the_name_that_its_file_gives_it(
+    tmp_path: Path, entries: list[Entry] | None
+) -> None:
+    """The nameless entry is indexed before ``b``, and its file is ``b.mp4``."""
+    ds = make_dataset(tmp_path / "ds")
+    write_media_index(
+        ds,
+        [
+            MediaClip(sequence="", filename="b.mp4"),
+            MediaClip(sequence="b", filename="other.mp4"),
+        ],
+    )
+
+    plan = plan_prerequisites(ds, "trex", entries=entries)
+
+    assert [(r.sequence, r.cause) for r in plan.refusals] == [("b", "no_media")]
+    assert "('', 'b') shares the output name b with ('', '')" in _reason(plan)
+    # An unscoped plan names the owner by its label, and a scoped one by its key.
+    assert plan.entries == ((("", "b"),) if entries is None else (("", ""),))
+
+
+_SHARED_KEY: dict[str, tuple[MediaClip, MediaClip, Entry]] = {
+    "separator": (
+        MediaClip(group="a", sequence="b__c", filename="x.mp4"),
+        MediaClip(group="a__b", sequence="c", filename="y.mp4"),
+        ("a__b", "c"),
+    ),
+    "stem": (
+        MediaClip(sequence="", filename="b.mp4"),
+        MediaClip(sequence="b", filename="other.mp4"),
+        ("", "b"),
+    ),
+}
+"""The clip of the owner of a key, of the later entry, and the later entry."""
+
+
+@pytest.mark.parametrize("rotation", [0, 90], ids=["routed", "unroutable"])
+@pytest.mark.parametrize("kind", ["trex", "extract-frames"])
+@pytest.mark.parametrize("case", sorted(_SHARED_KEY))
+def test_the_later_entry_scoped_alone_is_refused_for_its_key(
+    tmp_path: Path, case: str, kind: str, rotation: int
+) -> None:
+    """Ownership covers the owner that the scope leaves out or cannot route."""
+    owner, clip, later = _SHARED_KEY[case]
+    ds = make_dataset(tmp_path / "ds")
+    write_media_index(ds, [replace(owner, rotation=rotation), clip])
+
+    plan = plan_prerequisites(ds, kind, entries=[later])
+
+    assert _refused(plan) == [(*later, "", "no_media")]
+    assert "shares the output name" in _reason(plan)
+    assert (plan.entries, plan.runs) == ((), ())
 
 
 # --- the codec variant --------------------------------------------------------
@@ -1073,7 +1257,7 @@ def test_frames_of_an_odd_size_are_refused_a_variant(tmp_path: Path) -> None:
     ids=["codec-variant", "named-variant"],
 )
 @_NAMELESS_SCOPES
-def test_a_variant_run_writes_one_camera_of_a_nameless_entry(
+def test_a_variant_run_writes_every_camera_of_a_nameless_entry(
     tmp_path: Path,
     codec: str,
     recipe: PreprocessParams,
@@ -1081,10 +1265,9 @@ def test_a_variant_run_writes_one_camera_of_a_nameless_entry(
     entries: list[Entry] | None,
     labels: tuple[str, str],
 ) -> None:
-    """Lightning Pose reads both cameras, and the variant's run writes camera ``a``.
+    """Lightning Pose reads both cameras, and one of them may lack a file.
 
-    Camera ``b`` needs nothing once it has a current file of the variant. Each
-    camera has the 12 frames of the file that ``add_media_variant`` writes.
+    Each camera has the 12 frames of the file that ``add_media_variant`` writes.
     """
     ds = make_dataset(tmp_path / "ds")
     codecs = (codec, codec)
@@ -1098,40 +1281,42 @@ def test_a_variant_run_writes_one_camera_of_a_nameless_entry(
     )
     variant = preprocess_identity(recipe).run_id
     params = {"media": record_variant_recipe(ds, recipe)} if named else None
+    read = tuple(sorted({("", label) for label in labels}))
 
     plan = plan_prerequisites(ds, "litpose", params, entries=entries)
 
     run = _preprocess_run((("", ""),), recipe)
-    assert (plan.media, plan.runs) == (variant, (run,))
-    assert _refused(plan) == [("", labels[1], "b", "multi_camera_variant")]
-    assert "under a sequence name" in _reason(plan)
-    assert plan.entries == ((("", labels[0]),) if entries is None else ())
+    assert (plan.media, plan.runs, plan.refusals) == (variant, (run,), ())
+    assert plan.entries == read
+    _ = add_media_variant(ds, variant, "a-c0", camera="a")
+    lacking_b = plan_prerequisites(ds, "litpose", params, entries=entries)
+    assert (lacking_b.runs, lacking_b.refusals) == ((run,), ())
     _ = add_media_variant(ds, variant, "b-c0", camera="b")
     current = plan_prerequisites(ds, "litpose", params, entries=entries)
-    assert (current.runs, current.refusals) == ((run,), ())
+    assert (current.runs, current.refusals) == ((), ())
 
 
-def test_a_camera_that_a_variant_run_does_not_write_is_refused_once(
-    tmp_path: Path,
+@_NAMELESS_SCOPES
+def test_a_camera_that_the_recipe_does_not_fit_is_refused_alone(
+    tmp_path: Path, entries: list[Entry] | None, labels: tuple[str, str]
 ) -> None:
-    """The run's check reads camera ``a``, whose frames are of an odd size."""
+    """The variant run writes camera ``a``. The frames of ``b`` are of an odd size."""
     ds = make_dataset(tmp_path / "ds")
+    av1 = ("av1", "av1")
     write_media_index(
         ds,
         [
-            clip
-            for camera in ("a", "b")
-            for clip in entry_clips("", camera=camera, widths=(641, 641))
+            *entry_clips("", camera="a", codecs=av1),
+            *entry_clips("", camera="b", codecs=av1, widths=(641, 641)),
         ],
     )
 
-    plan = plan_prerequisites(ds, "trex", {"media": _CODEC_VARIANT})
+    plan = plan_prerequisites(ds, "litpose", entries=entries)
 
-    assert _refused(plan) == [
-        ("", "a-c0", "a", "preprocess_refused"),
-        ("", "b-c0", "b", "multi_camera_variant"),
-    ]
-    assert (plan.runs, plan.entries) == ((), ())
+    run = _preprocess_run((("", ""),))
+    assert (plan.media, plan.runs) == (_CODEC_VARIANT, (run,))
+    assert _refused(plan) == [("", labels[1], "b", "preprocess_refused")]
+    assert plan.entries == ((("", labels[0]),) if entries is None else ())
 
 
 @pytest.mark.parametrize(
@@ -1139,20 +1324,21 @@ def test_a_camera_that_a_variant_run_does_not_write_is_refused_once(
     [(None, "b-c0"), ([("", ""), ("", "other")], "")],
     ids=["unscoped", "scoped"],
 )
-def test_a_camera_that_the_codec_variant_does_not_write_leaves_the_entry_media_read(
+def test_a_camera_that_the_codec_variant_does_not_fit_leaves_the_entry_media_read(
     tmp_path: Path, entries: list[Entry] | None, label: str
 ) -> None:
-    """Lightning Pose is handed AV1 for camera ``b`` alone.
+    """Lightning Pose is handed AV1 for camera ``b`` alone, of an odd width.
 
-    The variant's run of the nameless entry writes camera ``a``. Every other
-    camera reads the entry media.
+    Every other camera reads the entry media.
     """
     ds = make_dataset(tmp_path / "ds")
     write_media_index(
         ds,
         [
             MediaClip(sequence="", camera="a", filename="a-c0.mp4"),
-            MediaClip(sequence="", camera="b", filename="b-c0.mp4", codec="av1"),
+            MediaClip(
+                sequence="", camera="b", filename="b-c0.mp4", codec="av1", width=641
+            ),
             MediaClip(sequence="other", filename="other.mp4"),
         ],
     )
@@ -1160,9 +1346,9 @@ def test_a_camera_that_the_codec_variant_does_not_write_leaves_the_entry_media_r
     plan = plan_prerequisites(ds, "litpose", entries=entries)
 
     assert (plan.media, plan.runs) == ("", ())
-    assert _refused(plan) == [("", label, "b", "multi_camera_variant")]
-    assert "because litpose does not read av1" in _reason(plan)
-    assert "under a sequence name" in _reason(plan)
+    assert _refused(plan) == [("", label, "b", "preprocess_refused")]
+    assert "because" not in _reason(plan)
+    assert "litpose never reads" in _reason(plan)
     read = (("", "a-c0"), ("", "other")) if entries is None else (("", "other"),)
     assert plan.entries == read
 
@@ -1214,10 +1400,10 @@ def test_an_entry_with_a_file_of_the_codec_variant_reads_it_without_a_run(
     assert plan.entries == (("", "b"),)
 
 
-def test_a_variant_run_writes_the_one_camera_read_of_a_named_entry(
+def test_a_variant_run_of_a_named_entry_is_scoped_by_the_entry(
     tmp_path: Path,
 ) -> None:
-    """A tool reads the first camera of a named entry, which the variant's run writes."""
+    """A tool reads camera ``b`` of a named entry. A run's scope names the entry."""
     ds = make_dataset(tmp_path / "ds")
     av1 = ("av1", "av1")
     write_media_index(
@@ -1225,7 +1411,7 @@ def test_a_variant_run_writes_the_one_camera_read_of_a_named_entry(
         [*entry_clips(camera="a", codecs=av1), *entry_clips(camera="b", codecs=av1)],
     )
 
-    plan = plan_prerequisites(ds, "litpose")
+    plan = plan_prerequisites(ds, "litpose", {"camera": "b"})
 
     assert (plan.media, plan.runs) == (_CODEC_VARIANT, (_preprocess_run(),))
     assert (plan.refusals, plan.entries) == ((), (_ENTRY,))
@@ -1257,7 +1443,7 @@ def test_preprocess_needs_nothing_for_an_entry_that_its_recipe_fits(
 def test_preprocess_answers_a_nameless_entry_by_its_key_or_by_each_camera_label(
     tmp_path: Path, entries: list[Entry] | None, labels: tuple[str, str]
 ) -> None:
-    """The run writes camera ``a``. An unscoped plan answers camera ``b`` too."""
+    """An unscoped plan labels each camera, and a scoped one names both by the key."""
     ds = make_dataset(tmp_path / "ds")
     write_media_index(ds, [*entry_clips("", camera="a"), *entry_clips("", camera="b")])
 
@@ -1424,7 +1610,9 @@ def test_a_nameless_entry_is_named_when_each_camera_is(tmp_path: Path) -> None:
     assert indexed_entries(ds, [("", "b-c0"), ("", "a-c0")]) == ((("", ""),), ())
 
 
-def test_a_label_that_is_an_indexed_key_names_both_entries(tmp_path: Path) -> None:
+def test_a_label_that_is_an_indexed_key_names_the_nameless_entry_that_owns_it(
+    tmp_path: Path,
+) -> None:
     ds = make_dataset(tmp_path / "ds")
     write_media_index(
         ds,
@@ -1434,7 +1622,7 @@ def test_a_label_that_is_an_indexed_key_names_both_entries(tmp_path: Path) -> No
         ],
     )
 
-    assert indexed_entries(ds, [("", "rec")]) == ((("", ""), ("", "rec")), ())
+    assert indexed_entries(ds, [("", "rec")]) == ((("", ""),), ())
 
 
 def test_entries_without_a_media_index_are_named_as_given(tmp_path: Path) -> None:

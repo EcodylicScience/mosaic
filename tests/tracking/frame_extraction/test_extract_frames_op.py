@@ -96,6 +96,7 @@ from tests.helpers import (
     stub_media_dataset,
     taken_by_another_process,
     terminal_of,
+    tree_snapshot,
     write_h264_mp4,
     write_media_index,
 )
@@ -1771,3 +1772,66 @@ def test_a_run_outside_a_batch_states_nothing(
 
     assert read_expected_entries(dataset.base_dir, ATTEMPT) is None
     assert declared_pairs(dataset.base_dir, ATTEMPT) == []
+
+
+# --- two entries with one entry key -------------------------------------------
+
+_SHARED_KEY: dict[
+    str, tuple[list[MediaClip], tuple[str, str], tuple[str, str], str]
+] = {
+    "separator": (
+        [
+            MediaClip(group="a", sequence="b__c", filename="first.mp4"),
+            MediaClip(group="a__b", sequence="c", filename="later.mp4"),
+        ],
+        ("a", "b__c"),
+        ("a__b", "c"),
+        "a__b__c",
+    ),
+    "stem": (
+        [
+            MediaClip(sequence="", filename="b.mp4"),
+            MediaClip(sequence="b", filename="other.mp4"),
+        ],
+        ("", ""),
+        ("", "b"),
+        "b",
+    ),
+}
+"""The clips, the owner of the key, the later entry and the key."""
+
+
+@pytest.mark.parametrize("case", sorted(_SHARED_KEY))
+def test_the_later_entry_of_a_key_is_lost_and_the_owners_frames_stay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    clips, owner, later, key = _SHARED_KEY[case]
+    ds = make_dataset(tmp_path / "ds")
+    write_media_index(ds, clips)
+    _install_fake_extract(monkeypatch)
+    params = ExtractFramesParams(n_frames=2, method="uniform")
+
+    run_id = extract_frames(ds, params, execution_id="BOTH")
+
+    both = read_run(run_log_dir(ds.base_dir), "BOTH")
+    assert both is not None
+    assert both["status"] == "finished"
+    assert (both["entries_failed"], both["entries_written"]) == (1, 1)
+    (error,) = read_entry_errors(run_log_dir(ds.base_dir), "BOTH")["items"]
+    assert error["key"] == key
+    assert f"{later!r} shares the output name {key} with {owner!r}" in error["message"]
+    frames = frames_run_root(ds, "uniform", run_id) / key
+    before = (tree_snapshot(frames), _frames_rows(ds, run_id))
+
+    with pytest.raises(AllEntriesFailed):
+        _ = extract_frames(
+            ds, params, scope=Scope(entries=[later]), overwrite=True, execution_id="ONE"
+        )
+
+    (error,) = read_entry_errors(run_log_dir(ds.base_dir), "ONE")["items"]
+    assert f"{later!r} shares the output name {key} with {owner!r}" in error["message"]
+    assert (tree_snapshot(frames), _frames_rows(ds, run_id)) == before
+
+
+def _frames_rows(ds: Dataset, run_id: str) -> str:
+    return frames_index(frames_index_path(ds, "uniform")).read(run_id=run_id).to_csv()

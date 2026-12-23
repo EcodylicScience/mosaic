@@ -578,11 +578,14 @@ class _ScopeReads:
             resolves.
         upstream: The variant that ``media`` names, read for every entry, or
             ``None`` when the recipe reads the entry media.
+        shared: The error of each entry whose key another entry owns. Such an
+            entry has no cameras.
     """
 
     cameras: Mapping[Entry, ResolvedEntryMedia]
     compositions: Mapping[Entry, str]
     upstream: VariantLookup | None
+    shared: Mapping[Entry, FileNotFoundError]
 
 
 def _read_scope(
@@ -595,7 +598,8 @@ def _read_scope(
         params: The recipe, whose ``media`` names the upstream variant.
         entries: The entries in scope.
     """
-    cameras = resolve_entry_media(ds, entries)
+    shared: dict[Entry, FileNotFoundError] = {}
+    cameras = resolve_entry_media(ds, entries, shared=shared)
     resolved = dict.fromkeys(
         (camera.group, camera.sequence)
         for media in cameras.values()
@@ -612,7 +616,7 @@ def _read_scope(
         if params.media
         else None
     )
-    return _ScopeReads(cameras, compositions, upstream)
+    return _ScopeReads(cameras, compositions, upstream, shared)
 
 
 def _camera_media(
@@ -733,31 +737,13 @@ def _plan_camera(
     )
 
 
-def _key_owners(cameras: Mapping[Entry, ResolvedEntryMedia]) -> dict[str, Entry]:
-    """Return the entry that writes each entry key's files, the one indexed first.
-
-    Two entries with one entry key share an output path. The entries in sorted order
-    are in the order of the media index. A camera of a nameless entry has the key of
-    its first file's stem, which can equal the key of another entry.
-    """
-    owners: dict[str, Entry] = {}
-    for entry in sorted(cameras):
-        media = cameras[entry]
-        if isinstance(media, list):
-            for camera in media:
-                _ = owners.setdefault(
-                    make_entry_key(camera.group, camera.sequence), entry
-                )
-    return owners
-
-
 def _plan_scope(
     ds: Dataset, params: PreprocessParams, entries: Sequence[Entry], reads: _ScopeReads
 ) -> _ScopePlan:
     """Check every camera of *entries* against the recipe without reading a frame.
 
-    Each error is returned as its camera's failure. A camera of an entry whose key an
-    entry indexed before it has fails with a ``FileNotFoundError`` naming that entry.
+    Each error is returned as its camera's failure. An entry whose key an entry
+    indexed before it owns fails once, with the ``FileNotFoundError`` of *reads*.
 
     Args:
         ds: The dataset.
@@ -765,25 +751,17 @@ def _plan_scope(
         entries: The entries, those that *reads* were made for.
         reads: The scope's cameras, compositions and upstream variant.
     """
-    owners = _key_owners(reads.cameras)
     plans: list[_CameraPlan] = []
     failures: dict[_EntryCamera, _CameraFailure] = {}
     refusal: PreprocessRefused | None = None
     for entry in entries:
-        cameras = reads.cameras[entry]
+        cameras = reads.shared.get(entry) or reads.cameras[entry]
         if not isinstance(cameras, list):
             failures[(entry, "")] = _CameraFailure(make_entry_key(*entry), cameras)
             continue
         refused: list[PreprocessRefused] = []
         for media in cameras:
-            key = make_entry_key(media.group, media.sequence)
             try:
-                if owners[key] != entry:
-                    message = (
-                        f"{entry!r} shares the output name {key} with "
-                        f"{owners[key]!r}, which is indexed first"
-                    )
-                    raise FileNotFoundError(message)
                 plans.append(_plan_camera(ds, params, media, reads))
             except (
                 FileNotFoundError,
@@ -818,13 +796,13 @@ def preprocess_entry_failures(
 
     Returns:
         Per failing ``(entry, camera)``, in the order of the entries given and then
-        of their cameras, a ``FileNotFoundError`` when a camera of an entry indexed
-        before it has the same entry key, a ``MediaProbeError`` when its media cannot
-        be read as one source, a ``PreprocessRefused`` when the recipe does not fit
+        of their cameras, a ``MediaProbeError`` when its media cannot be read as one
+        source, a ``PreprocessRefused`` when the recipe does not fit
         it, or a ``MediaVariantMissingError`` or ``MediaVariantDriftedError`` when the
         upstream variant lacks its file or is out of date. An entry whose media does
         not resolve is keyed once with the camera ``""``, with a ``FileNotFoundError``
-        or a ``MediaProbeError``. A camera that passes is absent.
+        or a ``MediaProbeError``. So is an entry whose key an entry indexed before it
+        owns, with a ``FileNotFoundError``. A camera that passes is absent.
     """
     reads = _read_scope(ds, params, entries)
     scope = _plan_scope(ds, params, entries, reads)
@@ -1269,7 +1247,9 @@ class PreprocessOp(Op[PreprocessParams]):
         """
         if not params.media:
             entries = sorted(scope.entries)
-            reads = _ScopeReads(resolve_entry_media(ds, entries), {}, None)
+            shared: dict[Entry, FileNotFoundError] = {}
+            cameras = resolve_entry_media(ds, entries, shared=shared)
+            reads = _ScopeReads(cameras, {}, None, shared)
             refusal = _plan_scope(ds, params, entries, reads).refusal
             if refusal is not None:
                 raise refusal

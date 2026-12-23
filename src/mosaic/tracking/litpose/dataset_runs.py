@@ -373,7 +373,11 @@ def run_litpose(
         republish=republish,
     )
     if not (work_items.items or work_items.failures):
-        print("[run_litpose] No media entries match the given scope.", file=sys.stderr)
+        print(
+            f"[run_litpose] No media entries match the given scope"
+            f"{work_items.unheld_camera}.",
+            file=sys.stderr,
+        )
         return minted.run_id
     # One probe for the run, in the environment that the run places Lightning Pose
     # in. A codec outside the declaration that decodes is tested once per run.

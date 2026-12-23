@@ -125,7 +125,8 @@ names the command that makes it.
 
 For `mosaic track <kind>`, pass `--kind <kind>` and give its `--set` settings as one
 `--params` object, such as `--params '{"media": "<run_id>"}'`. Of a tracker's settings,
-`mosaic prerequisites` reads only `media`.
+`mosaic prerequisites` reads `media` and `camera`. For an entry of several cameras, name
+the camera that the tracker reads, such as `--params '{"camera": "left"}'`.
 
 ### Imgstores from several cameras
 

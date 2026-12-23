@@ -62,7 +62,7 @@ from mosaic.core.params import (
     Declared,
 )
 from mosaic.core.pipeline.media_input import MediaInputParams
-from mosaic.core.pipeline.entry_cameras import cameras_read
+from mosaic.core.pipeline.entry_cameras import cameras_read, unheld_camera_clause
 from mosaic.core.pipeline.entry_claim import (
     holding_entry,
     open_entry,
@@ -104,6 +104,8 @@ from mosaic.tracking.common.detection_params import (
 from mosaic.tracking.common.params import DEVICE_INDEX_NOTE
 from mosaic.tracking.common.scope import (
     camera_failures,
+    shadowed_keys,
+    shared_key_failures,
     never_handed_refusal,
     record_unresolved,
     refuse_unjoinable,
@@ -972,10 +974,18 @@ def _run_inference_op(
 
     scope_entries = scope.op_entries if scope is not None else None
     unrouted: dict[Entry, MediaProbeError] = {}
-    media_scope = ds.resolve_media_scope(scope_entries, errors=unrouted)
+    shared: dict[Entry, FileNotFoundError] = {}
+    media_scope = ds.resolve_media_scope(scope_entries, errors=unrouted, shared=shared)
     unrouted_entries = unrouted_failures(ds, unrouted)
-    cameras = cameras_read(media_scope, params.camera, scoped=scope_entries is not None)
-    refused_entries = camera_failures(ds, media_scope, cameras.refused)
+    cameras = cameras_read(
+        media_scope,
+        params.camera,
+        scoped=scope_entries is not None,
+    )
+    refused_entries = (
+        *camera_failures(ds, media_scope, cameras.refused),
+        *shared_key_failures(shared),
+    )
     # What a batch's commit judges, stated before any entry runs: every entry the
     # run reads or refuses, those whose media could not be routed among them. An
     # entry that an unscoped run leaves out for lacking the camera is not one. It
@@ -996,7 +1006,8 @@ def _run_inference_op(
         owed=None if params.convert_to_tracks else {tracks_pair: ()},
     )
     if not (cameras.read or refused_entries or unrouted):
-        print(f"[{kind}] No media entries match the given scope.")
+        unheld = unheld_camera_clause(media_scope, params.camera, cameras)
+        print(f"[{kind}] No media entries match the given scope{unheld}.")
         return run_id
 
     work: list[_InferenceEntry] = []
@@ -1006,7 +1017,16 @@ def _run_inference_op(
     # failed here, and counts as attempted and lost below.
     unread: dict[str, ResolvedScopeEntry] = {}
     record_unresolved(ctx, (*unrouted_entries, *refused_entries))
-    unplaced = {failure.key for failure in (*unrouted_entries, *refused_entries)}
+    lost_before = (*unrouted_entries, *refused_entries)
+    shadowed = shadowed_keys(
+        lost_before,
+        (make_entry_key(e.group, e.sequence) for e in cameras.read.values()),
+    )
+    unplaced = {
+        failure.key
+        for failure in lost_before
+        if not (failure.shares_key and failure.key in shadowed)
+    }
     # Entries whose join or store export cannot be read. They fail the run
     # together, before any model runs.
     unbuilt: list[JoinedExportMissingError | StoreExportMissingError] = []

@@ -25,11 +25,16 @@ from mosaic_media.transcode import TranscodeError
 from pydantic import ValidationError
 
 from mosaic.core.entry import Entry
-from mosaic.core.helpers import is_nameless_entry
+from mosaic.core.helpers import is_nameless_entry, make_entry_key
 from mosaic.core.media.facts_columns import AnalysisDerivativeMissingError
 from mosaic.core.params import Params
-from mosaic.core.pipeline.consumed_camera import consumed_cameras, first_cameras
-from mosaic.core.pipeline.entry_cameras import ResolvedEntryMedia, resolve_entry_media
+from mosaic.core.pipeline.entry_cameras import (
+    CameraAbsent,
+    CameraRequired,
+    ResolvedEntryMedia,
+    cameras_read,
+    resolve_entry_media,
+)
 from mosaic.core.pipeline.joined_export import (
     EntryJoinMissingError,
     JoinedExportParams,
@@ -101,7 +106,8 @@ type RefusalCause = Literal[
     "unidentified_clips",
     "unjoinable",
     "multi_camera_join",
-    "multi_camera_variant",
+    "camera_required",
+    "camera_absent",
     "no_media_raw",
     "preprocess_refused",
     "no_variant_recipe",
@@ -122,8 +128,10 @@ type RefusalCause = Literal[
 - ``unjoinable``: the clips cannot be read as one video.
 - ``multi_camera_join``: a camera of an entry of several cameras needs a join, and
   ``export-joined`` joins an entry of one camera.
-- ``multi_camera_variant``: a camera of a nameless entry lacks a current file of
-  the media variant, and a run of the variant writes another camera of the entry.
+- ``camera_required``: the entry has several cameras, and the params of a tracker
+  or an ``infer-*`` op name none.
+- ``camera_absent``: a scope names the entry, which lacks the camera that the
+  params of a tracker or an ``infer-*`` op name.
 - ``no_media_raw``: a store needs an export, and the dataset does not declare a
   ``media_raw`` root to index one in.
 - ``preprocess_refused``: the variant's recipe does not fit the entry.
@@ -135,12 +143,6 @@ type RefusalCause = Literal[
 
 _EXTRACT_FRAMES: Final = "extract-frames"
 """The op outside the tracking roots that a plan answers for over every camera."""
-
-_ONE_CAMERA_REMEDY: Final = (
-    "Index the entry's media under a sequence name. A tool then reads one camera "
-    "of the entry."
-)
-"""The remedy for a nameless entry's camera that the planned runs leave unreadable."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -175,7 +177,7 @@ class EntryRefusal:
         group: The entry's group.
         sequence: The entry's sequence.
         camera: The camera refused, or ``""`` when the entry's media does not
-            resolve.
+            resolve or its params name none of its several cameras.
         cause: Why, as a member of a closed set that a caller can branch on.
         reason: The refusal's message, naming the remedy where one exists.
     """
@@ -199,7 +201,7 @@ class PrerequisitePlan:
         refusals: The entries that the op cannot read, sorted by group,
             sequence, camera and cause.
         entries: The op's scope once the runs finish, sorted. It contains each
-            entry without a refusal.
+            entry that the op reads and that has no refusal.
     """
 
     kind: str
@@ -243,30 +245,32 @@ def plan_prerequisites(
 ) -> PrerequisitePlan:
     """Return the runs that *kind* needs before it reads *entries*, and the refusals.
 
-    A tracker or an ``infer-*`` op is answered for each camera that its run
-    reads, the cameras of every entry reducing together to one per entry key as
-    its run reduces them. The run labels each camera of a nameless entry by the
-    camera's first file's stem, and reads each. ``preprocess`` is answered for
-    the one camera of each entry that it writes, and ``extract-frames`` for
-    every camera. An unscoped plan answers ``preprocess`` for every camera of a
-    nameless entry, each under its label. The run writes one of them.
+    A tracker or an ``infer-*`` op is answered for the camera that its run reads
+    of each entry, the one that its ``camera`` names
+    (:func:`~mosaic.core.pipeline.entry_cameras.cameras_read`). An entry of
+    several cameras is refused with ``camera_required`` when ``camera`` is unset.
+    An entry that lacks the named camera is refused with ``camera_absent`` when
+    *entries* names it, and left out of an unscoped plan. The run labels each
+    camera of a nameless entry by the camera's first file's stem, and reads each
+    label as an entry. Of two entries with one entry key, the one indexed first
+    is read. ``preprocess`` and ``extract-frames`` are answered for every camera.
 
     An op that reads a media variant needs one ``preprocess`` run of the
     variant's recorded recipe, over each entry whose file of the variant is
-    missing or out of date. Each such entry is put through the checks that the
-    run makes before it decodes one. The run writes one camera of each entry.
-    Each other camera of a nameless entry without a current file of the variant
-    is refused. A chained variant's run comes after the run of its upstream, for
-    the entries whose file of the upstream is missing or out of date. A tool
-    reads the variant that its ``media`` names. When the plan cannot find a
-    recipe that makes a variant, each entry without a current file of the
-    variant is refused. A codec that a tool cannot decode in any environment is
-    undecodable to it. Every entry is refused a variant in an undecodable codec.
+    missing or out of date. Each such camera is put through the checks that the
+    run makes before it decodes one. The run writes every camera of an entry,
+    and a camera that fails a check is refused alone. A chained variant's run
+    comes after the run of its upstream, for the entries whose file of the
+    upstream is missing or out of date. A tool reads the variant that its
+    ``media`` names. When the plan cannot find a recipe that makes a variant,
+    each entry without a current file of the variant is refused. A codec that a
+    tool cannot decode in any environment is undecodable to it. Every entry is
+    refused a variant in an undecodable codec.
     When a tool reading the entry media is handed an undecodable codec for some
     cameras, it reads the H.264 variant of the entry media instead,
     ``PreprocessParams(steps=[], codec="h264")``, provided the variant's run
-    writes at least one of those cameras and fits its entry, or one of them has
-    a current file of the variant. Otherwise each of those cameras is refused.
+    writes at least one of those cameras, or one of them has a current file of
+    the variant. Otherwise each of those cameras is refused.
     ``preprocess`` is put through the checks of the recipe in its params.
 
     An op reading the entry media is put through the checks that its run makes
@@ -296,10 +300,10 @@ def plan_prerequisites(
         ds: The dataset, which the plan reads and leaves unchanged.
         kind: The op to plan for: a tracking op that reads entry media,
             ``extract-frames`` or ``preprocess``.
-        params: The op's params, or ``None``. A tracking op's ``media`` is read
-            from them. ``extract-frames`` and ``preprocess`` read all of their
-            params, which must validate. The listed ``frames`` of
-            ``extract-frames`` narrow the entries.
+        params: The op's params, or ``None``. A tracking op's ``media`` and
+            ``camera`` are read from them. ``extract-frames`` and ``preprocess``
+            read all of their params, which must validate. The listed ``frames``
+            of ``extract-frames`` narrow the entries.
         entries: The entries to plan for, or ``None`` for every indexed entry,
             each named by its label as an unscoped run names it. A run planned
             for a nameless entry is still scoped by its indexed key, because no
@@ -309,8 +313,8 @@ def plan_prerequisites(
         The plan, with the ``media`` that the op must run with.
 
     Raises:
-        ValueError: If *kind* is not an op this answers for, or ``media`` is not
-            a string.
+        ValueError: If *kind* is not an op this answers for, or ``media`` or
+            ``camera`` is not a string.
         pydantic.ValidationError: If ``extract-frames`` or ``preprocess`` params
             do not validate.
         ListedFramesRefused: If ``extract-frames`` lists frames of none of
@@ -334,17 +338,22 @@ def plan_prerequisites(
     scope = None if entries is None else sorted(set(entries))
     recipe: PreprocessParams | None = None
     media = ""
+    camera = ""
     if kind == _EXTRACT_FRAMES:
         scope = _listed_scope(params, scope)
     elif kind == PREPROCESS_KIND:
         recipe = _validated(PreprocessParams, params)
         media = recipe.media
     else:
-        media = _requested_media(params)
+        media = _requested(params, "media", "a media variant by its run id")
+        camera = _requested(params, "camera", "one camera of each entry")
 
-    resolved = resolve_entry_media(ds, scope)
+    shared: dict[Entry, FileNotFoundError] = {}
+    resolved = resolve_entry_media(ds, scope, shared=shared)
     draft = _Draft()
-    reads = _camera_reads(ds, kind, resolved, draft)
+    reads = _camera_reads(
+        ds, kind, resolved, camera, scoped=scope is not None, draft=draft
+    )
     if recipe is not None:
         _ = _fit(ds, kind, recipe, reads, draft)
     elif kind == _EXTRACT_FRAMES:
@@ -358,12 +367,16 @@ def plan_prerequisites(
             _read_entry_media(ds, kind, reads, draft)
 
     refused = {(refusal.group, refusal.sequence) for refusal in draft.refusals}
+    entries = tuple(sorted({read.entry for read in reads} - refused))
+    # Refused only now: the owner of a lost entry's key can be read under that
+    # entry's own name.
+    draft.refusals.extend(_unresolved(entry, error) for entry, error in shared.items())
     return PrerequisitePlan(
         kind=kind,
         media=media,
         runs=tuple(draft.runs),
         refusals=tuple(sorted(draft.refusals, key=_refusal_order)),
-        entries=tuple(sorted(entry for entry in resolved if entry not in refused)),
+        entries=entries,
     )
 
 
@@ -380,21 +393,33 @@ def _validated[P: Params](
     )
 
 
-def _requested_media(params: Params | Mapping[str, object] | None) -> str:
-    """Return the ``media`` of a tracking op's *params*, ``""`` when unset.
+def _requested(
+    params: Params | Mapping[str, object] | None,
+    name: Literal["media", "camera"],
+    names: str,
+) -> str:
+    """Return the ``media`` or ``camera`` of a tracking op's *params*.
+
+    Args:
+        params: The op's params.
+        name: The field.
+        names: What the field names, for the message of a value that is not a string.
+
+    Returns:
+        The field's value, ``""`` when it is unset.
 
     Raises:
-        ValueError: If a mapping's ``media`` is not a string.
+        ValueError: If a mapping's value is not a string.
     """
     if isinstance(params, MediaInputParams):
-        return params.media
+        return params.media if name == "media" else params.camera
     if params is None or isinstance(params, Params):
         return ""
-    media = params.get("media", "")
-    if not isinstance(media, str):
-        message = f"media names a media variant by its run id, and {media!r} is not one"
+    value = params.get(name, "")
+    if not isinstance(value, str):
+        message = f"{name} names {names}, and {value!r} is not one"
         raise ValueError(message)
-    return media
+    return value
 
 
 def _listed_scope(
@@ -424,6 +449,9 @@ def _camera_reads(
     ds: Dataset,
     kind: str,
     resolved: Mapping[Entry, ResolvedEntryMedia],
+    camera: str,
+    *,
+    scoped: bool,
     draft: _Draft,
 ) -> list[_CameraRead]:
     """Return each camera that *kind* reads, and refuse each entry left without one.
@@ -437,30 +465,31 @@ def _camera_reads(
         ds: The dataset.
         kind: The op that reads the cameras.
         resolved: Each entry's cameras, or why it has none.
+        camera: The ``camera`` of a tracking op's params, ``""`` when unset.
+        scoped: Whether the plan's scope names its entries.
         draft: The plan that each refusal is added to.
     """
     cameras = [
-        (entry, camera)
+        (entry, item)
         for entry, media in resolved.items()
         if isinstance(media, list)
-        for camera in media
+        for item in media
     ]
     run_entry_of = {
-        camera.resolved.row_keys[0]: run_entry
-        for (_, camera), run_entry in zip(
-            cameras, run_entries(ds, cameras), strict=True
-        )
+        item.resolved.row_keys[0]: run_entry
+        for (_, item), run_entry in zip(cameras, run_entries(ds, cameras), strict=True)
     }
     camera_counts = Counter(run_entry_of.values())
+    for entry, media in resolved.items():
+        if not isinstance(media, list):
+            draft.refusals.append(_unresolved(entry, media))
+    if kind not in (_EXTRACT_FRAMES, PREPROCESS_KIND):
+        cameras = _cameras_read(cameras, camera, scoped=scoped, draft=draft)
     reads: list[_CameraRead] = []
-    for entry, read in _cameras_read(kind, resolved).items():
-        if not isinstance(read, list):
-            draft.refusals.append(_unresolved(entry, read))
-            continue
-        for camera in read:
-            run_entry = run_entry_of[camera.resolved.row_keys[0]]
-            several = camera_counts[run_entry] > 1
-            reads.append(_CameraRead(entry, camera, run_entry, several))
+    for entry, item in cameras:
+        run_entry = run_entry_of[item.resolved.row_keys[0]]
+        several = camera_counts[run_entry] > 1
+        reads.append(_CameraRead(entry, item, run_entry, several))
     return reads
 
 
@@ -473,8 +502,9 @@ def indexed_entries(
     nameless entry by its first file's stem. A run's scope names the entry by
     its indexed key instead, and covers every camera under that key. A nameless
     entry's key is named when *entries* contains the label of each of its
-    cameras. Otherwise the scope cannot name a camera's label that is no indexed
-    key. Every other entry is named as given.
+    cameras. Otherwise the scope cannot name a camera's label. An indexed key
+    equal to such a label is not named for it, because the nameless entry owns
+    that key. Every other entry is named as given.
 
     Args:
         ds: The dataset.
@@ -486,34 +516,31 @@ def indexed_entries(
         *entries* that it cannot name, each sorted.
     """
     given = set(entries)
-    ungrouped, nameless = _nameless_cameras(ds)
     labels = {
         entry: {(camera.group, camera.sequence) for camera in media}
-        for entry, media in nameless.items()
+        for entry, media in _nameless_cameras(ds).items()
     }
     labeled = {label for named in labels.values() for label in named}
     keys = {entry for entry, named in labels.items() if named <= given}
     covered = {label for key in keys for label in labels[key]}
-    as_given = {entry for entry in given if entry not in labeled or entry in ungrouped}
+    as_given = given - labeled
     unnamed = given - covered - as_given
     return tuple(sorted(keys | as_given)), tuple(sorted(unnamed))
 
 
-def _nameless_cameras(
-    ds: Dataset,
-) -> tuple[set[Entry], dict[Entry, list[ResolvedScopeEntry]]]:
-    """Return the entries indexed in the empty group, and each nameless one's cameras.
+def _nameless_cameras(ds: Dataset) -> dict[Entry, list[ResolvedScopeEntry]]:
+    """Return each nameless entry's cameras.
 
-    A nameless entry whose media does not resolve is left out of the cameras.
+    A nameless entry whose media does not resolve is left out.
     """
     try:
         indexed = ds.resolve_scope(Scope(groups=[""])).entries
     except FileNotFoundError:
-        return set(), {}
+        return {}
     nameless = sorted(entry for entry in indexed if is_nameless_entry(*entry))
     if not nameless:
-        return indexed, {}
-    return indexed, {
+        return {}
+    return {
         entry: media
         for entry, media in resolve_entry_media(ds, nameless).items()
         if isinstance(media, list)
@@ -521,25 +548,49 @@ def _nameless_cameras(
 
 
 def _cameras_read(
-    kind: str, resolved: Mapping[Entry, ResolvedEntryMedia]
-) -> dict[Entry, ResolvedEntryMedia]:
-    """Return the cameras that *kind* reads of each entry, or why it reads none.
+    cameras: Sequence[tuple[Entry, ResolvedScopeEntry]],
+    camera: str,
+    *,
+    scoped: bool,
+    draft: _Draft,
+) -> list[tuple[Entry, ResolvedScopeEntry]]:
+    """Return the cameras that a tracker or an ``infer-*`` run reads, of *cameras*.
 
-    ``extract-frames`` reads every camera. Any other op reads the cameras that
-    its run keeps of every entry, one per entry key, and ``preprocess`` reads
-    the first camera that it keeps of each entry.
+    The run reads one camera of each entry that it resolves
+    (:func:`~mosaic.core.pipeline.entry_cameras.cameras_read`).
+
+    Args:
+        cameras: Each resolved camera, with the entry that the plan names it by.
+        camera: The ``camera`` of the params, ``""`` when unset.
+        scoped: Whether the plan's scope names its entries.
+        draft: The plan that each refusal is added to.
     """
-    if kind == _EXTRACT_FRAMES:
-        return dict(resolved)
-    consumed = consumed_cameras(kind, resolved, report_skipped=False)
-    if kind != PREPROCESS_KIND:
-        return consumed
-    return {
-        entry: media
-        if isinstance(media, (FileNotFoundError, MediaProbeError))
-        else [media]
-        for entry, media in first_cameras(consumed).items()
-    }
+    decided = cameras_read([item for _, item in cameras], camera, scoped=scoped)
+    read: list[tuple[Entry, ResolvedScopeEntry]] = []
+    refused: set[tuple[Entry, str]] = set()
+    for entry, item in cameras:
+        key = make_entry_key(item.group, item.sequence)
+        refusal = decided.refused.get(key)
+        if refusal is None:
+            if decided.read.get(key) is item:
+                read.append((entry, item))
+        elif (entry, key) not in refused:
+            refused.add((entry, key))
+            draft.refusals.append(_camera_refusal(entry, refusal))
+    return read
+
+
+def _camera_refusal(
+    entry: Entry, refusal: CameraRequired | CameraAbsent
+) -> EntryRefusal:
+    """Return the refusal of *entry*, whose camera the op's run cannot read.
+
+    A ``camera_required`` refusal names no camera.
+    """
+    cause: RefusalCause = "camera_required"
+    if isinstance(refusal, CameraAbsent):
+        cause = "camera_absent"
+    return EntryRefusal(entry[0], entry[1], refusal.camera, cause, str(refusal))
 
 
 def _scoped_entries(reads: Iterable[_CameraRead]) -> list[Entry]:
@@ -617,14 +668,9 @@ def _join_run(kind: str, read: _CameraRead) -> PrerequisiteRun | EntryRefusal:
     label = _label(kind, entry)
     if read.several_cameras:
         # The op of a tracking root takes `media`, and `extract-frames` does not.
-        # A run of a media variant writes one camera of a nameless entry.
         remedy = ""
         if kind in TRACKING_ROOTS:
-            remedy = (
-                f" {_ONE_CAMERA_REMEDY} Read that camera through a media variant."
-                if is_nameless_entry(*read.run_entry)
-                else " Read the camera through a media variant instead."
-            )
+            remedy = " Read the camera through a media variant instead."
         reason = (
             f"{label} camera {camera.camera} is read as the join of its clips, "
             f"and export-joined joins the clips of an entry of one camera.{remedy}"
@@ -697,14 +743,12 @@ def _codec_variant(
     A codec that the tool of *kind* cannot decode in any environment is
     undecodable. *kind* reads the variant when its tool is handed an undecodable
     codec for at least one camera that qualifies. A camera qualifies when the
-    variant's run writes and accepts it, or when it has a current file of the
-    variant. The variant's files are looked up only when its run writes and
-    accepts none of those cameras. ``media`` names one variant for the whole
-    run. Every camera then reads it. When none of those cameras qualifies, a
-    camera that the run does not write is refused with
-    ``multi_camera_variant``, and the rest with the run's failure. A camera
-    whose handed codec cannot be read is refused too. A refused camera is not
-    answered further.
+    variant's run accepts it, or when it has a current file of the variant. The
+    variant's files are looked up only when its run accepts none of those
+    cameras. ``media`` names one variant for the whole run. Every camera then
+    reads it. When none of those cameras qualifies, each is refused with the
+    run's failure. A camera whose handed codec cannot be read is refused too. A
+    refused camera is not answered further.
 
     Returns:
         The variant's run id, or ``""`` for the entry media, and the reads that
@@ -732,20 +776,13 @@ def _codec_variant(
     variant = preprocess_identity(recipe).run_id
     unread_reads = [read for read, _ in unread]
     failures = preprocess_entry_failures(ds, recipe, _scoped_entries(unread_reads))
-    written = _written_cameras(ds, unread_reads)
     run_writes = any(
-        (read.run_entry, read.camera.camera) not in failures
-        and _other_camera_written(written, read) is None
-        for read in unread_reads
+        (read.run_entry, read.camera.camera) not in failures for read in unread_reads
     )
     if run_writes or len(_lacking_reads(ds, variant, unread_reads)[0]) < len(unread):
         return variant, [*readable, *unread_reads]
     for read, codecs in unread:
         handed = ", ".join(sorted(codecs))
-        other = _other_camera_written(written, read)
-        if other is not None:
-            draft.refusals.append(_unwritten(kind, variant, read, other, handed))
-            continue
         context = (
             f"{_label(kind, read.entry)} is handed {handed}, which {kind} never "
             f"reads, and the H.264 variant of its media cannot be written. "
@@ -764,8 +801,6 @@ def _read_variant(
     The tool reads the variant's file, without a join or an export. The
     variant's codec is its recipe's, or else that of its current files. Every
     read is refused when the tool cannot decode that codec in any environment.
-    Otherwise a read without a current file is refused when the variant's run
-    does not write its camera (:func:`_written_cameras`).
     """
     lacking, codecs = _lacking_reads(ds, variant, reads)
     recipe = _variant_recipe(ds, variant)
@@ -774,15 +809,7 @@ def _read_variant(
     decoder = tracking_root(kind).decoder
     undecodable = ", ".join(sorted(codecs & codecs_never_read(decoder)))
     if not undecodable:
-        written = _written_cameras(ds, lacking)
-        covered: list[_CameraRead] = []
-        for read in lacking:
-            other = _other_camera_written(written, read)
-            if other is None:
-                covered.append(read)
-            else:
-                draft.refusals.append(_unwritten(kind, variant, read, other))
-        _ = _variant_run(ds, kind, variant, recipe, covered, draft)
+        _ = _variant_run(ds, kind, variant, recipe, lacking, draft)
         return
     remedy = f" {decoder.remedy}." if decoder.remedy else ""
     for read in reads:
@@ -817,77 +844,6 @@ def _lacking_reads(
         except (MediaVariantMissingError, MediaVariantDriftedError):
             lacking.append(read)
     return lacking, codecs
-
-
-def _written_cameras(
-    ds: Dataset, reads: Iterable[_CameraRead]
-) -> dict[Entry, ResolvedScopeEntry]:
-    """Return the camera that a run of a variant writes of each entry of *reads*.
-
-    A run of a variant writes one camera of each entry in its scope
-    (:func:`~mosaic.core.pipeline.consumed_camera.first_cameras`). The result
-    is keyed by run entry, and contains each run entry of several cameras whose
-    media resolves. An op reads every camera of a nameless entry, which the run
-    covers in part.
-    """
-    several = _scoped_entries(read for read in reads if read.several_cameras)
-    if not several:
-        return {}
-    return {
-        entry: media[0]
-        for entry, media in _cameras_read(
-            PREPROCESS_KIND, resolve_entry_media(ds, several)
-        ).items()
-        if isinstance(media, list)
-    }
-
-
-def _other_camera_written(
-    written: Mapping[Entry, ResolvedScopeEntry], read: _CameraRead
-) -> ResolvedScopeEntry | None:
-    """Return the camera that a variant's run writes in place of the read's camera.
-
-    Returns ``None`` when the run writes the read's camera, or when *written*
-    lacks the read's run entry.
-
-    Args:
-        written: What :func:`_written_cameras` returned.
-        read: The read.
-    """
-    camera = written.get(read.run_entry)
-    if (
-        camera is None
-        or camera.resolved.row_keys[0] == read.camera.resolved.row_keys[0]
-    ):
-        return None
-    return camera
-
-
-def _unwritten(
-    kind: str,
-    variant: str,
-    read: _CameraRead,
-    written: ResolvedScopeEntry,
-    handed: str = "",
-) -> EntryRefusal:
-    """Return the refusal of *read*, whose camera a run of *variant* does not write.
-
-    Args:
-        kind: The op that reads the camera.
-        variant: The variant's run id.
-        read: The read refused.
-        written: The camera of the entry that the run writes.
-        handed: The codecs that the tool is handed for the camera and does not
-            read, or ``""`` when the op names *variant* in ``media``.
-    """
-    because = f", because {kind} does not read {handed}" if handed else ""
-    reason = (
-        f"{_label(kind, read.entry)} camera {read.camera.camera} needs a file of "
-        f"the media variant {variant}{because}. {kind} reads every camera of a "
-        f"nameless entry, and a run of the variant writes camera {written.camera} "
-        f"of the entry alone. {_ONE_CAMERA_REMEDY}"
-    )
-    return _refusal(read.entry, read.camera, "multi_camera_variant", reason)
 
 
 def _variant_recipe(ds: Dataset, variant: str) -> PreprocessParams | str:

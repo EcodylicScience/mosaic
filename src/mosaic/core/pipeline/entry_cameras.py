@@ -13,6 +13,15 @@ refuses an entry of several with :class:`CameraRequired`. With ``camera`` set it
 reads that camera, and refuses an entry that lacks it with :class:`CameraAbsent`
 when the run's scope names the entry. An unscoped run covers the entries that hold
 the camera and skips the rest.
+
+Two entries of the media index can share an entry key, and their outputs one path,
+as ``(a, b__c)`` and ``(a__b, c)`` do, or a nameless entry whose file is ``b.mp4``
+and the entry ``b``. The entry that the index orders first owns the key
+(:func:`entry_key_owners`), and a consumer that writes by key loses the other
+(:func:`shared_key_error`). ``Dataset.resolve_media_scope`` applies the rule to
+every entry the index names, before the run's scope and before routing. Ownership
+therefore depends on neither, nor on ``camera``: otherwise two runs could write one
+path from two entries.
 """
 
 from __future__ import annotations
@@ -39,7 +48,10 @@ __all__ = [
     "ResolvedEntryMedia",
     "camera_read",
     "cameras_read",
+    "entry_key_owners",
     "resolve_entry_media",
+    "shared_key_error",
+    "unheld_camera_clause",
 ]
 
 type ResolvedEntryMedia = list[ResolvedScopeEntry] | FileNotFoundError | MediaProbeError
@@ -90,7 +102,8 @@ class CameraRequired(_CameraRefused):
         super().__init__(
             f"{make_entry_key(group, sequence)} has {len(names)} cameras "
             f"({_listed(names)}), so the camera parameter must name one "
-            "(--set camera=<one of them>)",
+            '(--set camera=NAME to mosaic track, or "camera": "NAME" in --params '
+            "to mosaic run and mosaic prerequisites)",
             reason="camera_required",
             group=group,
             sequence=sequence,
@@ -136,6 +149,35 @@ class CamerasRead:
     skipped: tuple[str, ...]
 
 
+def entry_key_owners(named: Iterable[tuple[Entry, str]]) -> dict[str, Entry]:
+    """Return the entry that owns each entry key, the one that the index orders first.
+
+    Args:
+        named: Each indexed ``(group, sequence)`` with a key that it writes by,
+            for every entry that the media index names.
+    """
+    owners: dict[str, Entry] = {}
+    for entry, key in sorted(named):
+        _ = owners.setdefault(key, entry)
+    return owners
+
+
+def shared_key_error(entry: Entry, key: str, owner: Entry) -> FileNotFoundError:
+    """Return the error that fails *entry*, whose *key* the entry *owner* owns.
+
+    The remedy renames *entry*. After a rename of *owner* instead, the output that
+    *owner* wrote under *key* would be read as that of *entry*.
+    """
+    message = (
+        f"{entry!r} shares the output name {key} with {owner!r}, which is indexed "
+        f"first. Give {entry!r}, not the other entry, another name: rename the "
+        "media file or folder that names it, then index the media again. For a "
+        "declared media source, that is `mosaic scan`, after updating its file "
+        "list if it has one."
+    )
+    return FileNotFoundError(message)
+
+
 def camera_read(
     cameras: Sequence[ResolvedScopeEntry], camera: str
 ) -> ResolvedScopeEntry | CameraRequired | CameraAbsent:
@@ -166,7 +208,10 @@ def camera_read(
 
 
 def cameras_read(
-    scope: Iterable[ResolvedScopeEntry], camera: str, *, scoped: bool
+    scope: Iterable[ResolvedScopeEntry],
+    camera: str,
+    *,
+    scoped: bool,
 ) -> CamerasRead:
     """Return the camera that a run reads of each entry key of *scope*.
 
@@ -199,8 +244,32 @@ def cameras_read(
     return CamerasRead(read=read, refused=refused, skipped=tuple(skipped))
 
 
+def unheld_camera_clause(
+    scope: Iterable[ResolvedScopeEntry], camera: str, decided: CamerasRead
+) -> str:
+    """Return what a run that skips every entry for lack of *camera* says of it.
+
+    Args:
+        scope: What *decided* was read from, every entry of an unscoped run.
+        camera: The ``camera`` parameter of the run.
+        decided: What :func:`cameras_read` decided.
+
+    Returns:
+        A clause that follows "No media entries match the given scope" and names
+        *camera* and the cameras of *scope*, or ``""`` when the run reads an entry
+        or skips none.
+    """
+    if decided.read or not decided.skipped:
+        return ""
+    names = _listed(sorted({media.camera for media in scope}))
+    return f": no entry holds camera {camera!r}, and the indexed cameras are {names}"
+
+
 def resolve_entry_media(
-    ds: Dataset, entries: Sequence[Entry] | None
+    ds: Dataset,
+    entries: Sequence[Entry] | None,
+    *,
+    shared: dict[Entry, FileNotFoundError] | None = None,
 ) -> dict[Entry, ResolvedEntryMedia]:
     """Return each entry's cameras, or the error that explains why it has none.
 
@@ -219,6 +288,8 @@ def resolve_entry_media(
             it, in sorted order. An entry that fails to resolve is keyed as
             indexed, which differs from its label only for a nameless entry.
             Without a media index the result is empty.
+        shared: As ``Dataset.resolve_media_scope`` takes it. An entry recorded
+            there is not in the result.
 
     Returns:
         Per entry, its cameras in ``(group, sequence, camera)`` order, or the
@@ -227,7 +298,7 @@ def resolve_entry_media(
     failed: dict[Entry, MediaProbeError] = {}
     if entries is None:
         try:
-            scope = ds.resolve_media_scope(None, errors=failed)
+            scope = ds.resolve_media_scope(None, errors=failed, shared=shared)
         except FileNotFoundError:
             return {}
         everything = {**_cameras_by_entry(scope), **failed}
@@ -235,15 +306,18 @@ def resolve_entry_media(
     nameless = [entry for entry in entries if is_nameless_entry(*entry)]
     named = [entry for entry in entries if not is_nameless_entry(*entry)]
     try:
-        cameras = _cameras_by_entry(ds.resolve_media_scope(named, errors=failed))
+        scope = ds.resolve_media_scope(named, errors=failed, shared=shared)
+        cameras = _cameras_by_entry(scope)
         for entry in nameless:
-            alone = ds.resolve_media_scope([entry], errors=failed)
+            alone = ds.resolve_media_scope([entry], errors=failed, shared=shared)
             if alone:
                 cameras[entry] = alone
     except FileNotFoundError as exc:
         return {entry: exc for entry in entries}
     resolved: dict[Entry, ResolvedEntryMedia] = {}
     for entry in entries:
+        if shared and entry in shared:
+            continue
         if entry in cameras:
             resolved[entry] = cameras[entry]
         elif entry in failed:

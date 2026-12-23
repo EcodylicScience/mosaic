@@ -220,6 +220,7 @@ from .scan_findings import (
 from .pipeline.artifact_kinds import ArtifactKind, LinkedKind
 from .pipeline.index_stamp import IndexStamp
 from .pipeline.refusal import Refusal
+from .pipeline.entry_cameras import entry_key_owners, shared_key_error
 from .pipeline.atomic_temps import sweep_atomic_temps
 from .pipeline.entry_pool import (
     EntryFailure,
@@ -11321,6 +11322,7 @@ class Dataset:
         index_filename: str = "index.csv",
         *,
         errors: dict[Entry, MediaProbeError] | None = None,
+        shared: dict[Entry, FileNotFoundError] | None = None,
     ) -> list[ResolvedScopeEntry]:
         """Enumerate the scoped ``(group, sequence, camera)`` entries with media.
 
@@ -11348,6 +11350,13 @@ class Dataset:
                 error that resolving it alone raises, and its cameras are not
                 returned. The rest of the scope still resolves from the one
                 read.
+            shared: When given, as a consumer that writes by entry key gives it,
+                an entry whose key an entry indexed before it owns
+                (:func:`~mosaic.core.pipeline.entry_cameras.entry_key_owners`) is
+                recorded here under its ``(group, sequence)`` pair, mapped to
+                the error that fails it, and its cameras are not returned.
+                Ownership covers every indexed entry, whatever *entries* keeps
+                and whether or not it can be routed.
 
         Raises:
             FileNotFoundError: If the originals index does not exist.
@@ -11361,7 +11370,10 @@ class Dataset:
         # a consumer package: the read-and-route logic stays in one layer instead of
         # being duplicated upward.
         df = self._load_media_index(index_filename)
-        scoped = self._scoped_media_rows(df, entries)
+        if shared is None:
+            scoped = self._scoped_media_rows(df, entries)
+        else:
+            scoped = self._owned_media_rows(df, entries, shared)
 
         route_derivatives, derivative_df = self.media_routing_context(index_filename)
         resolved_entries: list[tuple[Entry, ResolvedScopeEntry]] = []
@@ -11621,6 +11633,32 @@ class Dataset:
                 label = self.resolve_path(str(rows.iloc[0]["abs_path"])).stem
             blocks.append(_ScopedMediaRows(group, sequence, label, camera, rows))
         return blocks
+
+    def _owned_media_rows(
+        self,
+        df: "pd.DataFrame",
+        entries: Iterable[Entry] | None,
+        shared: dict[Entry, FileNotFoundError],
+    ) -> list[_ScopedMediaRows]:
+        """Return the blocks of *entries* that own their entry key.
+
+        Each other entry of *entries* is recorded in *shared*.
+        """
+        blocks = self._scoped_media_rows(df, None)
+        keys = [make_entry_key(block.group, block.sequence_label) for block in blocks]
+        owners = entry_key_owners(
+            (block.entry, key) for block, key in zip(blocks, keys, strict=True)
+        )
+        wanted = None if entries is None else set(entries)
+        owned: list[_ScopedMediaRows] = []
+        for block, key in zip(blocks, keys, strict=True):
+            if wanted is not None and block.entry not in wanted:
+                continue
+            if owners[key] == block.entry:
+                owned.append(block)
+            else:
+                shared[block.entry] = shared_key_error(block.entry, key, owners[key])
+        return owned
 
     def _build_media_sequence_keymap(self) -> dict[str, list[dict[str, str]]]:
         """

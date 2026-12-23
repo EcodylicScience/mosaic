@@ -1323,16 +1323,16 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
   steps), and name it in the tracker's `media`. Under a label that is not the recording
   rate, the tracker's per-second columns are dropped
   ([parameters](https://ecodylicscience.github.io/mosaic/reference/ops/#preprocess)).
-  Before a tracker, an `infer-*` op, `extract-frames` or `preprocess`, run
-  `mosaic prerequisites` with the `--kind`,
-  `--params` and scope flags of its `mosaic run` command. For `mosaic track <kind>`,
-  pass `--kind <kind>` and give its `--set` settings as one `--params` object, such as
-  `--params '{"media": "<run_id>"}'`. Of a tracker's settings, the verb reads only
-  `media`. It prints the runs that the op needs, in order, each with its command, then
-  each refused entry with its cause, and then the command of the op. It does not run
-  them, and `--json` prints the same as one object. A run that lacks a join or an
-  export stops and names the command. After an upgrade changes the join recipe,
-  re-join and then run `mosaic prune-joined --apply`.
+  Before a tracker, an `infer-*` op, `extract-frames` or `preprocess`, run `mosaic
+  prerequisites` with the `--kind`, `--params` and scope flags of its `mosaic run`
+  command. For `mosaic track <kind>`, pass `--kind <kind>` and give its `--set`
+  settings as one `--params` object, such as `--params '{"media": "<run_id>"}'`. Of a
+  tracker's settings, the verb reads only `media` and `camera`, so name the camera of
+  an entry of several. It prints the runs that the op needs, in order, each with its
+  command, then each refused entry with its cause, and then the command of the op. It
+  does not run them, and `--json` prints the same as one object. A run that lacks a
+  join or an export stops and names the command. After an upgrade changes the join
+  recipe, re-join and then run `mosaic prune-joined --apply`.
 - A YOLO or POLO model runs at the number in `imgsz` in the `ultralytics` tracker,
   `infer-pose`, `infer-points` and `predict-frames`. Under `"auto"`, the default, it
   runs at the size recorded with the mosaic training of a model named by its training

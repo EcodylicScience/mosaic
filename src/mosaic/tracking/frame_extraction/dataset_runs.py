@@ -50,6 +50,7 @@ from mosaic.core.params import (
 from mosaic.core.scope import Scope
 from mosaic.core.stored_paths import manifest_file_path
 from mosaic.tracking.common.entry_ref import EntryRef
+from mosaic.tracking.common.scope import record_unresolved, shared_key_failures
 
 from .extraction import extract_frames as _extract_frames
 from .extraction import extract_frames_multi as _extract_frames_multi
@@ -1172,9 +1173,22 @@ def _run_extract_frames(
     if listed is not None:
         entries, skipped = listed_entries(listed, entries)
 
-    media_scope = ds.resolve_media_scope(entries)
+    shared: dict[Entry, FileNotFoundError] = {}
+    media_scope = ds.resolve_media_scope(entries, shared=shared)
     if listed is not None and entries is not None:
-        _refuse_listed_without_media(entries, media_scope)
+        named = [entry for entry in entries if entry not in shared]
+        _refuse_listed_without_media(named, media_scope)
+    lost_names = shared_key_failures(shared)
+    record_unresolved(ctx, lost_names)
+    if not media_scope and lost_names:
+        _state_expected_cameras(ds, ctx, run_id, p.method, sorted(shared))
+        keys = ", ".join(failure.key for failure in lost_names)
+        message = (
+            f"[extract_frames:{p.method}] every entry in scope was lost, so "
+            f"run_id={run_id} extracted no frames: {keys}. The per-entry errors are "
+            "in this attempt's run-log."
+        )
+        raise AllEntriesFailed(message)
     if not media_scope:
         print(
             "[extract_frames] No media entries match the given scope.", file=sys.stderr
@@ -1268,18 +1282,15 @@ def _run_extract_frames(
     _refuse_out_of_range(specs, field="frames")
     _refuse_out_of_range(specs, field="exclude")
     _refuse_to_overwrite(specs)
-    _state_expected_cameras(
-        ds,
-        ctx,
-        run_id,
-        p.method,
-        [
-            (spec.group, spec.sequence, spec.camera)
-            if spec.camera
-            else (spec.group, spec.sequence)
-            for spec in specs
-        ],
-    )
+    owed: list[Entry | CameraEntry] = [
+        (spec.group, spec.sequence, spec.camera)
+        if spec.camera
+        else (spec.group, spec.sequence)
+        for spec in specs
+    ]
+    # An entry lost for its key is owed too, once: its owner can share its label.
+    owed = list(dict.fromkeys((*owed, *sorted(shared))))
+    _state_expected_cameras(ds, ctx, run_id, p.method, owed)
 
     # Created only once every refusal has passed, so a refused run leaves no
     # run directory for a scan of the frames root to list as a run with none.

@@ -58,8 +58,10 @@ from mosaic.tracking.common.mint import MintedRun
 from mosaic.tracking.common.scope import (
     TrackerWorkItem,
     WorkItems,
+    lost_keys,
     never_handed_refusal,
     record_unresolved,
+    shadowed_keys,
 )
 
 if TYPE_CHECKING:
@@ -183,9 +185,10 @@ def run_tracker(
             :func:`~mosaic.tracking.common.scope.resolve_work_items`: one item
             per entry, and the entries whose media could not be routed, whose
             media variant could not be read, whose sequence could not be
-            placed, or that the run could not read at one camera. Each of
-            those is recorded as a failed entry before the first item runs,
-            and counts as lost.
+            placed, that the run could not read at one camera, or whose key
+            another entry owns. Each of those is recorded as a failed entry
+            before the first item runs, and counts as lost unless the run also
+            reads or fails the owner of its key.
         index: This tracker's run index, already ensured.
         run_entry: The tool-specific work for one entry, returning the row
             that records it -- or ``None`` for an entry worth no row. ``None`` is
@@ -218,7 +221,12 @@ def run_tracker(
     # unreadable variant or an unplaceable sequence). Not every item: one held by
     # another execution is not this run's to lose, and counting it would let a
     # contended run declare itself a total failure.
-    attempted: set[str] = {failure.key for failure in work_items.failures}
+    shadowed = shadowed_keys(work_items.failures, (item.key for item in items))
+    attempted: set[str] = {
+        failure.key
+        for failure in work_items.failures
+        if not (failure.shares_key and failure.key in shadowed)
+    }
 
     recording = attempt_mode_active()
     managed: AbstractContextManager[JobContext] = (
@@ -379,7 +387,7 @@ def run_tracker(
             # Counted against this run's own entries rather than `failed_keys`
             # wholesale: the op path may hand in a JobContext that already carries
             # failures from an earlier stage of the same attempt.
-            lost = {key for key in job.failed_keys if key in attempted}
+            lost = lost_keys(job.failed_keys, attempted, shadowed)
             # Attempted-minus-lost, deliberately **not** `len(rows)`. An entry
             # whose bridge failed still gets an index row -- the tool output is
             # real and adoptable, which is what lets a re-run redo only the
@@ -421,7 +429,11 @@ def run_tracker(
                     if failure.variant_unreadable
                 },
             )
-            never_handed = {failure.key for failure in work_items.failures}
+            never_handed = {
+                failure.key
+                for failure in work_items.failures
+                if not (failure.shares_key and failure.key in shadowed)
+            }
             if not refusal and lost <= never_handed:
                 refusal = never_handed_refusal(kind, minted.run_id, lost)
             if republish and not refusal:
@@ -449,9 +461,11 @@ def run_tracker(
     failures = work_items.failures
     unread = sum(failure.variant_unreadable for failure in failures)
     refused = sum(failure.camera_refused for failure in failures)
-    unplaced = len(failures) - unread - refused
+    shared = sum(failure.shares_key for failure in failures)
+    unplaced = len(failures) - unread - refused - shared
     unresolved = f", {unread} without a readable media variant" if unread else ""
     cameraless = f", {refused} without one camera to read" if refused else ""
+    overshadowed = f", {shared} with another entry's key" if shared else ""
     unplaceable = (
         f", {unplaced} whose media could not be routed or placed" if unplaced else ""
     )
@@ -462,6 +476,6 @@ def run_tracker(
     print(
         f"[{kind}] {verb} run_id={minted.run_id} "
         f"({done}/{len(items) + len(failures)} sequences{held}{unresolved}"
-        f"{cameraless}{unplaceable}) -> {minted.run_root}"
+        f"{cameraless}{overshadowed}{unplaceable}) -> {minted.run_root}"
     )
     return minted.run_id
