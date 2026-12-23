@@ -973,6 +973,12 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   out of a dump when there is none. The CLI and the MCP print the detail, and
   mosaic-api reads `CatalogEntry` and `EditorCatalog`, which `step_type_detail` leaves
   unchanged (`test_pipeline_step_type_detail.py`).
+- `read_help_cards` (`parameter_help.py`) joins each help card of
+  `mosaic.core.help_cards` to the unit, default and `required` of its parameters,
+  read from the params schema through `param_fields`, which lists the same paths
+  as `param_rows`. A change to the rows one gives is made to both
+  (`test_pipeline_parameter_help.py`, which also checks that every card names
+  parameters of the catalog and records the default of each).
 - `param_table.py` reads rows off a JSON Schema with the standard library only,
   because `agent/mcp/spec.py` imports its schema walker. The docs generator
   renders its parameter tables with the same helpers and Markdown markup, so a

@@ -1,4 +1,4 @@
-"""The agent guide's links resolve, and the guide ships in the wheel.
+"""The agent guide's links resolve, and the guide and the help cards ship in the wheel.
 
 ``src/mosaic/agent/SKILL.md`` names documentation pages by their site URL, because
 it is read in a user's project where no relative link resolves. Each URL is
@@ -7,6 +7,7 @@ checked against the page under ``docs/`` that the site builds it from.
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import sys
@@ -140,22 +141,64 @@ def wheel_command(source: Path, dist: Path) -> list[str]:
     ]
 
 
-@pytest.mark.slow
-def test_the_wheel_ships_the_guide_and_no_developer_guide(tmp_path: Path) -> None:
-    """Built from a copy, which keeps the build's outputs out of the checkout."""
-    source = tmp_path / "source"
+@pytest.fixture(scope="module")
+def built_wheel(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The wheel, built from a copy, which keeps the outputs out of the checkout."""
+    directory = tmp_path_factory.mktemp("wheel")
+    source = directory / "source"
     for name in build_inputs():
         target = source / name
         target.parent.mkdir(parents=True, exist_ok=True)
         _ = shutil.copy2(REPO_ROOT / name, target)
-    dist = tmp_path / "dist"
+    dist = directory / "dist"
     completed = run_child(wheel_command(source, dist))
     assert completed.returncode == 0, completed.stderr[-2000:]
     (wheel,) = dist.glob("mosaic_behavior-*.whl")
-    with zipfile.ZipFile(wheel) as archive:
+    return wheel
+
+
+@pytest.mark.slow
+def test_the_wheel_ships_the_guide_and_no_developer_guide(built_wheel: Path) -> None:
+    with zipfile.ZipFile(built_wheel) as archive:
         names = archive.namelist()
     assert "mosaic/agent/SKILL.md" in names
     developer_guides = [
         name for name in names if Path(name).name in {"CLAUDE.md", "AGENTS.md"}
     ]
     assert not developer_guides, developer_guides
+
+
+@pytest.mark.slow
+def test_the_unpacked_wheel_prints_a_help_card(
+    built_wheel: Path, tmp_path: Path
+) -> None:
+    """The cards are package data, which a checkout has whatever a wheel carries."""
+    cards = sorted((SOURCE_ROOT / "core" / "help_cards").glob("*.yaml"))
+    assert cards
+    unpacked = tmp_path / "unpacked"
+    with zipfile.ZipFile(built_wheel) as archive:
+        shipped = set(archive.namelist())
+        archive.extractall(unpacked)
+    missing = [
+        card.name
+        for card in cards
+        if f"mosaic/core/help_cards/{card.name}" not in shipped
+    ]
+    assert not missing, f"the wheel lacks {missing}"
+    environment = {**os.environ, "PYTHONPATH": str(unpacked)}
+
+    imported = run_child(
+        [sys.executable, "-c", "import mosaic; print(mosaic.__file__)"],
+        cwd=tmp_path,
+        env=environment,
+    )
+    assert imported.returncode == 0, imported.stderr[-2000:]
+    assert Path(imported.stdout.strip()).is_relative_to(unpacked), imported.stdout
+
+    printed = run_child(
+        [sys.executable, "-m", "mosaic", "features", "help", "wavelet.f_max"],
+        cwd=tmp_path,
+        env=environment,
+    )
+    assert printed.returncode == 0, printed.stderr[-2000:]
+    assert printed.stdout.startswith("wavelet.f_max\n"), printed.stdout

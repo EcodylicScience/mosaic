@@ -111,8 +111,8 @@ CONTRIBUTING.md gives the conditions of `test_suite_layout.py` and
 - `test_docs_assets.py`: the two hero diagrams differing in words, geometry or
   palette rules, or a README count that no longer matches its registry.
 - `test_agent_guide.py`: a site URL in `src/mosaic/agent/SKILL.md` with no page
-  under `docs/`, a wheel without the guide, or a wheel that ships a `CLAUDE.md` or
-  an `AGENTS.md`.
+  under `docs/`, a wheel without the guide or a help card, an unpacked wheel that
+  cannot print a card, or a wheel that ships a `CLAUDE.md` or an `AGENTS.md`.
 - `test_developer_guides.py`: an `AGENTS.md` without a sibling `CLAUDE.md` that
   holds only `@AGENTS.md`, or a `CLAUDE.md` without a sibling `AGENTS.md`.
 - `test_guide_sizes.py`: `docs/guides/analysis/train-a-classifier.md` at 5,000

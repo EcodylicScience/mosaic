@@ -170,6 +170,9 @@ if TYPE_CHECKING:
         RetirementSpec as RetirementSpec,
         ComputedRun as ComputedRun,
     )
+    from .parameter_help import (
+        read_help_cards as read_help_cards,
+    )
     from .param_table import (
         compact_params_schema as compact_params_schema,
         param_rows as param_rows,
@@ -562,6 +565,7 @@ _MODULE_OF: Final[dict[str, str]] = {
     "StepRun": ".model",
     "TRACKS_INPUT": ".model",
     "params_step_refs": ".model",
+    "read_help_cards": ".parameter_help",
     "compact_params_schema": ".param_table",
     "param_rows": ".param_table",
     "strip_schema_keywords": ".param_table",
@@ -1131,6 +1135,7 @@ __all__ = [
     "op_class_for_kind",
     "open_duplicates",
     "param_rows",
+    "read_help_cards",
     "params_reference_site",
     "params_step_refs",
     "parents_of",

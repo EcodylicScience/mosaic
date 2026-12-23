@@ -114,9 +114,9 @@ jobs:
       - name: Check the package metadata
         run: uvx --from twine --with 'readme_renderer[md]' twine check --strict dist/*
 
-      # What a wheel must carry, and what it must not. SKILL.md and the
-      # LitPose template are package data that a wheel loses when the
-      # `package-data` table in pyproject.toml drifts from the tree.
+      # What a wheel must carry, and what it must not. SKILL.md, the LitPose
+      # template and the help cards are package data that a wheel loses when
+      # the `package-data` table in pyproject.toml drifts from the tree.
       - name: Check the wheel contents
         run: |
           python3 - <<'PY'
@@ -131,7 +131,11 @@ jobs:
               "mosaic/agent/SKILL.md",
               "mosaic/tracking/litpose/templates/config_default.yaml",
           ]
+          cards = sorted(glob.glob("src/mosaic/core/help_cards/*.yaml"))
+          required += [path.removeprefix("src/") for path in cards]
           problems = [f"missing {path}" for path in required if path not in names]
+          if not cards:
+              problems.append("no help card in src/mosaic/core/help_cards")
           for document in ("LICENSE", "NOTICE"):
               if not any(
                   name.endswith(f".dist-info/licenses/{document}") for name in names

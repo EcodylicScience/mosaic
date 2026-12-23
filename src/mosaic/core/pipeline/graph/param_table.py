@@ -327,6 +327,59 @@ def _result_type(
     return '{"step": "<id>"}'
 
 
+@dataclass(frozen=True, slots=True)
+class ParamField:
+    """One row of :func:`param_rows`, as the schema states its field.
+
+    Attributes:
+        path: The row's dotted path.
+        spec: The property's JSON Schema.
+        required: Whether the model that holds the field requires it, which the
+            property's own schema does not state.
+    """
+
+    path: str
+    spec: Mapping[str, JsonValue]
+    required: bool
+
+
+def param_fields(
+    schema: Mapping[str, JsonValue],
+    reference_fields: Mapping[str, ReferenceKind] | None = None,
+) -> tuple[ParamField, ...]:
+    """The path, property schema and ``required`` of each row of :func:`param_rows`.
+
+    Follows the rules of :func:`param_rows`, which says what each argument is.
+    """
+    references = reference_fields or {}
+    nested = schema.get("$defs")
+    models: dict[str, Mapping[str, JsonValue]] = {
+        name: spec
+        for name, spec in (nested.items() if isinstance(nested, dict) else ())
+        if isinstance(spec, dict) and is_model(spec)
+    }
+    fields: list[ParamField] = []
+
+    def walk(model: Mapping[str, JsonValue], prefix: str, depth: int) -> None:
+        properties = model.get("properties")
+        if not isinstance(properties, dict):
+            return
+        required = _required_names(model)
+        for name, raw in properties.items():
+            spec: Mapping[str, JsonValue] = raw if isinstance(raw, dict) else {}
+            if "x-mosaic-unwired" in spec:
+                continue
+            path = f"{prefix}{name}"
+            fields.append(ParamField(path, spec, name in required))
+            is_result = depth == 1 and references.get(name) == "result"
+            inner = None if is_result else _nested_model(spec, models)
+            if inner is not None and depth < MAX_PARAM_DEPTH:
+                walk(inner, f"{path}.", depth + 1)
+
+    walk(schema, "", 1)
+    return tuple(fields)
+
+
 def param_rows(
     schema: Mapping[str, JsonValue],
     reference_fields: Mapping[str, ReferenceKind] | None = None,

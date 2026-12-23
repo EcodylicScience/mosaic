@@ -942,6 +942,7 @@ $ mosaic features [OPTIONS] COMMAND [ARGS]...
 * `list`: List the registered features with their...
 * `describe`: Describe one feature: its params and the...
 * `define`: Define a feature in the dataset from a...
+* `help`: Show how to choose a parameter's value,...
 
 ### `mosaic features list`
 
@@ -1036,6 +1037,30 @@ $ mosaic features define [OPTIONS] {name} {file}
 
 * `-m, --manifest <path>`: Path to the dataset manifest (dataset.yaml).  [required]
 * `--json`: Emit the record as JSON.
+* `--help`: Show this message and exit.
+
+### `mosaic features help`
+
+Show how to choose a parameter's value, from its help card.
+
+A card says what the setting does, how to choose it for your own data, what
+value to start from and on what basis, how to check the choice, the mistake
+it invites and the public sources of the advice. Only some parameters have a
+card. Without a name the cards and the parameters they cover are listed.
+
+**Usage**:
+
+```console
+$ mosaic features help [OPTIONS] [name]
+```
+
+**Arguments**:
+
+* `name`: A card (wavelet.f_max), a parameter (individual-wavelet.f_max) or a step type (ffgroups, all its cards). Lists the cards when omitted.
+
+**Options**:
+
+* `--json`: Emit the cards as JSON.
 * `--help`: Show this message and exit.
 
 ## `mosaic tracking`
