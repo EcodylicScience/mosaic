@@ -966,6 +966,15 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   is refused. `time_shuffle` moves the neighbor's `partner_cols` and `neighbor_columns`
   values with its position
   (https://ecodylicscience.github.io/mosaic/guides/analysis/features/#what-the-library-holds).
+- `neighbor-map` maps where neighbors sit around a focal individual: it reads
+  `neighbor-delta-response` (set `delta_response: false`) and writes one row per bin of a
+  square grid with `count`, `observations` and `density`, the neighbors per focal
+  observation and squared unit. `half_width` has no default, because it is in the unit
+  of the offsets. For a map in body lengths, run `body-length` and `scale-to-bl` with
+  `mode: convert` before `neighbor-delta-response`. For the map expected by chance, set
+  `time_shuffle` there. `y_center` is positive on the focal's right over image
+  coordinates, where y points down
+  (https://ecodylicscience.github.io/mosaic/guides/analysis/features/#what-the-library-holds).
 - `event-response` gives one row per individual and event: the mean of `value_column`
   (default `speed`, from `speed-angvel`) over `baseline_s` before the onset, its minimum
   and mean over `response_s` after, and `recovery_latency_s`, the time from the onset to

@@ -294,6 +294,12 @@ CASES: tuple[Case, ...] = (
         params={"columns": [{"name": "speed_scaled", "expr": "speed * 30 / 100"}]},
     ),
     Case(
+        case_id="neighbor-map/half-width",
+        feature="neighbor-map",
+        inputs=[{"feature": "neighbor-delta-response"}],
+        params={"half_width": 8.0},
+    ),
+    Case(
         case_id="sequence-aggregate/column-speed",
         feature="sequence-aggregate",
         params={"columns": ["SPEED"]},

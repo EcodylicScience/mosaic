@@ -267,8 +267,8 @@ Each feature declares how it relates individuals:
 - **`none`**: it measures each individual alone, such as `speed-angvel` or `heading`.
 - **`arena-aware`**: it pairs within one arena, or reads pairs that its input formed
   so. The `pair-*` family, `approach-avoidance`, `orientation-rel`,
-  `neighbor-delta-response`, `interaction-crop-pipeline` and the pair branch of
-  `temporal-stack`.
+  `neighbor-delta-response`, `neighbor-map`, `interaction-crop-pipeline` and the pair
+  branch of `temporal-stack`.
 - **`arena-blind`**: it measures across individuals without arenas, such as
   `nearest-neighbor`, the group metrics (`collective-motion-metrics`, `ffgroups`,
   `ffgroups-metrics`, `local-order-metrics`), `social-motion-summary`,

@@ -125,6 +125,18 @@ output name the feature already writes, such as `dist` (`neighbor_dist`), is ref
 Under `time_shuffle` the neighbor's values move with its position, with those of
 `partner_cols`.
 
+`neighbor-map` counts the offsets of `neighbor-delta-response` on a square grid around
+the focal, `half_width` to each side, in `bins` by `bins` bins. `density` is the
+neighbors per focal observation and per squared unit of the offsets, so recordings of
+different lengths compare. It rises with the number of neighbors and falls with the
+space they have. Animals that ignore each other therefore still fill the map, near zero
+only in an arena much larger than the map. The same chain with `time_shuffle` measures
+that level: compare groups or arenas of different sizes each with their own shuffled
+map. The `occupancy` of `nn-delta-bins` is a share of the binned neighbors, which sums
+to 1 whatever the level. To compare recordings whose animals differ in size, run
+`body-length` and `scale-to-bl` with `mode: convert` first. They divide by one length
+per sequence, and `half_width` is then in body lengths.
+
 **The group as a whole.** `collective-motion-metrics` (polarization and rotation
 order parameters, and the discrete states they imply), `local-order-metrics`,
 `ffgroups` and `ffgroups-metrics`, `frame-aggregate`, `social-motion-summary`.

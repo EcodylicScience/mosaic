@@ -77,6 +77,7 @@ from . import (
     multi_head_classifier,
     nearestneighbor,
     neighbor_delta_response,
+    neighbor_map,
     nn_delta_bins,
     nn_delta_response,
     orientation_relative,
@@ -147,6 +148,7 @@ from .local_order_metrics import LocalOrderMetrics
 from .multi_head_classifier import MultiHeadClassifier
 from .nearestneighbor import NearestNeighbor
 from .neighbor_delta_response import NeighborDeltaResponse
+from .neighbor_map import NeighborMap
 from .nn_delta_bins import NearestNeighborDeltaBins
 from .nn_delta_response import NearestNeighborDelta
 from .orientation_relative import OrientationRelativeFeature
@@ -256,6 +258,7 @@ __all__ = [
     "NearestNeighborDelta",
     "NearestNeighborDeltaBins",
     "NeighborDeltaResponse",
+    "NeighborMap",
     "OrientationRelativeFeature",
     "PairEgocentricFeatures",
     "PairFacing",
@@ -328,6 +331,7 @@ __all__ = [
     "multi_head_classifier",
     "nearestneighbor",
     "neighbor_delta_response",
+    "neighbor_map",
     "nn_delta_bins",
     "nn_delta_response",
     "orientation_relative",

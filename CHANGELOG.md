@@ -8,6 +8,18 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: a map of where neighbors sit
+
+No run id, recipe hash, entry name, index column or existing golden line moves.
+
+- Added: `neighbor-map` (version 0.1), a feature that counts the neighbor offsets of
+  `neighbor-delta-response` or `pair-position` on a square grid around the focal
+  individual. It writes one row per bin: `group`, `sequence`, `bin_x`, `bin_y`,
+  `x_center`, `y_center`, `count`, `observations` and `density`, the neighbors per focal
+  observation and per squared unit of the offsets. `half_width` is required and is in
+  the unit of the offsets.
+- Unchanged: the `occupancy` metric of `nn-delta-bins`.
+
 ## Unreleased: one tracks variant for each camera, and media variants that hold every camera
 
 No existing run id, recipe hash, entry name or golden line moves. A tracker or `infer-*`

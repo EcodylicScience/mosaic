@@ -3,7 +3,7 @@
 
 # Features
 
-74 features are registered. Each one runs as
+75 features are registered. Each one runs as
 `mosaic run --feature <name>` and constructs directly in a notebook, and the
 parameter tables below are the same JSON-Schema that
 `mosaic features describe <name> --json` prints.
@@ -1111,6 +1111,19 @@ Per-series behavioural statistics of a label sequence: a fingerprint.
     | `failed_entries` | list of `string` | `[]` |  | Entry keys whose apply raised while the run continued. Empty for a clean run. A non-empty list marks a partial run, and its outputs are missing these entities. |
     | `entries_written` | `integer` | `0` |  | How many entries have a valid output row from the producing run, cache hits included. A resumed run and a fresh one therefore report the same number over the same scope. |
     | `column` | `string` | _required_ |  | Column name to extract from the parquet output. |
+
+### `neighbor-map`
+
+Version `0.1` &middot; `mosaic.behavior.feature_library.neighbor_map.NeighborMap` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
+
+Density of neighbor positions around a focal individual, one row per bin.
+
+| Parameter | Name | Type | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `half_width` | Map half-width | `number` | _required_ | > `0` | How far the map reaches from the focal individual in each of the four directions, in the unit of the offsets: body lengths after scale-to-bl, pixels over pixel tracks. A neighbor outside the map is not counted, and its focal observation still is. |
+| `bins` | Bins per side | `integer` | `80` | >= `1` | The number of bins along each side of the square map. A bin is 2 * half_width / bins wide. |
+| `x_col` | Offset ahead column | `string` | `"neighbor_x"` |  | The column of the neighbor's offset along the focal's heading, positive ahead. The default is what neighbor-delta-response writes. pair-position writes AB_dx_egoA. |
+| `y_col` | Offset sideways column | `string` | `"neighbor_y"` |  | The column of the neighbor's offset across the focal's heading. The default is what neighbor-delta-response writes. pair-position writes AB_dy_egoA. Positive is the focal's left where y points up, and its right where y points down, as in image coordinates. |
 
 ### `nn-delta-bins`
 
