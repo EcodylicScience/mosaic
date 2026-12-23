@@ -83,6 +83,10 @@ whichever `cv2` flavor is installed, and a dependency edit cannot fix it. Use co
 on macOS. On Linux, CI's wheels against an apt `ffmpeg` work. The Ultralytics
 environments declare headless OpenCV and override the GUI wheel away, and
 `tests/tracking/ultralytics_track/test_ultralytics_preflight.py` checks their locks.
+They are the one accepted exception: each holds the `av` wheel beside the
+`opencv-python-headless` wheel, and the duplicate-class warning on a Mac is expected
+there. `tests/meta/test_external_environment_ffmpeg.py` keeps every external lock from
+adding a further wheel that loads ffmpeg.
 
 **One OpenMP runtime per environment (macOS).** The macOS wheels of torch,
 scikit-learn, faiss and xgboost each bring their own OpenMP runtime, and two in one

@@ -98,6 +98,16 @@ installed together they overwrite each other's files and leave two vendored
 ffmpeg builds in a single `cv2` -- which crashes the process nondeterministically.
 Nothing here needs a GUI build.
 
+### The duplicate-class warning on a Mac is expected
+
+Each environment still holds two ffmpeg builds: one in the `av` wheel, which the
+runner decodes through, and one in the `opencv-python-headless` wheel, which
+Ultralytics imports. On macOS a run therefore prints that `AVFFrameReceiver` and
+`AVFAudioReceiver` are each implemented twice. This is expected, and nothing needs
+repair. The classes are ffmpeg's capture devices, which the runner never opens, and
+the runner writes no video. A test keeps either lock from adding another wheel
+known to load ffmpeg.
+
 ### Older GPUs need torch from another index
 
 The lock resolves torch from PyPI, whose build carries kernels for current GPUs

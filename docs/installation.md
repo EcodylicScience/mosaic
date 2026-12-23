@@ -43,6 +43,12 @@ often with `Trace/BPT trap: 5`. On macOS every import also warns that
 `AVFFrameReceiver` is implemented twice, with or without a crash. Either symptom means
 the environment contains two builds.
 
+The [Ultralytics and POLO environments](https://github.com/EcodylicScience/mosaic/blob/main/src/mosaic/tracking/external/README.md)
+are the exception. Each holds two builds, the `av` wheel and the
+`opencv-python-headless` wheel, so on a Mac the duplicate-class warning is expected
+there and needs no repair. Both run as programs of their own, apart from the
+environment mosaic is installed in.
+
 A pip install without the conda step produces two builds in two ways.
 `pip install mosaic-behavior` resolves the `opencv-python-headless` wheel and, through
 `mosaic-media[io]`, the `av` wheel. Each bundles a complete ffmpeg, and on macOS the two

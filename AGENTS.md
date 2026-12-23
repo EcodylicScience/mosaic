@@ -29,7 +29,8 @@ and install `".[deep-learning]"` instead, so the environment holds one OpenMP ru
 
 **One ffmpeg build per environment.** Two ffmpeg builds in one process crash it at a
 different point on every run. [CONTRIBUTING.md](CONTRIBUTING.md#environment-notes) gives
-the combinations that collide and what to install on each platform.
+the combinations that collide and what to install on each platform. The Ultralytics
+and POLO environments hold two on purpose, and their warning on a Mac is expected.
 
 ## Commands and definition of done
 

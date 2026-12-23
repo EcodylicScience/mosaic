@@ -2145,7 +2145,9 @@ project directory, or `mosaic agent install --desktop` for Claude Desktop
 - **Two ffmpeg builds** in one environment crash a process at a different point each
   run (`Trace/BPT trap: 5`). On macOS every import also warns that `AVFFrameReceiver`
   is implemented twice, with or without a crash. Either symptom means the environment
-  needs rebuilding as the installation page says.
+  needs rebuilding as the installation page says. The exception is the Ultralytics and
+  POLO environments: each holds two builds on purpose, so their warning on a Mac is
+  expected.
 - **`scan_media` failures** usually mean `ffprobe` is not on `PATH`.
 - **Ultralytics and POLO** need two separate environments, and the point ops refuse an
   upstream Ultralytics build.
