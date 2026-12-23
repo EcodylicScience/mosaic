@@ -8,6 +8,18 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: a media write that assigns a sequence keeps each file's scale
+
+No run id, recipe hash, op version, entry name, index column or golden line moves.
+
+- Fixed: `write_media_index` and `rearrange_media` keep the `cm_per_pixel` of each file
+  whose media row they write again, as a scan does. Reordering a calibrated sequence, or
+  appending a clip to its folder, cleared its scale, and `scale-to-cm` and `hidra` then
+  refused the sequence. A sequence that already lost its scale needs
+  `set_media_calibration` once more.
+- Changed: a file also keeps its scale in another sequence and with new content.
+  Calibrate again after you replace a video with one of another scale.
+
 ## Unreleased: `temporal-stack` stacks each individual of an entry alone
 
 `temporal-stack` changes version, which moves its run ids. In the run-id goldens only its
