@@ -325,8 +325,7 @@ class GlobalTSNE:
         )
         knn_method: Annotated[
             str,
-            Field(examples=["annoy", "faiss", "faiss-gpu"]),
-            Declared(_KNN_METHOD_DESCRIPTION),
+            Declared(_KNN_METHOD_DESCRIPTION, examples=["annoy", "faiss", "faiss-gpu"]),
         ] = "annoy"
         n_jobs: Annotated[int, HASH_EXCLUDE, Declared(_N_JOBS_DESCRIPTION)] = Field(
             default=8, ge=1

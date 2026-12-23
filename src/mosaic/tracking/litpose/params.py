@@ -16,7 +16,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Annotated, Final
 
-from pydantic import Field, field_validator
+from pydantic import field_validator
 
 from mosaic.core.pipeline.media_input import MediaInputParams
 from mosaic.core.pipeline.ops import ModelReference
@@ -91,8 +91,7 @@ class LitposeParams(TrackerOpParams, MediaInputParams):
     precision: Annotated[
         str,
         HASH_EXCLUDE,
-        Field(examples=["fp32", "fp16", "bf16"]),
-        Declared(_PRECISION_DESCRIPTION),
+        Declared(_PRECISION_DESCRIPTION, examples=["fp32", "fp16", "bf16"]),
     ] = "fp32"
 
     @field_validator("litpose_overrides", check_fields=False)

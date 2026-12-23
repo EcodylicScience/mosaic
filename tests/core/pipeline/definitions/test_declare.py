@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import types
 from collections.abc import Callable, Mapping
 from dataclasses import replace
@@ -25,7 +26,9 @@ from pydantic import (
 )
 
 from mosaic.behavior.feature_library.heading import HeadingFeature
+from mosaic.behavior.feature_library.registry import FEATURES
 from mosaic.behavior.feature_library.types import SamplingConfig
+from mosaic.behavior.visualization_library.egocentric_crop import EgocentricCrop
 from mosaic.core.json_value import JsonValue
 from mosaic.core.narrowing import is_str_mapping
 from mosaic.core.params import (
@@ -72,7 +75,7 @@ from mosaic.core.pipeline.types.inputs import TrackInput
 from mosaic.core.pipeline.types.labels import GroundTruthLabelsSource, LabelsSource
 from mosaic.core.pipeline.types.results import DefinitionModel, Result
 from mosaic.optional_dependency import OptionalModule
-from tests.helpers import label_field, redeclare_field
+from tests.helpers import REPO_ROOT, label_field, redeclare_field
 
 NAME: Final = "demo"
 DIGEST: Final = "b" * 64
@@ -1381,6 +1384,40 @@ def test_a_restated_inherited_field_records_the_inherited_label(
     assert _nested_record(sidecar, "held").descriptive_name == LABEL
 
 
+def test_a_restated_inherited_field_records_the_inherited_examples(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    for model, field in (
+        (HeadingFeature.Params, "front_idx"),
+        (SamplingConfig, "smooth_win"),
+    ):
+        redeclare_field(
+            monkeypatch, model, field, lambda declared: replace(declared, examples=(7,))
+        )
+
+    class Sampling(SamplingConfig):
+        smooth_win: int = 2
+
+    class Restated(HeadingFeature.Params):
+        front_idx: int = 3
+        held: Sampling = Sampling()
+
+    sidecar = declare(feature(Params=Restated))
+
+    assert record_of(sidecar, "front_idx").examples == (7,)
+    assert _nested_record(sidecar, "held").examples == (7,)
+    source = Restated.model_json_schema()
+    held = source["$defs"]["Sampling"]["properties"]["smooth_win"]
+    assert source["properties"]["front_idx"]["examples"] == held["examples"] == [7]
+    rebuilt = rebuild_params_model(read_back(sidecar, tmp_path), toolkit_model)
+    schema = rebuilt.model_json_schema()
+    assert (
+        schema["properties"]["front_idx"]["examples"]
+        == schema["$defs"]["Sampling"]["properties"]["smooth_win"]["examples"]
+        == [7]
+    )
+
+
 class RedeclaredParams(HeadingFeature.Params):
     front_idx: Annotated[int, Declared("The nose.")] = 3
 
@@ -1388,12 +1425,19 @@ class RedeclaredParams(HeadingFeature.Params):
 def test_a_redeclared_inherited_field_records_its_own_declaration_alone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    label_field(monkeypatch, HeadingFeature.Params, "front_idx", "Front keypoint")
+    redeclare_field(
+        monkeypatch,
+        HeadingFeature.Params,
+        "front_idx",
+        lambda declared: replace(
+            declared, descriptive_name="Front keypoint", examples=(7,)
+        ),
+    )
 
     front = record_of(declare(feature(Params=RedeclaredParams)), "front_idx")
 
     assert (front.description, front.unit, front.keypoint) == ("The nose.", "", None)
-    assert "descriptive_name" not in front.model_fields_set
+    assert not {"descriptive_name", "examples"} & front.model_fields_set
 
 
 @pytest.mark.parametrize(
@@ -1409,3 +1453,115 @@ def test_a_label_beside_an_older_field_is_recorded_at_format_four(
     sidecar = declare(feature(Params=LabeledParams, **attributes))
 
     assert sidecar.format_version == 4
+
+
+class ExampledWindow(DeclaredModel):
+    size: Annotated[int, Declared("The window length.", examples=[3, 5])] = 3
+
+
+class ExampledParams(ParamsBase):
+    mode: Annotated[str, Declared("The mode.", examples=["a", "b"])] = "a"
+    gain: Annotated[float, Declared("The gain.")] = 1.0
+
+
+class NestedExampledParams(ParamsBase):
+    window: ExampledWindow = ExampledWindow()
+
+
+class ListedExampledParams(ParamsBase):
+    windows: list[ExampledWindow] = [ExampledWindow()]
+
+
+def test_examples_are_recorded_at_format_four(tmp_path: Path) -> None:
+    sidecar = declare(feature(Params=ExampledParams))
+
+    assert sidecar.format_version == 4
+    read = read_back(sidecar, tmp_path)
+    assert record_of(read, "mode").examples == ("a", "b")
+    assert "examples" not in record_of(read, "gain").model_fields_set
+    rebuilt = rebuild_params_model(read, toolkit_model)
+    assert rebuilt.model_json_schema()["properties"]["mode"]["examples"] == ["a", "b"]
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        pytest.param(NestedExampledParams, id="own model"),
+        pytest.param(ListedExampledParams, id="list of an own model"),
+    ],
+)
+def test_examples_of_an_own_model_are_recorded_at_format_four(
+    params: type[ParamsBase], tmp_path: Path
+) -> None:
+    sidecar = declare(feature(Params=params))
+
+    assert sidecar.format_version == 4
+    read = read_back(sidecar, tmp_path)
+    assert sidecar_json(read) == sidecar_json(sidecar)
+    rebuilt = rebuild_params_model(read, toolkit_model)
+    assert rebuilt.model_json_schema()["$defs"] == params.model_json_schema()["$defs"]
+
+
+class FieldExamplesParams(ParamsBase):
+    mode: Annotated[str, Field(examples=["a"]), Declared("The mode.")] = "a"
+
+
+def test_examples_on_field_are_refused_naming_declared() -> None:
+    with pytest.raises(DefinitionInvalid) as caught:
+        _ = declare(feature(Params=FieldExamplesParams))
+
+    (finding,) = caught.value.findings
+    assert (finding.check, finding.field) == ("params_metadata", "mode")
+    assert "Declared(..., examples=[...])" in finding.message
+
+
+class UnwritableExamplesParams(ParamsBase):
+    mode: Annotated[str, Declared("The mode.", examples=[object()])] = "a"
+
+
+def test_an_example_that_json_cannot_hold_is_refused() -> None:
+    assert findings_of(feature(Params=UnwritableExamplesParams)) == [
+        ("params_metadata", "mode")
+    ]
+
+
+class ExtendedCropParams(EgocentricCrop.Params):
+    fill_limit: Annotated[int, Declared("The frames a heading is carried.")] = 0
+
+
+def test_a_subclass_of_a_built_in_params_keeps_its_examples(tmp_path: Path) -> None:
+    sidecar = declare(feature(Params=ExtendedCropParams))
+
+    rebuilt = rebuild_params_model(read_back(sidecar, tmp_path), toolkit_model)
+    source = ExtendedCropParams.model_json_schema()["properties"]
+    assert source["output_mode"]["examples"] == ["video", "frames", "both"]
+    assert rebuilt.model_json_schema()["properties"] == source
+
+
+GUIDE: Final = REPO_ROOT / "docs" / "guides" / "analysis" / "write-your-own-feature.md"
+
+
+def _extends(built_in: type) -> bool:
+    """Whether a definition that adds one param to *built_in* passes the checks."""
+    params = create_model(
+        "Extended",
+        __base__=getattr(built_in, "Params"),
+        extra_note=(Annotated[int, Declared("An added field.")], 0),
+    )
+    inherited = type("Extended", (built_in,), {"name": NAME, "Params": params})
+    try:
+        _ = declare(inherited)
+    except DefinitionInvalid:
+        return False
+    return True
+
+
+def test_the_guide_names_the_built_ins_that_a_definition_can_extend() -> None:
+    text = GUIDE.read_text(encoding="utf-8")
+    listed = text.partition("<!-- extensible built-ins -->")[2].partition(
+        "<!-- end extensible built-ins -->"
+    )[0]
+
+    assert set(re.findall(r"`(\w+)`", listed)) == {
+        cls.__name__ for cls in FEATURES.values() if _extends(cls)
+    }

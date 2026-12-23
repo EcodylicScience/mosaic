@@ -686,6 +686,14 @@ def _reword_inherited_description(
     )
 
 
+def _add_inherited_example(
+    monkeypatch: pytest.MonkeyPatch, model: type[BaseModel], field: str
+) -> None:
+    redeclare_field(
+        monkeypatch, model, field, lambda declared: replace(declared, examples=(7,))
+    )
+
+
 def _drop_inherited_unit(
     monkeypatch: pytest.MonkeyPatch, model: type[BaseModel], field: str
 ) -> None:
@@ -700,10 +708,12 @@ def _drop_inherited_unit(
         (_reword_inherited_description, HeadingFeature.Params, "front_idx"),
         (_reword_inherited_description, SamplingConfig, "smooth_win"),
         (_drop_inherited_unit, SamplingConfig, "smooth_win"),
+        (_add_inherited_example, HeadingFeature.Params, "front_idx"),
+        (_add_inherited_example, SamplingConfig, "smooth_win"),
     ],
-    ids=["description", "nested description", "nested unit"],
+    ids=["description", "nested description", "nested unit", "example", "nested"],
 )
-def test_a_changed_inherited_description_or_unit_is_no_mismatch(
+def test_a_changed_inherited_display_text_is_no_mismatch(
     change: Callable[[pytest.MonkeyPatch, type[BaseModel], str], None],
     model: type[BaseModel],
     field: str,
@@ -799,6 +809,33 @@ def test_a_restated_field_stored_without_its_inherited_text_loads(
     _store(path, stored)
 
     cls = load_definition(_root(dataset), MINIMAL_NAME, _digest(RESTATING_SOURCE))
+
+    assert getattr(cls, "name") == f"def:{MINIMAL_NAME}"
+
+
+@pytest.mark.parametrize("stored_examples", [None, [5]], ids=["added", "changed"])
+def test_a_restated_field_whose_inherited_examples_changed_loads(
+    stored_examples: list[JsonValue] | None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dataset = defined_dataset(tmp_path, {MINIMAL_NAME: RESTATING_SOURCE})
+    path = _version_file(dataset, MINIMAL_NAME, RESTATING_SOURCE, "json")
+    stored = JSON_OBJECT.validate_json(path.read_bytes())
+    for record in (_stored_record(stored, "front_idx"), _stored_nested_record(stored)):
+        assert "examples" not in record
+        if stored_examples is not None:
+            record["examples"] = stored_examples
+            stored["format_version"] = 4
+    _store(path, stored)
+    _add_inherited_example(monkeypatch, HeadingFeature.Params, "front_idx")
+    _add_inherited_example(monkeypatch, SamplingConfig, "smooth_win")
+    digest = _digest(RESTATING_SOURCE)
+    declared = declare_source(RESTATING_SOURCE.encode("utf-8"), MINIMAL_NAME)
+    (front,) = [each for each in declared.params if each.name == "front_idx"]
+    assert front.examples == (7,)
+
+    cls = load_definition(_root(dataset), MINIMAL_NAME, digest)
 
     assert getattr(cls, "name") == f"def:{MINIMAL_NAME}"
 

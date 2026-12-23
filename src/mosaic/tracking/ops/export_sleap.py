@@ -139,13 +139,13 @@ class ExportSleapParams(Params):
         20
     )
     input_scale: Annotated[
-        float | None, Field(gt=0, examples=[0.5]), Declared(_INPUT_SCALE_DESCRIPTION)
+        float | None, Field(gt=0), Declared(_INPUT_SCALE_DESCRIPTION, examples=[0.5])
     ] = None
     input_height: Annotated[
-        int, Field(ge=1, examples=[480]), Declared(_INPUT_HEIGHT_DESCRIPTION, unit="px")
+        int, Field(ge=1), Declared(_INPUT_HEIGHT_DESCRIPTION, unit="px", examples=[480])
     ]
     input_width: Annotated[
-        int, Field(ge=1, examples=[640]), Declared(_INPUT_WIDTH_DESCRIPTION, unit="px")
+        int, Field(ge=1), Declared(_INPUT_WIDTH_DESCRIPTION, unit="px", examples=[640])
     ]
     # An execution knob: how long to wait for output, not what was exported.
     idle_timeout: Annotated[

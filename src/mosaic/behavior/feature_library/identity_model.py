@@ -262,7 +262,7 @@ class GlobalIdentityModel:
             tuple[int, int] | None, Declared(_IMAGE_SIZE_DESCRIPTION, unit="px")
         ] = None
         channels: Annotated[
-            int, Field(examples=[1, 3]), Declared(_CLASSIFIER_CHANNELS_DESCRIPTION)
+            int, Declared(_CLASSIFIER_CHANNELS_DESCRIPTION, examples=[1, 3])
         ] = 3
         freeze_backbone: Annotated[bool, Declared(_FREEZE_BACKBONE_DESCRIPTION)] = True
 

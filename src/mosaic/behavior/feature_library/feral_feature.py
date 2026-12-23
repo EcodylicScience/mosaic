@@ -1255,13 +1255,13 @@ class FeralFeature:
         # model card declares MIT; per-entry licenses are in NOTICE.
         model_name: Annotated[
             str,
-            Field(
+            Declared(
+                _MODEL_NAME_DESCRIPTION,
                 examples=[
                     "facebook/vjepa2-vitl-fpc32-256-diving48",
                     "vjepa2_vitl_diving48",
-                ]
+                ],
             ),
-            Declared(_MODEL_NAME_DESCRIPTION),
         ] = "facebook/vjepa2-vitl-fpc32-256-diving48"
         predict_per_item: Annotated[int, Declared(_PREDICT_PER_ITEM_DESCRIPTION)] = 64
         # Inference hyperparameters
@@ -1286,8 +1286,7 @@ class FeralFeature:
         device: Annotated[
             str,
             HASH_EXCLUDE,
-            Field(examples=["cpu", "cuda"]),
-            Declared(_DEVICE_DESCRIPTION),
+            Declared(_DEVICE_DESCRIPTION, examples=["cpu", "cuda"]),
         ] = "cuda"
         # Chunks per forward pass during apply(). Pure throughput knob:
         # batching is numerically equivalent to the per-chunk path

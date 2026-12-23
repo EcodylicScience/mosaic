@@ -142,8 +142,7 @@ class TrainLitposeParams(Params):
     )
     backbone: Annotated[
         str,
-        Field(examples=["resnet50_animal_ap10k", "resnet50"]),
-        Declared(_BACKBONE_DESCRIPTION),
+        Declared(_BACKBONE_DESCRIPTION, examples=["resnet50_animal_ap10k", "resnet50"]),
     ] = "resnet50_animal_ap10k"
     max_epochs: Annotated[int, Declared(EPOCHS_DESCRIPTION, unit="epochs")] = 300
     litpose_overrides: Annotated[
@@ -152,8 +151,7 @@ class TrainLitposeParams(Params):
     device: Annotated[
         str,
         HASH_EXCLUDE,
-        Field(examples=["auto", "0", "0,1"]),
-        Declared(_DEVICE_DESCRIPTION),
+        Declared(_DEVICE_DESCRIPTION, examples=["auto", "0", "0,1"]),
     ] = "auto"
     idle_timeout: Annotated[
         float, HASH_EXCLUDE, Declared(IDLE_TIMEOUT_DESCRIPTION, unit="s")
@@ -164,8 +162,8 @@ class TrainLitposeParams(Params):
     num_workers: Annotated[
         int | None,
         HASH_EXCLUDE,
-        Field(ge=0, examples=[4, 8]),
-        Declared(LOADER_WORKERS_DESCRIPTION),
+        Field(ge=0),
+        Declared(LOADER_WORKERS_DESCRIPTION, examples=[4, 8]),
     ] = None
 
     # A consumer that sets the device itself narrows the field out of the model it

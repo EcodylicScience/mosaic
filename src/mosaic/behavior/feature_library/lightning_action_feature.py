@@ -533,8 +533,10 @@ class LightningActionFeature(FitReporting):
         ] = 4
         activation: Annotated[
             str,
-            Field(examples=["relu", "lrelu", "sigmoid", "tanh", "linear"]),
-            Declared(_ACTIVATION_DESCRIPTION),
+            Declared(
+                _ACTIVATION_DESCRIPTION,
+                examples=["relu", "lrelu", "sigmoid", "tanh", "linear"],
+            ),
         ] = "lrelu"
         dropout_rate: Annotated[
             float, Field(ge=0, le=1), Declared(_DROPOUT_RATE_DESCRIPTION)
@@ -558,7 +560,7 @@ class LightningActionFeature(FitReporting):
         ] = "Adam"
         weight_classes: Annotated[bool, Declared(_WEIGHT_CLASSES_DESCRIPTION)] = True
         device: Annotated[
-            str, Field(examples=["cpu", "gpu"]), Declared(_DEVICE_DESCRIPTION)
+            str, Declared(_DEVICE_DESCRIPTION, examples=["cpu", "gpu"])
         ] = "gpu"
         random_state: Annotated[int, Declared(_RANDOM_STATE_DESCRIPTION)] = 42
         # HASH_EXCLUDE: how batches are loaded changes the speed, not the model.

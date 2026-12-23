@@ -95,7 +95,7 @@ __all__ = [
     "rebuild_params_model",
     "sidecar_format_version",
     "sidecar_json",
-    "without_descriptive_names",
+    "without_display_facts",
 ]
 
 SIDECAR_FORMAT: Final = "mosaic-feature-definition"
@@ -109,7 +109,7 @@ each field an earlier version lacks with its default. A sidecar is written at th
 version :func:`sidecar_format_version` names, which is the newest only for a
 definition that records a field of that version. Version 2 added ``run_tables``,
 version 3 added ``multi_label_reader`` and version 4 added the
-``descriptive_name`` of a parameter record.
+``descriptive_name`` and the ``examples`` of a parameter record.
 """
 
 _MODEL_MARKER: Final = "$model"
@@ -286,13 +286,15 @@ class ParamRecord(_Record):
         hash_excluded: Whether the field is marked ``HASH_EXCLUDE``.
         description: The ``Declared`` description, ``None`` without a ``Declared``.
             A field restated without one has its base class's, as it has the
-            ``unit`` and the ``descriptive_name``.
+            ``unit``, the ``descriptive_name`` and the ``examples``.
         unit: The ``Declared`` unit.
         unwired: The reason the field reaches nothing, from the field's own
             ``Declared``.
         keypoint: The keypoint kind of the field's value, from the field's own
             ``Declared``.
         descriptive_name: The ``Declared`` label, set only when the field has one.
+        examples: The ``Declared`` examples as JSON, set only when the field has
+            some.
     """
 
     name: str
@@ -306,6 +308,7 @@ class ParamRecord(_Record):
     unwired: str = ""
     keypoint: KeypointKind | None = None
     descriptive_name: str = ""
+    examples: tuple[JsonValue, ...] = ()
 
 
 class Flags(_Record):
@@ -431,34 +434,34 @@ def sidecar_format_version(
 ) -> int:
     """Return the format version a sidecar holding these records is written in.
 
-    It is 4 when a record of *params*, at any depth, has a ``descriptive_name``, 3
-    when the class declares ``multi_label_reader``, True or False, 2 when it
-    declares ``run_tables``, and 1 otherwise, so a sidecar of a definition that
-    records none of these stays byte-identical to one written before version 2 and
-    older toolkits read it. An older toolkit's records forbid an unknown field, and
+    It is 4 when a record of *params*, at any depth, has a ``descriptive_name`` or
+    ``examples``, 3 when the class declares ``multi_label_reader``, True or False, 2
+    when it declares ``run_tables``, and 1 otherwise, so a sidecar of a definition
+    that records none of these stays byte-identical to one written before version 2
+    and older toolkits read it. An older toolkit's records forbid an unknown field, and
     the version lets it refuse a newer sidecar by its format.
     """
-    if without_descriptive_names(params) != params:
+    if without_display_facts(params) != params:
         return 4
     if "multi_label_reader" in flags.model_fields_set:
         return 3
     return 2 if "run_tables" in attributes.model_fields_set else 1
 
 
-def without_descriptive_names(
+def without_display_facts(
     params: tuple[ParamRecord, ...], *, description_and_unit: bool = False
 ) -> tuple[ParamRecord, ...]:
-    """Return *params* with no ``descriptive_name`` in any record, at any depth.
+    """Return *params* with no ``descriptive_name`` or ``examples`` in any record.
 
-    Only the records change. A recorded default is data, and keeps a key named
-    ``descriptive_name``.
+    Records at every depth are cleared, and only the records change. A recorded
+    default is data, and keeps a key of either name.
 
     Args:
         params: The records of a params model.
         description_and_unit: Clear ``description`` and ``unit`` of each record
             as well.
     """
-    cleared: dict[str, object] = {"descriptive_name": ""}
+    cleared: dict[str, object] = {"descriptive_name": "", "examples": ()}
     if description_and_unit:
         cleared |= {"description": None, "unit": ""}
     return _cleared_records(params, cleared)
@@ -623,8 +626,8 @@ def rebuild_params_model(
     """Rebuild the definition's ``Params`` model from its records.
 
     Each field keeps its type, its constraints, its ``Declared`` description,
-    unit and descriptive name, ``HASH_EXCLUDE``, and the form of its default, a
-    value or a factory. A model of the definition's own file is rebuilt on its
+    unit, descriptive name and examples, ``HASH_EXCLUDE``, and the form of its
+    default, a value or a factory. A model of the definition's own file is rebuilt on its
     recorded base, and a toolkit model is the class *toolkit_model* returns.
 
     Args:
@@ -815,6 +818,7 @@ def _field_info(record: ParamRecord, default: object) -> FieldInfo:
                 unwired=record.unwired,
                 keypoint=record.keypoint,
                 descriptive_name=record.descriptive_name,
+                examples=record.examples,
             )
         )
     if record.hash_excluded:

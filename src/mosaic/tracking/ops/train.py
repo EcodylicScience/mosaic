@@ -727,8 +727,10 @@ class PoseTrainParams(Params):
     resume: Annotated[bool, Declared(_RESUME_DESCRIPTION)] = False
     augmentation: Annotated[
         str | dict[str, JsonValue] | None,
-        Field(examples=["standard", "none", "light", "medium", "heavy"]),
-        Declared(_AUGMENTATION_DESCRIPTION),
+        Declared(
+            _AUGMENTATION_DESCRIPTION,
+            examples=["standard", "none", "light", "medium", "heavy"],
+        ),
     ] = "standard"
     # Hashed: a different learning rate is a different model.
     train_overrides: Annotated[
@@ -739,15 +741,14 @@ class PoseTrainParams(Params):
     device: Annotated[
         str,
         HASH_EXCLUDE,
-        Field(examples=["cpu", "0"]),
-        Declared(_DEVICE_DESCRIPTION),
+        Declared(_DEVICE_DESCRIPTION, examples=["cpu", "0"]),
     ] = "0"
     batch: Annotated[int, HASH_EXCLUDE, Declared(_BATCH_DESCRIPTION)] = 16
     workers: Annotated[
         int | None,
         HASH_EXCLUDE,
-        Field(ge=0, examples=[4, 8]),
-        Declared(LOADER_WORKERS_DESCRIPTION),
+        Field(ge=0),
+        Declared(LOADER_WORKERS_DESCRIPTION, examples=[4, 8]),
     ] = None
 
     @model_validator(mode="after")
@@ -811,12 +812,10 @@ class PointTrainParams(PoseTrainParams):
     # (Locate task) in the mooch443/POLO fork; matches the deployed ``polo26n`` detector.
     model: Annotated[str, Declared(_MODEL_DESCRIPTION)] = "polo26n.yaml"
     loc: Annotated[float, Declared(_LOC_DESCRIPTION)] = 5.0
-    loc_loss: Annotated[
-        str, Field(examples=["mse"]), Declared(_LOC_LOSS_DESCRIPTION)
-    ] = "mse"
+    loc_loss: Annotated[str, Declared(_LOC_LOSS_DESCRIPTION, examples=["mse"])] = "mse"
     dor: Annotated[float, Declared(_DOR_DESCRIPTION)] = 0.8
     backend: Annotated[
-        str, HASH_EXCLUDE, Field(examples=["polo"]), Declared(_BACKEND_DESCRIPTION)
+        str, HASH_EXCLUDE, Declared(_BACKEND_DESCRIPTION, examples=["polo"])
     ] = "polo"
 
 
@@ -837,8 +836,7 @@ class LocalizerTrainParams(Params):
     device: Annotated[
         str,
         HASH_EXCLUDE,
-        Field(examples=["cpu", "0"]),
-        Declared(_DEVICE_DESCRIPTION),
+        Declared(_DEVICE_DESCRIPTION, examples=["cpu", "0"]),
     ] = "0"
     batch_size: Annotated[
         int, HASH_EXCLUDE, Declared(_LOCALIZER_BATCH_SIZE_DESCRIPTION)

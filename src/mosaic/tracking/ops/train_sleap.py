@@ -847,7 +847,7 @@ class TrainSleapParams(Params):
         float, Declared(_VALIDATION_FRACTION_DESCRIPTION)
     ] = 0.1
     batch_size: Annotated[
-        int | None, Field(ge=1, examples=[16, 64]), Declared(_BATCH_SIZE_DESCRIPTION)
+        int | None, Field(ge=1), Declared(_BATCH_SIZE_DESCRIPTION, examples=[16, 64])
     ] = None
     backbone_size: Annotated[
         SleapBackboneSize | None, Declared(_BACKBONE_SIZE_DESCRIPTION)
@@ -856,10 +856,10 @@ class TrainSleapParams(Params):
         bool | None, Declared(_PRETRAINED_BACKBONE_DESCRIPTION)
     ] = None
     stem_stride: Annotated[
-        int | None, Field(ge=1, examples=[2, 4]), Declared(_STEM_STRIDE_DESCRIPTION)
+        int | None, Field(ge=1), Declared(_STEM_STRIDE_DESCRIPTION, examples=[2, 4])
     ] = None
     max_stride: Annotated[
-        int | None, Field(ge=1, examples=[16, 64]), Declared(_MAX_STRIDE_DESCRIPTION)
+        int | None, Field(ge=1), Declared(_MAX_STRIDE_DESCRIPTION, examples=[16, 64])
     ] = None
     optimizer: Annotated[SleapOptimizer | None, Declared(_OPTIMIZER_DESCRIPTION)] = None
     learning_rate: Annotated[
@@ -870,23 +870,23 @@ class TrainSleapParams(Params):
     ] = None
     cache_images: Annotated[bool | None, Declared(_CACHE_IMAGES_DESCRIPTION)] = None
     input_scale: Annotated[
-        float | None, Field(gt=0, examples=[0.5]), Declared(_INPUT_SCALE_DESCRIPTION)
+        float | None, Field(gt=0), Declared(_INPUT_SCALE_DESCRIPTION, examples=[0.5])
     ] = None
     filters: Annotated[
-        int | None, Field(ge=1, examples=[16, 32]), Declared(_FILTERS_DESCRIPTION)
+        int | None, Field(ge=1), Declared(_FILTERS_DESCRIPTION, examples=[16, 32])
     ] = None
     rotation: Annotated[
         float | None,
-        Field(ge=0, le=180, examples=[180]),
-        Declared(_ROTATION_DESCRIPTION, unit="degrees"),
+        Field(ge=0, le=180),
+        Declared(_ROTATION_DESCRIPTION, unit="degrees", examples=[180]),
     ] = None
     filters_rate: Annotated[
         float | None,
-        Field(gt=0, examples=[1.5, 2.0]),
-        Declared(_FILTERS_RATE_DESCRIPTION),
+        Field(gt=0),
+        Declared(_FILTERS_RATE_DESCRIPTION, examples=[1.5, 2.0]),
     ] = None
     output_stride: Annotated[
-        int | None, Field(ge=1, examples=[2, 4]), Declared(_OUTPUT_STRIDE_DESCRIPTION)
+        int | None, Field(ge=1), Declared(_OUTPUT_STRIDE_DESCRIPTION, examples=[2, 4])
     ] = None
     sleap_overrides: Annotated[
         dict[str, JsonValue] | None, Declared(_SLEAP_OVERRIDES_DESCRIPTION)
@@ -895,8 +895,9 @@ class TrainSleapParams(Params):
     device: Annotated[
         str,
         HASH_EXCLUDE,
-        Field(examples=["auto", "cpu", "gpu", "mps", "0", "0,1"]),
-        Declared(_DEVICE_DESCRIPTION),
+        Declared(
+            _DEVICE_DESCRIPTION, examples=["auto", "cpu", "gpu", "mps", "0", "0,1"]
+        ),
     ] = "auto"
     idle_timeout: Annotated[
         float, HASH_EXCLUDE, Declared(SLEAP_IDLE_TIMEOUT_DESCRIPTION, unit="s")
@@ -907,8 +908,8 @@ class TrainSleapParams(Params):
     num_workers: Annotated[
         int | None,
         HASH_EXCLUDE,
-        Field(ge=0, examples=[4, 8]),
-        Declared(_NUM_WORKERS_DESCRIPTION),
+        Field(ge=0),
+        Declared(_NUM_WORKERS_DESCRIPTION, examples=[4, 8]),
     ] = None
 
     def train_settings(self) -> SleapTrainSettings:

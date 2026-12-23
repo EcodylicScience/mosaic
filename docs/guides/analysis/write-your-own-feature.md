@@ -125,6 +125,15 @@ not support the key. The parameter table of `mosaic features describe` adds a `n
 column when a field has a label, and a param row of the MCP server then has a
 `descriptive_name`.
 
+`examples` on `Declared` suggests values for a field without restricting it. The schema
+publishes them as `examples`:
+
+```python
+image_format: Annotated[
+    str, Declared("The image file format.", examples=["png", "jpg"])
+] = "png"
+```
+
 `focus_parameters` names the top-level fields that a person sets first, at most five, in
 the order to show them. A name that the class does not have is left out of the schema
 without an error:
@@ -250,7 +259,8 @@ Start from the per-sequence template above, with these differences:
   `pattern`), `Declared` and `HASH_EXCLUDE` go at the top level of a field:
   `Annotated[list[str] | None, Declared(...)]`.
   `Optional[Annotated[list[str], Declared(...)]]` is refused. Describe a field with
-  `Declared`, because `Field(description=...)` is refused. `Field` takes a default, a
+  `Declared`, because `Field(description=...)` is refused, and give its examples there
+  too, because `Field(examples=...)` is refused. `Field` takes a default, a
   default factory and the constraints above, and any other argument is refused.
 - **Leave the params models plain.** No validator, serializer, computed field, alias,
   `model_config`, `model_post_init` or `__init__`, on `Params` or on a model it
@@ -259,7 +269,8 @@ Start from the per-sequence template above, with these differences:
 - **A label is part of the source.** Adding a `descriptive_name` to a field of the file
   makes a new version, as any edit does. A label inherited from a toolkit `Params`
   appears only in versions defined after the toolkit has it. A sidecar that records a
-  label, written or inherited, has format version 4, which an older toolkit refuses.
+  label or examples, written or inherited, has format version 4, which an older toolkit
+  refuses.
 - **Leave `focus_parameters` out.** A definition that sets it in its file is refused,
   because the model that planning rebuilds lacks the list. A list inherited from a
   toolkit `Params` is accepted and not recorded.
@@ -273,6 +284,44 @@ Start from the per-sequence template above, with these differences:
 
 The class must also build as `MyFeature(MyFeature.Inputs(...), None)`, as the template
 does.
+
+### Extend a built-in feature
+
+A definition can subclass a built-in feature and its `Params`, and add or override
+fields, without repeating the parent's. A field that it overrides states its own
+`Declared`, because planning does not see the parent's for it:
+
+```python
+from typing import Annotated
+
+from mosaic.behavior.visualization_library.egocentric_crop import EgocentricCrop
+from mosaic.core.params import Declared
+
+
+class FilledHeadingCrop(EgocentricCrop):
+    """Egocentric crops with a carried heading."""
+
+    name = "filled-heading-crop"
+    version = "1"
+
+    class Params(EgocentricCrop.Params):
+        fill_limit: Annotated[int, Declared("The frames a heading is carried.")] = 0
+```
+
+These built-in classes pass the checks when extended this way:
+
+<!-- extensible built-ins -->
+`ApproachAvoidance`, `AttentionTarget`, `BodyScaleFeature`, `EgocentricCrop`,
+`FFGroups`, `FFGroupsMetrics`, `HeadingFeature`, `NearestNeighbor`,
+`NearestNeighborDelta`, `PairFacing`, `PairPositionFeatures`, `PairSeriesCorrelation`,
+`SequenceTagColumns`, `TrackSubsample`
+<!-- end extensible built-ins -->
+
+Every other built-in is refused, because the rules above apply to what a definition
+inherits: a validator on its params or inputs, a param that refers to another run (a
+model, templates, labels or another run's result), or a param type, default or
+`temporal_reach` outside what a definition may declare. The findings of
+`mosaic features define` name each one.
 
 ### Apply a fit in another step
 

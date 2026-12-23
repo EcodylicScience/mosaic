@@ -438,6 +438,23 @@ def test_no_field_states_its_prose_on_field(model_name: str) -> None:
 
 
 @pytest.mark.parametrize("model_name", DECLARED_MODEL_NAMES)
+def test_no_field_states_its_examples_on_field(model_name: str) -> None:
+    """``Declared`` is the one home for examples, at either depth.
+
+    A feature definition's sidecar records what ``Declared`` holds, so a
+    definition that subclasses a model with ``Field(examples=...)`` is refused.
+    """
+    model = DECLARED_MODELS[model_name]
+    on_field = sorted(
+        field for field, info in model.model_fields.items() if info.examples is not None
+    )
+    assert not on_field, (
+        f"{model_name} states examples on Field for {on_field}. Move them into "
+        f"Declared(..., examples=[...])."
+    )
+
+
+@pytest.mark.parametrize("model_name", DECLARED_MODEL_NAMES)
 def test_no_field_declares_two_descriptions(model_name: str) -> None:
     """Two ``Declared`` in one ``Annotated``: the last one wins, silently."""
     model = DECLARED_MODELS[model_name]

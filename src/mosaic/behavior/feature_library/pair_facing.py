@@ -34,7 +34,6 @@ from typing import Annotated, ClassVar, final
 
 import numpy as np
 import pandas as pd
-from pydantic import Field
 
 from mosaic.core.individuals import id_arenas, individual_pairs
 from mosaic.core.pipeline.feature_levels import RelatesLevel
@@ -190,8 +189,10 @@ class PairFacing:
         ] = 5
         body_axis_from: Annotated[
             str,
-            Field(examples=["head_to_abdomen", "abdomen_to_head"]),
-            Declared(_BODY_AXIS_FROM_DESCRIPTION),
+            Declared(
+                _BODY_AXIS_FROM_DESCRIPTION,
+                examples=["head_to_abdomen", "abdomen_to_head"],
+            ),
         ] = "head_to_abdomen"
         x_prefix: Annotated[str, Declared(_X_PREFIX_DESCRIPTION)] = "poseX"
         y_prefix: Annotated[str, Declared(_Y_PREFIX_DESCRIPTION)] = "poseY"

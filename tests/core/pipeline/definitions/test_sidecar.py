@@ -254,6 +254,9 @@ def test_the_format_version_follows_the_fields_a_class_declares() -> None:
     assert version(flags(), params=labeled) == 4
     assert version(flags(), run_tables, labeled) == 4
     assert version(flags(multi_label_reader=True), params=labeled) == 4
+    exampled = (plain[0].model_copy(update={"examples": (1, 2)}),)
+    assert version(flags(), params=exampled) == 4
+    assert version(flags(), run_tables, exampled) == 4
 
 
 def test_a_format_three_file_round_trips_its_multi_label_reader(

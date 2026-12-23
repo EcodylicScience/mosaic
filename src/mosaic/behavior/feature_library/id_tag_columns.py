@@ -107,8 +107,7 @@ class IdTagColumns:
         )
         label_kind: Annotated[
             str,
-            Field(examples=["behavior", "id_tags"]),
-            Declared(_LABEL_KIND_DESCRIPTION),
+            Declared(_LABEL_KIND_DESCRIPTION, examples=["behavior", "id_tags"]),
         ] = "id_tags"
         fields: Annotated[list[str] | None, Declared(_FIELDS_DESCRIPTION)] = None
         field_renames: Annotated[

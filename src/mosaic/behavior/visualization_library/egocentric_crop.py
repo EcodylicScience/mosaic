@@ -196,8 +196,11 @@ class EgocentricCrop:
         target_id: Annotated[int | None, Declared(_TARGET_ID_DESCRIPTION)] = None
         center_mode: Annotated[
             str | int,
-            Field(examples=["default", "xy", "pose0"]),
-            Declared(CENTER_MODE_DESCRIPTION, keypoint="index"),
+            Declared(
+                CENTER_MODE_DESCRIPTION,
+                keypoint="index",
+                examples=["default", "xy", "pose0"],
+            ),
         ] = "default"
         pose: Annotated[PoseConfig, Declared(POSE_CONFIG_DESCRIPTION)] = Field(
             default_factory=PoseConfig
@@ -239,8 +242,7 @@ class EgocentricCrop:
         # Output settings
         output_mode: Annotated[
             str,
-            Field(examples=["video", "frames", "both"]),
-            Declared(_OUTPUT_MODE_DESCRIPTION),
+            Declared(_OUTPUT_MODE_DESCRIPTION, examples=["video", "frames", "both"]),
         ] = "video"
         output_fps: Annotated[
             float | None, Declared(OUTPUT_FPS_DESCRIPTION, unit="fps")
@@ -248,13 +250,11 @@ class EgocentricCrop:
         output_root: Annotated[str | None, Declared(_OUTPUT_ROOT_DESCRIPTION)] = None
         frame_format: Annotated[
             str,
-            Field(examples=["png", "jpg"]),
-            Declared(_FRAME_FORMAT_DESCRIPTION),
+            Declared(_FRAME_FORMAT_DESCRIPTION, examples=["png", "jpg"]),
         ] = "png"
         interpolation: Annotated[
             int,
-            Field(examples=[0, 1, 2, 3, 4]),
-            Declared(INTERPOLATION_FLAG_DESCRIPTION),
+            Declared(INTERPOLATION_FLAG_DESCRIPTION, examples=[0, 1, 2, 3, 4]),
         ] = 1  # cv2.INTER_LINEAR
         background_color: Annotated[int, Declared(BACKGROUND_COLOR_DESCRIPTION)] = 0
         angle_col: Annotated[str | None, Declared(ANGLE_COL_DESCRIPTION)] = None

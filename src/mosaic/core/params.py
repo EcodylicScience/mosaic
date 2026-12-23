@@ -30,7 +30,7 @@ from typing import (
 from pydantic import BaseModel, Field, GetJsonSchemaHandler
 from pydantic.fields import FieldInfo
 from pydantic.json_schema import JsonSchemaValue
-from pydantic_core import CoreSchema
+from pydantic_core import CoreSchema, to_jsonable_python
 
 from mosaic.core.strict_model import StrictModel
 
@@ -86,7 +86,8 @@ class Declared:
     overrides this one silently: pydantic applies ``FieldInfo``'s description
     after the metadata hooks, whichever order the two are written in.
     ``tests/meta/test_params_declaration.py`` asserts ``FieldInfo.description is
-    None`` on every field to catch that spelling.
+    None`` on every field to catch that spelling. Examples go here too, not in
+    ``Field(examples=...)``, which a feature definition cannot record.
 
     ``description`` is the first positional parameter and has no default. A
     field that declares a ``Declared`` without an argument fails to type-check
@@ -129,6 +130,10 @@ class Declared:
             field re-declared with a new ``Declared`` does not inherit the
             label, and a field restated without a ``Declared`` does. The label
             is published only and does not reach the run identity.
+        examples: Sample values of the field, published as ``examples``. They
+            suggest values and restrict none. Empty publishes no key. A list
+            is kept as a tuple. A restated field inherits them as it does the
+            label.
     """
 
     description: str
@@ -136,6 +141,10 @@ class Declared:
     unwired: str = ""
     keypoint: KeypointKind | None = None
     descriptive_name: str = ""
+    examples: list[object] | tuple[object, ...] = ()
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "examples", tuple(self.examples))
 
     def __get_pydantic_json_schema__(
         self, source: CoreSchema, handler: GetJsonSchemaHandler
@@ -161,6 +170,8 @@ class Declared:
             schema["x-mosaic-keypoint"] = self.keypoint
         if self.descriptive_name:
             schema["x-mosaic-descriptive-name"] = self.descriptive_name
+        if self.examples:
+            schema["examples"] = to_jsonable_python(self.examples)
 
 
 class HashExclude:

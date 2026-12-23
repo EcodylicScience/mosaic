@@ -1313,6 +1313,12 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
     any edit does. A label inherited from a toolkit `Params` appears only in versions
     defined after the toolkit has it. A sidecar with a label has format version 4, which
     an older toolkit refuses;
+  - a param's suggested values, if it has some, as `Declared(..., examples=[...])`.
+    `Field(examples=...)` is refused. A sidecar with examples has format version 4 too;
+  - to extend a built-in feature, subclass its class and its `Params` and add only what
+    changes. The guide on writing a feature lists the built-ins that pass the checks, such
+    as `EgocentricCrop`; the others are refused for a validator, a reference to another
+    run or a type that a definition may not declare;
   - no `focus_parameters` on a params class. A definition that sets it in its file is
     refused;
   - no validator, serializer, computed field, alias, `model_config`, `model_post_init`

@@ -19,7 +19,6 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal
 
-from pydantic import Field
 
 from mosaic.core.pipeline.entry_claim import claim_run_root, empty_claimed_run_root
 from mosaic.core.pipeline.index_csv import (
@@ -189,8 +188,7 @@ class ConvertPointsParams(Params):
     )
     split_by: Annotated[
         str,
-        Field(examples=["group", "image"]),
-        Declared(_SPLIT_BY_DESCRIPTION),
+        Declared(_SPLIT_BY_DESCRIPTION, examples=["group", "image"]),
     ] = "group"
     seed: Annotated[int, Declared(_SEED_DESCRIPTION)] = 42
     # execution knobs (excluded from the run_id -- behavior/throughput only)

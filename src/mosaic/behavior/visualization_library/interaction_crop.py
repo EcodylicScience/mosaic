@@ -220,8 +220,11 @@ class InteractionCropPipeline:
         )
         center_mode: Annotated[
             str | int,
-            Field(examples=["default", "xy", "pose0"]),
-            Declared(CENTER_MODE_DESCRIPTION, keypoint="index"),
+            Declared(
+                CENTER_MODE_DESCRIPTION,
+                keypoint="index",
+                examples=["default", "xy", "pose0"],
+            ),
         ] = "default"
         center_offset_px: Annotated[
             float, Declared(CENTER_OFFSET_PX_DESCRIPTION, unit="px")
@@ -236,8 +239,7 @@ class InteractionCropPipeline:
         angle_col: Annotated[str | None, Declared(ANGLE_COL_DESCRIPTION)] = None
         interpolation: Annotated[
             int,
-            Field(examples=[0, 1, 2, 3, 4]),
-            Declared(INTERPOLATION_FLAG_DESCRIPTION),
+            Declared(INTERPOLATION_FLAG_DESCRIPTION, examples=[0, 1, 2, 3, 4]),
         ] = 1  # cv2.INTER_LINEAR
         background_color: Annotated[int, Declared(BACKGROUND_COLOR_DESCRIPTION)] = 0
         # Post-processing

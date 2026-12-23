@@ -236,8 +236,10 @@ class TrexParams(PhasedTrackerOpParams, MediaInputParams):
     # client offers the known values and accepts a typed one.
     detect_type: Annotated[
         str | None,
-        Field(examples=["yolo", "background_subtraction", "points"]),
-        Declared(_DETECT_TYPE_DESCRIPTION),
+        Declared(
+            _DETECT_TYPE_DESCRIPTION,
+            examples=["yolo", "background_subtraction", "points"],
+        ),
         Phase("convert"),
     ] = None
     detect_conf_threshold: Annotated[
@@ -258,8 +260,7 @@ class TrexParams(PhasedTrackerOpParams, MediaInputParams):
     ] = None
     meta_encoding: Annotated[
         str | None,
-        Field(examples=["gray", "rgb8"]),
-        Declared(_META_ENCODING_DESCRIPTION),
+        Declared(_META_ENCODING_DESCRIPTION, examples=["gray", "rgb8"]),
         Phase("convert"),
     ] = None
     # JsonValue rather than object on both pass-through dictionaries: they are

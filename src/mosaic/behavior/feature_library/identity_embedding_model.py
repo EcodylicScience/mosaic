@@ -235,9 +235,7 @@ class GlobalIdentityEmbedding:
         image_size: Annotated[
             tuple[int, int] | None, Declared(_IMAGE_SIZE_DESCRIPTION, unit="px")
         ] = None
-        channels: Annotated[
-            int, Field(examples=[1, 3]), Declared(CHANNELS_DESCRIPTION)
-        ] = 3
+        channels: Annotated[int, Declared(CHANNELS_DESCRIPTION, examples=[1, 3])] = 3
 
         # Inference
         batch_size: Annotated[int, Declared(_BATCH_SIZE_DESCRIPTION)] = Field(

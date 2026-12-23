@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Generic, TypeVar, override
 
 import numpy as np
-from pydantic import Field, field_validator
+from pydantic import field_validator
 
 from mosaic.core.group_policy import DEFAULT_GROUP_POLICY, GroupPolicy, group_policy
 from mosaic.core.params import (
@@ -235,9 +235,8 @@ class LabelConvertParams(Params):
 
     group_from: Annotated[
         GroupPolicy,
-        Field(examples=["infile", "filename"]),
         HASH_EXCLUDE,
-        Declared(_GROUP_FROM_DESCRIPTION),
+        Declared(_GROUP_FROM_DESCRIPTION, examples=["infile", "filename"]),
     ] = DEFAULT_GROUP_POLICY
 
     @field_validator("group_from", mode="before")

@@ -247,8 +247,9 @@ class GlobalIdentityDinoV2Temporal:
         # Backbone + temporal head
         backbone: Annotated[
             str,
-            Field(examples=["dinov2_vits14", "dinov2_vitb14"]),
-            Declared(_BACKBONE_DESCRIPTION),
+            Declared(
+                _BACKBONE_DESCRIPTION, examples=["dinov2_vits14", "dinov2_vitb14"]
+            ),
         ] = "dinov2_vits14"
         temporal_head: Annotated[TemporalHead, Declared(_TEMPORAL_HEAD_DESCRIPTION)] = (
             "gru"
@@ -268,9 +269,7 @@ class GlobalIdentityDinoV2Temporal:
         image_size: Annotated[
             tuple[int, int], Declared(_IMAGE_SIZE_DESCRIPTION, unit="px")
         ] = (224, 224)
-        channels: Annotated[
-            int, Field(examples=[1, 3]), Declared(CHANNELS_DESCRIPTION)
-        ] = 3
+        channels: Annotated[int, Declared(CHANNELS_DESCRIPTION, examples=[1, 3])] = 3
 
         # Training
         epochs: Annotated[int, Declared(_EPOCHS_DESCRIPTION, unit="epochs")] = Field(

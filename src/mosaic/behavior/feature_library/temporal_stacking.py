@@ -298,8 +298,10 @@ class TemporalStackingFeature:
         add_pool: Annotated[bool, Declared(_ADD_POOL_DESCRIPTION)] = True
         pool_stats: Annotated[
             tuple[str, ...],
-            Field(examples=[("mean",), ("mean", "std", "variance")]),
-            Declared(_POOL_STATS_DESCRIPTION),
+            Declared(
+                _POOL_STATS_DESCRIPTION,
+                examples=[("mean",), ("mean", "std", "variance")],
+            ),
         ] = ("mean",)
         sigma_pool: Annotated[
             float, Declared(_SIGMA_POOL_DESCRIPTION, unit="frames")

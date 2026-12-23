@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import Annotated, ClassVar, final
 
 import pandas as pd
-from pydantic import Field
 
 from mosaic.core.pipeline.feature_levels import RelatesLevel
 from mosaic.core.pipeline.column_contract import Provides, Requirement
@@ -92,7 +91,8 @@ class MovementFilterInterpolate:
         ] = 0.6
         interpolation_method: Annotated[
             str,
-            Field(
+            Declared(
+                _INTERPOLATION_METHOD_DESCRIPTION,
                 examples=[
                     "linear",
                     "nearest",
@@ -108,9 +108,8 @@ class MovementFilterInterpolate:
                     "spline",
                     "akima",
                     "makima",
-                ]
+                ],
             ),
-            Declared(_INTERPOLATION_METHOD_DESCRIPTION),
         ] = "linear"
         max_gap: Annotated[
             int | None, Declared(_MAX_GAP_DESCRIPTION, unit="frames")

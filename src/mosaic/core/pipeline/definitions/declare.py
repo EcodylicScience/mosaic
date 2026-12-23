@@ -46,6 +46,7 @@ from typing import (
 import annotated_types
 from pydantic import BaseModel, TypeAdapter, ValidationError
 from pydantic.fields import FieldInfo
+from pydantic_core import to_jsonable_python
 
 from mosaic.core.json_value import JsonValue
 from mosaic.core.narrowing import is_object_list, is_object_mapping, is_object_tuple
@@ -130,6 +131,7 @@ __all__ = [
     "registry_findings",
 ]
 
+_JSON_EXAMPLES: Final = TypeAdapter(tuple[JsonValue, ...])
 SOURCE_MAX_BYTES: Final = 1024 * 1024
 """The most bytes a definition's source holds."""
 
@@ -917,14 +919,15 @@ class _ParamsWalker:
         if node is None:
             return None
         encoded = self._encode(node, default, path)
-        if len(self._findings.found) > found:
-            return None
-        # The text is the nearest declaration's, as in the class's schema.
-        # ``unwired`` and ``keypoint`` are the field's own: the loader compares
+        # The text and the examples are the nearest declaration's, as in the class's
+        # schema. ``unwired`` and ``keypoint`` are the field's own: the loader compares
         # them with the stored record, and inheriting them would refuse a stored
         # definition that restates a field without them.
         text = declared_for(model, name)
         own = own_declaration(info)
+        examples = () if text is None else self._examples(text, path)
+        if len(self._findings.found) > found:
+            return None
         metadata: list[object] = info.metadata
         record = ParamRecord(
             name=name,
@@ -938,11 +941,24 @@ class _ParamsWalker:
             unwired="" if own is None else own.unwired,
             keypoint=None if own is None else own.keypoint,
         )
-        # A sidecar holds the fields that are set, so a field without a label
-        # leaves ``descriptive_name`` unset and keeps the sidecar's bytes.
-        if text is None or not text.descriptive_name:
-            return record
-        return record.model_copy(update={"descriptive_name": text.descriptive_name})
+        # A sidecar holds the fields that are set, so a field without a label or
+        # examples leaves them unset and keeps the sidecar's bytes.
+        display: dict[str, object] = {}
+        if text is not None and text.descriptive_name:
+            display["descriptive_name"] = text.descriptive_name
+        if examples:
+            display["examples"] = examples
+        return record.model_copy(update=display) if display else record
+
+    def _examples(self, declared: Declared, path: str) -> tuple[JsonValue, ...]:
+        """The examples of *declared* as the schema publishes them, or a finding."""
+        try:
+            return _JSON_EXAMPLES.validate_python(to_jsonable_python(declared.examples))
+        except ValueError:
+            self._findings.add(
+                "params_metadata", path, f"{path} has examples that JSON cannot hold"
+            )
+            return ()
 
     def _model_field_findings(self, info: FieldInfo, path: str) -> None:
         """Refuse a ``model`` field that is not the one admitted form."""
@@ -988,6 +1004,11 @@ class _ParamsWalker:
                     message += (
                         "; declare a description with Declared(...) in the "
                         "field's Annotated"
+                    )
+                if "examples" in set_here:
+                    message += (
+                        "; declare examples with Declared(..., examples=[...]) in "
+                        "the field's Annotated"
                     )
                 self._findings.add(check, path, message)
 

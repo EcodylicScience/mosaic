@@ -16,7 +16,10 @@ import pytest
 
 from mosaic.core.dataset import Dataset, open_dataset
 from mosaic.core.pipeline.definitions import declare, define
-from mosaic.core.pipeline.definitions.define import define_feature
+from mosaic.core.pipeline.definitions.define import (
+    define_feature,
+    load_feature_definition,
+)
 from mosaic.core.pipeline.definitions.sidecar import read_sidecar, sidecar_json
 from mosaic.core.pipeline.definitions.store import (
     DEFINITIONS_ROOT,
@@ -479,3 +482,33 @@ def test_every_helper_source_defines(tmp_path: Path) -> None:
     for name, source in sources.items():
         current = read_current(_directory(dataset, name))
         assert current is not None and current.digest == _digest(source)
+
+
+EXTENDED_CROP_NAME: Final = "filled-heading-crop"
+EXTENDED_CROP_SOURCE: Final = f'''"""Egocentric crops with a carried heading."""
+
+from typing import Annotated
+
+from mosaic.behavior.visualization_library.egocentric_crop import EgocentricCrop
+from mosaic.core.params import Declared
+
+
+class FilledHeadingCrop(EgocentricCrop):
+    """Egocentric crops with a carried heading."""
+
+    name = "{EXTENDED_CROP_NAME}"
+    version = "1"
+
+    class Params(EgocentricCrop.Params):
+        fill_limit: Annotated[int, Declared("The frames a heading is carried.")] = 0
+'''
+
+
+def test_a_subclass_of_egocentric_crop_defines_and_loads(dataset: Dataset) -> None:
+    record = define_feature(dataset, EXTENDED_CROP_NAME, EXTENDED_CROP_SOURCE)
+
+    sidecar = read_sidecar(_version_file(dataset, record, "json"))
+    assert sidecar.format_version == 4
+    assert [param.name for param in sidecar.params][-1] == "fill_limit"
+    cls = load_feature_definition(dataset, f"def:{EXTENDED_CROP_NAME}")
+    assert getattr(cls, "name") == f"def:{EXTENDED_CROP_NAME}"

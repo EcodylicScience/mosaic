@@ -7,7 +7,7 @@ from typing import Annotated, ClassVar, Literal, Self, final, override
 
 import numpy as np
 import pandas as pd
-from pydantic import Field, model_validator
+from pydantic import model_validator
 
 from mosaic.core.pipeline.feature_levels import RelatesLevel
 from mosaic.core.pipeline.column_contract import Provides, Requirement
@@ -152,8 +152,10 @@ class MovementSmooth:
         polyorder: Annotated[int, Declared(_POLYORDER_DESCRIPTION)] = 2
         savgol_mode: Annotated[
             str,
-            Field(examples=["mirror", "constant", "nearest", "wrap", "interp"]),
-            Declared(_SAVGOL_MODE_DESCRIPTION),
+            Declared(
+                _SAVGOL_MODE_DESCRIPTION,
+                examples=["mirror", "constant", "nearest", "wrap", "interp"],
+            ),
         ] = "nearest"
         # shared
         include_centroid: Annotated[bool, Declared(_INCLUDE_CENTROID_DESCRIPTION)] = (

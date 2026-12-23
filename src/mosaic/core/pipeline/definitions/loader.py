@@ -32,7 +32,7 @@ from mosaic.core.pipeline.definitions.sidecar import (
     DefinitionRef,
     DefinitionSidecar,
     read_sidecar,
-    without_descriptive_names,
+    without_display_facts,
 )
 from mosaic.core.pipeline.definitions.store import (
     DEFINITIONS_PACKAGE,
@@ -368,10 +368,10 @@ def _differing_fields(
     is ``None`` differs also when only one side declares it, because a declared ``None``
     is not an undeclared attribute.
 
-    The ``descriptive_name``, ``description`` and ``unit`` of a parameter record are
-    left out of both sides, at any depth. A class can inherit them from a toolkit
-    model, which may add, reword or drop one after the definition was stored, and
-    none of them changes what the step computes.
+    The ``descriptive_name``, ``examples``, ``description`` and ``unit`` of a
+    parameter record are left out of both sides, at any depth. A class can inherit
+    them from a toolkit model, which may add, reword or drop one after the
+    definition was stored, and none of them changes what the step computes.
     """
     from mosaic.core.json_object import JSON_OBJECT
 
@@ -379,7 +379,7 @@ def _differing_fields(
     loaded, stored = (
         sidecar.model_copy(
             update={
-                "params": without_descriptive_names(
+                "params": without_display_facts(
                     sidecar.params, description_and_unit=True
                 )
             }

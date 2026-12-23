@@ -263,8 +263,7 @@ class SleapParams(TrackerOpParams, MediaInputParams):
     device: Annotated[
         str | None,
         HASH_EXCLUDE,
-        Field(examples=["cpu", "cuda", "mps", "auto", "0"]),
-        Declared(_DEVICE_DESCRIPTION),
+        Declared(_DEVICE_DESCRIPTION, examples=["cpu", "cuda", "mps", "auto", "0"]),
     ] = None
 
     @field_validator("device", check_fields=False)

@@ -131,9 +131,9 @@ class GlobalWardClustering:
         n_clusters: Annotated[int, Declared(_N_CLUSTERS_DESCRIPTION)] = Field(
             default=20, ge=1
         )
-        method: Annotated[
-            str, Field(examples=["ward"]), Declared(_METHOD_DESCRIPTION)
-        ] = "ward"
+        method: Annotated[str, Declared(_METHOD_DESCRIPTION, examples=["ward"])] = (
+            "ward"
+        )
         pair_filter: Annotated[NNResult | None, Declared(PAIR_FILTER_DESCRIPTION)] = (
             None
         )
