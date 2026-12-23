@@ -8,6 +8,24 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: the agent guide in parts over MCP, and the old import routes of `mosaic.behavior` removed
+
+No run id, recipe hash, op version, feature version, entry name, index column or golden
+line moves.
+
+- Removed: the deprecated `mosaic.behavior.tracking` and `mosaic.behavior.media`. Use
+  `from mosaic import tracking` and `from mosaic.core import media`. An old import, such
+  as `from mosaic.behavior import tracking`, now fails with `ImportError`, and attribute
+  access, such as `mosaic.behavior.tracking`, with `AttributeError`.
+- Changed: the MCP resource `mosaic://guide` is a contents list of the agent guide and no
+  longer its whole text, because a client may cut a large resource down to a short
+  preview. `mosaic agent guide` and the installed `SKILL.md` still give the whole guide.
+- Added: the MCP resource `mosaic://guide/{section}`, one part of the guide, such as
+  `mosaic://guide/running-features`. An unknown part is a not-found error that lists the
+  parts.
+- Changed: the guide has subheadings in "Track tables", "Running features" and "Mosaic's
+  MCP tools".
+
 ## Unreleased: a media write that assigns a sequence keeps each file's scale
 
 No run id, recipe hash, op version, entry name, index column or golden line moves.
