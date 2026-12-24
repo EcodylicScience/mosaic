@@ -41,6 +41,7 @@ __all__ = [
     "TrackSchemaRecordError",
     "UnknownTrackSchemaError",
     "builtin_track_schemas",
+    "ensure_table_schema",
     "ensure_track_schema",
     "ensure_track_schemas_registered",
     "get_track_schema",
@@ -676,7 +677,57 @@ def ensure_track_schema(
             f"No track schema registered as {schema_name!r}{src_tag}. Known: {known}. "
             f"{uninstalled_schema_remedy(schema_name)}"
         )
+    return _validate(df, schema, strict, source)
 
+
+def ensure_table_schema(
+    df: pd.DataFrame,
+    table: TableSchema,
+    *,
+    carried: AbstractSet[str] = frozenset(),
+    source: str = "",
+) -> tuple[pd.DataFrame, dict[str, list[str]]]:
+    """Validate a table derived from a row that records *table*, as not strict.
+
+    A registered schema is checked as :func:`ensure_track_schema` checks it. A
+    schema that is not registered is checked against the recorded base, and a
+    column that the base forbids is accepted when *carried*, the columns of the
+    source table, holds it: the missing schema allowed it. A blank name is the
+    legacy schema.
+
+    Args:
+        df: The table to validate. Never modified.
+        table: What the source row records of its schema.
+        carried: The column names of the source table.
+        source: As :func:`ensure_track_schema` takes.
+
+    Raises:
+        TrackSchemaRecordError: The record differs from the registered schema.
+        UnknownTrackSchemaError: The schema is not registered, and the row
+            records no base that is.
+        TrackSchemaError: As :func:`ensure_track_schema` raises.
+    """
+    name = table.name or LEGACY_SCHEMA
+    if _installed_as_recorded(table) is None and table.base:
+        base = get_track_schema(table.base)
+        if base is not None:
+            src_tag = f" {source}:" if source else ""
+            print(
+                f"[schema:{name}]{src_tag} not registered; checked against its "
+                f"recorded base {table.base!r}"
+            )
+            allowed = replace(
+                base, name=name, forbidden=base.forbidden - frozenset(carried)
+            )
+            return _validate(df, allowed, False, source)
+    return ensure_track_schema(df, name, source=source)
+
+
+def _validate(
+    df: pd.DataFrame, schema: TrackSchema, strict: bool, source: str
+) -> tuple[pd.DataFrame, dict[str, list[str]]]:
+    """Check *df* against *schema*, as :func:`ensure_track_schema` describes."""
+    schema_name = schema.name
     # Stringified once, and every check reads this rather than ``df.columns``: a
     # non-string label (an integer column name survives a parquet round trip)
     # would silently match nothing under a ``startswith`` and compare unequal to

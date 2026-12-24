@@ -13,6 +13,7 @@ import json
 import re
 import zlib
 from collections.abc import Generator, Iterable, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -52,6 +53,7 @@ from mosaic.core.pipeline.tracks_index import (
     tracks_index_path,
     write_tracks_row,
 )
+from mosaic.core.schema import TRACK_SCHEMAS, TrackSchema, register_track_schema
 from mosaic.core.track_converter import (
     TRACK_CONVERTERS,
     EntryHints,
@@ -204,6 +206,22 @@ def registered_world_points() -> Generator[None]:
         yield
     finally:
         _ = TRACK_CONVERTERS.pop(WORLD_POINTS_FORMAT, None)
+
+
+@contextmanager
+def registered_track_schema(
+    name: str, extends: str = "mosaic_v1", *, allows: AbstractSet[str] = frozenset()
+) -> Generator[None]:
+    """Register *name* as its package would, and unregister it afterwards.
+
+    A row written inside the block records the schema, and one read outside it is
+    read as on a machine without the package.
+    """
+    register_track_schema(TrackSchema(name=name, extends=extends, allows=set(allows)))
+    try:
+        yield
+    finally:
+        _ = TRACK_SCHEMAS.pop(name, None)
 
 
 def raw_world_dataset(root: Path) -> Dataset:

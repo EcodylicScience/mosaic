@@ -34,6 +34,7 @@ from mosaic.core.pipeline.graph import (
 )
 from mosaic.core.pipeline.graph.resolve import StepBuildError, build_op_params
 from mosaic.core.pipeline.ops import IdentityDeferred, run_op
+from mosaic.core.pipeline.run_log import read_runs, run_log_dir
 from mosaic.core.pipeline.file_digest import file_digest
 from mosaic.core.pipeline.resample_tracks import resample_entry_table
 from mosaic.core.timebase import measure_time_axis
@@ -53,7 +54,11 @@ from tests.helpers import (
     dropped_frame_times,
     dropped_frame_tracks,
     exited_pid,
+    add_tracks_table,
+    logged_events,
     make_dataset,
+    registered_track_schema,
+    world_track_table,
     replace_before_first_read,
     run_killed_after_rowing,
 )
@@ -1092,3 +1097,151 @@ def test_a_copy_re_grids_the_tables_of_its_source(tmp_path: Path) -> None:
             pytest.approx(30.0)
         )
     assert set(read_tracks_index(source)["run_id"]) == {SOURCE_VARIANT}
+
+
+# --- a source whose schema is not installed ----------------------------------
+
+FISH = "acme__fish_v1"
+
+
+def _seed_schema(
+    ds: Dataset, sequence: str, std_format: str, table: pd.DataFrame | None = None
+) -> None:
+    """One entry of the source variant, recorded as *std_format*.
+
+    The default table holds no ``ANGLE``, which the ``mosaic_v1`` family forbids.
+    """
+    if table is None:
+        table = _table(30.0, n=100, sequence=sequence).drop(columns=["ANGLE"])
+    add_tracks_table(ds, SOURCE_VARIANT, table, std_format=std_format)
+
+
+def _resampled(ds: Dataset) -> pd.DataFrame:
+    index = read_tracks_index(ds)
+    rows = index[index["producer"] == "resample-tracks"]
+    return rows.set_index("sequence")
+
+
+def _records_of(rows: pd.DataFrame) -> dict[str, tuple[str, str, str]]:
+    return {
+        str(sequence): (
+            str(row["std_format"]),
+            str(row["std_format_base"]),
+            str(row["std_format_space"]),
+        )
+        for sequence, row in rows.iterrows()
+    }
+
+
+def _resample(ds: Dataset) -> None:
+    _ = run_op(ds, "resample-tracks", {"target_fps": 25.0})
+
+
+def _resample_errors(ds: Dataset) -> str:
+    with pytest.raises(RuntimeError):
+        _resample(ds)
+    latest = max(
+        read_runs(run_log_dir(ds.base_dir), kind="resample-tracks"),
+        key=lambda run: run["started_at"],
+    )
+    events = logged_events(ds.base_dir, latest["execution_id"], "entry_error")
+    return " ".join(str(event["error"]) for event in events)
+
+
+def test_the_op_carries_the_record_of_each_source_row(tmp_path: Path) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    _seed_schema(ds, "built", "mosaic_v1")
+    _seed_schema(ds, "trex", "trex_v2")
+    with registered_track_schema(FISH):
+        _seed_schema(ds, "theirs", FISH)
+
+    _resample(ds)
+
+    assert _records_of(_resampled(ds)) == {
+        "built": ("mosaic_v1", "mosaic_v1", "image_px"),
+        "trex": ("trex_v2", "trex_v2", "image_px"),
+        "theirs": (FISH, "mosaic_v1", "image_px"),
+    }
+
+
+def test_the_variant_id_does_not_depend_on_the_package(tmp_path: Path) -> None:
+    variants: list[str] = []
+    for installed in (True, False):
+        ds = make_dataset(tmp_path / str(installed))
+        with registered_track_schema(FISH):
+            _seed_schema(ds, "theirs", FISH)
+            if installed:
+                _resample(ds)
+        if not installed:
+            _resample(ds)
+        variants.append(str(_resampled(ds)["run_id"].iloc[0]))
+
+    assert variants[0] == variants[1]
+
+
+def test_a_column_the_source_already_held_is_carried(tmp_path: Path) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    table = _table(30.0, n=100, sequence="theirs").assign(SPEED=1.0)
+    table = table.drop(columns=["ANGLE"])
+    with registered_track_schema(FISH, allows={"SPEED"}):
+        _seed_schema(ds, "theirs", FISH, table)
+
+    _resample(ds)
+
+    assert list(_resampled(ds).index) == ["theirs"]
+
+
+def test_a_recorded_world_table_keeps_every_pose_axis(tmp_path: Path) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    whole = world_track_table("", "whole", n_rows=20, n_ids=1)
+    short = world_track_table("", "short", n_rows=20, n_ids=1).drop(columns=["poseZ1"])
+    with registered_track_schema(FISH, "mosaic_world_v1"):
+        _seed_schema(ds, "whole", FISH, whole)
+        _seed_schema(ds, "short", FISH, short)
+
+    errors = _resample_errors(ds)
+
+    assert "poseX1" in errors or "keypoints carry" in errors
+    assert list(_resampled(ds).index) == ["whole"]
+
+
+def test_an_unrecorded_unknown_schema_fails_its_entry(tmp_path: Path) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    _seed_schema(ds, "theirs", FISH)
+
+    errors = _resample_errors(ds)
+
+    assert FISH in errors
+    assert "mosaic.track_schemas" in errors
+    assert _resampled(ds).empty
+
+
+def test_an_installed_schema_that_differs_fails_its_entry(tmp_path: Path) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    with registered_track_schema(FISH):
+        _seed_schema(ds, "theirs", FISH)
+
+    with registered_track_schema(FISH, "mosaic_cm_v1"):
+        errors = _resample_errors(ds)
+
+    for part in ("mosaic_v1", "image_px", "mosaic_cm_v1", "plane_cm"):
+        assert part in errors, part
+
+
+def test_an_unrecorded_row_of_an_installed_schema_is_recorded(tmp_path: Path) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    _seed_schema(ds, "theirs", FISH)
+
+    with registered_track_schema(FISH):
+        _resample(ds)
+
+    assert _records_of(_resampled(ds)) == {"theirs": (FISH, "mosaic_v1", "image_px")}
+
+
+def test_a_blank_source_schema_is_the_legacy_one(tmp_path: Path) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    _seed_schema(ds, "old", "")
+
+    _resample(ds)
+
+    assert _records_of(_resampled(ds)) == {"old": ("trex_v1", "trex_v1", "plane_cm")}

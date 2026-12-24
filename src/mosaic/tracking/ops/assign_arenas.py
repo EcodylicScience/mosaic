@@ -298,7 +298,7 @@ class AssignArenasOp(Op[AssignArenasParams]):
             read_parquet_table,
             write_parquet_digested,
         )
-        from mosaic.core.schema import ensure_track_schema
+        from mosaic.core.schema import LEGACY_SCHEMA, ensure_table_schema
 
         sources = chained_source_rows(
             ds, params.source_tracks_run_id, scope.op_entries, producer=self.kind
@@ -328,9 +328,10 @@ class AssignArenasOp(Op[AssignArenasParams]):
             key = make_entry_key(group, sequence)
             out_path = variant_root / f"{key}.parquet"
             try:
-                std_format = text_cell(row.get("std_format", "")) or "trex_v1"
+                recorded_table = recorded_schema(row)
+                std_format = recorded_table.name or LEGACY_SCHEMA
                 require_pixel_positions(
-                    ds, group, sequence, self.kind, schema=recorded_schema(row)
+                    ds, group, sequence, self.kind, schema=recorded_table
                 )
                 layout = layouts[key]
                 if isinstance(layout, ValueError):
@@ -355,8 +356,11 @@ class AssignArenasOp(Op[AssignArenasParams]):
                         continue
                     source_table = opened.read(read_parquet_table)
                 table, report = assign_arenas(source_table, layout.declared.layout)
-                _ = ensure_track_schema(
-                    table, std_format, strict=False, source=f"{group}/{sequence}"
+                _ = ensure_table_schema(
+                    table,
+                    recorded_table,
+                    carried=frozenset(map(str, source_table.columns)),
+                    source=f"{group}/{sequence}",
                 )
                 written_digest = write_parquet_digested(table, out_path)
                 ctx.entry_rowed(key)
@@ -368,6 +372,7 @@ class AssignArenasOp(Op[AssignArenasParams]):
                     out_path=out_path,
                     producer=self.kind,
                     std_format=std_format,
+                    table_schema=recorded_table,
                     n_rows=len(table),
                     producer_run_id=identity.run_id,
                     source=source,

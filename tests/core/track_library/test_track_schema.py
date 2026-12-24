@@ -51,6 +51,7 @@ from mosaic.core.schema import (
     table_family,
     table_space,
     table_spaces,
+    ensure_table_schema,
 )
 from mosaic.core.spaces import TRACK_SPACES
 from mosaic.core.scope import Scope
@@ -835,3 +836,26 @@ def test_a_record_that_differs_from_the_registry_is_refused(
     for read in (table_family, table_space):
         with pytest.raises(TrackSchemaRecordError, match=r"mosaic_v1.*--overwrite"):
             _ = read(table)
+
+
+def _recorded_fish(base: str = "mosaic_v1") -> TableSchema:
+    return TableSchema("acme__gone", base, "image_px")
+
+
+def test_a_recorded_table_keeps_the_columns_its_source_held() -> None:
+    table = pd.DataFrame(
+        {"frame": [0], "time": [0.0], "id": [0], "group": [""], "sequence": ["s"]}
+    ).assign(X=0.0, Y=0.0, SPEED=1.0)
+
+    _ = ensure_table_schema(table, _recorded_fish(), carried={"SPEED"})
+
+    with pytest.raises(ForbiddenTrackColumnError, match="SPEED"):
+        _ = ensure_table_schema(table, _recorded_fish())
+
+
+def test_a_table_without_a_record_of_a_known_base_is_unknown() -> None:
+    table = pd.DataFrame({"frame": [0]})
+
+    for recorded in (TableSchema("acme__gone"), _recorded_fish("acme__gone_base")):
+        with pytest.raises(UnknownTrackSchemaError, match=r"mosaic\.track_schemas"):
+            _ = ensure_table_schema(table, recorded)

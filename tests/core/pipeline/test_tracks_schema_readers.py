@@ -10,8 +10,6 @@ from __future__ import annotations
 
 import re
 import warnings
-from collections.abc import Generator
-from contextlib import contextmanager
 from pathlib import Path
 
 import pandas as pd
@@ -40,30 +38,16 @@ from mosaic.core.pipeline.track_space import (
     require_pixel_positions,
 )
 from mosaic.core.pipeline.types import Result
-from mosaic.core.schema import (
-    TRACK_SCHEMAS,
-    TableSchema,
-    TrackSchema,
-    register_track_schema,
-)
+from mosaic.core.schema import TableSchema
 from tests.helpers import (
     add_tracks_table,
     make_dataset,
+    registered_track_schema,
     world_track_table,
 )
 
 FISH = "acme__fish_v1"
 VARIANT = "convert-a.0.1-aaaaaaaaaa"
-
-
-@contextmanager
-def installed(name: str = FISH, extends: str = "mosaic_v1") -> Generator[None]:
-    """Register *name* as its package would, and unregister it afterwards."""
-    register_track_schema(TrackSchema(name=name, extends=extends))
-    try:
-        yield
-    finally:
-        _ = TRACK_SCHEMAS.pop(name, None)
 
 
 def add(ds: Dataset, sequence: str, std_format: str, *, z: bool = False) -> None:
@@ -79,7 +63,7 @@ def written_with_the_package(
 ) -> Dataset:
     """A dataset whose *sequence* was written while :data:`FISH` was installed."""
     ds = make_dataset(root)
-    with installed(extends=extends):
+    with registered_track_schema(FISH, extends):
         add(ds, sequence, FISH, z=extends == "mosaic_world_v1")
     return ds
 
@@ -130,7 +114,7 @@ def test_a_missing_packages_table_runs_beside_its_base_under_the_same_run_id(
 ) -> None:
     ds = make_dataset(tmp_path / "ds")
     add(ds, "built", "mosaic_v1")
-    with installed():
+    with registered_track_schema(FISH):
         add(ds, "theirs", FISH)
         with_package = run_feature(ds, smooth())
 
@@ -234,7 +218,7 @@ def test_an_installed_schema_that_differs_from_the_record_is_refused(
 ) -> None:
     ds = written_with_the_package(tmp_path / "ds")
 
-    with installed(extends="mosaic_cm_v1"):
+    with registered_track_schema(FISH, "mosaic_cm_v1"):
         with pytest.raises(MixedTrackSchemas) as raised:
             _ = run_feature(ds, smooth())
         with pytest.raises(StepRefused) as refused:
@@ -248,11 +232,11 @@ def test_an_installed_schema_that_differs_from_the_record_is_refused(
 def test_a_stored_run_over_a_differing_table_is_refused(tmp_path: Path) -> None:
     """A parent bound to a stored run, whose tracks are read to learn its space."""
     ds = written_with_the_package(tmp_path / "ds")
-    with installed():
+    with registered_track_schema(FISH):
         produced = run_feature(ds, smooth())
     reference = Result(feature=produced.feature, run_id=produced.run_id)
 
-    with installed(extends="mosaic_cm_v1"):
+    with registered_track_schema(FISH, "mosaic_cm_v1"):
         with pytest.raises(MixedTrackSchemas) as raised:
             _ = run_feature(
                 ds, TrajectorySmooth(inputs=TrajectorySmooth.Inputs((reference,)))
@@ -265,12 +249,12 @@ def test_a_plan_reports_a_differing_table_behind_a_bound_parent(
     tmp_path: Path,
 ) -> None:
     ds = written_with_the_package(tmp_path / "ds")
-    with installed():
+    with registered_track_schema(FISH):
         produced = run_feature(ds, smooth())
     assert produced.run_id is not None
     bound = {"smooth": BoundRef(feature=produced.feature, run_id=produced.run_id)}
 
-    with installed(extends="mosaic_cm_v1"):
+    with registered_track_schema(FISH, "mosaic_cm_v1"):
         plan = plan_pipeline(ds, SMOOTH_THEN_SPEED, bind=bound, refuse=False)
         with pytest.raises(StepRefused) as refused:
             _ = submit_request(ds, SMOOTH_THEN_SPEED, bind=bound)

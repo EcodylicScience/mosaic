@@ -71,6 +71,7 @@ from mosaic.core.pipeline.tracks_index import (
     read_frames_read,
     read_known_tail_loss,
     read_media_frames,
+    recorded_schema,
     rows_in_scope,
     select_variant_rows,
     tracks_index_path,
@@ -82,7 +83,7 @@ from mosaic.core.pipeline.writers import (
     read_parquet_table_columns,
     write_parquet_digested,
 )
-from mosaic.core.schema import ensure_track_schema
+from mosaic.core.schema import LEGACY_SCHEMA, ensure_table_schema
 from mosaic.tracking.common.entry_ref import EntryRef
 from mosaic.tracking.ops.chained_tracks import (
     OpenTable,
@@ -914,16 +915,19 @@ class AssignIdentitiesOp(Op[AssignIdentitiesParams]):
         """
         group, sequence = each.entry
         who = f"{self.kind} {group}/{sequence}"
+        table = tracks.read(read_parquet_table)
+        columns = frozenset(map(str, table.columns))
         relabeled = _relabel_entry(
-            tracks.read(read_parquet_table),
+            table,
             _read_appearance(each.entry, appearance),
             found,
             [ref for ref in params.references if ref.entry.entry == each.entry],
             params,
         )
         refuse_repeated_rows(relabeled, who)
-        std_format = text_cell(each.row.get("std_format")) or "trex_v1"
-        _ = ensure_track_schema(relabeled, std_format, strict=False, source=who)
+        recorded_table = recorded_schema(each.row)
+        std_format = recorded_table.name or LEGACY_SCHEMA
+        _ = ensure_table_schema(relabeled, recorded_table, carried=columns, source=who)
         written_digest = write_parquet_digested(relabeled, out_path)
         on_entry_rowed(make_entry_key(group, sequence))
         write_tracks_row(
@@ -934,6 +938,7 @@ class AssignIdentitiesOp(Op[AssignIdentitiesParams]):
             out_path=out_path,
             producer=self.kind,
             std_format=std_format,
+            table_schema=recorded_table,
             n_rows=len(relabeled),
             producer_run_id=producer_run_id,
             source=each.tracks,

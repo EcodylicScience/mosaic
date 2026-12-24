@@ -41,6 +41,7 @@ from tests.helpers import (
     drop_table_terms,
     logged_events,
     make_dataset,
+    registered_track_schema,
     replace_before_first_read,
     run_killed_after_rowing,
     write_media_index,
@@ -745,3 +746,46 @@ class TestLayoutFileFailures:
             _ = run_op(ds, "assign-arenas", {})
 
         assert _assigned_rows(ds).empty
+
+
+class TestUninstalledSchema:
+    """A source whose schema is not installed, read by the record on its row."""
+
+    FISH = "acme__fish_v1"
+
+    def _dataset(self, root: Path, extends: str | None) -> Dataset:
+        ds = make_dataset(root)
+        table = princeton_table("s1", frames=range(0, 4), id_of=_ids(0))
+        if extends is None:
+            _seed(ds, table, None, std_format=self.FISH)
+        else:
+            with registered_track_schema(self.FISH, extends):
+                _seed(ds, table, None, std_format=self.FISH)
+        ds.set_continuous_groups(["rec"])
+        _ = ds.set_arena_layout(princeton_layout(), group="rec")
+        return ds
+
+    def test_the_output_row_carries_the_record(self, tmp_path: Path) -> None:
+        ds = self._dataset(tmp_path / "ds", "mosaic_v1")
+
+        _ = run_op(ds, "assign-arenas", {})
+
+        (row,) = _assigned_rows(ds).to_dict("records")
+        assert (row["std_format"], row["std_format_base"]) == (self.FISH, "mosaic_v1")
+        assert row["std_format_space"] == "image_px"
+
+    @pytest.mark.parametrize(
+        ("extends", "message"),
+        [("mosaic_world_v1", "world_m"), (None, "mosaic.track_schemas")],
+        ids=["world", "unrecorded"],
+    )
+    def test_the_entry_fails_without_a_usable_record(
+        self, tmp_path: Path, extends: str | None, message: str
+    ) -> None:
+        ds = self._dataset(tmp_path / "ds", extends)
+
+        with pytest.raises(RuntimeError, match="1 of 1 entries unwritten"):
+            _ = run_op(ds, "assign-arenas", {})
+
+        (failure,) = _run_events(ds, "entry_error")
+        assert message in str(failure["error"])

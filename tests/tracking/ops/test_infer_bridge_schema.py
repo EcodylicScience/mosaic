@@ -462,6 +462,7 @@ def test_a_fixed_frame_publishes_the_pinned_row_and_table(
         "carries_tracklets": False,
         "camera": "cam1",
         "converter_origin": None,
+        "table_schema": None,
     }
     pd.testing.assert_frame_equal(
         pd.read_parquet(out_path),

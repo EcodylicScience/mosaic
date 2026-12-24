@@ -62,6 +62,7 @@ from mosaic.core.pipeline.tracks_index import (
     TracksRowDraft,
     TracksCameras,
     read_carries_tracklets,
+    recorded_schema,
     tracks_index_path,
 )
 from mosaic.core.params import (
@@ -409,7 +410,7 @@ def resample_one_entry(
     """
     from mosaic.core.pipeline.resample_tracks import resample_entry_table
     from mosaic.core.pipeline.writers import read_parquet_table
-    from mosaic.core.schema import ensure_track_schema
+    from mosaic.core.schema import LEGACY_SCHEMA, ensure_table_schema
 
     ds = worker_dataset(ref)
     group = text_cell(row.get("group", ""))
@@ -435,15 +436,16 @@ def resample_one_entry(
             prefilter=params.prefilter,
             source=f"{group}/{sequence}",
         )
-        std_format = text_cell(row.get("std_format", "")) or "trex_v1"
+        recorded_table = recorded_schema(row)
+        std_format = recorded_table.name or LEGACY_SCHEMA
         # Resampling changes no column and no unit, so the source's own
         # schema is what the output answers to -- read off the row rather
         # than from the tracking-roots table, which this op is
         # deliberately not in.
-        _ = ensure_track_schema(
+        _ = ensure_table_schema(
             resampled,
-            std_format,
-            strict=False,
+            recorded_table,
+            carried=frozenset(map(str, table.columns)),
             source=f"{group}/{sequence} (resampled)",
         )
         staged = stage_table(resampled, out_path, execution_id)
@@ -456,6 +458,7 @@ def resample_one_entry(
                 out_path=out_path,
                 producer=kind,
                 std_format=std_format,
+                table_schema=recorded_table,
                 n_rows=int(len(resampled)),
                 producer_run_id=run_id,
                 source=source,

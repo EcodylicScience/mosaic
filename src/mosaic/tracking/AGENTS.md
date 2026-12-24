@@ -85,6 +85,11 @@ extraction, and mosaic's side of the external Ultralytics and POLO environments.
   follow an animal (`carries_tracklets`) and the camera its params name (`camera`, which
   the tracker's run row records too). A bridge
   failure goes through `publish_or_record`, and the caller still writes the index row.
+- An op that derives a variant from tracks reads `recorded_schema(row)` once, validates
+  with `ensure_table_schema`, passing the source table's columns as `carried`, and
+  records it (`table_schema`) on its row beside the camera. A source whose schema is not
+  installed is checked against the recorded base
+  (`tests/core/pipeline/test_resample_tracks.py`, `tests/tracking/ops/test_assign_arenas.py`).
 
 ## SLEAP inference
 

@@ -1292,6 +1292,7 @@ from tests.helpers.tracks import (
     WORLD_POINTS_FORMAT,
     WorldPointsConverter,
     raw_world_dataset,
+    registered_track_schema,
     registered_world_points,
 )
 from tests.helpers.identity import run_id_digest
@@ -2261,6 +2262,7 @@ __all__ = [
     "WORLD_POINTS_FORMAT",
     "WorldPointsConverter",
     "raw_world_dataset",
+    "registered_track_schema",
     "registered_world_points",
     "track_sequences",
     "synthetic_dataset",

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import nullcontext
 from pathlib import Path
 
 import numpy as np
@@ -44,6 +45,7 @@ from tests.helpers import (
     copy_of,
     entry_tables,
     make_dataset,
+    registered_track_schema,
     record_variant_camera,
     replace_before_first_read,
     run_killed_after_rowing,
@@ -1051,3 +1053,25 @@ def test_a_blank_source_cell_takes_the_camera_that_its_record_names(
     _ = _run(ds, params)
 
     assert set(_output_rows(ds, params)["camera"]) == {"cam1"}
+
+
+@pytest.mark.parametrize("recorded", [True, False], ids=["recorded", "unrecorded"])
+def test_a_source_of_an_uninstalled_schema_is_read_by_its_record(
+    tmp_path: Path, recorded: bool
+) -> None:
+    fish = "acme__fish_v1"
+    ds = make_dataset(tmp_path / "ds")
+    with registered_track_schema(fish) if recorded else nullcontext():
+        seed_entry(ds, "s1", REFERENCE_TRACKS, std_format=fish)
+    params = _params()
+
+    if not recorded:
+        with pytest.raises(AllEntriesFailed):
+            _ = _run(ds, params)
+        assert _output_rows(ds, params).empty
+        return
+    _ = _run(ds, params)
+
+    row = _output_rows(ds, params).loc["s1"]
+    cells = ["std_format", "std_format_base", "std_format_space"]
+    assert [str(row[cell]) for cell in cells] == [fish, "mosaic_v1", "image_px"]
