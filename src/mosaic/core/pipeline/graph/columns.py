@@ -29,7 +29,12 @@ from collections.abc import Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from typing import Final, Literal
 
-from mosaic.core.schema import STANDARD_COLUMNS, TRACK_SCHEMAS, keypoint_families
+from mosaic.core.schema import (
+    STANDARD_COLUMNS,
+    get_track_schema,
+    keypoint_families,
+    registered_track_schemas,
+)
 
 from ..column_contract import (
     Column,
@@ -894,7 +899,7 @@ def tracks_provides() -> Provides:
     """
     known: set[str] = set()
     families: set[str] = set()
-    for schema in TRACK_SCHEMAS.values():
+    for schema in registered_track_schemas().values():
         known.update(
             schema.required, schema.recommended, schema.allows, schema.optional_text
         )
@@ -1024,7 +1029,7 @@ def converter_tracks_columns(
     refused when a step reads it. A schema that is not registered adds nothing.
     """
     listed = tracks_columns(catalog)
-    schema = TRACK_SCHEMAS.get(schema_name)
+    schema = get_track_schema(schema_name)
     if schema is None:
         return listed
     names = frozenset(schema.required)

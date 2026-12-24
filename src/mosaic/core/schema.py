@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import sys
+import inspect
 from collections.abc import Iterable
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
@@ -12,6 +12,14 @@ import pandas as pd
 
 from mosaic.core.pose_columns import keypoint_suffixes
 from mosaic.core.spaces import TrackSpace
+from mosaic.entry_points import (
+    NAMESPACED_NAME,
+    InstalledOrigin,
+    InstalledState,
+    InstanceGroup,
+    load_installed_instances,
+    loading_entry_point,
+)
 
 _NO_COLUMNS: AbstractSet[str] = frozenset()
 """The empty column set, as a typed immutable default for the optional fields."""
@@ -24,6 +32,7 @@ __all__ = [
     "LEGACY_SCHEMA",
     "LMT_COLUMNS",
     "TRACK_SCHEMAS",
+    "TRACK_SCHEMA_GROUP",
     "ForbiddenTrackColumnError",
     "IncompleteTrackColumnsError",
     "TrackSchema",
@@ -31,13 +40,25 @@ __all__ = [
     "UnknownTrackSchemaError",
     "builtin_track_schemas",
     "ensure_track_schema",
+    "ensure_track_schemas_registered",
+    "get_track_schema",
     "keypoint_families",
     "nearest_builtin_schema",
+    "refused_track_schemas",
     "register_track_schema",
+    "registered_track_schemas",
     "schema_family",
     "schema_space",
     "schema_spaces",
+    "track_schema_origin",
+    "uninstalled_schema_remedy",
 ]
+
+TRACK_SCHEMA_GROUP: Final = "mosaic.track_schemas"
+"""The entry point group in which an installed package declares track schemas."""
+
+INSTALLED_STATE: Final = InstalledState()
+"""What the load of the ``mosaic.track_schemas`` group has found."""
 
 LEGACY_SCHEMA = "trex_v1"
 """What a tracks row with no recorded schema is.
@@ -142,13 +163,16 @@ def register_track_schema(schema: TrackSchema) -> None:
             definition. Not a :class:`TrackSchemaError`, which the conversion
             loops read as an answer about a table.
     """
-    _register(schema, str(sys._getframe(1).f_globals.get("__name__", "")))
+    frame = inspect.currentframe()
+    caller = None if frame is None else frame.f_back
+    module = "" if caller is None else str(caller.f_globals.get("__name__", ""))
+    _register(schema, module)
 
 
 def _register(schema: TrackSchema, module: str) -> None:
     """Register *schema* as the module *module* registers it."""
     if schema.extends is not None:
-        base = TRACK_SCHEMAS.get(schema.extends)
+        base = get_track_schema(schema.extends)
         if base is None:
             known = ", ".join(sorted(TRACK_SCHEMAS)) or "(none registered)"
             raise UnknownTrackSchemaError(
@@ -208,9 +232,7 @@ def builtin_track_schemas() -> dict[str, TrackSchema]:
     one that a notebook, a test or an installed package registers is not one. The
     generated reference and the README counts read this set.
     """
-    return {
-        name: schema for name, schema in TRACK_SCHEMAS.items() if _is_builtin(name)
-    }
+    return {name: schema for name, schema in TRACK_SCHEMAS.items() if _is_builtin(name)}
 
 
 def nearest_builtin_schema(schema_name: str) -> str | None:
@@ -230,6 +252,113 @@ def nearest_builtin_schema(schema_name: str) -> str | None:
             return current
         current = schema.extends
     return None
+
+
+def ensure_track_schemas_registered() -> bool:
+    """Register every schema that installed packages declare, once per process.
+
+    An entry point of ``mosaic.track_schemas`` names a :class:`TrackSchema` under
+    its ``name``. An entry point that is refused is recorded in
+    :func:`refused_track_schemas` and not registered, and this call does not raise
+    for it. The built-ins are registered when this module is imported.
+
+    Returns:
+        ``False`` when the call is made while the load runs on the same thread,
+        from a plugin module, so not every entry point is decided yet.
+    """
+    INSTALLED_STATE.load_once(_load_installed_schemas)
+    return INSTALLED_STATE.loaded
+
+
+def registers_from_schema_module(cls: type) -> bool:
+    """Whether *cls* is being registered by the import of a schema's entry point.
+
+    A converter that such a module decorates is registered before the load of its
+    own group, which therefore has to be told of it.
+    """
+    origin = loading_entry_point()
+    return (
+        origin is not None
+        and origin.group == TRACK_SCHEMA_GROUP
+        and not cls.__module__.startswith("mosaic.")
+    )
+
+
+def get_track_schema(schema_name: str) -> TrackSchema | None:
+    """Return the schema registered as *schema_name*, loading the group for it.
+
+    A name that is registered answers at once. During the load, a name whose
+    entry point is not decided yet is decided first.
+    """
+    schema = TRACK_SCHEMAS.get(schema_name)
+    if schema is None:
+        loaded = ensure_track_schemas_registered()
+        if not loaded and INSTALLED_STATE.decide is not None:
+            INSTALLED_STATE.decide(schema_name)
+        schema = TRACK_SCHEMAS.get(schema_name)
+    return schema
+
+
+def registered_track_schemas() -> dict[str, TrackSchema]:
+    """Return every registered schema by name, the installed ones loaded."""
+    _ = ensure_track_schemas_registered()
+    return dict(TRACK_SCHEMAS)
+
+
+def track_schema_origin(schema_name: str) -> InstalledOrigin | None:
+    """Return the entry point and distribution of an installed schema.
+
+    ``None`` for a built-in, and for a schema that a module registered itself.
+    """
+    _ = ensure_track_schemas_registered()
+    return INSTALLED_STATE.origins.get(schema_name)
+
+
+def refused_track_schemas() -> dict[str, str]:
+    """Return each refused entry point's name and the message that says why."""
+    _ = ensure_track_schemas_registered()
+    return dict(INSTALLED_STATE.refusals)
+
+
+def _name_problem(name: str) -> str | None:
+    """Why *name* cannot name an installed schema, or ``None``."""
+    if NAMESPACED_NAME.fullmatch(name):
+        return None
+    return (
+        "does not name a namespace and a name joined by '__' "
+        "(lowercase letters, digits and '_')"
+    )
+
+
+def _object_problem(name: str, schema: TrackSchema) -> str | None:
+    """Why *schema* cannot be the schema of the entry point *name*, or ``None``."""
+    if schema.name != name:
+        return f"holds a schema named {schema.name!r}, not {name!r}"
+    base = None if schema.extends is None else TRACK_SCHEMAS.get(schema.extends)
+    if schema.extends is not None and base is None:
+        # The registration refuses it and names the base.
+        return None
+    if schema.space is None and (base is None or base.space is None):
+        return "holds a schema with no space, neither declared nor inherited"
+    return None
+
+
+def _load_installed_schemas() -> None:
+    """Load every entry point of ``mosaic.track_schemas``."""
+    load_installed_instances(
+        InstanceGroup(
+            group=TRACK_SCHEMA_GROUP,
+            noun="track schema",
+            base=TrackSchema,
+            registry=TRACK_SCHEMAS,
+            state=INSTALLED_STATE,
+            builtin_names=frozenset(builtin_track_schemas()),
+            register=_register,
+            name_problem=_name_problem,
+            object_problem=_object_problem,
+            requires=lambda schema: schema.extends,
+        )
+    )
 
 
 class TrackSchemaError(ValueError):
@@ -307,7 +436,7 @@ def schema_family(schema_name: str) -> str:
     current = schema_name
     while current not in seen:
         seen.add(current)
-        schema = TRACK_SCHEMAS.get(current)
+        schema = get_track_schema(current)
         if schema is None or schema.extends is None:
             return current
         current = schema.extends
@@ -321,7 +450,7 @@ def keypoint_families(schema_name: str) -> frozenset[str]:
     ``pose_axes``, which is ``poseZ`` for a 3D schema. Total, like
     :func:`schema_family`: a name that is not registered has the two planar ones.
     """
-    schema = TRACK_SCHEMAS.get(schema_name)
+    schema = get_track_schema(schema_name)
     axes = ("X", "Y", *(() if schema is None else schema.pose_axes))
     return frozenset(f"pose{axis}" for axis in axes)
 
@@ -337,7 +466,7 @@ def schema_space(schema_name: str) -> TrackSpace | None:
     because refusing would stop a legitimate pixel table whose schema was
     registered by code this process never ran.
     """
-    schema = TRACK_SCHEMAS.get(schema_family(schema_name or LEGACY_SCHEMA))
+    schema = get_track_schema(schema_family(schema_name or LEGACY_SCHEMA))
     return None if schema is None else schema.space
 
 
@@ -376,6 +505,23 @@ def _incomplete_keypoints(
     return [f"keypoint {suffix}" for suffix in ordered]
 
 
+def uninstalled_schema_remedy(schema_name: str) -> str:
+    """What to do about a schema that is not registered.
+
+    The recorded refusal when an entry point of the name was refused, else how a
+    schema comes to be registered.
+    """
+    refusal = refused_track_schemas().get(schema_name)
+    if refusal is not None:
+        return refusal
+    return (
+        f"Install the package that declares {schema_name!r} in the entry point group "
+        f"{TRACK_SCHEMA_GROUP!r}, or, for a schema that a module registers itself, "
+        "import that module so that it calls register_track_schema, in the process "
+        "that runs the step."
+    )
+
+
 def ensure_track_schema(
     df: pd.DataFrame,
     schema_name: str,
@@ -411,12 +557,13 @@ def ensure_track_schema(
             whatever *strict* says.
         TrackSchemaError: If *strict* and a required column or prefix is missing.
     """
-    schema = TRACK_SCHEMAS.get(schema_name)
+    schema = get_track_schema(schema_name)
     if schema is None:
         known = ", ".join(sorted(TRACK_SCHEMAS)) or "(none registered)"
         src_tag = f" (validating {source})" if source else ""
         raise UnknownTrackSchemaError(
-            f"No track schema registered as {schema_name!r}{src_tag}. Known: {known}"
+            f"No track schema registered as {schema_name!r}{src_tag}. Known: {known}. "
+            f"{uninstalled_schema_remedy(schema_name)}"
         )
 
     # Stringified once, and every check reads this rather than ``df.columns``: a

@@ -32,6 +32,8 @@ from mosaic.core.label_converter import (
     LABEL_CONVERTERS,
     ensure_label_converters_registered,
 )
+from mosaic.core.schema import INSTALLED_STATE as SCHEMA_STATE
+from mosaic.core.schema import TRACK_SCHEMAS, ensure_track_schemas_registered
 from mosaic.core.track_converter import (
     INSTALLED_STATE as TRACK_STATE,
 )
@@ -39,7 +41,7 @@ from mosaic.core.track_converter import (
     TRACK_CONVERTERS,
     ensure_track_converters_registered,
 )
-from mosaic.entry_points import InstalledState
+from mosaic.entry_points import InstalledState, drop_carried_registrations
 from tests.helpers.processes import run_child
 
 __all__ = [
@@ -48,6 +50,7 @@ __all__ = [
     "FailingEntryPoint",
     "install_entry_points",
     "installed_label_converters",
+    "installed_track_schemas",
     "installed_track_converters",
     "plugin_module",
     "run_with_distribution",
@@ -169,7 +172,8 @@ def installed_track_converters(
         The groups that each lookup asked for, in order.
     """
     ensure_track_converters_registered()
-    with _reloaded(monkeypatch, TRACK_CONVERTERS, TRACK_STATE, found) as groups:
+    groups = install_entry_points(monkeypatch, *found)
+    with _reloaded(monkeypatch, TRACK_CONVERTERS, TRACK_STATE):
         yield groups
 
 
@@ -179,7 +183,29 @@ def installed_label_converters(
 ) -> Generator[list[str]]:
     """Do what :func:`installed_track_converters` does, for label converters."""
     ensure_label_converters_registered()
-    with _reloaded(monkeypatch, LABEL_CONVERTERS, LABEL_STATE, found) as groups:
+    groups = install_entry_points(monkeypatch, *found)
+    with _reloaded(monkeypatch, LABEL_CONVERTERS, LABEL_STATE):
+        yield groups
+
+
+@contextmanager
+def installed_track_schemas(
+    monkeypatch: pytest.MonkeyPatch, *found: EntryPoint
+) -> Generator[list[str]]:
+    """Do what :func:`installed_track_converters` does, for track schemas.
+
+    Both converter groups load again too, because a schema's module may add
+    converters and a converter may name a schema.
+    """
+    _ = ensure_track_schemas_registered()
+    ensure_track_converters_registered()
+    ensure_label_converters_registered()
+    groups = install_entry_points(monkeypatch, *found)
+    with (
+        _reloaded(monkeypatch, TRACK_SCHEMAS, SCHEMA_STATE),
+        _reloaded(monkeypatch, TRACK_CONVERTERS, TRACK_STATE),
+        _reloaded(monkeypatch, LABEL_CONVERTERS, LABEL_STATE),
+    ):
         yield groups
 
 
@@ -188,17 +214,16 @@ def _reloaded[Key, Registered](
     monkeypatch: pytest.MonkeyPatch,
     registry: dict[Key, Registered],
     state: InstalledState,
-    found: tuple[EntryPoint, ...],
-) -> Generator[list[str]]:
-    """Let the next ``ensure`` load *found*, then restore *registry* and *state*."""
-    groups = install_entry_points(monkeypatch, *found)
+) -> Generator[None]:
+    """Let the next ``ensure`` load again, then restore *registry* and *state*."""
     registered = dict(registry)
     origins = dict(state.origins)
     refusals = dict(state.refusals)
     monkeypatch.setattr(state, "loaded", False)
     try:
-        yield groups
+        yield
     finally:
+        _ = drop_carried_registrations(registry=registry)
         registry.clear()
         registry.update(registered)
         state.origins.clear()

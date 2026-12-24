@@ -84,7 +84,7 @@ from mosaic.core.pipeline.feature_levels import EmitsLevel
 from mosaic.core.pipeline.feature_levels import RelatesLevel
 from mosaic.core.schema import (
     LEGACY_SCHEMA,
-    TRACK_SCHEMAS,
+    get_track_schema,
     schema_family,
     schema_space,
 )
@@ -230,7 +230,7 @@ def _centroid(
 def _schema_remedy(name: str) -> str:
     """What to do about a tracks schema whose space is not known."""
     label = name or "the legacy schema"
-    if schema_family(name or LEGACY_SCHEMA) in TRACK_SCHEMAS:
+    if get_track_schema(schema_family(name or LEGACY_SCHEMA)) is not None:
         return f"The schema {label} declares no space; declare the schema's space."
     return (
         f"The schema {label} is not registered in this process: import the "

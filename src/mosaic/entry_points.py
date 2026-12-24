@@ -12,6 +12,11 @@ costs: it raises it, or records it and carries on.
 entry point, for a registry whose :class:`ClassGroup` says how its keys and its entry
 point names relate. It records each refusal in the registry's :class:`InstalledState`
 and raises none, so a package that fails does not take the built-ins down with it.
+:func:`load_installed_instances` does the same for a registry of objects, such as
+track schemas, and lets a module that it imports register classes of another
+registry: :func:`loading_entry_point` names the entry point being imported, and
+:func:`carry_registration` keeps such a class until the load of its registry decides
+it.
 
 This module imports the standard library only, so ``core`` and the feature library
 share it without importing each other.
@@ -21,10 +26,11 @@ from __future__ import annotations
 
 import re
 import threading
-from collections.abc import Callable, Hashable, Mapping
+from collections.abc import Callable, Generator, Hashable, Iterable, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from importlib.metadata import EntryPoint, entry_points
-from typing import Final, Literal, Self, overload
+from typing import Final, Literal, Self, overload, override
 
 __all__ = [
     "NAMESPACED_NAME",
@@ -32,10 +38,15 @@ __all__ = [
     "EntryPointRefused",
     "InstalledOrigin",
     "InstalledState",
+    "InstanceGroup",
     "builtin_classes",
+    "carry_registration",
+    "drop_carried_registrations",
     "installed_entry_points",
     "load_entry_point",
     "load_installed_classes",
+    "load_installed_instances",
+    "loading_entry_point",
     "qualified_name",
 ]
 
@@ -96,6 +107,84 @@ class InstalledOrigin:
 
 class EntryPointRefused(ValueError):
     """An entry point cannot be loaded or holds an object of the wrong type."""
+
+
+class _Loading(threading.local):
+    """The entry point that the current thread is importing."""
+
+    origin: InstalledOrigin | None = None
+
+
+_LOADING: Final = _Loading()
+
+
+@dataclass(frozen=True, slots=True)
+class _Carried:
+    """A key that the import of another group's entry point added to a registry."""
+
+    origin: InstalledOrigin
+    registry: object
+    key: Hashable
+    remove: Callable[[], None]
+
+
+_CARRIED: Final[list[_Carried]] = []
+
+
+def loading_entry_point() -> InstalledOrigin | None:
+    """Return the entry point that the current thread is importing, if any."""
+    return _LOADING.origin
+
+
+@contextmanager
+def _importing(origin: InstalledOrigin) -> Generator[None]:
+    """Record *origin* as the entry point that the current thread is importing."""
+    outer = _LOADING.origin
+    _LOADING.origin = origin
+    try:
+        yield
+    finally:
+        _LOADING.origin = outer
+
+
+def carry_registration[Key: Hashable, Value](
+    registry: dict[Key, Value], key: Key
+) -> None:
+    """Keep *key* of *registry* for the load of the registry's own group to decide.
+
+    Called by a registration that happens while another group's entry point is
+    imported, which that group's load does not see. A refusal of the importing
+    entry point removes the key.
+    """
+    origin = _LOADING.origin
+    if origin is None:
+        return
+
+    def remove() -> None:
+        _ = registry.pop(key, None)
+
+    _CARRIED.append(_Carried(origin, registry, key, remove))
+
+
+def drop_carried_registrations(
+    origin: InstalledOrigin | None = None, *, registry: object = None
+) -> list[tuple[InstalledOrigin, Hashable]]:
+    """Forget the carried registrations of *origin* or of *registry*.
+
+    With *origin*, the keys are removed from their registries. With *registry*,
+    they stay, and are returned with the entry point that added each.
+    """
+    taken = [
+        each
+        for each in _CARRIED
+        if (origin is None or each.origin == origin)
+        and (registry is None or each.registry is registry)
+    ]
+    for each in taken:
+        _CARRIED.remove(each)
+        if origin is not None:
+            each.remove()
+    return [(each.origin, each.key) for each in taken]
 
 
 def installed_entry_points(group: str) -> dict[str, tuple[EntryPoint, ...]]:
@@ -198,6 +287,8 @@ class InstalledState:
         refusals: The message of each refused entry point, by the name it declares.
         loaded: Whether the load has run.
         loading: Whether a thread is running the load now.
+        decide: While the load runs, decides the entry point of a name ahead of
+            its turn, and does nothing for a name that is decided or unknown.
     """
 
     origins: dict[str, InstalledOrigin] = field(
@@ -206,6 +297,7 @@ class InstalledState:
     refusals: dict[str, str] = field(default_factory=dict[str, str])
     loaded: bool = False
     loading: bool = False
+    decide: Callable[[str], None] | None = None
 
     def load_once(self, load: Callable[[], None]) -> None:
         """Run *load* on the first call of the process.
@@ -260,8 +352,198 @@ class ClassGroup[Key: Hashable, Base]:
     class_problem: Callable[[str, type[Base], Mapping[Key, type[Base]]], str | None]
 
 
-class _ClassLoad[Key: Hashable, Base]:
-    """One load of a group: the entry points, and which keys are provisional.
+@dataclass(frozen=True, slots=True, kw_only=True)
+class InstanceGroup[Base]:
+    """An entry point group that fills a registry of objects, by their names.
+
+    Attributes:
+        group: The entry point group's name.
+        noun: What a refusal calls one registered name, such as ``"track schema"``.
+        base: The type of every registered object.
+        registry: The registry.
+        state: What the load records.
+        builtin_names: The names that ship with mosaic.
+        register: Registers an object as a module registers it, given the module
+            of the entry point. Raises ``ValueError`` when it cannot.
+        name_problem: Why a name breaks the group's naming rule, or ``None``.
+        object_problem: Why the object cannot be registered under the name, as the
+            end of a sentence about it, or ``None``.
+        requires: The name that must be decided before the object registers, or
+            ``None``.
+    """
+
+    group: str
+    noun: str
+    base: type[Base]
+    registry: dict[str, Base]
+    state: InstalledState
+    builtin_names: frozenset[str]
+    register: Callable[[Base, str], None]
+    name_problem: Callable[[str], str | None]
+    object_problem: Callable[[str, Base], str | None]
+    requires: Callable[[Base], str | None]
+
+
+class _Load:
+    """One load of a group: which entry points exist and which are decided.
+
+    A subclass loads one entry point and says which keys a refusal removes.
+    """
+
+    def __init__(
+        self,
+        group: str,
+        noun: str,
+        state: InstalledState,
+        builtin_names: frozenset[str],
+        name_problem: Callable[[str], str | None],
+    ) -> None:
+        self.group_name = group
+        self.noun = noun
+        self.state = state
+        self.builtin_names = builtin_names
+        self.name_problem = name_problem
+        self.declared = installed_entry_points(group)
+        self.undecided = set(self.declared)
+
+    def run(self) -> None:
+        """Decide each entry point in the order of its name."""
+        self.state.decide = self.decide
+        try:
+            for name in self.declared:
+                self.decide(name)
+        finally:
+            self.state.decide = None
+
+    def decide(self, name: str) -> None:
+        """Decide the entry point of *name*, unless it is decided or unknown.
+
+        An error that no check foresaw refuses the entry point it came from, with
+        the keys it added removed, and the load goes on with the next.
+        """
+        if name not in self.undecided:
+            return
+        self.undecided.discard(name)
+        found = self.declared[name]
+        before = self._keys()
+        try:
+            self._decide(name, found)
+        except Exception as error:
+            owners = " and ".join(
+                InstalledOrigin.from_entry_point(each).describe() for each in found
+            )
+            message = f"{owners} could not be decided: {type(error).__name__}: {error}"
+            self._refuse_after(name, message, before)
+
+    def _decide(self, name: str, found: tuple[EntryPoint, ...]) -> None:
+        """Accept or refuse the entry points that declare *name*."""
+        first = found[0]
+        if len(found) > 1:
+            self._refuse_after(name, self._twice(name, found), self._keys())
+        elif name in self.builtin_names:
+            self._refuse_name(
+                name, self._refusal(first, f"names a built-in {self.noun}")
+            )
+        elif (problem := self.name_problem(name)) is not None:
+            self._refuse_after(name, self._refusal(first, problem), self._keys())
+        else:
+            self._load(name, first)
+
+    def _keys(self) -> frozenset[object]:
+        """The keys of the registry now."""
+        raise NotImplementedError
+
+    def _load(self, name: str, found: EntryPoint) -> None:
+        raise NotImplementedError
+
+    def _refuse_after(self, name: str, message: str, before: frozenset[object]) -> None:
+        """Refuse *name* and remove what was added since *before*."""
+        raise NotImplementedError
+
+    def _refuse_name(self, name: str, message: str) -> None:
+        """Record *message* under *name*."""
+        self.state.refusals[name] = message
+        _ = self.state.origins.pop(name, None)
+
+    @staticmethod
+    def _refusal(found: EntryPoint, reason: str) -> str:
+        return f"{InstalledOrigin.from_entry_point(found).describe()} {reason}."
+
+    def _twice(self, name: str, found: tuple[EntryPoint, ...]) -> str:
+        origins = " and ".join(
+            InstalledOrigin.from_entry_point(each).describe() for each in found
+        )
+        return (
+            f"The {self.noun} {name!r} is declared twice in the group "
+            f"{self.group_name!r}, by {origins}. Neither is registered."
+        )
+
+
+class _InstanceLoad[Base](_Load):
+    """One load of a group of objects.
+
+    A name that a module registers beside the entry points is kept. A name whose
+    entry point is refused is removed, unless it was registered before the load,
+    and so is every name and every carried key that the import of a refused entry
+    point added.
+    """
+
+    def __init__(self, group: InstanceGroup[Base]) -> None:
+        super().__init__(
+            group.group,
+            group.noun,
+            group.state,
+            group.builtin_names,
+            group.name_problem,
+        )
+        self.group = group
+        self.initial = frozenset(group.registry)
+
+    @override
+    def _keys(self) -> frozenset[object]:
+        return frozenset(self.group.registry)
+
+    @override
+    def _refuse_after(self, name: str, message: str, before: frozenset[object]) -> None:
+        self._refuse_name(name, message)
+        for each in self.declared[name]:
+            _ = drop_carried_registrations(InstalledOrigin.from_entry_point(each))
+        added = {key for key in self.group.registry if key not in before}
+        if name not in self.initial:
+            added.add(name)
+        for key in added - self.state.origins.keys():
+            _ = self.group.registry.pop(key, None)
+
+    @override
+    def _load(self, name: str, found: EntryPoint) -> None:
+        group = self.group
+        origin = InstalledOrigin.from_entry_point(found)
+        before = self._keys()
+        try:
+            with _importing(origin):
+                loaded = load_entry_point(found, group.base)
+            required = group.requires(loaded)
+            if required is not None:
+                self.decide(required)
+            problem = group.object_problem(name, loaded)
+            if problem is not None:
+                problem = self._refusal(found, problem)
+            else:
+                try:
+                    group.register(loaded, found.module)
+                except ValueError as error:
+                    problem = self._refusal(found, f"cannot register {name!r}: {error}")
+        except EntryPointRefused as error:
+            problem = str(error)
+        if problem is None:
+            self.state.origins[name] = origin
+            _ = self.state.refusals.pop(name, None)
+            return
+        self._refuse_after(name, problem, before)
+
+
+class _ClassLoad[Key: Hashable, Base](_Load):
+    """One load of a group of classes: the entry points, and which keys are provisional.
 
     A plugin module may decorate several classes, so importing it for one entry
     point can register keys that other entry points name. A key is provisional while
@@ -275,53 +557,43 @@ class _ClassLoad[Key: Hashable, Base]:
     def __init__(self, group: ClassGroup[Key, Base]) -> None:
         self.group = group
         self.builtin = frozenset(builtin_classes(group.registry))
-        self.builtin_names = frozenset(group.spell(key) for key in self.builtin)
-        self.declared = installed_entry_points(group.group)
+        super().__init__(
+            group.group,
+            group.noun,
+            group.state,
+            frozenset(group.spell(key) for key in self.builtin),
+            group.name_problem,
+        )
         self.provisional: set[Key] = set()
-        self.undecided = set(self.declared)
 
+    @override
     def run(self) -> None:
-        """Decide each entry point in the order of its name.
+        """Settle the carried keys, then decide each entry point."""
+        carried: dict[InstalledOrigin, list[Key]] = {}
+        taken = drop_carried_registrations(registry=self.group.registry)
+        for origin, carried_key in taken:
+            for key in self.group.registry:
+                if key == carried_key:
+                    carried.setdefault(origin, []).append(key)
+        for origin, keys in carried.items():
+            self._settle(origin, keys)
+        super().run()
 
-        An error that no check foresaw refuses the entry point it came from, with
-        the keys it added removed, and the load goes on with the next.
-        """
-        for name, found in self.declared.items():
-            self.undecided.discard(name)
-            before = frozenset(self.group.registry)
-            try:
-                self._decide(name, found)
-            except Exception as error:
-                owners = " and ".join(
-                    InstalledOrigin.from_entry_point(each).describe() for each in found
-                )
-                message = (
-                    f"{owners} could not be decided: {type(error).__name__}: {error}"
-                )
-                added = frozenset(self.group.registry) - before
-                self.refuse(name, message, added | self._own_keys(name))
+    @override
+    def _keys(self) -> frozenset[object]:
+        return frozenset(self.group.registry)
 
-    def _decide(self, name: str, found: tuple[EntryPoint, ...]) -> None:
-        """Accept or refuse the entry points that declare *name*."""
-        first = found[0]
-        if len(found) > 1:
-            self.refuse(name, self._twice(name, found), self._own_keys(name))
-        elif name in self.builtin_names:
-            self.refuse(
-                name, self._refusal(first, f"names a built-in {self.group.noun}")
-            )
-        elif (problem := self.group.name_problem(name)) is not None:
-            self.refuse(name, self._refusal(first, problem), self._own_keys(name))
-        else:
-            self._load(name, first)
+    @override
+    def _refuse_after(self, name: str, message: str, before: frozenset[object]) -> None:
+        added = frozenset(k for k in self.group.registry if k not in before)
+        self.refuse(name, message, added | self._own_keys(name))
 
     def refuse(
         self, name: str, message: str, discard: frozenset[Key] = frozenset()
     ) -> None:
         """Record *message* under *name* and remove the keys of *discard*."""
-        state = self.group.state
-        state.refusals[name] = message
-        _ = state.origins.pop(name, None)
+        state = self.state
+        self._refuse_name(name, message)
         for key in discard:
             if key in self.builtin:
                 continue
@@ -333,19 +605,6 @@ class _ClassLoad[Key: Hashable, Base]:
         """The key of *name* when an earlier module left it provisional."""
         return frozenset(k for k in self.provisional if self.group.spell(k) == name)
 
-    @staticmethod
-    def _refusal(found: EntryPoint, reason: str) -> str:
-        return f"{InstalledOrigin.from_entry_point(found).describe()} {reason}."
-
-    def _twice(self, name: str, found: tuple[EntryPoint, ...]) -> str:
-        origins = " and ".join(
-            InstalledOrigin.from_entry_point(each).describe() for each in found
-        )
-        return (
-            f"The {self.group.noun} {name!r} is declared twice in the group "
-            f"{self.group.group!r}, by {origins}. Neither is registered."
-        )
-
     def _declared_class(self, name: str, registered: type[object]) -> bool:
         """Does the entry point named *name* name *registered*?"""
         return any(
@@ -354,12 +613,32 @@ class _ClassLoad[Key: Hashable, Base]:
             for each in self.declared.get(name, ())
         )
 
+    def _settle(self, origin: InstalledOrigin, keys: Iterable[Key]) -> None:
+        """Keep provisional or refuse each of *keys*, which *origin*'s import added."""
+        group = self.group
+        for key in sorted(keys, key=str):
+            registered = group.registry[key]
+            spelled = group.spell(key)
+            if spelled in self.undecided and self._declared_class(spelled, registered):
+                self.provisional.add(key)
+                continue
+            message = (
+                f"{origin.describe()} registered the {group.noun} {spelled!r}, which "
+                f"no entry point of the group {group.group!r} names. "
+                "It is not registered."
+            )
+            if spelled not in self.undecided:
+                message = self.state.refusals.get(spelled, message)
+            self.refuse(spelled, message, frozenset({key}))
+
+    @override
     def _load(self, name: str, found: EntryPoint) -> None:
         group = self.group
         origin = InstalledOrigin.from_entry_point(found)
         before = frozenset(group.registry)
         try:
-            cls = load_entry_point(found, group.base, subclass=True)
+            with _importing(origin):
+                cls = load_entry_point(found, group.base, subclass=True)
         except EntryPointRefused as error:
             added = frozenset(group.registry) - before
             self.refuse(name, str(error), added | self._own_keys(name))
@@ -385,20 +664,7 @@ class _ClassLoad[Key: Hashable, Base]:
         _ = group.state.refusals.pop(name, None)
         self.provisional -= {k for k in self.provisional if group.spell(k) == name}
         own = group.key_of(name)
-        for key in sorted(added - {own}, key=str):
-            registered = group.registry[key]
-            spelled = group.spell(key)
-            if spelled in self.undecided and self._declared_class(spelled, registered):
-                self.provisional.add(key)
-                continue
-            message = (
-                f"{origin.describe()} registered the {group.noun} {spelled!r}, which "
-                f"no entry point of the group {group.group!r} names. "
-                "It is not registered."
-            )
-            if spelled not in self.undecided:
-                message = group.state.refusals.get(spelled, message)
-            self.refuse(spelled, message, frozenset({key}))
+        self._settle(origin, [key for key in added if key != own])
 
     def _problem(
         self,
@@ -444,3 +710,16 @@ def load_installed_classes[Key: Hashable, Base](group: ClassGroup[Key, Base]) ->
     module is cached.
     """
     _ClassLoad(group).run()
+
+
+def load_installed_instances[Base](group: InstanceGroup[Base]) -> None:
+    """Load every entry point of *group* in the order of its name.
+
+    The entry point's object is an instance of ``group.base``. The entry point is
+    refused, with its message recorded under its name, on the terms of
+    :func:`load_installed_classes` for its name and its load, and when
+    ``group.object_problem`` objects to the object or its registration raises.
+    ``group.requires`` names an entry point to decide first. A name that a plugin
+    module registers beside the entry points is kept.
+    """
+    _InstanceLoad(group).run()

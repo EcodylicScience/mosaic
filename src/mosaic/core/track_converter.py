@@ -54,13 +54,20 @@ from mosaic.core.params import (
     Params,
 )
 from mosaic.core.root_lookup import RootLookup
-from mosaic.core.schema import TRACK_SCHEMAS
+from mosaic.core.schema import (
+    ensure_track_schemas_registered,
+    get_track_schema,
+    refused_track_schemas,
+    registered_track_schemas,
+    registers_from_schema_module,
+)
 from mosaic.entry_points import (
     NAMESPACED_NAME,
     ClassGroup,
     InstalledOrigin,
     InstalledState,
     builtin_classes,
+    carry_registration,
     load_installed_classes,
     qualified_name,
 )
@@ -504,20 +511,26 @@ def register_track_converter[C: type[TrackConverter[Any]]](cls: C) -> C:
             ``output_schema`` or one that is not a registered track schema, or
             when another class holds the format, naming both.
     """
+    carried = registers_from_schema_module(cls)
+    if carried:
+        # So that a built-in's format is refused as it is from any other module.
+        _ = import_module("mosaic.core.track_library")
     src_format = getattr(cls, "src_format", "")
     if not src_format:
         raise ValueError(f"{cls.__name__} must declare a non-empty src_format")
     output_schema = getattr(cls, "output_schema", "")
-    if output_schema not in TRACK_SCHEMAS:
+    if not output_schema or get_track_schema(output_schema) is None:
         declared = (
             f"names the unregistered schema {output_schema!r}"
             if output_schema
             else "declares none"
         )
-        known = ", ".join(sorted(TRACK_SCHEMAS))
+        known = ", ".join(sorted(registered_track_schemas()))
+        refusal = refused_track_schemas().get(output_schema) if output_schema else None
         raise ValueError(
             f"{cls.__name__} {declared} as its output_schema. Declare one of "
             f"the registered track schemas: {known}."
+            + (f" {refusal}" if refusal else "")
         )
     registered = TRACK_CONVERTERS.get(src_format)
     if registered is not None and qualified_name(registered) != qualified_name(cls):
@@ -527,6 +540,8 @@ def register_track_converter[C: type[TrackConverter[Any]]](cls: C) -> C:
             "take it. Give the converter a src_format of its own."
         )
     TRACK_CONVERTERS[src_format] = cls
+    if carried and registered is None:
+        carry_registration(TRACK_CONVERTERS, src_format)
     return cls
 
 
@@ -593,6 +608,11 @@ def ensure_track_converters_registered() -> None:
     for one, so an installed package that fails does not take the built-ins down
     with it.
 
+    The schemas that installed packages declare load before the converters, so
+    that a converter may name one. A call made while they load, from a schema's
+    module, returns after the built-ins and leaves the load of the converters to
+    a later call.
+
     A lock serializes the load, so threads that share the registry, which is every
     worker of thread mode, wait for it and find every installed converter. A
     process worker has a registry of its own and loads on its own first call. A
@@ -606,6 +626,9 @@ def ensure_track_converters_registered() -> None:
     "no such format" for a format that is registered.
     """
     _ = import_module("mosaic.core.track_library")
+    if not ensure_track_schemas_registered():
+        # A schema's module is looking up a converter as it is imported.
+        return
     INSTALLED_STATE.load_once(_load_installed_converters)
 
 

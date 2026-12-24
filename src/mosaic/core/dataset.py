@@ -96,9 +96,9 @@ from .media.uniformity import UniformityVerdict, camera_uniformity
 from .root_lookup import RootLookup
 from .schema import (
     TrackSchemaError,
-    TRACK_SCHEMAS,
     TrackSchema,
     ensure_track_schema,
+    registered_track_schemas,
     schema_space,
 )
 from .stored_paths import (
@@ -13906,7 +13906,7 @@ class Dataset:
 
     def list_schemas(self) -> Dict[str, TrackSchema]:
         """Return registered track schemas."""
-        return dict(TRACK_SCHEMAS)
+        return registered_track_schemas()
 
     # ----------------------------
     # Bulk convert

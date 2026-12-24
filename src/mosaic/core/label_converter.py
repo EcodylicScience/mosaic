@@ -57,12 +57,17 @@ from mosaic.core.timebase import (
     first_frames_at_or_after,
     last_frames_at_or_before,
 )
+from mosaic.core.schema import (
+    ensure_track_schemas_registered,
+    registers_from_schema_module,
+)
 from mosaic.entry_points import (
     NAMESPACED_NAME,
     ClassGroup,
     InstalledOrigin,
     InstalledState,
     builtin_classes,
+    carry_registration,
     load_installed_classes,
     qualified_name,
 )
@@ -524,6 +529,10 @@ def register_label_converter[C: type[LabelConverter[Any]]](cls: C) -> C:
         ValueError: when *cls* declares no ``src_format`` or ``label_kind``, or
             when another class holds the pair, naming both.
     """
+    carried = registers_from_schema_module(cls)
+    if carried:
+        # So that a built-in's pair is refused as it is from any other module.
+        _ = import_module("mosaic.behavior.label_library")
     src_format = getattr(cls, "src_format", "")
     label_kind = getattr(cls, "label_kind", "")
     if not src_format or not label_kind:
@@ -539,6 +548,8 @@ def register_label_converter[C: type[LabelConverter[Any]]](cls: C) -> C:
             "it. Give the converter a src_format or a label_kind of its own."
         )
     LABEL_CONVERTERS[(src_format, label_kind)] = cls
+    if carried and registered is None:
+        carry_registration(LABEL_CONVERTERS, (src_format, label_kind))
     return cls
 
 
@@ -570,6 +581,9 @@ def ensure_label_converters_registered() -> None:
     uses to reach the feature registry.
     """
     _ = import_module("mosaic.behavior.label_library")
+    if not ensure_track_schemas_registered():
+        # A schema's module is looking up a converter as it is imported.
+        return
     INSTALLED_STATE.load_once(_load_installed_converters)
 
 

@@ -1924,14 +1924,15 @@ def fill_builtin_registries() -> None:
     import importlib
 
     from mosaic.core.label_converter import ensure_label_converters_registered
+    from mosaic.core.schema import ensure_track_schemas_registered
     from mosaic.core.track_converter import ensure_track_converters_registered
     from mosaic.tracking import register_ops
 
     _ = importlib.import_module("mosaic.behavior.feature_library")
     register_ops()
+    _ = ensure_track_schemas_registered()
     ensure_label_converters_registered()
     ensure_track_converters_registered()
-    _ = importlib.import_module("mosaic.core.schema")
 
 
 type RegistryName = Literal[
@@ -1948,7 +1949,7 @@ def registry_snapshot() -> RegistrySnapshot:
     from mosaic.behavior.feature_library import FEATURES
     from mosaic.core.label_converter import LABEL_CONVERTERS, label_converter_name
     from mosaic.core.pipeline.ops import OPS
-    from mosaic.core.schema import TRACK_SCHEMAS
+    from mosaic.core.schema import registered_track_schemas
     from mosaic.core.track_converter import TRACK_CONVERTERS
 
     return {
@@ -1959,5 +1960,5 @@ def registry_snapshot() -> RegistrySnapshot:
             label_converter_name(source_format, label_kind)
             for source_format, label_kind in LABEL_CONVERTERS
         ),
-        "TRACK_SCHEMAS": frozenset(TRACK_SCHEMAS),
+        "TRACK_SCHEMAS": frozenset(registered_track_schemas()),
     }

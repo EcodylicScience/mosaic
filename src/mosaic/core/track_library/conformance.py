@@ -47,7 +47,11 @@ from typing import Any, Final
 
 import pandas as pd
 
-from mosaic.core.schema import TRACK_SCHEMAS, ensure_track_schema, keypoint_families
+from mosaic.core.schema import (
+    ensure_track_schema,
+    get_track_schema,
+    keypoint_families,
+)
 from mosaic.core.track_converter import (
     TRACK_CONVERTERS,
     EntryHints,
@@ -114,7 +118,7 @@ def converter_problems(
             f"{name} does not declare output_schema, which has no default, so "
             "registration refuses the class."
         )
-    elif output_schema not in TRACK_SCHEMAS:
+    elif get_track_schema(output_schema) is None:
         problems.append(
             f"{name} names the unregistered schema {output_schema!r} as its "
             "output_schema, so registration refuses the class."
@@ -208,7 +212,7 @@ def _sample_problems(
     """Convert *sample* and return what is wrong with the table."""
     name = cls.__name__
     output_schema = getattr(cls, "output_schema", None)
-    if output_schema not in TRACK_SCHEMAS:
+    if not output_schema or get_track_schema(output_schema) is None:
         return []
     try:
         table = cls().convert(sample, params or cls.Params(), EntryHints())
