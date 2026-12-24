@@ -397,6 +397,14 @@ importing `mosaic.tracking` registers none.
   (`TrackingRoot.output_schema` for a tracker). Neither has a default: registering a
   converter that declares no schema, or one outside `TRACK_SCHEMAS`, raises, and a
   `TrackingRoot` requires the field. Bump `version` to change a declared schema.
+- Installed schemas load from `mosaic.track_schemas` (`ensure_track_schemas_registered`,
+  `core/schema.py`), before both converter loads and before the first lookup of a name
+  that is not registered. A schema's module may add converters, which the load of
+  their own group decides. `register_track_schema` refuses a different definition under
+  a name that another module registered. Look a schema up with `get_track_schema`, and
+  read a row's record with `recorded_schema` alone
+  (`tests/core/track_library/test_installed_track_schemas.py`,
+  `tests/core/pipeline/test_tracks_schema_readers.py`).
 - A converter writes its schema's space, with `X`/`Y` at the body center: pixels for a
   tracker or a source recorded in them, meters in the world frame for a 3D one, which
   also writes `Z` and records the transform it applied in its params

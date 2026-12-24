@@ -89,6 +89,10 @@ work in before you start. This skill lists what a change must also touch.
 - Declare `output_schema` and its family's `space`: `src/mosaic/core/AGENTS.md`, "Track
   converters and schemas".
 
+A track schema that a package ships is declared in `mosaic.track_schemas` under its
+`<namespace>__<name>`, and a built-in one in `core/schema.py`
+(`src/mosaic/core/AGENTS.md`, "Track converters and schemas").
+
 ## Label converter (`register_label_converter`)
 
 - Add the call to `behavior/label_library/__init__.py` (`src/mosaic/behavior/AGENTS.md`,

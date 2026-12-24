@@ -470,6 +470,12 @@ than that without asking the user.
 
 The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
 
+- A package can declare its own track schema. A table's `std_format` then names it, and
+  `std_format_base` and `std_format_space` record what it builds on, so a machine
+  without the package still reads it. When a step refuses a table of an unknown schema,
+  or warns that nothing checks its unit, ask the user to install the package that
+  declares the schema (entry point group `mosaic.track_schemas`), or to convert the
+  table again with `--overwrite`.
 - A spatial column is in the space of the table's schema, and `X`/`Y` are the **body
   center**, for every tracker. A tracker, and a 2D converter whose source records pixels,
   writes **video pixels**. For centimeters, record the scale with

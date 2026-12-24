@@ -63,7 +63,8 @@ behind all three.
 Set it on the class, as `mosaic_v1` for a table in video pixels. It has no default:
 `register_track_converter` raises a `ValueError` naming the class when the class
 declares none, or declares a name that is not a registered track schema. If you
-define your own schema, register it before the converter.
+define your own schema, register it before the converter, or
+[ship it in your package](#shipping-a-track-schema).
 
 ## Declare `carries_tracklets`
 
@@ -249,6 +250,40 @@ format by name. A cell run again replaces its class, because a class of the
 same module and name takes over the registered one. A class of another module
 or name cannot take a format that is registered: give it a `src_format` of its
 own.
+
+### Shipping a track schema
+
+A package that declares its own schema names it in the entry point group
+`mosaic.track_schemas`, so every process that has the package knows it:
+
+```toml
+[project.entry-points."mosaic.track_schemas"]
+acme__fish_v1 = "acme_tracks.schemas:FISH"
+```
+
+The entry point's name is the schema's `name`, and its object is a
+`TrackSchema`. The name follows the rule of a format: a namespace and a name
+joined by two underscores. A schema that `extends` a built-in one, such as
+`mosaic_v1`, inherits its columns, its space and its pose axes, and its tables
+read as tables of that family. A schema that extends nothing states its `space`.
+mosaic refuses an entry point whose schema has no space, one whose name two entry
+points declare or one that fails to load, and the built-ins keep working.
+
+A converter names the schema as its `output_schema`. When the schema's own
+module also holds the converter class, either call `register_track_schema(FISH)`
+above a class that `@register_track_converter` decorates, because the entry
+point registers the object only after the module has loaded, or leave the class
+undecorated and declare it in `mosaic.track_converters`. A module may also
+register its schema itself and declare no entry point, but then only a process
+that imports the module knows the schema.
+
+A table keeps the name of its schema, and the tracks index records beside it the
+built-in schema that it builds on (`std_format_base`) and its space
+(`std_format_space`). A machine without your package reads its tables by that
+record ([The schema families](../../concepts/tracks.md#the-schema-families)). A
+released schema must therefore keep what it extends and its space: changing
+either makes the stored tables refuse the installed schema, so give the changed
+schema a new name.
 
 **In the tree**, add the module to [`core/track_library/`][library] and make
 two edits to its `__init__.py`: `from . import myformat`, **and** `"myformat"`

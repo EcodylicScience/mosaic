@@ -240,6 +240,21 @@ tracker that produced it, and recorded in the tracks index.
 | `mosaic_world_v1` | meters | body center, with `Z` | 3D tracks in a right-handed world frame, +Z up, no `camera`. Its own family |
 | `trex_v1` | centimeters | head | Legacy. Registered so archived datasets keep resolving |
 
+An installed package can declare further schemas
+([Shipping a track schema](../guides/tracking/write-a-converter.md#shipping-a-track-schema)).
+The tracks index records beside each table's schema the built-in schema that it
+builds on (`std_format_base`) and its space (`std_format_space`). On a machine
+without the package, the table is read by that record: it runs beside tables of
+the built-in schema, a feature refuses it by its space, and `resample-tracks`,
+`assign-arenas` and `assign-identities` accept it. A schema that extends nothing
+records its space alone, so those ops refuse it without the package. If the
+installed schema differs from the record, the table is refused.
+
+A row written before the record holds neither cell, and so does a table of a
+schema that was not installed when an older mosaic wrote it. Such a table is its
+own family, and a feature that does not accept every space warns. Converting it
+again with `--overwrite`, with the package installed, fills the record.
+
 The validator never rejects a column merely for being unknown, so additive columns
 stay back-compatible. Only the named forbidden set is refused.
 
