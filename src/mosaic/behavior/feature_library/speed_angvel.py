@@ -176,10 +176,9 @@ class SpeedAngvel:
       - speed_smooth: Savitzky-Golay smoothed speed (polyorder=1), only present
         when smooth_window is set in Params. Each run of rows that have a
         speed is smoothed alone, and a row without one has none here either.
-        The window counts rows, so on a
-        table whose ``time`` steps are uneven it spans uneven seconds and the
-        run warns, naming the largest step. ``step_size`` is a row lag and warns
-        the same way.
+        The window counts rows, so on a table whose ``time`` steps are uneven it
+        spans uneven seconds and the run warns, naming the largest step.
+        ``step_size`` is a row lag and warns the same way.
 
     Turning:
       ``angvel`` and ``angvel_step`` are computed from ``ANGLE``, the body angle
@@ -327,10 +326,10 @@ class SpeedAngvel:
         at the ends of a run of speeds, which a gap, a series start or a
         sequence's end makes: there the filter fits the run's first or last
         window, so a row reads up to ``smooth_window - 1`` rows of speed on one
-        side, and each speed reads one row further back. The reach counts rows, which are consecutive frames on a table that drops
-        none. On one that does, the rows span uneven seconds. A series start
-        only removes values, so ``segment_col`` and ``max_step_s`` do not
-        lengthen the reach.
+        side, and each speed reads one row further back. The reach counts rows,
+        which are consecutive frames on a table that drops none. On one that
+        does, the rows span uneven seconds. A series start only removes values,
+        so ``segment_col`` and ``max_step_s`` do not lengthen the reach.
         """
         reach = params.step_size or 1
         if params.smooth_window is not None:

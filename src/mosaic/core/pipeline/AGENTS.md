@@ -1314,6 +1314,13 @@ are in `graph/AGENTS.md`.
   digest covers the tag values, and replaying it gives an address no run mints. It is
   `identity_shift_recompute`, stays where it is, and blocks the runs that read it
   (`tests/core/pipeline/test_reconcile.py`).
+- A params class whose runs compute other values than before, without a `version` bump,
+  adds a key to `identity_dump` for the affected settings alone and names it in
+  `Params.value_terms` (`core/params.py`). `mosaic reconcile` recomputes the recorded
+  identifier with those keys left out (`compute_run_id(without_value_terms=True)`). A
+  run that this matches holds the earlier values: it is `identity_shift_recompute` and
+  is not moved. A key that is missing from `value_terms` lets reconcile move such a run
+  to the new id with its old values (`tests/core/pipeline/test_reconcile.py`).
 - `consumed_media_composition` on tracks rows, media variant rows and tracker run rows
   is compared through `compositions_disagree` (`composition.py`). There a blank side is
   unknown and not drift (`tests/core/pipeline/test_tracks_media_drift.py`).
