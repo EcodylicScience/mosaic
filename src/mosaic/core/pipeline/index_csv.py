@@ -3,7 +3,8 @@ from __future__ import annotations
 import dataclasses
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Generic, TypeVar
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Final, Generic, TypeVar
 
 import pandas as pd
 
@@ -43,6 +44,8 @@ if TYPE_CHECKING:
     from ..dataset import Dataset
 
 RowT = TypeVar("RowT", bound="SchemaRowBase")
+
+_NO_CELLS: Final[Mapping[str, str]] = MappingProxyType({})
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -718,6 +721,7 @@ class IndexCSV(Generic[RowT]):
         path_rewrite: Callable[[str], str] | None = None,
         path_columns: Sequence[str] = ("abs_path",),
         sidecars: Sequence[IndexMutation] = (),
+        cells: Mapping[str, str] = _NO_CELLS,
         dry_run: bool = False,
     ) -> int:
         """Restamp every row of *old_run_id* to *new_run_id*, preserving all else.
@@ -746,28 +750,43 @@ class IndexCSV(Generic[RowT]):
         so a tracked index commits one generation that names the new file and the
         restamped rows, and the old address's file is not waited on. With records
         the call also writes them when the index is absent or no row matches.
+
+        *cells* are column names and the new cell of each, set on the restamped rows
+        in the same write, for a fact that moves with the identity. As in
+        :meth:`update_cells`, the frame is then brought to the current schema first
+        when this index has an ``adopt`` hook, so a column added since the file was
+        written is a blank cell to fill. Without *cells* the header stays as it is.
+
+        Raises:
+            ValueError: A name in *cells* is not a column of the index. Nothing is
+                written.
         """
         self._assert_run_index()
         if not self.path.exists() and not sidecars:
             return 0
 
-        def build(base: pd.DataFrame) -> IndexBuild[int]:
-            df = self.family.typed(base)
-            if df.empty:
-                return IndexBuild(None, 0, mutations=sidecars)
-            mask = df["run_id"] == old_run_id
-            matched = int(mask.sum())
-            if matched == 0:
-                return IndexBuild(None, 0, mutations=sidecars)
-            df.loc[mask, "run_id"] = new_run_id
+        # An append adopts the current columns. A restamp does so only to hold the
+        # cells that it sets.
+        family = self.family if cells else dataclasses.replace(self.family, adopt=None)
+
+        def restamp(df: pd.DataFrame, in_run: "pd.Series[bool]") -> int:
+            df.loc[in_run, "run_id"] = new_run_id
             if path_rewrite is not None:
                 for column in path_columns:
                     if column in df.columns:
-                        df.loc[mask, column] = [
+                        df.loc[in_run, column] = [
                             path_rewrite(text_cell(cell))
-                            for cell in df.loc[mask, column]
+                            for cell in df.loc[in_run, column]
                         ]
-            return IndexBuild(df, matched, mutations=sidecars)
+            for column, cell in cells.items():
+                df.loc[in_run, column] = cell
+            return int(in_run.sum())
+
+        def build(base: pd.DataFrame) -> IndexBuild[int]:
+            applied = rewrite_run_cells(
+                family, base, old_run_id, set(cells), restamp, label=str(self.path)
+            )
+            return IndexBuild(applied.frame, applied.value, mutations=sidecars)
 
         return write_index_file(self.path, build, dry_run=dry_run)
 

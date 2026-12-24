@@ -23,10 +23,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from mosaic.core.entry import CameraEntry, Entry
-from mosaic.core.helpers import is_nameless_entry
-from mosaic.core.pipeline.arena_index import media_cameras
+from mosaic.core.pipeline.entry_cameras import indexed_cameras
 from mosaic.core.pipeline.index_csv import index_records
-from mosaic.core.pipeline.tracking_roots import TRACKING_ROOTS
+from mosaic.core.pipeline.tracking_roots import reads_media
 from mosaic.core.pipeline.tracks_identity import recipe_without_camera
 from mosaic.core.pipeline.tracks_index import (
     TracksCameras,
@@ -157,23 +156,12 @@ def camera_summaries(
 
 
 def _multi_camera_entries(ds: Dataset) -> dict[Entry, set[str]]:
-    """Return the cameras of each named entry that the media index lists twice or more.
-
-    Empty for a dataset that declares no media root.
-    """
-    if not ds.has_root(ds.resolve_media_root()):
-        return {}
+    """Return the cameras of each named entry that the media index lists twice or more."""
     return {
-        entry: cameras
-        for entry, cameras in media_cameras(ds).items()
-        if len(cameras) > 1 and not is_nameless_entry(*entry)
+        entry: set(cameras)
+        for entry, cameras in indexed_cameras(ds).items()
+        if len(cameras) > 1
     }
-
-
-def _tracks_entries(producer: str) -> bool:
-    """Whether *producer* is a tracker or an ``infer-*`` op, which reads media."""
-    root = TRACKING_ROOTS.get(producer)
-    return root is not None and root.reads != "none"
 
 
 def _tracked_rows(
@@ -188,7 +176,7 @@ def _tracked_rows(
         _TrackedRow(record["run_id"], entry, cameras.of(record))
         for record in index_records(frame)
         if (entry := (record["group"], record["sequence"])) in entries
-        and _tracks_entries(record["producer"])
+        and reads_media(record["producer"])
     ]
 
 

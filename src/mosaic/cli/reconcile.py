@@ -40,7 +40,8 @@ def reconcile_command(
         list[str] | None,
         typer.Option(
             "--only",
-            help="Restrict to one artifact kind (repeatable), e.g. --only features.",
+            help="Restrict to one artifact kind (repeatable), e.g. --only features. "
+            "Naming tracks brings tracking, the working roots of the tracks' runs.",
         ),
     ] = None,
     stop_on_error: Annotated[
@@ -65,6 +66,13 @@ def reconcile_command(
     recomputed by an ordinary run. Reconcile removes no run directory and no output
     file.
 
+    A tracker or inference variant that names no camera and was read from one camera
+    of entries that have several is moved to the id that a run naming that camera has.
+    Its working root, its run rows and the features over it move with it. A variant
+    that no single camera explains is reported identity_shift_recompute with the
+    reason and keeps its address, so the features over it stay current. Track its
+    multi-camera entries again per camera with --set camera=<camera>.
+
     Idempotent and resumable: it reads the ``.identity_scheme`` marker each run was
     minted under, so a re-run over an already-migrated dataset reports every
     re-addressed run ``ok``. A run left for recompute is reported by every later pass
@@ -72,7 +80,9 @@ def reconcile_command(
     default; ``--apply`` writes.
     """
     from mosaic.core.pipeline.reconcile import known_keys
+    from mosaic.tracking import register_ops
 
+    register_ops()
     only_keys = tuple(only or ())
     valid = set(known_keys())
     unknown = [key for key in only_keys if key not in valid]

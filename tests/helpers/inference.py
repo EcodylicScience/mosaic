@@ -16,13 +16,13 @@ rows of a list of images, in the runner's layout, at the request's rows path.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import pandas as pd
 import pytest
-from mosaic_media import probe_media
+from mosaic_media import MediaFacts, probe_media
 
 from mosaic.tracking.external.runner.ultralytics_protocol import (
     InferPointsRequest,
@@ -33,6 +33,10 @@ from mosaic.tracking.external.runner.ultralytics_protocol import (
     ProbeResponse,
 )
 from mosaic.tracking.frame_predictions.adapter import ToolProbe
+from mosaic.tracking.pose_training.localizer_inference import (
+    LocalizerDetection,
+    LocalizerFrame,
+)
 from mosaic.tracking.pose_training.ultralytics_infer import InferenceOutcome
 
 from tests.helpers.ultralytics import (
@@ -230,6 +234,41 @@ def install_fake_point_inference(
     _ = install_fake_point_probe(monkeypatch, fake.probed)
     monkeypatch.setattr(infer_run, "run_point_inference_tool", fake.run)
     return fake
+
+
+def install_fake_localizer(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Path, ...]]:
+    """Stand in for the localizer: one detection per frame of what it reads.
+
+    The localizer runs in this process, so the fake replaces its inference function.
+    It counts the frames from the facts that it is handed and decodes nothing.
+
+    Returns:
+        The videos of each call, in order.
+    """
+    import mosaic.tracking.pose_training.localizer_inference as localizer
+
+    handed: list[tuple[Path, ...]] = []
+
+    def run(
+        _model_path: str,
+        video_paths: Sequence[Path],
+        *,
+        facts: Sequence[MediaFacts] | None = None,
+        **_kwargs: object,
+    ) -> list[LocalizerFrame]:
+        handed.append(tuple(video_paths))
+        assert facts is not None
+        frames = sum(clip.frame_count for clip in facts)
+        detection: LocalizerDetection = {
+            "x": 1.0,
+            "y": 4.0,
+            "confidence": 0.9,
+            "class_id": 0,
+        }
+        return [LocalizerFrame(frame, (detection,)) for frame in range(frames)]
+
+    monkeypatch.setattr(localizer, "run_localizer_inference", run)
+    return handed
 
 
 def pose_image_rows(request: PredictImagesRequest) -> pd.DataFrame:

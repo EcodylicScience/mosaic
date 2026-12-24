@@ -120,6 +120,10 @@ from mosaic.tracking.frame_predictions.read import (
     read_score_summary,
 )
 from tests.helpers import (
+    MediaClip,
+    PreCameraEntry,
+    write_media_index,
+    write_pre_camera_variant,
     Appending,
     Killed,
     RecordingView,
@@ -1307,6 +1311,42 @@ def test_planning_the_prerequisites_of_media_writes_nothing(
 
     assert [run.kind for run in plan.runs] == ["export-joined"]
     assert_tree_unchanged(with_media.root, before)
+
+
+def test_a_reconcile_dry_run_of_a_camera_move_writes_nothing(tmp_path: Path) -> None:
+    """A variant to move to its camera is listed, and nothing records the move."""
+    dataset = make_dataset(tmp_path / "ds")
+    write_media_index(
+        dataset,
+        [
+            MediaClip(
+                sequence="s",
+                camera=camera,
+                filename=f"{camera}.mp4",
+                video_uuid=camera,
+            )
+            for camera in ("left", "right")
+        ],
+    )
+    video = dataset.get_root("media_raw") / "left.mp4"
+    _ = write_pre_camera_variant(dataset, "trex", [PreCameraEntry("s", video=video)])
+    _strip_to_content(dataset.base_dir)
+    before = tree_snapshot(dataset.base_dir)
+
+    result = invoke_ok(
+        ["reconcile", "--manifest", str(dataset.manifest_path), "--json"]
+    )
+
+    report = json.loads(result.stdout)
+    assert report["errors"] == []
+    assert [
+        (finding["key"], finding["verdict"], finding["action"])
+        for finding in report["findings"]
+    ] == [
+        ("tracks", "identity_shift_relocatable", "none"),
+        ("tracking", "identity_shift_relocatable", "none"),
+    ]
+    assert_tree_unchanged(dataset.base_dir, before)
 
 
 @pytest.mark.parametrize("verb", CLI_READS_OF_NOTHING)

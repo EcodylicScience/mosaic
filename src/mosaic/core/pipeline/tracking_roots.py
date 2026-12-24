@@ -50,6 +50,7 @@ __all__ = [
     "TrackingPhase",
     "TrackingRoot",
     "is_under_tracking_root",
+    "reads_media",
     "tracking_output_schema",
     "tracking_root",
     "tracking_root_default",
@@ -773,6 +774,21 @@ def tracking_output_schema(key: str) -> str:
     declared for them, and record that guess on every row.
     """
     return tracking_root(key).output_schema
+
+
+def reads_media(producer: str) -> bool:
+    """Whether *producer* is a tracker or an ``infer-*`` op, which reads media.
+
+    A conversion reads media too, but its root holds a tool's intermediate and
+    produces no tracks, so it does not count. Neither does a producer without a
+    root, such as a track converter.
+    """
+    root = TRACKING_ROOTS.get(producer)
+    return (
+        root is not None
+        and root.reads != "none"
+        and root.retention in ("tracker", "inference")
+    )
 
 
 def is_under_tracking_root(parts: tuple[str, ...]) -> bool:

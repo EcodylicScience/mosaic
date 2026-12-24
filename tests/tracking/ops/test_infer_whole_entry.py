@@ -19,7 +19,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import pytest
-from mosaic_media import MediaFacts, probe_media
+from mosaic_media import probe_media
 
 from mosaic.core.dataset import Dataset
 from mosaic.core.media.video_io import read_entry_frames
@@ -37,13 +37,10 @@ from mosaic.core.scope import Scope
 from mosaic.tracking.common.scope import JoinedSourceMismatchError, build_work_items
 from mosaic.tracking.common.tool_input import StoreExportMissingError
 from mosaic.tracking.ops.infer import infer_run_root
-from mosaic.tracking.pose_training.localizer_inference import (
-    LocalizerDetection,
-    LocalizerFrame,
-)
 from tests.helpers import (
     MakeStore,
     MediaClip,
+    install_fake_localizer,
     install_fake_point_inference,
     install_fake_pose_inference,
     make_dataset,
@@ -186,7 +183,7 @@ def test_stores_at_two_rates_are_refused_before_a_model_loads(
         _ = point_at_a_store(
             ds, "sess", ds.get_root("media_raw") / f"{name}.store", video_order=order
         )
-    localizer = _install_fake_localizer(monkeypatch)
+    localizer = install_fake_localizer(monkeypatch)
     runner = install_fake_pose_inference(monkeypatch, pose_per_frame)
 
     with pytest.raises(JoinedSourceMismatchError) as refused:
@@ -261,7 +258,7 @@ class TestEntriesWithNoFileBuilt:
             ds,
             [*_two_clips("a", rates=_TWO_RATES), *_two_clips("b", rates=_TWO_RATES)],
         )
-        handed = _install_fake_localizer(monkeypatch)
+        handed = install_fake_localizer(monkeypatch)
 
         with pytest.raises(JoinedExportMissingError) as refused:
             _ = run_op(ds, "infer-localizer", {"model": str(model)})
@@ -306,7 +303,7 @@ class TestEntriesWithNoFileBuilt:
         uid = joined_source_uid(ds.resolve_media("", "b").facts)
         for recipe in sorted(current_joined_recipes()):
             _ = (root / f"{uid}.{recipe}.joined.mp4").write_bytes(b"join")
-        handed = _install_fake_localizer(monkeypatch)
+        handed = install_fake_localizer(monkeypatch)
 
         with pytest.raises(JoinedExportMissingError) as refused:
             _ = run_op(ds, "infer-localizer", {"model": str(model)})
@@ -336,37 +333,6 @@ class TestEntriesWithNoFileBuilt:
         assert fake.videos == [] and fake.probed == []
 
 
-type Handed = list[tuple[Path, ...]]
-
-
-def _install_fake_localizer(monkeypatch: pytest.MonkeyPatch) -> Handed:
-    """Stand in for the localizer: one detection per frame of what it reads."""
-    import mosaic.tracking.pose_training.localizer_inference as localizer
-
-    handed: Handed = []
-
-    def run(
-        _model_path: str,
-        video_paths: Sequence[Path],
-        *,
-        facts: Sequence[MediaFacts] | None = None,
-        **_kwargs: object,
-    ) -> list[LocalizerFrame]:
-        handed.append(tuple(video_paths))
-        assert facts is not None
-        frames = sum(clip.frame_count for clip in facts)
-        detection: LocalizerDetection = {
-            "x": 1.0,
-            "y": 4.0,
-            "confidence": 0.9,
-            "class_id": 0,
-        }
-        return [LocalizerFrame(frame, (detection,)) for frame in range(frames)]
-
-    monkeypatch.setattr(localizer, "run_localizer_inference", run)
-    return handed
-
-
 class TestTheLocalizer:
     def test_it_reads_clips_of_one_rate_without_a_join(
         self,
@@ -376,7 +342,7 @@ class TestTheLocalizer:
         requires_ffmpeg: None,
     ) -> None:
         ds, clips = _dataset(tmp_path, [30.0, 30.0])
-        handed = _install_fake_localizer(monkeypatch)
+        handed = install_fake_localizer(monkeypatch)
 
         _ = _infer(ds, "infer-localizer", model)
 
@@ -394,7 +360,7 @@ class TestTheLocalizer:
         # Thirty frames, because over ten the two rates drift apart by less
         # than the half frame that the reader tolerates.
         ds, _clips = _dataset(tmp_path, [30.0, 31.0], frames=30)
-        handed = _install_fake_localizer(monkeypatch)
+        handed = install_fake_localizer(monkeypatch)
         with pytest.raises(JoinedExportMissingError, match="--kind export-joined"):
             _ = _infer(ds, "infer-localizer", model)
 
@@ -417,7 +383,7 @@ class TestTheLocalizer:
         """A store passes the read gate, whose chunks are gated as they are read."""
         ds = store_dataset(tmp_path, make_media_dataset, make_imgstore, nframes=12)
         (store,) = ds.resolve_media("", "rec").paths
-        handed = _install_fake_localizer(monkeypatch)
+        handed = install_fake_localizer(monkeypatch)
 
         _ = run_op(
             ds,

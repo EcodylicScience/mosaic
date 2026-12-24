@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING, Protocol
 from mosaic_media import MediaProbeError
 
 from mosaic.core.helpers import is_nameless_entry, make_entry_key
+from mosaic.core.pipeline.arena_index import media_cameras
 from mosaic.core.pipeline.refusal import Refusal
 from mosaic.core.pipeline.run_commands import MANIFEST_PLACEHOLDER
 
@@ -60,6 +61,7 @@ __all__ = [
     "camera_read",
     "cameras_read",
     "entry_key_owners",
+    "indexed_cameras",
     "resolve_entry_media",
     "route_cameras_read",
     "shared_key_error",
@@ -262,6 +264,29 @@ def entry_key_owners(named: Iterable[tuple[Entry, str]]) -> dict[str, Entry]:
     for entry, key in sorted(named):
         _ = owners.setdefault(key, entry)
     return owners
+
+
+def indexed_cameras(ds: Dataset) -> dict[Entry, tuple[str, ...]]:
+    """Return each named entry's cameras, sorted, from one read of the media index.
+
+    The index is the dataset's own, so linked datasets add nothing. A nameless
+    entry is left out, since each of its cameras is an entry of its own under its
+    file's stem.
+
+    Args:
+        ds: The dataset. Never written to.
+
+    Returns:
+        The cameras of each entry. Empty without a media index, and for a dataset
+        that declares no media root.
+    """
+    if not ds.has_root(ds.resolve_media_root()):
+        return {}
+    return {
+        entry: tuple(sorted(cameras))
+        for entry, cameras in media_cameras(ds).items()
+        if not is_nameless_entry(*entry)
+    }
 
 
 def shared_key_error(entry: Entry, key: str, owner: Entry) -> FileNotFoundError:

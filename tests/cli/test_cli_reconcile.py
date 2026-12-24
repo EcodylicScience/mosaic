@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 from typer.testing import CliRunner
 
 from mosaic.cli import app
 from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline.job import job_context
+from tests.helpers import make_dataset, run_fresh
 
 runner = CliRunner()
 
@@ -74,3 +76,24 @@ def test_the_json_report_carries_no_forced_key(scenario_dataset: Dataset) -> Non
 
     assert result.exit_code == 0, result.stderr
     assert "forced" not in json.loads(result.stdout)
+
+
+def test_the_verb_registers_the_pass_over_the_working_roots(tmp_path: Path) -> None:
+    """In a fresh interpreter, where nothing else has imported a tracker."""
+    ds = make_dataset(tmp_path)
+    arguments = [
+        "reconcile",
+        "--only",
+        "tracking",
+        "--manifest",
+        str(ds.manifest_path),
+        "--json",
+    ]
+    code = (
+        "from typer.testing import CliRunner\n"
+        "from mosaic.cli import app\n"
+        f"result = CliRunner().invoke(app, {arguments!r})\n"
+        "print(result.exit_code)"
+    )
+
+    assert run_fresh(code) == "0"

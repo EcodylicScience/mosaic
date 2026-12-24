@@ -449,6 +449,13 @@ backed up first. A run that cannot be confirmed is reported and left, to be
 recomputed by an ordinary run. Reconcile removes no run directory and no output
 file.
 
+A tracker or inference variant that names no camera and was read from one camera
+of entries that have several is moved to the id that a run naming that camera has.
+Its working root, its run rows and the features over it move with it. A variant
+that no single camera explains is reported identity_shift_recompute with the
+reason and keeps its address, so the features over it stay current. Track its
+multi-camera entries again per camera with --set camera=<camera>.
+
 Idempotent and resumable: it reads the ``.identity_scheme`` marker each run was
 minted under, so a re-run over an already-migrated dataset reports every
 re-addressed run ``ok``. A run left for recompute is reported by every later pass
@@ -465,7 +472,7 @@ $ mosaic reconcile [OPTIONS]
 
 * `-m, --manifest <path>`: Path to the dataset manifest (dataset.yaml).  [required]
 * `--apply / --dry-run`: Perform the re-addresses and marker refreshes. Default is a dry-run report.  [default: dry-run]
-* `--only <str>`: Restrict to one artifact kind (repeatable), e.g. --only features.
+* `--only <str>`: Restrict to one artifact kind (repeatable), e.g. --only features. Naming tracks brings tracking, the working roots of the tracks' runs.
 * `--stop-on-error`: With --apply, stop at the first error before any later change, and name what was applied. A dry run still lists every error.
 * `--json`: Emit the result as JSON.
 * `--help`: Show this message and exit.

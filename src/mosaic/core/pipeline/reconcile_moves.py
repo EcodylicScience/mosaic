@@ -11,7 +11,12 @@ idempotent from the record alone, so :func:`resume_recorded_moves`, which each
 reconciler calls first, finishes a move that was cut off: the new root exists, the
 old one does not, and the rows may still name the old id. A record whose old root
 still exists and whose new root does not was cut off before the move, and the pass
-discards it and makes the move again.
+discards it and makes the move again. A tracks variant whose old directory holds
+no table has moved, whatever else the directory holds: a run refused every entry
+under the old id leaves only the variant's params there.
+
+A record stores the paths inside the dataset relative to its root, so a dataset
+opened at another place finishes the move.
 
 The records are ``<base_dir>/.mosaic/reconcile/moves/<kind>-<old id>-<hash>.json``,
 written atomically.
@@ -22,7 +27,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
@@ -35,6 +40,7 @@ from mosaic.core.pipeline.reconcile import (
     ReconcileState,
     ReconcileStopped,
 )
+from mosaic.core.pipeline.tracks_index import read_tracks_index
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
@@ -42,9 +48,15 @@ if TYPE_CHECKING:
 __all__ = [
     "MoveRecord",
     "delete_move_record",
+    "holds_table",
+    "mark_tracks_moved",
+    "move_record_path",
     "pending_moves",
+    "reads_before_move",
     "relocate_by_record",
+    "require_index",
     "resume_recorded_moves",
+    "variant_entries",
     "write_move_record",
 ]
 
@@ -62,7 +74,16 @@ class MoveRecord:
         new_root: The run directory after the move.
         variant_kind: The label kind of a labels variant, else empty.
         params_payload: The ``params.json`` the moved run is given, for a feature
-            run whose recorded upstream ids change, else ``None``.
+            run whose recorded upstream ids change. For a camera move of a tracks
+            variant or a working root, the run's params with ``camera`` added.
+            Else ``None``.
+        finished: Whether the steps of a ``tracking`` move are done. Such a record
+            stays until the runs over the old variant are relocated.
+        tracks_moved: Whether the tracks move that a ``tracking`` record follows
+            has been made. Such a record is not discarded when a variant of the
+            old id is written again.
+        source: The file the record was read from, ``None`` for one not yet
+            written. It is not part of the record.
     """
 
     key: ReconcileKey
@@ -73,6 +94,9 @@ class MoveRecord:
     new_root: str
     variant_kind: str = ""
     params_payload: dict[str, object] | None = None
+    finished: bool = False
+    tracks_moved: bool = False
+    source: Path | None = field(default=None, compare=False)
 
 
 def _records_directory(base_dir: Path) -> Path:
@@ -80,32 +104,132 @@ def _records_directory(base_dir: Path) -> Path:
 
 
 def _record_path(base_dir: Path, record: MoveRecord) -> Path:
+    """The file of *record*, whose paths are in their stored form."""
+    if record.source is not None:
+        return record.source
     place = hashlib.sha256(record.index_path.encode()).hexdigest()[:8]
     return _records_directory(base_dir) / (
         f"{record.key}-{record.old_address}-{place}.json"
     )
 
 
+def _stored(ds: Dataset, record: MoveRecord) -> MoveRecord:
+    """*record* with its paths as the file holds them."""
+
+    def form(path: str) -> str:
+        return ds.relative_to_root(path) if Path(path).is_absolute() else path
+
+    return replace(
+        record,
+        index_path=form(record.index_path),
+        old_root=form(record.old_root),
+        new_root=form(record.new_root),
+    )
+
+
 def write_move_record(ds: Dataset, record: MoveRecord) -> None:
     """Record *record* durably, before the move it describes is made."""
+    record = _stored(ds, record)
+    data = asdict(record)
+    del data["source"]
     atomic_write(
         _record_path(ds.base_dir, record),
-        lambda path: path.write_text(json.dumps(asdict(record), indent=2)),
+        lambda path: path.write_text(json.dumps(data, indent=2)),
     )
+
+
+def mark_tracks_moved(ds: Dataset, old_address: str, new_address: str) -> None:
+    """Record that the tracks variant *old_address* has moved to *new_address*.
+
+    The move of a tracks variant calls this once its rows are remapped, before its
+    own record is deleted. The ``tracking`` record of the same move, where there
+    is one, is marked, so that a later run under the old id cannot make it read as
+    a move never made.
+    """
+    for record in pending_moves(ds.base_dir):
+        move = (record.key, record.old_address, record.new_address)
+        if move == ("tracking", old_address, new_address):
+            write_move_record(ds, replace(record, tracks_moved=True))
+
+
+def move_record_path(ds: Dataset, record: MoveRecord) -> Path:
+    """The file that holds *record*."""
+    return _record_path(ds.base_dir, _stored(ds, record))
 
 
 def delete_move_record(ds: Dataset, record: MoveRecord) -> None:
     """Remove *record*, once every step of its move is done."""
-    _record_path(ds.base_dir, record).unlink(missing_ok=True)
+    move_record_path(ds, record).unlink(missing_ok=True)
 
 
 def pending_moves(base_dir: Path) -> list[MoveRecord]:
-    """The recorded moves not yet finished, in name order."""
+    """The recorded moves not yet finished, in name order.
+
+    A path stored relative to the dataset root is returned under *base_dir*.
+    """
     records: list[MoveRecord] = []
     for path in sorted(_records_directory(base_dir).glob("*.json")):
-        data = json.loads(path.read_text())
-        records.append(MoveRecord(**data))
+        record = MoveRecord(**json.loads(path.read_text()), source=path)
+        records.append(
+            replace(
+                record,
+                index_path=str(base_dir / record.index_path)
+                if record.index_path
+                else "",
+                old_root=str(base_dir / record.old_root),
+                new_root=str(base_dir / record.new_root),
+            )
+        )
     return records
+
+
+def holds_table(directory: Path) -> bool:
+    """Whether *directory* holds a table."""
+    return any(directory.rglob("*.parquet"))
+
+
+def require_index(record: MoveRecord) -> None:
+    """Refuse a move whose record names an index that is not there.
+
+    Raises:
+        FileNotFoundError: The rows the move remaps cannot be read.
+    """
+    if record.index_path and not Path(record.index_path).exists():
+        raise FileNotFoundError(f"the index {record.index_path} does not exist")
+
+
+def variant_entries(ds: Dataset) -> dict[str, set[tuple[str, str]]]:
+    """The entries that each tracks variant has a row for."""
+    entries: dict[str, set[tuple[str, str]]] = {}
+    frame = read_tracks_index(ds)
+    for run_id, group, sequence in zip(
+        frame["run_id"], frame["group"], frame["sequence"], strict=True
+    ):
+        entries.setdefault(str(run_id), set()).add((str(group), str(sequence)))
+    return entries
+
+
+def reads_before_move(
+    variants: dict[str, set[tuple[str, str]]],
+    old: str,
+    new: str,
+    entries: set[tuple[str, str]],
+) -> bool:
+    """Whether a run that names *old* read the variant that moved to *new*.
+
+    It did unless *old* and *new* both have rows: the variant has moved and *old*
+    is written again. A run is then of the moved variant when *new* has every
+    entry the run covers and *old* none.
+
+    Args:
+        variants: The entries of each tracks variant, from :func:`variant_entries`.
+        old: The run id before the move.
+        new: The run id after it.
+        entries: The entries the run covers.
+    """
+    if old not in variants or new not in variants:
+        return True
+    return bool(entries) and entries <= variants[new] and not entries & variants[old]
 
 
 type _Finish = Callable[[MoveRecord], None]
@@ -143,7 +267,10 @@ type _Outcome = Literal["finish", "discard", "missing", "both"]
 def _outcome(record: MoveRecord) -> _Outcome:
     old_exists = Path(record.old_root).exists()
     new_exists = Path(record.new_root).exists()
-    if new_exists and not old_exists:
+    if new_exists and (
+        not old_exists
+        or (record.key == "tracks" and not holds_table(Path(record.old_root)))
+    ):
         return "finish"
     if old_exists and not new_exists:
         return "discard"
@@ -178,6 +305,14 @@ def resume_recorded_moves(
     for record in pending_moves(ds.base_dir):
         if record.key != key:
             continue
+        record = replace(
+            record,
+            index_path=str(ds.resolve_path(record.index_path))
+            if record.index_path
+            else "",
+            old_root=str(ds.resolve_path(record.old_root)),
+            new_root=str(ds.resolve_path(record.new_root)),
+        )
         outcome = _outcome(record)
         old = record.old_address
         if outcome == "discard":
@@ -188,8 +323,8 @@ def resume_recorded_moves(
             state.record_blocked(key, old)
             builder.error(
                 f"{key}/{old}: a recorded move to {record.new_address} left both "
-                f"{record.old_root} and {record.new_root}; keep the complete one "
-                f"and delete the record {_record_path(ds.base_dir, record)}"
+                f"{record.old_root} and {record.new_root}; move the incomplete "
+                "one out of the way and run `mosaic reconcile --apply` again"
             )
             continue
         state.pending.add((key, old))
@@ -198,7 +333,7 @@ def resume_recorded_moves(
             builder.error(
                 f"{key}/{old}: a recorded move to {record.new_address} left "
                 f"neither {record.old_root} nor {record.new_root}; delete the "
-                f"record {_record_path(ds.base_dir, record)} once the run is "
+                f"record {move_record_path(ds, record)} once the run is "
                 f"accounted for"
             )
             continue
@@ -219,12 +354,16 @@ def resume_recorded_moves(
             builder.add(finding)
             continue
         try:
+            require_index(record)
             builder.backed_up(backup_index(Path(record.index_path)))
             finish(record)
         except ReconcileStopped:
             raise
         except Exception as exc:  # noqa: BLE001 - a bad record must not abort the sweep; the record stays and the error is listed (rw-losses-reported)
-            builder.error(f"{key}/{old}: cannot finish the recorded move: {exc}")
+            builder.error(
+                f"{key}/{old}: cannot finish the recorded move "
+                f"{move_record_path(ds, record)}: {exc}"
+            )
             continue
         delete_move_record(ds, record)
         builder.add(finding.with_action("relocated"))

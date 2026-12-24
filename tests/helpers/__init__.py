@@ -719,6 +719,12 @@ from tests.helpers.multi_head import (
     multi_head_intervals,
     multi_head_table,
 )
+from tests.helpers.pre_camera_variants import (
+    PRE_CAMERA_TRACKER_HEADERS,
+    PRE_CAMERA_TRACKS_HEADER,
+    PreCameraEntry,
+    write_pre_camera_variant,
+)
 from tests.helpers.processes import (
     CHILD_TIMEOUT_SECONDS,
     CLOCK_TICK_SECONDS,
@@ -1324,6 +1330,7 @@ from tests.helpers.inference import (
     FakeInference,
     FakePredictImages,
     fake_tool_probe,
+    install_fake_localizer,
     install_fake_point_inference,
     install_fake_point_probe,
     install_fake_pose_inference,
@@ -1418,6 +1425,10 @@ from tests.helpers.variants import (
 )
 
 __all__ = [
+    "PRE_CAMERA_TRACKER_HEADERS",
+    "PRE_CAMERA_TRACKS_HEADER",
+    "PreCameraEntry",
+    "write_pre_camera_variant",
     "ATTEMPT_MODE_VARIABLES",
     "PRODUCERS",
     "KilledRun",
@@ -1971,6 +1982,7 @@ __all__ = [
     "is_third_party_source",
     "install_fake_litpose",
     "install_fake_litpose_frames",
+    "install_fake_localizer",
     "install_fake_point_inference",
     "install_fake_point_probe",
     "install_fake_pose_inference",

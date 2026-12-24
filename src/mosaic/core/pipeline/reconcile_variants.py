@@ -20,18 +20,28 @@ than guessed at.
 recompute here omits the term. The digest of such a variant then moves under the
 current scheme, and the variant is reported and not moved. These reconcilers
 declare no upstream.
+
+A tracker or ``infer-*`` variant made before a run named its camera is decided by the
+camera that it read (:func:`~mosaic.core.pipeline.reconcile_cameras.camera_readdress`)
+once its record reproduces its id. It moves to the id of a run naming that camera, or
+stays and is reported for tracking per camera. The working root of its run has the
+variant's name, so the tracks pass records that root's move before it moves the
+variant, and the ``tracking`` pass makes it.
 """
 
 from __future__ import annotations
 
 import shutil
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Protocol
 
 from mosaic.core.index_backup import backup_index
-from mosaic.core.pipeline.dataset_indexes import label_kinds
+from mosaic.core.entry import Entry
+from mosaic.core.pipeline.dataset_indexes import label_kinds, reconcilable_index
+from mosaic.core.pipeline.entry_cameras import indexed_cameras
+from mosaic.core.pipeline.inventory.cameras import resolved_pairs
 from mosaic.core.pipeline.labels_identity import (
     LABELS_IDENTITY_SCHEME,
     label_convert_variant_payload,
@@ -45,8 +55,10 @@ from mosaic.core.pipeline.labels_index import (
 from mosaic.core.pipeline.op_identity import op_run_id, parse_op_run_id
 from mosaic.core.pipeline.reconcile_moves import (
     MoveRecord,
+    mark_tracks_moved,
     relocate_by_record,
     resume_recorded_moves,
+    write_move_record,
 )
 from mosaic.core.pipeline.reconcile import (
     PassBuilder,
@@ -56,14 +68,20 @@ from mosaic.core.pipeline.reconcile import (
     ReconcileState,
     ReconcileStopped,
     Verdict,
+    known_keys,
     register_identity_reconciler,
+)
+from mosaic.core.pipeline.reconcile_cameras import (
+    CameraReaddress,
+    camera_readdress,
+    tracks_terms,
 )
 from mosaic.core.pipeline.promotion import correction_revision
 from mosaic.core.pipeline.rows_file import IndexMutation
+from mosaic.core.pipeline.tracking_roots import reads_media, tracking_root_default
 from mosaic.core.pipeline.tracks_identity import (
-    convert_variant_payload,
-    converted_format,
     read_variant_sidecar,
+    recorded_camera,
     variant_params_record,
     write_tracks_variant,
 )
@@ -76,6 +94,8 @@ from mosaic.core.pipeline.tracks_index import (
 from mosaic.core.pipeline.variant_sidecar import TRACKS_IDENTITY_SCHEME, VariantSidecar
 
 if TYPE_CHECKING:
+    import pandas as pd
+
     from mosaic.core.dataset import Dataset
 
 
@@ -90,6 +110,7 @@ class _Remappable(Protocol):
         path_rewrite: Callable[[str], str] | None = None,
         path_columns: Sequence[str] = ("abs_path",),
         sidecars: Sequence[IndexMutation] = (),
+        cells: Mapping[str, str] = ...,
         dry_run: bool = False,
     ) -> int: ...
 
@@ -110,11 +131,18 @@ def relocated_cell(ds: Dataset, cell: str, old_root: Path, new_root: Path) -> st
     except ValueError:
         # PureWindowsPath splits on both separators, whichever host wrote the cell.
         parts = PureWindowsPath(cell).parts
-        if old_root.name not in parts:
+        last = _last_segment(parts, old_root.name)
+        if last is None:
             return cell
-        last = len(parts) - 1 - parts[::-1].index(old_root.name)
         subpath = Path(*parts[last + 1 :])
     return ds.relative_to_root(new_root / subpath)
+
+
+def _last_segment(parts: Sequence[str], name: str) -> int | None:
+    """Return the position of the last of *parts* that equals *name*."""
+    if name not in parts:
+        return None
+    return len(parts) - 1 - parts[::-1].index(name)
 
 
 @dataclass(frozen=True)
@@ -129,6 +157,8 @@ class _VariantSite:
     source_revision: int = 0
     """The newest revision of a promoted correction among the sources of the
     variant's index rows, for a tracks variant, and 0 when none is one."""
+    rows: pd.DataFrame | None = None
+    """The dataset's own index rows of a tracks variant."""
 
 
 def _classify_variant(
@@ -286,6 +316,10 @@ class _VariantReconciler:
             )
             return
 
+        if new_run_id == site.run_id and self._decide_camera(
+            site, sidecar, state, builder, apply=apply
+        ):
+            return
         verdict, address, reason = _classify_variant(
             site.run_id, new_run_id, sidecar.identity_scheme, self.current_scheme
         )
@@ -317,6 +351,23 @@ class _VariantReconciler:
             builder.add(finding)
             return
         builder.add(self._apply(site, sidecar, finding, builder))
+
+    def _decide_camera(
+        self,
+        site: _VariantSite,
+        sidecar: VariantSidecar,
+        state: ReconcileState,
+        builder: PassBuilder,
+        *,
+        apply: bool,
+    ) -> bool:
+        """Decide a variant by the camera it read, and return whether that decided it.
+
+        Called for a variant whose record reproduces its id. A kind that reads no
+        camera decides none.
+        """
+        del site, sidecar, state, builder, apply
+        return False
 
     def _finding(
         self,
@@ -362,6 +413,7 @@ class _VariantReconciler:
         site: _VariantSite,
         finding: ReconcileFinding,
         builder: PassBuilder,
+        params_payload: dict[str, object] | None = None,
     ) -> ReconcileFinding:
         builder.backed_up(backup_index(site.index_path))
         record = MoveRecord(
@@ -372,6 +424,7 @@ class _VariantReconciler:
             old_root=str(site.variant_root.resolve()),
             new_root=str(site.parent / finding.new_address),
             variant_kind=site.kind,
+            params_payload=params_payload,
         )
         return relocate_by_record(self._ds, record, finding, self._finish_move)
 
@@ -379,10 +432,11 @@ class _VariantReconciler:
         """The steps of a relocation, each safe to repeat from its record.
 
         Moves the variant directory unless it has moved, rewrites the sidecar it
-        carries with the current scheme, and remaps the index rows, which a repeat
-        finds already remapped and leaves.
+        carries with the current scheme, and with the params of the record when it
+        has them, and remaps the index rows, which a repeat finds already remapped
+        and leaves. A camera move sets the rows' camera and run in that same write.
         """
-        ds = self._ds
+        cells = _camera_cells(record)
         old_root = Path(record.old_root)
         new_root = Path(record.new_root)
         if old_root.exists() and not new_root.exists():
@@ -390,6 +444,9 @@ class _VariantReconciler:
         sidecar = read_variant_sidecar(new_root / "params.json")
         if sidecar is None:
             raise ValueError(f"the sidecar of {new_root} is missing or unreadable")
+        if record.params_payload is not None:
+            sidecar = sidecar.model_copy(update={"params": record.params_payload})
+        producer = sidecar.op
         moved = _VariantSite(
             record.old_address,
             new_root,
@@ -400,7 +457,7 @@ class _VariantReconciler:
         sidecars = self._relocated_sidecars(moved, record.new_address, sidecar)
 
         def _rewrite(stored: str) -> str:
-            return relocated_cell(ds, stored, old_root, new_root)
+            return self._moved_cell(record, producer, stored)
 
         _ = self._index(Path(record.index_path)).remap_run_id(
             record.old_address,
@@ -408,20 +465,29 @@ class _VariantReconciler:
             path_rewrite=_rewrite,
             path_columns=self.path_columns,
             sidecars=sidecars,
+            cells=cells,
+        )
+
+    def _moved_cell(self, record: MoveRecord, producer: str, cell: str) -> str:
+        """Return the stored path *cell* after the move of a variant of *producer*."""
+        del producer
+        return relocated_cell(
+            self._ds, cell, Path(record.old_root), Path(record.new_root)
         )
 
 
-def _tracks_terms(sidecar: VariantSidecar) -> dict[str, object]:
-    """The hashed payload behind a tracks variant, rebuilt from its sidecar.
+def _camera_cells(record: MoveRecord) -> dict[str, str]:
+    """Return the cells that a camera move sets on the variant's rows, else none.
 
-    A converter records the inner params and wraps them at mint time, so it is
-    re-wrapped here; every other producer (trex/sleap/litpose, inference) records
-    the payload already assembled, so the sidecar params are it. See the mint sites
-    in ``tracks_identity``'s callers.
+    They come from the record, so that a resumed move sets them too: the rows still
+    name the old id, and no later pass fills a blank cell of a moved row.
     """
-    if converted_format(sidecar.op) is not None:
-        return convert_variant_payload(sidecar.params, sidecar.correction)
-    return dict(sidecar.params)
+    if record.params_payload is None:
+        return {}
+    camera = record.params_payload.get("camera")
+    if not isinstance(camera, str) or not camera:
+        raise ValueError("the record of the move names no camera")
+    return {"camera": camera, "producer_run_id": record.new_address}
 
 
 def _labels_terms(sidecar: VariantSidecar) -> dict[str, object]:
@@ -434,12 +500,39 @@ def _labels_terms(sidecar: VariantSidecar) -> dict[str, object]:
     return label_convert_variant_payload(sidecar.kind, sidecar.params)
 
 
+@dataclass(frozen=True, slots=True)
+class _IndexedCameras:
+    """What one pass reads of the dataset's cameras.
+
+    Attributes:
+        cameras: The cameras of each entry.
+        resolved: Each ``(variant, group, sequence)`` whose blank camera is resolved.
+    """
+
+    cameras: Mapping[Entry, tuple[str, ...]]
+    resolved: frozenset[tuple[str, str, str]]
+
+
 class TracksReconciler(_VariantReconciler):
     """Recompute and re-address tracks variants. Registered under ``"tracks"``."""
 
     key: ReconcileKey = "tracks"
     current_scheme = TRACKS_IDENTITY_SCHEME
     path_columns = ("abs_path", *TRACKS_INDEX_PATH_COLUMNS)
+
+    def __init__(self, ds: Dataset) -> None:
+        super().__init__(ds)
+        self._indexed: _IndexedCameras | None = None
+
+    def reconcile(
+        self,
+        state: ReconcileState,
+        *,
+        apply: bool,
+        stop_on_error: bool = False,
+    ) -> ReconcilePass:
+        self._indexed = None
+        return super().reconcile(state, apply=apply, stop_on_error=stop_on_error)
 
     def _sites(self) -> Iterable[_VariantSite]:
         if not self._ds.has_root("tracks"):
@@ -450,12 +543,21 @@ class TracksReconciler(_VariantReconciler):
         index_path = tracks_index_path(self._ds)
         frame = read_tracks_index(self._ds)
         for run_id in sorted({str(value) for value in frame["run_id"] if str(value)}):
-            sources = frame.loc[frame["run_id"] == run_id, "source_abs_path"]
+            rows = frame.loc[frame["run_id"] == run_id]
             revision = max(
-                (correction_revision(str(source)) for source in sources), default=0
+                (
+                    correction_revision(str(source))
+                    for source in rows["source_abs_path"]
+                ),
+                default=0,
             )
             yield _VariantSite(
-                run_id, root / run_id, index_path, root, source_revision=revision
+                run_id,
+                root / run_id,
+                index_path,
+                root,
+                source_revision=revision,
+                rows=rows,
             )
 
     def _terms(self, site: _VariantSite, sidecar: VariantSidecar) -> dict[str, object]:
@@ -466,10 +568,218 @@ class TracksReconciler(_VariantReconciler):
         The file is not written.
         """
         if sidecar.correction or not site.source_revision:
-            return _tracks_terms(sidecar)
-        return _tracks_terms(
+            return tracks_terms(sidecar)
+        return tracks_terms(
             sidecar.model_copy(update={"correction": site.source_revision})
         )
+
+    # -- the camera of a variant that names none ---------------------------
+
+    def _cameras(self) -> _IndexedCameras:
+        """Return the cameras of the dataset, read once in a pass."""
+        if self._indexed is None:
+            self._indexed = _IndexedCameras(
+                indexed_cameras(self._ds), resolved_pairs(self._ds)
+            )
+        return self._indexed
+
+    def _decide_camera(
+        self,
+        site: _VariantSite,
+        sidecar: VariantSidecar,
+        state: ReconcileState,
+        builder: PassBuilder,
+        *,
+        apply: bool,
+    ) -> bool:
+        if site.rows is None or recorded_camera(sidecar) or not reads_media(sidecar.op):
+            return False
+        indexed = self._cameras()
+        entries = zip(site.rows["group"], site.rows["sequence"], strict=True)
+        if not any(
+            len(indexed.cameras.get((str(group), str(sequence)), ())) > 1
+            for group, sequence in entries
+        ):
+            return False
+        old = site.run_id
+        if state.is_blocked(self.key, old):
+            # A recorded move of the variant could not be resumed, which the pass
+            # has reported.
+            return True
+        if "tracking" not in known_keys():
+            builder.error(
+                f"{self.key}/{old}: the variant covers entries of several cameras and "
+                "names none, and the pass that moves its working root is not "
+                "registered; call mosaic.tracking.register_ops() before reconcile"
+            )
+            return True
+        found = camera_readdress(
+            self._ds,
+            sidecar,
+            site.rows,
+            cameras=indexed.cameras,
+            resolved=indexed.resolved,
+        )
+        if found is None:
+            return False
+        reason, taken = found.reason, ""
+        resolved = found.verdict == "resolved"
+        if found.verdict == "move":
+            superseded, taken = self._target(site, sidecar, found)
+            if taken:
+                reason = f"cannot re-address {old} -> {found.new_run_id}; {taken}"
+                builder.error(f"{self.key}: {reason}")
+                state.record_blocked(self.key, old)
+            elif not superseded:
+                self._move_to_camera(site, sidecar, found, state, builder, apply=apply)
+                return True
+            else:
+                resolved = all(
+                    (old, *item.entry) in indexed.resolved for item in found.entries
+                )
+                reason = (
+                    f"superseded by {found.new_run_id}, made by the same recipe from "
+                    f"camera {found.camera!r}; "
+                ) + (
+                    "every multi-camera entry is tracked per camera"
+                    if resolved
+                    else "track the multi-camera entries again per camera "
+                    "(--set camera=<camera>)"
+                )
+        if resolved and sidecar.identity_scheme != self.current_scheme:
+            # The variant is current at its id, and only its marker is not.
+            return False
+        # A variant to track again keeps its address and is not blocked, so the
+        # runs that read it stay current.
+        builder.add(
+            self._finding(
+                site,
+                "ok" if resolved else "identity_shift_recompute",
+                found.new_run_id if taken else old,
+                reason,
+                apply=apply,
+                action="reported",
+            )
+        )
+        return True
+
+    def _target(
+        self, site: _VariantSite, sidecar: VariantSidecar, found: CameraReaddress
+    ) -> tuple[bool, str]:
+        """Return what holds the ids that a variant and its run would move to.
+
+        Returns:
+            Whether a run of the same recipe has made the target variant, and what
+            stands in the way, ``""`` for nothing.
+        """
+        root = site.parent / found.new_run_id
+        made = read_variant_sidecar(root / "params.json")
+        if made is not None:
+            recipe = (sidecar.op, sidecar.version, found.new_params)
+            if (made.op, made.version, made.params) == recipe:
+                return True, ""
+            return False, f"{root} records another recipe"
+        work = self._working_root(sidecar.op, found.new_run_id)
+        taken = [str(path) for path in (root, work) if path.exists()]
+        if not taken:
+            return False, ""
+        return False, (
+            f"no readable {root / 'params.json'} describes {' and '.join(taken)}, "
+            f"as after a run that stopped; run {sidecar.op} again with "
+            f"--set camera={found.camera}, which writes the variant"
+        )
+
+    def _move_to_camera(
+        self,
+        site: _VariantSite,
+        sidecar: VariantSidecar,
+        found: CameraReaddress,
+        state: ReconcileState,
+        builder: PassBuilder,
+        *,
+        apply: bool,
+    ) -> None:
+        """Move a variant to its camera's id, and record the move of its working root.
+
+        The working root's record is written first. A stop after it leaves either a
+        record of a move not made, which the ``tracking`` pass discards, or one that
+        the pass finishes.
+        """
+        old, new = site.run_id, found.new_run_id
+        state.record_move(self.key, old, new)
+        state.record_move("tracking", old, new)
+        finding = self._finding(
+            site,
+            "identity_shift_relocatable",
+            new,
+            found.reason,
+            apply=apply,
+            action="none",
+        )
+        if not apply:
+            builder.add(finding)
+            return
+        old_work = self._working_root(sidecar.op, old)
+        # An inference op keeps no run index, and none is registered for it.
+        index_path = (
+            ""
+            if reconcilable_index(sidecar.op) is None
+            else str(old_work.parent / "index.csv")
+        )
+        write_move_record(
+            self._ds,
+            MoveRecord(
+                key="tracking",
+                old_address=old,
+                new_address=new,
+                index_path=index_path,
+                old_root=str(old_work),
+                new_root=str(self._working_root(sidecar.op, new)),
+                variant_kind=sidecar.op,
+                params_payload=found.new_params,
+            ),
+        )
+        builder.add(self._relocate(site, finding, builder, found.new_params))
+
+    def _working_root(self, producer: str, run_id: str) -> Path:
+        """Return the working root of the run *run_id* of *producer*."""
+        ds = self._ds
+        root = (
+            ds.get_root(producer)
+            if ds.has_root(producer)
+            else ds.base_dir / tracking_root_default(producer)
+        )
+        return root / run_id
+
+    def _finish_move(self, record: MoveRecord) -> None:
+        super()._finish_move(record)
+        mark_tracks_moved(self._ds, record.old_address, record.new_address)
+
+    def _moved_cell(self, record: MoveRecord, producer: str, cell: str) -> str:
+        """Return *cell* in the new working root, or else in the new variant root.
+
+        The two roots of a camera move share the old id as their name, so a cell
+        follows the working root only when it lies there: it resolves inside it, or,
+        written on another host, names it under the producer's directory.
+        """
+        if cell and record.params_payload is not None:
+            old_work = self._working_root(producer, record.old_address)
+            parts = PureWindowsPath(cell).parts
+            last = _last_segment(parts, old_work.name)
+            named = (
+                last is not None
+                and last > 0
+                and parts[last - 1] == old_work.parent.name
+            )
+            resolved = self._ds.resolve_path(cell).resolve()
+            if named or resolved.is_relative_to(old_work.resolve()):
+                return relocated_cell(
+                    self._ds,
+                    cell,
+                    old_work,
+                    self._working_root(producer, record.new_address),
+                )
+        return super()._moved_cell(record, producer, cell)
 
     def _index(self, index_path: Path) -> _Remappable:
         return tracks_index(index_path)

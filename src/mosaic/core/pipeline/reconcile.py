@@ -69,12 +69,14 @@ __all__ = [
 ]
 
 ReconcileKey = Literal[
-    "media_raw", "tracks_raw", "labels_raw", "tracks", "labels", "features"
+    "media_raw", "tracks_raw", "labels_raw", "tracks", "tracking", "labels", "features"
 ]
 """One addressable artifact kind. Source roots first, then derived roots.
 
 The order also states the bottom-up dependency direction the driver relies on: a
 source is read by tracks and features, tracks are read by features, and so on.
+``tracking`` is the working roots of tracking runs, which follow their tracks
+variants.
 """
 
 Verdict = Literal[
@@ -95,7 +97,9 @@ Verdict = Literal[
   confirms the inputs did not, so the move is a pure re-address.
 - ``identity_shift_recompute`` -- the identifier moved but provenance cannot
   confirm the inputs unchanged. Decline to re-address; recompute by an ordinary
-  run. Cascades to every downstream.
+  run. Cascades to every downstream, except from a tracks variant that stays at its
+  address while its multi-camera entries are to be tracked per camera: the runs that
+  read it keep their addresses.
 - ``unresolvable_pre_provenance`` -- the recorded inputs are unreadable or
   predate provenance, so no honest recompute is possible.
 """
@@ -290,6 +294,9 @@ def _ensure_registered() -> None:
     the CLI validating ``--only`` before ``Dataset.reconcile`` runs -- would see it
     empty. The imports are lazy and here, not at module top, because the reconciler
     modules import *from* this one; deferring to call time breaks that cycle.
+
+    The ``tracking`` reconciler is not built in: ``mosaic.tracking.register_ops``
+    registers it.
     """
     global _builtins_registered
     if _builtins_registered:
@@ -312,12 +319,16 @@ def identity_reconcilers(
     """Every registered reconciler for *ds*, optionally filtered to *only*.
 
     *only* is plain ``str`` rather than ``ReconcileKey`` so a CLI flag can reach it
-    without validation gymnastics; an unknown key simply matches nothing. Order is
+    without validation gymnastics; an unknown key simply matches nothing. Naming
+    ``tracks`` brings ``tracking`` when it is registered, so a variant and the
+    working root of its run move together. Order is
     not meaningful here -- :func:`run_reconcile` toposorts on ``depends_on`` -- but
     is stable (registration order) for a readable report.
     """
     _ensure_registered()
     wanted = set(only)
+    if "tracks" in wanted:
+        wanted.add("tracking")
     return [
         factory(ds)
         for key, factory in _FACTORIES.items()

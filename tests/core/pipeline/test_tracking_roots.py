@@ -27,6 +27,7 @@ from mosaic.core.pipeline.tracking_roots import (
     TRACKING_ROOTS,
     TrackingRoot,
     is_under_tracking_root,
+    reads_media,
     tracking_root_default,
 )
 from mosaic.core.pipeline.tracks_raw_index import iter_track_files
@@ -60,6 +61,30 @@ def test_the_default_roots_and_the_registry_cannot_drift() -> None:
 @pytest.mark.parametrize("key", sorted(TRACKING_ROOTS))
 def test_every_root_names_a_registered_schema(key: str) -> None:
     assert TRACKING_ROOTS[key].output_schema in TRACK_SCHEMAS
+
+
+@pytest.mark.parametrize(
+    "producer",
+    [
+        "trex",
+        "sleap",
+        "litpose",
+        "ultralytics",
+        "infer-pose",
+        "infer-points",
+        "infer-localizer",
+    ],
+)
+def test_a_tracker_and_an_inference_op_read_media(producer: str) -> None:
+    assert reads_media(producer)
+
+
+@pytest.mark.parametrize(
+    "producer",
+    ["trex-convert", "rebuild-lmt-events", "convert-trex_npz", "resample-tracks"],
+)
+def test_no_other_producer_reads_media(producer: str) -> None:
+    assert not reads_media(producer)
 
 
 def test_a_root_must_name_its_schema() -> None:

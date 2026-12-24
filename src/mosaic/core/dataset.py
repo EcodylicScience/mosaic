@@ -6654,7 +6654,9 @@ class Dataset:
         -- for those, use :meth:`make_portable` / :meth:`rewrite_index_paths`.
         Never deletes parquet files; touches the ``index.csv`` files only. The
         ``index.csv`` is the source of truth for what-ran, so this fully
-        reconciles state (there is no separate store to keep in sync).
+        reconciles state (there is no separate store to keep in sync). An index
+        that an unfinished reconcile move names keeps every row, as in
+        :meth:`reindex`.
 
         Args:
             feature: Restrict to a single feature storage name. If None, every
@@ -6677,9 +6679,10 @@ class Dataset:
         names = [feature] if feature is not None else feature_storages(self)
 
         results: dict[str, int] = {}
+        moving = self._indexes_mid_move()
         for name in names:
             idx_path = feature_index_path(self, name)
-            if not idx_path.exists():
+            if not idx_path.exists() or self._kept_for_move(idx_path, moving):
                 continue
             dropped = feature_index(idx_path).prune_missing(
                 self.resolve_path, dry_run=dry_run
@@ -6712,6 +6715,11 @@ class Dataset:
         the tracker sweeper leaves: the sweeper drops only the rows *it*
         invalidates, and everything deleted by hand is this pass's to repair.
 
+        **An unfinished move keeps its index.** A reconcile move that was cut off
+        leaves rows that name the directory it moved, and the next
+        ``reconcile --apply`` remaps them. Until then the index keeps every row,
+        and the skip is printed to standard error.
+
         Args:
             root: Restrict to one root key. If None, every registered root is
                 reconciled.
@@ -6724,11 +6732,14 @@ class Dataset:
         from .pipeline.dataset_indexes import iter_dataset_indexes, reconcilable_index
 
         results: dict[str, int] = {}
+        moving = self._indexes_mid_move()
         for index in iter_dataset_indexes(self):
             if root is not None and index.root_key != root:
                 continue
             factory = reconcilable_index(index.root_key)
             if factory is None or not index.path.exists():
+                continue
+            if self._kept_for_move(index.path, moving):
                 continue
             dropped = factory(index.path).prune_missing(
                 self.resolve_path, dry_run=dry_run
@@ -6736,6 +6747,27 @@ class Dataset:
             if len(dropped) > 0:
                 results[str(index.path)] = len(dropped)
         return results
+
+    def _indexes_mid_move(self) -> set[Path]:
+        """The indexes that an unfinished reconcile move names, resolved."""
+        from .pipeline.reconcile_moves import pending_moves
+
+        return {
+            self.resolve_path(record.index_path).resolve()
+            for record in pending_moves(self.base_dir)
+            if record.index_path and not record.finished
+        }
+
+    def _kept_for_move(self, index_path: Path, moving: set[Path]) -> bool:
+        """Whether *index_path* keeps every row for a move, said on standard error."""
+        if index_path.resolve() not in moving:
+            return False
+        print(
+            f"[reindex] kept every row of {index_path}: a reconcile move over it "
+            "is unfinished. Run `mosaic reconcile --apply`, then reindex.",
+            file=sys.stderr,
+        )
+        return True
 
     def reconcile(
         self,
@@ -6754,6 +6786,14 @@ class Dataset:
         is reported and left, to be recomputed by an ordinary run; the current
         version is never stamped onto history that cannot be verified. Reconcile
         removes no run directory and no output file.
+
+        A tracker or ``infer-*`` variant that names no camera, on entries of several
+        cameras, is moved to the id of a run naming the camera that it read, with the
+        working root of its run. One that no single camera explains keeps its address
+        and is reported ``identity_shift_recompute``, and the features over it stay
+        current. The pass over the working roots is registered by
+        ``mosaic.tracking.register_ops()``. Without that call each such variant is an
+        error, and none moves.
 
         Where ``reindex`` reconciles the index against the *disk* (dropping rows
         for missing files), this reconciles the on-disk identifiers against the

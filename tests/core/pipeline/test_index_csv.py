@@ -19,6 +19,8 @@ from mosaic.core.pipeline.index_csv import (
     finished_rows,
     row_file_exists,
 )
+from mosaic.core.pipeline.rows_file import VariantParams
+from mosaic.core.pipeline.tracks_identity import read_variant_sidecar
 from mosaic.core.pipeline.tracks_index import (
     TRACKS_INDEX_PATH_COLUMNS,
     read_tracks_index,
@@ -1300,7 +1302,125 @@ def _moved(cell: str) -> str:
     return f"moved/{cell}" if cell else cell
 
 
+_OTHER_VARIANT = "convert-x.0.1-cccccccccc"
+
+
+def _tracks_with_two_variants(tmp_path: Path) -> Dataset:
+    """The variant of :func:`_tracks_with_path_cells` beside a row of another run."""
+    dataset = _tracks_with_path_cells(tmp_path)
+    add_tracks_table(dataset, _OTHER_VARIANT, track_table("", "c"))
+    return dataset
+
+
+def _drop_camera_column(dataset: Dataset) -> None:
+    """Writes the tracks index with the header that it had before ``camera``."""
+    path = tracks_index_path(dataset)
+    frame = pd.read_csv(path, dtype=str, keep_default_na=False)
+    frame.drop(columns="camera").to_csv(path, index=False)
+
+
+def _raw_index(dataset: Dataset) -> pd.DataFrame:
+    """The tracks index as the text that the file holds."""
+    return pd.read_csv(tracks_index_path(dataset), dtype=str, keep_default_na=False)
+
+
+def _restamp_with_camera(dataset: Dataset) -> int:
+    return tracks_index(tracks_index_path(dataset)).remap_run_id(
+        _OLD_VARIANT, _NEW_VARIANT, cells={"camera": "c1"}
+    )
+
+
 class TestRemapRunId:
+    def test_named_cells_are_set_on_the_restamped_rows_alone(
+        self, tmp_path: Path
+    ) -> None:
+        dataset = _tracks_with_two_variants(tmp_path)
+        before = _raw_index(dataset).set_index("sequence")
+
+        assert _restamp_with_camera(dataset) == 2
+
+        after = _raw_index(dataset).set_index("sequence")
+        expected = before.copy()
+        expected.loc[["a", "b"], "run_id"] = _NEW_VARIANT
+        expected.loc[["a", "b"], "camera"] = "c1"
+        pd.testing.assert_frame_equal(after, expected)
+
+    def test_a_column_added_since_the_file_was_written_is_filled(
+        self, tmp_path: Path
+    ) -> None:
+        dataset = _tracks_with_two_variants(tmp_path)
+        _drop_camera_column(dataset)
+
+        assert _restamp_with_camera(dataset) == 2
+
+        after = _raw_index(dataset).set_index("sequence")
+        assert after.loc[["a", "b"], "camera"].tolist() == ["c1", "c1"]
+        assert after.loc["c", "camera"] == ""
+        assert after.loc["c", "run_id"] == _OTHER_VARIANT
+
+    def test_a_repeat_matches_no_row_and_writes_nothing(self, tmp_path: Path) -> None:
+        dataset = _tracks_with_two_variants(tmp_path)
+        _ = _restamp_with_camera(dataset)
+        _drop_camera_column(dataset)
+        path = tracks_index_path(dataset)
+        inode, content = path.stat().st_ino, path.read_bytes()
+
+        assert _restamp_with_camera(dataset) == 0
+
+        assert (path.stat().st_ino, path.read_bytes()) == (inode, content)
+
+    def test_a_cell_of_an_unknown_column_is_refused_and_nothing_is_written(
+        self, tmp_path: Path
+    ) -> None:
+        dataset = _tracks_with_two_variants(tmp_path)
+        path = tracks_index_path(dataset)
+        content = path.read_bytes()
+
+        with pytest.raises(ValueError, match="no column not_a_column"):
+            _ = tracks_index(path).remap_run_id(
+                _OLD_VARIANT, _NEW_VARIANT, cells={"not_a_column": "x"}
+            )
+
+        assert path.read_bytes() == content
+
+    def test_the_sidecar_records_are_written_by_the_call_that_sets_cells(
+        self, tmp_path: Path
+    ) -> None:
+        dataset = _tracks_with_two_variants(tmp_path)
+        tracks_root = dataset.get_root("tracks")
+        record = VariantParams(
+            tracks_root=dataset.relative_to_root(tracks_root),
+            run_id=_NEW_VARIANT,
+            operation="convert-x",
+            version="0.1",
+            params_identity={"camera": "c1"},
+            observed=None,
+        )
+
+        _ = tracks_index(tracks_index_path(dataset)).remap_run_id(
+            _OLD_VARIANT, _NEW_VARIANT, cells={"camera": "c1"}, sidecars=[record]
+        )
+
+        sidecar = read_variant_sidecar(tracks_root / _NEW_VARIANT / "params.json")
+        assert sidecar is not None
+        assert sidecar.params == {"camera": "c1"}
+        assert set(_raw_index(dataset)["camera"]) == {"c1", ""}
+
+    def test_a_remap_that_sets_no_cell_leaves_an_older_header(
+        self, tmp_path: Path
+    ) -> None:
+        dataset = _tracks_with_two_variants(tmp_path)
+        _drop_camera_column(dataset)
+        header = list(_raw_index(dataset).columns)
+
+        _ = tracks_index(tracks_index_path(dataset)).remap_run_id(
+            _OLD_VARIANT, _NEW_VARIANT
+        )
+
+        after = _raw_index(dataset)
+        assert list(after.columns) == header
+        assert set(after["run_id"]) == {_NEW_VARIANT, _OTHER_VARIANT}
+
     def test_the_default_rewrites_only_abs_path(self, tmp_path: Path) -> None:
         dataset = _tracks_with_path_cells(tmp_path)
         before = read_tracks_index(dataset).set_index("sequence")

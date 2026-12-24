@@ -20,6 +20,7 @@ from mosaic.core.pipeline.entry_cameras import (
     camera_read,
     cameras_read,
     entry_key_owners,
+    indexed_cameras,
     shared_key_error,
 )
 from mosaic.core.pipeline._utils import new_execution_id
@@ -255,3 +256,46 @@ def test_a_shared_key_error_names_both_entries_and_the_remedy() -> None:
         "index the media again. For a declared media source, that is "
         "`mosaic scan`, after updating its file list if it has one."
     )
+
+
+class TestIndexedCameras:
+    def test_each_named_entry_lists_its_cameras_sorted(self, tmp_path: Path) -> None:
+        ds = make_dataset(tmp_path / "ds")
+        write_media_index(
+            ds,
+            [
+                MediaClip(group="g", sequence="s", camera="b", filename="b.mp4"),
+                MediaClip(group="g", sequence="s", camera="a", filename="a0.mp4"),
+                MediaClip(
+                    group="g",
+                    sequence="s",
+                    camera="a",
+                    filename="a1.mp4",
+                    video_order=1,
+                ),
+                MediaClip(sequence="solo", filename="solo.mp4"),
+            ],
+        )
+
+        assert indexed_cameras(ds) == {("g", "s"): ("a", "b"), ("", "solo"): ("",)}
+
+    def test_a_nameless_entry_is_left_out(self, tmp_path: Path) -> None:
+        ds = make_dataset(tmp_path / "ds")
+        write_media_index(
+            ds,
+            [
+                MediaClip(sequence="", camera="a", filename="first.mp4"),
+                MediaClip(sequence="", camera="b", filename="second.mp4"),
+                MediaClip(group="g", sequence="s", filename="s.mp4"),
+            ],
+        )
+
+        assert indexed_cameras(ds) == {("g", "s"): ("",)}
+
+    def test_no_media_index_lists_nothing(self, tmp_path: Path) -> None:
+        assert indexed_cameras(make_dataset(tmp_path / "ds")) == {}
+
+    def test_a_dataset_with_no_media_root_lists_nothing(self, tmp_path: Path) -> None:
+        ds = make_dataset(tmp_path / "ds", roots=("tracks",))
+
+        assert indexed_cameras(ds) == {}

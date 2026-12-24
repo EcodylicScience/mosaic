@@ -1,0 +1,854 @@
+"""The tracks pass moves a variant to the camera that it was read from.
+
+A variant made before a run named its camera has rows on entries of several cameras
+under an id with no camera term. ``mosaic reconcile`` moves such a variant, its
+working root and its run rows to the id that a run naming the camera mints, and the
+feature runs over it follow. A variant that no single camera explains stays at its id
+and is reported for another tracking run per camera.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from mosaic.behavior.feature_library.speed_angvel import SpeedAngvel
+from mosaic.behavior.visualization_library.egocentric_crop import EgocentricCrop
+from mosaic.core.dataset import Dataset
+from mosaic.core.json_value import JsonValue
+from mosaic.core.pipeline import reconcile, reconcile_moves, reconcile_variants
+from mosaic.core.pipeline.index import feature_index, feature_index_path
+from mosaic.core.pipeline.index_csv import IndexCSV
+from mosaic.core.pipeline.markers import read_phase_marker
+from mosaic.core.pipeline.ops import run_op
+from mosaic.core.pipeline.reconcile import (
+    ReconcileFinding,
+    ReconcileReport,
+    ReconcileStopped,
+)
+from mosaic.core.pipeline.reconcile_moves import (
+    MoveRecord,
+    pending_moves,
+    write_move_record,
+)
+from mosaic.core.pipeline.run import AllEntriesFailed, run_feature
+from mosaic.core.pipeline.tracking_roots import TRACKING_ROOTS
+from mosaic.core.pipeline.tracks_identity import (
+    read_tracks_variant,
+    tracks_run_id,
+    write_tracks_variant,
+)
+from mosaic.core.pipeline.variant_sidecar import TRACKS_IDENTITY_SCHEME
+from mosaic.tracking import register_ops
+from mosaic.tracking.reconcile_runs import TrackingReconciler
+from tests.helpers import (
+    TRACKER_RUNS,
+    FakeLitpose,
+    FakeSleap,
+    FakeTrex,
+    FakeUltralytics,
+    MediaClip,
+    PreCameraEntry,
+    add_tracks_table,
+    assert_tree_unchanged,
+    install_fake_localizer,
+    install_fake_point_inference,
+    install_fake_pose_inference,
+    invoke_ok,
+    latest_events,
+    make_dataset,
+    set_tracks_cell,
+    track_table,
+    tree_snapshot,
+    write_media_index,
+    write_pre_camera_variant,
+    write_two_camera_entry,
+)
+
+register_ops()
+
+_SETTINGS: Mapping[str, object] = {"confidence": 0.5}
+_CAMERAS = ("left", "right")
+_VERSIONS = {"infer-pose": "0.5"}
+"""The version of each producer whose first versions tell no camera."""
+
+
+@dataclass(frozen=True)
+class _Variant:
+    """A variant that names no camera, and the id that a camera of it mints."""
+
+    ds: Dataset
+    kind: str
+    old: str
+    version: str
+
+    def settings(self, camera: str) -> dict[str, object]:
+        return {**_SETTINGS, "camera": camera}
+
+    def named(self, camera: str) -> str:
+        return tracks_run_id(self.kind, self.version, self.settings(camera))
+
+    def tracks(self, run_id: str) -> Path:
+        return self.ds.get_root("tracks") / run_id
+
+    def work(self, run_id: str) -> Path:
+        return self.ds.get_root(self.kind) / run_id
+
+    def track(self, camera: str, *sequences: str) -> str:
+        """Write what a run naming *camera* records of *sequences*."""
+        run_id = self.named(camera)
+        _ = write_tracks_variant(
+            self.ds.get_root("tracks"),
+            run_id,
+            self.kind,
+            self.version,
+            self.settings(camera),
+        )
+        for sequence in sequences:
+            add_tracks_table(
+                self.ds,
+                run_id,
+                track_table("", sequence, n_rows=4),
+                producer_run_id=run_id,
+                camera=camera,
+            )
+        # The table helper records a converter as the producer.
+        path = self.ds.get_root("tracks") / "index.csv"
+        frame = _csv(path)
+        frame.loc[frame["run_id"] == run_id, "producer"] = self.kind
+        frame.to_csv(path, index=False)
+        return run_id
+
+
+def _dataset(
+    base: Path, multiple: Sequence[str] = ("seq_a", "seq_b"), single: str = ""
+) -> Dataset:
+    """Entries of the cameras ``left`` and ``right``, and one of a lone camera."""
+    ds = make_dataset(base)
+    _index_media(ds, multiple, single)
+    return ds
+
+
+def _index_media(
+    ds: Dataset,
+    multiple: Sequence[str],
+    single: str = "",
+    cameras: Sequence[str] = _CAMERAS,
+) -> None:
+    clips = [
+        MediaClip(
+            sequence=sequence,
+            camera=camera,
+            filename=f"{sequence}-{camera}.mp4",
+            video_uuid=f"{sequence}-{camera}",
+            frame_count=4,
+        )
+        for sequence in multiple
+        for camera in cameras
+    ]
+    if single:
+        clips.append(
+            MediaClip(
+                sequence=single,
+                camera="left",
+                filename=f"{single}-left.mp4",
+                video_uuid=f"{single}-left",
+                frame_count=4,
+            )
+        )
+    write_media_index(ds, clips)
+
+
+def _variant(
+    ds: Dataset,
+    read: Mapping[str, str | None],
+    kind: str = "trex",
+    **entry: str | bool,
+) -> _Variant:
+    """A variant of the entries of *read*, each read from the camera it maps to.
+
+    ``None`` records an export in the working directory, which names no camera.
+    """
+    version = _VERSIONS.get(kind, "0.1")
+    media = ds.get_root("media_raw")
+    entries = [
+        PreCameraEntry(
+            sequence=sequence,
+            video=None if camera is None else media / f"{sequence}-{camera}.mp4",
+            video_uid="" if camera is None else f"{sequence}-{camera}",
+            swept=bool(entry.get("swept", False)),
+            composition=str(entry["composition"]) if "composition" in entry else None,
+        )
+        for sequence, camera in read.items()
+    ]
+    old = write_pre_camera_variant(
+        ds, kind, entries, settings=_SETTINGS, version=version
+    )
+    return _Variant(ds, kind, old, version)
+
+
+def _csv(path: Path) -> pd.DataFrame:
+    return pd.read_csv(path, dtype=str, keep_default_na=False)
+
+
+def _tracks_rows(ds: Dataset, run_id: str) -> pd.DataFrame:
+    frame = _csv(ds.get_root("tracks") / "index.csv")
+    return frame[frame["run_id"] == run_id]
+
+
+def _found(report: ReconcileReport, key: str) -> list[ReconcileFinding]:
+    return [finding for finding in report.findings if finding.key == key]
+
+
+def _the(report: ReconcileReport, old: str) -> ReconcileFinding:
+    """The tracks finding of the variant *old*."""
+    (finding,) = [f for f in _found(report, "tracks") if f.old_address == old]
+    return finding
+
+
+def _speed(ds: Dataset, tracks_run_id: str | None = None) -> str:
+    run_id = run_feature(ds, SpeedAngvel(), tracks_run_id=tracks_run_id).run_id
+    assert run_id is not None
+    return run_id
+
+
+def _speed_ids(ds: Dataset) -> set[str]:
+    path = feature_index_path(ds, "speed-angvel__from__tracks")
+    return {str(run_id) for run_id in feature_index(path).read()["run_id"]}
+
+
+# --- a move ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("kind", "read", "camera", "route"),
+    [
+        ("trex", "right", "right", "tracker_rows"),
+        ("ultralytics", "right", "right", "tracker_rows"),
+        ("infer-pose", "right", "right", "infer_marker"),
+        ("trex", None, "left", "first_camera"),
+        ("ultralytics", None, "left", "first_camera"),
+        ("infer-pose", None, "left", "first_camera"),
+    ],
+)
+def test_a_variant_moves_with_its_run_to_the_camera_that_it_read(
+    tmp_path: Path, kind: str, read: str | None, camera: str, route: str
+) -> None:
+    ds = _dataset(tmp_path)
+    variant = _variant(ds, {"seq_a": read, "seq_b": read}, kind)
+    old, new = variant.old, variant.named(camera)
+    tables = {path.name for path in variant.tracks(old).glob("*.parquet")}
+
+    dry = ds.reconcile()
+    report = ds.reconcile(apply=True)
+
+    assert dry.errors == report.errors == ()
+    for found, action in ((dry, "none"), (report, "relocated")):
+        finding = _the(found, old)
+        assert finding.verdict == "identity_shift_relocatable"
+        assert (finding.new_address, finding.action) == (new, action)
+        assert f"{route}: 2" in finding.reason
+        assert [f.new_address for f in _found(found, "tracking")] == [new]
+    assert not variant.tracks(old).exists()
+    assert not variant.work(old).exists()
+    assert {path.name for path in variant.tracks(new).glob("*.parquet")} == tables
+    sidecar = read_tracks_variant(ds.get_root("tracks"), new)
+    assert sidecar is not None
+    assert sidecar.params == variant.settings(camera)
+
+    rows = _tracks_rows(ds, new)
+    assert list(rows["sequence"]) == ["seq_a", "seq_b"]
+    assert _tracks_rows(ds, old).empty
+    for _, row in rows.iterrows():
+        assert (row["camera"], row["producer_run_id"]) == (camera, new)
+        assert ds.resolve_path(row["abs_path"]).is_file()
+        assert ds.resolve_path(row["source_abs_path"]) == (
+            variant.work(new).resolve() / row["sequence"] / "output.bin"
+        )
+        assert ds.resolve_path(row["source_abs_path"]).is_file()
+    for sequence in ("seq_a", "seq_b"):
+        for phase in TRACKING_ROOTS[kind].phases:
+            marker = read_phase_marker(variant.work(new) / sequence, phase)
+            assert marker is not None and marker.run_id == new
+    if TRACKING_ROOTS[kind].retention == "tracker":
+        runs = _csv(ds.get_root(kind) / "index.csv")
+        assert set(runs["run_id"]) == {new}
+        assert set(runs["camera"]) == {camera}
+    assert pending_moves(ds.base_dir) == []
+
+
+def test_a_feature_follows_the_moved_variant_and_a_rerun_reuses_it(
+    tmp_path: Path,
+) -> None:
+    ds = _dataset(tmp_path / "ds")
+    variant = _variant(ds, {"seq_a": "right", "seq_b": "right"})
+    old_run = _speed(ds)
+
+    report = ds.reconcile(apply=True)
+
+    (finding,) = _found(report, "features")
+    assert (finding.old_address, finding.verdict, finding.action) == (
+        old_run,
+        "identity_shift_relocatable",
+        "relocated",
+    )
+    assert _speed_ids(ds) == {finding.new_address}
+    assert _speed(ds) == finding.new_address != old_run
+
+    fresh = _dataset(tmp_path / "fresh")
+    made = _Variant(fresh, variant.kind, variant.old, variant.version)
+    _ = made.track("right", "seq_a", "seq_b")
+    assert _speed(fresh) == finding.new_address
+
+
+def test_a_second_pass_reports_every_artifact_current_and_writes_nothing(
+    tmp_path: Path,
+) -> None:
+    ds = _dataset(tmp_path)
+    _ = _variant(ds, {"seq_a": "right", "seq_b": "right"})
+    _ = _speed(ds)
+    _ = ds.reconcile(apply=True)
+    artifacts = [ds.get_root(name) for name in ("tracks", "trex", "features")]
+    before = [tree_snapshot(root) for root in artifacts]
+
+    report = ds.reconcile(apply=True)
+
+    assert report.errors == () and not report.changed
+    assert {finding.key for finding in report.findings} == {"tracks", "features"}
+    for root, snapshot in zip(artifacts, before, strict=True):
+        assert_tree_unchanged(root, snapshot)
+
+
+def test_a_moved_variant_takes_the_current_scheme(tmp_path: Path) -> None:
+    ds = _dataset(tmp_path)
+    variant = _variant(ds, {"seq_a": "right", "seq_b": "right"})
+    path = variant.tracks(variant.old) / "params.json"
+    data = json.loads(path.read_text())
+    _ = path.write_text(json.dumps({**data, "identity_scheme": "1"}))
+
+    report = ds.reconcile(apply=True)
+
+    assert report.errors == ()
+    sidecar = read_tracks_variant(ds.get_root("tracks"), variant.named("right"))
+    assert sidecar is not None
+    assert sidecar.identity_scheme == TRACKS_IDENTITY_SCHEME
+
+
+@pytest.mark.parametrize(
+    ("before", "separator"), [("/elsewhere/ds", "/"), ("D:\\ds", "\\")]
+)
+def test_a_cell_written_on_another_host_follows_what_it_names(
+    tmp_path: Path, before: str, separator: str
+) -> None:
+    ds = _dataset(tmp_path)
+    variant = _variant(ds, {"seq_a": "right", "seq_b": "right"})
+    index_path = ds.get_root("tracks") / "index.csv"
+
+    def foreign(*parts: str) -> str:
+        return separator.join((before, *parts))
+
+    frame = _csv(index_path)
+    frame["source_abs_path"] = [
+        foreign("_tracking", "trex", variant.old, "seq_a", "output.bin"),
+        foreign("tracks", variant.old, "seq_b.parquet"),
+    ]
+    frame.to_csv(index_path, index=False)
+
+    _ = ds.reconcile(apply=True, only=("tracks",))
+
+    new = variant.named("right")
+    work, table = _tracks_rows(ds, new)["source_abs_path"]
+    assert ds.resolve_path(work) == variant.work(new).resolve() / "seq_a/output.bin"
+    assert ds.resolve_path(table) == variant.tracks(new).resolve() / "seq_b.parquet"
+
+
+# --- a variant that stays ---------------------------------------------------------
+
+
+@pytest.mark.parametrize("case", ["two-cameras", "changed-media"])
+def test_a_variant_of_no_one_camera_is_to_be_tracked_again(
+    tmp_path: Path, case: str
+) -> None:
+    ds = _dataset(tmp_path)
+    if case == "two-cameras":
+        variant = _variant(ds, {"seq_a": "left", "seq_b": "right"})
+    else:
+        variant = _variant(
+            ds, {"seq_a": None, "seq_b": None}, swept=True, composition="other-media"
+        )
+    run_id = _speed(ds)
+    artifacts = [ds.get_root(name) for name in ("tracks", "trex", "features")]
+    before = [tree_snapshot(root) for root in artifacts]
+
+    # A pass over every kind also prunes the run rows of a swept working root.
+    report = ds.reconcile(apply=True, only=("tracks", "features"))
+
+    assert report.errors == ()
+    finding = _the(report, variant.old)
+    assert (finding.verdict, finding.action) == ("identity_shift_recompute", "reported")
+    assert finding.new_address == variant.old
+    assert "--set camera=" in finding.reason
+    (feature,) = _found(report, "features")
+    assert (feature.old_address, feature.verdict) == (run_id, "ok")
+    assert _found(report, "tracking") == []
+    for root, snapshot in zip(artifacts, before, strict=True):
+        assert_tree_unchanged(root, snapshot)
+
+
+def test_a_mixed_variant_is_current_once_its_entries_are_tracked_per_camera(
+    tmp_path: Path,
+) -> None:
+    ds = _dataset(tmp_path, ["seq_a"], "solo")
+    variant = _variant(ds, {"seq_a": "left", "solo": "left"})
+    kept = [variant.tracks(variant.old), variant.work(variant.old)]
+    before = [tree_snapshot(root) for root in kept]
+
+    first = _the(ds.reconcile(apply=True), variant.old)
+    assert (first.verdict, first.new_address) == (
+        "identity_shift_recompute",
+        variant.old,
+    )
+    _ = variant.track("left", "seq_a")
+    half = _the(ds.reconcile(apply=True), variant.old)
+    assert half.verdict == "identity_shift_recompute"
+    _ = variant.track("right", "seq_a")
+    report = ds.reconcile(apply=True)
+
+    assert report.errors == ()
+    finding = _the(report, variant.old)
+    assert finding.verdict == "ok"
+    assert finding.reason == (
+        "every multi-camera entry is tracked per camera by the same recipe"
+    )
+    assert list(_tracks_rows(ds, variant.old)["camera"]) == ["", ""]
+    for root, snapshot in zip(kept, before, strict=True):
+        assert_tree_unchanged(root, snapshot)
+
+
+def test_a_record_that_does_not_reproduce_its_id_moves_no_variant(
+    tmp_path: Path,
+) -> None:
+    ds = _dataset(tmp_path)
+    variant = _variant(ds, {"seq_a": "right", "seq_b": "right"})
+    path = variant.tracks(variant.old) / "params.json"
+    data = json.loads(path.read_text())
+    data["params"]["confidence"] = 0.9
+    _ = path.write_text(json.dumps(data))
+
+    report = ds.reconcile(apply=True)
+
+    assert _the(report, variant.old).verdict == "unresolvable_pre_provenance"
+    assert variant.tracks(variant.old).is_dir()
+    assert variant.work(variant.old).is_dir()
+    assert _found(report, "tracking") == []
+
+
+# --- a target that is taken -----------------------------------------------------------
+
+
+@pytest.mark.parametrize("others", [False, True], ids=["one-camera", "all-cameras"])
+def test_a_run_of_the_same_recipe_supersedes_the_variant(
+    tmp_path: Path, others: bool
+) -> None:
+    ds = _dataset(tmp_path)
+    variant = _variant(ds, {"seq_a": "right", "seq_b": "right"})
+    run_id = _speed(ds, variant.old)
+    new = variant.track("right", "seq_a", "seq_b")
+    if others:
+        _ = variant.track("left", "seq_a", "seq_b")
+
+    report = ds.reconcile(apply=True)
+
+    assert report.errors == ()
+    finding = _the(report, variant.old)
+    assert finding.verdict == ("ok" if others else "identity_shift_recompute")
+    assert finding.new_address == variant.old
+    assert new in finding.reason and "'right'" in finding.reason
+    assert [(f.old_address, f.verdict) for f in _found(report, "features")] == [
+        (run_id, "ok")
+    ]
+    assert variant.tracks(variant.old).is_dir()
+    assert variant.work(variant.old).is_dir()
+    assert pending_moves(ds.base_dir) == []
+
+
+@pytest.mark.parametrize("apply", [False, True])
+def test_a_target_of_another_recipe_is_an_error(tmp_path: Path, apply: bool) -> None:
+    ds = _dataset(tmp_path)
+    variant = _variant(ds, {"seq_a": "right", "seq_b": "right"})
+    _ = _speed(ds)
+    new = variant.named("right")
+    _ = write_tracks_variant(
+        ds.get_root("tracks"), new, variant.kind, variant.version, {"confidence": 0.1}
+    )
+
+    report = ds.reconcile(apply=apply)
+
+    (error,) = report.errors
+    assert str(variant.tracks(new)) in error
+    assert _the(report, variant.old).verdict == "identity_shift_recompute"
+    (feature,) = _found(report, "features")
+    assert feature.verdict == "identity_shift_recompute"
+    assert variant.tracks(variant.old).is_dir()
+    assert variant.work(variant.old).is_dir()
+    assert pending_moves(ds.base_dir) == []
+
+
+def test_a_half_written_run_is_an_error_until_its_variant_is_written(
+    tmp_path: Path,
+) -> None:
+    ds = _dataset(tmp_path)
+    variant = _variant(ds, {"seq_a": "right", "seq_b": "right"})
+    new = variant.named("right")
+    variant.work(new).mkdir()
+
+    report = ds.reconcile(apply=True)
+
+    (error,) = report.errors
+    assert str(variant.work(new)) in error
+    assert "--set camera=right" in error
+    assert _the(report, variant.old).verdict == "identity_shift_recompute"
+    assert variant.tracks(variant.old).is_dir()
+    with pytest.raises(ReconcileStopped, match="--set camera=right"):
+        _ = ds.reconcile(apply=True, stop_on_error=True)
+
+    _ = variant.track("right")
+    later = ds.reconcile(apply=True)
+
+    assert later.errors == ()
+    assert new in _the(later, variant.old).reason
+
+
+# --- without the pass over the working roots ---------------------------------------
+
+
+def test_no_variant_moves_while_the_tracking_pass_is_not_registered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _dataset(tmp_path)
+    variant = _variant(ds, {"seq_a": "right", "seq_b": "right"})
+    factories: dict[str, object] = vars(reconcile)["_FACTORIES"]
+    monkeypatch.delitem(factories, "tracking")
+    before = tree_snapshot(ds.get_root("tracks"))
+
+    for apply in (False, True):
+        report = ds.reconcile(apply=apply)
+        (error,) = report.errors
+        assert variant.old in error
+        assert "mosaic.tracking.register_ops()" in error
+        assert _found(report, "tracks") == []
+    with pytest.raises(ReconcileStopped, match="register_ops"):
+        _ = ds.reconcile(apply=True, stop_on_error=True)
+
+    assert_tree_unchanged(ds.get_root("tracks"), before)
+    assert pending_moves(ds.base_dir) == []
+
+
+# --- a pass that stops ------------------------------------------------------------
+
+
+def test_the_working_root_is_recorded_before_the_variant_moves(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _dataset(tmp_path)
+    variant = _variant(ds, {"seq_a": "right", "seq_b": "right"})
+    recorded: list[list[str]] = []
+
+    def denied(source: str, destination: str) -> str:
+        del source, destination
+        recorded.append([record.key for record in pending_moves(ds.base_dir)])
+        raise OSError("No space left")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(reconcile_variants.shutil, "move", denied)
+        failed = ds.reconcile(apply=True, only=("tracks",))
+
+    assert recorded == [["tracking", "tracks"]]
+    assert len(failed.errors) == 1
+    assert variant.tracks(variant.old).is_dir()
+    assert variant.work(variant.old).is_dir()
+
+    report = ds.reconcile(apply=True)
+
+    assert report.errors == ()
+    assert variant.work(variant.named("right")).is_dir()
+    assert pending_moves(ds.base_dir) == []
+
+
+def test_a_stop_before_the_tracking_pass_is_finished_by_the_next_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _dataset(tmp_path)
+    variant = _variant(ds, {"seq_a": "right", "seq_b": "right"})
+    old_run = _speed(ds)
+
+    def killed(*args: object, **kwargs: object) -> None:
+        del args, kwargs
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(TrackingReconciler, "reconcile", killed)
+        with pytest.raises(KeyboardInterrupt):
+            _ = ds.reconcile(apply=True)
+    (record,) = pending_moves(ds.base_dir)
+    assert record.key == "tracking" and record.tracks_moved
+    assert variant.work(variant.old).is_dir()
+
+    report = ds.reconcile(apply=True)
+
+    assert report.errors == ()
+    assert not variant.work(variant.old).exists()
+    (feature,) = _found(report, "features")
+    assert (feature.old_address, feature.action) == (old_run, "relocated")
+    assert pending_moves(ds.base_dir) == []
+
+
+def test_a_move_cut_off_before_the_remap_is_resumed_with_its_camera(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _dataset(tmp_path)
+    variant = _variant(ds, {"seq_a": "right", "seq_b": "right"})
+    new = variant.named("right")
+
+    def killed(*args: object, **kwargs: object) -> int:
+        del args, kwargs
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(IndexCSV, "remap_run_id", killed)
+        with pytest.raises(KeyboardInterrupt):
+            _ = ds.reconcile(apply=True)
+    assert variant.tracks(new).is_dir()
+    assert len(_tracks_rows(ds, variant.old)) == 2
+    assert [
+        (record.key, record.tracks_moved) for record in pending_moves(ds.base_dir)
+    ] == [("tracking", False), ("tracks", False)]
+
+    report = ds.reconcile(apply=True)
+
+    assert report.errors == ()
+    rows = _tracks_rows(ds, new)
+    assert len(rows) == 2
+    assert set(rows["camera"]) == {"right"}
+    assert set(rows["producer_run_id"]) == {new}
+    assert all(ds.resolve_path(cell).is_file() for cell in rows["source_abs_path"])
+    sidecar = read_tracks_variant(ds.get_root("tracks"), new)
+    assert sidecar is not None and sidecar.params == variant.settings("right")
+    assert not variant.work(variant.old).exists()
+    assert pending_moves(ds.base_dir) == []
+
+
+def test_the_move_is_marked_before_its_own_record_is_deleted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _dataset(tmp_path)
+    variant = _variant(ds, {"seq_a": "right", "seq_b": "right"})
+
+    def killed(*args: object) -> None:
+        del args
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(reconcile_moves, "delete_move_record", killed)
+        with pytest.raises(KeyboardInterrupt):
+            _ = ds.reconcile(apply=True)
+
+    records = {record.key: record for record in pending_moves(ds.base_dir)}
+    assert sorted(records) == ["tracking", "tracks"]
+    assert records["tracking"].tracks_moved
+    assert len(_tracks_rows(ds, variant.named("right"))) == 2
+
+
+def test_a_recorded_move_that_cannot_be_resumed_is_reported_once(
+    tmp_path: Path,
+) -> None:
+    ds = _dataset(tmp_path)
+    variant = _variant(ds, {"seq_a": "right", "seq_b": "right"})
+    new = variant.named("right")
+    _ = shutil.copytree(variant.tracks(variant.old), variant.tracks(new))
+    write_move_record(
+        ds,
+        MoveRecord(
+            key="tracks",
+            old_address=variant.old,
+            new_address=new,
+            index_path=str(ds.get_root("tracks") / "index.csv"),
+            old_root=str(variant.tracks(variant.old)),
+            new_root=str(variant.tracks(new)),
+            params_payload=variant.settings("right"),
+        ),
+    )
+
+    report = ds.reconcile(apply=True)
+
+    (error,) = report.errors
+    assert str(variant.tracks(variant.old)) in error
+    assert _found(report, "tracks") == []
+    assert len(_tracks_rows(ds, variant.old)) == 2
+
+
+# --- the command --------------------------------------------------------------------
+
+
+def test_the_command_moves_the_working_root_with_the_tracks(tmp_path: Path) -> None:
+    ds = _dataset(tmp_path)
+    variant = _variant(ds, {"seq_a": "right", "seq_b": "right"})
+    command = ["reconcile", "-m", str(ds.manifest_path), "--only", "tracks", "--json"]
+
+    listed = json.loads(invoke_ok(command).stdout)
+    applied = json.loads(invoke_ok([*command, "--apply"]).stdout)
+
+    for report in (listed, applied):
+        assert report["errors"] == []
+        assert [(f["key"], f["old_address"]) for f in report["findings"]] == [
+            ("tracks", variant.old),
+            ("tracking", variant.old),
+        ]
+    assert not variant.work(variant.old).exists()
+    assert variant.work(variant.named("right")).is_dir()
+
+
+# --- the tools --------------------------------------------------------------------
+
+
+def _tracker_calls(fake: object) -> int:
+    """How many entries the fake tool has tracked."""
+    if isinstance(fake, FakeLitpose):
+        return len(fake.predicted)
+    assert isinstance(fake, (FakeSleap, FakeTrex, FakeUltralytics))
+    return len(fake.tracked)
+
+
+_SEQUENCES = ("seq_a", "seq_b")
+
+
+def _run_before_the_second_camera(
+    tmp_path: Path, kind: str, params: dict[str, JsonValue]
+) -> tuple[Dataset, str]:
+    """Run *kind* with no camera, then index the second camera of each entry."""
+    ds = make_dataset(tmp_path / "ds")
+    _index_media(ds, _SEQUENCES, cameras=["left"])
+    old = run_op(ds, kind, params)
+    _index_media(ds, _SEQUENCES)
+    return ds, old
+
+
+@pytest.mark.tracker
+@pytest.mark.parametrize("kind", sorted(TRACKER_RUNS))
+def test_a_tracker_run_naming_the_camera_reuses_every_moved_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    install, write_params = TRACKER_RUNS[kind]
+    fake = install(monkeypatch)
+    params = write_params(tmp_path)
+    ds, old = _run_before_the_second_camera(tmp_path, kind, params)
+    calls = _tracker_calls(fake)
+    assert calls == len(_SEQUENCES)
+
+    report = ds.reconcile(apply=True)
+
+    assert report.errors == ()
+    new = _the(report, old).new_address
+    before = tree_snapshot(ds.get_root(kind) / new)
+    assert run_op(ds, kind, {**params, "camera": "left"}) == new != old
+    assert _tracker_calls(fake) == calls
+    outputs = [
+        name
+        for name, state in tree_snapshot(ds.get_root(kind) / new).items()
+        if not state.is_dir and name not in before
+    ]
+    assert outputs == []
+    rows = _tracks_rows(ds, new)
+    assert list(rows["sequence"]) == list(_SEQUENCES)
+    assert set(rows["camera"]) == {"left"}
+
+
+_INFER: dict[str, Callable[[pytest.MonkeyPatch], object]] = {
+    "infer-localizer": install_fake_localizer,
+    "infer-points": install_fake_point_inference,
+    "infer-pose": install_fake_pose_inference,
+}
+
+
+@pytest.mark.parametrize("kind", sorted(_INFER))
+def test_an_inference_run_naming_the_camera_writes_into_the_moved_variant(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    _ = _INFER[kind](monkeypatch)
+    model = tmp_path / "best.pt"
+    _ = model.write_bytes(b"weights")
+    params: dict[str, JsonValue] = {"model": str(model)}
+    ds, old = _run_before_the_second_camera(tmp_path, kind, params)
+
+    report = ds.reconcile(apply=True)
+
+    assert report.errors == ()
+    new = _the(report, old).new_address
+    assert run_op(ds, kind, {**params, "camera": "left"}) == new != old
+    assert {path.name for path in ds.get_root(kind).iterdir() if path.is_dir()} == {new}
+    rows = _tracks_rows(ds, new)
+    assert list(rows["sequence"]) == list(_SEQUENCES)
+    assert set(rows["camera"]) == {"left"}
+    assert len(_csv(ds.get_root("tracks") / "index.csv")) == len(_SEQUENCES)
+    assert not ds.reconcile(apply=True).changed
+
+
+@pytest.mark.media
+def test_a_crop_refused_over_a_blank_row_runs_over_the_moved_one(
+    tmp_path: Path, requires_ffmpeg: None
+) -> None:
+    ds = make_dataset(tmp_path)
+    write_two_camera_entry(ds)
+    video = ds.get_root("media_raw") / "s" / "left" / "clip0.mp4"
+    old = write_pre_camera_variant(
+        ds, "trex", [PreCameraEntry("s", video=video)], settings=_SETTINGS
+    )
+    table = next((ds.get_root("tracks") / old).glob("*.parquet"))
+    pd.read_parquet(table).assign(X=30.0, Y=24.0, ANGLE=0.0).to_parquet(table)
+    set_tracks_cell(ds, "std_format", "mosaic_v1")
+
+    def crop(run_id: str) -> tuple[str, ...]:
+        feature = EgocentricCrop(
+            params={
+                "crop_size": (64, 48),
+                "margin_factor": 1.0,
+                "rotate_to_heading": False,
+                "center_mode": "xy",
+                "target_id": 0,
+                "output_mode": "frames",
+            }
+        )
+        return run_feature(ds, feature, tracks_run_id=run_id).failed_entries
+
+    with pytest.raises(AllEntriesFailed):
+        _ = crop(old)
+    (event,) = latest_events(ds, "entry_error")
+    assert "mosaic reconcile" in str(event["error"])
+
+    report = ds.reconcile(apply=True)
+
+    assert crop(_the(report, old).new_address) == ()
+
+
+def test_a_variant_whose_working_root_was_swept_is_still_moved(
+    tmp_path: Path,
+) -> None:
+    ds = _dataset(tmp_path)
+    variant = _variant(ds, {"seq_a": "right", "seq_b": "right"})
+    shutil.rmtree(variant.work(variant.old))
+
+    report = ds.reconcile(apply=True)
+
+    assert report.errors == ()
+    rows = _tracks_rows(ds, variant.named("right"))
+    assert set(rows["camera"]) == {"right"}
+    assert not np.any(
+        [ds.resolve_path(cell).exists() for cell in rows["source_abs_path"]]
+    )

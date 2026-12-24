@@ -394,6 +394,8 @@ _FILE_SITES: Final = _listing(
     tracking/pose_training/prep.py | tracks_to_yolo_pose | .write_text | lbl_dest | a pose training dataset file or label
     tracking/pose_training/ultralytics_infer.py | _run_runner_exchange | .write_text | request_path | a runner request
     tracking/pose_training/ultralytics_train.py | _run_training | .write_text | request_path | a runner request
+    tracking/reconcile_runs.py | TrackingReconciler._finish | atomic_write | params_path | a tracker run's params file
+    tracking/reconcile_runs.py | TrackingReconciler._finish | shutil.move | str(new_root) | a run directory moved to its new address
     tracking/sleap/dataset_runs.py | _write_no_detections | atomic_write | path | a no-detections table
     tracking/sleap/engines.py | ensure_engine | os.replace | discarded | an engine environment directory
     tracking/sleap/engines.py | ensure_engine | os.replace | final | an engine environment directory

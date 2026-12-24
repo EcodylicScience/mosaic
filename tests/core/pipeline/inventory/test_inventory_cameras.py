@@ -549,8 +549,8 @@ def _counted_reads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         monkeypatch,
         calls,
         cameras_module,
-        "media_cameras",
-        cameras_module.media_cameras,
+        "indexed_cameras",
+        cameras_module.indexed_cameras,
     )
     for module in (cameras_module, scan_module):
         _count(monkeypatch, calls, module, "read_tracks_index", read_tracks_index)
@@ -576,7 +576,7 @@ def test_one_read_of_each_index_serves_the_records_and_both_summaries(
     found = inventory(ds, kinds=["tracks-variant"])
 
     assert [unknown.resolved for unknown in found.cameras_unknown] == [True, True]
-    assert calls.count("media_cameras") == 1
+    assert calls.count("indexed_cameras") == 1
     assert calls.count("read_tracks_index") == 1
     # The blank variant and the two camera variants, once each over two entries.
     assert calls.count("read_tracks_variant") == 3

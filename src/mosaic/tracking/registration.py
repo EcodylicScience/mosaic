@@ -42,6 +42,7 @@ REGISTERING_MODULES: Final = (
     "mosaic.tracking.ops.trained_models",
     "mosaic.tracking.ops.trex",
     "mosaic.tracking.ops.ultralytics",
+    "mosaic.tracking.reconcile_runs",
     "mosaic.tracking.sleap.dataset_runs",
     "mosaic.tracking.trex.conversion_cache",
     "mosaic.tracking.trex.dataset_runs",
