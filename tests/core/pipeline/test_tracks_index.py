@@ -21,7 +21,7 @@ import pandas as pd
 import pytest
 
 from mosaic.core.dataset import Dataset
-from mosaic.core.entry import EntryKeyCollisionError, make_entry_key
+from mosaic.core.entry import EntryKeyCollisionError, entry_token, make_entry_key
 from mosaic.core.helpers import text_cell
 from mosaic.core.manifest import DatasetLink
 from mosaic.core.pipeline.file_digest import file_digest
@@ -1311,6 +1311,69 @@ def test_loading_an_indexed_table_that_is_absent_raises_and_does_not_convert(
         _ = ds.load_tracks(*CONVERTED_ENTRIES[0])
 
     assert list(tracks.rglob("*.parquet")) == []
+
+
+@pytest.mark.parametrize("absent", ["convert-trex_npz.0.1-0000000000", ""])
+def test_loading_a_variant_that_the_entry_lacks_raises_and_names_the_ones_it_has(
+    tmp_path: Path, absent: str
+) -> None:
+    ds = converted_source(tmp_path / "ds")
+    (held,) = set(read_tracks_index(ds)["run_id"])
+
+    with pytest.raises(FileNotFoundError) as refused:
+        _ = ds.load_tracks(*CONVERTED_ENTRIES[0], run_id=absent)
+
+    message = str(refused.value)
+    assert repr(entry_token(*CONVERTED_ENTRIES[0])) in message
+    assert repr(absent) in message
+    assert repr(held) in message
+
+
+def test_loading_a_named_variant_reads_the_tables_of_a_linked_dataset(
+    tmp_path: Path,
+) -> None:
+    source = converted_source(tmp_path / "source")
+    (held,) = set(read_tracks_index(source)["run_id"])
+    copy = copy_of(source, tmp_path / "copy")
+    entry = CONVERTED_ENTRIES[0]
+
+    pd.testing.assert_frame_equal(
+        copy.load_tracks(*entry, run_id=held), source.load_tracks(*entry, run_id=held)
+    )
+    with pytest.raises(FileNotFoundError, match=held):
+        _ = copy.load_tracks(*entry, run_id="convert-trex_npz.0.1-0000000000")
+
+
+def test_loading_a_variant_that_the_index_lists_twice_says_so(tmp_path: Path) -> None:
+    ds = _dataset(tmp_path)
+    row: dict[str, object] = {
+        "group": "",
+        "sequence": "a",
+        "abs_path": str(_track_parquet(ds, "a")),
+    }
+    _ = _write_legacy_index(ds, [row, row])
+
+    with pytest.raises(FileNotFoundError, match="several rows"):
+        _ = ds.load_tracks("", "a", run_id="")
+
+
+def test_loading_a_named_variant_does_not_convert_an_entry_without_tables(
+    tmp_path: Path,
+) -> None:
+    ds = converted_source(tmp_path / "ds")
+    (variant,) = set(read_tracks_index(ds)["run_id"])
+    entry = CONVERTED_ENTRIES[0]
+    _ = ds.drop_entries(scope=Scope(entries=[entry]), run_id=variant, delete_files=True)
+    index = tracks_index_path(ds)
+    before = index.read_bytes()
+    tables = sorted(ds.get_root("tracks").rglob("*.parquet"))
+
+    with pytest.raises(FileNotFoundError, match="has no tracks"):
+        _ = ds.load_tracks(*entry, run_id=variant)
+
+    assert index.read_bytes() == before
+    assert sorted(ds.get_root("tracks").rglob("*.parquet")) == tables
+    assert len(ds.load_tracks(*entry)) > 0
 
 
 def test_two_real_variants_of_an_entry_refuse_to_resolve_unasked(

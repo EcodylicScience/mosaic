@@ -362,6 +362,7 @@ from .pipeline.tracks_index import (
     read_frame_extent,
     read_tracks_index,
     row_tables,
+    rows_in_scope,
     select_variant_rows,
     tracks_index_path,
     tracks_rows,
@@ -16286,12 +16287,27 @@ class Dataset:
         convert_params: dict[str, object] | None = None,
         run_id: Optional[str] = None,
     ) -> pd.DataFrame:
-        """
-        Load T-Rex-like standardized tracks if present; otherwise optionally auto-convert from raw.
+        """Load an entry's tracks table, converting its raw file when it has none.
 
-        ``run_id`` names one tracks variant. Left ``None`` the entry resolves the
-        same way it does for a feature run -- an unlabelled table loses to a
-        labelled one, and two genuinely different recipes raise rather than pick.
+        Args:
+            group: The entry's group.
+            sequence: The entry's sequence.
+            prefer: Only ``"standard"`` is implemented.
+            auto_convert: Convert the raw file of an entry without tracks. Applies
+                only while *run_id* is ``None``.
+            convert_params: The converter's params for that conversion.
+            run_id: The tracks variant to read, ``""`` for the tables without one.
+                A named variant is read and never converted. ``None`` resolves the
+                entry as a feature run does: a table without a variant loses to one
+                with a variant, and two variants raise.
+
+        Raises:
+            AmbiguousTracksVariant: The entry has two variants and *run_id* is
+                ``None``.
+            FileNotFoundError: The index does not hold exactly one row of the entry
+                in the variant *run_id*, the entry has no tracks and cannot be
+                converted, or *run_id* is ``None`` and the camera of every table of
+                the entry is unknown.
         """
         # Try standardized index first. Through the typed reader and the shared
         # variant selector, not a bare read_csv: the old spelling matched on
@@ -16302,6 +16318,9 @@ class Dataset:
             (table,) = row_tables(self, index_records(hit))
             with table.opened() as path:
                 return pd.read_parquet(path)
+
+        if run_id is not None:
+            raise self._unread_variant_error((group, sequence), run_id)
 
         if prefer != "standard":
             raise FileNotFoundError(
@@ -16331,6 +16350,25 @@ class Dataset:
         std_path = self.convert_one_track(hit.iloc[0], params=convert_params or {})
         with StoredTable(std_path).opened() as path:
             return pd.read_parquet(path)
+
+    def _unread_variant_error(self, entry: Entry, run_id: str) -> FileNotFoundError:
+        """The error of a read of *entry* in a variant without one row for it."""
+        rows = rows_in_scope(tracks_rows(self), [entry])
+        held = sorted({text_cell(cell) for cell in rows["run_id"]})
+        if run_id in held:
+            msg = (
+                f"the entry {entry_token(*entry)!r} has several rows in the tracks "
+                f"index for the variant {run_id!r}, so none is read. Convert the "
+                "entry again with overwrite=True and name the variant that it writes."
+            )
+            return FileNotFoundError(msg)
+        has = ", ".join(repr(variant) for variant in held) or "none"
+        msg = (
+            f"the entry {entry_token(*entry)!r} has no tracks in the variant "
+            f"{run_id!r}. Its variants: {has}. Name one of them, or convert or "
+            "track the entry first."
+        )
+        return FileNotFoundError(msg)
 
     # --- Pipeline delegation methods ---
 

@@ -1098,7 +1098,9 @@ mosaic run -m dataset.yaml --feature speed-angvel \
 `build_manifest` and `load_values` in `mosaic.core.pipeline` take `tracks_run_id=`
 too. `load_tracks` and `drop_entries` take the same value as `run_id=`. An empty
 string, `""`, names the tables converted before mosaic recorded variants, whose index
-rows have no `run_id`.
+rows have no `run_id`. `load_tracks` converts the raw file of an entry without tracks
+only when you name no variant. For a variant that the entry lacks it raises an error
+that lists the ones it has.
 
 To stop an entry resolving to a variant, drop that variant's index rows. The parquet
 stays on disk unless you also pass `delete_files=True`:

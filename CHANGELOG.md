@@ -8,6 +8,18 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: `load_tracks` refuses a variant that the entry lacks
+
+No run id, recipe hash, op version, feature version, entry name, index column or golden
+line moves.
+
+- Fixed: `Dataset.load_tracks(run_id=...)` raises `FileNotFoundError` when the entry has
+  no tracks in the named variant, and lists the variants it has. It also raises when
+  the index holds several rows of the entry in that variant. Before, both converted
+  the raw file with the converter's default params, or with `convert_params`, and
+  returned that table without a message. A call without `run_id` still converts an
+  entry that has no tracks.
+
 ## Unreleased: `mosaic convert-tracks` refuses a name that the dataset lacks
 
 No run id, recipe hash, op version, feature version, entry name, index column or golden
