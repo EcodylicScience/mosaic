@@ -792,6 +792,12 @@ No run id, recipe hash, entry name, index column or golden line moves.
   `roi-occupancy`, `scale-to-cm`, `sequence-aggregate`, `speed-angvel`,
   `temporal-stack`, `trajectory-smooth` and `xgboost`. No other built-in step or
   converter sets one.
+- Fixed: the description of `win_sec` of `temporal-stack` says when it has an effect.
+  With a positive `sigma_pool` the window reaches at least one `sigma_pool` to each
+  side.
+- Fixed: the description of `strategy` of `extract-templates` says that
+  `farthest_first` selects only from a pool of more than `n_templates` rows, and that
+  with `pool.size` unset the result equals `random`.
 - Changed: a feature definition that records a label is written at sidecar format
   version 4, which an older toolkit refuses to read. A definition without one is written
   as before. The loader leaves the label out when it compares a loaded class with its

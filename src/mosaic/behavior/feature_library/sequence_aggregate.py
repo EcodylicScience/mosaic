@@ -175,8 +175,6 @@ class SequenceAggregate:
             "subgroup_col",
         )
 
-        pass
-
     def __init__(
         self,
         inputs: SequenceAggregate.Inputs = Inputs(("tracks",)),

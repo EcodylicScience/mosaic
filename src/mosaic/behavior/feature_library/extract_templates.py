@@ -48,7 +48,9 @@ from mosaic.core.pipeline.writers import write_parquet_atomic
 _STRATEGY_DESCRIPTION = (
     "The template selection method. random keeps the candidate pool as "
     "the templates. farthest_first reduces the pool to n_templates by "
-    "greedy farthest-point sampling."
+    "greedy farthest-point sampling. It selects only when the pool has more "
+    "than n_templates rows. With pool.size unset the pool has at most "
+    "n_templates rows, and the result equals random."
 )
 
 _N_TEMPLATES_DESCRIPTION = (

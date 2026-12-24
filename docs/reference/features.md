@@ -795,7 +795,7 @@ Focus parameters: `half`, `skip`, `sigma_stack`, `win_sec`.
 | `pool_stats` | Pooled statistics to compute | list of `string` | `["mean"]` |  | Which pooled statistics to compute over the sliding Gaussian window. Known values are mean, std and variance, matched case-insensitively. Any other value is ignored. |
 | `sigma_pool` | Pooling window standard deviation | `number` | `30.0` |  | The Gaussian sigma for the pooling window. Non-positive computes it from win_sec and the frame rate measured from the time column. [frames] |
 | `fps` | Frame rate | `number` \| `None` | `null` |  | The frame rate that converts win_sec into a frame count. Unset, it is measured from the time column as the frame span over the time span, a table without one is refused, and a table whose steps are uneven is warned about, because the window reads its rows as evenly spaced. [fps] |
-| `win_sec` | Pooling window width | `number` | `0.5` | > `0` | The width of the pooling window. [s] |
+| `win_sec` | Pooling window width | `number` | `0.5` | > `0` | The width of the pooling window, centered on the frame. A positive sigma_pool is the standard deviation, and the window reaches at least that far to each side, so a width up to twice sigma_pool changes nothing. A non-positive sigma_pool takes the standard deviation from this width, a sixth of it in frames and at least one frame. [s] |
 | `pair_filter` | Nearest-neighbor pair filter | `NNResult` \| `None` | `null` |  | Unset, every row is read. A nearest-neighbor result narrows the input, while it loads, to rows where one individual in the pair is the other's nearest neighbor. On an input without id1/id2 columns, the filter has no effect. |
 | `columns` | Columns to use | list of `string` \| `None` | `null` |  | The payload columns to read. Unset, every numeric payload column of the input is read. A name of an identity or bookkeeping column, or of a column that the input lacks, raises. The order and repeats of the names do not change the run. |
 
@@ -1404,7 +1404,7 @@ Focus parameters: `n_templates`, `strategy`.
 
 | Parameter | Name | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- | --- |
-| `strategy` | Template selection method | `"random"` \| `"farthest_first"` | `"random"` |  | The template selection method. random keeps the candidate pool as the templates. farthest_first reduces the pool to n_templates by greedy farthest-point sampling. |
+| `strategy` | Template selection method | `"random"` \| `"farthest_first"` | `"random"` |  | The template selection method. random keeps the candidate pool as the templates. farthest_first reduces the pool to n_templates by greedy farthest-point sampling. It selects only when the pool has more than n_templates rows. With pool.size unset the pool has at most n_templates rows, and the result equals random. |
 | `n_templates` | Number of templates | `integer` | _required_ | >= `1` | The number of templates to select. Under farthest_first the candidate pool is reduced to this many. Under random it sets the pool size only when pool.size is unset, and pool.size then decides how many templates are written. |
 | `pool` | Candidate pool settings | `PoolConfig` | _constructed_ |  | The candidate pool's size, allocation strategy, and per-entry caps. |
 | `random_state` | Random seed | `integer` | `42` |  | The random seed for the feature's random sampling steps. |

@@ -224,7 +224,13 @@ _FPS_DESCRIPTION = (
     "warned about, because the window reads its rows as evenly spaced."
 )
 
-_WIN_SEC_DESCRIPTION = "The width of the pooling window."
+_WIN_SEC_DESCRIPTION = (
+    "The width of the pooling window, centered on the frame. A positive "
+    "sigma_pool is the standard deviation, and the window reaches at least that "
+    "far to each side, so a width up to twice sigma_pool changes nothing. A "
+    "non-positive sigma_pool takes the standard deviation from this width, a "
+    "sixth of it in frames and at least one frame."
+)
 
 
 @final

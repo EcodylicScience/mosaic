@@ -167,8 +167,6 @@ class IndividualAggregate:
     class Params(AggregateParams):
         focus_parameters: ClassVar[tuple[str, ...]] = ("columns", "aggs", "bin_s")
 
-        pass
-
     def __init__(
         self,
         inputs: IndividualAggregate.Inputs = Inputs(("tracks",)),

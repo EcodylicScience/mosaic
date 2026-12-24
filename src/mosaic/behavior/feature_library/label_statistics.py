@@ -622,16 +622,16 @@ class LabelStatistics:
         pass
 
     class Params(Params):
-        # A plain default rather than a default_factory: from_overrides merges a
-        # dict override into a factory's default, and a ResultColumn's keys
-        # merged into a GroundTruthLabelsSource's validate as neither -- which
-        # is the dict every process worker and every recipe hands in.
         focus_parameters: ClassVar[tuple[str, ...]] = (
             "labels",
             "min_bout_frames",
             "ignore",
         )
 
+        # A plain default rather than a default_factory: from_overrides merges a
+        # dict override into a factory's default, and a ResultColumn's keys
+        # merged into a GroundTruthLabelsSource's validate as neither -- which
+        # is the dict every process worker and every recipe hands in.
         labels: Annotated[
             LabelsSourceSpec,
             Declared(_LABELS_DESCRIPTION, descriptive_name="Labels to use"),
