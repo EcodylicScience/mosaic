@@ -8,6 +8,23 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: the Fourier form of the motionmapper wavelet
+
+No run id, recipe hash, op version, feature version, entry name, index column or golden
+line moves. The run-id goldens gain one line for the Fourier form of each feature.
+
+- Added: `individual-wavelet` and `pair-wavelet` take `kernel: sampled | fourier` under
+  `method: motionmapper`. `sampled` is the default and the transform since 0.29.0.
+  `fourier` gives the values of the transform before 0.29.0, and is meant for matching
+  results that were made with it. Near half the frame rate its values depend on the whole
+  series and on its length. It is refused under `method: pywt`, and under
+  `series: recording`, which reads only a bounded window beside each entry.
+- A `fourier` run gets a new run id. A stored run from before 0.29.0 is not reused, since
+  the feature versions have risen since then.
+- Changed: `mosaic reconcile` reports a `motionmapper` run without a `kernel` term, one
+  from before 0.29.0, as `identity_shift_recompute` and does not move it. Before, it could
+  move such a run to the run id of the sampled kernel, with its old values.
+
 ## Unreleased: track schemas from installed packages
 
 No run id, recipe hash, op version, feature version, entry name or golden line moves. The

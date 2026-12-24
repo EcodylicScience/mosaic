@@ -349,8 +349,8 @@ whose `frame` is a sample index, and `k` on a variant decimated by `k`.
   first frame to its last. A frame at which the individual lacks a row is missing, the
   frames before its first row and after its last included. A coefficient whose support
   covers a missing frame is NaN. The part's first and last frames are padded as `edge`
-  says. `kernel: fourier` is refused here: near half the frame
-  rate its values depend on the whole series, which no support bounds.
+  says. `kernel: fourier` is refused here: near half the frame rate its values depend on
+  the whole series, which no support bounds.
 - **`arhmm`** reads a **run**: a maximal stretch of one individual's consecutive rows
   whose model inputs are all finite. A missing frame, a non-finite input and a part's
   end each end a run, and the run does not fill a value in. `"entry"` reads a missing
