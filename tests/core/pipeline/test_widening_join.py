@@ -31,11 +31,11 @@ from mosaic.core.pipeline.loading import (
 )
 from mosaic.core.pipeline.manifest import ManifestEntry, iter_manifest
 from mosaic.core.pipeline.run import AllEntriesFailed, run_feature
+from mosaic.core.pipeline.stored_table import StoredTable
 from mosaic.core.pipeline.types import (
     DependencyLookup,
     InputStream,
     LoadSpec,
-    ParquetLoadSpec,
     Result,
 )
 from mosaic.core.pipeline.feature_levels import EmitsLevel
@@ -60,6 +60,7 @@ from tests.helpers import (
     result_outputs,
     run_in_mode,
     run_modes,
+    stored_specs,
 )
 
 _MODES: Final = run_modes(2)
@@ -260,7 +261,7 @@ def test_a_neighbor_without_individual_rows_gives_no_context(tmp_path: Path) -> 
     names = ("s1", "s2", "s3")
     frames = 4
     manifest: dict[str, ManifestEntry] = {}
-    specs: dict[str, list[tuple[Path, LoadSpec]]] = {}
+    specs: dict[str, list[tuple[StoredTable, LoadSpec]]] = {}
     for index, name in enumerate(names):
         start = index * frames
         pairs = tmp_path / f"{name}.pairs.parquet"
@@ -281,7 +282,7 @@ def test_a_neighbor_without_individual_rows_gives_no_context(tmp_path: Path) -> 
                 "speed": 1.0,
             }
         ).to_parquet(individuals)
-        specs[name] = [(pairs, ParquetLoadSpec()), (individuals, ParquetLoadSpec())]
+        specs[name] = stored_specs(pairs, individuals)
     for index, name in enumerate(names):
         before = names[index - 1] if index > 0 else None
         after = names[index + 1] if index < len(names) - 1 else None
@@ -436,12 +437,14 @@ def _merged_by_entry(
     unmatched: list[UnmatchedRows] | None = None,
 ) -> pd.DataFrame | None:
     """What the loader merges of *tables*, written as one entry's inputs, when it widens."""
-    specs: list[tuple[Path, LoadSpec]] = []
+    paths: list[Path] = []
     for position, table in enumerate(tables):
         path = tmp_path / f"{position}.parquet"
         table.to_parquet(path)
-        specs.append((path, ParquetLoadSpec()))
-    return load_entry_data(specs, expands_individuals=True, unmatched=unmatched)
+        paths.append(path)
+    return load_entry_data(
+        stored_specs(*paths), expands_individuals=True, unmatched=unmatched
+    )
 
 
 def _pair_summary() -> pd.DataFrame:

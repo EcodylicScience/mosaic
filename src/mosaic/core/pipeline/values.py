@@ -35,6 +35,7 @@ from .run_matrix import (
     resolve_run_to_read,
 )
 from .storage_names import feature_slug_of
+from .stored_table import StoredTable
 from .tracks_index import AmbiguousTracksVariant, select_variant_rows, tracks_rows
 from .types import ParquetLoadSpec
 from .types.data_config import ALIGN_COLS, META_COLS, SUMMARY_KEYS
@@ -197,13 +198,14 @@ class ValuesPlan:
     def _read_entry(
         self, item: ValuesEntry, spec: ParquetLoadSpec
     ) -> pd.DataFrame | None:
-        def read(position: int, path: Path) -> pd.DataFrame:
+        def read(position: int, table: StoredTable) -> pd.DataFrame:
             source = self._selection.inputs.root[position]
             kind = "tracks" if isinstance(source, str) else "feature_result"
             try:
-                return read_planned_columns(
-                    path, item.input_columns[position], ALIGN_COLS | SUMMARY_KEYS
-                )
+                with table.opened() as path:
+                    return read_planned_columns(
+                        path, item.input_columns[position], ALIGN_COLS | SUMMARY_KEYS
+                    )
             except ParquetColumnChanged as exc:
                 raise ValuesPlanRefused(
                     "schema_conflict",
@@ -217,7 +219,9 @@ class ValuesPlan:
 
         try:
             return self._selection.read_entry(
-                *item.entry, [(path, spec) for path in item.paths], read_frame=read
+                *item.entry,
+                [(StoredTable(path), spec) for path in item.paths],
+                read_frame=read,
             )
         except MultiInputAlignmentError as exc:
             raise ValuesPlanRefused(

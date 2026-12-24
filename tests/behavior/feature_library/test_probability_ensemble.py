@@ -38,7 +38,6 @@ from mosaic.core.pipeline.loading import load_entry_data
 from mosaic.core.pipeline.types import (
     DependencyLookup,
     InputStream,
-    ParquetLoadSpec,
     Result,
     path_lookup,
 )
@@ -47,6 +46,7 @@ from tests.helpers import (
     write_multi_label_labels,
     write_sparse_labels,
     write_tuned_run,
+    stored_specs,
 )
 
 GROUP = "g"
@@ -93,12 +93,12 @@ def _member(
 def _merged(members: Sequence[pd.DataFrame], directory: Path) -> pd.DataFrame:
     """The tables of *members* merged as the engine merges the inputs of a step."""
     directory.mkdir(parents=True, exist_ok=True)
-    specs: list[tuple[Path, ParquetLoadSpec]] = []
+    paths: list[Path] = []
     for position, table in enumerate(members):
         path = directory / f"{position}.parquet"
         table.to_parquet(path)
-        specs.append((path, ParquetLoadSpec()))
-    merged = load_entry_data(list(specs))
+        paths.append(path)
+    merged = load_entry_data(stored_specs(*paths))
     assert merged is not None
     return merged
 

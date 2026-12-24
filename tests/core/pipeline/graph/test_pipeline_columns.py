@@ -92,7 +92,6 @@ from mosaic.core.pipeline.graph.columns import (
 from mosaic.core.pipeline.graph.validate import merge_cautions
 from mosaic.core.pipeline.graph.wire import ColumnProvider, NeedStatus
 from mosaic.core.pipeline.loading import load_entry_data
-from mosaic.core.pipeline.types import LoadSpec, ParquetLoadSpec
 from mosaic.core.regions import CircleShape, Roi
 from tests.helpers import (
     assert_writes_declared_columns,
@@ -102,6 +101,7 @@ from tests.helpers import (
     golden_path,
     guppies_recipe,
     read_golden,
+    stored_specs,
 )
 
 DELTA_STEPS = (
@@ -2750,12 +2750,12 @@ def test_a_symmetric_column_bin_keeps_auto_at_once_other_bins_read_all_rows() ->
 
 def _run_columns(tmp_path: Path, *tables: Collection[str]) -> frozenset[str]:
     """The columns that the merge writes for one row per table of these columns."""
-    specs: list[tuple[Path, LoadSpec]] = []
+    paths: list[Path] = []
     for position, names in enumerate(tables):
         path = tmp_path / f"{position}.parquet"
         pd.DataFrame({name: ["a"] for name in sorted(names)}).to_parquet(path)
-        specs.append((path, ParquetLoadSpec()))
-    merged = load_entry_data(specs)
+        paths.append(path)
+    merged = load_entry_data(stored_specs(*paths))
     assert merged is not None
     return frozenset(merged.columns)
 

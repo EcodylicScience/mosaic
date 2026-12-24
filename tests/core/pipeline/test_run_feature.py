@@ -42,7 +42,6 @@ from mosaic.core.pipeline.types import (
     InputRequire,
     Inputs,
     InputStream,
-    ParquetLoadSpec,
     Result,
     TrackInput,
     TrackInputs,
@@ -77,10 +76,12 @@ from tests.helpers import (
     run_modes,
     neighbor_cells,
     no_summary_key,
+    output_bytes,
     result_run_root,
     set_tracks_cell,
     track_table,
     wrapped_write,
+    stored_specs,
 )
 
 # --- Mock features ---
@@ -1646,13 +1647,6 @@ def _blank_the_cells(ds: Dataset, result: Result) -> None:
     )
 
 
-def _output_bytes(ds: Dataset, result: Result) -> dict[str, bytes]:
-    return {
-        path.name: path.read_bytes()
-        for path in sorted(result_run_root(ds, result).glob("*.parquet"))
-    }
-
-
 def test_a_run_records_the_summary_keys_its_inputs_joined(tmp_path: Path) -> None:
     ds = _two_entry_dataset(tmp_path)
 
@@ -1689,7 +1683,7 @@ def test_a_row_with_a_blank_cell_whose_entry_joins_nothing_is_served_unchanged(
 ) -> None:
     ds = _two_entry_dataset(tmp_path)
     first = run_feature(ds, _joining(ds, arena=False))
-    before = _output_bytes(ds, first)
+    before = output_bytes(ds, first)
     consumer = _joining(ds, arena=False)
     _ = capsys.readouterr()
 
@@ -1697,7 +1691,7 @@ def test_a_row_with_a_blank_cell_whose_entry_joins_nothing_is_served_unchanged(
 
     assert second.run_id == first.run_id
     assert consumer.apply_calls == 0
-    assert _output_bytes(ds, second) == before
+    assert output_bytes(ds, second) == before
     assert _summary_cells(ds, second) == {"s1": "", "s2": ""}
     stderr = capsys.readouterr().err
     assert "summary" not in stderr
@@ -2237,14 +2231,13 @@ def test_the_unmatched_rows_of_an_undeclared_run_are_recorded_and_leave_its_outp
     } == {(1, 6, 6)}
     for sequence in ("s1", "s2"):
         merged = load_entry_data(
-            [
-                (
+            stored_specs(
+                *(
                     result_run_root(ds, run)
-                    / f"{make_entry_key('g', sequence)}.parquet",
-                    ParquetLoadSpec(),
+                    / f"{make_entry_key('g', sequence)}.parquet"
+                    for run in (first, second)
                 )
-                for run in (first, second)
-            ]
+            )
         )
         assert merged is not None
         pd.testing.assert_frame_equal(

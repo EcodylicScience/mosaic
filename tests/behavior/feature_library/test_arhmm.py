@@ -42,7 +42,6 @@ from mosaic.core.pipeline._utils import ResolvedScope
 from mosaic.core.pipeline.series_context import SeriesPartRefused
 from mosaic.core.pipeline.types import (
     InputStream,
-    ParquetLoadSpec,
     Result,
     SeriesContext,
     SeriesWindow,
@@ -71,6 +70,7 @@ from tests.helpers import (
     store_by_individual,
     write_signal_tracks,
     write_sparse_labels,
+    stored_specs,
 )
 
 _INPUTS = ArHmmFeature.Inputs((Result(feature="speed-angvel"),))
@@ -348,10 +348,7 @@ class TestPairTable:
         states.to_parquet(tmp_path / "states.parquet")
 
         merged = load_entry_data(
-            [
-                (tmp_path / "features.parquet", ParquetLoadSpec()),
-                (tmp_path / "states.parquet", ParquetLoadSpec()),
-            ]
+            stored_specs(tmp_path / "features.parquet", tmp_path / "states.parquet")
         )
 
         assert merged is not None

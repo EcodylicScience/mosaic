@@ -37,12 +37,12 @@ from mosaic.core.pipeline.input_join import InputJoin
 from mosaic.core.pipeline.manifest import ManifestEntry, iter_manifest
 from mosaic.core.pipeline.ops import run_op
 from mosaic.core.pipeline.run import AllEntriesFailed, run_feature
+from mosaic.core.pipeline.stored_table import StoredTable
 from mosaic.core.pipeline.types import (
     DependencyLookup,
     Inputs,
     InputStream,
     LoadSpec,
-    ParquetLoadSpec,
     Result,
     TrackInput,
 )
@@ -69,6 +69,7 @@ from tests.helpers import (
     track_table,
     write_media_index,
     write_trex_npz,
+    stored_specs,
 )
 
 _DOOMED = "s2"
@@ -429,20 +430,20 @@ def test_a_neighbor_without_per_entry_rows_gives_no_context(tmp_path: Path) -> N
     """The entry is reported, and its neighbor reads it as an absent neighbor."""
     names = ("s1", "s2", "s3")
     frames = 10
-    tracks: dict[str, tuple[Path, LoadSpec]] = {}
-    totals: dict[str, tuple[Path, LoadSpec]] = {}
+    tracks: dict[str, tuple[StoredTable, LoadSpec]] = {}
+    totals: dict[str, tuple[StoredTable, LoadSpec]] = {}
     for index, name in enumerate(names):
         tracks_path = tmp_path / f"{name}.tracks.parquet"
         track_table(
             "g1", name, n_rows=frames, n_ids=1, start_frame=index * frames
         ).to_parquet(tracks_path)
-        tracks[name] = (tracks_path, ParquetLoadSpec())
+        (tracks[name],) = stored_specs(tracks_path)
         totals_path = tmp_path / f"{name}.totals.parquet"
         rows = 0 if name == "s1" else 1
         pd.DataFrame({"total": [1.0] * rows}).to_parquet(totals_path)
-        totals[name] = (totals_path, ParquetLoadSpec())
+        (totals[name],) = stored_specs(totals_path)
 
-    def specs(name: str) -> list[tuple[Path, LoadSpec]]:
+    def specs(name: str) -> list[tuple[StoredTable, LoadSpec]]:
         return [tracks[name], totals[name]]
 
     manifest: dict[str, ManifestEntry] = {}

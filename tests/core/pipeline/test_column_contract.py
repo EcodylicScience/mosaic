@@ -55,14 +55,17 @@ from mosaic.core.pipeline.types import (
     DependencyLookup,
     Inputs,
     InputStream,
-    LoadSpec,
     NON_PAYLOAD_COLS,
-    ParquetLoadSpec,
     TrackInput,
 )
 from mosaic.core.pipeline.feature_levels import EmitsLevel
 from mosaic.runlog import run_log_path
-from tests.helpers import add_track_sequences, entry_error_lines, make_dataset
+from tests.helpers import (
+    add_track_sequences,
+    entry_error_lines,
+    make_dataset,
+    stored_specs,
+)
 
 # --- resolving references ---------------------------------------------------------
 
@@ -1040,13 +1043,13 @@ def test_the_naming_rule_is_what_the_merge_does(tmp_path: Path) -> None:
     )
     second = pd.DataFrame({"frame": frame, "id": 0, "sequence": "s", "speed": 3.0})
     third = pd.DataFrame({"frame": frame, "id": 0, "speed": 4.0, "nn_id": 1.0})
-    specs: list[tuple[Path, LoadSpec]] = []
+    paths: list[Path] = []
     for position, table in enumerate((first, second, third)):
         path = tmp_path / f"{position}.parquet"
         table.to_parquet(path)
-        specs.append((path, ParquetLoadSpec()))
+        paths.append(path)
 
-    merged = load_entry_data(specs)
+    merged = load_entry_data(stored_specs(*paths))
     assert merged is not None
 
     columns: frozenset[str] = frozenset(first.columns)

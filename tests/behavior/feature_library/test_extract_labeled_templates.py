@@ -26,12 +26,10 @@ from mosaic.core.pipeline.types import (
     DependencyLookup,
     GroundTruthLabelsSource,
     InputStream,
-    LoadSpec,
-    ParquetLoadSpec,
     Result,
 )
 from mosaic.core.revision_labels import LabelInput
-from tests.helpers import run_id_digest, track_table, write_sparse_labels
+from tests.helpers import run_id_digest, stored_specs, track_table, write_sparse_labels
 
 
 class TestMetaColumnReservation:
@@ -95,13 +93,13 @@ class TestNeighborIdReservation:
     def test_a_merge_of_two_neighbor_ids_numbers_no_copy(self, tmp_path: Path) -> None:
         """The later input's ``nn_id`` is dropped, as a collided identity column is."""
         tracks = track_table("g", "s", n_rows=4, n_ids=3)
-        specs: list[tuple[Path, LoadSpec]] = []
+        paths: list[Path] = []
         for position in range(2):
             path = tmp_path / f"{position}.parquet"
             NearestNeighbor().apply(tracks).to_parquet(path)
-            specs.append((path, ParquetLoadSpec()))
+            paths.append(path)
 
-        merged = load_entry_data(specs)
+        merged = load_entry_data(stored_specs(*paths))
 
         assert merged is not None
         assert "nn_id" in merged.columns

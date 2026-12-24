@@ -17,7 +17,6 @@ import pytest
 
 from mosaic.cli._features import build_feature
 from mosaic.core import dataset as dataset_module
-from mosaic.core.pipeline import loading
 from mosaic.core.pipeline.identity_scheme import (
     FEATURE_IDENTITY_SCHEME,
     write_identity_scheme,
@@ -55,7 +54,7 @@ from mosaic.core.pipeline.inventory.scan import (
     run_coverage,
     run_covers,
 )
-from mosaic.core.pipeline import parquet_reader
+from mosaic.core.pipeline import parquet_reader, stored_table
 from mosaic.core.pipeline.parquet_reader import ParquetFooterMemo
 from mosaic.core.pipeline.run import run_feature
 from mosaic.core.pipeline.types import Result
@@ -1526,7 +1525,7 @@ def test_a_multi_input_run_with_an_old_marker_is_noted_as_reconcile_pending(
     unnoted = _record_of(scenario_dataset, result)
     parsed_before = set(parsed)
     parsed.clear()
-    loaded = record_path_calls(monkeypatch, loading, "read_footer")
+    loaded = record_path_calls(monkeypatch, stored_table, "read_footer")
     write_identity_scheme(run_root, "6")
 
     record = _record_of(scenario_dataset, result)

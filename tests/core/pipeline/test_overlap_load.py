@@ -41,6 +41,7 @@ from mosaic.core.pipeline.loading import input_projection
 from mosaic.core.pipeline.manifest import build_manifest, iter_manifest
 from mosaic.core.pipeline.parallelism import process_capable
 from mosaic.core.pipeline.run import AllEntriesFailed, run_feature
+from mosaic.core.pipeline.stored_table import StoredTable
 from mosaic.core.pipeline.tracks_index import backfill_frame_extents
 from mosaic.core.pipeline.types import Inputs, Result
 from mosaic.core.scope import Scope
@@ -368,8 +369,8 @@ def test_an_overlapped_entry_reads_itself_and_its_neighboring_entries_in_its_tas
     ds = _dataset(tmp_path)
     reads: list[tuple[str, str]] = []
 
-    def record(path: Path, *_: object, **__: object) -> None:
-        reads.append((path.stem, threading.current_thread().name))
+    def record(table: StoredTable, *_: object, **__: object) -> None:
+        reads.append((table.path.stem, threading.current_thread().name))
 
     monkeypatch.setattr(
         loading,
@@ -419,7 +420,7 @@ def test_a_process_run_hands_its_workers_loads_with_their_neighboring_entries(
     def files_of(neighbor: entry_task.NeighborLoad | None) -> tuple[Path, ...] | None:
         if neighbor is None:
             return None
-        return tuple(path.resolve() for path, _ in neighbor.file_specs)
+        return tuple(table.path.resolve() for table, _ in neighbor.file_specs)
 
     expected = {
         _key("g", "s1"): (None, tracks_of("s2")),
@@ -616,7 +617,7 @@ def test_an_undeclared_entry_keeps_the_files_of_the_inputs_that_hold_its_neighbo
 
     following = manifest[_key("g", "s2")].next_file_specs
     assert following is not None
-    assert [path.name for path, _ in following] == [f"{_key('g', 's3')}.parquet"]
+    assert [table.path.name for table, _ in following] == [f"{_key('g', 's3')}.parquet"]
 
 
 # --- the neighbors an entry read are compared as the run compares them ------

@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from mosaic.core.pipeline.stored_table import StoredTable
 from mosaic.core.pipeline.types import (
     ArtifactSpec,
     JoblibLoadSpec,
@@ -126,7 +127,7 @@ class TestLoadParquetDataFrame:
         from mosaic.core.pipeline.loading import load_parquet_dataframe
 
         spec = ParquetLoadSpec()
-        df = load_parquet_dataframe(parquet_path, spec)
+        df = load_parquet_dataframe(StoredTable(parquet_path), spec)
         assert df is not None
         assert "feat_a" in df.columns
         assert "feat_b" in df.columns
@@ -137,7 +138,7 @@ class TestLoadParquetDataFrame:
 
         spec = ParquetLoadSpec()
         df = load_parquet_dataframe(
-            parquet_path, spec, df_filter=lambda d: d[d["frame"] >= 1]
+            StoredTable(parquet_path), spec, df_filter=lambda d: d[d["frame"] >= 1]
         )
         assert df is not None
         assert len(df) == 2
@@ -147,7 +148,7 @@ class TestLoadParquetDataFrame:
 
         spec = ParquetLoadSpec()
         df = load_parquet_dataframe(
-            parquet_path, spec, df_filter=lambda d: d[d["frame"] > 100]
+            StoredTable(parquet_path), spec, df_filter=lambda d: d[d["frame"] > 100]
         )
         assert df is None
 
@@ -155,7 +156,7 @@ class TestLoadParquetDataFrame:
         from mosaic.core.pipeline.loading import load_parquet_dataframe
 
         spec = NpzLoadSpec(key="features")
-        df = load_parquet_dataframe(npz_path, spec)
+        df = load_parquet_dataframe(StoredTable(npz_path), spec)
         assert df is None
 
 

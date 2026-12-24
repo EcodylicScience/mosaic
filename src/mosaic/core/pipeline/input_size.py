@@ -21,7 +21,7 @@ from mosaic.core.entry import Entry
 
 from ._utils import ResolvedScope
 from .manifest import Manifest, ManifestEntry, tracks_variants_read
-from .parquet_reader import ParquetUnreadable, read_footer
+from .parquet_reader import ParquetUnreadable
 from .tracks_index import (
     AmbiguousTracksVariant,
     CellRow,
@@ -78,9 +78,9 @@ def entry_input_size(entry: ManifestEntry) -> EntryInputSize:
     """
     rows = 0
     columns = 0
-    for path, _spec in entry.file_specs:
+    for table, _spec in entry.file_specs:
         try:
-            footer = read_footer(path)
+            footer = table.footer()
         except ParquetUnreadable:
             continue
         rows += footer.n_rows

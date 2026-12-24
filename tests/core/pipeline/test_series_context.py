@@ -79,6 +79,7 @@ from mosaic.core.pipeline.series_context import (
     stream_part,
     walk_width,
 )
+from mosaic.core.pipeline.stored_table import StoredTable
 from mosaic.core.pipeline.types import (
     InputStream,
     Inputs,
@@ -1277,7 +1278,7 @@ class _Loads:
         real = entry_task.load_entry_data
 
         def counted(
-            file_specs: list[tuple[Path, LoadSpec]],
+            file_specs: list[tuple[StoredTable, LoadSpec]],
             filters: Iterable[Callable[[pd.DataFrame], pd.DataFrame]] = (),
             *,
             cross_join: bool = False,
@@ -1287,7 +1288,7 @@ class _Loads:
             unmatched: list[UnmatchedRows] | None = None,
             missing_inputs: Sequence[int] = (),
         ) -> pd.DataFrame | None:
-            self.paths.append(file_specs[0][0].stem)
+            self.paths.append(file_specs[0][0].path.stem)
             self.outputs.append(
                 0
                 if ds is None

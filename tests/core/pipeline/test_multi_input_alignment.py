@@ -42,9 +42,10 @@ from mosaic.core.pipeline import (
     InputJoin,
     alignment_verdict,
     entity_level_of,
-    loading,
+    stored_table,
 )
-from mosaic.core.pipeline.types import JoblibLoadSpec, LoadSpec, ParquetLoadSpec
+from mosaic.core.pipeline.stored_table import StoredTable
+from mosaic.core.pipeline.types import JoblibLoadSpec, LoadSpec
 from mosaic.core.pipeline.loading import (
     BroadcastRowsMissing,
     EntryRowsMissing,
@@ -72,6 +73,7 @@ from tests.helpers import (
     regenerate_command,
     updating_golden,
     write_golden,
+    stored_specs,
 )
 
 _INDIVIDUAL = ["frame", "time", "id", "group", "sequence", "speed"]
@@ -379,13 +381,15 @@ def test_a_global_input_still_broadcasts_under_the_flag() -> None:
     assert "order" in merged.columns
 
 
-def _specs(tmp_path: Path, tables: list[pd.DataFrame]) -> list[tuple[Path, LoadSpec]]:
-    specs: list[tuple[Path, LoadSpec]] = []
+def _specs(
+    tmp_path: Path, tables: list[pd.DataFrame]
+) -> list[tuple[StoredTable, LoadSpec]]:
+    paths: list[Path] = []
     for position, table in enumerate(tables):
         path = tmp_path / f"{position}.parquet"
         table.to_parquet(path)
-        specs.append((path, ParquetLoadSpec()))
-    return specs
+        paths.append(path)
+    return stored_specs(*paths)
 
 
 def test_the_widening_naming_rule_is_what_the_merge_does(tmp_path: Path) -> None:
@@ -633,7 +637,7 @@ def test_an_empty_input_whose_footer_cannot_be_read_is_left_out(
     def unknown(_path: Path) -> None:
         return None
 
-    monkeypatch.setattr(loading, "read_parquet_column_names", unknown)
+    monkeypatch.setattr(stored_table, "read_parquet_column_names", unknown)
 
     merged = load_entry_data(specs)
 
@@ -643,7 +647,7 @@ def test_an_empty_input_whose_footer_cannot_be_read_is_left_out(
 
 def test_an_input_that_is_not_a_parquet_is_left_out(tmp_path: Path) -> None:
     specs = _specs(tmp_path, [_individuals([(0, 0)])])
-    specs.append((tmp_path / "model.joblib", JoblibLoadSpec()))
+    specs.append((StoredTable(tmp_path / "model.joblib"), JoblibLoadSpec()))
 
     assert load_entry_data(specs) is not None
 
@@ -1749,7 +1753,7 @@ def test_an_empty_input_leaves_the_others_to_join(tmp_path: Path) -> None:
 
 def test_an_unreadable_input_is_left_out(tmp_path: Path) -> None:
     specs = _specs(tmp_path, [_arena_table("speed"), _arena_table("count")])
-    _ = specs[1][0].write_bytes(b"not a parquet")
+    _ = specs[1][0].path.write_bytes(b"not a parquet")
 
     cell = entry_summary_join(specs, cross_join=False, expands_individuals=False)
 
@@ -2825,9 +2829,7 @@ def test_an_empty_input_0_beside_a_widening_input_is_not_a_pair_rows_error(
 def test_a_listed_input_the_entry_lacks_raises_before_a_file_is_opened(
     tmp_path: Path,
 ) -> None:
-    absent: list[tuple[Path, LoadSpec]] = [
-        (tmp_path / f"{position}.parquet", ParquetLoadSpec()) for position in range(3)
-    ]
+    absent = stored_specs(*(tmp_path / f"{position}.parquet" for position in range(3)))
 
     with pytest.raises(JoinedInputMissing) as raised:
         _ = load_entry_data(absent, join=InputJoin(), missing_inputs=(2, 1))
@@ -2946,7 +2948,7 @@ def test_an_empty_first_and_an_empty_middle_input_join_their_summary_keys(
 
 def test_an_unreadable_input_is_left_out_under_the_declaration(tmp_path: Path) -> None:
     specs = _specs(tmp_path, [_arena_table("speed"), _arena_table("count")])
-    _ = specs[1][0].write_bytes(b"not a parquet")
+    _ = specs[1][0].path.write_bytes(b"not a parquet")
 
     cell = entry_summary_join(
         specs, cross_join=False, expands_individuals=False, join=InputJoin()

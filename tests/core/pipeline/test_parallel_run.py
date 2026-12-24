@@ -40,6 +40,7 @@ from mosaic.core.pipeline.parallelism import (
 )
 from mosaic.core.pipeline._utils import FeatureMeta
 from mosaic.core.pipeline.run import AllEntriesFailed, ApplyPhase, run_feature
+from mosaic.core.pipeline.stored_table import StoredTable
 from mosaic.run_cost import read_run_cost
 from mosaic.runlog import parse_instant, read_run, run_log_dir
 from tests.helpers import (
@@ -468,12 +469,12 @@ def _recorded_loads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     real = entry_task_module.load_entry_data
 
     def on_load(
-        file_specs: list[tuple[Path, LoadSpec]], *_: object, **__: object
+        file_specs: list[tuple[StoredTable, LoadSpec]], *_: object, **__: object
     ) -> None:
         loads.extend(
             name
             for name in _SEQUENCES
-            if any(name in str(path) for path, _ in file_specs)
+            if any(name in str(table.path) for table, _ in file_specs)
         )
 
     monkeypatch.setattr(entry_task_module, "load_entry_data", observed(real, on_load))
@@ -883,10 +884,10 @@ def test_an_entry_without_a_table_never_stalls_the_gate(
     real = entry_task_module.load_entry_data
 
     def load(
-        file_specs: list[tuple[Path, LoadSpec]],
+        file_specs: list[tuple[StoredTable, LoadSpec]],
         load_now: Callable[[], pd.DataFrame | None],
     ) -> pd.DataFrame | None:
-        if any("seq_b" in str(path) for path, _ in file_specs):
+        if any("seq_b" in str(table.path) for table, _ in file_specs):
             return None
         return load_now()
 

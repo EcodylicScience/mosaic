@@ -53,6 +53,7 @@ from mosaic.core.pipeline.params_facts import (
     params_equal_defaults,
     params_identity_digest,
 )
+from mosaic.core.pipeline.stored_table import StoredTable
 from mosaic.core.pipeline.tracks_index import read_tracks_index
 from mosaic.core.pipeline.types import DependencyLookup, InputStream
 from mosaic.core.pipeline.run import (
@@ -61,7 +62,7 @@ from mosaic.core.pipeline.run import (
     build_feature_meta,
     run_feature,
 )
-from mosaic.core.pipeline._loaders import LoadSpec, ParquetLoadSpec
+from mosaic.core.pipeline._loaders import LoadSpec
 from mosaic.runlog import (
     FlightSpan,
     InFlightLevel,
@@ -86,6 +87,7 @@ from tests.helpers import (
     run_fresh,
     track_table,
     wrapped_write,
+    stored_specs,
 )
 
 VARIANT = "convert-trex.0.2-1111111111"
@@ -465,10 +467,10 @@ def _on_seq_b(
     real = entry_task_module.load_entry_data
 
     def load(
-        file_specs: list[tuple[Path, LoadSpec]],
+        file_specs: list[tuple[StoredTable, LoadSpec]],
         load_now: Callable[[], pd.DataFrame | None],
     ) -> pd.DataFrame | None:
-        if any("seq_b" in str(path) for path, _ in file_specs):
+        if any("seq_b" in str(table.path) for table, _ in file_specs):
             return answer()
         return load_now()
 
@@ -837,7 +839,7 @@ def test_a_process_worker_that_loads_its_input_reads_its_base_before_the_load(
     del table
     load = EntryLoad(
         entry_key=make_entry_key("", "seq_a"),
-        file_specs=((tracks, ParquetLoadSpec()),),
+        file_specs=tuple(stored_specs(tracks)),
         projection=None,
         expands_individuals=False,
         pair_filter=None,

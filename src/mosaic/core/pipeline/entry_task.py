@@ -26,7 +26,6 @@ import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, replace
-from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 import pandas as pd
@@ -91,6 +90,7 @@ from .writers import (
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
 
+    from .stored_table import StoredTable
     from .types import Feature, NNResult
 
 __all__ = [
@@ -164,7 +164,7 @@ class NeighborLoad:
             member the merge then refuses. Empty for a neighbor under overlap.
     """
 
-    file_specs: tuple[tuple[Path, LoadSpec], ...]
+    file_specs: tuple[tuple[StoredTable, LoadSpec], ...]
     pair_filter: PairFilter | None
     entry_key: str = ""
     missing_inputs: tuple[int, ...] = ()
@@ -222,7 +222,7 @@ class EntryLoad:
     """
 
     entry_key: str
-    file_specs: tuple[tuple[Path, LoadSpec], ...]
+    file_specs: tuple[tuple[StoredTable, LoadSpec], ...]
     projection: ColumnProjection | None
     expands_individuals: bool
     pair_filter: PairFilter | None

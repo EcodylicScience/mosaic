@@ -102,8 +102,6 @@ from mosaic.core.pipeline.types import (
     DependencyLookup,
     Feature,
     InputStream,
-    LoadSpec,
-    ParquetLoadSpec,
 )
 from tests.helpers import (
     assert_writes_declared_columns,
@@ -112,6 +110,7 @@ from tests.helpers import (
     tag_table,
     write_h264_mp4,
     write_predictions,
+    stored_specs,
 )
 
 PARAMS: dict[str, dict[str, JsonValue]] = {
@@ -714,12 +713,14 @@ def _chain(target: str) -> Recipe:
 def _merged(frames: list[pd.DataFrame], directory: Path, feature: str) -> pd.DataFrame:
     """*frames* merged the way ``run_feature`` merges the inputs of *feature*."""
     directory.mkdir(parents=True)
-    specs: list[tuple[Path, LoadSpec]] = []
+    paths: list[Path] = []
     for position, frame in enumerate(frames):
         path = directory / f"{position}.parquet"
         frame.to_parquet(path)
-        specs.append((path, ParquetLoadSpec()))
-    merged = load_entry_data(specs, cross_join=feature in CROSS_JOIN_FEATURES)
+        paths.append(path)
+    merged = load_entry_data(
+        stored_specs(*paths), cross_join=feature in CROSS_JOIN_FEATURES
+    )
     assert merged is not None
     return merged
 

@@ -53,6 +53,7 @@ from mosaic.core.pipeline import entry_task, writers
 from mosaic.core.pipeline._loaders import LoadSpec
 from mosaic.core.pipeline._utils import FeatureMeta, atomic_write
 from mosaic.core.pipeline.behavior_reads import BEHAVIOR_ROOT
+from mosaic.core.pipeline.stored_table import StoredTable
 from mosaic.core.pipeline.types import (
     DependencyLookup,
     InputRequire,
@@ -393,10 +394,10 @@ def _install_fault(
         real_load = entry_task.load_entry_data
 
         def load(
-            file_specs: list[tuple[Path, LoadSpec]],
+            file_specs: list[tuple[StoredTable, LoadSpec]],
             load_now: Callable[[], pd.DataFrame | None],
         ) -> pd.DataFrame | None:
-            if any(path.stem in sequences for path, _ in file_specs):
+            if any(table.path.stem in sequences for table, _ in file_specs):
                 raise OSError(errno.EIO, "input/output error")
             return load_now()
 

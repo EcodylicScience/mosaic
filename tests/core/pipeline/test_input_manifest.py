@@ -35,10 +35,10 @@ from mosaic.core.pipeline.manifest import (
     iter_manifest,
     verify_overlap_supported,
 )
+from mosaic.core.pipeline.stored_table import StoredTable
 from mosaic.core.pipeline.types import (
     Inputs,
     LoadSpec,
-    ParquetLoadSpec,
     Result,
     TrackInputs,
 )
@@ -53,6 +53,7 @@ from tests.helpers import (
     make_dataset,
     record_path_calls,
     track_table,
+    stored_specs,
 )
 
 
@@ -114,8 +115,8 @@ def test_build_manifest_tracks_only(tmp_path):
     for key, entry in manifest.items():
         assert isinstance(entry, ManifestEntry)
         assert len(entry.file_specs) == 1
-        path, load_spec = entry.file_specs[0]
-        assert path.exists()
+        table, load_spec = entry.file_specs[0]
+        assert table.path.exists()
 
 
 def test_build_manifest_feature_result(tmp_path):
@@ -559,8 +560,8 @@ def _build_three_seq_manifest(
         paths[name] = path
         extents[name] = (start, start + n_frames - 1)
 
-    def specs(name: str) -> list[tuple[Path, ParquetLoadSpec]]:
-        return [(paths[name], ParquetLoadSpec())]
+    def specs(name: str) -> list[tuple[StoredTable, LoadSpec]]:
+        return stored_specs(paths[name])
 
     def entry(index: int) -> ManifestEntry:
         name = names[index]
@@ -823,7 +824,10 @@ def test_stacked_inputs_hold_the_union_of_their_entries_each_from_its_own_file(
     )
     for entry in manifest.values():
         assert len(entry.file_specs) == 1
-        assert entry.file_specs[0][0].name == f"{entry.group}__{entry.sequence}.parquet"
+        assert (
+            entry.file_specs[0][0].path.name
+            == f"{entry.group}__{entry.sequence}.parquet"
+        )
     loaded = [frame for _, frame in iter_manifest(manifest)]
     assert len(loaded) == 4
     assert all("feat_a" in frame.columns for frame in loaded)
@@ -877,9 +881,9 @@ def test_one_stacked_input_is_the_input_itself(tmp_path: Path):
 def _pairs_and_individuals_manifest(tmp_path: Path) -> dict[str, ManifestEntry]:
     """Three contiguous sequences, each read as pair rows beside individual rows."""
     manifest = _build_three_seq_manifest(tmp_path, n_ids=2)
-    pair_specs: dict[str, tuple[Path, ParquetLoadSpec]] = {}
+    pair_specs: dict[str, tuple[StoredTable, LoadSpec]] = {}
     for key, entry in manifest.items():
-        tracks = pd.read_parquet(entry.file_specs[0][0])
+        tracks = pd.read_parquet(entry.file_specs[0][0].path)
         frames = sorted(int(frame) for frame in tracks["frame"].unique())
         pairs = pd.DataFrame(
             [
@@ -890,7 +894,7 @@ def _pairs_and_individuals_manifest(tmp_path: Path) -> dict[str, ManifestEntry]:
         )
         pair_path = tmp_path / f"{entry.sequence}.pairs.parquet"
         pairs.to_parquet(pair_path)
-        pair_specs[key] = (pair_path, ParquetLoadSpec())
+        (pair_specs[key],) = stored_specs(pair_path)
     for key, entry in manifest.items():
         entry.file_specs.insert(0, pair_specs[key])
         if entry.prev_file_specs is not None and entry.prev_entry_key is not None:
@@ -923,7 +927,7 @@ def test_overlap_context_is_widened_onto_the_neighbors_pair_rows(
 def test_a_neighbor_without_pair_rows_gives_no_context(tmp_path: Path) -> None:
     """The entry is reported, and its neighbor reads it as an absent neighbor."""
     manifest = _pairs_and_individuals_manifest(tmp_path)
-    first = manifest["g1__s1"].file_specs[0][0]
+    first = manifest["g1__s1"].file_specs[0][0].path
     pd.read_parquet(first).iloc[0:0].to_parquet(first)
     missing: list[str] = []
 
@@ -954,7 +958,7 @@ def test_an_entry_that_loses_its_rows_goes_to_on_rows_missing_and_iteration_goes
     lost = manifest["g1__s2"].file_specs
 
     def loading(
-        file_specs: list[tuple[Path, LoadSpec]], *_: object, **__: object
+        file_specs: list[tuple[StoredTable, LoadSpec]], *_: object, **__: object
     ) -> pd.DataFrame | None:
         if file_specs == lost:
             msg = "no rows for this entry"
@@ -1507,12 +1511,12 @@ def test_an_entry_a_later_input_lacks_goes_to_on_rows_missing_under_a_declaratio
 def _entry_of(directory: Path, *tables: pd.DataFrame) -> Manifest:
     """A manifest of one entry whose inputs are *tables*, in order."""
     directory.mkdir(exist_ok=True)
-    specs: list[tuple[Path, LoadSpec]] = []
+    paths: list[Path] = []
     for position, table in enumerate(tables):
         path = directory / f"{position}.parquet"
         table.to_parquet(path)
-        specs.append((path, ParquetLoadSpec()))
-    return {"g__s": ManifestEntry(file_specs=specs, entry_key="g__s")}
+        paths.append(path)
+    return {"g__s": ManifestEntry(file_specs=stored_specs(*paths), entry_key="g__s")}
 
 
 def _frames_table(frames: range, payload: str) -> pd.DataFrame:

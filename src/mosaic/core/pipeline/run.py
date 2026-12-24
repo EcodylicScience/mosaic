@@ -291,7 +291,6 @@ from .parquet_reader import (
     ParquetUnreadable,
     memoized_footers,
     output_n_rows,
-    read_footer,
 )
 from .process_pool import caller_guarded_process_pool, ignore_stop_signals
 from .progress import ProgressCallback
@@ -302,6 +301,7 @@ if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
 
     from .plan_reads import PlanReads
+    from .stored_table import StoredTable
 
 
 def build_output_path(group: str, sequence: str, run_root: Path) -> Path:
@@ -3031,17 +3031,17 @@ class EntryLoader:
         footer cannot be read is left to the task's load, which fails with the
         error of the read.
         """
-        paths = [path for path, _ in entry.file_specs]
+        paths = [table.path for table, _ in entry.file_specs]
         if overlap is not None and (
             entry.projection is not None or self.widens_individuals
         ):
             for neighbor in (overlap.previous, overlap.following):
                 if neighbor is None:
                     continue
-                for path, _ in neighbor.file_specs:
+                for table, _ in neighbor.file_specs:
                     with suppress(ParquetUnreadable):
-                        _ = read_footer(path)
-                    paths.append(path)
+                        _ = table.footer()
+                    paths.append(table.path)
         return self.footers.records(paths)
 
     def entry_load(
@@ -5954,7 +5954,7 @@ class ValueSelection:
         *,
         filters: Iterable[Callable[[pd.DataFrame], pd.DataFrame]] = (),
         labels: Mapping[int, DependencyLookup] | None = None,
-        read_frame: Callable[[int, Path], pd.DataFrame] | None = None,
+        read_frame: Callable[[int, StoredTable], pd.DataFrame] | None = None,
     ) -> pd.DataFrame | None:
         """Join one entry and project the selected columns from their owning inputs.
 

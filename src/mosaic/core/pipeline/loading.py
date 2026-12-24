@@ -60,7 +60,7 @@ from .column_contract import (
     resolve_names,
 )
 from .input_join import InputJoin
-from .parquet_reader import ParquetUnreadable, read_footer, read_parquet_column_names
+from .parquet_reader import ParquetUnreadable, read_parquet_column_names
 from .index import (
     feature_run_roots,
     feature_run_rows,
@@ -81,6 +81,7 @@ from .types.data_config import (
 
 if TYPE_CHECKING:
     from ..dataset import Dataset
+    from .stored_table import StoredTable
     from .types import Feature
 
 _ALIGN_COLS = ALIGN_COLS
@@ -820,7 +821,7 @@ def summary_join_cell(
 
 
 def entry_summary_join(
-    file_specs: Sequence[tuple[Path, LoadSpec]],
+    file_specs: Sequence[tuple[StoredTable, LoadSpec]],
     *,
     cross_join: bool,
     expands_individuals: bool,
@@ -829,12 +830,12 @@ def entry_summary_join(
     """The summary keys the shared-key join joins for one entry, read from footers.
 
     Each input's column names and row count come from one
-    :func:`~.parquet_reader.read_footer`, which a footer memo answers without a
-    second parse. The cell leaves out an input that holds no rows, a spec that is
-    not a parquet and a file whose footer cannot be read. The load of an
-    undeclared merge fails on the first, so its cell is never written, and leaves
-    out the other two. Under *join* an input whose footer records no rows is
-    kept, because the declared merge reads it as a zero-row frame of its
+    :meth:`~.stored_table.StoredTable.footer`, which a footer memo answers
+    without a second parse. The cell leaves out an input that holds no rows, a
+    spec that is not a parquet and a file whose footer cannot be read. The load
+    of an undeclared merge fails on the first, so its cell is never written, and
+    leaves out the other two. Under *join* an input whose footer records no rows
+    is kept, because the declared merge reads it as a zero-row frame of its
     footer's columns.
 
     Args:
@@ -848,11 +849,11 @@ def entry_summary_join(
         What :func:`summary_join_cell` returns for those columns.
     """
     column_sets: list[tuple[str, ...] | None] = []
-    for path, load_spec in file_specs:
+    for table, load_spec in file_specs:
         names: tuple[str, ...] | None = None
         if isinstance(load_spec, ParquetLoadSpec):
             try:
-                footer = read_footer(path)
+                footer = table.footer()
             except ParquetUnreadable:
                 footer = None
             if footer is not None and (footer.n_rows > 0 or join is not None):
@@ -980,13 +981,15 @@ def input_projection(feature: Feature) -> ColumnProjection | None:
     return ColumnProjection(frozenset(names), tuple(dict.fromkeys(prefixes)))
 
 
-def _projected_columns(path: Path, projection: ColumnProjection) -> list[str] | None:
-    """The columns of the table at *path* to read, ``None`` for every column.
+def _projected_columns(
+    table: StoredTable, projection: ColumnProjection
+) -> list[str] | None:
+    """The columns of *table* to read, ``None`` for every column.
 
     All when the footer cannot be read, when the projection keeps every column,
     or when it keeps none, so that the read is the one it would be without it.
     """
-    available = read_parquet_column_names(path)
+    available = table.column_names()
     if available is None:
         return None
     selected = projection.select(available)
@@ -996,30 +999,31 @@ def _projected_columns(path: Path, projection: ColumnProjection) -> list[str] | 
 
 
 def _read_parquet_table(
-    path: Path, load_spec: LoadSpec, projection: ColumnProjection | None
+    table: StoredTable, load_spec: LoadSpec, projection: ColumnProjection | None
 ) -> pd.DataFrame | None:
-    """The table at *path* with the columns of *projection*, ``None`` for a non-parquet spec.
+    """The rows of *table* with the columns of *projection*, ``None`` for a non-parquet spec.
 
     A file with no rows reads as a zero-row frame whose columns carry the
     file's types.
     """
     if not isinstance(load_spec, ParquetLoadSpec):
         return None
-    columns = None if projection is None else _projected_columns(path, projection)
-    return (
-        pd.read_parquet(path)
-        if columns is None
-        else pd.read_parquet(path, columns=columns)
-    )
+    columns = None if projection is None else _projected_columns(table, projection)
+    with table.opened() as path:
+        return (
+            pd.read_parquet(path)
+            if columns is None
+            else pd.read_parquet(path, columns=columns)
+        )
 
 
 def load_parquet_dataframe(
-    path: Path,
+    table: StoredTable,
     load_spec: LoadSpec,
     df_filter: Callable[[pd.DataFrame], pd.DataFrame] | None = None,
     projection: ColumnProjection | None = None,
 ) -> pd.DataFrame | None:
-    """Load a parquet file as a DataFrame, applying filter if given.
+    """Load a parquet table as a DataFrame, applying filter if given.
 
     With *projection*, only the columns it selects are read (see
     :func:`input_projection`), and otherwise every column.
@@ -1027,7 +1031,7 @@ def load_parquet_dataframe(
     Returns None for non-parquet specs or if the result is empty after
     filtering.
     """
-    df = _read_parquet_table(path, load_spec, projection)
+    df = _read_parquet_table(table, load_spec, projection)
     if df is None:
         return None
     if df_filter is not None:
@@ -1759,7 +1763,7 @@ def _unwidened_empty_input(
 
 
 def load_entry_data(
-    file_specs: list[tuple[Path, LoadSpec]],
+    file_specs: list[tuple[StoredTable, LoadSpec]],
     filters: Iterable[Callable[[pd.DataFrame], pd.DataFrame]] = (),
     *,
     cross_join: bool = False,
@@ -1769,7 +1773,7 @@ def load_entry_data(
     unmatched: list[UnmatchedRows] | None = None,
     missing_inputs: Sequence[int] = (),
     source_columns: dict[tuple[int, str], str] | None = None,
-    read_frame: Callable[[int, Path], pd.DataFrame] | None = None,
+    read_frame: Callable[[int, StoredTable], pd.DataFrame] | None = None,
 ) -> pd.DataFrame | None:
     """Load and merge data for a single manifest entry.
 
@@ -1820,22 +1824,22 @@ def load_entry_data(
     empty: list[tuple[int, tuple[str, ...]]] = []
 
     def _load_declared() -> Iterator[tuple[int, pd.DataFrame]]:
-        for declared, (path, load_spec) in enumerate(file_specs):
-            df = _read_parquet_table(path, load_spec, projection)
+        for declared, (table, load_spec) in enumerate(file_specs):
+            df = _read_parquet_table(table, load_spec, projection)
             if df is not None:
                 yield declared, df
 
     def _load_dfs() -> Iterator[tuple[int, pd.DataFrame]]:
         pair_input_empty = False
-        for declared, (path, load_spec) in enumerate(file_specs):
+        for declared, (table, load_spec) in enumerate(file_specs):
             df = (
-                load_parquet_dataframe(path, load_spec, projection=projection)
+                load_parquet_dataframe(table, load_spec, projection=projection)
                 if read_frame is None
-                else read_frame(declared, path)
+                else read_frame(declared, table)
             )
             if df is None:
                 names = (
-                    read_parquet_column_names(path)
+                    table.column_names()
                     if isinstance(load_spec, ParquetLoadSpec)
                     else None
                 )
@@ -1951,7 +1955,7 @@ def core_selector(df: pd.DataFrame, entry_key: str) -> CoreSelector:
 
 
 def load_neighbor(
-    file_specs: Sequence[tuple[Path, LoadSpec]],
+    file_specs: Sequence[tuple[StoredTable, LoadSpec]],
     filters: Iterable[Callable[[pd.DataFrame], pd.DataFrame]],
     *,
     expands_individuals: bool,

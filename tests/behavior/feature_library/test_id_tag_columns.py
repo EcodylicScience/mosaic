@@ -18,6 +18,7 @@ from mosaic.behavior.feature_library.id_tag_columns import IdTagColumns
 from mosaic.cli._features import build_feature
 from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline.loading import load_parquet_dataframe
+from mosaic.core.pipeline.stored_table import StoredTable
 from mosaic.core.pipeline.types import ParquetLoadSpec, Result
 
 from tests.helpers import add_track_sequences, make_dataset
@@ -278,7 +279,9 @@ def test_a_consumer_merges_the_columns_of_a_sequence_without_labels(
     assert run.run_id is not None
     root = ds.get_root("features") / run.feature / run.run_id
 
-    merged = load_parquet_dataframe(root / "g__s2.parquet", ParquetLoadSpec())
+    merged = load_parquet_dataframe(
+        StoredTable(root / "g__s2.parquet"), ParquetLoadSpec()
+    )
 
     assert merged is not None
     assert "focal" in merged.columns

@@ -3,14 +3,17 @@
 Each case converts a small dataset, moves tables out of the place that their
 rows name, and lets every reference answer from the moved copy. A surface that
 still tests or opens the path itself then answers differently from the same
-surface over the untouched dataset.
+surface over the untouched dataset. The feature runs go serially and in threads
+alone, since the patch does not reach a process worker.
 """
 
 from __future__ import annotations
 
 import sys
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
+from typing import ClassVar, Final
 
 import pandas as pd
 import pytest
@@ -19,9 +22,12 @@ from mosaic.behavior.feature_library.speed_angvel import SpeedAngvel
 from mosaic.core.dataset import Dataset
 from mosaic.core.dataset_summary import dataset_next_steps, dataset_summary
 from mosaic.core.pipeline import tracks_index
+from mosaic.core.pipeline.column_contract import Column, Provides, Requirement
 from mosaic.core.pipeline.convert_ops import ConvertTracksParams
+from mosaic.core.pipeline.graph import plan_pipeline, plan_wire, read_recipe
 from mosaic.core.pipeline.graph.conversion_remainder import conversion_remainder
 from mosaic.core.pipeline.index_csv import index_records
+from mosaic.core.pipeline.input_size import manifest_input_sizes
 from mosaic.core.pipeline.inventory import (
     entry_universe,
     existing_tracks_records,
@@ -31,19 +37,44 @@ from mosaic.core.pipeline.inventory import (
 from mosaic.core.pipeline.manifest import (
     build_manifest,
     refuse_mixed_track_schemas,
+    tracks_table_columns,
     tracks_variants_for,
 )
-from mosaic.core.pipeline.run import run_feature
+from mosaic.core.pipeline.run import load_values, run_feature
 from mosaic.core.pipeline.stored_table import StoredTable
-from mosaic.core.pipeline.tracks_index import located_tracks_table, tracks_rows
+from mosaic.core.pipeline.tracks_index import (
+    backfill_frame_extents,
+    located_tracks_table,
+    tracks_rows,
+)
 from mosaic.core.pipeline.tracks_raw_index import read_tracks_raw_index
-from mosaic.core.pipeline.types import Inputs, Result
+from mosaic.core.scope import Scope
+from mosaic.core.pipeline.types import Feature, Inputs, Result, TracksColumn
 from tests.helpers import (
     CONVERTED_ENTRIES,
+    CenteringFeature,
+    JoinAlpha,
+    JoinConsumer,
+    RunMode,
+    TracksFeature,
+    WidthReader,
+    add_track_sequences,
+    add_tracks_table,
+    add_tracks_variant,
     answer_from_copies,
+    assert_ran_in_mode,
     calms21_dataset,
     converted_source,
+    copy_dataset,
+    divided_recording,
+    make_dataset,
+    output_bytes,
+    result_outputs,
+    result_run_root,
+    run_modes,
     scanned_trex_dataset,
+    summary_cells,
+    track_table,
 )
 
 
@@ -93,6 +124,13 @@ SURFACES: dict[str, Callable[[Dataset], object]] = {
     "tracks_variants_for": tracks_variants_for,
     "build_manifest": lambda ds: build_manifest(ds, Inputs(("tracks",))),
     "refuse_mixed_track_schemas": refuse_mixed_track_schemas,
+    "tracks_table_columns": lambda ds: tracks_table_columns(ds, _variant(ds), Scope()),
+    "manifest_input_sizes": lambda ds: manifest_input_sizes(
+        build_manifest(ds, Inputs(("tracks",)))[0]
+    ),
+    "load_values": lambda ds: load_values(ds, [TracksColumn(column="X")]).to_dict(
+        "list"
+    ),
 }
 
 
@@ -257,3 +295,206 @@ def test_a_tracks_frame_without_a_table_column_is_refused(tmp_path: Path) -> Non
 
     with pytest.raises(KeyError, match="abs_path"):
         _ = existing_tracks_records(ds, frame)
+
+
+ANGLED_VARIANT = "convert-trex.0.2-2222222222"
+
+
+def _one_angled_table_dataset(tmp_path: Path) -> Dataset:
+    """Two tracks tables of one variant, of which one alone has ``ANGLE``."""
+    ds = make_dataset(tmp_path / "ds")
+    add_tracks_variant(ds, ANGLED_VARIANT, "seq_a", std_format="trex_v1")
+    table = track_table("", "seq_b", n_rows=40, n_ids=2)
+    table["ANGLE"] = 0.0
+    add_tracks_table(ds, ANGLED_VARIANT, table, std_format="trex_v1")
+    return ds
+
+
+def test_a_plan_reports_a_column_that_one_table_lacks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _one_angled_table_dataset(tmp_path)
+    recipe = read_recipe(
+        {"steps": [{"id": "speed", "type": "feature", "feature": "speed-angvel"}]}
+    )
+    # The step reads the table that lacks the column. The schema alone says only
+    # that a table may lack it.
+    scopes = {"speed": Scope(entries=[("", "seq_a")])}
+    before = plan_wire(plan_pipeline(ds, recipe, step_scopes=scopes)).cautions
+    assert any("'angvel' will be missing" in caution.message for caution in before)
+
+    _move_tables(monkeypatch, ds.get_root("tracks"), tmp_path / "aside")
+
+    after = plan_wire(plan_pipeline(ds, recipe, step_scopes=scopes)).cautions
+
+    assert after == before
+
+
+def test_a_per_entry_run_reads_the_tracks_that_only_their_references_reach(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = converted_source(tmp_path / "ds")
+    first = run_feature(ds, SpeedAngvel())
+    before = output_bytes(ds, first)
+    assert len(before) == len(CONVERTED_ENTRIES)
+
+    _move_tables(monkeypatch, ds.get_root("tracks"), tmp_path / "aside")
+    second = run_feature(ds, SpeedAngvel(), overwrite=True)
+
+    assert second.run_id == first.run_id
+    assert (second.entries_written, second.failed_entries) == (len(before), ())
+    assert output_bytes(ds, second) == before
+
+
+ROWS: Final = 12
+"""The frames of each sequence of the datasets of the feature runs."""
+
+
+class _Window(TracksFeature):
+    """A tracks stub that declares its reads and writes what its ``apply`` received."""
+
+    name = "test-stored-table-window"
+    accepts_overlap = True
+    declares_every_read: ClassVar[bool] = True
+    requires: ClassVar[tuple[Requirement, ...]] = (Column("id"), Column("X"))
+    provides: ClassVar[Provides] = Provides(
+        adds=(
+            Column("frame"),
+            Column("id"),
+            Column("first_frame"),
+            Column("columns"),
+        )
+    )
+
+    def apply(self, df: pd.DataFrame) -> pd.DataFrame:
+        table = df[["frame", "id"]].copy()
+        table["first_frame"] = int(df["frame"].min())
+        table["columns"] = ",".join(sorted(df.columns))
+        return table
+
+
+@dataclass(frozen=True)
+class _FeatureCase:
+    """A feature run over inputs of one kind.
+
+    Attributes:
+        build: Writes the dataset and the runs that the feature reads, and
+            returns the dataset with a factory of the feature.
+        reached: Asserts that the run read what the case is about.
+        overlap_frames: The ``overlap_frames`` of the run.
+    """
+
+    build: Callable[[Path, pytest.MonkeyPatch], tuple[Dataset, Callable[[], Feature]]]
+    reached: Callable[[Dataset, Result], None]
+    overlap_frames: int = 0
+
+    def run(self, ds: Dataset, feature: Feature, mode: RunMode) -> Result:
+        return run_feature(
+            ds, feature, overlap_frames=self.overlap_frames, **mode.run_kwargs()
+        )
+
+
+def _sequences(root: Path) -> Dataset:
+    """``s1``, ``s2`` and ``s3`` of a continuous group on one frame axis."""
+    ds = make_dataset(root)
+    for position, sequence in enumerate(("s1", "s2", "s3")):
+        add_track_sequences(
+            ds, ("g", sequence), n_rows=ROWS, n_ids=2, start_frame=position * ROWS
+        )
+    _ = backfill_frame_extents(ds)
+    ds.set_continuous_groups(["g"])
+    return ds
+
+
+def _fit(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Dataset, Callable[[], Feature]]:
+    return _sequences(root), CenteringFeature
+
+
+def _window(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Dataset, Callable[[], Feature]]:
+    return _sequences(root), _Window
+
+
+def _recording(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Dataset, Callable[[], Feature]]:
+    # Without division records the members are ordered by their first frame,
+    # which a copy of the dataset keeps.
+    recording = divided_recording(root, monkeypatch, division_records=False)
+
+    def reader() -> Feature:
+        return WidthReader(WidthReader.Inputs(("tracks",)), {"series": "recording"})
+
+    return recording.ds, reader
+
+
+def _shared_summary_key(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Dataset, Callable[[], Feature]]:
+    # The tracks and one run both hold the summary key ``arena``. A run that
+    # is read as an input is tested by its path before the manifest, so only
+    # the tracks can be moved.
+    ds = make_dataset(root)
+    for sequence in ("s1", "s2", "s3"):
+        table = track_table("g", sequence, n_rows=ROWS, n_ids=2)
+        add_tracks_table(ds, "convert.v1", table.assign(arena="a", beta=1.0))
+    inputs = JoinConsumer.Inputs(("tracks", run_feature(ds, JoinAlpha())))
+    return ds, lambda: JoinConsumer(inputs)
+
+
+def _fitted(ds: Dataset, result: Result) -> None:
+    assert (result_run_root(ds, result) / CenteringFeature.state_file).is_file()
+
+
+def _projected(ds: Dataset, result: Result) -> None:
+    columns = set(result_outputs(ds, result)["g__s2"]["columns"])
+    assert columns == {"X,frame,group,id,sequence,time"}
+
+
+def _read_its_neighbor(ds: Dataset, result: Result) -> None:
+    assert result_outputs(ds, result)["g__s2"]["first_frame"].min() < ROWS
+
+
+def _read_a_member(ds: Dataset, result: Result) -> None:
+    table = result_outputs(ds, result)["rec__s01"]
+    assert (table["seen_first"] < table["frame"].min()).all()
+
+
+def _joined_the_summary_key(ds: Dataset, result: Result) -> None:
+    assert summary_cells(ds, result) == dict.fromkeys(("s1", "s2", "s3"), "arena")
+
+
+FEATURE_CASES: Final = {
+    "fit": _FeatureCase(_fit, _fitted),
+    "overlap": _FeatureCase(_window, _read_its_neighbor, overlap_frames=3),
+    "recording-series": _FeatureCase(_recording, _read_a_member),
+    "shared-summary-key": _FeatureCase(_shared_summary_key, _joined_the_summary_key),
+    "projection": _FeatureCase(_window, _projected),
+}
+
+
+@pytest.mark.parametrize("mode", run_modes(2)[:2], ids=lambda mode: mode.name)
+@pytest.mark.parametrize(
+    "case", [pytest.param(case, id=name) for name, case in FEATURE_CASES.items()]
+)
+def test_a_feature_run_reads_inputs_that_only_their_references_reach(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    case: _FeatureCase,
+    mode: RunMode,
+) -> None:
+    ds, feature = case.build(tmp_path / "ds", monkeypatch)
+    untouched = copy_dataset(ds, tmp_path / "untouched")
+    expected = case.run(untouched, feature(), mode)
+    case.reached(untouched, expected)
+
+    _move_tables(monkeypatch, ds.get_root("tracks"), tmp_path / "aside")
+    result = case.run(ds, feature(), mode)
+
+    assert_ran_in_mode(ds, mode, entries=len(output_bytes(untouched, expected)))
+    assert (result.run_id, result.failed_entries) == (expected.run_id, ())
+    assert summary_cells(ds, result) == summary_cells(untouched, expected)
+    assert output_bytes(ds, result) == output_bytes(untouched, expected)

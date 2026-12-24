@@ -77,6 +77,7 @@ from mosaic.core.pipeline.parallelism import (
 )
 from mosaic.core.pipeline.refusal import ToolUnavailable
 from mosaic.core.pipeline.run import run_feature
+from mosaic.core.pipeline.stored_table import StoredTable
 from mosaic.core.pipeline.types import Result
 from mosaic.core.pipeline.writers import FeatureOutput, write_parquet_atomic
 from mosaic.runlog import JsonlRunLog, read_run, run_log_dir
@@ -403,10 +404,10 @@ def _on_load_of_seq_d(
     real = module.load_entry_data
 
     def load(
-        file_specs: list[tuple[Path, LoadSpec]],
+        file_specs: list[tuple[StoredTable, LoadSpec]],
         load_now: Callable[[], pd.DataFrame | None],
     ) -> pd.DataFrame | None:
-        if not any(path.stem == "seq_d" for path, _ in file_specs):
+        if not any(table.path.stem == "seq_d" for table, _ in file_specs):
             return load_now()
         if site == "cross-join" and mode != "serial":
             wait_for(exits.held, CHILD_TIMEOUT_SECONDS, "seq_b and seq_c never held")

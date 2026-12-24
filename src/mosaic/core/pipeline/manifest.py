@@ -77,13 +77,13 @@ from .types import (
     ParquetLoadSpec,
 )
 from .pacing import PacedCollector
-from .parquet_reader import read_parquet_column_names, release_arrow_memory
+from .parquet_reader import release_arrow_memory
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
 
 
-FileSpecs = list[tuple[Path, LoadSpec]]
+FileSpecs = list[tuple[StoredTable, LoadSpec]]
 
 # What to do about a pinned upstream run the index does not hold. "raise" is
 # for resolving inputs a run will read; "empty" is for predicting an identifier,
@@ -163,9 +163,9 @@ class ResolvedInput:
     """
 
     entries: set[tuple[str, str]]
-    path_map: dict[tuple[str, str], tuple[Path, LoadSpec]]
+    path_map: dict[tuple[str, str], tuple[StoredTable, LoadSpec]]
     full_order: list[tuple[str, str]]
-    path_map_all: dict[tuple[str, str], tuple[Path, LoadSpec]]
+    path_map_all: dict[tuple[str, str], tuple[StoredTable, LoadSpec]]
     tracks_variants: tuple[str, ...] = ()
     tracks_schemas: dict[tuple[str, str], str] = field(default_factory=dict)
     tracks_cameras: Mapping[Entry, str] = field(default_factory=dict[Entry, str])
@@ -222,7 +222,7 @@ def unrun_feature_input(ds: Dataset, name: str) -> UnrunFeatureInput:
 
 def _ensure_track_shaped(
     feature_name: str,
-    path_map_all: dict[tuple[str, str], tuple[Path, LoadSpec]],
+    path_map_all: dict[tuple[str, str], tuple[StoredTable, LoadSpec]],
 ) -> None:
     """Enforce the track-input contract for a ``Result`` feeding a track feature.
 
@@ -245,7 +245,7 @@ def _ensure_track_shaped(
     """
     if not path_map_all:
         return
-    path = next(iter(path_map_all.values()))[0]
+    path = next(iter(path_map_all.values()))[0].path
     if not path.exists():
         return
     if not is_track_shaped(path):
@@ -259,7 +259,7 @@ def _ensure_track_shaped(
 
 
 def _track_result_is_world(
-    path_map_all: dict[tuple[str, str], tuple[Path, LoadSpec]],
+    path_map_all: dict[tuple[str, str], tuple[StoredTable, LoadSpec]],
 ) -> bool:
     """Whether a track-shaped ``Result`` input is a world-frame table.
 
@@ -268,7 +268,7 @@ def _track_result_is_world(
     """
     if not path_map_all:
         return False
-    return carries_z(next(iter(path_map_all.values()))[0])
+    return carries_z(next(iter(path_map_all.values()))[0].path)
 
 
 def _upstream_spaces(
@@ -389,8 +389,8 @@ def build_manifest(
     if stack:
         join = None
     per_input_entries: list[set[tuple[str, str]]] = []
-    per_input_paths: list[dict[tuple[str, str], tuple[Path, LoadSpec]]] = []
-    per_input_paths_all: list[dict[tuple[str, str], tuple[Path, LoadSpec]]] = []
+    per_input_paths: list[dict[tuple[str, str], tuple[StoredTable, LoadSpec]]] = []
+    per_input_paths_all: list[dict[tuple[str, str], tuple[StoredTable, LoadSpec]]] = []
     first_full_order: list[tuple[str, str]] = []
     stacked_full_order: set[tuple[str, str]] = set()
 
@@ -851,7 +851,7 @@ def _series_resolution(
     ds: Dataset,
     continuous: pd.DataFrame | None,
     sources: Sequence[tuple[str, str] | None],
-    paths_all: Sequence[Mapping[Entry, tuple[Path, LoadSpec]]],
+    paths_all: Sequence[Mapping[Entry, tuple[StoredTable, LoadSpec]]],
     universe: Iterable[Entry],
     run_entries: Collection[Entry],
     *,
@@ -967,7 +967,7 @@ def upstream_tracks_variants(
 
 def _neighbor_specs(
     neighbor: tuple[str, str] | None,
-    per_input_paths_all: list[dict[tuple[str, str], tuple[Path, LoadSpec]]],
+    per_input_paths_all: list[dict[tuple[str, str], tuple[StoredTable, LoadSpec]]],
     *,
     every_input: bool,
 ) -> tuple[str | None, FileSpecs | None]:
@@ -1197,14 +1197,14 @@ def _resolve_tracks(
     # is where the choice between two variants of one entry is made -- or
     # refused. This loop therefore still cannot see two rows for one entry, and
     # the resolver keeps its single-answer shape whatever the index holds.
-    path_map_all: dict[tuple[str, str], tuple[Path, LoadSpec]] = {}
+    path_map_all: dict[tuple[str, str], tuple[StoredTable, LoadSpec]] = {}
     all_entries: list[tuple[str, str]] = []
     resolved_variants: set[str] = set()
     schema_by_entry: dict[tuple[str, str], str] = {}
     camera_by_entry: dict[tuple[str, str], str] = {}
     tables, missing = _tables_on_disk(ds, df)
     for table in tables:
-        path_map_all[table.entry] = (table.table.path, ParquetLoadSpec())
+        path_map_all[table.entry] = (table.table, ParquetLoadSpec())
         all_entries.append(table.entry)
         schema_by_entry[table.entry] = table.schema
         camera_by_entry[table.entry] = table.camera
@@ -1226,7 +1226,7 @@ def _resolve_tracks(
 
     # Filter for scoped subset.
     scoped: set[tuple[str, str]] = set()
-    path_map: dict[tuple[str, str], tuple[Path, LoadSpec]] = {}
+    path_map: dict[tuple[str, str], tuple[StoredTable, LoadSpec]] = {}
     selected = _entry_selected(selector)
     for entry, spec in path_map_all.items():
         if selected(entry):
@@ -1282,8 +1282,8 @@ def tracks_table_columns(
     """
     resolved = _resolve_tracks(ds, tracks_run_id, scope, "empty")
     found: dict[tuple[str, str], tuple[str, ...]] = {}
-    for entry, (path, _) in sorted(resolved.path_map.items()):
-        names = read_parquet_column_names(path)
+    for entry, (table, _) in sorted(resolved.path_map.items()):
+        names = table.column_names()
         if names is not None:
             found[entry] = names
     return found
@@ -1472,7 +1472,7 @@ def _resolve_feature(
         # The scoped read below filters on the same run_id, so it would fail
         # identically; there is nothing left to resolve.
         return ResolvedInput(set(), {}, [], {})
-    path_map_all: dict[tuple[str, str], tuple[Path, LoadSpec]] = {}
+    path_map_all: dict[tuple[str, str], tuple[StoredTable, LoadSpec]] = {}
     all_entries: list[tuple[str, str]] = []
     missing_all: list[Path] = []
     tracks_read: dict[tuple[str, str], str] = {}
@@ -1483,7 +1483,7 @@ def _resolve_feature(
         if not table.exists():
             missing_all.append(table.path)
             continue
-        path_map_all[entry] = (table.path, ParquetLoadSpec())
+        path_map_all[entry] = (table, ParquetLoadSpec())
         all_entries.append(entry)
         tracks_read[entry] = text_cell(row.get("consumed_tracks_composition"))
         roots_read[entry] = input_part(
@@ -1514,14 +1514,14 @@ def _resolve_feature(
     df = filter_index_rows(df_all, scope=selector)
 
     scoped: set[tuple[str, str]] = set()
-    path_map: dict[tuple[str, str], tuple[Path, LoadSpec]] = {}
+    path_map: dict[tuple[str, str], tuple[StoredTable, LoadSpec]] = {}
     for _, row in df.iterrows():
         entry = (row["group"], row["sequence"])
         table = _result_table(ds, row)
         if not table.exists():
             continue
         scoped.add(entry)
-        path_map[entry] = (table.path, ParquetLoadSpec())
+        path_map[entry] = (table, ParquetLoadSpec())
 
     return ResolvedInput(
         scoped,

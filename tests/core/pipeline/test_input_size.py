@@ -22,7 +22,6 @@ from mosaic.core.pipeline.input_size import (
 )
 from mosaic.core.pipeline.manifest import ManifestEntry
 from mosaic.core.pipeline.tracks_index import backfill_frame_extents
-from mosaic.core.pipeline.types import ParquetLoadSpec
 from tests.helpers import (
     CONVERTED_ENTRIES,
     converted_source,
@@ -32,6 +31,7 @@ from tests.helpers import (
     add_tracks_variant,
     make_dataset,
     write_media_index,
+    stored_specs,
 )
 
 
@@ -47,9 +47,9 @@ def test_an_entry_sums_rows_and_columns_over_its_inputs_and_skips_neighbors(
     second = _table(tmp_path / "b.parquet", rows=4, columns=2)
     neighbor = _table(tmp_path / "n.parquet", rows=1000, columns=9)
     entry = ManifestEntry(
-        file_specs=[(first, ParquetLoadSpec()), (second, ParquetLoadSpec())],
-        prev_file_specs=[(neighbor, ParquetLoadSpec())],
-        next_file_specs=[(neighbor, ParquetLoadSpec())],
+        file_specs=stored_specs(first, second),
+        prev_file_specs=stored_specs(neighbor),
+        next_file_specs=stored_specs(neighbor),
     )
 
     assert entry_input_size(entry) == EntryInputSize(rows=14, columns=5)
@@ -60,11 +60,7 @@ def test_an_unreadable_footer_counts_no_rows(tmp_path: Path) -> None:
     broken.write_bytes(b"not a parquet file")
     readable = _table(tmp_path / "a.parquet", rows=6, columns=2)
     entry = ManifestEntry(
-        file_specs=[
-            (broken, ParquetLoadSpec()),
-            (tmp_path / "absent.parquet", ParquetLoadSpec()),
-            (readable, ParquetLoadSpec()),
-        ]
+        file_specs=stored_specs(broken, tmp_path / "absent.parquet", readable)
     )
 
     assert entry_input_size(entry) == EntryInputSize(rows=6, columns=2)
@@ -73,10 +69,10 @@ def test_an_unreadable_footer_counts_no_rows(tmp_path: Path) -> None:
 def test_a_manifest_is_sized_by_entry_key(tmp_path: Path) -> None:
     manifest = {
         "g__a": ManifestEntry(
-            file_specs=[(_table(tmp_path / "a.parquet", 3, 1), ParquetLoadSpec())]
+            file_specs=stored_specs(_table(tmp_path / "a.parquet", 3, 1))
         ),
         "g__b": ManifestEntry(
-            file_specs=[(_table(tmp_path / "b.parquet", 5, 2), ParquetLoadSpec())]
+            file_specs=stored_specs(_table(tmp_path / "b.parquet", 5, 2))
         ),
     }
 

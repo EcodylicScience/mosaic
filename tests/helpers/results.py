@@ -1,4 +1,4 @@
-"""Read the run root, the outputs, the recorded neighbors and the fit record of a ``run_feature`` attempt from its Result."""
+"""Read the run root, the outputs and their bytes, the recorded neighbors and the fit record of a ``run_feature`` attempt from its Result."""
 
 from __future__ import annotations
 
@@ -32,6 +32,14 @@ def result_outputs(ds: DatasetRoots, result: Result) -> dict[str, pd.DataFrame]:
     return {
         path.stem: pd.read_parquet(path)
         for path in result_run_root(ds, result).glob("*.parquet")
+    }
+
+
+def output_bytes(ds: DatasetRoots, result: Result) -> dict[str, bytes]:
+    """Return the bytes of each output table of *result*'s run by its file's name."""
+    return {
+        path.name: path.read_bytes()
+        for path in sorted(result_run_root(ds, result).glob("*.parquet"))
     }
 
 

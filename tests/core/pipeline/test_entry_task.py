@@ -27,7 +27,7 @@ from mosaic.core.entry import parse_entry_key
 from mosaic.core.helpers import filter_time_range, make_entry_key
 from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline import entry_pool, entry_task, parquet_reader
-from mosaic.core.pipeline._loaders import LoadSpec, ParquetLoadSpec
+from mosaic.core.pipeline._loaders import LoadSpec
 from mosaic.core.pipeline._utils import FeatureMeta
 from mosaic.core.pipeline.admission import WorkerMeasure
 from mosaic.core.pipeline.arena_guard import ArenaBlindFeature
@@ -74,6 +74,7 @@ from mosaic.core.pipeline.series_context import (
     StreamPart,
 )
 from mosaic.core.pipeline.parquet_reader import FooterRecord, ParquetFooterMemo
+from mosaic.core.pipeline.stored_table import StoredTable
 from mosaic.core.pipeline.types import NNResult, Result, SeriesContext
 from mosaic.core.pipeline.tracks_index import backfill_frame_extents
 from mosaic.core.pipeline.writers import (
@@ -101,6 +102,7 @@ from tests.helpers import (
     report_of,
     result_run_root,
     wrapped_write,
+    stored_specs,
 )
 
 
@@ -166,10 +168,6 @@ def _inputs(directory: Path, table: pd.DataFrame | None = None) -> tuple[Path, P
     return first, second
 
 
-def _specs(paths: tuple[Path, ...]) -> tuple[tuple[Path, LoadSpec], ...]:
-    return tuple((path, ParquetLoadSpec()) for path in paths)
-
-
 def _load_task(
     run_root: Path,
     paths: tuple[Path, ...],
@@ -188,7 +186,7 @@ def _load_task(
     meta = FeatureMeta(group="g", sequence="s", out_path=run_root / "g__s.parquet")
     load = EntryLoad(
         entry_key=make_entry_key("g", "s"),
-        file_specs=_specs(paths),
+        file_specs=tuple(stored_specs(*paths)),
         projection=projection,
         expands_individuals=expands_individuals,
         pair_filter=pair_filter,
@@ -264,7 +262,9 @@ def _group_manifest(ds: Dataset) -> Manifest:
     return manifest
 
 
-def _neighbor(file_specs: list[tuple[Path, LoadSpec]] | None) -> NeighborLoad | None:
+def _neighbor(
+    file_specs: list[tuple[StoredTable, LoadSpec]] | None,
+) -> NeighborLoad | None:
     if file_specs is None:
         return None
     return NeighborLoad(file_specs=tuple(file_specs), pair_filter=None)
@@ -503,7 +503,7 @@ def test_a_neighboring_entrys_input_that_cannot_be_read_is_the_loads_failure(
     manifest = _group_manifest(_continuous_group(tmp_path / "ds"))
     following = manifest[_MIDDLE].next_file_specs
     assert following is not None
-    _ = following[0][0].write_bytes(b"not a parquet file")
+    _ = following[0][0].path.write_bytes(b"not a parquet file")
 
     failure = _failure(
         run_entry(
@@ -581,7 +581,7 @@ def test_a_load_task_writes_what_a_table_task_holding_its_loaded_table_writes(
     run_root: Path, tmp_path: Path
 ) -> None:
     paths = _inputs(tmp_path / "tracks")
-    loaded = load_entry_data(list(_specs(paths)))
+    loaded = load_entry_data(stored_specs(*paths))
     assert loaded is not None
     table_root = tmp_path / "table"
     table_root.mkdir()
@@ -605,7 +605,7 @@ def test_frame_bounds_and_a_time_window_filter_the_rows_as_the_run_filters_them(
     run_root: Path, tmp_path: Path
 ) -> None:
     paths = _inputs(tmp_path / "tracks")
-    loaded = load_entry_data(list(_specs(paths)))
+    loaded = load_entry_data(stored_specs(*paths))
     assert loaded is not None
     window = TimeWindow(0.2, 1.0)
     expected = filter_time_range(
@@ -755,7 +755,7 @@ def test_a_widening_load_gives_the_table_the_run_loads(
     run_root: Path, tmp_path: Path
 ) -> None:
     paths = _widening_inputs(tmp_path / "inputs", pair_frames=3)
-    loaded = load_entry_data(list(_specs(paths)), expands_individuals=True)
+    loaded = load_entry_data(stored_specs(*paths), expands_individuals=True)
     assert loaded is not None
     assert "id" not in loaded.columns
     unwidened = tmp_path / "unwidened"
@@ -859,7 +859,7 @@ def _loaded_by_the_run(
     """The pair rows of ``g__s`` as the run loads them, filtered when *neighbors* is given."""
     filter_ = None if neighbors is None else nn_pair_filter(ds, "g", "s", neighbors)
     table = load_entry_data(
-        [(result_run_root(ds, pairs) / "g__s.parquet", ParquetLoadSpec())],
+        stored_specs(result_run_root(ds, pairs) / "g__s.parquet"),
         filters=[] if filter_ is None else [filter_],
         expands_individuals=False,
         projection=None,
@@ -1181,7 +1181,7 @@ def _failures(
     manifest = _group_manifest(_continuous_group(tmp_path / "ds"))
     following = manifest[_MIDDLE].next_file_specs
     assert following is not None
-    _ = following[0][0].write_bytes(b"not a parquet file")
+    _ = following[0][0].path.write_bytes(b"not a parquet file")
     yield _failure(
         run_entry(
             ParallelFeature(), _overlapped_task(run_root, manifest, _MIDDLE), None
@@ -1306,7 +1306,7 @@ def _two_inputs(directory: Path, first: range, later: range) -> tuple[Path, Path
 def _records_of(paths: tuple[Path, ...], join: InputJoin | None) -> list[UnmatchedRows]:
     """What the loader collects for *paths*, the figures a task must report as they are."""
     records: list[UnmatchedRows] = []
-    _ = load_entry_data(list(_specs(paths)), join=join, unmatched=records)
+    _ = load_entry_data(stored_specs(*paths), join=join, unmatched=records)
     return records
 
 
@@ -1387,7 +1387,9 @@ def test_a_neighboring_entrys_dropped_rows_are_not_the_entrys_to_report(
     assert _records_of(neighbor, None)
     overlap = Overlap(
         frames=2,
-        previous=NeighborLoad(file_specs=_specs(neighbor), pair_filter=None),
+        previous=NeighborLoad(
+            file_specs=tuple(stored_specs(*neighbor)), pair_filter=None
+        ),
         following=None,
     )
 
@@ -1470,7 +1472,9 @@ def test_a_neighboring_entry_is_merged_as_the_entrys_declaration_says(
     )
     overlap = Overlap(
         frames=3,
-        previous=NeighborLoad(file_specs=_specs(neighbor), pair_filter=None),
+        previous=NeighborLoad(
+            file_specs=tuple(stored_specs(*neighbor)), pair_filter=None
+        ),
         following=None,
     )
     seen: dict[str, int] = {}
@@ -1625,7 +1629,7 @@ def test_the_probe_tells_an_entry_it_could_not_read_from_a_feature_without_a_con
     emptied = replace(task.source, frame_start=10_000)
     broken = replace(
         task.source,
-        file_specs=((tmp_path / "gone.parquet", task.source.file_specs[0][1]),),
+        file_specs=tuple(stored_specs(tmp_path / "gone.parquet")),
     )
 
     for load in (emptied, broken):
@@ -1650,7 +1654,11 @@ def test_a_members_unreadable_file_raises_as_the_entrys_error_after_the_entrys_o
 ) -> None:
     """The walk is not part of the guarded load, whose errors end the run."""
     manifest = _group_manifest(_continuous_group(tmp_path / "ds"))
-    _ = manifest[_FIRST_OF_GROUP].file_specs[0][0].write_bytes(b"not a parquet file")
+    _ = (
+        manifest[_FIRST_OF_GROUP]
+        .file_specs[0][0]
+        .path.write_bytes(b"not a parquet file")
+    )
 
     with pytest.raises(Exception, match="Parquet") as raised:
         _ = run_entry(_width_reader(), _series_task(run_root, manifest), None)

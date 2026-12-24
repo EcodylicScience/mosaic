@@ -18,7 +18,6 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import pairwise
-from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from mosaic.core.entry import Entry, make_entry_key
@@ -34,6 +33,7 @@ from mosaic.core.recording import (
 if TYPE_CHECKING:
     from mosaic.core.pipeline._loaders import LoadSpec
     from mosaic.core.pipeline.inventory.params import RunParams
+    from mosaic.core.pipeline.stored_table import StoredTable
 
 __all__ = [
     "MemberCase",
@@ -186,7 +186,7 @@ class SeriesMemberFiles:
             inputs that hold no file for the member. Empty without one.
     """
 
-    file_specs: tuple[tuple[Path, LoadSpec], ...]
+    file_specs: tuple[tuple[StoredTable, LoadSpec], ...]
     missing_inputs: tuple[int, ...] = ()
 
 

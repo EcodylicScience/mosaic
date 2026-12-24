@@ -119,8 +119,8 @@ def test_relative_index_resolves_under_a_different_root(tmp_path: Path) -> None:
     assert result.full_order == [("g", "s1"), ("g", "s2")]
     # Every resolved path lives under root_b and exists.
     for resolved, _spec in result.path_map_all.values():
-        assert resolved.exists()
-        assert root_b in resolved.parents
+        assert resolved.path.exists()
+        assert root_b in resolved.path.parents
 
 
 def test_all_missing_run_raises_actionable_error(tmp_path: Path) -> None:
