@@ -8,6 +8,37 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: track schemas from installed packages
+
+No run id, recipe hash, op version, feature version, entry name or golden line moves. The
+tracks index gains two columns, `std_format_base` and `std_format_space`.
+
+- Added: an installed package can declare a track schema in the entry point group
+  `mosaic.track_schemas`, under a `<namespace>__<name>` name. An entry point is refused,
+  with its reason, when its name breaks the rule, is declared twice or differs from the
+  schema's name, when it fails to load, or when its schema has no space, declared or
+  inherited. A refused entry point does not affect the built-ins.
+- Added: `tracks/index.csv` has two columns after `std_format`. `std_format_base` is the
+  nearest built-in schema that the table's schema builds on, and `std_format_space` is its
+  coordinate space. They are part of no identifier. Older rows are blank, and an index
+  without the columns still reads. An older mosaic that writes the index drops both.
+  Converting an entry again with `--overwrite` fills them.
+- Changed: a table whose schema is not installed is read by that record. It runs beside
+  tables of its built-in schema's family, a feature refuses it by its recorded space, and
+  `resample-tracks`, `assign-arenas` and `assign-identities` accept it when it records a
+  built-in base.
+- Changed: a feature that does not accept every space warns when it reads tracks of an
+  unregistered schema with no recorded space. Messages about an unknown schema name the
+  schema and the entry point group.
+- Changed: a table whose recorded base or space differs from the installed schema's is
+  refused, and the message gives both.
+- Changed: a plan reports a step whose bound stored run reads tracks tables of mixed
+  schema families as a problem at `inputs`, and a submit refuses it with
+  `schema_family_mismatch`. Before, a bare error left the plan.
+- Changed: `register_track_schema` raises `ValueError` for a different definition under a
+  name that another module registered. Before, the later definition replaced the earlier
+  one. A module can still replace its own schema.
+
 ## Unreleased: smoothing no longer counts a missing value as 0
 
 The run ids of `speed-angvel` with `smooth_window` set move, and so do those of
