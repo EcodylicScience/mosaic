@@ -254,7 +254,7 @@ own.
 ### Shipping a track schema
 
 A package that declares its own schema names it in the entry point group
-`mosaic.track_schemas`, so every process that has the package knows it:
+`mosaic.track_schemas`. Every process that has the package then knows it:
 
 ```toml
 [project.entry-points."mosaic.track_schemas"]
@@ -282,8 +282,8 @@ built-in schema that it builds on (`std_format_base`) and its space
 (`std_format_space`). A machine without your package reads its tables by that
 record ([The schema families](../../concepts/tracks.md#the-schema-families)). A
 released schema must therefore keep what it extends and its space: changing
-either makes the stored tables refuse the installed schema, so give the changed
-schema a new name.
+either makes the stored tables refuse the installed schema. Give the changed
+schema a new name instead.
 
 **In the tree**, add the module to [`core/track_library/`][library] and make
 two edits to its `__init__.py`: `from . import myformat`, **and** `"myformat"`

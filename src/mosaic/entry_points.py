@@ -545,8 +545,8 @@ class _InstanceLoad[Base](_Load):
 class _ClassLoad[Key: Hashable, Base](_Load):
     """One load of a group of classes: the entry points, and which keys are provisional.
 
-    A plugin module may decorate several classes, so importing it for one entry
-    point can register keys that other entry points name. A key is provisional while
+    A plugin module may decorate several classes. Importing it for one entry
+    point can then register keys that other entry points name. A key is provisional while
     the entry point of that name, which names its class, has not been decided. A key
     whose name is decided already, or that no entry point of its own name names, is
     refused: a name refused without an import, because it is declared twice, breaks

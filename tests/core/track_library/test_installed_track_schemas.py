@@ -2,8 +2,8 @@
 
 An entry point of the group names a ``TrackSchema`` under the schema's name. The
 group loads before the first lookup of a name that is not registered and before
-the converters, and a refused entry point is recorded and not registered, so a
-package that fails does not take the built-ins down with it. A converter that a
+the converters. A refused entry point is recorded and not registered, and the
+built-ins stay registered when a package fails. A converter that a
 schema's module decorates is decided by the load of its own group.
 """
 

@@ -1,7 +1,7 @@
 """A built-in track schema's name stays apart from an installed one's.
 
 An installed schema is named ``<namespace>__<name>``. A built-in contains no
-``__``, so a later built-in cannot take an installed schema's name.
+``__``. A later built-in therefore cannot take an installed schema's name.
 """
 
 from __future__ import annotations

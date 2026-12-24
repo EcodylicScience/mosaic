@@ -627,7 +627,7 @@ def warn_of_unknown_spaces(ds: Dataset, feature: Feature, scope: ResolvedScope) 
         warnings.warn(
             f"{feature.name} reads tracks of schema "
             f"{', '.join(repr(name) for name in unknown)}, which is not registered "
-            f"and records no space, so nothing checks their unit. {remedies}",
+            f"and records no space. Nothing checks their unit. {remedies}",
             UserWarning,
             stacklevel=2,
         )

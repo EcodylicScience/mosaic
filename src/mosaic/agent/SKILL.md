@@ -471,8 +471,8 @@ than that without asking the user.
 The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
 
 - A package can declare its own track schema. A table's `std_format` then names it, and
-  `std_format_base` and `std_format_space` record what it builds on, so a machine
-  without the package still reads it. When a step refuses a table of an unknown schema,
+  `std_format_base` and `std_format_space` record its built-in base and its space. A
+  machine without the package reads the table by them. When a step refuses a table of an unknown schema,
   or warns that nothing checks its unit, ask the user to install the package that
   declares the schema (entry point group `mosaic.track_schemas`), or to convert the
   table again with `--overwrite`.

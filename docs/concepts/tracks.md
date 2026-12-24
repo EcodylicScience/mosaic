@@ -247,7 +247,7 @@ builds on (`std_format_base`) and its space (`std_format_space`). On a machine
 without the package, the table is read by that record: it runs beside tables of
 the built-in schema, a feature refuses it by its space, and `resample-tracks`,
 `assign-arenas` and `assign-identities` accept it. A schema that extends nothing
-records its space alone, so those ops refuse it without the package. If the
+records its space alone. Those ops therefore refuse it without the package. If the
 installed schema differs from the record, the table is refused.
 
 A row written before the record holds neither cell, and so does a table of a

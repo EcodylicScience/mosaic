@@ -151,8 +151,8 @@ def register_track_schema(schema: TrackSchema) -> None:
 
     A name holds one definition, because the tables on disk record the name
     alone. A different definition under a held name is refused unless the module
-    that registered the name makes the call, so a notebook cell that is run again
-    replaces its schema. An equal definition registers from any module. Equality
+    that registered the name makes the call. A notebook cell that is run again
+    therefore replaces its schema. An equal definition registers from any module. Equality
     is of the resolved schemas and leaves ``description`` out.
 
     Resolution is eager rather than walked at validation time, so a base that is
@@ -302,7 +302,7 @@ def ensure_track_schemas_registered() -> bool:
 
     Returns:
         ``False`` when the call is made while the load runs on the same thread,
-        from a plugin module, so not every entry point is decided yet.
+        from a plugin module. Not every entry point is decided then.
     """
     INSTALLED_STATE.load_once(_load_installed_schemas)
     return INSTALLED_STATE.loaded
