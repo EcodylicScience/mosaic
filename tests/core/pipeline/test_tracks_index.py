@@ -150,7 +150,7 @@ def _write_two_variant_rows(ds: Dataset, sequence: str, *variants: str) -> Path:
     header = ",".join(TRACKS_INDEX_COLUMNS)
     rows = "\n".join(
         f"tracks/{variant}/{sequence}.parquet,{variant},,,,"
-        f"{sequence},convert-x,trex_v1,,,,,40"
+        f"{sequence},convert-x,trex_v1,,,,,,,40"
         for variant in variants
     )
     path.write_text(f"{header}\n{rows}\n")

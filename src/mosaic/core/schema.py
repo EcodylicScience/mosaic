@@ -33,6 +33,7 @@ __all__ = [
     "LMT_COLUMNS",
     "TRACK_SCHEMAS",
     "TRACK_SCHEMA_GROUP",
+    "TableSchema",
     "ForbiddenTrackColumnError",
     "IncompleteTrackColumnsError",
     "TrackSchema",
@@ -48,6 +49,7 @@ __all__ = [
     "register_track_schema",
     "registered_track_schemas",
     "schema_family",
+    "schema_record",
     "schema_space",
     "schema_spaces",
     "track_schema_origin",
@@ -252,6 +254,37 @@ def nearest_builtin_schema(schema_name: str) -> str | None:
             return current
         current = schema.extends
     return None
+
+
+@dataclass(frozen=True, slots=True)
+class TableSchema:
+    """The schema that one tracks table records.
+
+    Attributes:
+        name: The ``std_format`` cell, ``""`` for a row written before that column.
+        base: The ``std_format_base`` cell, the nearest built-in schema that the
+            schema builds on, ``""`` when none is recorded.
+        space: The ``std_format_space`` cell, ``""`` when none is recorded. Text,
+            so that a space which only a later release knows is copied.
+    """
+
+    name: str
+    base: str = ""
+    space: str = ""
+
+
+def schema_record(schema_name: str) -> TableSchema:
+    """What a row of a table of *schema_name* records.
+
+    The nearest built-in schema on the ``extends`` chain and the space, from the
+    registry. Both are blank for a name that is not registered.
+    """
+    schema = get_track_schema(schema_name)
+    if schema is None:
+        return TableSchema(schema_name)
+    return TableSchema(
+        schema_name, nearest_builtin_schema(schema_name) or "", schema.space or ""
+    )
 
 
 def ensure_track_schemas_registered() -> bool:

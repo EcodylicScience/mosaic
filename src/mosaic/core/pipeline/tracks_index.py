@@ -126,7 +126,12 @@ from mosaic.core.pipeline.variant_rows import (
     refuse_unnamed_entry,
     validated_entries,
 )
-from mosaic.core.schema import ensure_track_schema
+from mosaic.core.schema import (
+    TableSchema,
+    ensure_track_schema,
+    get_track_schema,
+    schema_record,
+)
 from mosaic.entry_points import InstalledOrigin
 from mosaic.core.pipeline.sequence_index import (
     SourceRoot,
@@ -188,6 +193,7 @@ __all__ = [
     "read_frames_read",
     "read_ids_per_frame",
     "read_known_tail_loss",
+    "recorded_schema",
     "read_media_frames",
     "read_pair_frames",
     "located_row_table",
@@ -248,6 +254,16 @@ class TracksIndexRow(RunIndexRowBase):
 
     ``std_format`` is the track schema the table was validated under, the
     producer's declared ``output_schema``.
+
+    ``std_format_base`` is the nearest built-in schema that ``std_format`` builds
+    on, the schema itself for a built-in one, and blank for a schema that builds on
+    none. ``std_format_space`` is the schema's coordinate space. A machine without
+    the package that declares the schema reads both (:func:`recorded_schema`). The
+    row builder takes them from the registry, or, for a schema that is not
+    registered, from the record of the row that the table was made from. Blank for
+    a row written before the columns. Like ``camera``, they are outside
+    ``dedup_keys``, every composition and every identifier, and a release without
+    the columns leaves them out when it writes the index.
 
     ``source_md5`` is the MD5 of the uploaded file a conversion read, copied from
     its ``tracks_raw`` row. It is blank for a table that no uploaded file
@@ -431,6 +447,8 @@ class TracksIndexRow(RunIndexRowBase):
     sequence: str
     producer: str
     std_format: str
+    std_format_base: str = ""
+    std_format_space: str = ""
     producer_run_id: str = ""
     source_abs_path: str = ""
     source_md5: str = ""
@@ -487,6 +505,24 @@ _TABLE_DIGEST: Final = "table_digest"
 
 _CAMERA: Final = "camera"
 """The cell of the camera that a table was read at, named once likewise."""
+
+_STD_FORMAT: Final = "std_format"
+_STD_FORMAT_BASE: Final = "std_format_base"
+_STD_FORMAT_SPACE: Final = "std_format_space"
+"""The cells of a table's schema and of its record, named once likewise."""
+
+
+def recorded_schema(row: Mapping[str, object] | pd.Series) -> TableSchema:
+    """The schema that a tracks *row* records, with the record's blanks kept.
+
+    The only reader of ``std_format_base`` and ``std_format_space``.
+    """
+    return TableSchema(
+        name=text_cell(row.get(_STD_FORMAT)),
+        base=text_cell(row.get(_STD_FORMAT_BASE)),
+        space=text_cell(row.get(_STD_FORMAT_SPACE)),
+    )
+
 
 _CARRIES_TRACKLETS: Final = "carries_tracklets"
 """The cell recording whether ids follow an animal, named once likewise."""
@@ -2979,6 +3015,7 @@ class TracksRowDraft:
     consumed_composition: str | None = None
     appearance_path: Path | None = None
     converter_origin: InstalledOrigin | None = None
+    table_schema: TableSchema | None = None
 
     def write(self, ds: Dataset) -> None:
         """Write the row, as :func:`write_tracks_row` does.
@@ -3017,6 +3054,7 @@ def write_tracks_row(
     appearance_path: Path | None = None,
     converter_origin: InstalledOrigin | None = None,
     output_digest: str | None = None,
+    table_schema: TableSchema | None = None,
 ) -> None:
     """Record one standardized-tracks table.
 
@@ -3077,6 +3115,10 @@ def write_tracks_row(
     converter, which a conversion passes and every other producer leaves
     ``None``. It is recorded as the ``converter_distribution`` cell,
     ``<name> <version>``, and ``None`` records a blank.
+
+    The row records the built-in schema and the space of ``std_format`` from the
+    registry. ``table_schema`` is the record to write when ``std_format`` is not
+    registered, which an op that derives a variant passes from its source row.
 
     ``table_digest`` is **measured from the table at ``out_path``**, as
     ``n_keypoints`` is, by the caller's own thread and before the index is
@@ -3143,6 +3185,7 @@ def write_tracks_row(
         consumed_composition=consumed_composition,
         appearance_path=appearance_path,
         converter_origin=converter_origin,
+        table_schema=table_schema,
     ).write(ds)
 
 
@@ -3473,6 +3516,9 @@ def _tracks_row(
     # a real and common value, so a substituted zero would read as the start of a
     # recording rather than as the absence of an answer.
     measures = frame_measures(out_path)
+    record = schema_record(draft.std_format)
+    if draft.table_schema is not None and get_track_schema(draft.std_format) is None:
+        record = draft.table_schema
     return TracksIndexRow(
         abs_path=Path(ds.relative_to_root(out_path)),
         run_id=draft.run_id,
@@ -3480,6 +3526,8 @@ def _tracks_row(
         sequence=entry[1],
         producer=draft.producer,
         std_format=draft.std_format,
+        std_format_base=record.base,
+        std_format_space=record.space,
         producer_run_id=draft.producer_run_id,
         source_abs_path=ds.relative_to_root(draft.source) if draft.source else "",
         source_md5=draft.source_md5,
