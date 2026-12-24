@@ -3225,3 +3225,50 @@ def test_a_plan_names_three_missing_entries_per_step(tmp_path: Path) -> None:
     assert step.coverage.target == len(sequences)
     assert len(step.coverage.missing_sample) == PLAN_MISSING_SAMPLE
     assert step.coverage.has_more
+
+
+@pytest.mark.parametrize("left_out", [True, False])
+def test_a_submission_lists_each_entry_left_out(tmp_path: Path, left_out: bool) -> None:
+    ds = make_dataset(tmp_path)
+    write_media_index(
+        ds,
+        camera_clips(("g", "multi", ("left", "right")), ("g", "solo", ("left",))),
+    )
+    blank = add_recorded_variant(
+        ds,
+        "trex",
+        ("g", "multi" if left_out else "solo"),
+        std_format="mosaic_v1",
+        carries_tracklets=True,
+    )
+    if left_out:
+        _ = add_recorded_variant(
+            ds,
+            "trex",
+            ("g", "solo"),
+            camera="left",
+            std_format="mosaic_v1",
+            carries_tracklets=True,
+        )
+    served = LocalBackend(
+        [ds.manifest_path], warm=False, start_driver=RecordingStarter()
+    )
+    plan = _call(
+        served, "plan_recipe", PlanPage, dataset=_uuid(ds), recipe=SPEED_RECIPE
+    )
+
+    submitted = _call(
+        served,
+        "submit_pipeline",
+        SubmittedPipeline,
+        dataset=_uuid(ds),
+        recipe=SPEED_RECIPE,
+        plan_fingerprint=plan.fingerprint,
+    )
+
+    listed = [
+        (each.group, each.sequence, each.tracks_variants)
+        for each in submitted.unknown_camera
+    ]
+    assert listed == ([("g", "multi", (blank,))] if left_out else [])
+    assert ("before per-camera tracking" in summarize(submitted)) is left_out

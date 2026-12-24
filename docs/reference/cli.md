@@ -454,7 +454,13 @@ of entries that have several is moved to the id that a run naming that camera ha
 Its working root, its run rows and the features over it move with it. A variant
 that no single camera explains is reported identity_shift_recompute with the
 reason and keeps its address, so the features over it stay current. Track its
-multi-camera entries again per camera with --set camera=<camera>.
+multi-camera entries again per camera with the camera parameter set. It reads ok
+once every camera of those entries has tracks of the same op, at the same or a
+later version, with every setting that the variant recorded equal.
+
+An artifact that could not be written is listed as an error, in errors of --json,
+and the exit code stays 0 without --stop-on-error. Run --apply again to finish an
+interrupted or partly failed pass.
 
 Idempotent and resumable: it reads the ``.identity_scheme`` marker each run was
 minted under, so a re-run over an already-migrated dataset reports every

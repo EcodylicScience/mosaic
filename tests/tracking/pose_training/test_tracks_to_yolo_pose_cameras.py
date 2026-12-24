@@ -19,6 +19,7 @@ import pytest
 from mosaic.core.dataset import Dataset
 from mosaic.core.manifest import DatasetLink, LinkedKind
 from mosaic.core.pipeline.media_index import MediaIndexScope
+from mosaic.core.pipeline.run_commands import camera_run_clause
 from mosaic.tracking.frame_extraction import ExtractFramesParams, extract_frames
 from mosaic.tracking.pose_training.prep import tracks_to_yolo_pose
 from tests.helpers import add_tracks_row, make_dataset, write_h264_mp4
@@ -467,6 +468,7 @@ def test_a_blank_row_is_refused_when_the_frames_index_lists_two_cameras(
 
     assert found == {}
     assert "no camera is known for the tracks rows" in refused
+    assert camera_run_clause(camera="left") in refused
 
 
 @pytest.mark.parametrize("stem_map", [None, {"s": "s"}], ids=["auto", "explicit"])

@@ -27,6 +27,12 @@ extraction, and mosaic's side of the external Ultralytics and POLO environments.
   (`tests/tracking/frame_extraction/test_video_frames_of.py`).
 - **A revision's content is hashed, and its number is not**
   (`tests/tracking/ops/test_prepare_training_data.py`).
+- **A run's working root has the name of its tracks variant and moves with it.**
+  `reconcile_runs.py` moves `_tracking/<kind>/<run_id>/`, its completion markers, its
+  `run_params.json` and the tracker's run rows when `mosaic reconcile` moves the variant
+  (`tests/tracking/test_reconcile_runs.py`). A new file or column that records the run
+  id, the params digest or a path in the working root is rewritten there too.
+  `register_ops` registers the pass. A caller of `Dataset.reconcile` calls it first.
 
 
 ## Imports and registration

@@ -32,6 +32,10 @@ from mosaic.core.pipeline.inventory import (
 )
 from mosaic.core.entry import Entry, entry_token
 from mosaic.core.pipeline.arena_index import ArenaIndexError
+from mosaic.core.pipeline.inventory.wire import (
+    CamerasUnknownWire,
+    cameras_unknown_wire,
+)
 from mosaic.core.pipeline.label_series_index import series_index_path
 from mosaic.core.pipeline.labels_index import labels_rows, readable_label_kinds
 from mosaic.core.pipeline.tracks_raw_index import read_tracks_raw_index
@@ -298,6 +302,9 @@ class DatasetSummary(StrictModel):
         managed_by: The manifest's top-level ``managed_by`` value, verbatim.
         api_managed: Whether ``managed_by`` names a managing service.
         counts: Sequences, videos and artifacts.
+        cameras_unknown: Each multi-camera entry with tracks made before
+            per-camera tracking, as the inventory lists it. ``counts.sequences``
+            does not count an entry whose only tracks these are.
         track_schemas: The schemas of the tracks tables, by name.
         frame_rates: The frame rates of the indexed videos, ascending, one per
             file. Rows with a blank or non-positive rate are left out.
@@ -336,6 +343,7 @@ class DatasetSummary(StrictModel):
     inventory_errors: tuple[str, ...]
     next_steps: tuple[str, ...] = ()
     raw_report: RawReport | None = None
+    cameras_unknown: tuple[CamerasUnknownWire, ...] = ()
 
 
 def dataset_summary(
@@ -429,6 +437,7 @@ def dataset_summary(
         inventory_errors=(*held.errors, *layout_errors, *selection_errors),
         next_steps=dataset_next_steps(ds, converted_tracks=len(tracks)),
         raw_report=raw_report(ds) if raw else None,
+        cameras_unknown=cameras_unknown_wire(held.cameras_unknown),
     )
 
 

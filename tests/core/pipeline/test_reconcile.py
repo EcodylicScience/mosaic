@@ -2109,6 +2109,63 @@ def test_a_run_whose_new_address_is_taken_names_the_one_to_remove(
     assert _run_root(ds, fake_run_id).exists()
 
 
+def _leave_rows(index: Path, run_id: str, deleted: str) -> None:
+    """Repeat the rows of *run_id* as a deleted run *deleted* left them."""
+    rows = pd.read_csv(index, dtype=str, keep_default_na=False)
+    left = rows[rows["run_id"] == run_id].copy()
+    for column in ("run_id", "abs_path"):
+        left[column] = left[column].str.replace(run_id, deleted)
+    if "started_at" in left.columns:
+        left["started_at"] = "2020-01-01T00:00:00+00:00"
+    pd.concat([left, rows]).to_csv(index, index=False)
+
+
+def test_a_relocated_run_drops_the_rows_that_a_deleted_one_left(
+    scenario_dataset: Dataset, registered_feature: type[Feature]
+) -> None:
+    del registered_feature
+    ds = scenario_dataset
+    fake_run_id, true_run_id = _shift_a_run(ds)
+    index = feature_index_path(ds, _storage(ds))
+    before = pd.read_csv(index, dtype=str, keep_default_na=False)
+    _leave_rows(index, fake_run_id, true_run_id)
+
+    report = ds.reconcile(apply=True, only=("features",))
+
+    assert report.errors == ()
+    after = pd.read_csv(index, dtype=str, keep_default_na=False)
+    assert set(after["run_id"]) == {true_run_id}
+    assert list(after["started_at"]) == list(before["started_at"])
+
+
+@pytest.mark.parametrize("files_exist", [False, True])
+def test_a_variant_of_an_older_scheme_drops_the_rows_of_a_deleted_one(
+    scenario_dataset: Dataset, files_exist: bool
+) -> None:
+    ds = scenario_dataset
+    fake_id, true_id = _shifted_variant(ds, "convert-afmt", target_taken=False)
+    index = tracks_index_path(ds)
+    _leave_rows(index, fake_id, true_id)
+    if files_exist:
+        rows = pd.read_csv(index, dtype=str, keep_default_na=False)
+        (ds.base_dir / "kept.parquet").touch()
+        rows.loc[rows["run_id"] == true_id, "abs_path"] = "kept.parquet"
+        rows.to_csv(index, index=False)
+
+    report = ds.reconcile(apply=True, only=("tracks",))
+
+    after = pd.read_csv(index, dtype=str, keep_default_na=False)
+    after = after[after["run_id"].isin([fake_id, true_id])]
+    if files_exist:
+        assert any("kept.parquet" in error for error in report.errors)
+        assert (ds.get_root("tracks") / fake_id).is_dir()
+        assert sorted(set(after["run_id"])) == sorted([fake_id, true_id])
+    else:
+        assert report.errors == ()
+        assert set(after["run_id"]) == {true_id}
+        assert sorted(after["sequence"]) == ["seq_a", "seq_b"]
+
+
 def _shifted_variant(ds: Dataset, op: str, *, target_taken: bool) -> tuple[str, str]:
     """Add a variant of *op* that sits on a wrong digest under the old scheme."""
     params: dict[str, object] = {"threshold": 1}

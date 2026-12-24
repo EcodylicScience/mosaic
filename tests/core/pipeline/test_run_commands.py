@@ -7,10 +7,13 @@ the slot for the manifest path.
 
 from __future__ import annotations
 
+import json
 import shlex
 import sys
 
-from mosaic.core.pipeline.run_commands import mosaic_run_command
+import pytest
+
+from mosaic.core.pipeline.run_commands import camera_run_clause, mosaic_run_command
 
 from tests.helpers import SOURCE_ROOT, imports_of
 
@@ -66,6 +69,48 @@ def test_a_manifest_path_and_an_entry_with_spaces_are_quoted() -> None:
         "--params",
         "@/recipes/a recipe.json",
     ]
+
+
+def test_a_tracker_takes_the_camera_with_set() -> None:
+    clause = camera_run_clause("trex", "left")
+
+    assert clause == "`mosaic track trex ... --set camera=left`"
+
+
+@pytest.mark.parametrize("kind", ["infer-pose", "infer-points", "infer-localizer"])
+def test_an_inference_op_takes_the_camera_in_its_params(kind: str) -> None:
+    """``mosaic run`` has no ``--set``."""
+    clause = camera_run_clause(kind, "left")
+
+    assert clause == (
+        f"""`mosaic run --kind {kind} ... --params '{{"camera": "left", ...}}'`"""
+    )
+
+
+def test_a_camera_not_named_is_a_placeholder() -> None:
+    assert camera_run_clause("sleap") == (
+        "`mosaic track sleap ... --set camera=<camera>`"
+    )
+    assert '"camera": "<camera>"' in camera_run_clause("infer-pose")
+
+
+def test_an_unknown_producer_gives_the_command_of_both() -> None:
+    clause = camera_run_clause(camera="left")
+
+    assert clause == (
+        "`mosaic track ... --set camera=left` for a tracker, "
+        """`mosaic run ... --params '{"camera": "left", ...}'` for an infer-* op"""
+    )
+
+
+def test_a_camera_that_a_shell_would_split_is_quoted() -> None:
+    camera = 'top "left"'
+
+    tracker = shlex.split(camera_run_clause("trex", camera).strip("`"))
+    inference = shlex.split(camera_run_clause("infer-pose", camera).strip("`"))
+
+    assert tracker[-1] == f"camera={camera}"
+    assert json.loads(inference[-1].replace(", ...", "")) == {"camera": camera}
 
 
 def test_the_module_imports_the_standard_library_only() -> None:

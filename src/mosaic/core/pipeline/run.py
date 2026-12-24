@@ -227,6 +227,7 @@ from .media_scale import (
 from .tracks_index import (
     tracklets_by_entry,
     tracks_compositions,
+    UnknownCameraWarning,
     unknown_camera_message,
 )
 from .types.data_config import META_COLS
@@ -2662,7 +2663,7 @@ def _warn_unknown_camera(scope: ResolvedScope) -> str:
     if not scope.unknown_camera:
         return ""
     message = unknown_camera_message(scope.unknown_camera)
-    warnings.warn(message, UserWarning, stacklevel=3)
+    warnings.warn(message, UnknownCameraWarning, stacklevel=3)
     return message
 
 

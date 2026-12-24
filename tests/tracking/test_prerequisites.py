@@ -297,7 +297,10 @@ def test_an_entry_of_several_cameras_needs_the_params_to_name_one(
 
     assert _refused(plan) == [("", "sess", "", "camera_required")]
     assert "has 2 cameras (a, b)" in _reason(plan)
-    assert '"camera": "NAME" in --params to mosaic run' in _reason(plan)
+    assert "`mosaic track ... --set camera=<camera>`" in _reason(plan)
+    assert '--params \'{"camera": "<camera>", ...}\'` for an infer-* op' in _reason(
+        plan
+    )
     assert (plan.runs, plan.entries) == ((), ())
 
 

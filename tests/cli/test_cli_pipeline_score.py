@@ -43,13 +43,16 @@ from mosaic.core.pipeline.index_lock import index_lock
 from mosaic.core.scope import Scope
 from mosaic.core.selections import save_selection
 from tests.helpers import (
+    add_recorded_variant,
     assert_tree_unchanged,
     calms21_dataset,
+    camera_clips,
     classifier_recipe,
     index_locked_out,
     tag_table,
     tree_snapshot,
     write_calms21_npy,
+    write_media_index,
     write_tags,
 )
 
@@ -606,6 +609,73 @@ def test_a_test_group_in_the_dataset_is_scored_without_adding_anything(
     assert report["heldout_entries"] is None
     assert report["models"][0]["members"][0]["n_scored"] > 0
     assert (out / SCORES_JSON).exists()
+
+
+@pytest.mark.parametrize(
+    ("inside", "group"),
+    [(True, "extra"), (False, "extra"), (True, "test")],
+    ids=["group", "file", "scored-group"],
+)
+def test_a_score_says_which_entries_of_unknown_camera_it_leaves_out(
+    tmp_path: Path, heldout: Path, inside: bool, group: str
+) -> None:
+    ds = _study(tmp_path / "study", test_inside=inside)
+    ds.set_splits("train", ["train"])
+    if inside:
+        ds.set_splits("test", ["test"])
+    # ``speed`` names no tracks, so it reads them unpinned.
+    recipe = classifier_recipe("clf_a")
+    speed = {"type": "feature", "id": "speed", "feature": "speed-angvel"}
+    recipe = Recipe.model_validate(
+        {
+            **recipe.model_dump(mode="json"),
+            "steps": [
+                *recipe.model_dump(mode="json")["steps"],
+                {**speed, "inputs": ["tracks"]},
+            ],
+        }
+    )
+    _ = run_pipeline(ds, recipe, step_scopes=SCOPES)
+    write_media_index(ds, camera_clips((group, "multi", ("left", "right"))))
+    blank = add_recorded_variant(
+        ds,
+        "trex",
+        (group, "multi"),
+        std_format="mosaic_v1",
+        carries_tracklets=True,
+    )
+    # A held-out file is converted and computed, so its scoring reads tracks.
+    held = (
+        ["--heldout", "test"]
+        if inside
+        else [
+            "--heldout",
+            str(heldout),
+            "--src-format",
+            "calms21_npy",
+            "--multi-sequences-per-file",
+            "--group-from",
+            "filename",
+            "--expect-md5",
+            md5_of_file(heldout),
+        ]
+    )
+
+    result = _score(
+        ds,
+        tmp_path,
+        *held,
+        "--out",
+        str(tmp_path / "scored"),
+        recipe=recipe,
+        models={"final": ["clf_a"]},
+    )
+
+    assert result.exit_code == 0, result.stderr
+    assert json.loads(result.stdout)["unknown_camera"] == [
+        {"group": group, "sequence": "multi", "tracks_variants": [blank]}
+    ]
+    assert result.stderr.count("before per-camera tracking") == 1
 
 
 def test_a_fit_over_the_test_group_is_refused_by_the_planner_before_anything_is_added(

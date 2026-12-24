@@ -34,6 +34,7 @@ from ..definitions.store import is_definition_slug, parse_definition_slug
 from ..error_kind import ClassifiedError, ErrorKind
 from ..parallelism import ParallelSettings, parallel_flags
 from ..tag_reads import resolve_tag_ref
+from ..tracks_index import tracks_rows, unpinned_read
 from .digest import document_digest, recipe_digest
 from .cleanup import plan_cleanup
 from .model import (
@@ -65,13 +66,14 @@ from .store import (
     submission_lock,
 )
 from .topo import topological_order
-from .validate import reject_unless_valid
+from .validate import check_recipe, reject_unless_valid
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
     from pathlib import Path
 
     from mosaic.core.dataset import Dataset
+    from mosaic.core.entry import Entry
     from mosaic.core.json_value import JsonValue
 
     from ..inventory.cache import InventoryCache
@@ -81,6 +83,7 @@ if TYPE_CHECKING:
     from .status import RequestSummaryWire
 
 __all__ = [
+    "request_unknown_camera",
     "CleanupNeedsPlan",
     "CleanupOnManagedDataset",
     "DuplicateRequest",
@@ -722,6 +725,46 @@ def plan_open_requests(
         computed_runs(plan),
         step_scopes=plan.step_scopes,
     )
+
+
+def request_unknown_camera(
+    ds: Dataset, request: Request
+) -> Mapping[Entry, tuple[str, ...]]:
+    """The entries that a plan of *request* reports as left out for their camera.
+
+    :attr:`~.plan.Plan.unknown_camera` of the request's plan. The request is
+    planned only when a read of the tracks leaves some entry out, and nothing is
+    written.
+
+    A report never stops what it accompanies. The plan refuses nothing, and a
+    request that cannot be planned reports no entry, so that the driver records
+    each step's own refusal.
+
+    Args:
+        ds: The dataset the request was submitted against.
+        request: The request.
+    """
+    if request.tracks_run_id is not None:
+        return {}
+    try:
+        if not unpinned_read(ds, tracks_rows(ds))[1]:
+            return {}
+        with definition_scope(ds, load=False, pins=request.definitions):
+            recipe = load_recipe_for_request(ds.base_dir, request)
+            if check_recipe(recipe, ignore_unavailable=True):
+                return {}
+            plan = plan_pipeline(
+                ds,
+                recipe,
+                request=request,
+                refuse=False,
+                ignore_unavailable=True,
+            )
+            return plan.unknown_camera
+    # Every failure, such as an index that cannot be decoded: what fails here
+    # fails again where a step reads it, and is recorded and reported there.
+    except Exception:
+        return {}
 
 
 def load_recipe_for_request(base_dir: Path | str, request: Request) -> Recipe:

@@ -484,6 +484,7 @@ class IndexCSV(Generic[RowT]):
         resolver: Callable[[str], Path],
         *,
         keep_runs: Collection[str] = (),
+        only_run: str | None = None,
         dry_run: bool = False,
     ) -> pd.DataFrame:
         """Drop rows whose ``abs_path`` resolves to a non-existent file.
@@ -499,6 +500,8 @@ class IndexCSV(Generic[RowT]):
                 filesystem path (e.g. ``ds.resolve_path``).
             keep_runs: The run ids whose rows are kept whether or not their file
                 exists.
+            only_run: The one run id whose rows may be dropped, ``None`` for every
+                run.
             dry_run: If True, report what would be dropped without rewriting.
 
         Returns:
@@ -520,6 +523,10 @@ class IndexCSV(Generic[RowT]):
             kept = (
                 df["run_id"].isin(list(keep_runs)) if keep_runs else [False] * len(df)
             )
+            if only_run is not None:
+                kept = [
+                    held or run != only_run for held, run in zip(kept, df["run_id"])
+                ]
             keep_mask = [
                 held or resolver(str(p)).exists()
                 for held, p in zip(kept, df["abs_path"], strict=True)
@@ -731,6 +738,7 @@ class IndexCSV(Generic[RowT]):
         path_columns: Sequence[str] = ("abs_path",),
         sidecars: Sequence[IndexMutation] = (),
         cells: Mapping[str, str] = _NO_CELLS,
+        resolver: Callable[[str], Path] | None = None,
         dry_run: bool = False,
     ) -> int:
         """Restamp every row of *old_run_id* to *new_run_id*, preserving all else.
@@ -766,6 +774,16 @@ class IndexCSV(Generic[RowT]):
         when this index has an ``adopt`` hook, so a column added since the file was
         written is a blank cell to fill. Without *cells* the header stays as it is.
 
+        *resolver* maps a stored ``abs_path`` to a filesystem path, and with it the
+        write leaves one row per entry. Of the rows that already have *new_run_id*,
+        those whose file is gone are dropped. Where one whose file exists names an
+        entry that *old_run_id* names too, that later row is kept in place of the
+        restamped one. Rows are dropped only when one has *old_run_id*, so a repeat
+        keeps the rows that an earlier call restamped. The rows are compared after
+        the run's directory has moved, so a caller first drops those that a deleted
+        run left under *new_run_id* (:meth:`prune_missing` with *only_run*): the
+        moved files would stand in for theirs.
+
         Raises:
             ValueError: A name in *cells* is not a column of the index. Nothing is
                 written.
@@ -778,7 +796,13 @@ class IndexCSV(Generic[RowT]):
         # cells that it sets.
         family = self.family if cells else dataclasses.replace(self.family, adopt=None)
 
+        replaced: list[object] = []
+
         def restamp(df: pd.DataFrame, in_run: "pd.Series[bool]") -> int:
+            if resolver is not None and in_run.any():
+                replaced.extend(
+                    _replaced_rows(df, old_run_id, new_run_id, family, resolver)
+                )
             df.loc[in_run, "run_id"] = new_run_id
             if path_rewrite is not None:
                 for column in path_columns:
@@ -795,7 +819,10 @@ class IndexCSV(Generic[RowT]):
             applied = rewrite_run_cells(
                 family, base, old_run_id, set(cells), restamp, label=str(self.path)
             )
-            return IndexBuild(applied.frame, applied.value, mutations=sidecars)
+            frame = applied.frame
+            if frame is not None and replaced:
+                frame = frame.drop(index=replaced).reset_index(drop=True)
+            return IndexBuild(frame, applied.value, mutations=sidecars)
 
         return write_index_file(self.path, build, dry_run=dry_run)
 
@@ -910,6 +937,41 @@ class IndexCSV(Generic[RowT]):
         if record is None or not is_registered(self.family):
             return []
         return [record]
+
+
+def _replaced_rows(
+    df: pd.DataFrame,
+    old_run_id: str,
+    new_run_id: str,
+    family: RowFamily[object],
+    resolver: Callable[[str], Path],
+) -> list[object]:
+    """Return the labels of the rows that restamping *old_run_id* leaves out.
+
+    The rules are those of *resolver* in :meth:`IndexCSV.remap_run_id`.
+    """
+    keys = [column for column in family.dedup_keys or () if column != "run_id"]
+    entries = [
+        tuple(text_cell(cell) for cell in row)
+        for row in zip(*(df[column] for column in keys), strict=True)
+    ]
+    dropped: list[object] = []
+    held: set[tuple[str, ...]] = set()
+    rows = list(zip(df.index, df["run_id"], df["abs_path"], entries, strict=True))
+    for label, run_id, cell, entry in rows:
+        if run_id != new_run_id:
+            continue
+        stored = text_cell(cell)
+        if stored and resolver(stored).exists():
+            held.add(entry)
+        else:
+            dropped.append(label)
+    dropped.extend(
+        label
+        for label, run_id, _, entry in rows
+        if run_id == old_run_id and entry in held
+    )
+    return dropped
 
 
 def family_index[R: SchemaRowBase](path: Path, family: RowFamily[R]) -> IndexCSV[R]:

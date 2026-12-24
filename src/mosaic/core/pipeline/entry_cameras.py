@@ -33,14 +33,17 @@ path from two entries.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Final, Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from mosaic_media import MediaProbeError
 
 from mosaic.core.helpers import is_nameless_entry, make_entry_key
 from mosaic.core.pipeline.arena_index import media_cameras
 from mosaic.core.pipeline.refusal import Refusal
-from mosaic.core.pipeline.run_commands import MANIFEST_PLACEHOLDER
+from mosaic.core.pipeline.run_commands import (
+    MANIFEST_PLACEHOLDER,
+    camera_run_clause,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -63,11 +66,11 @@ __all__ = [
     "entry_key_owners",
     "indexed_cameras",
     "multi_camera_entries",
-    "UNKNOWN_CAMERA_REMEDY",
     "resolve_entry_media",
     "route_cameras_read",
     "shared_key_error",
     "unheld_camera_clause",
+    "unknown_camera_remedy",
     "unlisted_entry_error",
 ]
 
@@ -112,11 +115,17 @@ class _CameraRefused(Refusal):
         )
 
 
-UNKNOWN_CAMERA_REMEDY: Final = (
-    f"Run `mosaic reconcile -m {MANIFEST_PLACEHOLDER} --apply`, or track the entry "
-    "again with the camera parameter set and read those tracks"
-)
-"""What gives tracks of unknown camera a camera, shared by each message of one."""
+def unknown_camera_remedy(producer: str = "", camera: str = "") -> str:
+    """Return what gives tracks of unknown camera a camera, for each message of one.
+
+    Args:
+        producer: The producer of the tracks, or ``""`` when it is not known.
+        camera: The camera to track, or ``""`` when the message is not of one.
+    """
+    return (
+        f"Run `mosaic reconcile -m {MANIFEST_PLACEHOLDER} --apply`, or track the entry "
+        f"again with the camera set ({camera_run_clause(producer, camera)})"
+    )
 
 
 class CameraRequired(_CameraRefused):
@@ -127,8 +136,7 @@ class CameraRequired(_CameraRefused):
         super().__init__(
             f"{make_entry_key(group, sequence)} has {len(names)} cameras "
             f"({_listed(names)}), so the camera parameter must name one "
-            '(--set camera=NAME to mosaic track, or "camera": "NAME" in --params '
-            "to mosaic run and mosaic prerequisites)",
+            f"({camera_run_clause()}). mosaic prerequisites takes it in --params too",
             reason="camera_required",
             group=group,
             sequence=sequence,
@@ -185,7 +193,8 @@ class CameraUnknown(_CameraRefused):
             rest = (
                 f"no camera is known for the coordinates that {reader} reads: a "
                 "tracks row or a run behind them records none, and no variant "
-                f"record names one. {UNKNOWN_CAMERA_REMEDY}"
+                f"record names one. {unknown_camera_remedy()} and "
+                "read those tracks"
             )
         super().__init__(
             head + rest,

@@ -754,8 +754,34 @@ def test_a_read_in_which_no_event_links_to_the_variant_is_refused(
             ds, [TracksColumn(column="X"), REVISIONS], tracks_run_id=FIRST_VARIANT
         )
 
-    assert f"tracks variant {FIRST_VARIANT}" in str(refused.value)
-    assert "tracks_run_id" in str(refused.value)
+    message = str(refused.value)
+    assert f"tracks variant {FIRST_VARIANT}" in message
+    assert f"The revisions link {SECOND_VARIANT}, which has no tracks here" in message
+    assert "`mosaic reconcile` may have moved it" in message
+    assert "Save a new revision that links the current id" in message
+    assert "with tracks_run_id" not in message
+
+
+def test_a_read_of_another_variant_than_the_one_linked_names_tracks_run_id(
+    tmp_path: Path,
+) -> None:
+    ds = _tracked(tmp_path, links={SECOND_VARIANT: (0,)})
+    for group, sequence in ENTRIES:
+        add_tracks_table(
+            ds,
+            SECOND_VARIANT,
+            track_table(group, sequence, n_rows=6, n_ids=2),
+            std_format="mosaic_v1",
+        )
+
+    with pytest.raises(ValueError, match="no event of the revisions") as refused:
+        _ = load_values(
+            ds, [TracksColumn(column="X"), REVISIONS], tracks_run_id=FIRST_VARIANT
+        )
+
+    message = str(refused.value)
+    assert "Name the variant the scoring was linked to with tracks_run_id" in message
+    assert "may have moved" not in message
 
 
 def test_a_revision_with_no_sequence_reads_every_frame_unlabeled(

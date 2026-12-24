@@ -25,6 +25,7 @@ from mosaic.core.pipeline.entry_cameras import (
 )
 from mosaic.core.pipeline._utils import new_execution_id
 from mosaic.core.pipeline.job import job_context
+from mosaic.core.pipeline.run_commands import camera_run_clause
 from mosaic.core.pipeline.refusal import Refusal, RefusalReason
 from tests.helpers import MediaClip, logged_events, make_dataset, write_media_index
 
@@ -56,8 +57,7 @@ class TestCameraRead:
         assert "A__one" in message
         assert "a, b" in message
         assert "the camera parameter must name one" in message
-        assert "--set camera=NAME to mosaic track" in message
-        assert '"camera": "NAME" in --params to mosaic run' in message
+        assert camera_run_clause() in message
         assert "mosaic prerequisites" in message
 
     def test_the_only_camera_is_read_whatever_its_value(self) -> None:

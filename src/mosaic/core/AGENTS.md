@@ -59,8 +59,9 @@ both lists. The last two sites below build the module name at run time, as
 
 `tracking` adds its runs to `core`'s views through `register_inventory_contributor`
 (`tests/core/pipeline/inventory/test_inventory_contributors.py`) and
-`register_reconcilable_index`. `mosaic.tracking.register_ops` registers both, and
-importing `mosaic.tracking` registers neither.
+`register_reconcilable_index`, and its working roots to reconcile through
+`register_identity_reconciler`. `mosaic.tracking.register_ops` registers all three, and
+importing `mosaic.tracking` registers none.
 
 ## Entry names
 

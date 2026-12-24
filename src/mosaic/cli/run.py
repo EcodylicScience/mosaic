@@ -5,7 +5,7 @@ to ``mosaic run --json`` in its own process group. It pre-mints the ULID
 ``execution_id`` so it can be printed up front (and injected via ``--execution-id``
 by the executor), installs a SIGTERM/SIGINT -> cooperative-cancel handler, and
 prints ``{execution_id, feature|kind, run_id, status, cache_hit, entries_written}``.
-A feature or step run adds ``entries_rows_unmatched`` and ``entries_unmatched``.
+Every run adds ``entries_rows_unmatched`` and ``entries_unmatched``.
 
 The third form, ``--graph-request <id> --step <id>``, is **step-addressed**: it
 names a step of a submitted pipeline and lets the step read the rest out of the
@@ -519,6 +519,7 @@ def run_command(
                     "kind": op_kind,
                     "run_id": run_id,
                     **facts,
+                    **_unmatched_counts(ds, exec_id),
                     **_parents_dropped_fields(parents_dropped),
                 }
         except Cancelled:

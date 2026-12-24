@@ -62,7 +62,7 @@ from mosaic.core.pipeline.graph import (
     strip_schema_keywords,
 )
 from mosaic.core.pipeline.graph.digest import DIGEST_LENGTH
-from mosaic.core.pipeline.graph.model import StepStatus
+from mosaic.core.pipeline.graph.model import StepStatus, UnknownCameraWire
 from mosaic.core.pipeline.graph.model import refuse_pins_beside_apply
 from mosaic.core.pipeline.graph.patch import PatchOp
 from mosaic.core.pipeline.graph.store import (
@@ -1748,6 +1748,8 @@ class SubmittedPipeline(StrictModel):
         workers: How many entries a parallelizable step computes at once.
         parallel_mode: How it computes them. A feature that defines
             ``set_scope`` or declares ``close()`` runs in threads whatever this is.
+        unknown_camera: The entries whose tracks were made before per-camera
+            tracking and are not read, with the variants that hold them.
     """
 
     request_id: str
@@ -1765,6 +1767,7 @@ class SubmittedPipeline(StrictModel):
     cleanup_bytes: int = 0
     workers: int = 1
     parallel_mode: ParallelMode = "thread"
+    unknown_camera: tuple[UnknownCameraWire, ...] = ()
 
 
 class RunSummary(StrictModel):

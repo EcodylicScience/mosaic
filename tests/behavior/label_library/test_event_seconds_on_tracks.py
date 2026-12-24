@@ -16,7 +16,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from mosaic.core.dataset import Dataset
+from mosaic.core.dataset import Dataset, LabelConversionOutcome
 from mosaic.core.pipeline.convert_ops import ConvertLabelsParams
 from mosaic.core.pipeline.graph import plan_pipeline, read_recipe, run_pipeline
 from mosaic.core.pipeline.labels_identity import read_labels_variant
@@ -28,6 +28,7 @@ from mosaic.core.pipeline.ops import run_op
 from mosaic.core.pipeline.run import AllEntriesFailed
 from mosaic.core.pipeline.tracks_index import read_tracks_index
 
+from mosaic.core.label_converter import TracksPlacementRefused
 from tests.helpers import (
     entry_error_lines,
     failed_entries,
@@ -669,3 +670,86 @@ def test_labels_converted_on_resampled_tracks_are_on_the_resampled_axis(
     assert by_variant[on_resampled].tolist() == list(
         range(int(start * 30.0), int(stop * 30.0) + 1)
     )
+
+
+UNKNOWN_CAMERA = "were made before per-camera tracking"
+
+
+def _left_out_beside(ds: Dataset) -> None:
+    """Tracks of unknown camera alone on the two-camera entry ``obs__ant``."""
+    write_media_index(ds, camera_clips(("", SEQUENCE, ("left", "right"))))
+    _ = add_recorded_variant(ds, "trex", ("", SEQUENCE))
+
+
+def _convert_recording_losses(ds: Dataset) -> tuple[LabelConversionOutcome, list[str]]:
+    failures: list[str] = []
+
+    def on_failure(key: str, error: BaseException) -> None:
+        failures.append(f"{key}: {error}")
+
+    outcome = ds.convert_all_labels(
+        kind="behavior", source_format="boris_pandas_pickle", on_failure=on_failure
+    )
+    return outcome, failures
+
+
+@pytest.mark.filterwarnings("ignore:The tracks of")
+@pytest.mark.parametrize("another_variant", [False, True], ids=["alone", "beside"])
+def test_an_entry_of_unknown_camera_is_lost_with_its_reason(
+    tmp_path: Path, another_variant: bool
+) -> None:
+    ds = _dataset(tmp_path, with_tracks=False)
+    _left_out_beside(ds)
+    if another_variant:
+        table = dropped_frame_tracks(ids=(0,), sequence="other__ant")
+        add_tracks_table(ds, VARIANT, table, std_format="mosaic_v1")
+    _index_pickle(ds, tmp_path, _boris_observations(OBSERVATION, "other"))
+
+    outcome, failures = _convert_recording_losses(ds)
+
+    # The entry that never had tracks is converted as before.
+    assert (outcome.written, outcome.failed_entries) == (1, (("", SEQUENCE),))
+    assert _label_files(ds) == ["other__ant"]
+    (message,) = failures
+    assert message.startswith(f"{SEQUENCE}: ")
+    assert UNKNOWN_CAMERA in message
+
+
+@pytest.mark.filterwarnings("ignore:The tracks of")
+@pytest.mark.parametrize("variants", [0, 2])
+def test_losing_every_entry_to_an_unknown_camera_fails_the_step(
+    tmp_path: Path, variants: int
+) -> None:
+    ds = _dataset(tmp_path, with_tracks=False)
+    _left_out_beside(ds)
+    elsewhere = dropped_frame_tracks(ids=(0,), sequence="unrelated__ant")
+    for variant in (VARIANT, OTHER_VARIANT)[:variants]:
+        add_tracks_table(ds, variant, elsewhere, std_format="mosaic_v1")
+    _index_pickle(ds, tmp_path, _boris_observations(OBSERVATION))
+
+    outcome, failures = _convert_recording_losses(ds)
+
+    assert outcome.lost_everything
+    assert outcome.written == 0
+    assert UNKNOWN_CAMERA in failures[0]
+    with pytest.raises(AllEntriesFailed):
+        _ = run_op(ds, "convert-labels", {"source_format": "boris_pandas_pickle"})
+
+
+@pytest.mark.filterwarnings("ignore:The tracks of")
+def test_labels_without_a_placed_entry_say_that_an_entry_is_left_out(
+    tmp_path: Path,
+) -> None:
+    ds = _dataset(tmp_path, with_tracks=False)
+    _left_out_beside(ds)
+    elsewhere = dropped_frame_tracks(ids=(0,), sequence="unrelated__ant")
+    for variant in (VARIANT, OTHER_VARIANT):
+        add_tracks_table(ds, variant, elsewhere, std_format="mosaic_v1")
+    _index_pickle(ds, tmp_path, _boris_observations(OBSERVATION, "other"))
+
+    with pytest.raises(TracksPlacementRefused) as refused:
+        _ = _convert_recording_losses(ds)
+
+    message = str(refused.value)
+    assert "tracks that are read" in message
+    assert UNKNOWN_CAMERA in message

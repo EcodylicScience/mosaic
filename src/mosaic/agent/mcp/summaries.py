@@ -163,7 +163,16 @@ def _dataset_summary(summary: DatasetSummary) -> str:
         if summary.api_managed
         else ""
     )
-    return f"Dataset {summary.uuid} holds {', '.join(known)}.{managed} {_STRUCTURED}"
+    unknown = (
+        f" {len(summary.cameras_unknown)} entry(ies) have tracks of unknown camera, "
+        "listed in cameras_unknown."
+        if summary.cameras_unknown
+        else ""
+    )
+    return (
+        f"Dataset {summary.uuid} holds {', '.join(known)}.{unknown}{managed} "
+        f"{_STRUCTURED}"
+    )
 
 
 def _camera_summaries(found: InventoryPage) -> str:
@@ -353,6 +362,9 @@ def _plan(plan: PlanPage) -> str:
 
 
 def _submitted(submitted: SubmittedPipeline) -> str:
+    # Imported here, because the tracks index loads pandas.
+    from mosaic.core.pipeline.tracks_index import unknown_camera_message
+
     open_requests = [
         describe_duplicate(each.request_id, each.steps, each.steps_omitted)
         for each in submitted.duplicates
@@ -368,10 +380,22 @@ def _submitted(submitted: SubmittedPipeline) -> str:
         if submitted.cleanup_runs
         else ""
     )
+    left_out = (
+        " "
+        + unknown_camera_message(
+            {
+                (each.group, each.sequence): each.tracks_variants
+                for each in submitted.unknown_camera
+            }
+        )
+        if submitted.unknown_camera
+        else ""
+    )
     total = sum(submitted.counts.values())
     return (
         f"Submitted request {submitted.request_id} with {total} step(s), "
         f"{submitted.to_compute} to compute, running in the background.{duplicates}"
+        f"{left_out}"
         f"{cleanup} Wait for it with get_request_status and wait_seconds, which "
         "returns when a step or the request ends. get_request_status lists the "
         "steps that need attention, and with brief false every step. "

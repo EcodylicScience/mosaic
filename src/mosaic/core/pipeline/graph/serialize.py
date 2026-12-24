@@ -15,6 +15,7 @@ from ..tracks_index import unknown_camera_message
 from .cpu_fit_advice import card_device_cautions, cpu_fit_cautions
 from .digest import document_digest, recipe_digest
 from .heldout import deferred_fit_cautions, listed
+from .model import UnknownCameraWire
 from .plan import (
     ConversionAdds,
     CoverageShort,
@@ -58,8 +59,9 @@ from .wire import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Mapping
 
+    from mosaic.core.entry import Entry
     from mosaic.core.json_value import JsonValue
     from mosaic.core.scope import Scope
 
@@ -258,6 +260,16 @@ def _superseded_wire(run: SupersededRun) -> SupersededRunWire:
         finished_at=run.finished_at,
         superseded_by=run.superseded_by,
         retired=run.retired_by,
+    )
+
+
+def unknown_camera_wire(
+    unread: Mapping[Entry, tuple[str, ...]],
+) -> tuple[UnknownCameraWire, ...]:
+    """The entries of :attr:`~.plan.Plan.unknown_camera`, for a payload."""
+    return tuple(
+        UnknownCameraWire(group=group, sequence=sequence, tracks_variants=variants)
+        for (group, sequence), variants in sorted(unread.items())
     )
 
 

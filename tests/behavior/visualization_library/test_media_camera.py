@@ -188,7 +188,9 @@ def test_an_unknown_camera_fails_its_entry_and_names_the_commands(
     assert _cropped_codes(dataset, result, "t") == []
     errors = _errors(dataset, result)
     assert "mosaic reconcile -m <manifest> --apply" in errors
-    assert "camera parameter" in errors
+    assert "again with the camera set" in errors
+    assert "mosaic track ... --set camera=<camera>" in errors
+    assert "mosaic run ... --params" in errors
     # The message reaches a client of the API, which is not told where the
     # dataset lies on the server.
     assert str(dataset.manifest_path) not in errors
@@ -305,7 +307,7 @@ def test_inputs_from_two_cameras_are_refused(dataset: Dataset, tmp_path: Path) -
     errors = _lost(dataset)
     assert "more than one of them (left, right). Read inputs of one camera" in errors
     assert "reconcile" not in errors
-    assert "camera parameter" not in errors
+    assert "again with the camera set" not in errors
 
 
 # --- overlay -------------------------------------------------------------------

@@ -32,10 +32,10 @@ variant, and the ``tracking`` pass makes it.
 from __future__ import annotations
 
 import shutil
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING
 
 from mosaic.core.index_backup import backup_index
 from mosaic.core.entry import Entry
@@ -54,11 +54,15 @@ from mosaic.core.pipeline.labels_index import (
 )
 from mosaic.core.pipeline.op_identity import op_run_id, parse_op_run_id
 from mosaic.core.pipeline.reconcile_moves import (
+    MovableIndex,
     MoveRecord,
+    drop_rows_of_deleted_target,
     mark_tracks_moved,
+    movable_run_index,
     relocate_by_record,
     resume_recorded_moves,
     retract_move,
+    target_file,
     write_move_record,
 )
 from mosaic.core.pipeline.reconcile import (
@@ -72,6 +76,7 @@ from mosaic.core.pipeline.reconcile import (
     known_keys,
     register_identity_reconciler,
 )
+from mosaic.core.pipeline.run_commands import camera_run_clause
 from mosaic.core.pipeline.reconcile_cameras import (
     CameraReaddress,
     camera_readdress,
@@ -98,22 +103,6 @@ if TYPE_CHECKING:
     import pandas as pd
 
     from mosaic.core.dataset import Dataset
-
-
-class _Remappable(Protocol):
-    """The one index method a re-address needs, shared by the two typed indexes."""
-
-    def remap_run_id(
-        self,
-        old_run_id: str,
-        new_run_id: str,
-        *,
-        path_rewrite: Callable[[str], str] | None = None,
-        path_columns: Sequence[str] = ("abs_path",),
-        sidecars: Sequence[IndexMutation] = (),
-        cells: Mapping[str, str] = ...,
-        dry_run: bool = False,
-    ) -> int: ...
 
 
 def relocated_cell(ds: Dataset, cell: str, old_root: Path, new_root: Path) -> str:
@@ -228,7 +217,7 @@ class _VariantReconciler:
     def _terms(self, site: _VariantSite, sidecar: VariantSidecar) -> dict[str, object]:
         raise NotImplementedError
 
-    def _index(self, index_path: Path) -> _Remappable:
+    def _index(self, index_path: Path) -> MovableIndex:
         raise NotImplementedError
 
     def _write_variant(
@@ -326,14 +315,17 @@ class _VariantReconciler:
         verdict, address, reason = _classify_variant(
             site.run_id, new_run_id, sidecar.identity_scheme, self.current_scheme
         )
-        if verdict == "identity_shift_relocatable" and (site.parent / address).exists():
+        taken = ""
+        if verdict == "identity_shift_relocatable":
+            if (site.parent / address).exists():
+                taken = "target directory already exists"
+            else:
+                taken = self._rows_in_use(self._index(site.index_path), address)
+        if taken:
             # Decided here, where the move is recorded, so that a variant that
             # cannot move is blocked like any other and no run reads an address
             # that has no directory. A dry run reports the same.
-            reason = (
-                f"cannot re-address {site.run_id} -> {address}; "
-                "target directory already exists"
-            )
+            reason = f"cannot re-address {site.run_id} -> {address}; {taken}"
             builder.error(f"{self.key}: {reason}")
             verdict = "identity_shift_recompute"
         if verdict == "identity_shift_relocatable":
@@ -354,6 +346,16 @@ class _VariantReconciler:
             builder.add(finding)
             return
         builder.add(self._apply(site, sidecar, finding, builder))
+
+    def _rows_in_use(self, index: MovableIndex, address: str) -> str:
+        """Return why the rows of *index* keep *address* from being moved to, or ``""``."""
+        path = target_file(self._ds, index, address)
+        if path is None:
+            return ""
+        return (
+            f"{index.path} has rows of {address} whose files exist, such as {path}; "
+            "move those files away, or remove the variant that is not wanted"
+        )
 
     def _decide_camera(
         self,
@@ -438,10 +440,14 @@ class _VariantReconciler:
         carries with the current scheme, and with the params of the record when it
         has them, and remaps the index rows, which a repeat finds already remapped
         and leaves. A camera move sets the rows' camera and run in that same write.
+        The rows that a deleted variant left under the new id are dropped first,
+        before the directory moves.
         """
         cells = _camera_cells(record)
         old_root = Path(record.old_root)
         new_root = Path(record.new_root)
+        index = self._index(Path(record.index_path))
+        drop_rows_of_deleted_target(self._ds, record, index)
         if old_root.exists() and not new_root.exists():
             _ = shutil.move(str(old_root), str(new_root))
         sidecar = read_variant_sidecar(new_root / "params.json")
@@ -462,13 +468,14 @@ class _VariantReconciler:
         def _rewrite(stored: str) -> str:
             return self._moved_cell(record, producer, stored)
 
-        _ = self._index(Path(record.index_path)).remap_run_id(
+        _ = index.remap_run_id(
             record.old_address,
             record.new_address,
             path_rewrite=_rewrite,
             path_columns=self.path_columns,
             sidecars=sidecars,
             cells=cells,
+            resolver=self._ds.resolve_path,
         )
 
     def _moved_cell(self, record: MoveRecord, producer: str, cell: str) -> str:
@@ -650,14 +657,14 @@ class TracksReconciler(_VariantReconciler):
                         "every multi-camera entry is tracked per camera"
                         if resolved
                         else "track the multi-camera entries again per camera "
-                        "(--set camera=<camera>)"
+                        f"({camera_run_clause(sidecar.op)})"
                     )
                 else:
                     empty = self._existing(site, sidecar, found)
                     reason = (
                         f"{found.new_run_id}, the variant of the same recipe from "
-                        f"camera {found.camera!r}, has no tracks; run {sidecar.op} "
-                        f"again with --set camera={found.camera}, or remove "
+                        f"camera {found.camera!r}, has no tracks; run "
+                        f"{camera_run_clause(sidecar.op, found.camera)}, or remove "
                         f"{' and '.join(empty)} and reconcile again, which moves "
                         "this variant there"
                     )
@@ -696,12 +703,21 @@ class TracksReconciler(_VariantReconciler):
             return False, f"{root} records another recipe"
         taken = self._existing(site, sidecar, found)
         if not taken:
-            return False, ""
+            return False, self._rows_in_use(
+                self._index(site.index_path), found.new_run_id
+            ) or self._run_rows_in_use(sidecar.op, found.new_run_id)
         return False, (
             f"no readable {root / 'params.json'} describes {' and '.join(taken)}, "
-            f"as after a run that stopped; run {sidecar.op} again with "
-            f"--set camera={found.camera}, which writes the variant"
+            "as after a run that stopped; run "
+            f"{camera_run_clause(sidecar.op, found.camera)}, which writes the variant"
         )
+
+    def _run_rows_in_use(self, producer: str, run_id: str) -> str:
+        """Return :meth:`_rows_in_use` of the run index of *producer*, if it keeps one."""
+        index = movable_run_index(
+            producer, self._working_root(producer, run_id).parent / "index.csv"
+        )
+        return "" if index is None else self._rows_in_use(index, run_id)
 
     def _existing(
         self, site: _VariantSite, sidecar: VariantSidecar, found: CameraReaddress
@@ -807,7 +823,7 @@ class TracksReconciler(_VariantReconciler):
                 )
         return super()._moved_cell(record, producer, cell)
 
-    def _index(self, index_path: Path) -> _Remappable:
+    def _index(self, index_path: Path) -> MovableIndex:
         return tracks_index(index_path)
 
     def _write_variant(
@@ -871,7 +887,7 @@ class LabelsReconciler(_VariantReconciler):
         del site
         return _labels_terms(sidecar)
 
-    def _index(self, index_path: Path) -> _Remappable:
+    def _index(self, index_path: Path) -> MovableIndex:
         return labels_index(index_path)
 
     def _write_variant(

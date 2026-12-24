@@ -10,6 +10,7 @@ import multiprocessing
 import os
 import re
 import sys
+import warnings
 from collections import Counter
 from collections.abc import Collection, Hashable, Iterator, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -350,7 +351,6 @@ from .pipeline.tracks_index import (
     FrameAxisMismatch,
     FrameTailShortfall,
     TracksRowDraft,
-    unpinned_candidates,
     variant_candidate_rows,
     frame_axis_mismatches,
     frame_tail_shortfalls,
@@ -366,6 +366,9 @@ from .pipeline.tracks_index import (
     tracks_index_path,
     tracks_rows,
     variant_entry_rows,
+    UnknownCameraWarning,
+    unknown_camera_message,
+    unpinned_read,
 )
 from .pipeline.labels_index import (
     LABELS_INDEX_PATH_COLUMNS,
@@ -427,7 +430,7 @@ if TYPE_CHECKING:
     from .pipeline.inventory import ArtifactRef
     from .pipeline.job import CancelToken
     from .pipeline.progress import ProgressCallback
-    from .pipeline.reconcile import ReconcileReport
+    from .pipeline.reconcile import ReconcileFinding, ReconcileReport
     from .media.prune import DeclineReason as TranscodeDeclineReason
     from .media.prune_exports import PruneExportsReport
     from .media.prune_joined import JoinedPruneReport
@@ -925,7 +928,9 @@ class _EntryTracks:
     that holds several asks *entries*, which is read only then. An entry with no
     tracks in the variant has no clock: :meth:`has_tracks` says so, and the
     conversion reports it as lost instead of placing it at the converter's own
-    rate beside entries on the tracks' frames.
+    rate beside entries on the tracks' frames. So is an entry whose only tracks
+    name no camera, which an unpinned read leaves out (:meth:`unknown_camera`),
+    whatever :attr:`variant` is.
 
     Args:
         dataset: The dataset whose tracks index is read.
@@ -950,6 +955,7 @@ class _EntryTracks:
         self._paths: dict[Entry, str] | None = None
         self._variant: str | None = tracks_run_id
         self._facts: dict[Entry, OrderFacts] = {}
+        self._left_out: dict[Entry, tuple[str, ...]] = {}
 
     @property
     def variant(self) -> str | None:
@@ -963,12 +969,26 @@ class _EntryTracks:
         """Whether the entry has a table in the variant."""
         return (group, sequence) in self._read()
 
+    def unknown_camera(self, group: str, sequence: str) -> tuple[str, ...]:
+        """The variants of the entry's tracks when none of them is read.
+
+        Empty for an entry that keeps a row, and under a named variant.
+        """
+        _ = self._read()
+        return self._left_out.get((group, sequence), ())
+
     def _read(self) -> dict[Entry, str]:
         if self._paths is not None:
             return self._paths
         index = tracks_rows(self._dataset)
         if self._tracks_run_id is None:
-            index = unpinned_candidates(self._dataset, index)
+            index, self._left_out = unpinned_read(self._dataset, index)
+            if self._left_out:
+                warnings.warn(
+                    unknown_camera_message(self._left_out),
+                    UnknownCameraWarning,
+                    stacklevel=2,
+                )
         candidates = variant_candidate_rows(index, self._tracks_run_id)
         rows = candidates
         if self._tracks_run_id is None:
@@ -1011,11 +1031,22 @@ class _EntryTracks:
             )
             raise TracksPlacementRefused(msg)
         if not used:
+            # Entries whose tracks are all of unknown camera are lost one by one.
+            if named and named <= self._left_out.keys():
+                return chosen
+            unread = {
+                entry: variants
+                for entry, variants in self._left_out.items()
+                if entry in named
+            }
             msg = (
-                "none of the entries the labels name has tracks, and the dataset "
+                "none of the entries the labels name has tracks"
+                f"{' that are read' if unread else ''}, and the dataset "
                 f"holds {len(held)} tracks variants ({', '.join(held)}). Convert "
                 "their tracks, or pass tracks_run_id to name the variant."
             )
+            if unread:
+                msg = f"{msg} {unknown_camera_message(unread)}"
             raise TracksPlacementRefused(msg)
         return chosen
 
@@ -1055,6 +1086,25 @@ def _missing_tracks_error(entry: LabelEntry, variant: str) -> TracksPlacementRef
         "tracks and convert the labels again."
     )
     return TracksPlacementRefused(msg)
+
+
+def _lost_tracks_error(
+    entry: LabelEntry, tracks: _EntryTracks
+) -> TracksPlacementRefused | None:
+    """Why the labels of *entry* cannot be placed, ``None`` when they can.
+
+    An entry whose tracks are all of unknown camera is lost. So is an entry
+    without tracks in the variant. A dataset without tracks places none.
+    """
+    if tracks.has_tracks(entry.group, entry.sequence):
+        return None
+    unread = tracks.unknown_camera(entry.group, entry.sequence)
+    if unread:
+        message = unknown_camera_message({(entry.group, entry.sequence): unread})
+        return TracksPlacementRefused(message)
+    if tracks.variant is None:
+        return None
+    return _missing_tracks_error(entry, tracks.variant)
 
 
 def _report_missing_tracks(
@@ -6935,16 +6985,25 @@ class Dataset:
         import dataclasses
 
         from .pipeline.definitions.scope import definition_scope
-        from .pipeline.reconcile import identity_reconcilers, run_reconcile
+        from .pipeline.reconcile import (
+            ReconcileStopped,
+            identity_reconcilers,
+            run_reconcile,
+        )
 
         # identity_reconcilers imports the built-in reconciler modules for their
         # registration side effect, the same seam FEATURES/OPS use. A feature
         # definition's run is rebuilt from its sidecar, importing no source.
         with definition_scope(self, load=False):
             reconcilers = identity_reconcilers(self, only)
-            report = run_reconcile(
-                reconcilers, apply=apply, stop_on_error=stop_on_error
-            )
+            try:
+                report = run_reconcile(
+                    reconcilers, apply=apply, stop_on_error=stop_on_error
+                )
+            except ReconcileStopped as stopped:
+                self._warn_of_moves(stopped.applied, applied=apply)
+                raise
+        self._warn_of_moves(report.findings, applied=apply)
 
         # Compose the cheap index-hygiene passes so one command brings a dataset
         # fully current. Only on a full run -- a narrowed ``only`` is asking about
@@ -6989,6 +7048,28 @@ class Dataset:
             pruned = self._reindex(dry_run=not apply, moved=moved)
         repathed = self.make_portable(dry_run=not apply)
         return dataclasses.replace(report, pruned=pruned, repathed=repathed)
+
+    def _warn_of_moves(
+        self, findings: Iterable[ReconcileFinding], *, applied: bool
+    ) -> None:
+        """Say on standard error what keeps the old id of a variant that moves.
+
+        The scoring revisions that link it, and the tables made from it.
+        """
+        from .pipeline.reconcile_derived import derived_variant_notes
+        from .pipeline.reconcile_scorings import scoring_link_notes
+
+        moves = {
+            finding.old_address: finding.new_address
+            for finding in findings
+            if finding.key == "tracks"
+            and finding.verdict == "identity_shift_relocatable"
+        }
+        for note in (
+            *scoring_link_notes(self, moves, applied=applied),
+            *derived_variant_notes(self, moves, applied=applied),
+        ):
+            print(f"[reconcile] {note}", file=sys.stderr)
 
     def _foreign_path_indexes(self) -> set[str]:
         """Indexes holding an absolute path that resolves to nothing here.
@@ -15048,12 +15129,8 @@ class Dataset:
                     continue
                 if state == "changed":
                     changed.add((entry.group, entry.sequence))
-                if (
-                    tracks is not None
-                    and tracks.variant is not None
-                    and not tracks.has_tracks(entry.group, entry.sequence)
-                ):
-                    error = _missing_tracks_error(entry, tracks.variant)
+                error = None if tracks is None else _lost_tracks_error(entry, tracks)
+                if error is not None:
                     lost.append(
                         ConversionFailure(
                             key=make_entry_key(entry.group, entry.sequence),

@@ -51,7 +51,7 @@ from mosaic.core.pipeline.staged_tables import (
     sweep_staged,
 )
 from mosaic.core.pipeline.op_identity import op_run_id
-from mosaic.core.pipeline.ops import IdentityDeferred, Op, OpIdentity, register_op
+from mosaic.core.pipeline.ops import Op, OpIdentity, register_op
 from mosaic.core.pipeline.tracks_identity import (
     chained_variant_payload,
     tracks_run_id,
@@ -76,6 +76,7 @@ from mosaic.tracking.ops.chained_tracks import (
     one_source_variant,
     open_table,
     refuse_incomplete_variant,
+    report_left_out,
     source_entries,
     source_table_path,
     stale_rows,
@@ -213,13 +214,11 @@ class ResampleTracksOp(Op[ResampleTracksParams]):
         """
         rows = chained_source_rows(
             ds, params.source_tracks_run_id, scope.op_entries, producer=self.kind
+        ).require_rows(
+            self.kind,
+            "the tracks variant it re-grids has no rows in this scope yet, "
+            "and this run's identity carries the variant it chains from",
         )
-        if rows.empty:
-            raise IdentityDeferred(
-                self.kind,
-                "the tracks variant it re-grids has no rows in this scope yet, "
-                "and this run's identity carries the variant it chains from",
-            )
         upstream = one_source_variant(rows, self.kind)
         return OpIdentity(
             run_id=resample_tracks_run_id(self.kind, self.version, params, upstream),
@@ -241,7 +240,7 @@ class ResampleTracksOp(Op[ResampleTracksParams]):
         """Name the written tables whose source table was rewritten."""
         rows = chained_source_rows(
             ds, params.source_tracks_run_id, scope.op_entries, producer=self.kind
-        )
+        ).rows
         return stale_rows(
             ds,
             variant,
@@ -257,9 +256,11 @@ class ResampleTracksOp(Op[ResampleTracksParams]):
         overwrite: bool,
         ctx: JobContext,
     ) -> str:
-        rows = chained_source_rows(
+        sources = chained_source_rows(
             ds, params.source_tracks_run_id, scope.op_entries, producer=self.kind
         )
+        report_left_out(ctx, sources)
+        rows = sources.rows
         identity = self.plan_identity(ds, params, scope)
         ctx.set_run_id(identity.run_id)
         ctx.set_total(int(len(rows)))

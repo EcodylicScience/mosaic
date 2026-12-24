@@ -41,7 +41,8 @@ from __future__ import annotations
 import json
 import math
 import shlex
-from collections.abc import Generator
+import warnings
+from collections.abc import Generator, Mapping
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Final, Literal, NoReturn
@@ -82,16 +83,19 @@ from mosaic.cli._io import (
     stdout_to_stderr,
     with_command_line_scope,
 )
+from mosaic.core.entry import Entry
 from mosaic.core.pipeline.error_kind import ClassifiedError
 from mosaic.core.pipeline.graph.status import MAX_WAIT_SECONDS
 from mosaic.core.pipeline.ops import ScopeRefused
 from mosaic.core.pipeline.refusal import Refusal
+from mosaic.core.pipeline.tracks_index import unknown_camera_message
 from mosaic.cli._render import render_step_type_detail, render_table
 from mosaic.cli.features.describe import DetailOption
 from mosaic.cli.tags import DefinitionsManifestOption
 from mosaic.core.pipeline.definitions.scope import definition_scope
 
 if TYPE_CHECKING:
+    from mosaic.core.dataset import Dataset
     from mosaic.core.pipeline.parallelism import ParallelSettings
     from mosaic.core.pipeline.graph import (
         CleanupPolicy,
@@ -761,6 +765,7 @@ def verify_command(
         fail(str(refusal))
     except ClassifiedError as error:
         fail_unrunnable(error, as_json=as_json)
+    _warn_left_out(plan.unknown_camera)
     try:
         with stdout_to_stderr():
             report = verify_plan(
@@ -952,6 +957,36 @@ def _failed_attempt(
         ):
             return attempt.step_id, attempt.execution_id
     return "", ""
+
+
+def _left_out_payload(
+    unread: Mapping[Entry, tuple[str, ...]],
+) -> list[dict[str, object]]:
+    """The ``unknown_camera`` list of a payload."""
+    from mosaic.core.pipeline.graph.serialize import unknown_camera_wire
+
+    return [each.model_dump(mode="json") for each in unknown_camera_wire(unread)]
+
+
+def _warn_left_out(unread: Mapping[Entry, tuple[str, ...]]) -> None:
+    """Say once on stderr why the tracks of the entries of *unread* are not read."""
+    if unread:
+        log(f"warning: {unknown_camera_message(unread)}")
+
+
+@contextmanager
+def _without_repeating(
+    unread: Mapping[Entry, tuple[str, ...]],
+) -> Generator[None]:
+    """Keep the steps run here from warning again of what :func:`_warn_left_out` said."""
+    if not unread:
+        yield
+        return
+    from mosaic.core.pipeline.tracks_index import UnknownCameraWarning
+
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", category=UnknownCameraWarning)
+        yield
 
 
 def _warn_duplicates(duplicates: tuple[OpenDuplicate, ...]) -> None:
@@ -1183,14 +1218,17 @@ def run_command(
                 )
                 submitted = recorded.request
                 _warn_duplicates(recorded.duplicates)
-                done = run_pipeline(
-                    ds,
-                    parsed,
-                    request=submitted,
-                    owner=owner,
-                    cancel_token=token,
-                    parallel=parallel,
-                )
+                unread = recorded.plan.unknown_camera
+                _warn_left_out(unread)
+                with _without_repeating(unread):
+                    done = run_pipeline(
+                        ds,
+                        parsed,
+                        request=submitted,
+                        owner=owner,
+                        cancel_token=token,
+                        parallel=parallel,
+                    )
         except Cancelled:
             if submitted is not None:
                 report = request_status_wire(ds.base_dir, submitted)
@@ -1230,6 +1268,7 @@ def run_command(
                     "partial": _partial_steps(report),
                     "recipe_digest": done.recipe_digest,
                     "scope": sorted(list(pair) for pair in done.scope),
+                    "unknown_camera": _left_out_payload(unread),
                     "steps": [
                         {
                             **row,
@@ -1263,6 +1302,18 @@ def _exit_on_failed_cleanup(status: str) -> None:
     """Exit 1 when the request's cleanup failed, after its report was printed."""
     if status == "failed":
         raise typer.Exit(code=1)
+
+
+def _left_out_to_drive(
+    ds: Dataset, request: Request
+) -> Mapping[Entry, tuple[str, ...]]:
+    """What driving *request* reports as left out, nothing once it has ended."""
+    from mosaic.core.pipeline.graph.request import request_unknown_camera
+    from mosaic.core.pipeline.graph.rollup import request_rollup
+
+    if request_rollup(ds.base_dir, request).is_terminal:
+        return {}
+    return request_unknown_camera(ds, request)
 
 
 def _run_request(
@@ -1305,6 +1356,8 @@ def _run_request(
             try:
                 if gpu_cards is not None:
                     _ = leasable_cards(gpu_cards)
+                unread = _left_out_to_drive(ds, request)
+                _warn_left_out(unread)
                 driver = start_detached_driver(
                     ds, request, parallel=parallel, gpu_cards=gpu_cards
                 )
@@ -1318,6 +1371,7 @@ def _run_request(
                         "request_id": driver.request_id,
                         "driver_pid": driver.pid,
                         "log_path": str(driver.log_path),
+                        "unknown_camera": _left_out_payload(unread),
                     }
                 )
             else:
@@ -1330,6 +1384,8 @@ def _run_request(
         install_signal_handler(token)
         try:
             with stdout_to_stderr():
+                unread = _left_out_to_drive(ds, request)
+                _warn_left_out(unread)
                 done = run_request(
                     ds,
                     request,
@@ -1354,6 +1410,7 @@ def _run_request(
                     "cancelled": list(done.cancelled),
                     "blocked": list(done.blocked),
                     "log_path": str(done.log_path),
+                    "unknown_camera": _left_out_payload(unread),
                     "cleanup": None
                     if report.cleanup is None
                     else report.cleanup.model_dump(mode="json"),
@@ -1495,6 +1552,7 @@ def submit_command(
         fail_unrunnable(error, as_json=as_json)
     request = submitted.request
     _warn_duplicates(submitted.duplicates)
+    _warn_left_out(submitted.plan.unknown_camera)
     steps = [
         {
             "step": planned.step_id,
@@ -1520,6 +1578,7 @@ def submit_command(
                 "request_path": str(submitted.request_path),
                 "allow_partial": request.allow_partial,
                 "max_concurrent_steps": request.max_concurrent_steps,
+                "unknown_camera": _left_out_payload(submitted.plan.unknown_camera),
                 "scope": sorted(list(pair) for pair in submitted.plan.scope),
                 "step_scopes": {
                     step_id: narrowed.model_dump(mode="json")
@@ -1693,6 +1752,7 @@ def input_size_command(
     """
     from mosaic.core.pipeline.graph import load_recipe_for_request, load_request
     from mosaic.core.pipeline.graph.input_size import step_input_size
+    from mosaic.core.pipeline.graph.request import request_unknown_camera
 
     started = _boot_seconds()
     _require_first_sight(unverified_since, unverified_digest, boot_id)
@@ -1719,6 +1779,7 @@ def input_size_command(
             stdout_to_stderr(),
         ):
             report = step_input_size(ds, request, step)
+            _warn_left_out(request_unknown_camera(ds, request))
     except Refusal as refusal:
         exit_refused("", refusal, step_id=step, as_json=as_json)
     if as_json:
@@ -1775,6 +1836,7 @@ def settle_command(
     it, 2 for a name in ``MOSAIC_AFTER_BATCHES`` that is no batch or a first sight
     without its digest or boot, and 1 for an unknown request or step.
     """
+    from mosaic.core.pipeline.graph.request import request_unknown_camera
     from mosaic.core.pipeline.graph import load_recipe_for_request, load_request
     from mosaic.core.pipeline.graph.settle import settle_step
     from mosaic.core.pipeline.job import Cancelled, CancelToken, install_signal_handler
@@ -1810,6 +1872,7 @@ def settle_command(
             stdout_to_stderr(),
         ):
             report = settle_step(ds, request, step, owner=owner, cancel_token=token)
+            _warn_left_out(request_unknown_camera(ds, request))
     except Refusal as refusal:
         exit_refused("", refusal, step_id=step, as_json=as_json)
     except Cancelled:

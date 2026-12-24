@@ -250,7 +250,7 @@ def refuse_mixed_schemas(
         StepRefused: ``schema_family_mismatch`` or ``variant_ambiguous``.
     """
     readers = (
-        _unpinned_readers(recipe, only, bound)
+        unpinned_readers(recipe, only, bound)
         if recipe is not None and tracks_run_id is None
         else ()
     )
@@ -461,7 +461,7 @@ def _stored_input_spaces(
     return frozenset(spaces)
 
 
-def _unpinned_readers(
+def unpinned_readers(
     recipe: Recipe, only: str | None, bound: Collection[str]
 ) -> tuple[str, ...]:
     """The executed feature steps of *recipe* reading the tracks with no variant."""

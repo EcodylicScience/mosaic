@@ -1,4 +1,4 @@
-"""The ``mosaic run`` command line that a refusal or a plan prints for a user to run.
+"""The ``mosaic`` command lines that a refusal, a plan or a report prints for a user.
 
 This module imports only the standard library. A reader that prints a command loads
 no third-party package to build it.
@@ -6,6 +6,7 @@ no third-party package to build it.
 
 from __future__ import annotations
 
+import json
 import shlex
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Final
@@ -13,7 +14,7 @@ from typing import TYPE_CHECKING, Final
 if TYPE_CHECKING:
     from mosaic.core.entry import Entry
 
-__all__ = ["MANIFEST_PLACEHOLDER", "mosaic_run_command"]
+__all__ = ["MANIFEST_PLACEHOLDER", "camera_run_clause", "mosaic_run_command"]
 
 MANIFEST_PLACEHOLDER: Final = "<manifest>"
 """The slot for a manifest path in a command that a message prints."""
@@ -48,3 +49,28 @@ def mosaic_run_command(
     if params:
         words.append(f"--params {shlex.quote(params)}")
     return " ".join(words)
+
+
+def camera_run_clause(producer: str = "", camera: str = "") -> str:
+    """Return the command that runs *producer* at *camera*, to put in a message.
+
+    ``mosaic track`` takes a tracker's camera in ``--set``. ``mosaic run`` takes the
+    camera of an ``infer-*`` op in ``--params``. ``...`` stands for the other options
+    and params of the run.
+
+    Args:
+        producer: The tracker kind or ``infer-*`` op, or ``""`` when it is not known,
+            which returns the command of each.
+        camera: The camera, or ``""`` for the slot ``<camera>``.
+    """
+    setting = f"camera={shlex.quote(camera)}" if camera else "camera=<camera>"
+    name = json.dumps(camera or "<camera>", ensure_ascii=False)
+    params = shlex.quote(f'{{"camera": {name}, ...}}')
+    if not producer:
+        return (
+            f"`mosaic track ... --set {setting}` for a tracker, "
+            f"`mosaic run ... --params {params}` for an infer-* op"
+        )
+    if producer.startswith("infer-"):
+        return f"`mosaic run --kind {producer} ... --params {params}`"
+    return f"`mosaic track {producer} ... --set {setting}`"

@@ -62,6 +62,7 @@ from .tracks_index import (
     FrameExtents,
     frame_extents_of,
     TracksCameras,
+    prefer_known_rows,
     read_variant_rows,
     select_variant_rows,
     tracks_compositions,
@@ -713,6 +714,38 @@ def _refuse_stacked_overlap(per_input_entries: list[set[tuple[str, str]]]) -> No
         "input its own entries."
     )
     raise StackedEntryOverlap(msg)
+
+
+def entries_by_variant(
+    ds: Dataset, variants: Collection[str], entries: Collection[Entry]
+) -> dict[str, list[Entry]]:
+    """Return *entries* by the variant of *variants* that a run over them reads.
+
+    For a run that records the variants it read and not which entry it read from
+    each. The variants are named, so a row of unknown camera is read where no other
+    row of its entry replaces it (:func:`prefer_known_rows`). An entry that none of
+    the variants has a row of, here or through a link, is left out.
+
+    Raises:
+        AmbiguousTracksVariant: Two of the variants have a row of an entry.
+    """
+    asked = set(entries)
+    rows = tracks_rows(ds)
+    rows = rows.loc[
+        [
+            run_id in variants and (group, sequence) in asked
+            for run_id, group, sequence in zip(
+                rows["run_id"], rows["group"], rows["sequence"], strict=True
+            )
+        ]
+    ]
+    rows = select_variant_rows(prefer_known_rows(ds, rows))
+    found: dict[str, list[Entry]] = {}
+    for run_id, group, sequence in zip(
+        rows["run_id"], rows["group"], rows["sequence"], strict=True
+    ):
+        found.setdefault(str(run_id), []).append((str(group), str(sequence)))
+    return found
 
 
 def continuous_rows(

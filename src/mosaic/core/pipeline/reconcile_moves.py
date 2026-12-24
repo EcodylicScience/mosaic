@@ -26,13 +26,15 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, Protocol, runtime_checkable
 
+from mosaic.core.helpers import text_cell
 from mosaic.core.index_backup import backup_index
 from mosaic.core.pipeline._utils import atomic_write
+from mosaic.core.pipeline.dataset_indexes import reconcilable_index
 from mosaic.core.pipeline.reconcile import (
     PassBuilder,
     ReconcileFinding,
@@ -42,6 +44,7 @@ from mosaic.core.pipeline.reconcile import (
 )
 from mosaic.core.pipeline.linked_rows import LINK_ID_COLUMN
 from mosaic.core.pipeline.op_identity import parse_op_run_id
+from mosaic.core.pipeline.rows_file import IndexMutation
 from mosaic.core.pipeline.tracks_index import read_tracks_index, tracks_rows
 
 if TYPE_CHECKING:
@@ -50,12 +53,15 @@ if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
 
 __all__ = [
+    "MovableIndex",
     "MoveRecord",
     "RunReading",
     "VariantEntries",
     "delete_move_record",
+    "drop_rows_of_deleted_target",
     "holds_table",
     "mark_tracks_moved",
+    "movable_run_index",
     "move_record_path",
     "pending_moves",
     "reading_of_move",
@@ -63,6 +69,7 @@ __all__ = [
     "require_index",
     "resume_recorded_moves",
     "retract_move",
+    "target_file",
     "variant_entries",
     "write_move_record",
 ]
@@ -203,6 +210,73 @@ def require_index(record: MoveRecord) -> None:
     """
     if record.index_path and not Path(record.index_path).exists():
         raise FileNotFoundError(f"the index {record.index_path} does not exist")
+
+
+@runtime_checkable
+class MovableIndex(Protocol):
+    """The methods of an index that a re-address of its rows needs."""
+
+    path: Path
+
+    def read(self, run_id: str | None = None) -> pd.DataFrame: ...
+
+    def prune_missing(
+        self,
+        resolver: Callable[[str], Path],
+        *,
+        only_run: str | None = None,
+    ) -> pd.DataFrame: ...
+
+    def remap_run_id(
+        self,
+        old_run_id: str,
+        new_run_id: str,
+        *,
+        path_rewrite: Callable[[str], str] | None = None,
+        path_columns: Sequence[str] = ("abs_path",),
+        sidecars: Sequence[IndexMutation] = (),
+        cells: Mapping[str, str] = ...,
+        resolver: Callable[[str], Path] | None = None,
+    ) -> int: ...
+
+
+def movable_run_index(producer: str, path: Path) -> MovableIndex | None:
+    """The run index of *producer* at *path*, ``None`` when the producer keeps none."""
+    opener = reconcilable_index(producer)
+    index = None if opener is None else opener(path)
+    return index if isinstance(index, MovableIndex) else None
+
+
+def target_file(ds: Dataset, index: MovableIndex, new_address: str) -> Path | None:
+    """A file that a row of *index* under *new_address* names and that exists.
+
+    Asked before a move whose target directory is absent. Rows whose files are gone
+    are those of a deleted run, which the move drops. A file that exists elsewhere
+    belongs to a run, and its id is taken.
+    """
+    if not index.path.exists():
+        return None
+    frame = index.read()
+    for run_id, cell in zip(frame["run_id"], frame["abs_path"], strict=True):
+        stored = text_cell(cell)
+        if run_id == new_address and stored:
+            path = ds.resolve_path(stored)
+            if path.exists():
+                return path
+    return None
+
+
+def drop_rows_of_deleted_target(
+    ds: Dataset, record: MoveRecord, index: MovableIndex
+) -> None:
+    """Drop the rows of *index* that a deleted run left under the new id of *record*.
+
+    Called before the directory moves, because a moved file stands where the row of
+    a deleted one says. A repeat after that move drops nothing: the rows under the
+    new id may then be the moved ones, or those of a run made since.
+    """
+    if Path(record.old_root).exists() and not Path(record.new_root).exists():
+        _ = index.prune_missing(ds.resolve_path, only_run=record.new_address)
 
 
 def retract_move(state: ReconcileState, key: ReconcileKey, old_address: str) -> None:

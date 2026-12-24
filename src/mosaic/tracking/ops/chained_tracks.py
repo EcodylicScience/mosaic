@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import threading
+import warnings
 from collections import OrderedDict
 from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
@@ -23,19 +24,25 @@ import pandas as pd
 from mosaic.core.entry import Entry, make_entry_key
 from mosaic.core.helpers import text_cell
 from mosaic.core.pipeline.file_digest import handle_digest
+from mosaic.core.pipeline.loading import UNMATCHED_SAMPLE
+from mosaic.core.pipeline.ops import IdentityDeferred
 from mosaic.core.pipeline.tracks_index import (
     read_first_frame,
     rows_in_scope,
     select_variant_rows,
-    unpinned_candidates,
     tracks_rows,
+    UnknownCameraWarning,
+    unknown_camera_message,
+    unpinned_read,
 )
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
+    from mosaic.core.pipeline.job import JobContext
 
 __all__ = [
     "SOURCE_TRACKS_RUN_ID_DESCRIPTION",
+    "ChainedSources",
     "OpenTable",
     "WrittenTable",
     "chained_source_rows",
@@ -45,6 +52,7 @@ __all__ = [
     "one_source_variant",
     "open_table",
     "refuse_incomplete_variant",
+    "report_left_out",
     "source_entries",
     "source_table_path",
     "stale_rows",
@@ -68,14 +76,68 @@ SOURCE_TRACKS_RUN_ID_DESCRIPTION: Final = (
 )
 
 
+@dataclass(frozen=True, slots=True)
+class ChainedSources:
+    """What a chained op reads.
+
+    Attributes:
+        rows: The source tables, one row per entry.
+        left_out: Each entry of the scope that an unpinned read leaves without a
+            row, with the variants of its rows of unknown camera. Empty when the
+            caller names a variant.
+    """
+
+    rows: pd.DataFrame
+    left_out: dict[Entry, tuple[str, ...]]
+
+    def require_rows(self, kind: str, otherwise: str) -> pd.DataFrame:
+        """Return the rows, deferring the identity of *kind* when there is none.
+
+        Raises:
+            IdentityDeferred: There is no row. The reason is that of the entries
+                left out, or *otherwise* when none is.
+        """
+        if not self.rows.empty:
+            return self.rows
+        because = unknown_camera_message(self.left_out) if self.left_out else otherwise
+        raise IdentityDeferred(kind, because)
+
+
+def report_left_out(ctx: JobContext, sources: ChainedSources) -> None:
+    """Report to the run-log, and warn of, the entries that *sources* leaves out.
+
+    The warning is left to :meth:`ChainedSources.require_rows` when no entry is
+    left to read, since its error says the same.
+
+    Warns:
+        UnknownCameraWarning: Entries are left out of a run that reads others.
+    """
+    if not sources.left_out:
+        return
+    message = unknown_camera_message(sources.left_out)
+    ctx.entries_unmatched(
+        len(sources.left_out),
+        [
+            (make_entry_key(*entry), ())
+            for entry in list(sources.left_out)[:UNMATCHED_SAMPLE]
+        ],
+        message=message,
+    )
+    if not sources.rows.empty:
+        warnings.warn(message, UnknownCameraWarning, stacklevel=2)
+
+
 def chained_source_rows(
     ds: Dataset,
     source_tracks_run_id: str | None,
     entries: list[Entry] | None,
     *,
     producer: str,
-) -> pd.DataFrame:
+) -> ChainedSources:
     """Return the source tables a chained op reads, one row per entry.
+
+    The entries that an unpinned read leaves out are returned beside them, and
+    the caller reports them.
 
     Rows that *producer* wrote are excluded before the variant is resolved,
     unless the caller names a variant. A chained op does not read its own
@@ -87,17 +149,23 @@ def chained_source_rows(
     """
     index = tracks_rows(ds)
     if index.empty:
-        return index
+        return ChainedSources(index, {})
     if source_tracks_run_id is None and "producer" in index.columns:
         index = index[
             [text_cell(value) != producer for value in index["producer"]]
         ].reset_index(drop=True)
+    left_out: dict[Entry, tuple[str, ...]] = {}
     if source_tracks_run_id is None:
-        index = unpinned_candidates(ds, index)
+        index, unread = unpinned_read(ds, index)
+        left_out = {
+            entry: variants
+            for entry, variants in unread.items()
+            if entries is None or entry in entries
+        }
     resolved = select_variant_rows(index, source_tracks_run_id)
-    if resolved.empty:
-        return resolved
-    return rows_in_scope(resolved, entries)
+    if not resolved.empty:
+        resolved = rows_in_scope(resolved, entries)
+    return ChainedSources(resolved, left_out)
 
 
 def source_entries(rows: pd.DataFrame) -> list[Entry]:

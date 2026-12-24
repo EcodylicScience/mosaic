@@ -49,8 +49,8 @@ import pandas as pd
 from mosaic.core.entry import Entry, EntryKeyCollisionError
 from mosaic.core.helpers import make_entry_key, text_cell, to_safe_name
 from mosaic.core.pipeline.entry_cameras import (
-    UNKNOWN_CAMERA_REMEDY,
     multi_camera_entries,
+    unknown_camera_remedy,
 )
 from mosaic.core.pipeline.entry_keys import (
     append_refusing_key_collision,
@@ -171,6 +171,8 @@ __all__ = [
     "TracksCameras",
     "unpinned_candidates",
     "unpinned_read",
+    "UnknownCameraWarning",
+    "source_variant",
     "unknown_camera_message",
     "prefer_known_rows",
     "TailAllowance",
@@ -735,26 +737,51 @@ def _cached_multi_camera_entries(ds: Dataset) -> frozenset[Entry]:
         return entries
 
 
-def _unknown_camera_rows(ds: Dataset, frame: pd.DataFrame) -> np.ndarray:
-    """Which rows of *frame* were made before per-camera tracking.
+_CAMERA_COLUMNS: Final = (
+    "run_id",
+    "group",
+    "sequence",
+    "producer",
+    _CAMERA,
+    "link_id",
+    "consumed_source_roots",
+    "source_abs_path",
+)
+"""The cells that decide whether a row is of unknown camera."""
 
-    Such a row is of a tracker or an ``infer-*`` op, names no camera that
-    :class:`TracksCameras` can find, belongs to *ds* itself, and is of an entry
-    that the media index of *ds* lists with two or more cameras. The media index
-    is read only when a row passes the checks that its cells answer.
+
+def _unknown_camera_rows(ds: Dataset, frame: pd.DataFrame) -> np.ndarray:
+    """Which rows of *frame* are of unknown camera.
+
+    Such a row belongs to *ds* itself, is of an entry that the media index of *ds*
+    lists with two or more cameras, and :meth:`TracksCameras.unknown` holds for
+    it: it is of a tracker or an ``infer-*`` op and names no camera, or it was
+    made from such a row. The media index is read only when a row passes the
+    checks that its cells answer, and the camera of a variant that was made from
+    media is decided once for all its rows that name none.
     """
     found = np.zeros(len(frame), dtype=bool)
     if frame.empty:
         return found
-    linked = frame["link_id"] if "link_id" in frame.columns else [""] * len(frame)
+    columns = {
+        name: [text_cell(value) for value in frame[name].tolist()]
+        for name in _CAMERA_COLUMNS
+        if name in frame.columns
+    }
+    blank = [""] * len(frame)
+    cameras_named = columns[_CAMERA]
+    linked = columns.get("link_id", blank)
+    producers = columns["producer"]
+    chained = [
+        _made_from_tracks(value)
+        for value in columns.get("consumed_source_roots", blank)
+    ]
     suspects = [
         position
-        for position, (producer, camera, link_id) in enumerate(
-            zip(frame["producer"], frame[_CAMERA], linked, strict=True)
+        for position, (producer, camera, link_id, from_tracks) in enumerate(
+            zip(producers, cameras_named, linked, chained, strict=True)
         )
-        if not text_cell(camera)
-        and not text_cell(link_id)
-        and reads_media(text_cell(producer))
+        if not camera and not link_id and (from_tracks or reads_media(producer))
     ]
     if not suspects:
         return found
@@ -762,11 +789,23 @@ def _unknown_camera_rows(ds: Dataset, frame: pd.DataFrame) -> np.ndarray:
     if not several:
         return found
     cameras = TracksCameras(ds)
+    groups, sequences = columns["group"], columns["sequence"]
     for position in suspects:
-        row = frame.iloc[position]
-        entry = (text_cell(row["group"]), text_cell(row["sequence"]))
-        found[position] = entry in several and not cameras.of(row)
+        if (groups[position], sequences[position]) not in several:
+            continue
+        if chained[position]:
+            row = {name: cells[position] for name, cells in columns.items()}
+            found[position] = cameras.unknown(row)
+        else:
+            found[position] = not cameras.recorded(columns["run_id"][position])
     return found
+
+
+class UnknownCameraWarning(UserWarning):
+    """A read that names no tracks variant left an entry out for its camera.
+
+    :func:`unknown_camera_message` is its message.
+    """
 
 
 def unknown_camera_message(unread: Mapping[Entry, tuple[str, ...]]) -> str:
@@ -780,16 +819,54 @@ def unknown_camera_message(unread: Mapping[Entry, tuple[str, ...]]) -> str:
     listing = ", ".join(keys[:3])
     if len(keys) > 3:
         listing += f" and {len(keys) - 3} more"
-    variants = ", ".join(
-        sorted({repr(variant) for found in unread.values() for variant in found})
-    )
+    held = {variant for found in unread.values() for variant in found}
+    variants = ", ".join(sorted(repr(variant) for variant in held))
+    # The variants that an op made from another one, with that op.
+    derived = {
+        variant: parsed.kind
+        for variant in held
+        if (parsed := parse_op_run_id(variant)) is not None
+        and not reads_media(parsed.kind)
+    }
+    tracked = held - derived.keys()
+
+    def named(found: set[str]) -> str:
+        return ", ".join(sorted(repr(variant) for variant in found))
+
+    # What is said of a table made from another holds whatever became of its
+    # source, so a message needs no more than the variant ids.
+    made_from = "were made from tracks whose camera nothing names."
+    subject = f"The tracks of {listing} in {variants}"
+    if tracked:
+        made = (
+            f"The tracks of {listing} in {named(tracked)} were made before "
+            "per-camera tracking, and nothing names the camera that they were read "
+            "at."
+        )
+        if derived:
+            made += f" The tracks in {named(set(derived))} {made_from}"
+    else:
+        made = f"{subject} {made_from}"
+    remedies: list[str] = []
+    if tracked:
+        producers = {
+            "" if (parsed := parse_op_run_id(variant)) is None else parsed.kind
+            for variant in tracked
+        }
+        remedy = unknown_camera_remedy(producers.pop() if len(producers) == 1 else "")
+        remedies.append(f"{remedy} and read those tracks.")
+    if derived:
+        kinds = " and ".join(sorted(set(derived.values())))
+        run = "Then run" if tracked else "Run"
+        remedies.append(
+            f"{run} {kinds} again over tracks of a known camera (source_tracks_run_id). "
+            "For a source that moved or was tracked again, that is the new variant."
+        )
     return (
-        f"The tracks of {listing} in {variants} were made before per-camera "
-        "tracking, and nothing names the camera that they were read at. Each of "
-        "these entries has several cameras, so a read that names no variant "
-        f"leaves those tracks out. {UNKNOWN_CAMERA_REMEDY}. To read the tracks "
-        "as they are, name the variant (tracks_run_id=, run_id= on load_tracks, "
-        "or --tracks-run-id on the command line)."
+        f"{made} Each of these entries has several cameras, so a read that names no "
+        f"variant leaves those tracks out. {' '.join(remedies)} To read the tracks "
+        "as they are, name the variant (tracks_run_id=, run_id= on load_tracks, or "
+        "--tracks-run-id on the command line)."
     )
 
 
@@ -811,6 +888,7 @@ def unpinned_read(
     left_out = _unknown_camera_rows(ds, frame)
     if not left_out.any():
         return frame, {}
+    _keep_beside_readable(frame, left_out)
     kept = frame.loc[~left_out]
     remaining = set(zip(kept["group"], kept["sequence"], strict=True))
     lost = frame.loc[left_out]
@@ -826,6 +904,38 @@ def unpinned_read(
     }
 
 
+def _keep_beside_readable(frame: pd.DataFrame, left_out: np.ndarray) -> None:
+    """Keep in *left_out* each derived row that its entry has nothing else beside.
+
+    A table made from tracks of unknown camera stays a candidate beside a row of
+    its entry that is read and has a variant id, so a choice between the two is
+    refused. Without it the other variant would be read alone, after a move as
+    after a new run of a tracker. Beside an unlabeled row only, it stays left
+    out: a choice prefers any variant id over none.
+    """
+    if "consumed_source_roots" not in frame.columns:
+        return
+    roots = frame["consumed_source_roots"].tolist()
+    derived = [
+        position
+        for position in np.flatnonzero(left_out)
+        if _made_from_tracks(text_cell(roots[position]))
+    ]
+    if not derived:
+        return
+    groups, sequences = frame["group"].tolist(), frame["sequence"].tolist()
+    readable = {
+        (group, sequence)
+        for group, sequence, run_id, out in zip(
+            groups, sequences, frame["run_id"].tolist(), left_out, strict=True
+        )
+        if not out and text_cell(run_id)
+    }
+    for position in derived:
+        if (groups[position], sequences[position]) in readable:
+            left_out[position] = False
+
+
 def unpinned_candidates(
     ds: Dataset, frame: pd.DataFrame, *, warn: bool = True
 ) -> pd.DataFrame:
@@ -833,8 +943,10 @@ def unpinned_candidates(
 
     A row of a tracker or an ``infer-*`` op whose camera is unknown, on an entry
     that the media index lists with two or more cameras, was made before
-    per-camera tracking and is left out. A row read through a link is kept. The
-    index keeps every row, and a read that names its variant reads it.
+    per-camera tracking and is left out. A row made from such a row
+    (:meth:`TracksCameras.unknown`) is left out where its entry has no other
+    labeled row that is read. A row read through a link is kept. The index keeps
+    every row, and a read that names its variant reads it.
 
     Every reader that resolves tracks without a named variant takes its rows from
     here or from :func:`unpinned_read` before :func:`select_variant_rows` or
@@ -849,12 +961,14 @@ def unpinned_candidates(
             entries.
 
     Warns:
-        UserWarning: Under *warn*, an entry has no row left, with the reason and
-            the remedy.
+        UnknownCameraWarning: Under *warn*, an entry has no row left, with the
+            reason and the remedy.
     """
     kept, unread = unpinned_read(ds, frame)
     if warn and unread:
-        warnings.warn(unknown_camera_message(unread), UserWarning, stacklevel=2)
+        warnings.warn(
+            unknown_camera_message(unread), UnknownCameraWarning, stacklevel=2
+        )
     return kept
 
 
@@ -3621,6 +3735,7 @@ class TracksCameras:
         self._sidecars: dict[Path, VariantSidecar | None] = (
             {} if sidecars is None else sidecars
         )
+        self._recorded: dict[str, str] = {}
         self._rows: dict[tuple[str, str, str], dict[str, str]] | None = None
         self._runs: dict[tuple[str, str, str, str], dict[str, str]] | None = None
 
@@ -3631,6 +3746,14 @@ class TracksCameras:
             self._sidecars[directory] = read_tracks_variant(tracks_root, variant)
         return self._sidecars[directory]
 
+    def _record(self, variant: str) -> VariantSidecar | None:
+        """The first readable record of *variant* in the tracks lookup."""
+        for linked in self._ds.lookup_order("tracks"):
+            sidecar = self.sidecar(linked.dataset.get_root("tracks"), variant)
+            if sidecar is not None:
+                return sidecar
+        return None
+
     def recorded(self, variant: str) -> str:
         """The camera that the record of *variant* names, or ``""``.
 
@@ -3639,27 +3762,56 @@ class TracksCameras:
         """
         if not variant:
             return ""
-        for linked in self._ds.lookup_order("tracks"):
-            sidecar = self.sidecar(linked.dataset.get_root("tracks"), variant)
-            if sidecar is not None:
-                return recorded_camera(sidecar)
-        return ""
+        if variant not in self._recorded:
+            sidecar = self._record(variant)
+            self._recorded[variant] = (
+                "" if sidecar is None else recorded_camera(sidecar)
+            )
+        return self._recorded[variant]
 
     def of(self, row: CellRow) -> str:
         """The camera of the tracks *row*, or ``""`` when it is unknown."""
+        return self._trace(row)[0]
+
+    def unknown(self, row: CellRow) -> bool:
+        """Whether *row* holds tracks of a camera that nothing names.
+
+        True when :meth:`of` finds no camera and the table that the row's was made
+        from, however many steps back, was read from media: by a tracker or an
+        ``infer-*`` op. A table whose source is no longer indexed is followed
+        through the ``source_tracks_run_id`` that the source's record names. It
+        counts as well unless that ends at a conversion, because it may have
+        been read from media and nothing says from which camera.
+        """
+        return self._trace(row)[1]
+
+    def _trace(self, row: CellRow) -> tuple[str, bool]:
+        """What :meth:`of` and :meth:`unknown` answer, from one walk to the source."""
         seen: set[str] = set()
         while True:
             variant = text_cell(row.get("run_id"))
             if camera := text_cell(row.get(_CAMERA)) or self.recorded(variant):
-                return camera
+                return camera, False
             seen.add(variant)
-            source = _source_variant(row)
+            source = source_variant(row)
             if not source or source in seen:
-                return ""
+                return "", reads_media(text_cell(row.get("producer")))
             entry = (text_cell(row.get("group")), text_cell(row.get("sequence")))
-            made_from = self._row(source, entry)
-            if made_from is None:
-                return self.recorded(source)
+            while (made_from := self._row(source, entry)) is None:
+                seen.add(source)
+                if camera := self.recorded(source):
+                    return camera, False
+                if converted_format(source) is not None:
+                    return "", False
+                sidecar = self._record(source)
+                before = (
+                    None
+                    if sidecar is None
+                    else sidecar.params.get("source_tracks_run_id")
+                )
+                if not isinstance(before, str) or not before or before in seen:
+                    return "", True
+                source = before
             row = made_from
 
     def of_producer_run(self, producer: str, run_id: str, entry: Entry) -> str:
@@ -3690,12 +3842,17 @@ class TracksCameras:
         return self._rows.get((variant, *entry))
 
 
-def _source_variant(row: CellRow) -> str:
+def _made_from_tracks(consumed_source_roots: str) -> bool:
+    """Whether a row that records *consumed_source_roots* was made from a table."""
+    return "tracks" in consumed_source_roots.split(",")
+
+
+def source_variant(row: CellRow) -> str:
     """The variant of the tracks table that *row*'s table was made from, or ``""``.
 
     A row made from another records that table under ``tracks/<variant>/``.
     """
-    if "tracks" not in text_cell(row.get("consumed_source_roots")).split(","):
+    if not _made_from_tracks(text_cell(row.get("consumed_source_roots"))):
         return ""
     source = text_cell(row.get("source_abs_path"))
     return Path(source).parent.name if source else ""

@@ -59,6 +59,7 @@ from mosaic.core.pipeline.markers import PhaseMarker, read_phase_marker
 from mosaic.core.pipeline.media_index import media_members_from_rows
 from mosaic.core.pipeline.op_identity import op_run_id
 from mosaic.core.pipeline.preprocess_index import media_variant_rows
+from mosaic.core.pipeline.run_commands import camera_run_clause
 from mosaic.core.pipeline.sequence_index import media_compositions_for
 from mosaic.core.pipeline.tracking_roots import TRACKING_ROOTS, reads_media
 from mosaic.core.pipeline.tracks_identity import (
@@ -234,7 +235,7 @@ def camera_readdress(
         if done
         else "; ".join(problems)
         + "; track the multi-camera entries again per camera "
-        + "(--set camera=<camera>)"
+        + f"({camera_run_clause(sidecar.op)})"
     )
     return CameraReaddress(
         run_id=run_id,

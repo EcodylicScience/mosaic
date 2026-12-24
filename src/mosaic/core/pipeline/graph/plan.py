@@ -728,8 +728,7 @@ class Plan:
     request_scope: Scope | None = None
     tracks_run_id: str | None = None
     unknown_camera: Mapping[Entry, tuple[str, ...]] = field(
-        default_factory=lambda: cast("dict[Entry, tuple[str, ...]]", {}),
-        compare=False,
+        default_factory=dict[Entry, tuple[str, ...]], compare=False
     )
     locked: tuple[str, ...] = ()
     track_space_refusals: Mapping[str, TrackSpaceRefused] = field(
@@ -1083,6 +1082,26 @@ class _Resolution:
     """What this dataset refuses in the step, found by resolving its identity."""
     ambiguous_labels: AmbiguousLabelsVariant | None = None
     """The entry of two labeled variants the step's labels met, when it met one."""
+
+
+_OP_TRACKS_PARAMS: Final = {
+    "assign-arenas": "source_tracks_run_id",
+    "convert-labels": "tracks_run_id",
+    "resample-tracks": "source_tracks_run_id",
+}
+"""The params field of each op that names the tracks variant it reads, unset for
+an unpinned read."""
+
+
+def _op_reads_unpinned(planned: PlannedStep) -> bool:
+    """Whether the op step *planned* reads the tracks naming no variant."""
+    named_by = _OP_TRACKS_PARAMS.get(planned.runs)
+    if named_by is None or planned.spec.params.get(named_by) is not None:
+        return False
+    if planned.runs != "convert-labels":
+        return True
+    params = build_step_op_params(planned.spec)
+    return isinstance(params, ConvertLabelsParams) and _places_labels_on_tracks(params)
 
 
 def _unknown_camera_in_scope(
@@ -1545,6 +1564,7 @@ def plan_pipeline(
             labels_variant_refusal,
             refuse_mixed_reads,
             track_space_refusals,
+            unpinned_readers,
         )
 
         if refuse and findings.ambiguous_labels:
@@ -1608,6 +1628,23 @@ def plan_pipeline(
         order = {
             planned_step.step_id: index for index, planned_step in enumerate(steps)
         }
+        # An entry that the plan covers concerns it only where a step reads the
+        # tracks naming no variant.
+        unknown_camera = _unknown_camera_in_scope(ds, tracks_run_id, narrowing)
+        if unknown_camera and not (
+            unpinned_readers(recipe, None, exempt)
+            or any(
+                planned_step.kind == "op"
+                and planned_step.step_id not in exempt
+                and _op_reads_unpinned(planned_step)
+                for planned_step in steps
+            )
+        ):
+            unknown_camera = {
+                entry: variants
+                for entry, variants in unknown_camera.items()
+                if entry not in intended.entries
+            }
         plan = Plan(
             recipe_digest=recipe_digest(recipe),
             scope=target,
@@ -1634,7 +1671,7 @@ def plan_pipeline(
             refit=asked,
             request_scope=narrowing,
             tracks_run_id=tracks_run_id,
-            unknown_camera=_unknown_camera_in_scope(ds, tracks_run_id, narrowing),
+            unknown_camera=unknown_camera,
             locked=locked,
             track_space_refusals=refused_spaces,
             ambiguous_labels=findings.ambiguous_labels,

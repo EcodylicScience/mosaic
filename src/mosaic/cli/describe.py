@@ -143,6 +143,12 @@ def _render(summary: DatasetSummary) -> None:
         typer.echo()
         for step in summary.next_steps:
             typer.echo(f"next: {step}")
+    if summary.cameras_unknown:
+        typer.echo(
+            f"note: {len(summary.cameras_unknown)} entry(ies) have tracks of unknown "
+            "camera. --json lists them in cameras_unknown",
+            err=True,
+        )
     for error in summary.inventory_errors:
         typer.echo(f"note: inventory read failed: {error}", err=True)
 

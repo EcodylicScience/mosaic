@@ -1080,6 +1080,7 @@ class LocalBackend:
         return _plan_page(wire, args.limit, args.cursor)
 
     def _submit_pipeline(self, args: SubmitPipelineInput) -> SubmittedPipeline:
+        from mosaic.core.pipeline.graph.serialize import unknown_camera_wire
         from mosaic.core.pipeline.graph import (
             GPU_TRAIN_LANE,
             CleanupNeedsPlan,
@@ -1213,6 +1214,7 @@ class LocalBackend:
             cleanup_bytes=_approved_bytes(submitted.plan, request),
             workers=parallel.workers,
             parallel_mode=parallel.mode,
+            unknown_camera=unknown_camera_wire(submitted.plan.unknown_camera),
         )
 
     # ------------------------------------------------------------- datasets

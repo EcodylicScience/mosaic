@@ -39,9 +39,9 @@ if TYPE_CHECKING:
 from mosaic.core.entry import Entry
 from mosaic.core.helpers import make_entry_key
 from mosaic.core.narrowing import is_object_list, is_str_mapping
+from mosaic.core.pipeline.entry_cameras import unknown_camera_remedy
 from mosaic.core.pipeline.index_csv import index_records
 from mosaic.core.pipeline.index_lock import LOCK_SUFFIX
-from mosaic.core.pipeline.run_commands import MANIFEST_PLACEHOLDER
 from mosaic.core.pipeline.track_space import require_pixel_positions
 from mosaic.core.pipeline.tracks_index import TracksCameras, tracks_rows
 from mosaic.tracking.frame_extraction import get_frame_manifests
@@ -1081,8 +1081,7 @@ def _row_of_video(
     if any(not of_row for _, of_row in recorded):
         return refusal(
             f"{holder} has several cameras ({names}), and no camera is known for the "
-            f"tracks rows of {key}. Run `mosaic reconcile -m {MANIFEST_PLACEHOLDER} "
-            f"--apply`, or track the entry again with camera={camera}"
+            f"tracks rows of {key}. {unknown_camera_remedy(camera=camera)}"
         )
     return refusal(f"{missing}. {track} before converting its frames")
 

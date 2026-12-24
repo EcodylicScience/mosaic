@@ -23,6 +23,7 @@ from mosaic.core.pipeline._utils import hash_params
 from mosaic.core.pipeline.feature_levels import EmitsLevel
 from mosaic.core.pipeline import reconcile_features
 from mosaic.core.pipeline.index import feature_index, feature_index_path
+from mosaic.core.pipeline.index_csv import IndexCSV
 from mosaic.core.pipeline.markers import phase_marker_path, read_phase_marker
 from mosaic.core.pipeline.reconcile import (
     ReconcileReport,
@@ -498,7 +499,7 @@ def test_a_move_that_fails_keeps_the_record_for_the_next_pass(
         raise OSError("the run index cannot be written")
 
     with monkeypatch.context() as patch:
-        patch.setattr(TrackingReconciler, "_remap_rows", unwritable)
+        patch.setattr(IndexCSV, "remap_run_id", unwritable)
         failed = ds.reconcile(apply=True)
 
     (error,) = failed.errors

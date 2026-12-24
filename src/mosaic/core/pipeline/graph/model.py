@@ -54,6 +54,7 @@ from mosaic.core.scope import Scope
 from .expand import expand_repeats
 
 __all__ = [
+    "UnknownCameraWire",
     "BOUND_STATUS",
     "COMPLETE_STATUSES",
     "REQUEST_HOLD_FLOOR_HOURS",
@@ -157,6 +158,20 @@ class GraphModel(BaseModel):
     """
 
     model_config: ClassVar[ConfigDict] = ConfigDict(extra="forbid")
+
+
+class UnknownCameraWire(GraphModel):
+    """An entry whose tracks a read that names no variant leaves out.
+
+    Attributes:
+        group: The entry's group.
+        sequence: The entry's sequence.
+        tracks_variants: The variants of its rows of unknown camera.
+    """
+
+    group: str
+    sequence: str
+    tracks_variants: tuple[str, ...]
 
 
 class StepRef(GraphModel):

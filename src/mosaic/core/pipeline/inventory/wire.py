@@ -80,6 +80,7 @@ if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
 
 __all__ = [
+    "cameras_unknown_wire",
     "MISSING_SAMPLE_WIRE",
     "REFIT_ASKED",
     "ArtifactDetailWire",
@@ -726,15 +727,22 @@ def inventory_wire(
             CameraEntryWire(group=group, sequence=sequence, camera=camera)
             for group, sequence, camera in sorted(untracked)
         ),
-        cameras_unknown=tuple(
-            CamerasUnknownWire(
-                group=found.group,
-                sequence=found.sequence,
-                variants=found.variants,
-                resolved=found.resolved,
-            )
-            for found in unknown
-        ),
+        cameras_unknown=cameras_unknown_wire(unknown),
+    )
+
+
+def cameras_unknown_wire(
+    unknown: Iterable[CamerasUnknown],
+) -> tuple[CamerasUnknownWire, ...]:
+    """The entries with rows of unknown camera, for a payload."""
+    return tuple(
+        CamerasUnknownWire(
+            group=found.group,
+            sequence=found.sequence,
+            variants=found.variants,
+            resolved=found.resolved,
+        )
+        for found in unknown
     )
 
 

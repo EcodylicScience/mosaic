@@ -67,11 +67,12 @@ from ..dataset_lock import dataset_lock_holders_path
 from ..error_kind import ClassifiedError, ErrorKind
 from ..index_lock import LOCK_SUFFIX
 from .digest import recipe_digest
-from .model import FeatureStepSpec, OpStepSpec, Recipe, StepRef
+from .model import FeatureStepSpec, OpStepSpec, Recipe, StepRef, UnknownCameraWire
 from .plan import Plan, plan_pipeline
 from .request import PlanChanged, submit_request
 from .run import run_pipeline
-from .serialize import plan_fingerprint
+from ..tracks_index import unknown_camera_message
+from .serialize import plan_fingerprint, unknown_camera_wire
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
@@ -345,6 +346,8 @@ class ScoreResult(StrictModel):
         models: The scores, one entry per name of the answers.
         table: The scores as text, as written to ``test_scores.txt``.
         files: The report files written.
+        unknown_camera: The entries whose tracks were made before per-camera
+            tracking and are not read, with the variants that hold them.
     """
 
     out: str
@@ -359,6 +362,7 @@ class ScoreResult(StrictModel):
     models: list[ModelScore] = []
     table: str = ""
     files: list[str] = []
+    unknown_camera: tuple[UnknownCameraWire, ...] = ()
 
 
 class _Record(StrictModel):
@@ -1160,6 +1164,8 @@ def score_heldout(
     after = _plan(ds, scoring, all_scopes)
     _refuse_problems(after, "scoring")
     fingerprint = plan_fingerprint(after)
+    if after.unknown_camera:
+        say(unknown_camera_message(after.unknown_camera))
     if work is not None:
         _ = (work / "scoring-recipe.json").write_text(
             scoring.model_dump_json(indent=1), encoding="utf-8"
@@ -1184,6 +1190,7 @@ def score_heldout(
         moved=moved,
         warnings=warnings,
         plan_fingerprint=fingerprint,
+        unknown_camera=unknown_camera_wire(after.unknown_camera),
     )
     if expect_plan is not None and expect_plan != fingerprint and (moved or dry_run):
         # Otherwise ``submit_request`` compares it, below.

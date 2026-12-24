@@ -1,7 +1,8 @@
 """The cameras of multi-camera entries that the tracks of a dataset cover.
 
-A tracker or ``infer-*`` row of the tracks index names the camera it was read at, in
-its cell or else in its variant's record
+A tracker or ``infer-*`` row of the tracks index, or a row made from one, names the
+camera it was read at, in its cell, in its variant's record or through the table it
+was made from
 (:class:`~mosaic.core.pipeline.tracks_index.TracksCameras`). A row that neither
 names, called blank here, is of unknown camera. Two summaries follow from the tracks
 index and the media index: the cameras that no such row names, and the entries that
@@ -17,7 +18,7 @@ Only the dataset's own rows and records decide it, since only they can be re-add
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cache
 from operator import eq
 from pathlib import Path
@@ -31,6 +32,7 @@ from mosaic.core.pipeline.tracks_identity import TracksRecipe, recipe_without_ca
 from mosaic.core.pipeline.tracks_index import (
     TracksCameras,
     read_tracks_index,
+    source_variant,
     tracks_index_path,
 )
 
@@ -59,10 +61,10 @@ class _TrackedRow:
 def resolved_pairs(ds: Dataset) -> frozenset[tuple[str, str, str]]:
     """Return each ``(variant, group, sequence)`` whose blank camera is resolved.
 
-    A pair is a variant's blank tracker or ``infer-*`` row on a multi-camera entry
-    such that every camera that the media index lists for the entry has a row on
-    that entry, naming the camera, from a tracker or ``infer-*`` producer, in a
-    variant that repeats the recipe of the blank one
+    A pair is a variant's blank row on a multi-camera entry, of a tracker or an
+    ``infer-*`` op or made from one, such that every camera that the media index
+    lists for the entry has a row on that entry, naming the camera, in a variant
+    that repeats the recipe of the blank one
     (:meth:`~mosaic.core.pipeline.tracks_identity.TracksRecipe.is_repeated_by`).
     Two cameras may be tracked at two later versions. A row read through a linked
     dataset does not count, and a variant whose ``params.json`` cannot be read is
@@ -186,14 +188,23 @@ def _tracked_rows(
     entries: Mapping[Entry, set[str]],
     cameras: TracksCameras,
 ) -> list[_TrackedRow]:
-    """Return the tracker and ``infer-*`` rows of *frame* on one of *entries*."""
+    """Return the rows of *frame* on one of *entries* that say something of a camera.
+
+    A tracker or ``infer-*`` row does, and so does a row made from one, such as
+    a row of ``resample-tracks``: it has its source's camera, or none.
+    """
     if frame.empty:
         return []
     return [
-        _TrackedRow(record["run_id"], entry, cameras.of(record))
+        _TrackedRow(record["run_id"], entry, camera)
         for record in index_records(frame)
         if (entry := (record["group"], record["sequence"])) in entries
-        and reads_media(record["producer"])
+        and (
+            (camera := cameras.of(record))
+            and source_variant(record)
+            or reads_media(record["producer"])
+            or cameras.unknown(record)
+        )
     ]
 
 
@@ -221,7 +232,16 @@ def _resolved(
     @cache
     def recipe(variant: str) -> TracksRecipe | None:
         sidecar = cameras.sidecar(tracks_root, variant)
-        return None if sidecar is None else recipe_without_camera(variant, sidecar)
+        found = None if sidecar is None else recipe_without_camera(variant, sidecar)
+        if found is None:
+            return None
+        # A table made from another is of one recipe over each camera's table.
+        payload = {
+            term: value
+            for term, value in found.payload.items()
+            if term != "source_tracks_run_id"
+        }
+        return replace(found, payload=payload)
 
     resolved: set[tuple[str, str, str]] = set()
     for row in rows:

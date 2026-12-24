@@ -31,15 +31,12 @@ from __future__ import annotations
 
 import json
 import shutil
-from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from mosaic.core.index_backup import backup_index
 from mosaic.core.pipeline._utils import atomic_write, hash_params, json_ready
-from mosaic.core.pipeline.dataset_indexes import reconcilable_index
-from mosaic.core.pipeline.index_csv import IndexCSV
 from mosaic.core.pipeline.markers import (
     MARKER_SCHEMA_VERSION,
     PhaseMarker,
@@ -56,9 +53,12 @@ from mosaic.core.pipeline.reconcile import (
     register_identity_reconciler,
 )
 from mosaic.core.pipeline.reconcile_moves import (
+    MovableIndex,
     MoveRecord,
     delete_move_record,
+    drop_rows_of_deleted_target,
     holds_table,
+    movable_run_index,
     move_record_path,
     pending_moves,
     require_index,
@@ -373,6 +373,10 @@ class TrackingReconciler:
         if old_root.exists() or new_root.exists():
             require_index(record)
         unparsed: list[str] = []
+        index = self._run_index(record)
+        if index is not None:
+            builder.backed_up(backup_index(index.path))
+            drop_rows_of_deleted_target(ds, record, index)
         if old_root.exists() and not new_root.exists():
             _ = shutil.move(str(old_root), str(new_root))
         if new_root.is_dir():
@@ -411,33 +415,31 @@ class TrackingReconciler:
                             }
                         ),
                     )
-        if record.index_path and Path(record.index_path).exists():
-            self._remap_rows(record, moved, camera, params_hash, builder)
+        if index is not None:
+            _ = index.remap_run_id(
+                record.old_address,
+                record.new_address,
+                path_rewrite=moved,
+                path_columns=("abs_path", *root.path_columns),
+                cells={"camera": camera, "params_hash": params_hash},
+                resolver=ds.resolve_path,
+            )
         write_move_record(ds, replace(record, finished=True))
         return unparsed
 
-    def _remap_rows(
-        self,
-        record: MoveRecord,
-        moved: Callable[[str], str],
-        camera: str,
-        params_hash: str,
-        builder: PassBuilder,
-    ) -> None:
+    def _run_index(self, record: MoveRecord) -> MovableIndex | None:
+        """The run index that *record* names, ``None`` when it names none or it is gone.
+
+        Raises:
+            ValueError: No run index is registered for the producer.
+        """
         path = Path(record.index_path)
-        kind = record.variant_kind
-        opener = reconcilable_index(kind)
-        index = None if opener is None else opener(path)
-        if not isinstance(index, IndexCSV):
-            raise ValueError(f"no run index is registered for {kind!r}")
-        builder.backed_up(backup_index(path))
-        _ = index.remap_run_id(
-            record.old_address,
-            record.new_address,
-            path_rewrite=moved,
-            path_columns=("abs_path", *TRACKING_ROOTS[kind].path_columns),
-            cells={"camera": camera, "params_hash": params_hash},
-        )
+        if not record.index_path or not path.exists():
+            return None
+        index = movable_run_index(record.variant_kind, path)
+        if index is None:
+            raise ValueError(f"no run index is registered for {record.variant_kind!r}")
+        return index
 
 
 def _listed(runs: list[str]) -> str:

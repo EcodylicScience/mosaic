@@ -65,6 +65,7 @@ import numpy as np
 import numpy.typing as npt
 import pandas as pd
 
+from mosaic.core.entry import make_entry_key
 from mosaic.core.filter_bounds import TimeWindow
 from mosaic.core.narrowing import is_str_mapping
 from mosaic.core.scope import Scope
@@ -78,6 +79,7 @@ from .index import feature_run_file, feature_run_rows, has_feature_index
 from .entry_task import apply_series, load_entry_table, stream_recording_part
 from .input_join import InputJoin
 from .inventory.params import read_linked_run_params
+from .inventory.scan import narrow_target
 from .label_series import TAG_TABLE_KEY, LabelRevisionRef
 from .loading import (
     CROSS_JOIN_FEATURES,
@@ -1566,6 +1568,7 @@ def verify_plan(
                         reason=f"{type(exc).__name__}: {exc}",
                     )
                 )
+    verdicts = [_naming_left_out(verdict, plan) for verdict in verdicts]
     verified = sum(1 for v in verdicts if v.status in ("ok", "differs"))
     return VerifyReport(
         ok=verified > 0
@@ -1577,6 +1580,26 @@ def verify_plan(
         steps=verdicts,
         unfinished=unfinished,
     )
+
+
+def _naming_left_out(verdict: StepVerdict, plan: Plan) -> StepVerdict:
+    """*verdict*, naming the entries of unknown camera that its step did not compare.
+
+    Without this a verdict would read as covering entries whose tracks the plan
+    does not read.
+    """
+    if verdict.status == "skipped":
+        return verdict
+    compared = {(found.group, found.sequence) for found in verdict.entries}
+    asked = narrow_target(
+        frozenset(plan.unknown_camera), plan.step_scopes.get(verdict.step)
+    )
+    missed = sorted(make_entry_key(*entry) for entry in asked - compared)
+    if not missed:
+        return verdict
+    note = f"not compared: {', '.join(missed)}, whose tracks name no camera"
+    reason = f"{verdict.reason}; {note}" if verdict.reason else note
+    return verdict.model_copy(update={"reason": reason})
 
 
 def _is_evaluation(planned: PlannedStep) -> bool:

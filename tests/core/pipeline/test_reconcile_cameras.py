@@ -25,6 +25,7 @@ from mosaic.core.pipeline.reconcile_cameras import (
     CameraReaddress,
     camera_readdress,
 )
+from mosaic.core.pipeline.run_commands import camera_run_clause
 from mosaic.core.pipeline.sequence_index import media_compositions_for
 from mosaic.core.pipeline.tracks_identity import (
     read_tracks_variant,
@@ -388,7 +389,7 @@ def test_an_inference_version_of_one_directory_recovers_no_camera(
     assert (found.verdict, found.camera, found.new_run_id) == ("retrack", "", "")
     assert f"seq_a: {kind} {version} ran every camera of an entry" in found.reason
     assert "one directory" in found.reason
-    assert "--set camera=<camera>" in found.reason
+    assert camera_run_clause(kind) in found.reason
 
 
 @pytest.mark.parametrize(
@@ -541,7 +542,7 @@ def test_the_first_camera_needs_the_composition_that_the_run_read(
         {},
     )
     assert "seq_a: no camera can be recovered" in found.reason
-    assert "--set camera=<camera>" in found.reason
+    assert camera_run_clause("trex") in found.reason
 
 
 def test_the_first_camera_needs_a_composition_to_compare(tmp_path: Path) -> None:

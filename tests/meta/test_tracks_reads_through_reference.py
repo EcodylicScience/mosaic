@@ -360,7 +360,7 @@ ALLOWED: Final[tuple[Group, ...]] = (
         "A rule over every index, tracks included, about the files that rows name.",
         _in(
             "core/dataset.py",
-            "Dataset.reindex: exists",
+            "Dataset._reindex: exists",
             "Dataset.reindex_features: exists",
         ),
     ),
@@ -419,10 +419,23 @@ ALLOWED: Final[tuple[Group, ...]] = (
         ),
     ),
     Group(
-        "A writer or a repair that measures, publishes or deletes a stored file.",
+        "A writer or a repair that measures, publishes, moves or deletes a stored file.",
         (
             *_in("core/pipeline/delete_set.py", "_apply: exists"),
             *_in("core/pipeline/feature_run_removal.py", "_checked_run_root: exists"),
+            *_in(
+                "core/pipeline/reconcile_features.py",
+                "FeatureReconciler._finish_move: exists",
+            ),
+            *_in(
+                "core/pipeline/reconcile_moves.py",
+                "drop_rows_of_deleted_target: exists",
+                "target_file: exists",
+            ),
+            *_in(
+                "core/pipeline/reconcile_variants.py",
+                "_VariantReconciler._finish_move: exists",
+            ),
             *_in(
                 "core/pipeline/staged_tables.py", "staged_table_digest: values_digest"
             ),
@@ -453,6 +466,7 @@ ALLOWED: Final[tuple[Group, ...]] = (
                 "tracking/ops/assign_identities.py",
                 "AssignIdentitiesOp.run: exists",
             ),
+            *_in("tracking/reconcile_runs.py", "TrackingReconciler._finish: exists"),
             *_in("tracking/sleap/dataset_runs.py", "_reusable_table: exists"),
             *_in("tracking/trex/dataset_runs.py", "bridge_npz_to_tracks: exists"),
             *_in(

@@ -14,6 +14,7 @@ from __future__ import annotations
 import sys
 from collections.abc import Iterator
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Final, NoReturn
 
 import pytest
@@ -22,6 +23,7 @@ from mosaic.core.pipeline.graph import (
     TRACKS_INPUT,
     Attachment,
     Problem,
+    Recipe,
     RecipeInvalid,
     attach_candidates,
     check_recipe,
@@ -29,6 +31,7 @@ from mosaic.core.pipeline.graph import (
     editor_catalog,
     feature_class_for_slug,
     read_recipe,
+    submit_request,
     reject_unless_valid,
     validation_report,
 )
@@ -37,8 +40,16 @@ from mosaic.core.pipeline.graph.resolve import (
     builtin_editor_catalog,
 )
 from mosaic.core.pipeline.graph import validate as validate_module
+from mosaic.core.pipeline.graph.request import request_unknown_camera
+from mosaic.core.pipeline.tracks_index import tracks_rows
 from mosaic.optional_dependency import Prerequisite, unmet
-from tests.helpers import run_child
+from tests.helpers import (
+    add_recorded_variant,
+    camera_clips,
+    make_dataset,
+    run_child,
+    write_media_index,
+)
 
 type Document = dict[str, object]
 
@@ -207,3 +218,19 @@ def test_attach_refuses_an_unavailable_feature_with_the_same_sentence(
     assert below.candidates["speed-angvel"] == _REFUSED
     assert at_the_top.candidates["trajectory-smooth"].allowed
     assert below.candidates["nearest-neighbor"].allowed
+
+
+def test_a_request_reports_left_out_entries_without_a_step_type(
+    tmp_path: Path, request: pytest.FixtureRequest
+) -> None:
+    ds = make_dataset(tmp_path)
+    write_media_index(ds, camera_clips(("g", "multi", ("left", "right"))))
+    _ = add_recorded_variant(ds, "trex", ("g", "multi"), std_format="mosaic_v1")
+    recipe = Recipe.model_validate({"steps": [_speed()]})
+    submitted = submit_request(ds, recipe).request
+    # A driver on a worker without the step's extra reports all the same.
+    _ = request.getfixturevalue("speed_unavailable")
+
+    assert request_unknown_camera(ds, submitted) == {
+        ("g", "multi"): (next(iter(tracks_rows(ds)["run_id"])),)
+    }

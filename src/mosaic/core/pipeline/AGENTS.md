@@ -852,25 +852,57 @@ are in `graph/AGENTS.md`.
   `test_an_apply_on_windows_runs_unlocked_beside_a_run`).
 - A relocation writes its `MoveRecord` (`reconcile_moves.py`, under
   `.mosaic/reconcile/moves/`) before it moves, and `_finish_move` repeats from the
-  record: move unless moved, restamp the marker and sidecar, remap the rows. Each
-  reconciler calls `resume_recorded_moves` first, which finishes a record whose new
-  root exists and old one does not, discards one whose old root still exists, and
-  errors on both or neither. A reconciler leaves a run the state marks `pending` to its
-  record.
-- A move that raises is withdrawn from the state and its artifact blocked
-  (`retract_move`), so no run above follows it until a pass has finished it
+  record: drop the rows that a deleted run left under the new id, move unless moved,
+  restamp the marker and sidecar, remap the rows. A record stores the paths inside the
+  dataset relative to its root. A dataset opened at another place therefore finishes the
+  move.
+- The `tracks`, `labels` and `features` reconcilers call `resume_recorded_moves` first.
+  The `tracking` pass reads its records itself, by the rules below.
+  `resume_recorded_moves` finishes a record whose new root exists and old one does not,
+  discards one whose old root alone exists, and errors on both or neither. An old
+  `tracks` directory that contains no table counts as gone: a run that was refused every
+  entry under the old id leaves only the variant's params there. A reconciler leaves a
+  run the state marks `pending` to its record.
+- A move that raises is listed in the report's `errors`, and the pass goes on. The move
+  is withdrawn from the state and its artifact blocked (`retract_move`). No run above
+  follows it until a pass has finished it
   (`tests/core/pipeline/test_reconcile_camera_moves.py`).
-- A run follows a tracks move by the rows it read (the table of `reading_of_move`). Rows
-  read through a link do not move with the variant of the same id here. The finished
-  `tracking` record stays while a run needs it: one that has not followed yet, and one
-  that cannot follow, which every pass then reports.
-- The hygiene step of a full reconcile keeps the tracker run rows of a variant of unknown
-  camera (`undecided_variants`), also once runs of a later version resolve it: without
-  them the variant could move to the first camera.
-- A re-tracked variant resolves a blank row at the same or a later version of the op
-  (`TracksRecipe.is_repeated_by`). A payload term that is recorded only when it is set
-  is declared in `SET_ONLY_TERMS` (`tests/meta/test_set_only_terms.py`), since a param
-  that only the later version records is no difference.
+- The `tracks` pass moves a tracker or `infer-*` variant that names no camera to the id
+  of a run that names the camera it read, and only when recorded evidence confirms that
+  camera for every entry (the routes of `reconcile_cameras.py`). `remap_run_id` sets the
+  rows' `camera` and `producer_run_id` in the write that restamps them (`cells`).
+- The working root and the run rows of such a variant follow in the `tracking` pass
+  (`tracking/reconcile_runs.py`). The `tracks` pass writes the `tracking` record before
+  its own, and marks it `tracks_moved` once the rows are remapped. The `tracking` pass
+  discards a record whose tracks move was never made. It keeps a marked one, also when a
+  later run writes a variant or an empty working root under the old id again. Naming
+  `tracks` in `only` brings `tracking`. While no `tracking` reconciler is registered,
+  the `tracks` pass lists such a variant as an error and does not move it.
+- A scoring revision links a tracks variant by id and is immutable. `Dataset.reconcile`
+  names on standard error each scoring whose revisions link a variant that the pass
+  moves (`reconcile_scorings.py`), and reads the revisions only when one moves. It is no
+  finding and not in `--json`.
+- A done `tracking` record is marked `finished` and stays while a feature run needs it,
+  and the `features` pass deletes it after that. A run follows a tracks move by the rows
+  it read (the table of `reading_of_move`), and rows read through a link do not move
+  with the variant of the same id here. An entry with no row left, as after a link was
+  removed, does not hold back a run that also read moved rows. A run needs the record
+  until it has followed, while a linked dataset that it may have read is offline, and
+  when it cannot follow. Every pass reports a run that cannot follow until it is
+  removed. Deleting the record by hand ends that report and gives up the relocation of
+  every run that waits for it.
+- A variant that stays to be tracked again per camera reads `identity_shift_recompute`
+  and is not blocked, unlike any other artifact with that verdict. The runs over it stay
+  current. It reads `ok` once runs of its recipe have tracked every camera of its
+  multi-camera entries, at the same or a later version of the op
+  (`TracksRecipe.is_repeated_by`). A param that only the later version records is no
+  difference. A payload term that is recorded only when it is set is therefore declared
+  in `SET_ONLY_TERMS` (`tests/meta/test_set_only_terms.py`).
+- The index cleanup of a full reconcile keeps the tracker run rows of a variant of
+  unknown camera (`undecided_variants`), also once runs of a later version resolve it:
+  without them the variant could move to the first camera. `Dataset.reindex` and
+  `sweep-tracking` remove such rows and warn. An index that an unfinished move names
+  keeps every row (`_indexes_mid_move`).
 - Under `apply` with `stop_on_error`, `PassBuilder.error` raises `ReconcileStopped`,
   which names the findings applied so far, across kinds
   (`tests/core/pipeline/test_reconcile.py`).
@@ -961,12 +993,18 @@ are in `graph/AGENTS.md`.
   (`recorded_camera`, which `index_tracks_variant` writes). An op that derives a
   variant copies the camera of its source row, and a conversion writes `""`
   (`tests/tracking/common/test_camera_cells.py`).
-- `TracksCameras` is the only reader of a tracks row's camera. A release without
-  the column drops it when it writes the index, so a blank cell reads the variant's
-  record, and a row made from another table reads that table's row, found by
-  `source_abs_path`. A camera that none of these names is unknown and never a camera
-  of its own (`tests/core/pipeline/test_dropped_camera_cells.py`). The read is
-  outside every id, drift comparison and composition.
+- `TracksCameras` is the only reader of a tracks row's camera. A release without the
+  column drops it when it writes the index, so a blank cell reads the variant's record,
+  and a row made from another table reads that table's row, found by `source_abs_path`.
+  A camera that none of these names is unknown and never a camera of its own
+  (`tests/core/pipeline/test_dropped_camera_cells.py`). `TracksCameras.unknown` also
+  holds for a row made from such a row. A source that is no longer indexed is followed
+  through the `source_tracks_run_id` of its record, and its row counts as unknown
+  unless that ends at a camera or a conversion. An unpinned read leaves a media row of
+  unknown camera out, and keeps a derived one beside a labeled row of the entry that it
+  reads, so the choice between the two refuses
+  (`tests/core/pipeline/test_unpinned_camera_rows.py`). The read is outside every id,
+  drift comparison and composition.
 - `frame_axis_verdict` is the one rule separating a frame-axis mismatch from a known
   tail shortfall. The `backfill_*` passes behind `mosaic measure-tracks` document their
   rules in their docstrings. The lock discipline of the three cell passes is in
@@ -1091,26 +1129,27 @@ are in `graph/AGENTS.md`.
   summary key was kept as two columns (`FeatureReconciler._summary_marks`). It selects a
   run that `summary_join_pending` (`identity_scheme.py`) accepts, a run of more than one
   input whose marker is below `SUMMARY_JOIN_SCHEME` (`"7"`), and whose inputs
-  `may_share_summary_key`, and reads each entry's input footers once. A row whose entry
-  the current rule merges differently gets `legacy:<keys>` (`LEGACY_SUMMARY_JOIN`) in
-  `consumed_summary_join`, never the current cell, which would serve old output as
-  current. A row merged the same way stays blank. The marks are written under `--apply`,
-  after an index backup and before the marker. A crash between them leaves the run
-  selected for the next pass. Only reconcile raises the marker of such a run:
-  `run_feature` writes the current marker on a new run root and on any run reconcile
-  would not select, and leaves an existing marker as it is on one it would. A rerun that
-  covers some entries would otherwise mark the run current and leave the others merged
-  under the earlier rule with no mark and no note. A rerun recomputes each row the
-  current rule merges differently through the cell comparison above, and the note stays
-  until reconcile, an over-report and never a stale serve
-  (`tests/core/pipeline/test_reconcile.py`).
-- A run whose inputs cannot be read for its marks is blocked as
-  `unresolvable_pre_provenance`, and a run or variant whose new address is taken is
-  blocked as `identity_shift_recompute` with no move recorded, in the features and
-  variants passes, so that no later run reads an address without a directory.
-  `backup_index` (`core/index_backup.py`, shared with prune and reprobe) gives each
-  backup a unique name, which keeps the earliest copy of an index that several writes
-  of one pass touch (`tests/core/test_index_backup.py`).
+  `may_share_summary_key`, and reads each entry's input footers once. The entries are
+  read from the variants that the run records. A row whose entry the current rule merges
+  differently gets `legacy:<keys>` (`LEGACY_SUMMARY_JOIN`) in `consumed_summary_join`,
+  never the current cell, which would serve old output as current. A row merged the same
+  way stays blank. The marks are written under `--apply`, after an index backup and
+  before the marker. A crash between them leaves the run selected for the next pass.
+  Only reconcile raises the marker of such a run: `run_feature` writes the current
+  marker on a new run root and on any run reconcile would not select, and leaves an
+  existing marker as it is on one it would. A rerun that covers some entries would
+  otherwise mark the run current and leave the others merged under the earlier rule with
+  no mark and no note. A rerun recomputes each row the current rule merges differently
+  through the cell comparison above, and the note stays until reconcile, an over-report
+  and never a stale serve (`tests/core/pipeline/test_reconcile.py`).
+- A run is blocked as `unresolvable_pre_provenance` when reading its inputs for its
+  marks raises. A run with an entry whose inputs have no row or no readable file is
+  reported as `identity_shift_recompute` and keeps its marker. A run or variant whose
+  new address is taken is blocked as `identity_shift_recompute` with no move recorded,
+  in the features and variants passes, so that no later run reads an address without a
+  directory. `backup_index` (`core/index_backup.py`, shared with prune and reprobe)
+  gives each backup a unique name, which keeps the earliest copy of an index that
+  several writes of one pass touch (`tests/core/test_index_backup.py`).
 - The inventory marks a multi-input run whose marker predates `"7"` in
   `ArtifactRecord.extra["reconcile_pending"]` (`_reconcile_pending`,
   `inventory/scan.py`), and the CLI prints a note for it. It reads the marker and

@@ -57,6 +57,7 @@ from mosaic.core.pipeline.manifest import (
     upstream_tracks_variants,
 )
 from mosaic.core.pipeline.ops import IdentityDeferred
+from mosaic.core.pipeline.tracks_index import tracks_rows
 from mosaic.core.pipeline.types import (
     DependencyLookup,
     Feature,
@@ -344,11 +345,30 @@ class ResolvedLabelsSource:
         if any(loss.unlinked_events for loss in losses) and not any(
             loss.mapped_events for loss in losses
         ):
+            linked = {
+                variant
+                for read in self.reads
+                for sequence in read.events.sequences
+                if (sequence.group, sequence.sequence) in self.entries
+                for individual in sequence.individuals
+                for variant in individual.links
+            }
+            gone = linked - set(tracks_rows(self.dataset)["run_id"])
+            advice: list[str] = []
+            if not gone or linked - gone:
+                advice.append(
+                    "Name the variant the scoring was linked to with tracks_run_id"
+                )
+            if gone:
+                advice.append(
+                    f"The revisions link {', '.join(sorted(gone))}, which has no "
+                    "tracks here. `mosaic reconcile` may have moved it. Save a new "
+                    "revision that links the current id"
+                )
             msg = (
                 f"{self.where}: no event of the revisions maps to the tracks variant "
                 f"{self.tracks_variant}, because no event's individual and partner "
-                "are linked in it. Name the variant the scoring was linked to with "
-                "tracks_run_id"
+                f"are linked in it. {'. '.join(advice)}"
             )
             raise ValueError(msg)
 

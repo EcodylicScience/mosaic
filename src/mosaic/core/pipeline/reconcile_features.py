@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import shutil
 import sys
-from collections.abc import Generator
+from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -26,10 +26,11 @@ from typing import TYPE_CHECKING, TypeGuard
 
 from pydantic import ValidationError
 
-from mosaic.core.entry import Entry
+from mosaic.core.entry import Entry, make_entry_key
 from mosaic.core.filter_bounds import TimeWindow
 from mosaic.core.helpers import text_cell
 from mosaic.core.index_backup import backup_index
+from mosaic.core.pipeline._loaders import LoadSpec, ParquetLoadSpec
 from mosaic.core.pipeline._utils import (
     LabelRevisionTerm,
     ResolvedScope,
@@ -76,6 +77,7 @@ from mosaic.core.pipeline.reconcile_moves import (
     RunReading,
     VariantEntries,
     delete_move_record,
+    drop_rows_of_deleted_target,
     move_record_path,
     pending_moves,
     reading_of_move,
@@ -85,6 +87,7 @@ from mosaic.core.pipeline.reconcile_moves import (
     variant_entries,
 )
 from mosaic.core.pipeline.input_join import InputJoin
+from mosaic.core.pipeline.manifest import entries_by_variant
 from mosaic.core.pipeline.loading import (
     CROSS_JOIN_FEATURES,
     entry_summary_join,
@@ -96,6 +99,7 @@ from mosaic.core.pipeline.run import (
     input_manifest,
 )
 from mosaic.core.pipeline.rows_file import FeatureParams, IndexMutation
+from mosaic.core.pipeline.stored_table import StoredTable
 from mosaic.core.pipeline.tracks_identity import read_tracks_variant, tracks_run_id
 from mosaic.core.pipeline.types import Result
 from mosaic.core.scope import Scope
@@ -232,6 +236,9 @@ class _RunRead:
     # Set by ``_moves_of``: why the run cannot follow a move of its tracks, when some
     # of the rows that it read did not move or cannot be told.
     unfollowed: str = ""
+    # Set by ``_summary_marks``: why the marker of the run is not raised, when the
+    # inputs of an unmarked entry cannot be read.
+    unread: str = ""
 
 
 def _run_ids(ds: "Dataset", storage_name: str) -> list[str]:
@@ -355,7 +362,8 @@ def _moves_of(
                 f"nothing tells whether it read the rows of tracks variant {old} that "
                 f"moved to {new}, or the other rows that have the old id now; remove "
                 "the run and compute it again, or, if it was made after the move, "
-                f"delete the move record {_record_path_of(ds, old, new)}"
+                f"delete the move record {_record_path_of(ds, old, new)}, which "
+                "gives up relocating the other runs that wait for it"
             )
         elif reading != "before":
             for key in ("tracks", "tracking"):
@@ -720,6 +728,10 @@ class FeatureReconciler:
         The inputs are read where they sit now. Under *apply* an upstream run
         that moved this pass is read at its new address.
 
+        An entry whose inputs cannot be read is not marked, and ``unread`` of *read*
+        then says so. Such a run is reported for a recompute and keeps its marker, so
+        that its row does not read as current.
+
         Returns:
             Each entry to mark, with the cell its row gets, never the current
             cell: that would make the row look current and serve old-rule output.
@@ -742,24 +754,52 @@ class FeatureReconciler:
         if apply:
             _remap_feature_refs(feature, state)
             tracks = {state.resolved("tracks", variant) for variant in tracks}
-        manifest, _ = input_manifest(
-            self._ds,
-            feature,
-            Scope(entries=blank),
-            tracks_run_id=next(iter(tracks)) if len(tracks) == 1 else None,
-            join=read.join,
-        )
         marks: dict[Entry, str] = {}
-        for item in manifest.values():
-            keys = entry_summary_join(
-                item.file_specs,
-                cross_join=feature.name in CROSS_JOIN_FEATURES,
-                expands_individuals=expands_individuals(feature),
+        unread = set(blank)
+        for variant, entries in self._asked_by_variant(feature, tracks, blank):
+            manifest, _ = input_manifest(
+                self._ds,
+                feature,
+                Scope(entries=entries),
+                tracks_run_id=variant,
                 join=read.join,
             )
-            if keys:
-                marks[(item.group, item.sequence)] = f"{LEGACY_SUMMARY_JOIN}{keys}"
+            for item in manifest.values():
+                if not _has_footers(item.file_specs):
+                    continue
+                entry = (item.group, item.sequence)
+                unread.discard(entry)
+                keys = entry_summary_join(
+                    item.file_specs,
+                    cross_join=feature.name in CROSS_JOIN_FEATURES,
+                    expands_individuals=expands_individuals(feature),
+                    join=read.join,
+                )
+                if keys:
+                    marks[entry] = f"{LEGACY_SUMMARY_JOIN}{keys}"
+        if unread:
+            named = ", ".join(sorted(make_entry_key(*entry) for entry in unread))
+            read.unread = (
+                f"the inputs of {named} cannot be read, so nothing tells which summary "
+                "keys the current rule joins for them; restore the inputs and "
+                "reconcile again, or remove the run and compute it again"
+            )
         return marks
+
+    def _asked_by_variant(
+        self, feature: Feature, tracks: set[str], entries: list[Entry]
+    ) -> list[tuple[str | None, list[Entry]]]:
+        """*entries* by the variant of *tracks* that the run read them from.
+
+        The one group of a run that reads no tracks, or that records no variant,
+        names none. An entry that no variant has a row of is left out.
+        """
+        if len(tracks) == 1:
+            return [(next(iter(tracks)), entries)]
+        if not tracks or "tracks" not in feature.inputs.root:
+            return [(None, entries)]
+        found = entries_by_variant(self._ds, tracks, entries)
+        return [(variant, read) for variant, read in found.items()]
 
     def _recorded_summary_cells(self, read: _RunRead) -> dict[Entry, str]:
         """The ``consumed_summary_join`` each row of the run records, blank when absent."""
@@ -865,7 +905,7 @@ class FeatureReconciler:
             # An input is now at an unknown address, so this run cannot be a pure
             # re-address whether or not its own digest happens to have moved.
             return "identity_shift_recompute", new_run_id, blocked
-        conflict = self._camera_conflict(read, state) or read.unfollowed
+        conflict = self._camera_conflict(read, state) or read.unfollowed or read.unread
         if conflict:
             return "identity_shift_recompute", new_run_id, conflict
 
@@ -1035,6 +1075,8 @@ class FeatureReconciler:
         ds = self._ds
         old_root = Path(record.old_root)
         new_root = Path(record.new_root)
+        index = feature_index(Path(record.index_path))
+        drop_rows_of_deleted_target(ds, record, index)
         if old_root.exists() and not new_root.exists():
             _ = shutil.move(str(old_root), str(new_root))
         write_identity_scheme(new_root, FEATURE_IDENTITY_SCHEME)
@@ -1051,11 +1093,12 @@ class FeatureReconciler:
         def _rewrite(stored: str) -> str:
             return ds.relative_to_root(new_root / Path(stored).name)
 
-        _ = feature_index(Path(record.index_path)).remap_run_id(
+        _ = index.remap_run_id(
             record.old_address,
             record.new_address,
             path_rewrite=_rewrite,
             sidecars=sidecars,
+            resolver=ds.resolve_path,
         )
 
     def _provenance_payload(self, read: _RunRead) -> dict[str, object] | None:
@@ -1118,6 +1161,17 @@ class FeatureReconciler:
             output_track_space=read.output_space_record,
             states_output_space=read.states_output_space,
         )
+
+
+def _has_footers(file_specs: Sequence[tuple[StoredTable, LoadSpec]]) -> bool:
+    """Whether the footer of every parquet of *file_specs* can be read."""
+    try:
+        for table, spec in file_specs:
+            if isinstance(spec, ParquetLoadSpec):
+                _ = table.footer()
+    except ParquetUnreadable:
+        return False
+    return True
 
 
 def _upstream_feature_runs(feature: "Feature") -> tuple[str, ...]:
