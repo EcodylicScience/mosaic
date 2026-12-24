@@ -8,6 +8,40 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: label converters from installed packages
+
+No run id, recipe hash, op version, feature version, entry name or golden line moves. The
+labels index gains one column, `converter_distribution`.
+
+- Added: an installed package can declare label converters in the entry point group
+  `mosaic.label_converters`, under the name `"<src_format>.<label_kind>"`, such as
+  `"acme__ethovision_csv.behavior"`, which `pyproject.toml` takes in quotes. The format
+  part is a namespace and a name joined by `__`, as for a track converter.
+  `mosaic scan --kind labels`, `mosaic convert-labels` and a queue's workers find the
+  converter wherever the package is installed. An entry point is refused when its name
+  breaks the rule or differs from the class, when it collides with a built-in or another
+  entry point, when its class or `version` is not usable, when it fails to load, or when
+  its class names sequences by another rule than its format's other converters or is the
+  second to answer undeclared kinds. A refused entry point does not affect the built-ins,
+  and naming its format raises the reason with the entry point and its package.
+- Added: the labels index records the package and version that supplied an installed
+  converter in the column `converter_distribution`. It is blank for built-in converters
+  and older rows, and is part of no identifier. An index without the column still reads.
+- Changed: `ensure_label_converters_registered` registers the built-in label converters
+  on every call, also when a caller registered a converter first. Before, such a caller
+  kept only its own converter. It now has the built-ins beside it, and pays the import
+  of `mosaic.behavior`.
+- Changed: `register_label_converter` refuses a `(src_format, label_kind)` pair that a
+  class of another module or qualified name holds, naming both, where it overwrote the
+  registered class. Running a notebook cell again still replaces its own class.
+- Changed: a built-in label converter that answers undeclared kinds of its format answers
+  them before any other converter of that format, whatever the order of registration.
+- Changed: messages about label converters write a pair as `<src_format>.<label_kind>`,
+  as the entry point does, instead of `<src_format>/<label_kind>`, and name the entry
+  point group.
+- Removed: `mosaic.core.track_converter.InstalledConverterState`.
+  `mosaic.entry_points.InstalledState` replaces it for every entry point group.
+
 ## Unreleased: `load_tracks` refuses a variant that the entry lacks
 
 No run id, recipe hash, op version, feature version, entry name, index column or golden
