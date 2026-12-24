@@ -65,12 +65,22 @@ line moves.
   `not_found` under `--json`, as `mosaic run --kind convert-tracks` does. Before, it
   converted the other entries and exited 0, so a command that passed with a misspelled or
   departed entry now fails. Entries that the raw index lists are held, those that only a
-  promoted correction names included, and a name that a file holding several sequences
-  may hold under `--group-from` and `--source-format` is accepted. Such a name is not
-  reported if the file turns out not to hold it. A scope whose names all exist and select
-  no raw row is refused as before. `mosaic run --kind convert-tracks` now accepts an entry
-  that only a promoted correction names, which it refused. An unscoped command and
-  `Dataset.convert_all_tracks` do not change.
+  promoted correction names included. A scope whose names all exist and select no raw row
+  is refused as before. `mosaic run --kind convert-tracks` now accepts an entry that only
+  a promoted correction names, which it refused.
+- Changed: a name that a file holding several sequences may hold is accepted until the
+  file is read. When the file turns out not to hold it, `mosaic convert-tracks` and
+  `mosaic run --kind convert-tracks` convert the other entries, keep them, and exit 1.
+  `mosaic convert-tracks` prints its report as usual and names up to five of the missing
+  names on standard error. Its `--json` report gains the key `not_found`, with the names
+  under `entries`, `groups` and `sequences`, each empty when all were found, and its
+  `status` is `partial`, or `failed` when nothing converted. `mosaic run` reports the kind
+  `not_found` under `--json` and records the attempt as failed. A name that a file which
+  could not be read may hold is not reported. When the command converts one format and
+  scanned files of another format name no sequence, those files are not read, and the
+  message says that the names were not found by the conversion of that format.
+- An unscoped command, a `convert-tracks` step of a recipe and `Dataset.convert_all_tracks`
+  do not change.
 
 ## Unreleased: a tracks table is read through a reference to it
 

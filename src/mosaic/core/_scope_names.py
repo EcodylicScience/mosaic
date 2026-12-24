@@ -12,12 +12,21 @@ conversion can still read such a file does not refuse a name the file may hold.
 A promoted correction is converted too, so a conversion command also holds the
 entries its corrections name (:func:`corrected_entries`).
 
+A conversion command that accepted a name because a file may hold it checks the
+names again once the files are read (:func:`names_not_found`). The command that
+runs the conversion as an op asks the op for that check
+(:func:`names_checked_after_conversion`). A pipeline step does not ask.
+
 Python callers of :class:`~mosaic.core.scope.Scope` are not checked.
 """
 
 from __future__ import annotations
 
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Generator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar, Final
 
 from mosaic.core.entry import Entry, entry_token
@@ -33,8 +42,11 @@ if TYPE_CHECKING:
 
 __all__ = [
     "UnknownScopeNames",
+    "check_converted_names",
     "conversion_run_files",
     "corrected_entries",
+    "names_checked_after_conversion",
+    "names_not_found",
     "not_in_dataset_message",
     "pending_conversion_files",
     "refuse_unknown_names",
@@ -104,26 +116,58 @@ class UnknownScopeNames(ClassifiedError, ValueError):
         return detail
 
 
-def not_in_dataset_message(ds: Dataset, missing: dict[str, list[str]]) -> str:
+def _first_shown(items: Sequence[str]) -> str:
+    """Return up to five of *items*, and how many more there are."""
+    left = len(items) - _SHOWN
+    more = f" and {left} more" if left > 0 else ""
+    return f"{', '.join(items[:_SHOWN])}{more}"
+
+
+def not_in_dataset_message(
+    ds: Dataset,
+    missing: dict[str, list[str]],
+    *,
+    converted: bool = False,
+    converted_format: str | None = None,
+    unread_files: Sequence[str] = (),
+) -> str:
     """Return the sentence that names what the dataset lacks.
 
     Args:
         ds: The dataset, read for the note on scanned files that name no sequence.
         missing: The names by kind: ``entries``, ``groups`` or ``sequences``.
+        converted: Whether a conversion has just read its files, so that the
+            note's advice to convert them is left out.
+        converted_format: The one format that conversion read. Given with
+            *unread_files*.
+        unread_files: The names of the files naming no sequence that the
+            conversion did not read, being of another format. With any, the names
+            are reported as not found by that conversion, not as absent.
 
     Returns:
-        One sentence per kind naming up to five, then the note and, where a name
-        holds a comma, how to give several names.
+        One sentence per kind naming up to five, then the note on the files that
+        may still hold them and, where a name holds a comma, how to give several
+        names.
     """
-    sentences: list[str] = []
-    for kind, names in missing.items():
-        shown = ", ".join(names[:_SHOWN])
-        left = len(names) - _SHOWN
-        more = f" and {left} more" if left > 0 else ""
+    lack = (
+        f"were not found by the conversion of format {converted_format}"
+        if unread_files
+        else "are not in the dataset"
+    )
+    sentences = [
+        f"{len(names)} of the {kind} {lack}: {_first_shown(names)}."
+        for kind, names in missing.items()
+    ]
+    if unread_files:
+        many = len(unread_files) != 1
         sentences.append(
-            f"{len(names)} of the {kind} are not in the dataset: {shown}{more}."
+            f"It did not read {len(unread_files)} scanned tracks "
+            f"file{'s' if many else ''} ({_first_shown(unread_files)}) of another "
+            f"format, which name{'' if many else 's'} no sequence before "
+            f"conversion. Entries of {'those files' if many else 'that file'} that "
+            "are not converted yet are not listed."
         )
-    note = ds.unnamed_raw_files_note()
+    note = "" if converted else ds.unnamed_raw_files_note()
     if note:
         sentences.append(f"{note}.")
     if any("," in name for names in missing.values() for name in names):
@@ -347,3 +391,179 @@ def refuse_unknown_names(
             f"is in the groups {groups} with the sequences {sequences}."
         )
     raise UnknownScopeNames(message, missing=missing, selection=selection, step=step)
+
+
+def _read_unnamed_files(
+    ds: Dataset, pending: Sequence[UnnamedFiles]
+) -> tuple[set[Entry], list[UnnamedFiles]]:
+    """Every entry that the files of *pending* hold, and those that cannot be read.
+
+    A file is listed whole, whatever the conversion's scope selected of it. A file
+    of a format that holds one sequence holds the entry of its raw row.
+    """
+    # Imported here: they load pandas, which the contract's imports must not.
+    # The private listing is the conversion's own. A file's entries have one
+    # definition, so the check and the conversion cannot differ on them, and the
+    # listing does not become public API for this one caller.
+    from mosaic.core.dataset import (
+        _listed_sequences,  # pyright: ignore[reportPrivateUsage]
+    )
+    from mosaic.core.track_converter import get_track_converter
+
+    held: set[Entry] = set()
+    unread: list[UnnamedFiles] = []
+    for files in pending:
+        failed: dict[Entry, str] = {}
+        for stand_in, group in files.groups.items():
+            try:
+                converter = get_track_converter(files.source_format)
+                if not converter.enumerable:
+                    held.add((group, ""))
+                    continue
+                # The stand-in of a file names it by its path.
+                listed = _listed_sequences(
+                    converter,
+                    ds.resolve_path(stand_in[1]),
+                    group,
+                    files.group_from,
+                    None,
+                )
+            except Exception:  # noqa: BLE001 - the conversion reports the file
+                failed[stand_in] = group
+                continue
+            held.update(sequence.entry for sequence in listed)
+        if failed:
+            unread.append(replace(files, groups=failed))
+    return held, unread
+
+
+def names_not_found(
+    ds: Dataset,
+    scope: Scope,
+    *,
+    source_format: str | None,
+    group_from: str | None,
+    assumed: Collection[Entry] = (),
+    selection: str = "",
+    logged_failures: int = 0,
+) -> UnknownScopeNames | None:
+    """Return the names of *scope* still not held once a conversion has run.
+
+    The check of :func:`refuse_unknown_names`, run again with the entries that the
+    files naming no sequence hold, and with the files that cannot be read as the
+    only ones that may still hold a name. A scope whose names are all held and
+    select no entry together is not reported.
+
+    Args:
+        ds: The dataset. Read only.
+        scope: The scope as the caller wrote it out.
+        source_format: The one format the conversion read, or ``None`` for every
+            format of the raw index.
+        group_from: The conversion's group policy, ``None`` for the default.
+        assumed: Entries to take as held, beside those that promoted corrections
+            name.
+        selection: The saved selection *scope* came from, or ``""``.
+        logged_failures: How many raw files or sequences failed to convert and are
+            named by the run-log of the attempt, which the message then says. A
+            conversion that records no attempt passes none.
+
+    Returns:
+        The error that names what was not found, or ``None``.
+    """
+    held = set(assumed) | corrected_entries(ds, source_format)
+
+    def lacking(pending: Sequence[UnnamedFiles]) -> dict[str, list[str]]:
+        try:
+            refuse_unknown_names(ds, scope, pending=pending, assumed=held)
+        except UnknownScopeNames as error:
+            return error.missing
+        return {}
+
+    # The files are read again only when a name is not held without them.
+    if not lacking(()):
+        return None
+    files = conversion_run_files(ds, source_format, group_from) or []
+    listed, unread = _read_unnamed_files(ds, files)
+    held |= listed
+    missing = lacking(unread)
+    if not missing:
+        return None
+    read = {Path(stand_in[1]) for found in files for stand_in in found.groups}
+    message = not_in_dataset_message(
+        ds,
+        missing,
+        converted=True,
+        converted_format=source_format,
+        unread_files=[
+            path.name for path in ds.unnamed_raw_track_files() if path not in read
+        ],
+    )
+    if logged_failures:
+        message = (
+            f"{message} {logged_failures} raw file(s) or sequence(s) also failed to "
+            "convert, and the run-log names each."
+        )
+    return UnknownScopeNames(message, missing=missing, selection=selection)
+
+
+@dataclass(frozen=True, slots=True)
+class _NamesToCheck:
+    """What :func:`names_checked_after_conversion` hands the conversion op."""
+
+    scope: Scope
+    assumed: frozenset[Entry]
+    selection: str
+
+
+_names_to_check: ContextVar[_NamesToCheck | None] = ContextVar(
+    "names_checked_after_conversion", default=None
+)
+
+
+@contextmanager
+def names_checked_after_conversion(
+    scope: Scope, *, assumed: Collection[Entry] = (), selection: str = ""
+) -> Generator[None]:
+    """Have a conversion op run inside the block report the names it did not find.
+
+    Only a command that a caller wrote the names to enters the block. A pipeline
+    step and a Python call of the op run outside it and check no name.
+
+    Args:
+        scope: The scope as the caller wrote it out.
+        assumed: Entries to take as held.
+        selection: The saved selection *scope* came from, or ``""``.
+    """
+    token = _names_to_check.set(_NamesToCheck(scope, frozenset(assumed), selection))
+    try:
+        yield
+    finally:
+        _names_to_check.reset(token)
+
+
+def check_converted_names(
+    ds: Dataset, *, source_format: str, group_from: str | None, failed: int = 0
+) -> None:
+    """Raise when a name that the caller asked to have checked was not found.
+
+    Does nothing outside :func:`names_checked_after_conversion`. The arguments are
+    those of :func:`names_not_found`. *failed* is how many raw files or sequences
+    the attempt's run-log names as failed.
+
+    Raises:
+        UnknownScopeNames: A name is not held.
+    """
+    asked = _names_to_check.get()
+    if asked is None:
+        return
+    unfound = names_not_found(
+        ds,
+        asked.scope,
+        source_format=source_format,
+        group_from=group_from,
+        assumed=asked.assumed,
+        selection=asked.selection,
+        logged_failures=failed,
+    )
+    if unfound is not None:
+        raise unfound

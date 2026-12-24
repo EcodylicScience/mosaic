@@ -575,14 +575,3 @@ def test_convert_tracks_refuses_a_correction_of_another_format(
     result = _convert(unnamed, "--entries", "C:corr", "--source-format", "calms21_npy")
 
     assert "C:corr" in _refused(unnamed, result, before)
-
-
-def test_convert_tracks_leaves_out_a_name_no_file_turns_out_to_hold(
-    unnamed: Dataset,
-) -> None:
-    result = _convert(unnamed, "--entries", "train:s1", "--entries", "train:nope")
-
-    assert result.exit_code == 0, result.stderr
-    assert "nope" not in result.stdout + result.stderr
-    frame = tracks_rows(unnamed)
-    assert set(zip(frame["group"], frame["sequence"], strict=True)) == {("train", "s1")}

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import partial
 from pathlib import Path
 from typing import Annotated, cast
 
@@ -108,15 +109,18 @@ def convert_tracks_command(
     Converts every raw row, or with --entries, --groups or --sequences only the
     entries they name, read against the raw index. A name that the dataset does not
     hold is refused before anything is converted. A name that a file holding several
-    sequences may hold is accepted, and is not reported if the file turns out not
-    to hold it.
+    sequences may hold is accepted until the file is read. If the file turns out not
+    to hold it, the others are converted, the name is reported (under not_found with
+    --json) and the command exits 1.
     """
     from mosaic.core._scope_names import (
         UnknownScopeNames,
         conversion_run_files,
         corrected_entries,
+        names_not_found,
         refuse_unknown_names,
     )
+    from mosaic.core.dataset import ConversionOutcome
     from mosaic.core.pipeline.convert_ops import ConvertTracksOp
     from mosaic.core.pipeline.ops import ScopeRefused
 
@@ -163,15 +167,33 @@ def convert_tracks_command(
                     # conversion, which refuses that scope itself.
                     if error.missing:
                         raise
-            outcome = ds.convert_all_tracks(
-                params=params_dict,
-                overwrite=overwrite,
-                merge_per_sequence=merge_per_sequence,
-                group_from=group_from,
+            check_names = partial(
+                names_not_found,
+                ds,
+                scope,
                 source_format=source_format,
-                scope=None if scope.is_unset else scope,
-                parallel=parallel,
+                group_from=group_from,
+                selection=chosen.selections.get("", ""),
             )
+            try:
+                outcome = ds.convert_all_tracks(
+                    params=params_dict,
+                    overwrite=overwrite,
+                    merge_per_sequence=merge_per_sequence,
+                    group_from=group_from,
+                    source_format=source_format,
+                    scope=None if scope.is_unset else scope,
+                    parallel=parallel,
+                )
+            except ScopeRefused:
+                # A scope of names that no file holds selects nothing, and is
+                # reported as a run that converted nothing.
+                unfound = check_names()
+                if unfound is None:
+                    raise
+                outcome = ConversionOutcome(converted=0)
+            else:
+                unfound = check_names()
     except UnknownScopeNames as error:
         fail_classified(error, as_json=as_json)
     except ScopeRefused as refusal:
@@ -179,7 +201,11 @@ def convert_tracks_command(
         fail_classified(refusal, as_json=as_json, message=message)
     except Exception as exc:  # noqa: BLE001 - surface conversion errors cleanly
         fail(f"convert-tracks failed: {exc}")
-    status = "failed" if outcome.lost_everything else "ok" if outcome.ok else "partial"
+    if outcome.lost_everything or (unfound is not None and outcome.converted == 0):
+        status = "failed"
+    else:
+        status = "ok" if outcome.ok and unfound is None else "partial"
+    missing = {} if unfound is None else unfound.missing
     if as_json:
         # "ok" was emitted unconditionally, so a run in which every sequence
         # failed to convert exited 0 reporting success.
@@ -194,6 +220,10 @@ def convert_tracks_command(
                     failure_json(failure) for failure in outcome.failures
                 ],
                 "variants": list(outcome.variants),
+                "not_found": {
+                    kind: missing.get(kind, [])
+                    for kind in ("entries", "groups", "sequences")
+                },
             }
         )
     else:
@@ -202,10 +232,13 @@ def convert_tracks_command(
             f"{outcome.converted - outcome.current} written, "
             f"{outcome.current} current"
         )
-        if status == "ok":
+        if outcome.ok and status != "failed":
             typer.echo(f"{converted}.")
         else:
             typer.echo(f"{converted}; {outcome.failed} failed.", err=status == "failed")
-    if status == "failed":
-        # Losing every entry is the AllEntriesFailed rule: the exit status says so.
+    if unfound is not None:
+        typer.echo(str(unfound), err=True)
+    if status == "failed" or unfound is not None:
+        # Losing every entry is the AllEntriesFailed rule, and a name that was not
+        # found is a part of the command not done: the exit status says so.
         raise typer.Exit(code=1)

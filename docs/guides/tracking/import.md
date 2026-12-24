@@ -50,11 +50,22 @@ mosaic convert-tracks -m dataset.yaml --source-format sleap_analysis_h5 \
 The scope is read against the raw files, so it works on a dataset with no media and on
 one whose media covers only some of its entries. An entry, group or sequence that the
 dataset does not hold is refused and named before anything is converted, and `--json`
-reports the kind `not_found`. A name that a file holding several sequences may hold is
-accepted, and is not reported if the file turns out not to hold it. A scope whose names
-all exist and select no entry of the raw files is refused too. In a recipe, a step scope
-and the request's scope narrow a [`convert-tracks` step](#convert-as-a-recipe-step) the
-same way.
+reports the kind `not_found`. A scope whose names all exist and select no entry of the
+raw files is refused too. In a recipe, a step scope and the request's scope narrow a
+[`convert-tracks` step](#convert-as-a-recipe-step) the same way.
+
+A name that a file holding several sequences may hold is accepted until the file is read.
+If the file turns out not to hold it, the other entries are converted and kept, and the
+command exits 1. `mosaic convert-tracks` prints its report as usual and names what it did
+not find on standard error. Its `--json` report lists those names under `not_found`, and
+its `status` is `partial`, or `failed` when nothing converted.
+`mosaic run --kind convert-tracks` records the attempt as failed, and under `--json`
+reports the kind `not_found`. Run the command again with the name corrected, and the
+tables already written are current. A name that a file which could not be read may hold is
+not reported as missing. A conversion of one format does not read the files of another
+format. When such a file names no sequence, the message says that the name was not found
+by the conversion of that format, and names the file. A `convert-tracks` step of a recipe
+does not report such names.
 
 A run in which some entries fail reports `partial` and exits 0. A run in which every
 entry fails reports `failed` and exits 1; `converted` counts only the entries written

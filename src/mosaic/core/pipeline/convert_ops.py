@@ -38,6 +38,12 @@ every file or sequence fails raises ``AllEntriesFailed``. A label entry that has
 tracks in the variant its labels are placed on is an ``entry_error`` too, and
 raises ``AllEntriesFailed`` only when none was written or kept.
 
+**``mosaic run`` asks ``convert-tracks`` for the names it did not find.** A file
+that holds several sequences may hold a name that it turns out not to hold. Once
+the files are read, the attempt then fails as ``not_found``, after the tables it
+converted and their count are recorded. A pipeline step and a Python call do not
+ask (:func:`~mosaic.core._scope_names.names_checked_after_conversion`).
+
 **``convert-tracks`` converts its files at once** when the run has workers. A
 worker converts and writes one file or one merged sequence, and this process
 writes the index rows, so the tables and the index are those of one worker.
@@ -47,14 +53,16 @@ before it writes any label file.
 
 from __future__ import annotations
 
+from functools import partial
 from typing import TYPE_CHECKING, Annotated
 
 from pydantic import JsonValue, field_validator, model_validator
 
+from mosaic.core._scope_names import check_converted_names
 from mosaic.core.group_policy import GroupPolicy, group_policy
 from mosaic.core.params import Declared, Params, has_fields
 from mosaic.core.pipeline.job import JobContext
-from mosaic.core.pipeline.ops import Op, OpIdentity, register_op
+from mosaic.core.pipeline.ops import Op, OpIdentity, ScopeRefused, register_op
 from mosaic.core.pipeline.run import AllEntriesFailed
 
 if TYPE_CHECKING:
@@ -211,7 +219,8 @@ class ConvertTracksOp(Op[ConvertTracksParams]):
         identity = self.plan_identity(ds, params, scope)
         ctx.set_run_id(identity.run_id)
 
-        outcome = ds.convert_all_tracks(
+        convert = partial(
+            ds.convert_all_tracks,
             params=dict(params.params),
             overwrite=overwrite,
             merge_per_sequence=params.merge_per_sequence,
@@ -237,6 +246,19 @@ class ConvertTracksOp(Op[ConvertTracksParams]):
                 },
             ),
         )
+        check_names = partial(
+            check_converted_names,
+            ds,
+            source_format=params.source_format,
+            group_from=params.group_from,
+        )
+        try:
+            outcome = convert()
+        except ScopeRefused:
+            # A scope of names that no file holds selects nothing. They are
+            # reported as not found, where a caller asked for that.
+            check_names()
+            raise
         # No ``tracks_variant`` event: it records the variants an attempt read,
         # and a conversion reads raw files. The variant it wrote is its run id.
         # ``converted`` counts the entries written or found current, so
@@ -245,6 +267,7 @@ class ConvertTracksOp(Op[ConvertTracksParams]):
         # non-empty source is a cache hit. ``failed`` counts raw files and the failed
         # sequences of a file that holds several.
         ctx.entries_written(outcome.converted)
+        check_names(failed=outcome.failed)
         if (
             outcome.converted > 0
             and outcome.converted - outcome.current == 0

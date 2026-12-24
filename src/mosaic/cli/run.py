@@ -71,6 +71,7 @@ from mosaic.runlog import attempt_outcome, dropped_entry_fields, read_run
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
     from mosaic.cli._io import ResolvedChoices
+    from mosaic.core.entry import Entry
     from mosaic.core.pipeline.graph.subset import StepSubset
     from mosaic.runlog import DroppedEntry
 
@@ -324,6 +325,7 @@ def run_command(
             "'mosaic pipeline submit --labels-run-id KIND=VARIANT'."
         )
 
+    from mosaic.core._scope_names import names_checked_after_conversion
     from mosaic.core.pipeline._utils import new_execution_id
     from mosaic.core.pipeline.error_kind import ClassifiedError
     from mosaic.core.pipeline.ops import ScopeRefused
@@ -500,7 +502,17 @@ def run_command(
                 from mosaic.core.pipeline.ops import run_op
 
                 log(f"[mosaic] execution_id={exec_id} running {op_kind}")
-                with stdout_to_stderr(), parents_dropped_for_job(parents_dropped):
+                # A conversion reports the names its files turned out not to hold.
+                names = names_checked_after_conversion(
+                    scope,
+                    assumed=_dropped_entries(parents_dropped),
+                    selection=chosen.selections.get("", ""),
+                )
+                with (
+                    stdout_to_stderr(),
+                    parents_dropped_for_job(parents_dropped),
+                    names,
+                ):
                     run_id = run_op(
                         ds,
                         op_kind,
@@ -579,6 +591,11 @@ def run_command(
         render_kv(payload)
 
 
+def _dropped_entries(dropped: Sequence[DroppedEntry]) -> set[Entry]:
+    """The ``(group, sequence)`` of each entry that the parents' commits dropped."""
+    return {(item.entry[0], item.entry[1]) for item in dropped}
+
+
 def _refuse_unknown_scope(
     ds: Dataset,
     chosen: ResolvedChoices,
@@ -591,7 +608,8 @@ def _refuse_unknown_scope(
 
     An entry that a parent's commit dropped is reported as dropped instead. A
     ``convert-tracks`` run lists the entries of a file that names none only when
-    it reads it, so it does not refuse a name such a file may hold.
+    it reads it, so it does not refuse a name such a file may hold. It reports one
+    that the file turns out not to hold once it has read it.
     """
     from mosaic.core._scope_names import (
         conversion_run_files,
@@ -600,7 +618,7 @@ def _refuse_unknown_scope(
     )
 
     pending = []
-    assumed = {(item.entry[0], item.entry[1]) for item in parents_dropped}
+    assumed = _dropped_entries(parents_dropped)
     if kind == "convert-tracks":
         from mosaic.core.pipeline.convert_ops import ConvertTracksParams
 

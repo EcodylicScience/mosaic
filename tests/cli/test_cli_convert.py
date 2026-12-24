@@ -81,6 +81,7 @@ def test_convert_tracks_json_reports_variants(tmp_path: Path) -> None:
         "failed": 0,
         "failed_entries": [],
         "variants": [planned],
+        "not_found": {"entries": [], "groups": [], "sequences": []},
     }
 
 
@@ -400,17 +401,17 @@ def test_convert_tracks_takes_a_saved_selection(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "scope",
+    ("scope", "said"),
     [
-        # The files name no sequence, so either may hold the name.
-        ["--entries", "train:nope"],
-        ["--sequences", "nope"],
-        ["--groups", "test", "--sequences", "s1"],
+        # The files name no sequence, so either may hold the name until read.
+        (["--entries", "train:nope"], "not in the dataset: train:nope."),
+        (["--sequences", "nope"], "not in the dataset: nope."),
+        (["--groups", "test", "--sequences", "s1"], "names no entry"),
     ],
     ids=["entries", "sequences", "cross-product"],
 )
 def test_convert_tracks_refuses_a_selection_that_names_no_raw_row(
-    tmp_path: Path, scope: list[str]
+    tmp_path: Path, scope: list[str], said: str
 ) -> None:
     ds = _scoped_dataset(tmp_path)
 
@@ -419,7 +420,7 @@ def test_convert_tracks_refuses_a_selection_that_names_no_raw_row(
     )
 
     assert result.exit_code != 0
-    assert "names no entry" in result.stderr
+    assert said in result.stderr
     assert not (ds.get_root("tracks") / "index.csv").exists()
 
 

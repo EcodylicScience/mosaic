@@ -351,16 +351,17 @@ than that without asking the user.
   `entry` and `error`.
 - `mosaic convert-tracks` takes `--entries`, `--groups` and `--sequences` as `mosaic
   run` does, read against the raw files and not the media. A name that the dataset does
-  not hold is refused before anything is converted, as `not_found` under `--json`. The
-  exception is a name that a file holding several sequences may hold, which is accepted
-  and is not reported if the file turns out not to hold it. A scope that selects no raw
-  file is refused too. In a recipe, a `convert-tracks` step takes a step scope, and the
-  request's scope narrows it too: it converts the entries both select. A step that reads
-  its tracks must be narrowed to entries the conversion is. Scope a conversion of files
-  that hold several sequences (CalMS21) by `groups` or `entries`. A scope by `sequences`
-  alone, a blank group or `--group-from infile` reads every such file, so the step never
-  reads complete, a rerun stalls and a step that depends on its scope is refused until
-  `--allow-partial`.
+  not hold is refused before anything is converted, as `not_found` under `--json`. A name
+  that a file holding several sequences may hold is accepted until the file is read. If
+  the file does not hold it, the command converts the rest and exits 1: `convert-tracks
+  --json` lists the names under `not_found`, and `mosaic run` fails as `not_found`. A
+  scope that selects no raw file is refused too. In a recipe, a `convert-tracks` step
+  takes a step scope, and the request's scope narrows it too: it converts the entries
+  both select. A step that reads its tracks must be narrowed to entries the conversion
+  is. Scope a conversion of files that hold several sequences (CalMS21) by `groups` or
+  `entries`. A scope by `sequences` alone, a blank group or `--group-from infile` reads
+  every such file, so the step never reads complete, a rerun stalls and a step that
+  depends on its scope is refused until `--allow-partial`.
 - A conversion refuses a table that lies outside its entry's indexed media, as an entry
   error: a frame at or past the recorded frame count plus 2 frames for each clip (a
   division of a stored recording takes no margin and its table must be numbered from 0),

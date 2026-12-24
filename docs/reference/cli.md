@@ -767,8 +767,9 @@ Convert raw tracks into schema-valid parquet under tracks/.
 Converts every raw row, or with --entries, --groups or --sequences only the
 entries they name, read against the raw index. A name that the dataset does not
 hold is refused before anything is converted. A name that a file holding several
-sequences may hold is accepted, and is not reported if the file turns out not
-to hold it.
+sequences may hold is accepted until the file is read. If the file turns out not
+to hold it, the others are converted, the name is reported (under not_found with
+--json) and the command exits 1.
 
 **Usage**:
 
