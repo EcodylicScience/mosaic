@@ -402,12 +402,12 @@ def test_convert_tracks_takes_a_saved_selection(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "scope",
     [
+        # The files name no sequence, so either may hold the name.
         ["--entries", "train:nope"],
-        ["--groups", "nope"],
         ["--sequences", "nope"],
         ["--groups", "test", "--sequences", "s1"],
     ],
-    ids=["entries", "groups", "sequences", "cross-product"],
+    ids=["entries", "sequences", "cross-product"],
 )
 def test_convert_tracks_refuses_a_selection_that_names_no_raw_row(
     tmp_path: Path, scope: list[str]
@@ -435,7 +435,9 @@ def test_convert_tracks_json_reports_a_selection_of_no_raw_row_as_an_envelope(
             "-m",
             str(ds.manifest_path),
             "--groups",
-            "nope",
+            "test",
+            "--sequences",
+            "s1",
             "--json",
         ],
     )

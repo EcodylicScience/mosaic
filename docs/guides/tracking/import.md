@@ -48,9 +48,13 @@ mosaic convert-tracks -m dataset.yaml --source-format sleap_analysis_h5 \
 ```
 
 The scope is read against the raw files, so it works on a dataset with no media and on
-one whose media covers only some of its entries. A scope that names no entry of the raw
-files is refused. In a recipe, a step scope and the request's scope narrow a
-[`convert-tracks` step](#convert-as-a-recipe-step) the same way.
+one whose media covers only some of its entries. An entry, group or sequence that the
+dataset does not hold is refused and named before anything is converted, and `--json`
+reports the kind `not_found`. A name that a file holding several sequences may hold is
+accepted, and is not reported if the file turns out not to hold it. A scope whose names
+all exist and select no entry of the raw files is refused too. In a recipe, a step scope
+and the request's scope narrow a [`convert-tracks` step](#convert-as-a-recipe-step) the
+same way.
 
 A run in which some entries fail reports `partial` and exits 0. A run in which every
 entry fails reports `failed` and exits 1; `converted` counts only the entries written

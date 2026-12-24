@@ -106,8 +106,17 @@ def convert_tracks_command(
     """Convert raw tracks into schema-valid parquet under tracks/.
 
     Converts every raw row, or with --entries, --groups or --sequences only the
-    entries they name, read against the raw index.
+    entries they name, read against the raw index. A name that the dataset does not
+    hold is refused before anything is converted. A name that a file holding several
+    sequences may hold is accepted, and is not reported if the file turns out not
+    to hold it.
     """
+    from mosaic.core._scope_names import (
+        UnknownScopeNames,
+        conversion_run_files,
+        corrected_entries,
+        refuse_unknown_names,
+    )
     from mosaic.core.pipeline.convert_ops import ConvertTracksOp
     from mosaic.core.pipeline.ops import ScopeRefused
 
@@ -119,7 +128,8 @@ def convert_tracks_command(
     )
     ds = load_dataset(manifest)
     scope_choice = command_line_scope(entries, groups, sequences, None)
-    scope = resolve_choices(ds, scope_choice, None, as_json=as_json).scope
+    chosen = resolve_choices(ds, scope_choice, None, as_json=as_json)
+    scope = chosen.scope
     params_value = load_json_arg(params)
     params_dict: dict[str, object] | None = None
     if params_value is not None:
@@ -134,6 +144,25 @@ def convert_tracks_command(
         params_dict = {**(params_dict or {}), "strict_schema": True}
     try:
         with stdout_to_stderr():
+            pending = (
+                None
+                if scope.is_unset
+                else conversion_run_files(ds, source_format, group_from)
+            )
+            if pending is not None:
+                try:
+                    refuse_unknown_names(
+                        ds,
+                        scope,
+                        pending=pending,
+                        assumed=corrected_entries(ds, source_format),
+                        selection=chosen.selections.get("", ""),
+                    )
+                except UnknownScopeNames as error:
+                    # Names that all exist and select no raw row are left to the
+                    # conversion, which refuses that scope itself.
+                    if error.missing:
+                        raise
             outcome = ds.convert_all_tracks(
                 params=params_dict,
                 overwrite=overwrite,
@@ -143,6 +172,8 @@ def convert_tracks_command(
                 scope=None if scope.is_unset else scope,
                 parallel=parallel,
             )
+    except UnknownScopeNames as error:
+        fail_classified(error, as_json=as_json)
     except ScopeRefused as refusal:
         message = with_command_line_scope(str(refusal), _SCOPE_FLAGS_REMEDY)
         fail_classified(refusal, as_json=as_json, message=message)

@@ -593,17 +593,31 @@ def _refuse_unknown_scope(
     ``convert-tracks`` run lists the entries of a file that names none only when
     it reads it, so it does not refuse a name such a file may hold.
     """
-    from mosaic.core._scope_names import conversion_run_files, refuse_unknown_names
+    from mosaic.core._scope_names import (
+        conversion_run_files,
+        corrected_entries,
+        refuse_unknown_names,
+    )
 
-    pending = conversion_run_files(ds, params or {}) if kind == "convert-tracks" else []
-    if pending is None:
-        return
-    dropped = [(item.entry[0], item.entry[1]) for item in parents_dropped]
+    pending = []
+    assumed = {(item.entry[0], item.entry[1]) for item in parents_dropped}
+    if kind == "convert-tracks":
+        from mosaic.core.pipeline.convert_ops import ConvertTracksParams
+
+        try:
+            built = ConvertTracksParams.model_validate(params or {})
+        except ValueError:
+            # The run reports params that do not build.
+            return
+        pending = conversion_run_files(ds, built.source_format, built.group_from)
+        if pending is None:
+            return
+        assumed |= corrected_entries(ds, built.source_format)
     refuse_unknown_names(
         ds,
         chosen.scope,
         pending=pending,
-        assumed=dropped,
+        assumed=assumed,
         selection=chosen.selections.get("", ""),
     )
 

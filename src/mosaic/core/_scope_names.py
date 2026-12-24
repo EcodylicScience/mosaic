@@ -9,6 +9,8 @@ writes it, as it writes a nameless entry that media resolution names by a file
 stem. A file that names no
 sequence lists its entries only when it is converted, so a command whose own
 conversion can still read such a file does not refuse a name the file may hold.
+A promoted correction is converted too, so a conversion command also holds the
+entries its corrections name (:func:`corrected_entries`).
 
 Python callers of :class:`~mosaic.core.scope.Scope` are not checked.
 """
@@ -19,6 +21,7 @@ from collections.abc import Collection, Sequence
 from typing import TYPE_CHECKING, ClassVar, Final
 
 from mosaic.core.entry import Entry, entry_token
+from mosaic.core.group_policy import group_policy
 from mosaic.core.pipeline.error_kind import ClassifiedError, ErrorKind
 from mosaic.core.scope import Scope
 
@@ -31,6 +34,7 @@ if TYPE_CHECKING:
 __all__ = [
     "UnknownScopeNames",
     "conversion_run_files",
+    "corrected_entries",
     "not_in_dataset_message",
     "pending_conversion_files",
     "refuse_unknown_names",
@@ -150,31 +154,85 @@ def pending_conversion_files(ds: Dataset, recipe: Recipe) -> list[UnnamedFiles] 
     return found
 
 
+def _unnamed_formats(ds: Dataset) -> list[str]:
+    """The formats of the raw rows of a dataset that holds a file naming no sequence."""
+    if not ds.unnamed_raw_track_files():
+        return []
+    # Imported here: they load pandas, which the contract's imports must not.
+    from mosaic.core.helpers import text_cell
+    from mosaic.core.pipeline.tracks_raw_index import load_tracks_raw_index_frame
+
+    rows = load_tracks_raw_index_frame(ds.get_root("tracks_raw") / "index.csv")
+    return sorted({text_cell(cell) for cell in rows["src_format"]})
+
+
 def conversion_run_files(
-    ds: Dataset, params: dict[str, object]
+    ds: Dataset, source_format: str | None, group_from: str | None
 ) -> list[UnnamedFiles] | None:
-    """Return the files naming no sequence that a ``convert-tracks`` run reads.
+    """Return the files naming no sequence that a tracks conversion reads.
 
     A run reads every file its scope can select, converted before or not.
-    ``None`` when *params* do not build, which the run reports.
+
+    Args:
+        ds: The dataset. Read only.
+        source_format: The one format the run converts, or ``None`` for every
+            format of the raw index.
+        group_from: The run's group policy, ``None`` for the default.
+
+    Returns:
+        The files by format, or ``None`` when *group_from* names no policy,
+        which the run reports.
     """
-    from mosaic.core.pipeline.convert_ops import ConvertTracksParams
     from mosaic.core.pipeline.graph.conversion_remainder import UnnamedFiles
 
     try:
-        built = ConvertTracksParams.model_validate(params)
+        _ = group_policy(group_from)
     except ValueError:
         return None
-    sources = ds.track_conversion_sources(built.source_format)
-    return [
-        UnnamedFiles(
-            source_format=built.source_format,
-            group_from=built.group_from,
-            groups={
-                ("", str(file)): sources.file_groups[file] for file in sources.files
-            },
+    formats = _unnamed_formats(ds) if source_format is None else [source_format]
+    found: list[UnnamedFiles] = []
+    for name in formats:
+        sources = ds.track_conversion_sources(name)
+        found.append(
+            UnnamedFiles(
+                source_format=name,
+                group_from=group_from,
+                groups={
+                    ("", str(file)): sources.file_groups[file] for file in sources.files
+                },
+            )
         )
-    ]
+    return found
+
+
+def corrected_entries(ds: Dataset, source_format: str | None) -> set[Entry]:
+    """Return the entries that the promoted corrections of the raw index name.
+
+    A tracks conversion converts them, while
+    :meth:`~mosaic.core.dataset.Dataset.nameable_entries` leaves them out.
+
+    Args:
+        ds: The dataset. Read only.
+        source_format: The one format the run converts, or ``None`` for every
+            format of the raw index.
+    """
+    if not ds.has_root("tracks_raw"):
+        return set()
+    index = ds.get_root("tracks_raw") / "index.csv"
+    if not index.exists():
+        return set()
+    # Imported here: they load pandas, which the contract's imports must not.
+    from mosaic.core.dataset import raw_row_cells
+    from mosaic.core.helpers import text_cell
+    from mosaic.core.pipeline.promotion import correction_revision
+    from mosaic.core.pipeline.tracks_raw_index import load_tracks_raw_index_frame
+
+    return {
+        raw_row_cells(row)
+        for _, row in load_tracks_raw_index_frame(index).iterrows()
+        if correction_revision(str(row["abs_path"]))
+        and (source_format is None or text_cell(row["src_format"]) == source_format)
+    }
 
 
 def _linked_entries(ds: Dataset) -> set[Entry]:

@@ -8,6 +8,24 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: `mosaic convert-tracks` refuses a name that the dataset lacks
+
+No run id, recipe hash, op version, feature version, entry name, index column or golden
+line moves.
+
+- Changed: `mosaic convert-tracks` refuses an entry, group or sequence that the dataset
+  does not hold, given by `--entries`, `--groups`, `--sequences` or a saved selection. It
+  exits 1 before anything is converted or recorded, names up to five, and reports the kind
+  `not_found` under `--json`, as `mosaic run --kind convert-tracks` does. Before, it
+  converted the other entries and exited 0, so a command that passed with a misspelled or
+  departed entry now fails. Entries that the raw index lists are held, those that only a
+  promoted correction names included, and a name that a file holding several sequences
+  may hold under `--group-from` and `--source-format` is accepted. Such a name is not
+  reported if the file turns out not to hold it. A scope whose names all exist and select
+  no raw row is refused as before. `mosaic run --kind convert-tracks` now accepts an entry
+  that only a promoted correction names, which it refused. An unscoped command and
+  `Dataset.convert_all_tracks` do not change.
+
 ## Unreleased: a tracks table is read through a reference to it
 
 No run id, recipe hash, op version, feature version, entry name, index column or golden
