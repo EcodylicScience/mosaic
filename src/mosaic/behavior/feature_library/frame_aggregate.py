@@ -171,6 +171,8 @@ class FrameAggregate:
     class Params(PairAggregateParams):
         """The shared parameters, with every aggregation but ``duration`` and ``share``."""
 
+        focus_parameters: ClassVar[tuple[str, ...]] = ("columns", "aggs", "filter_expr")
+
         @model_validator(mode="after")
         def _refuse_the_aggregations_of_seconds(self) -> Self:
             """Refuse ``duration`` and ``share``, which a frame's rows do not give.

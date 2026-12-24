@@ -129,6 +129,12 @@ class HeadingFeature:
         pass
 
     class Params(Params):
+        focus_parameters: ClassVar[tuple[str, ...]] = (
+            "front_idx",
+            "rear_idx",
+            "method",
+        )
+
         method: Annotated[
             HeadingMethod,
             Declared(_METHOD_DESCRIPTION, descriptive_name="Heading method"),

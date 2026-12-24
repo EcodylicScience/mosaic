@@ -210,6 +210,8 @@ class ScaleToCm:
         pass
 
     class Params(Params):
+        focus_parameters: ClassVar[tuple[str, ...]] = ("cm_per_pixel",)
+
         cm_per_pixel: Annotated[
             float | None,
             Declared(

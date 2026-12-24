@@ -198,6 +198,8 @@ class IndividualWavelet:
         pass
 
     class Params(WaveletParams):
+        focus_parameters: ClassVar[tuple[str, ...]] = ("f_min", "f_max", "n_freq")
+
         series: Annotated[
             Literal["entry", "recording"],
             Declared(_SERIES_DESCRIPTION, descriptive_name="Span of each series"),

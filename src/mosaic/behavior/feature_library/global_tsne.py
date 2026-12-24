@@ -340,6 +340,8 @@ class GlobalTSNE:
     class Params(GlobalModelParams[TSNEModelArtifact]):
         """Global t-SNE parameters."""
 
+        focus_parameters: ClassVar[tuple[str, ...]] = ("perplexity",)
+
         model: Annotated[
             TSNEModelArtifact | None,
             Declared(_MODEL_DESCRIPTION, descriptive_name="Trained model to use"),

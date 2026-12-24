@@ -378,6 +378,12 @@ class CollectiveMotionMetrics:
     class Params(Params):
         """Collective-motion-metrics parameters."""
 
+        focus_parameters: ClassVar[tuple[str, ...]] = (
+            "heading_source",
+            "min_individuals",
+            "subgroup_col",
+        )
+
         heading_source: Annotated[
             HeadingSource,
             Declared(_HEADING_SOURCE_DESCRIPTION, descriptive_name="Source of heading"),

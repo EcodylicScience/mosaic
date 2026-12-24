@@ -244,6 +244,8 @@ class GlobalKMeansClustering:
     class Params(GlobalModelParams[KMeansModelArtifact]):
         """Global K-means clustering parameters."""
 
+        focus_parameters: ClassVar[tuple[str, ...]] = ("k",)
+
         templates: Annotated[
             TemplatesRef | None,
             Declared(_TEMPLATES_DESCRIPTION, descriptive_name="Templates to fit on"),

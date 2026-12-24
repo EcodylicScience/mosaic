@@ -783,7 +783,15 @@ No run id, recipe hash, entry name, index column or golden line moves.
   steps and operations, and on the fields of the models that a parameter holds. Most
   fields inside the plan that `retire-recipes` takes in `retirement` have none.
 - Added: `Params.focus_parameters` lists the fields that a person sets first, published
-  as `x-mosaic-focus-parameters`. A focus list is not yet set on any feature.
+  as `x-mosaic-focus-parameters`.
+- Added: 24 features set a focus list: `arhmm`, `body-length`,
+  `collective-motion-metrics`, `evaluate-labels`, `extract-labeled-templates`,
+  `extract-templates`, `frame-aggregate`, `global-kmeans`, `global-tsne`, `heading`,
+  `individual-aggregate`, `individual-wavelet`, `keypoint-kinematics`,
+  `label-statistics`, `pair-egocentric`, `pair-posedistance-pca`, `pose-egocentric`,
+  `roi-occupancy`, `scale-to-cm`, `sequence-aggregate`, `speed-angvel`,
+  `temporal-stack`, `trajectory-smooth` and `xgboost`. No other built-in step or
+  converter sets one.
 - Changed: a feature definition that records a label is written at sidecar format
   version 4, which an older toolkit refuses to read. A definition without one is written
   as before. The loader leaves the label out when it compares a loaded class with its

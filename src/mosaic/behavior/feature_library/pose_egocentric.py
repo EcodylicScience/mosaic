@@ -432,6 +432,8 @@ class PoseEgocentric:
     class Params(Params):
         """Pose-egocentric parameters."""
 
+        focus_parameters: ClassVar[tuple[str, ...]] = ("origin", "heading", "keypoints")
+
         origin: Annotated[
             list[KeypointRef],
             Field(min_length=1),

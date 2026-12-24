@@ -328,6 +328,13 @@ class XgboostFeature(FitReporting):
         _require: ClassVar[InputRequire] = "nonempty"
 
     class Params(GlobalModelParams[XgboostModelArtifact, LabeledTemplatesRef]):
+        focus_parameters: ClassVar[tuple[str, ...]] = (
+            "class_weight",
+            "cv_folds",
+            "n_estimators",
+            "max_depth",
+        )
+
         templates: Annotated[
             LabeledTemplatesRef | None,
             Declared(_TEMPLATES_DESCRIPTION, descriptive_name="Templates to fit on"),

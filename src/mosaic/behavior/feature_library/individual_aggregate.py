@@ -165,6 +165,8 @@ class IndividualAggregate:
         pass
 
     class Params(AggregateParams):
+        focus_parameters: ClassVar[tuple[str, ...]] = ("columns", "aggs", "bin_s")
+
         pass
 
     def __init__(

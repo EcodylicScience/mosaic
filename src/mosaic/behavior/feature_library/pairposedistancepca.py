@@ -263,6 +263,8 @@ class PairPoseDistancePCA:
         pass
 
     class Params(Params):
+        focus_parameters: ClassVar[tuple[str, ...]] = ("pose", "n_components")
+
         interpolation: Annotated[
             InterpolationConfig,
             Declared(

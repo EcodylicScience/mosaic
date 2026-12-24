@@ -1781,6 +1781,57 @@ def test_compaction_keeps_the_focus_list() -> None:
     assert compact[FOCUS_KEY] == ["b", "a"]
 
 
+CORE_FOCUS_LISTS: dict[str, list[str]] = {
+    "trajectory-smooth": ["speed_threshold", "savgol_window", "interpolate_pose"],
+    "scale-to-cm": ["cm_per_pixel"],
+    "speed-angvel": ["smooth_window", "max_step_s"],
+    "heading": ["front_idx", "rear_idx", "method"],
+    "body-length": ["keypoints", "statistic"],
+    "roi-occupancy": ["rois", "boundary"],
+    "collective-motion-metrics": [
+        "heading_source",
+        "min_individuals",
+        "subgroup_col",
+    ],
+    "individual-aggregate": ["columns", "aggs", "bin_s"],
+    "sequence-aggregate": ["columns", "aggs", "bin_s", "subgroup_col"],
+    "frame-aggregate": ["columns", "aggs", "filter_expr"],
+    "label-statistics": ["labels", "min_bout_frames", "ignore"],
+    "arhmm": ["n_states", "n_lags", "sticky_weight"],
+    "global-kmeans": ["k"],
+    "xgboost": ["class_weight", "cv_folds", "n_estimators", "max_depth"],
+    "pose-egocentric": ["origin", "heading", "keypoints"],
+    "keypoint-kinematics": ["keypoints", "heading", "window"],
+    "pair-egocentric": ["pose", "neck_idx", "tail_base_idx"],
+    "pair-posedistance-pca": ["pose", "n_components"],
+    "individual-wavelet": ["f_min", "f_max", "n_freq"],
+    "temporal-stack": ["half", "skip", "sigma_stack", "win_sec"],
+    "extract-templates": ["n_templates", "strategy"],
+    "global-tsne": ["perplexity"],
+    "extract-labeled-templates": ["labels", "n_per_class", "test_fraction"],
+    "evaluate-labels": ["labels", "mode", "perspective"],
+}
+"""The focus list of each feature that has one, by feature name, in order."""
+
+
+def test_the_core_features_alone_publish_a_focus_list() -> None:
+    """Every other shipped ``Params`` model publishes none."""
+    models_of_features: dict[str, str] = {}
+    for feature in FEATURES.values():
+        model: object = getattr(feature, "Params", None)
+        if isinstance(model, type):
+            models_of_features[feature.name] = model.__qualname__
+    published = {
+        model.__qualname__: schema[FOCUS_KEY]
+        for model in PARAMS_MODELS.values()
+        if FOCUS_KEY in (schema := model.model_json_schema())
+    }
+
+    assert published == {
+        models_of_features[name]: focus for name, focus in CORE_FOCUS_LISTS.items()
+    }
+
+
 def test_the_sample_model_stays_out_of_the_walk() -> None:
     """A ``Params`` subclass declared by a test is a fixture, not a shipped model.
 

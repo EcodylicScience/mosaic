@@ -65,6 +65,8 @@ Version `0.2` &middot; `mosaic.behavior.feature_library.body_length.BodyLength` 
 
 Body length of each individual, per frame and as a pooled statistic.
 
+Focus parameters: `keypoints`, `statistic`.
+
 | Parameter | Name | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- | --- |
 | `source` | Source of body length | `"keypoints"` \| `"column"` | `"keypoints"` |  | Where the length comes from. keypoints sums the distances between consecutive keypoints of the chain that keypoints names, a polyline that follows a bent body. column reads a per-row length a tracker already measured, from the column that column names. |
@@ -120,6 +122,8 @@ Version `0.2` &middot; `mosaic.behavior.feature_library.heading.HeadingFeature` 
 
 Per-frame body heading derived from pose keypoints.
 
+Focus parameters: `front_idx`, `rear_idx`, `method`.
+
 | Parameter | Name | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- | --- |
 | `method` | Heading method | `"two_point"` \| `"pca"` | `"two_point"` |  | Which method derives the heading, which is written in radians about the +x axis. Where y increases downward, as in image coordinates, a positive angle turns clockwise on screen. two_point points from rear_idx toward front_idx, a determined direction. pca takes the first principal component of every keypoint, an axis whose sign is arbitrary. |
@@ -172,6 +176,8 @@ Version `0.3` &middot; `mosaic.behavior.feature_library.individual_wavelet.Indiv
 
 CWT spectrograms of numeric columns of each individual. The columns are those ``cols`` names, else the ``pc_prefix`` columns, else every numeric feature column. A pair model reads them through a join to its pair rows.
 
+Focus parameters: `f_min`, `f_max`, `n_freq`.
+
 | Parameter | Name | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- | --- |
 | `f_min` | Minimum frequency | `number` | `0.2` | > `0` | Minimum frequency of the CWT frequency band. [Hz] |
@@ -191,6 +197,8 @@ CWT spectrograms of numeric columns of each individual. The columns are those ``
 Version `0.3` &middot; `mosaic.behavior.feature_library.keypoint_kinematics.KeypointKinematics` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 Per-keypoint smoothed speed and acceleration, and inter-keypoint distances.
+
+Focus parameters: `keypoints`, `heading`, `window`.
 
 | Parameter | Name | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- | --- |
@@ -381,6 +389,8 @@ Version `0.3` &middot; `mosaic.behavior.feature_library.pair_egocentric.PairEgoc
 
 Egocentric and kinematic features of every pair, from pose keypoints.
 
+Focus parameters: `pose`, `neck_idx`, `tail_base_idx`.
+
 | Parameter | Name | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- | --- |
 | `interpolation` | Gap interpolation settings | `InterpolationConfig` | _constructed_ |  | Interpolation settings for missing pose data. |
@@ -474,6 +484,8 @@ Each partner keypoint's position and velocity in the focal's body frame.
 Version `0.4` &middot; `mosaic.behavior.feature_library.pairposedistancepca.PairPoseDistancePCA` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 Principal components of the pose distances between every pair, per frame.
+
+Focus parameters: `pose`, `n_components`.
 
 | Parameter | Name | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- | --- |
@@ -592,6 +604,8 @@ Version `0.2` &middot; `mosaic.behavior.feature_library.pose_egocentric.PoseEgoc
 
 Per-frame keypoints in each individual's own body frame.
 
+Focus parameters: `origin`, `heading`, `keypoints`.
+
 | Parameter | Name | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- | --- |
 | `origin` | Origin keypoints | list of (`integer` \| `string`) | _required_ | min items `1` | The keypoints whose mean is the body frame's origin, by index or by name, such as both hips. Every one must be present on a row for the origin to be defined there: a mean of whichever happen to be detected moves the origin from row to row, and that movement would read as a change of posture. |
@@ -608,6 +622,8 @@ Per-frame keypoints in each individual's own body frame.
 Version `0.1` &middot; `mosaic.behavior.feature_library.roi_occupancy.RoiOccupancy` &middot; Track spaces `image_px`
 
 Per-frame membership of each region of interest, and the distance to it.
+
+Focus parameters: `rois`, `boundary`.
 
 | Parameter | Name | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- | --- |
@@ -698,6 +714,8 @@ Version `0.3` &middot; `mosaic.behavior.feature_library.scale_to_cm.ScaleToCm` &
 
 Convert every length-bearing column into centimeters.
 
+Focus parameters: `cm_per_pixel`.
+
 | Parameter | Name | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- | --- |
 | `cm_per_pixel` | Spatial scale | `number` \| `None` | `null` |  | Override the dataset's recorded scale. A value that is not positive raises when the feature runs. Unset, the scale is read from the media index for the sequence being processed. [cm/px] |
@@ -750,6 +768,8 @@ Version `0.3` &middot; `mosaic.behavior.feature_library.speed_angvel.SpeedAngvel
 
 Speed; angular velocity only with an ANGLE column (add one with derive-columns).
 
+Focus parameters: `smooth_window`, `max_step_s`.
+
 | Parameter | Name | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- | --- |
 | `step_size` | Row lag for multi-step speed | `integer` \| `None` | `null` |  | The additional row step for speed_step and angvel_step, computed beside the one-row difference. Unset, neither column is emitted. angvel_step also needs an ANGLE column in the input. The step is a row lag and its speed divides by the seconds the lag spans, so on a table with uneven time steps the lag spans uneven time and the run warns. [frames] |
@@ -762,6 +782,8 @@ Speed; angular velocity only with an ANGLE column (add one with derive-columns).
 Version `0.8` &middot; `mosaic.behavior.feature_library.temporal_stacking.TemporalStackingFeature` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 Build temporal context windows over the series of each individual or pair.
+
+Focus parameters: `half`, `skip`, `sigma_stack`, `win_sec`.
 
 | Parameter | Name | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- | --- |
@@ -822,6 +844,8 @@ Version `0.4` &middot; `mosaic.behavior.feature_library.trajectory_smooth.Trajec
 
 Per-sequence feature that smooths and interpolates trajectory positions.
 
+Focus parameters: `speed_threshold`, `savgol_window`, `interpolate_pose`.
+
 | Parameter | Name | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- | --- |
 | `speed_threshold` | Maximum plausible speed | `number` \| `None` | `null` |  | Unset, no frame is flagged bad. Set, a frame is flagged when its displacement from the previous row exceeds this speed times the seconds between the two rows, read from the time column, so a long gap allows a long move. In the unit of the X and Y position columns per second. Only the X, Y position is tested, so a keypoint that jumps alone is not flagged. [units/s] |
@@ -866,6 +890,8 @@ Version `0.3` &middot; `mosaic.behavior.feature_library.collective_motion_metric
 
 Per-frame group-level collective-motion metrics (Tunstrom et al. 2013).
 
+Focus parameters: `heading_source`, `min_individuals`, `subgroup_col`.
+
 | Parameter | Name | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- | --- |
 | `heading_source` | Source of heading | `"auto"` \| `"orientation"` \| `"velocity"` | `"auto"` |  | Where each unit heading comes from. auto uses the ANGLE column when it has at least one finite value, falling back to the direction of travel otherwise -- what simulation output with no body orientation needs. orientation raises when no usable ANGLE column is present. velocity always uses the direction of travel. |
@@ -885,6 +911,8 @@ Per-frame group-level collective-motion metrics (Tunstrom et al. 2013).
 Version `0.3` &middot; `mosaic.behavior.feature_library.evaluate_labels.EvaluateLabels` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 Score a run's predictions or clusters against ground-truth labels.
+
+Focus parameters: `labels`, `mode`, `perspective`.
 
 | Parameter | Name | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- | --- |
@@ -1005,6 +1033,8 @@ Version `0.4` &middot; `mosaic.behavior.feature_library.frame_aggregate.FrameAgg
 
 Per-sequence feature reducing multi-id data to one row per frame.
 
+Focus parameters: `columns`, `aggs`, `filter_expr`.
+
 | Parameter | Name | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- | --- |
 | `columns` | Columns to use | list of `string` | _required_ | min items `1` | The names of the columns to aggregate. Each column is reduced by each aggregation in aggs, and the result column is named column followed by agg, joined with an underscore. The share aggregation writes one column per value instead, named `<column>_share_<value>`. |
@@ -1039,6 +1069,8 @@ Version `0.4` &middot; `mosaic.behavior.feature_library.individual_aggregate.Ind
 
 Per-sequence feature reducing the rows of each individual to one row.
 
+Focus parameters: `columns`, `aggs`, `bin_s`.
+
 | Parameter | Name | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- | --- |
 | `columns` | Columns to use | list of `string` | _required_ | min items `1` | The names of the columns to aggregate. Each column is reduced by each aggregation in aggs, and the result column is named column followed by agg, joined with an underscore. The share aggregation writes one column per value instead, named `<column>_share_<value>`. |
@@ -1071,6 +1103,8 @@ Per-sequence feature reducing the rows of each individual to one row.
 Version `0.2` &middot; `mosaic.behavior.feature_library.label_statistics.LabelStatistics` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 Per-series behavioural statistics of a label sequence: a fingerprint.
+
+Focus parameters: `labels`, `min_bout_frames`, `ignore`.
 
 | Parameter | Name | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- | --- |
@@ -1168,6 +1202,8 @@ Version `0.5` &middot; `mosaic.behavior.feature_library.sequence_aggregate.Seque
 
 Per-sequence feature reducing the rows of an entry to one row per group.
 
+Focus parameters: `columns`, `aggs`, `bin_s`, `subgroup_col`.
+
 | Parameter | Name | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- | --- |
 | `columns` | Columns to use | list of `string` | _required_ | min items `1` | The names of the columns to aggregate. Each column is reduced by each aggregation in aggs, and the result column is named column followed by agg, joined with an underscore. The share aggregation writes one column per value instead, named `<column>_share_<value>`. |
@@ -1239,6 +1275,8 @@ Summarize, per entry, the frames where animals are present and the gaps.
 Version `0.5` &middot; `mosaic.behavior.feature_library.arhmm.ArHmmFeature` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 AR-HMM behavioral syllable discovery as a pipeline feature.
+
+Focus parameters: `n_states`, `n_lags`, `sticky_weight`.
 
 | Parameter | Name | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- | --- |
@@ -1316,6 +1354,8 @@ Version `0.9` &middot; `mosaic.behavior.feature_library.extract_labeled_template
 
 Extract labeled, split-annotated templates, writing only the sampled rows.
 
+Focus parameters: `labels`, `n_per_class`, `test_fraction`.
+
 | Parameter | Name | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- | --- |
 | `labels` | Labels to use | `GroundTruthLabelsSource` | _required_ |  | Reference to the per-frame ground-truth labels used to assign a class to every template, resolved from labels/<kind>/index.csv. |
@@ -1359,6 +1399,8 @@ Extract labeled, split-annotated templates, writing only the sampled rows.
 Version `0.5` &middot; `mosaic.behavior.feature_library.extract_templates.ExtractTemplates` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 Subsample per-sequence data into a template matrix, writing only the sampled rows.
+
+Focus parameters: `n_templates`, `strategy`.
 
 | Parameter | Name | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- | --- |
@@ -1669,6 +1711,8 @@ Version `0.5` &middot; `mosaic.behavior.feature_library.global_kmeans.GlobalKMea
 
 Global K-Means clustering on templates loaded via load_state. Per-sequence cluster assignment is done in apply(). It is a clustering stage of a behavioral map that follows the approach of Berman et al. (2014), MotionMapper, with k-means in place of a watershed segmentation of a density estimate.
 
+Focus parameters: `k`.
+
 | Parameter | Name | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- | --- |
 | `templates` | Templates to fit on | `TemplatesRef` \| `None` | `null` |  | The templates artifact to fit the k-means model on. Mutually exclusive with model. |
@@ -1796,6 +1840,8 @@ Fit a StandardScaler on templates and scale per-sequence data.
 Version `0.6` &middot; `mosaic.behavior.feature_library.global_tsne.GlobalTSNE` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 Fit an openTSNE embedding on templates and map per-sequence data.
+
+Focus parameters: `perplexity`.
 
 | Parameter | Name | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- | --- |
@@ -2521,6 +2567,8 @@ Fits VAME to keypoint tracks, and embeds each frame in its latent space.
 Version `0.6` &middot; `mosaic.behavior.feature_library.xgboost_feature.XgboostFeature` &middot; Track spaces `body_lengths`, `image_px`, `plane_cm`, `world_m`
 
 XGBoost behavior classifier as a pipeline feature.
+
+Focus parameters: `class_weight`, `cv_folds`, `n_estimators`, `max_depth`.
 
 | Parameter | Name | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- | --- |

@@ -213,6 +213,12 @@ class PairEgocentricFeatures:
         pass
 
     class Params(Params):
+        focus_parameters: ClassVar[tuple[str, ...]] = (
+            "pose",
+            "neck_idx",
+            "tail_base_idx",
+        )
+
         interpolation: Annotated[
             InterpolationConfig,
             Declared(

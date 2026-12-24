@@ -283,6 +283,13 @@ class TemporalStackingFeature:
         pass
 
     class Params(Params):
+        focus_parameters: ClassVar[tuple[str, ...]] = (
+            "half",
+            "skip",
+            "sigma_stack",
+            "win_sec",
+        )
+
         half: Annotated[
             int,
             Declared(

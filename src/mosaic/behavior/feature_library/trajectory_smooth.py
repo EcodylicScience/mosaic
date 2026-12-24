@@ -363,6 +363,12 @@ class TrajectorySmooth:
         pass
 
     class Params(Params):
+        focus_parameters: ClassVar[tuple[str, ...]] = (
+            "speed_threshold",
+            "savgol_window",
+            "interpolate_pose",
+        )
+
         speed_threshold: Annotated[
             float | None,
             Declared(

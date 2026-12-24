@@ -441,6 +441,12 @@ class ArHmmFeature:
         _require: ClassVar[InputRequire] = "nonempty"
 
     class Params(Params):
+        focus_parameters: ClassVar[tuple[str, ...]] = (
+            "n_states",
+            "n_lags",
+            "sticky_weight",
+        )
+
         model: Annotated[
             ArHmmModelArtifact | None,
             Declared(_MODEL_DESCRIPTION, descriptive_name="Trained model to use"),

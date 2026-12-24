@@ -168,6 +168,13 @@ class SequenceAggregate:
     pair_rule_column: ClassVar[str] = "columns"
 
     class Params(PairAggregateParams):
+        focus_parameters: ClassVar[tuple[str, ...]] = (
+            "columns",
+            "aggs",
+            "bin_s",
+            "subgroup_col",
+        )
+
         pass
 
     def __init__(

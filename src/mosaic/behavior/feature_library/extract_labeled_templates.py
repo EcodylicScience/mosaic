@@ -331,6 +331,12 @@ class ExtractLabeledTemplates:
         _require: ClassVar[InputRequire] = "nonempty"
 
     class Params(Params):
+        focus_parameters: ClassVar[tuple[str, ...]] = (
+            "labels",
+            "n_per_class",
+            "test_fraction",
+        )
+
         labels: Annotated[
             GroundTruthLabelsSource,
             Declared(_LABELS_DESCRIPTION, descriptive_name="Labels to use"),

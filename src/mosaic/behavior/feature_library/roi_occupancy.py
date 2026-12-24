@@ -257,6 +257,8 @@ class RoiOccupancy:
         pass
 
     class Params(Params):
+        focus_parameters: ClassVar[tuple[str, ...]] = ("rois", "boundary")
+
         rois: Annotated[
             list[RoiName | Roi],
             Declared(_ROIS_DESCRIPTION, descriptive_name="Regions of interest"),

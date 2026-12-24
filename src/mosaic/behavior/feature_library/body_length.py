@@ -187,6 +187,8 @@ class BodyLength:
         pass
 
     class Params(Params):
+        focus_parameters: ClassVar[tuple[str, ...]] = ("keypoints", "statistic")
+
         source: Annotated[
             Literal["keypoints", "column"],
             Declared(_SOURCE_DESCRIPTION, descriptive_name="Source of body length"),

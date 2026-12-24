@@ -229,6 +229,8 @@ class KeypointKinematics:
     class Params(Params):
         """Keypoint-kinematics parameters."""
 
+        focus_parameters: ClassVar[tuple[str, ...]] = ("keypoints", "heading", "window")
+
         keypoint_names: Annotated[
             list[str] | None,
             Declared(

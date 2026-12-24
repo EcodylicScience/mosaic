@@ -419,6 +419,8 @@ class EvaluateLabels:
         pass
 
     class Params(Params):
+        focus_parameters: ClassVar[tuple[str, ...]] = ("labels", "mode", "perspective")
+
         labels: Annotated[
             GroundTruthLabelsSource,
             Declared(_LABELS_DESCRIPTION, descriptive_name="Labels to use"),
