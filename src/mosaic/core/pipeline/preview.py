@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import difflib
 import math
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from typing import TYPE_CHECKING, ClassVar, Final, Literal, cast
@@ -37,6 +37,7 @@ from zipfile import BadZipFile, is_zipfile
 
 from mosaic.core.pipeline.error_kind import ClassifiedError, ErrorKind
 from mosaic.core.pipeline.index import feature_run_rows
+from mosaic.core.pipeline.index_csv import index_records
 from mosaic.core.pipeline.inventory.model import (
     FeatureRunRef,
     LabelsVariantRef,
@@ -54,7 +55,8 @@ from mosaic.core.pipeline.parquet_reader import (
     summarize_numeric_columns,
 )
 from mosaic.core.pipeline.run_tables import run_table_path
-from mosaic.core.pipeline.tracks_index import tracks_rows
+from mosaic.core.pipeline.stored_table import StoredTable
+from mosaic.core.pipeline.tracks_index import row_tables, tracks_rows
 from mosaic.core.pipeline.types.data_config import BOOKKEEPING_COLS, META_COLS
 from mosaic.core.scope import Scope
 from mosaic.core.strict_model import StrictModel
@@ -433,9 +435,9 @@ def preview_artifact(
     request = _ColumnRequest(columns, max_columns, listed)
     if isinstance(ref, LabelsVariantRef):
         return _preview_labels(ds, ref, entry, address, request, limit)
-    path = _table_path(ds, ref, entry, address)
+    stored = _table_path(ds, ref, entry, address)
     table = _table_preview(
-        path,
+        stored,
         address,
         request,
         limit,
@@ -485,7 +487,7 @@ def preview_run_table(
     address = ref_address(ref)
     path = run_table_path(ds, ref.name, ref.run_id, table)
     preview = _table_preview(
-        path,
+        StoredTable(path),
         address,
         _ColumnRequest(columns, max_columns, listed),
         limit,
@@ -520,14 +522,14 @@ def _artifact_preview(table: TablePreview, entry: Entry) -> ArtifactPreview:
 
 
 def _table_preview(
-    path: Path,
+    table: StoredTable,
     address: str,
     request: _ColumnRequest,
     limit: int,
     *,
     unreadable: Callable[[str], PreviewUnreadable],
 ) -> TablePreview:
-    """Return the preview of the parquet table at *path* under the address *address*.
+    """Return the preview of the parquet *table* under the address *address*.
 
     Raises:
         PreviewInvalid: *request* names a column, or holds a pattern, that the
@@ -536,22 +538,24 @@ def _table_preview(
             builds the error from the reader's message.
     """
     try:
-        footer = read_footer(path)
-        kinds: dict[str, ArrowKind] = {c.name: c.kind for c in footer.columns}
-        read_columns, omitted = _read_columns(
-            kinds, request.columns, request.max_columns
-        )
-        numeric = [name for name in read_columns if kinds[name] in _NUMERIC_KINDS]
-        measured = (
-            [*numeric, FRAME_COLUMN]
-            if kinds.get(FRAME_COLUMN) in _NUMERIC_KINDS and FRAME_COLUMN not in numeric
-            else numeric
-        )
-        summaries = summarize_numeric_columns(path, measured)
-        head = tuple(
-            tuple(_cell(value) for value in row)
-            for row in read_head(path, list(read_columns), limit)
-        )
+        with table.opened() as path:
+            footer = read_footer(path)
+            kinds: dict[str, ArrowKind] = {c.name: c.kind for c in footer.columns}
+            read_columns, omitted = _read_columns(
+                kinds, request.columns, request.max_columns
+            )
+            numeric = [name for name in read_columns if kinds[name] in _NUMERIC_KINDS]
+            measured = (
+                [*numeric, FRAME_COLUMN]
+                if kinds.get(FRAME_COLUMN) in _NUMERIC_KINDS
+                and FRAME_COLUMN not in numeric
+                else numeric
+            )
+            summaries = summarize_numeric_columns(path, measured)
+            head = tuple(
+                tuple(_cell(value) for value in row)
+                for row in read_head(path, list(read_columns), limit)
+            )
     except ParquetUnreadable as error:
         raise unreadable(str(error)) from error
     statistics = {name: _statistics(summaries[name], footer.n_rows) for name in numeric}
@@ -562,7 +566,7 @@ def _table_preview(
     read = frozenset(read_columns)
     return TablePreview(
         ref=address,
-        path=str(path),
+        path=str(table.path),
         columns=tuple(
             _column(column, statistics)
             for column in footer.columns
@@ -582,10 +586,15 @@ def _table_preview(
 
 def _table_path(
     ds: Dataset, ref: FeatureRunRef | TracksVariantRef, entry: Entry, address: str
-) -> Path:
-    """Return the resolved parquet path that the index records for *entry* under *ref*."""
+) -> StoredTable:
+    """Return the reference to the table that the index records for *entry* under *ref*.
+
+    Raises:
+        PreviewNotFound: The index lacks a table for *entry*, or its file is
+            absent.
+    """
     group, sequence = entry
-    stored: list[str]
+    tables: list[StoredTable]
     match ref:
         case FeatureRunRef():
             try:
@@ -597,9 +606,10 @@ def _table_path(
                     scope=Scope(entries=[entry]),
                 )
             except FileNotFoundError:
-                stored = []
+                tables = []
             else:
-                stored = [str(cell) for cell in rows["abs_path"]]
+                cells = (str(cell) for cell in rows["abs_path"])
+                tables = [StoredTable(path) for path in ds.resolve_paths(cells)]
         case TracksVariantRef():
             rows = tracks_rows(ds)
             mask = (
@@ -607,27 +617,34 @@ def _table_path(
                 & (rows["group"] == group)
                 & (rows["sequence"] == sequence)
             )
-            stored = [str(cell) for cell in rows.loc[mask, "abs_path"]]
-    return _indexed_file(ds, stored, entry, address)
+            tables = row_tables(ds, index_records(rows.loc[mask]))
+    return _indexed_file(tables, entry, address)
 
 
-def _indexed_file(ds: Dataset, stored: list[str], entry: Entry, address: str) -> Path:
-    """Return the first indexed path of *entry*, refusing none or an absent file."""
+def _indexed_file[File: (StoredTable, Path)](
+    files: Sequence[File], entry: Entry, address: str
+) -> File:
+    """Return the first of the files that the index records for *entry*.
+
+    Raises:
+        PreviewNotFound: *files* is empty, or its first is not a file.
+    """
     group, sequence = entry
-    if not stored:
+    if not files:
         raise PreviewNotFound(
             f"{address} lacks a table for {group}:{sequence}",
             ref=address,
             entry=entry,
         )
-    path = ds.resolve_path(stored[0])
-    if not path.is_file():
+    first = files[0]
+    if not first.is_file():
+        path = first.path if isinstance(first, StoredTable) else first
         raise PreviewNotFound(
             f"{address} records {path} for {group}:{sequence}, which is absent",
             ref=address,
             entry=entry,
         )
-    return path
+    return first
 
 
 _PATTERN_CHARACTERS: Final = frozenset("*?[")
@@ -736,9 +753,8 @@ def _preview_labels(
     indexed = select_label_variant_rows(labels_rows(ds, ref.label_kind), ref.run_id)
     mask = (indexed["group"] == group) & (indexed["sequence"] == sequence)
     matched = indexed.loc[mask]
-    path = _indexed_file(
-        ds, [str(cell) for cell in matched["abs_path"]], entry, address
-    )
+    files = ds.resolve_paths(str(cell) for cell in matched["abs_path"])
+    path = _indexed_file(files, entry, address)
     row = matched.iloc[0]
     try:
         # np.load leaves its handle open when the zip directory does not read,

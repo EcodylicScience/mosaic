@@ -12,6 +12,7 @@ from mosaic.core.pipeline.definitions import loader
 from mosaic.core.pipeline.definitions.define import define_feature
 from mosaic.core.pipeline.definitions.scope import definition_scope
 from mosaic.core.pipeline.run import build_output_path
+from mosaic.core.pipeline.stored_table import StoredTable
 from mosaic.core.pipeline.types.results import ResultColumn, TracksColumn
 from mosaic.core.pipeline.values import ValuesPlanRefused, plan_values
 from mosaic.core.pipeline.writers import write_parquet_atomic
@@ -81,7 +82,10 @@ def test_plan_reads_canonical_paths_from_each_winning_owner(tmp_path: Path) -> N
     linked = copy_of(ds, tmp_path / "copy")
     (local_a,) = _run(linked, A)
     plan = plan_values(linked, [SPEED])
-    assert [entry.paths for entry in plan.entries] == [(local_a,), (source_b,)]
+    assert [entry.paths for entry in plan.entries] == [
+        (StoredTable(local_a),),
+        (StoredTable(source_b),),
+    ]
     local_a.unlink()
     with pytest.raises(ValuesPlanRefused) as exc:
         plan_values(linked, [SPEED])
@@ -228,7 +232,7 @@ def test_changes_to_returned_sources_leave_the_plan_selection_intact(
     missing.run_id = "other"
     assert plan.columns[-1].source == SPEED
     assert plan.missing[0].sources == (SPEED,)
-    assert plan.entries[0].paths == (path,)
+    assert plan.entries[0].paths == (StoredTable(path),)
 
 
 @pytest.mark.parametrize("key", ["arena", "bin_start", "bin_end"])

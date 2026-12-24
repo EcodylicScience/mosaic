@@ -33,6 +33,7 @@ from mosaic.core.pipeline.inventory import (
     existing_tracks_records,
     inventory,
     reportable_universe,
+    TracksVariantRef,
 )
 from mosaic.core.pipeline.manifest import (
     build_manifest,
@@ -40,6 +41,7 @@ from mosaic.core.pipeline.manifest import (
     tracks_table_columns,
     tracks_variants_for,
 )
+from mosaic.core.pipeline.preview import preview_artifact
 from mosaic.core.pipeline.run import load_values, run_feature
 from mosaic.core.pipeline.stored_table import StoredTable
 from mosaic.core.pipeline.tracks_index import (
@@ -48,6 +50,7 @@ from mosaic.core.pipeline.tracks_index import (
     tracks_rows,
 )
 from mosaic.core.pipeline.tracks_raw_index import read_tracks_raw_index
+from mosaic.core.pipeline.values import iter_values, plan_values
 from mosaic.core.scope import Scope
 from mosaic.core.pipeline.types import Feature, Inputs, Result, TracksColumn
 from tests.helpers import (
@@ -111,6 +114,21 @@ def _located(ds: Dataset) -> list[Path | None]:
     return [located_tracks_table(ds, variant, entry) for entry in CONVERTED_ENTRIES]
 
 
+def _plan(ds: Dataset) -> object:
+    plan = plan_values(ds, [TracksColumn(column="X")])
+    return plan.level, plan.columns, plan.entries, plan.missing
+
+
+def _iterated(ds: Dataset) -> object:
+    frames = iter_values(ds, [TracksColumn(column="X")])
+    return [frame.to_dict("list") for frame in frames]
+
+
+def _preview(ds: Dataset) -> object:
+    ref = TracksVariantRef(run_id=_variant(ds))
+    return preview_artifact(ds, ref, CONVERTED_ENTRIES[0])
+
+
 SURFACES: dict[str, Callable[[Dataset], object]] = {
     "entry_universe": entry_universe,
     "reportable_universe": reportable_universe,
@@ -131,6 +149,9 @@ SURFACES: dict[str, Callable[[Dataset], object]] = {
     "load_values": lambda ds: load_values(ds, [TracksColumn(column="X")]).to_dict(
         "list"
     ),
+    "plan_values": _plan,
+    "iter_values": _iterated,
+    "preview_artifact": _preview,
 }
 
 

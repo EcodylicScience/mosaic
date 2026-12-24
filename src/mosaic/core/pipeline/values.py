@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
-from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar, Final, Literal, override
 
 from mosaic.core.dataset import Dataset
@@ -25,7 +24,6 @@ from .parquet_reader import (
     ParquetColumnChanged,
     read_planned_columns,
     ScalarColumnType,
-    read_footer,
 )
 from .run import ValueSelection, ValueSource, build_output_path, producer_version
 from .run_matrix import (
@@ -36,7 +34,12 @@ from .run_matrix import (
 )
 from .storage_names import feature_slug_of
 from .stored_table import StoredTable
-from .tracks_index import AmbiguousTracksVariant, select_variant_rows, tracks_rows
+from .tracks_index import (
+    AmbiguousTracksVariant,
+    row_tables,
+    select_variant_rows,
+    tracks_rows,
+)
 from .types import ParquetLoadSpec
 from .types.data_config import ALIGN_COLS, META_COLS, SUMMARY_KEYS
 from .types.results import Result, ResultColumn, TracksColumn
@@ -135,10 +138,10 @@ class ValuesColumn:
 
 @dataclass(frozen=True, slots=True)
 class ValuesEntry:
-    """An entry and the paths of its tables in join order."""
+    """An entry and the references to its tables in join order."""
 
     entry: Entry
-    paths: tuple[Path, ...]
+    paths: tuple[StoredTable, ...]
     input_columns: tuple[tuple[FooterColumn, ...], ...]
 
 
@@ -220,7 +223,7 @@ class ValuesPlan:
         try:
             return self._selection.read_entry(
                 *item.entry,
-                [(StoredTable(path), spec) for path in item.paths],
+                [(table, spec) for table in item.paths],
                 read_frame=read,
             )
         except MultiInputAlignmentError as exc:
@@ -245,7 +248,7 @@ def iter_values(
     ).iter_values()
 
 
-def _tracks(ds: Dataset, scope: Scope, variant: str | None) -> dict[Entry, Path]:
+def _tracks(ds: Dataset, scope: Scope, variant: str | None) -> dict[Entry, StoredTable]:
     scoped = filter_index_rows(tracks_rows(ds), scope=scope)
     if scoped.empty:
         return {}
@@ -256,12 +259,12 @@ def _tracks(ds: Dataset, scope: Scope, variant: str | None) -> dict[Entry, Path]
             "tracks_ambiguous", str(exc), entries=(exc.entry,)
         ) from exc
     entries = [(row["group"], row["sequence"]) for row in records]
-    return dict(
-        zip(entries, ds.resolve_paths(row["abs_path"] for row in records), strict=True)
-    )
+    return dict(zip(entries, row_tables(ds, records), strict=True))
 
 
-def _feature(ds: Dataset, feature: str, run_id: str, scope: Scope) -> dict[Entry, Path]:
+def _feature(
+    ds: Dataset, feature: str, run_id: str, scope: Scope
+) -> dict[Entry, StoredTable]:
     owners = {item.link_id: item.dataset for item in ds.lookup_order("features")}
     roots = {
         key: feature_run_root(owner, feature, run_id) for key, owner in owners.items()
@@ -288,8 +291,8 @@ def _feature(ds: Dataset, feature: str, run_id: str, scope: Scope) -> dict[Entry
         if summary:
             raise ValuesPlanRefused("not_per_frame", f"{feature!r} is a summary run.")
     return {
-        (row["group"], row["sequence"]): build_output_path(
-            row["group"], row["sequence"], roots[row["link_id"]]
+        (row["group"], row["sequence"]): StoredTable(
+            build_output_path(row["group"], row["sequence"], roots[row["link_id"]])
         )
         for row in records
     }
@@ -325,9 +328,11 @@ def _pinned(ds: Dataset, sources: Iterable[ValueSource]) -> tuple[ColumnSource, 
     return tuple(pinned)
 
 
-def _schema(path: Path, entry: Entry, kind: MediaKind) -> dict[str, FooterColumn]:
+def _schema(
+    table: StoredTable, entry: Entry, kind: MediaKind
+) -> dict[str, FooterColumn]:
     try:
-        return {column.name: column for column in read_footer(path).columns}
+        return {column.name: column for column in table.footer().columns}
     except ParquetUnreadable as exc:
         raise _file_refusal(exc, entry, kind) from exc
 
@@ -459,17 +464,17 @@ def plan_values(
     selector = scope if scope is not None else Scope()
     pinned = _pinned(ds, sources)
     selection = ValueSelection.from_sources(pinned)
-    paths = [
+    tables = [
         _tracks(ds, selector, tracks_run_id)
         if isinstance(item, str)
         else _feature(ds, item.feature, str(item.run_id), selector)
         for item in selection.inputs.root
     ]
-    read_names = [set(META_COLS | SUMMARY_KEYS) for _ in paths]
+    read_names = [set(META_COLS | SUMMARY_KEYS) for _ in tables]
     for i, source in enumerate(pinned):
         read_names[selection.positions[i]].add(source.column)
     universe = (
-        sorted({entry for source_paths in paths for entry in source_paths})
+        sorted({entry for source_tables in tables for entry in source_tables})
         if selector.entries is None
         else list(dict.fromkeys((entry[0], entry[1]) for entry in selector.entries))
     )
@@ -480,16 +485,16 @@ def plan_values(
         absent = tuple(
             source
             for i, source in enumerate(pinned)
-            if entry not in paths[selection.positions[i]]
+            if entry not in tables[selection.positions[i]]
         )
         if absent:
             missing.append(ValuesMissing(entry, absent))
             continue
-        files = tuple(one[entry] for one in paths)
+        files = tuple(one[entry] for one in tables)
         schemas: list[dict[str, FooterColumn]] = []
-        for item, path in zip(selection.inputs.root, files, strict=True):
+        for item, table in zip(selection.inputs.root, files, strict=True):
             kind = "tracks" if isinstance(item, str) else "feature_result"
-            schema = _schema(path, entry, kind)
+            schema = _schema(table, entry, kind)
             output.check_keys(schema, entry, kind)
             schemas.append(schema)
         _check_entry_joins(schemas, entry)

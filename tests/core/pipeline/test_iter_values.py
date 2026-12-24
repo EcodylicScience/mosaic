@@ -52,7 +52,8 @@ def test_prepared_entries_and_current_values(tmp_path: Path) -> None:
         "c",
     ]
     assert_tree_unchanged(ds.base_dir, before)
-    (path,) = plan.entries[0].paths
+    (table,) = plan.entries[0].paths
+    path = table.path
     _ = write_parquet_atomic(pd.read_parquet(path).assign(X=[3.0, 4.0]), path)
     assert next(plan.iter_values()).X.tolist() == [3.0, 4.0]
 
@@ -98,7 +99,8 @@ def test_second_file_is_read_only_when_reached(
     for name in ("a", "b"):
         add_tracks_table(ds, "v1", track_table("g", name, n_rows=1))
     plan = plan_values(ds, [TracksColumn(column="X")])
-    (path,) = plan.entries[-1].paths
+    (table,) = plan.entries[-1].paths
+    path = table.path
     if damage == "gone":
         path.unlink()
     elif damage == "broken":
