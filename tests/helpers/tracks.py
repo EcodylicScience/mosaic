@@ -1662,6 +1662,29 @@ def add_raw_track_files(
     _ = ds.scan_tracks()
 
 
+def scanned_trex_dataset(base: Path, sequences: Sequence[str]) -> Dataset:
+    """A dataset whose raw index holds one TREx export for each of *sequences*.
+
+    Each export holds the individual ``fish0`` of its sequence, and no row
+    names a group.
+
+    Args:
+        base: The dataset directory. Created if absent.
+        sequences: The sequence names.
+
+    Returns:
+        The saved dataset, scanned and not converted.
+    """
+    from tests.helpers.datasets import make_dataset
+
+    ds = make_dataset(base)
+    raw = ds.base_dir / "raw"
+    for sequence in sequences:
+        write_trex_npz(raw / f"{sequence}_fish0.npz")
+    _ = ds.index_tracks_raw([raw], patterns=["*.npz"], src_format="trex_npz")
+    return ds
+
+
 def trex_groups_dataset(base: Path, groups: Mapping[str, Sequence[str]]) -> Dataset:
     """A dataset whose raw index holds one TREx export for each sequence of each group.
 

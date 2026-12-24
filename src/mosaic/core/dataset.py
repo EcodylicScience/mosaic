@@ -334,9 +334,11 @@ from .pipeline.tracking_roots import (
     TRACKING_ROOTS,
     is_under_tracking_root,
 )
+from .pipeline.stored_table import StoredTable
 from .pipeline.tracks_index import (
     TRACKS_INDEX_PATH_COLUMNS,
     AmbiguousTracksVariant,
+    ROW_TABLE_COLUMNS,
     CellBackfill,
     adopt_legacy_columns,
     backfill_frame_extents,
@@ -354,13 +356,13 @@ from .pipeline.tracks_index import (
     consumed_composition_for,
     consumed_compositions_for,
     legacy_view,
-    located_tracks_table,
+    located_row_table,
     media_drift,
     read_frame_extent,
     read_tracks_index,
+    row_tables,
     select_variant_rows,
     tracks_index_path,
-    tracks_row_table,
     tracks_rows,
     variant_entry_rows,
 )
@@ -2611,7 +2613,7 @@ class ConversionFacts:
             run composed them.
         tables: For each entry of *recorded*, the table that the row of each
             variant names, or ``None`` when that file is absent, as
-            :func:`~mosaic.core.pipeline.tracks_index.tracks_row_table` answers.
+            :func:`~mosaic.core.pipeline.tracks_index.row_table` answers.
             The row may be a linked dataset's, and its table then lies there.
         extents: For each entry whose indexed media the run read, what its original
             clips record of their frames and size. An entry that the run did not
@@ -2630,15 +2632,17 @@ class ConversionFacts:
     variants: frozenset[str]
     recorded: Mapping[tuple[str, str], Mapping[str, str]]
     current: Mapping[tuple[str, str], str]
-    tables: Mapping[tuple[str, str], Mapping[str, Path | None]]
+    tables: Mapping[tuple[str, str], Mapping[str, StoredTable | None]]
     extents: Mapping[tuple[str, str], _MediaExtent]
     media: Mapping[tuple[str, str], str]
     drifted: Mapping[tuple[str, str], frozenset[str]]
 
-    def located_table(self, variant: str, group: str, sequence: str) -> Path | None:
+    def located_table(
+        self, variant: str, group: str, sequence: str
+    ) -> StoredTable | None:
         """The table of an entry in *variant*, ``None`` without a row or a file.
 
-        Answers as :func:`~mosaic.core.pipeline.tracks_index.located_tracks_table`
+        Answers as :func:`~mosaic.core.pipeline.tracks_index.located_row_table`
         does for a variant that the facts cover.
         """
         return self.tables.get((group, sequence), {}).get(variant)
@@ -6360,7 +6364,7 @@ class Dataset:
 
     def _located_table(
         self, run_id: str, entry: Entry, facts: ConversionFacts | None = None
-    ) -> Path | None:
+    ) -> StoredTable | None:
         """The table that variant *run_id* holds for *entry*, here or through a link.
 
         A table a linked dataset holds counts as this dataset's, so a conversion
@@ -6371,7 +6375,7 @@ class Dataset:
         """
         if facts is not None and run_id in facts.variants:
             return facts.located_table(run_id, *entry)
-        return located_tracks_table(self, run_id, entry)
+        return located_row_table(self, run_id, entry)
 
     @staticmethod
     def _consumed_composition(
@@ -13506,7 +13510,7 @@ class Dataset:
             variant, group_value, seq_value, facts
         ):
             outcome.current.append((group_value, seq_value))
-            outcome.path = located
+            outcome.path = located.path
             return
 
         # The media the table is timed and bounded against, read before the rate
@@ -14176,24 +14180,21 @@ class Dataset:
         """
         index = tracks_rows(self)
         recorded: dict[tuple[str, str], dict[str, str]] = {}
-        tables: dict[tuple[str, str], dict[str, Path | None]] = {}
-        for run_id, group, sequence, composition, table in zip(
-            index["run_id"],
-            index["group"],
-            index["sequence"],
-            index["consumed_composition"],
-            index["abs_path"],
-            strict=True,
-        ):
-            if run_id in variant_ids:
-                # A later row of an entry replaces an earlier one, as the last row
-                # of the entry answered before.
-                recorded.setdefault((group, sequence), {})[run_id] = text_cell(
-                    composition
-                )
-                tables.setdefault((group, sequence), {})[run_id] = tracks_row_table(
-                    self, table
-                )
+        tables: dict[tuple[str, str], dict[str, StoredTable | None]] = {}
+        columns = ["run_id", "group", "sequence", "consumed_composition"]
+        held = index.loc[
+            index["run_id"].isin(variant_ids), [*columns, *ROW_TABLE_COLUMNS]
+        ]
+        records = index_records(held)
+        for record, table in zip(records, row_tables(self, records), strict=True):
+            entry = (record["group"], record["sequence"])
+            run_id = record["run_id"]
+            # A later row of an entry replaces an earlier one, as the last row
+            # of the entry answered before.
+            recorded.setdefault(entry, {})[run_id] = text_cell(
+                record["consumed_composition"]
+            )
+            tables.setdefault(entry, {})[run_id] = table if table.is_file() else None
         entries = sorted(recorded)
         if compositions is None:
             cells = consumed_compositions_for(
@@ -14578,7 +14579,7 @@ class Dataset:
             variant, group, sequence, facts
         ):
             outcome.current.append(entry)
-            outcome.path = located
+            outcome.path = located.path
             return outcome
 
         media = self._conversion_media(facts, entry)

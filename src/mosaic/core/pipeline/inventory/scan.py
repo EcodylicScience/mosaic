@@ -42,9 +42,11 @@ from mosaic.core.pipeline.index_csv import index_records
 from mosaic.core.pipeline.parquet_reader import ParquetFooterMemo
 from mosaic.core.pipeline.verified_view import ReadNotYetVerified
 from mosaic.core.pipeline.tracks_index import (
+    ROW_TABLE_COLUMNS,
     frame_axis_findings,
     media_drift,
     read_tracks_index,
+    row_tables,
     select_variant_rows,
     tracks_index_path,
     tracks_rows,
@@ -158,16 +160,16 @@ def existing_tracks_records(ds: Dataset, frame: pd.DataFrame) -> list[dict[str, 
     path, and the file it resolves to is there. The paths are resolved together
     (:meth:`~mosaic.core.dataset.Dataset.resolve_paths`).
     """
-    records = [record for record in index_records(frame) if record.get("abs_path")]
-    paths = ds.resolve_paths(record["abs_path"] for record in records)
+    records = [record for record in index_records(frame) if record["abs_path"]]
+    tables = row_tables(ds, records)
     return [
-        record for record, path in zip(records, paths, strict=True) if path.exists()
+        record for record, table in zip(records, tables, strict=True) if table.exists()
     ]
 
 
 def _entry_columns(frame: pd.DataFrame) -> pd.DataFrame:
     """The columns of a tracks index that name an entry and its table."""
-    return frame.loc[:, ["group", "sequence", "abs_path"]]
+    return frame.loc[:, ["group", "sequence", *ROW_TABLE_COLUMNS]]
 
 
 def _entries_of(records: Iterable[dict[str, str]]) -> frozenset[Entry]:
@@ -660,14 +662,34 @@ def _variant_records(
 
 
 def _tables_on_disk(ds: Dataset, frame: pd.DataFrame) -> dict[str, frozenset[Entry]]:
-    """Each run's entries whose index row names a table that is on disk.
+    """Each run's entries whose tracks row names a table that exists.
 
     One pass over the rows of *frame*, which holds every run of one index.
     """
-    wanted = ("run_id", "group", "sequence", "abs_path")
-    named = frame.loc[:, [column for column in wanted if column in frame.columns]]
+    named = frame.loc[:, ["run_id", "group", "sequence", *ROW_TABLE_COLUMNS]]
+    return _entries_by_run(existing_tracks_records(ds, named))
+
+
+def _label_files_on_disk(
+    ds: Dataset, frame: pd.DataFrame
+) -> dict[str, frozenset[Entry]]:
+    """Each run's entries whose labels row names a file that is on disk.
+
+    A labels row names a stored file, never a table.
+    """
+    records = [record for record in index_records(frame) if record["abs_path"]]
+    paths = ds.resolve_paths(record["abs_path"] for record in records)
+    return _entries_by_run(
+        record for record, path in zip(records, paths, strict=True) if path.exists()
+    )
+
+
+def _entries_by_run(
+    records: Iterable[dict[str, str]],
+) -> dict[str, frozenset[Entry]]:
+    """The ``(group, sequence)`` entries of index *records*, for each run."""
     present: dict[str, set[Entry]] = {}
-    for record in existing_tracks_records(ds, named):
+    for record in records:
         run_id = record.get("run_id", "")
         entry = (record.get("group", ""), record.get("sequence", ""))
         present.setdefault(run_id, set()).add(entry)
@@ -684,7 +706,7 @@ def _labels_records(
         frame = reader.frame(index_path, lambda k=kind: read_labels_index(ds, k))
         if frame.empty or "run_id" not in frame.columns:
             continue
-        on_disk = _tables_on_disk(ds, frame)
+        on_disk = _label_files_on_disk(ds, frame)
         for run_id, run_rows in run_records(frame).items():
             rows = _entries_of(run_rows)
             wanted = scope.selector.entry_pairs

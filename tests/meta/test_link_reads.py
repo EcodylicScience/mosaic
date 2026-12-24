@@ -37,6 +37,7 @@ LINK_LOOKUPS: Final = frozenset(
         "merge_linked_rows",
         "tracks_rows",
         "located_tracks_table",
+        "located_row_table",
         "tracks_variant_location",
         "feature_rows",
         "feature_run_rows",

@@ -50,6 +50,7 @@ from tests.helpers import (
     exited_pid,
     make_dataset,
     reprobe_media,
+    scanned_trex_dataset,
     set_tracks_cell,
     timed_dataset,
     tracks_row,
@@ -86,12 +87,7 @@ def _convert_recipe(source_format: str) -> Recipe:
 
 def _trex_dataset(root: Path) -> Dataset:
     """``RAW_FILES`` TREx exports, each one sequence, scanned and not converted."""
-    ds = make_dataset(root)
-    raw = ds.base_dir / "raw"
-    for number in range(RAW_FILES):
-        write_trex_npz(raw / f"s{number:02d}_fish0.npz")
-    _ = ds.index_tracks_raw([raw], patterns=["*.npz"], src_format="trex_npz")
-    return ds
+    return scanned_trex_dataset(root, [f"s{number:02d}" for number in range(RAW_FILES)])
 
 
 def _stop_after(done: int):

@@ -51,7 +51,7 @@ from mosaic.core.pipeline.labels_index import (
     recorded_empty_label_sources,
     recorded_label_sources,
 )
-from mosaic.core.pipeline.tracks_index import tracks_rows
+from mosaic.core.pipeline.tracks_index import ROW_TABLE_COLUMNS, tracks_rows
 from mosaic.core.scope import Scope
 
 if TYPE_CHECKING:
@@ -145,7 +145,8 @@ def conversion_remainder(
         entries = frozenset(entry for entry in entries if selects(entry))
     frame = tracks_rows(ds)
     frame = frame.loc[
-        frame["run_id"] == variant, ["group", "sequence", "abs_path", "source_abs_path"]
+        frame["run_id"] == variant,
+        ["group", "sequence", "source_abs_path", *ROW_TABLE_COLUMNS],
     ]
     records = existing_tracks_records(ds, frame)
     held_entries = {

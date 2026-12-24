@@ -37,6 +37,7 @@ from .index import (
     readable_feature_storages,
 )
 from .index_csv import filter_index_rows, index_records
+from .stored_table import StoredTable
 from .series_layout import (
     SeriesInput,
     SeriesLayout,
@@ -64,6 +65,7 @@ from .tracks_index import (
     read_variant_rows,
     select_variant_rows,
     tracks_compositions,
+    row_tables,
     tracks_index_path,
     tracks_rows,
     variant_candidate_rows,
@@ -1082,10 +1084,10 @@ def verify_overlap_supported(manifest: Manifest, overlap_frames: int) -> None:
 
 @dataclass(frozen=True, slots=True)
 class _TracksTable:
-    """One tracks-index row whose table is on disk."""
+    """One tracks-index row whose table exists."""
 
     entry: tuple[str, str]
-    path: Path
+    table: StoredTable
     schema: str
     variant: str
     camera: str
@@ -1094,29 +1096,25 @@ class _TracksTable:
 def _tables_on_disk(
     ds: Dataset, df: pd.DataFrame
 ) -> tuple[list[_TracksTable], list[Path]]:
-    """Split the rows of *df* into the tables on disk and the paths that are not."""
+    """Split the rows of *df* into the tables that exist and the paths without one."""
     tables: list[_TracksTable] = []
     missing: list[Path] = []
     # The columns are read straight off the row rather than through ``.get``: the
     # reader projects onto the typed schema, so each is always present and an index
     # predating one carries "" rather than lacking it.
-    named = df.loc[:, ["abs_path", "group", "sequence", "std_format", "run_id"]]
-    rows = list(named.itertuples(index=False, name=None))
-    paths = ds.resolve_paths(str(row[0]) for row in rows)
+    rows = index_records(df)
     reader = TracksCameras(ds)
-    cameras = [reader.of(row) for row in index_records(df)]
-    for path, (_, group, sequence, schema, variant), camera in zip(
-        paths, rows, cameras, strict=True
-    ):
-        if not path.exists():
-            missing.append(path)
+    cameras = [reader.of(row) for row in rows]
+    for row, table, camera in zip(rows, row_tables(ds, rows), cameras, strict=True):
+        if not table.exists():
+            missing.append(table.path)
             continue
         tables.append(
             _TracksTable(
-                entry=(str(group), str(sequence)),
-                path=path,
-                schema=text_cell(schema),
-                variant=str(variant),
+                entry=(row["group"], row["sequence"]),
+                table=table,
+                schema=text_cell(row["std_format"]),
+                variant=row["run_id"],
                 camera=camera,
             )
         )
@@ -1206,7 +1204,7 @@ def _resolve_tracks(
     camera_by_entry: dict[tuple[str, str], str] = {}
     tables, missing = _tables_on_disk(ds, df)
     for table in tables:
-        path_map_all[table.entry] = (table.path, ParquetLoadSpec())
+        path_map_all[table.entry] = (table.table.path, ParquetLoadSpec())
         all_entries.append(table.entry)
         schema_by_entry[table.entry] = table.schema
         camera_by_entry[table.entry] = table.camera
@@ -1413,6 +1411,11 @@ def _refuse_mixed_schemas(tables: Iterable[tuple[tuple[str, str], str]]) -> None
     )
 
 
+def _result_table(ds: Dataset, row: pd.Series) -> StoredTable:
+    """The reference to the table that a feature index row names."""
+    return StoredTable(ds.resolve_path(row["abs_path"]))
+
+
 def _resolve_feature(
     ds: Dataset,
     feature_name: str,
@@ -1476,11 +1479,11 @@ def _resolve_feature(
     roots_read: dict[Entry, str] = {}
     for _, row in df_all.iterrows():
         entry = (row["group"], row["sequence"])
-        resolved = ds.resolve_path(row["abs_path"])
-        if not resolved.exists():
-            missing_all.append(resolved)
+        table = _result_table(ds, row)
+        if not table.exists():
+            missing_all.append(table.path)
             continue
-        path_map_all[entry] = (resolved, ParquetLoadSpec())
+        path_map_all[entry] = (table.path, ParquetLoadSpec())
         all_entries.append(entry)
         tracks_read[entry] = text_cell(row.get("consumed_tracks_composition"))
         roots_read[entry] = input_part(
@@ -1514,11 +1517,11 @@ def _resolve_feature(
     path_map: dict[tuple[str, str], tuple[Path, LoadSpec]] = {}
     for _, row in df.iterrows():
         entry = (row["group"], row["sequence"])
-        resolved = ds.resolve_path(row["abs_path"])
-        if not resolved.exists():
+        table = _result_table(ds, row)
+        if not table.exists():
             continue
         scoped.add(entry)
-        path_map[entry] = (resolved, ParquetLoadSpec())
+        path_map[entry] = (table.path, ParquetLoadSpec())
 
     return ResolvedInput(
         scoped,

@@ -83,6 +83,7 @@ from mosaic.core.pipeline.index_csv import (
 )
 from mosaic.core.pipeline.row_families import register_row_family
 from mosaic.core.pipeline.linked_rows import merge_linked_rows
+from mosaic.core.pipeline.stored_table import StoredTable
 from mosaic.core.pipeline.op_identity import parse_op_run_id
 from mosaic.core.pipeline.tracking_roots import TRACKING_ROOTS
 from mosaic.core.pipeline.tracks_axis import (
@@ -130,6 +131,7 @@ if TYPE_CHECKING:
 __all__ = [
     "DROPPED_LEGACY_COLUMNS",
     "NO_IDS",
+    "ROW_TABLE_COLUMNS",
     "TRACKS_INDEX_COLUMNS",
     "TRACKS_INDEX_PATH_COLUMNS",
     "TRACKS_ROWS_PATH_COLUMNS",
@@ -173,12 +175,15 @@ __all__ = [
     "read_known_tail_loss",
     "read_media_frames",
     "read_pair_frames",
+    "located_row_table",
     "located_tracks_table",
     "read_tracks_index",
     "row_in_scope",
     "RecordedRow",
     "recorded_rows",
     "records_no_ids",
+    "row_table",
+    "row_tables",
     "rows_in_scope",
     "select_variant_rows",
     "tail_allowance",
@@ -1225,14 +1230,63 @@ def tracks_rows(ds: Dataset) -> pd.DataFrame:
 
 
 def located_tracks_table(ds: Dataset, variant: str, entry: Entry) -> Path | None:
-    """The table that the merged row of *variant* and *entry* names.
+    """The path of the table that the merged row of *variant* and *entry* names.
 
-    The row is the one :func:`tracks_rows` keeps, an own row before a linked
-    one, and its ``abs_path`` is resolved by *ds*. Writes nothing.
+    The ``path`` of :func:`located_row_table`. Writes nothing.
 
     Returns:
         The table's path, or ``None`` when no dataset of the lookup has a row
         of the entry in the variant or the row's table is absent.
+    """
+    table = located_row_table(ds, variant, entry)
+    return None if table is None else table.path
+
+
+ROW_TABLE_COLUMNS: Final = ("abs_path",)
+"""The cells of a tracks row that name its table.
+
+A caller that selects columns of the index before it asks for a row's table
+selects these beside its own.
+"""
+
+
+def row_tables(ds: Dataset, rows: Iterable[Mapping[str, str]]) -> list[StoredTable]:
+    """The reference to the table of each of *rows*, in their order.
+
+    A row is a record of :func:`tracks_rows`, as
+    :func:`~mosaic.core.pipeline.index_csv.index_records` returns it, and *ds*
+    is the dataset whose merged rows hold it. The paths are resolved together.
+    No file is tested. Writes nothing.
+
+    Raises:
+        KeyError: If a row lacks a column of :data:`ROW_TABLE_COLUMNS`.
+    """
+    cells = [{column: row[column] for column in ROW_TABLE_COLUMNS} for row in rows]
+    paths = ds.resolve_paths(cell["abs_path"] for cell in cells)
+    return [StoredTable(path) for path in paths]
+
+
+def row_table(ds: Dataset, row: Mapping[str, str]) -> StoredTable | None:
+    """The reference to the table of *row*, ``None`` when it is absent.
+
+    As :func:`row_tables` for one row, and ``None`` unless the table is a file.
+
+    Raises:
+        KeyError: If the row lacks a column of :data:`ROW_TABLE_COLUMNS`.
+    """
+    (table,) = row_tables(ds, [row])
+    return table if table.is_file() else None
+
+
+def located_row_table(ds: Dataset, variant: str, entry: Entry) -> StoredTable | None:
+    """The table that the merged row of *variant* and *entry* names.
+
+    The row is the one :func:`tracks_rows` keeps, an own row before a linked
+    one. Writes nothing.
+
+    Returns:
+        The reference, or ``None`` when no dataset of the lookup has a row of
+        the entry in the variant or the row's table is absent.
     """
     rows = tracks_rows(ds)
     group, sequence = entry
@@ -1243,17 +1297,18 @@ def located_tracks_table(ds: Dataset, variant: str, entry: Entry) -> Path | None
     ]
     if matched.empty:
         return None
-    return tracks_row_table(ds, matched["abs_path"].iloc[-1])
+    return row_table(ds, index_records(matched)[-1])
 
 
 def tracks_row_table(ds: Dataset, stored_path: str | Path) -> Path | None:
     """The table that a row of :func:`tracks_rows` names, ``None`` when it is absent.
 
     *stored_path* is the row's ``abs_path``, resolved by *ds*, the dataset whose
-    merged rows hold it. Writes nothing.
+    merged rows hold it. It answers for a table stored at that path. Writes
+    nothing.
     """
     path = ds.resolve_path(stored_path)
-    return path if path.is_file() else None
+    return path if StoredTable(path).is_file() else None
 
 
 def tracks_variant_location(ds: Dataset, variant: str) -> Path | None:
