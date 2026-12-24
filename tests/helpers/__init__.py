@@ -232,6 +232,9 @@ What lives where:
   counts the table it receives, and the checks that runs of them share: a lost
   entry without pair rows, a corrupt input, and a run that ends without an
   ``entry_error``.
+- ``stored_tables`` -- the file specs of parquet tables at given paths, and a
+  stand-in that answers a table reference from a copy of its file, for the tests
+  of what reads through the reference.
 - ``spies`` -- a function with its own signature that calls a watcher first,
   one that hands its call to an interceptor, a module function that records the
   paths it receives, and a property that records its reads, for the tests that
@@ -908,6 +911,7 @@ from tests.helpers.rows_files import (
     terminal_of,
 )
 from tests.helpers.staged_tracks import STAGED_VARIANT, staged_track_table
+from tests.helpers.stored_tables import answer_from_copies, stored_specs
 from tests.helpers.runlog import (
     all_logged_events,
     entry_error_lines,
@@ -2109,6 +2113,8 @@ __all__ = [
     "rowed_entries",
     "STAGED_VARIANT",
     "staged_track_table",
+    "answer_from_copies",
+    "stored_specs",
     "record_score_run",
     "record_frames_row",
     "record_slp_writes",
