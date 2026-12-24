@@ -20,7 +20,7 @@ import ast
 from pathlib import Path
 
 import mosaic
-from tests.helpers import is_third_party_source
+from tests.helpers import is_third_party_source, name_of
 
 SOURCE_ROOT = Path(mosaic.__file__).parent
 
@@ -42,15 +42,6 @@ trainer running in process through a progress callback it is given. Both are
 reporting; neither calls any of :data:`REPORTING_CALLS` at the site that
 declared the total.
 """
-
-
-def _receiver(node: ast.expr) -> str:
-    """The trailing name of whatever a call was made on."""
-    if isinstance(node, ast.Name):
-        return node.id
-    if isinstance(node, ast.Attribute):
-        return node.attr
-    return ""
 
 
 def _functions(tree: ast.Module) -> list[ast.FunctionDef | ast.AsyncFunctionDef]:
@@ -75,7 +66,7 @@ def _declares_a_total(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
     return any(
         isinstance(call.func, ast.Attribute)
         and call.func.attr == "set_total"
-        and _receiver(call.func.value) != "run_log"
+        and name_of(call.func.value) != "run_log"
         for call in _calls(fn)
     )
 

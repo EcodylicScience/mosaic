@@ -65,7 +65,7 @@ from typing import Final
 import pytest
 
 import mosaic
-from tests.helpers import is_third_party_source
+from tests.helpers import is_third_party_source, name_of, root_name
 
 ROOT: Final = Path(mosaic.__file__).parent
 
@@ -185,21 +185,6 @@ class Facts:
     view_functions: frozenset[str]
 
 
-def _name_of(node: ast.expr) -> str | None:
-    if isinstance(node, ast.Name):
-        return node.id
-    if isinstance(node, ast.Attribute):
-        return node.attr
-    return None
-
-
-def _root_name(node: ast.expr) -> str | None:
-    """The name at the base of an attribute chain, ``pd`` for ``pd.io.read_csv``."""
-    while isinstance(node, ast.Attribute):
-        node = node.value
-    return node.id if isinstance(node, ast.Name) else None
-
-
 def _arguments(node: ast.Call) -> list[ast.expr]:
     return [*node.args, *(keyword.value for keyword in node.keywords)]
 
@@ -218,7 +203,7 @@ def _derives(node: ast.AST | None, facts: Facts, local: frozenset[str]) -> bool:
                 name in facts.names
                 or bool(INDEX_NAME.match(name))
                 or (
-                    _name_of(owner) == "self"
+                    name_of(owner) == "self"
                     and (name == "index" or f"self.{name}" in local)
                 )
             )
@@ -237,7 +222,7 @@ def _derives(node: ast.AST | None, facts: Facts, local: frozenset[str]) -> bool:
         case ast.BoolOp(values=values):
             return any(_derives(value, facts, local) for value in values)
         case ast.Call(func=function):
-            name = _name_of(function)
+            name = name_of(function)
             if name in facts.functions:
                 return True
             if name in PATH_PRESERVING:
@@ -420,7 +405,7 @@ def _facts_of(trees: Iterable[ast.AST]) -> Facts:
                 if value is None or not _derives(value, facts, frozenset()):
                     continue
                 for target in targets:
-                    name = _name_of(target)
+                    name = name_of(target)
                     if name is not None and name not in names:
                         names.add(name)
                         changed = True
@@ -440,7 +425,7 @@ def _facts_of(trees: Iterable[ast.AST]) -> Facts:
                         for target in node.targets:
                             if (
                                 isinstance(target, ast.Attribute)
-                                and _name_of(target.value) == "self"
+                                and name_of(target.value) == "self"
                                 and target.attr not in attributes.get(owner, set())
                             ):
                                 attributes.setdefault(owner, set()).add(target.attr)
@@ -498,7 +483,7 @@ def _helpers_of(
 
 def _may_read(node: ast.Call) -> bool:
     """Whether *node* is shaped like a read, whatever it reads."""
-    name = _name_of(node.func)
+    name = name_of(node.func)
     return name in READ_SHAPES
 
 
@@ -531,7 +516,7 @@ def _is_the_view(node: ast.expr) -> bool:
     or a choice between two views. The module is the name ``verified_view``.
     """
     if isinstance(node, ast.Call):
-        return _name_of(node.func) == "process_view"
+        return name_of(node.func) == "process_view"
     if isinstance(node, ast.Name):
         return node.id in VIEW_NAMES
     if isinstance(node, ast.Attribute):
@@ -550,7 +535,7 @@ def _helper_read(
     the view's module, is no helper: it is the way to read an index. A call of the same
     name on another receiver, or a bare one, is a helper like any other.
     """
-    name = _name_of(node.func)
+    name = name_of(node.func)
     function = node.func
     if (
         name in facts.view_functions
@@ -620,7 +605,7 @@ def _kind_of(
     if not isinstance(function, ast.Attribute):
         return None
     attribute, receiver = function.attr, function.value
-    root = _root_name(receiver)
+    root = root_name(receiver)
     if attribute in ("read_text", "read_bytes") and _derives(receiver, facts, local):
         return attribute, receiver
     if attribute == "read_bytes" and arguments and derived is not None:

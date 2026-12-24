@@ -1059,8 +1059,10 @@ from tests.helpers.source_scan import (
     imports_of,
     computed_dynamic_imports,
     imports_reaching,
+    name_of,
     names_called_by,
     package_of,
+    root_name,
     source_tree,
 )
 from tests.helpers.documents import dotted_values
@@ -2041,6 +2043,7 @@ __all__ = [
     "narrowed_params",
     "params_models",
     "nameless_store_dataset",
+    "name_of",
     "names_called_by",
     "package_of",
     "paint_frame_code",
@@ -2147,6 +2150,7 @@ __all__ = [
     "rewrite_as_older_prepared_index",
     "training_record",
     "rewrite_index",
+    "root_name",
     "rule_reaching_op_params",
     "pool_call",
     "process_alive",

@@ -15,6 +15,7 @@ import ast
 from pathlib import Path
 
 import mosaic.agent as agent_package
+from tests.helpers import name_of
 
 KEY = "splits"
 WRITER_CALLS = frozenset(
@@ -36,17 +37,8 @@ def _stores(target: ast.expr) -> list[ast.expr]:
     return [target]
 
 
-def _call_name(node: ast.Call) -> str | None:
-    function = node.func
-    if isinstance(function, ast.Attribute):
-        return function.attr
-    if isinstance(function, ast.Name):
-        return function.id
-    return None
-
-
 def _writes_in_call(node: ast.Call) -> list[str]:
-    name = _call_name(node)
+    name = name_of(node.func)
     found: list[str] = []
     if name in WRITER_CALLS and name not in ALLOWED_CALLS:
         found.append(f"calls {name}")

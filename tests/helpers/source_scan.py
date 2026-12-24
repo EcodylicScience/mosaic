@@ -38,6 +38,25 @@ def source_tree(path: Path) -> ast.Module:
     return ast.parse(path.read_text(encoding="utf-8"))
 
 
+def name_of(node: ast.expr) -> str | None:
+    """The last name of a dotted expression, such as the function a call invokes.
+
+    ``None`` for an expression that does not end in a name.
+    """
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    return None
+
+
+def root_name(node: ast.expr) -> str | None:
+    """The name at the base of an attribute chain, ``os`` for ``os.path.isfile``."""
+    while isinstance(node, ast.Attribute):
+        node = node.value
+    return node.id if isinstance(node, ast.Name) else None
+
+
 ImportScope = Literal["module", "anywhere"]
 """Where :func:`imports_in` reads import statements.
 
@@ -192,7 +211,7 @@ def _called(call: ast.Call, package: str) -> tuple[str, ...]:
     literal or as ``__package__``. ``__import__`` also reaches each literal name
     of its ``fromlist``.
     """
-    called = _trailing_name(call.func)
+    called = name_of(call.func)
     if called not in DYNAMIC_IMPORTS:
         return ()
     name = _constant_string(_argument(call, 0, "name"))
@@ -224,7 +243,7 @@ def computed_dynamic_imports(tree: ast.Module) -> list[str]:
     calls = [
         node
         for node in ast.walk(tree)
-        if isinstance(node, ast.Call) and _trailing_name(node.func) in DYNAMIC_IMPORTS
+        if isinstance(node, ast.Call) and name_of(node.func) in DYNAMIC_IMPORTS
     ]
     calls.sort(key=lambda call: call.lineno)
     computed: list[str] = []
@@ -342,18 +361,9 @@ def names_called_by(module: ModuleType, function_name: str) -> set[str]:
     called: set[str] = set()
     for tree in _functions_named(module, {function_name}):
         for node in ast.walk(tree):
-            if isinstance(node, ast.Call) and (name := _trailing_name(node.func)):
+            if isinstance(node, ast.Call) and (name := name_of(node.func)):
                 called.add(name)
     return called
-
-
-def _trailing_name(node: ast.expr) -> str:
-    """Returns the last name of a dotted expression, the function a call invokes."""
-    if isinstance(node, ast.Name):
-        return node.id
-    if isinstance(node, ast.Attribute):
-        return node.attr
-    return ""
 
 
 def _constant_string(node: ast.expr | None) -> str:

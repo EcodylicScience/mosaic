@@ -133,6 +133,13 @@ def _loaded_by_run_id(ds: Dataset) -> str:
     return ds.load_tracks(*CONVERTED_ENTRIES[0], run_id=_variant(ds)).to_csv()
 
 
+def _loaded_by_an_absent_run_id(ds: Dataset) -> str:
+    # The entry has no row of this variant, so the conversion is asked and
+    # answers with the current table.
+    absent = "convert-trex.0.2-0000000000"
+    return ds.load_tracks(*CONVERTED_ENTRIES[0], run_id=absent).to_csv()
+
+
 SURFACES: dict[str, Callable[[Dataset], object]] = {
     "entry_universe": entry_universe,
     "reportable_universe": reportable_universe,
@@ -159,6 +166,7 @@ SURFACES: dict[str, Callable[[Dataset], object]] = {
     "yield_sequences": _yielded,
     "load_tracks": _loaded,
     "load_tracks-run_id": _loaded_by_run_id,
+    "load_tracks-absent-run_id": _loaded_by_an_absent_run_id,
 }
 
 

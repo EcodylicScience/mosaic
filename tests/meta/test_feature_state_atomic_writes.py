@@ -17,6 +17,7 @@ import ast
 from pathlib import Path
 
 import mosaic.behavior.feature_library as feature_library
+from tests.helpers import name_of
 
 WRITER_CALLS = frozenset(
     {
@@ -38,15 +39,6 @@ WRITE_MODE_LETTERS = frozenset("wxa")
 MODE_LETTERS = frozenset("rwxabt+")
 
 
-def _call_name(node: ast.Call) -> str | None:
-    function = node.func
-    if isinstance(function, ast.Attribute):
-        return function.attr
-    if isinstance(function, ast.Name):
-        return function.id
-    return None
-
-
 def _opens_for_writing(node: ast.Call) -> bool:
     modes = [
         argument.value
@@ -60,7 +52,7 @@ def _opens_for_writing(node: ast.Call) -> bool:
 
 
 def _write_in_call(node: ast.Call) -> str | None:
-    name = _call_name(node)
+    name = name_of(node.func)
     if name in WRITER_CALLS:
         return f"calls {name}"
     if name == "open" and _opens_for_writing(node):
@@ -74,7 +66,7 @@ def _unwrapped_writes(node: ast.AST, *, wrapped: bool) -> list[tuple[int, str]]:
         what = None if wrapped else _write_in_call(node)
         if what is not None:
             found.append((node.lineno, what))
-        arguments_wrapped = wrapped or _call_name(node) in ATOMIC_CALLS
+        arguments_wrapped = wrapped or name_of(node.func) in ATOMIC_CALLS
         found.extend(_unwrapped_writes(node.func, wrapped=wrapped))
         for argument in [*node.args, *(keyword.value for keyword in node.keywords)]:
             found.extend(_unwrapped_writes(argument, wrapped=arguments_wrapped))

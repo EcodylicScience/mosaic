@@ -35,7 +35,7 @@ from typing import Final
 import pytest
 
 import mosaic
-from tests.helpers import is_third_party_source
+from tests.helpers import is_third_party_source, name_of
 
 ROOT: Final = Path(mosaic.__file__).parent
 
@@ -153,15 +153,6 @@ def _match(node: ast.Call) -> tuple[str, ast.expr | None] | None:
     return None
 
 
-def _callee_name(node: ast.Call) -> str | None:
-    function = node.func
-    if isinstance(function, ast.Name):
-        return function.id
-    if isinstance(function, ast.Attribute):
-        return function.attr
-    return None
-
-
 def _walk(
     node: ast.AST, scope: tuple[str, ...], covered: bool, module: str
 ) -> Iterable[Site]:
@@ -173,7 +164,7 @@ def _walk(
             callee, target = matched
             text = "" if target is None else ast.unparse(target)
             yield Site(module, ".".join(scope) or "<module>", callee, text)
-        inside = covered or _callee_name(node) in ATOMIC_WRITERS
+        inside = covered or name_of(node.func) in ATOMIC_WRITERS
         yield from _walk(node.func, scope, covered, module)
         for argument in [*node.args, *(keyword.value for keyword in node.keywords)]:
             yield from _walk(argument, scope, inside, module)
