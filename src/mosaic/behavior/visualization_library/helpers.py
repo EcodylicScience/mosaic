@@ -701,7 +701,7 @@ def require_pixel_inputs(
     Raises:
         ValueError: As :func:`require_pixel_positions` raises it.
     """
-    schema = scope.tracks_schemas.get((group, sequence))
+    schema = scope.table_schema((group, sequence))
     if schema is not None:
         require_pixel_positions(ds, group, sequence, who, schema=schema)
         return

@@ -18,6 +18,7 @@ from mosaic.core.pipeline.file_digest import file_digest
 from mosaic.core.pipeline.markers import ATOMIC_TEMP_SUFFIX
 from mosaic.core.pipeline.series_layout import SeriesLayout, SeriesMemberFiles
 from mosaic.core.pipeline.storage_names import text_digest
+from mosaic.core.schema import TableSchema
 from mosaic.core.spaces import TrackSpace
 
 # ``now_iso`` / ``new_execution_id`` now live in the dependency-light leaf
@@ -152,6 +153,12 @@ class ResolvedScope:
     for consumers that place coordinates on video, which must ask the space of
     the table they were handed rather than of whichever row an index lookup
     meets first. Never hashed."""
+    table_schemas: Mapping[Entry, TableSchema] = field(
+        default_factory=dict[Entry, TableSchema]
+    )
+    """What each in-scope entry's tracks row records of its schema, keyed like
+    ``tracks_schemas``, which holds the names alone. Read it through
+    :meth:`table_schema`. Never hashed."""
     tracks_cameras: Mapping[Entry, str] = field(default_factory=dict[Entry, str])
     """The camera each in-scope entry's tracks row records, keyed like
     ``tracks_schemas``; ``""`` for a blank cell. ``run_feature`` passes these to
@@ -263,6 +270,18 @@ class ResolvedScope:
     @property
     def entry_map(self) -> dict[str, tuple[str, str]]:
         return {make_entry_key(group, seq): (group, seq) for group, seq in self.entries}
+
+    def table_schema(self, entry: Entry) -> TableSchema | None:
+        """What the tracks row of *entry* records of its schema, ``None`` without one.
+
+        A scope built with ``tracks_schemas`` alone answers with the name and no
+        record.
+        """
+        recorded = self.table_schemas.get(entry)
+        if recorded is not None:
+            return recorded
+        name = self.tracks_schemas.get(entry)
+        return None if name is None else TableSchema(name)
 
 
 @dataclass

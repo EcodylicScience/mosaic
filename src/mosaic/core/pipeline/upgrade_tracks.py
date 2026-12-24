@@ -33,7 +33,12 @@ from typing import TYPE_CHECKING
 
 
 from mosaic.core.helpers import make_entry_key, text_cell
-from mosaic.core.schema import TrackSchemaError, ensure_track_schema, schema_family
+from mosaic.core.schema import (
+    TrackSchemaError,
+    TrackSchemaRecordError,
+    ensure_track_schema,
+    table_family,
+)
 from mosaic.core.track_converter import get_track_converter
 from mosaic.core.track_library.trex import (
     CALIBRATION_COLUMN,
@@ -53,6 +58,7 @@ from .tracks_index import (
     TracksCameras,
     read_carries_tracklets,
     read_tracks_index,
+    recorded_schema,
     write_tracks_row,
 )
 from .writers import read_parquet_table, write_parquet_digested
@@ -157,7 +163,12 @@ def upgrade_trex_tables(ds: Dataset, *, apply: bool = False) -> UpgradeReport:
             continue
         # An unrecorded schema is the legacy one -- the column was added after
         # trex_v1 was the only schema there was.
-        if schema_family(recorded or "trex_v1") != "trex_v1":
+        try:
+            family = table_family(recorded_schema(row))
+        except TrackSchemaRecordError as exc:
+            outcome("refused", str(exc))
+            continue
+        if family != "trex_v1":
             outcome("skipped", f"already {recorded!r}")
             continue
 

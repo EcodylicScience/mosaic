@@ -22,7 +22,15 @@ from ...core.helpers import make_entry_key, text_cell
 from ...core.recording import (
     facts_from_frame_extents,
 )
-from ...core.schema import LEGACY_SCHEMA, schema_family, schema_spaces
+from ...core.schema import (
+    LEGACY_SCHEMA,
+    TableSchema,
+    TrackSchemaRecordError,
+    get_track_schema,
+    table_family,
+    table_spaces,
+    uninstalled_schema_remedy,
+)
 from ...core.spaces import TrackSpace
 from ...core.scope import Scope
 from ...core.entry import Entry
@@ -59,6 +67,7 @@ from .loading import (
 )
 from .track_universe import carries_z, current_run_id, is_track_shaped
 from .tracks_index import (
+    recorded_schema,
     FrameExtents,
     frame_extents_of,
     TracksCameras,
@@ -145,9 +154,9 @@ class ResolvedInput:
         tracks_variants: Which tracks recipes produced them. Only ever non-empty
             for the tracks resolver; a feature input's own identity is already
             pinned in ``Inputs`` by ``resolve_references``.
-        tracks_schemas: The schema each entry in ``entries`` records, for the
-            tracks resolver only. What ``ResolvedScope.tracks_schemas`` is
-            narrowed from.
+        tracks_schemas: What each entry in ``entries`` records of its schema,
+            for the tracks resolver only. What ``ResolvedScope.tracks_schemas``
+            and ``ResolvedScope.table_schemas`` are narrowed from.
         tracks_cameras: The camera each of those rows records, for the tracks
             resolver only. What ``ResolvedScope.tracks_cameras`` is narrowed
             from.
@@ -173,7 +182,9 @@ class ResolvedInput:
     full_order: list[tuple[str, str]]
     path_map_all: dict[tuple[str, str], tuple[StoredTable, LoadSpec]]
     tracks_variants: tuple[str, ...] = ()
-    tracks_schemas: dict[tuple[str, str], str] = field(default_factory=dict)
+    tracks_schemas: dict[tuple[str, str], TableSchema] = field(
+        default_factory=dict[tuple[str, str], TableSchema]
+    )
     tracks_cameras: Mapping[Entry, str] = field(default_factory=dict[Entry, str])
     unknown_camera: Mapping[Entry, tuple[str, ...]] = field(
         default_factory=dict[Entry, tuple[str, ...]]
@@ -408,7 +419,7 @@ def build_manifest(
     stacked_full_order: set[tuple[str, str]] = set()
 
     variants: tuple[str, ...] = ()
-    tracks_schemas: dict[tuple[str, str], str] = {}
+    tracks_schemas: dict[tuple[str, str], TableSchema] = {}
     tracks_cameras: Mapping[Entry, str] = {}
     unread: dict[Entry, tuple[str, ...]] = {}
     result_spaces: set[TrackSpace] = set()
@@ -534,15 +545,16 @@ def build_manifest(
         selector=selector,
         tracks_variants=variants,
         compositions=compositions,
-        tracks_schemas=shared_schemas,
+        tracks_schemas={entry: schema.name for entry, schema in shared_schemas.items()},
+        table_schemas=shared_schemas,
         tracks_cameras={
             entry: camera
             for entry, camera in tracks_cameras.items()
             if entry in shared_entries
         },
-        track_spaces=frozenset(result_spaces) | schema_spaces(shared_schemas.values()),
+        track_spaces=frozenset(result_spaces) | table_spaces(shared_schemas.values()),
         input_track_spaces=tuple(
-            schema_spaces(shared_schemas.values()) if spaces is None else spaces
+            table_spaces(shared_schemas.values()) if spaces is None else spaces
             for spaces in per_input_spaces
         ),
         input_tracks_compositions=(
@@ -1151,7 +1163,7 @@ class _TracksTable:
 
     entry: tuple[str, str]
     table: StoredTable
-    schema: str
+    schema: TableSchema
     variant: str
     camera: str
 
@@ -1176,7 +1188,7 @@ def _tables_on_disk(
             _TracksTable(
                 entry=(row["group"], row["sequence"]),
                 table=table,
-                schema=text_cell(row["std_format"]),
+                schema=recorded_schema(row),
                 variant=row["run_id"],
                 camera=camera,
             )
@@ -1267,7 +1279,7 @@ def _resolve_tracks(
     path_map_all: dict[tuple[str, str], tuple[StoredTable, LoadSpec]] = {}
     all_entries: list[tuple[str, str]] = []
     resolved_variants: set[str] = set()
-    schema_by_entry: dict[tuple[str, str], str] = {}
+    schema_by_entry: dict[tuple[str, str], TableSchema] = {}
     camera_by_entry: dict[tuple[str, str], str] = {}
     tables, missing = _tables_on_disk(ds, df)
     for table in tables:
@@ -1359,8 +1371,8 @@ def tracks_table_columns(
 
 def tracks_table_schemas(
     ds: Dataset, tracks_run_id: str | None, scope: Scope
-) -> dict[tuple[str, str], str]:
-    """The recorded schema of each tracks table that *scope* resolves to.
+) -> dict[tuple[str, str], TableSchema]:
+    """What each tracks table that *scope* resolves to records of its schema.
 
     The resolver chooses the table of each entry, as it does for a run and for
     :func:`tracks_table_columns`. An entry without a table on disk is left out.
@@ -1426,8 +1438,14 @@ def refuse_mixed_track_schemas(
     )
 
 
-def _refuse_mixed_schemas(tables: Iterable[tuple[tuple[str, str], str]]) -> None:
+def _refuse_mixed_schemas(
+    tables: Iterable[tuple[tuple[str, str], TableSchema]],
+) -> None:
     """Refuse *tables*, ``(entry, recorded schema)`` pairs, of incompatible schemas.
+
+    A table of a schema that is not registered takes the family of its recorded
+    base (:func:`~mosaic.core.schema.table_family`), and a table whose record
+    disagrees with its registered schema is refused.
 
     ``select_variant_rows`` refuses two variants for **one entry**, and blesses
     different entries carrying different variants -- which is right, because a
@@ -1458,8 +1476,15 @@ def _refuse_mixed_schemas(tables: Iterable[tuple[tuple[str, str], str]]) -> None
     matters -- one is centimetres and the other pixels.
     """
     families: dict[str, set[tuple[str, str]]] = {}
+    known: dict[TableSchema, str] = {}
     for entry, recorded in tables:
-        families.setdefault(schema_family(recorded or LEGACY_SCHEMA), set()).add(entry)
+        if recorded not in known:
+            try:
+                known[recorded] = table_family(recorded)
+            except TrackSchemaRecordError as exc:
+                msg = f"Entry {make_entry_key(*entry)}: {exc}"
+                raise MixedTrackSchemas(msg) from exc
+        families.setdefault(known[recorded], set()).add(entry)
     if len(families) < 2:
         return
 
@@ -1471,6 +1496,11 @@ def _refuse_mixed_schemas(tables: Iterable[tuple[tuple[str, str], str]]) -> None
         return f"  {name}: {shown}{more}"
 
     listing = "\n".join(describe(family) for family in sorted(families))
+    remedies = "".join(
+        f"\n{uninstalled_schema_remedy(family)}"
+        for family in sorted(families)
+        if get_track_schema(family) is None
+    )
     raise MixedTrackSchemas(
         "This scope resolves tracks tables of incompatible schemas, which do not "
         "mean the same thing and must not be read together:\n"
@@ -1478,7 +1508,7 @@ def _refuse_mixed_schemas(tables: Iterable[tuple[tuple[str, str], str]]) -> None
         f"A row with no recorded schema is read as {LEGACY_SCHEMA!r}, the only one "
         "there was before the column existed. Reconvert the odd entries out, or "
         "narrow the scope with a Scope naming groups, sequences or entries "
-        "until one run reads one schema."
+        f"until one run reads one schema.{remedies}"
     )
 
 

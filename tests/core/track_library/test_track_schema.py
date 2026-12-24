@@ -46,6 +46,11 @@ from mosaic.core.schema import (
     register_track_schema,
     schema_family,
     schema_space,
+    TableSchema,
+    TrackSchemaRecordError,
+    table_family,
+    table_space,
+    table_spaces,
 )
 from mosaic.core.spaces import TRACK_SPACES
 from mosaic.core.scope import Scope
@@ -785,3 +790,48 @@ def _reference_generator() -> ModuleType:
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
+
+
+@pytest.mark.parametrize(
+    ("table", "family", "space"),
+    [
+        (TableSchema("mosaic_v1", "mosaic_v1", "image_px"), "mosaic_v1", "image_px"),
+        (TableSchema("mosaic_cm_v1"), "mosaic_cm_v1", "plane_cm"),
+        (TableSchema("acme__gone", "mosaic_v1", "image_px"), "mosaic_v1", "image_px"),
+        (TableSchema("acme__gone", "", "world_m"), "acme__gone", "world_m"),
+        (TableSchema("acme__gone", "mosaic_v1", "warp_m"), "mosaic_v1", None),
+        (TableSchema("acme__gone"), "acme__gone", None),
+        (TableSchema(""), "trex_v1", "plane_cm"),
+    ],
+    ids=[
+        "registered",
+        "registered-unrecorded",
+        "recorded",
+        "recorded-standalone",
+        "recorded-unknown-space",
+        "unrecorded",
+        "blank",
+    ],
+)
+def test_a_tables_family_and_space_come_from_the_registry_then_the_record(
+    table: TableSchema, family: str, space: str | None
+) -> None:
+    assert table_family(table) == family
+    assert table_space(table) == space
+    assert table_spaces([table]) == ({space} - {None})
+
+
+@pytest.mark.parametrize(
+    "table",
+    [
+        TableSchema("mosaic_v1", "mosaic_cm_v1", "image_px"),
+        TableSchema("mosaic_v1", "mosaic_v1", "plane_cm"),
+    ],
+    ids=["base", "space"],
+)
+def test_a_record_that_differs_from_the_registry_is_refused(
+    table: TableSchema,
+) -> None:
+    for read in (table_family, table_space):
+        with pytest.raises(TrackSchemaRecordError, match=r"mosaic_v1.*--overwrite"):
+            _ = read(table)

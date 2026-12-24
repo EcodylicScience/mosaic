@@ -403,7 +403,16 @@ def track_space_refusals(
             # Refused by name, with its step, in refuse_mixed_reads.
             continue
         if declared.consumes.requires_track_shape:
-            spaces |= _stored_input_spaces(ds, step, planned, target, read)
+            try:
+                spaces |= _stored_input_spaces(ds, step, planned, target, read)
+            except MixedTrackSchemas as mixed:
+                refusals[step.id] = TrackSpaceRefused(
+                    step.feature,
+                    frozenset(declared.track_spaces),
+                    frozenset(),
+                    unreadable=mixed,
+                )
+                continue
         try:
             refuse_unsupported_track_space(
                 frozenset(declared.track_spaces), step.feature, spaces

@@ -209,6 +209,7 @@ from .track_space import (
     feature_track_spaces,
     recorded_output_space,
     refuse_unsupported_track_space,
+    warn_of_unknown_spaces,
 )
 from .behavior_reads import BEHAVIOR_ROOT
 from .tag_reads import (
@@ -3873,6 +3874,9 @@ def _run_feature_impl(
     refuse_unsupported_track_space(
         feature_track_spaces(feature), feature.name, resolved.track_spaces
     )
+    # A schema that is not registered and records no space is read as it was,
+    # which is worth saying once where the feature judges spaces.
+    warn_of_unknown_spaces(ds, feature, resolved)
     # What a feature reading this run's output is shown, computed here because the
     # document that records it is built before anything runs.
     output_space = recorded_output_space(feature, resolved.track_spaces)

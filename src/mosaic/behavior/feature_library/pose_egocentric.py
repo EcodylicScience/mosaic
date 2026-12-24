@@ -86,7 +86,8 @@ from mosaic.core.schema import (
     LEGACY_SCHEMA,
     get_track_schema,
     schema_family,
-    schema_space,
+    table_space,
+    uninstalled_schema_remedy,
 )
 from mosaic.core.spaces import TRACK_SPACES, TrackSpace
 
@@ -233,9 +234,8 @@ def _schema_remedy(name: str) -> str:
     if get_track_schema(schema_family(name or LEGACY_SCHEMA)) is not None:
         return f"The schema {label} declares no space; declare the schema's space."
     return (
-        f"The schema {label} is not registered in this process: import the "
-        "package that registers the schema, or register it with "
-        "register_track_schema, in the process that runs the step."
+        f"The schema {label} is not registered in this process. "
+        f"{uninstalled_schema_remedy(name)}"
     )
 
 
@@ -747,10 +747,16 @@ class PoseEgocentric:
                         "space: its tracks are of unknown space."
                     )
             elif not spaces:
+                tables = {
+                    table
+                    for entry in scope.tracks_schemas
+                    if (table := scope.table_schema(entry)) is not None
+                }
                 remedies.extend(
                     _schema_remedy(name)
-                    for name in sorted(set(scope.tracks_schemas.values()))
-                    if schema_space(name) is None
+                    for name in sorted(
+                        {table.name for table in tables if table_space(table) is None}
+                    )
                 )
         return " ".join(remedies)
 

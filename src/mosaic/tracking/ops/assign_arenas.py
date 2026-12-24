@@ -49,6 +49,7 @@ from mosaic.core.pipeline.tracks_identity import (
     write_tracks_variant,
 )
 from mosaic.core.pipeline.tracks_index import (
+    recorded_schema,
     TracksCameras,
     read_carries_tracklets,
     read_first_frame,
@@ -329,7 +330,7 @@ class AssignArenasOp(Op[AssignArenasParams]):
             try:
                 std_format = text_cell(row.get("std_format", "")) or "trex_v1"
                 require_pixel_positions(
-                    ds, group, sequence, self.kind, schema=std_format
+                    ds, group, sequence, self.kind, schema=recorded_schema(row)
                 )
                 layout = layouts[key]
                 if isinstance(layout, ValueError):

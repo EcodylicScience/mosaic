@@ -1009,7 +1009,13 @@ are in `graph/AGENTS.md`.
   `std_format` builds on, and `std_format_space`. The row builder fills both from the
   registry, or for an unregistered name from `TracksRowDraft.table_schema`, which an op
   that derives a variant passes from its source row. `recorded_schema` is the only
-  reader of the two cells. They are outside every id, key and composition, and a
+  reader of the two cells. `table_family` and `table_space` (`core/schema.py`) answer
+  from the registry, then from the record, and raise `TrackSchemaRecordError` where the
+  two differ. A reader takes the row's `TableSchema` from `ResolvedScope.table_schema`
+  or `recorded_schema`, never the name alone. `run_feature` warns once
+  (`warn_of_unknown_spaces`) when a feature that does not accept every space reads a
+  table of unknown space (`test_tracks_schema_readers.py`). They are outside every id,
+  key and composition, and a
   release without the columns drops them when it writes the index
   (`tests/core/pipeline/test_tracks_schema_record.py`).
 - `frame_axis_verdict` is the one rule separating a frame-axis mismatch from a known

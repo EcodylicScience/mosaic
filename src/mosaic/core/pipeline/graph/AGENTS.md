@@ -367,13 +367,15 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   (`_ambiguous_tracks_problem`, `test_pipeline_step.py`).
 - `track_space_refusals` (`step_preflight.py`) runs in `plan_pipeline` once the walk
   ends. For each feature step neither bound nor pinned, it reads the space of the
-  tracks tables the step selects (`tracks_table_schemas`, `schema_space`) and, for a
+  tracks tables the step selects (`tracks_table_schemas`, `table_spaces`) and, for a
   step whose declaration `requires_track_shape`, `world_m` when a run it reads through
   `inputs` carries `Z` (`run_carries_z`) and the spaces of the tracks behind that run
   (`upstream_track_spaces`, the walk `build_manifest` makes), against
   `Declaration.track_spaces`. Each variant is read once per target
   (`variant_track_spaces`). A variant an op of the recipe mints, a parent run not on
-  disk, an ambiguous entry and an unregistered schema add nothing. Under `refuse` the
+  disk, an ambiguous entry and an unregistered schema whose rows record no space add
+  nothing. Tables behind a stored run that cannot be read as one (mixed families, or a
+  record that differs from the registered schema) make the step's refusal. Under `refuse` the
   first refused step raises `StepRefused("schema_family_mismatch")`. Otherwise each
   is a `Problem` at `inputs` and its `TrackSpaceRefused` stays in
   `Plan.track_space_refusals`, outside the wire, the fingerprint and plan equality,

@@ -40,12 +40,19 @@ from mosaic.core.pipeline.manifest import tracks_table_schemas
 from mosaic.core.pipeline.refusal import Refusal
 from mosaic.core.pipeline.track_universe import run_is_track_shaped
 from mosaic.core.pipeline.tracks_index import (
+    recorded_schema,
     AmbiguousTracksVariant,
     entry_tracks_row,
     variant_entry_rows,
 )
 from mosaic.core.pipeline.types.feature import DeclaresOutputTrackSpace
-from mosaic.core.schema import schema_space, schema_spaces
+from mosaic.core.schema import (
+    TableSchema,
+    get_track_schema,
+    table_space,
+    table_spaces,
+    uninstalled_schema_remedy,
+)
 from mosaic.core.spaces import TRACK_SPACES, TrackSpace, is_track_space
 from mosaic.core.scope import Scope
 
@@ -55,6 +62,8 @@ if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
     from mosaic.core.entry import Entry
     from mosaic.core.json_value import JsonValue
+    from mosaic.core.pipeline._utils import ResolvedScope
+    from mosaic.core.pipeline.types.feature import Feature
 
 __all__ = [
     "DEFAULT_TRACK_SPACES",
@@ -66,10 +75,11 @@ __all__ = [
     "refuse_unsupported_track_space",
     "require_pixel_positions",
     "upstream_track_spaces",
+    "warn_of_unknown_spaces",
     "variant_track_spaces",
 ]
 
-type TablesRead = dict[tuple[str | None, frozenset[Entry]], Mapping[Entry, str]]
+type TablesRead = dict[tuple[str | None, frozenset[Entry]], Mapping[Entry, TableSchema]]
 """The schema of each table already read for a tracks variant over a set of entries."""
 
 DEFAULT_TRACK_SPACES: Final[frozenset[TrackSpace]] = frozenset({"image_px", "plane_cm"})
@@ -128,6 +138,10 @@ class TrackSpaceRefused(Refusal, ValueError):
     the mixed-schema refusal beside it.
 
     The detail holds ``feature``, the sorted ``accepts`` and the sorted ``found``.
+
+    With *unreadable*, the refusal is of the tables behind a stored run, which
+    cannot be read as one. The message holds that error's text, and *found* is
+    empty.
     """
 
     def __init__(
@@ -135,7 +149,21 @@ class TrackSpaceRefused(Refusal, ValueError):
         feature_name: str,
         accepts: AbstractSet[TrackSpace],
         found: AbstractSet[TrackSpace],
+        *,
+        unreadable: ValueError | None = None,
     ) -> None:
+        if unreadable is not None:
+            super().__init__(
+                f"Feature {feature_name!r} reads a stored run whose tracks tables "
+                f"cannot be read as one. {unreadable}",
+                reason="schema_family_mismatch",
+                detail={
+                    "feature": feature_name,
+                    "accepts": [*sorted(accepts)],
+                    "found": [],
+                },
+            )
+            return
         unsupported = sorted(found - accepts)
         accepted: list[JsonValue] = [*sorted(accepts)]
         resolved: list[JsonValue] = [*sorted(found)]
@@ -203,7 +231,7 @@ def require_pixel_positions(
     sequence: str,
     who: str,
     *,
-    schema: str | None = None,
+    schema: str | TableSchema | None = None,
     tracks_run_id: str | None = None,
 ) -> None:
     """Refuse to read a table's centimeter or meter coordinates as image pixels.
@@ -223,8 +251,9 @@ def require_pixel_positions(
     - ``world_m`` (``mosaic_world_v1``) is meters in a world frame, which reaches
       an image only through a projection with the recording's calibration.
 
-    A schema that declares no space, or one that is not registered in this
-    process, is read as pixels with a warning: the process that renders or
+    A schema that is not registered in this process is judged by the space that
+    its row records. One that declares no space, or that is not registered and
+    records none, is read as pixels with a warning: the process that renders or
     converts a dataset (the CLI, a queue worker) is often not the one that
     registered the plugin schema its tables carry, and refusing would stop a
     legitimate render over a fact the process cannot see.
@@ -246,20 +275,26 @@ def require_pixel_positions(
         group: Entry group.
         sequence: Entry sequence.
         who: Name of the caller, for the message.
-        schema: The schema of the table the caller holds, when it knows it.
+        schema: The schema of the table the caller holds, when it knows it, as
+            its row records it. A name alone has no record.
         tracks_run_id: The tracks variant the caller read, when it does not.
 
     Raises:
         ValueError: If the table's space is centimeters or world meters, or if
             the entry holds two variants and neither *schema* nor
             *tracks_run_id* says which one was read.
+        TrackSchemaRecordError: A ``ValueError``, if the row and the registered
+            schema disagree.
     """
-    recorded = (
-        schema
-        if schema is not None
-        else _recorded_schema(ds, group, sequence, tracks_run_id)
+    table = (
+        _recorded_schema(ds, group, sequence, tracks_run_id)
+        if schema is None
+        else TableSchema(schema)
+        if isinstance(schema, str)
+        else schema
     )
-    space = schema_space(recorded)
+    recorded = table.name
+    space = table_space(table)
     if space == "image_px":
         return
     head = (
@@ -279,10 +314,14 @@ def require_pixel_positions(
             "world frame. They reach an image only through a projection with the "
             f"recording's calibration, which {who} does not perform."
         )
+    remedy = (
+        "If they are not, give the schema space='plane_cm' or extend 'mosaic_v1'."
+        if get_track_schema(recorded) is not None
+        else uninstalled_schema_remedy(recorded)
+    )
     warnings.warn(
         f"{head}, which declares no coordinate space in this process, so its "
-        "coordinates are read as image pixels. If they are not, give the schema "
-        "space='plane_cm' or extend 'mosaic_v1'.",
+        f"coordinates are read as image pixels. {remedy}",
         UserWarning,
         stacklevel=2,
     )
@@ -290,10 +329,10 @@ def require_pixel_positions(
 
 def _recorded_schema(
     ds: Dataset, group: str, sequence: str, tracks_run_id: str | None
-) -> str:
-    """The schema an entry's tracks row records, chosen as the loader chooses.
+) -> TableSchema:
+    """What an entry's tracks row records of its schema, chosen as the loader chooses.
 
-    ``""`` without a row, which reads as the legacy schema.
+    A blank name without a row, which reads as the legacy schema.
 
     Raises:
         FileNotFoundError: As the loader raises for an entry whose rows an
@@ -306,13 +345,13 @@ def _recorded_schema(
             # Another entry's ambiguity is not this entry's answer.
             with contextlib.suppress(AmbiguousTracksVariant):
                 _ = variant_entry_rows(ds, None, (group, sequence))
-        return ""
-    return str(chosen["std_format"].iloc[0])
+        return TableSchema("")
+    return recorded_schema(chosen.iloc[0])
 
 
 def _variant_track_schemas(
     ds: Dataset, variant: str | None, entries: frozenset[Entry], read: TablesRead
-) -> Mapping[Entry, str]:
+) -> Mapping[Entry, TableSchema]:
     """The schema of each tracks table of *variant* over *entries*, by entry.
 
     An entry without a table of *variant* is left out. *read* holds the answers
@@ -345,7 +384,7 @@ def variant_track_spaces(
 
     The schemas come from the tables, or from *read* where already answered.
     """
-    return schema_spaces(_variant_track_schemas(ds, variant, entries, read).values())
+    return table_spaces(_variant_track_schemas(ds, variant, entries, read).values())
 
 
 def upstream_track_spaces(
@@ -505,7 +544,17 @@ def _tracks_read_spaces(
     read: TablesRead,
 ) -> frozenset[TrackSpace]:
     """The spaces of the tables a run over *variants* read for *entries*."""
-    schemas: list[str] = []
+    return table_spaces(_tracks_read_schemas(ds, variants, entries, read))
+
+
+def _tracks_read_schemas(
+    ds: Dataset,
+    variants: frozenset[str],
+    entries: frozenset[Entry],
+    read: TablesRead,
+) -> list[TableSchema]:
+    """The schemas of the tables a run over *variants* read for *entries*."""
+    schemas: list[TableSchema] = []
     covered: set[Entry] = set()
     for variant in sorted(variant for variant in variants if variant):
         tables = _variant_track_schemas(ds, variant, entries, read)
@@ -514,4 +563,71 @@ def _tracks_read_spaces(
     remainder = entries - covered
     if remainder:
         schemas.extend(_variant_track_schemas(ds, "", remainder, read).values())
-    return schema_spaces(schemas)
+    return schemas
+
+
+def warn_of_unknown_spaces(ds: Dataset, feature: Feature, scope: ResolvedScope) -> None:
+    """Warn once when a run reads tracks whose space nothing names.
+
+    A table of a schema that is not registered, and that records no space, is
+    read by a feature that does not accept every space, because refusing it would
+    stop datasets that work. The tables are those of a ``tracks`` input, and those
+    behind a track-shaped feature input of unknown space.
+
+    Args:
+        ds: The dataset that holds the runs and the tables.
+        feature: The feature about to run.
+        scope: What the run resolved.
+    """
+    if feature_track_spaces(feature) >= frozenset(TRACK_SPACES):
+        return
+    inputs = feature.inputs
+    reads_tracks = "tracks" in inputs.root
+    if not (reads_tracks or getattr(type(inputs), "_track_input", False)):
+        return
+    tables: list[TableSchema] = []
+    if reads_tracks:
+        tables += [
+            table
+            for entry in scope.entries
+            if (table := scope.table_schema(entry)) is not None
+        ]
+    read: TablesRead = {}
+    feature_inputs = iter(scope.feature_inputs)
+    for item, spaces in zip(inputs.root, scope.input_track_spaces, strict=False):
+        if isinstance(item, str):
+            continue
+        storage, run_id = next(feature_inputs, (item.feature, item.run_id or ""))
+        if spaces:
+            continue
+        for params in _reached_track_runs(ds, storage, run_id):
+            if (
+                params is not None
+                and not params.records_unknown_output_space
+                and params.output_track_space is None
+                and "tracks" in params.input_sources()
+            ):
+                tables += _tracks_read_schemas(
+                    ds,
+                    params.consumed_tracks_variants(),
+                    frozenset(scope.entries),
+                    read,
+                )
+    unknown = sorted(
+        {
+            table.name
+            for table in tables
+            if table.name
+            and get_track_schema(table.name) is None
+            and table_space(table) is None
+        }
+    )
+    if unknown:
+        remedies = " ".join(uninstalled_schema_remedy(name) for name in unknown)
+        warnings.warn(
+            f"{feature.name} reads tracks of schema "
+            f"{', '.join(repr(name) for name in unknown)}, which is not registered "
+            f"and records no space, so nothing checks their unit. {remedies}",
+            UserWarning,
+            stacklevel=2,
+        )

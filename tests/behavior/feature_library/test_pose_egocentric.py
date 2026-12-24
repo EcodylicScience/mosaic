@@ -1042,7 +1042,8 @@ def test_a_track_input_of_unknown_space_beside_planar_tracks_is_refused_by_name(
     add_tracks_table(
         ds, unknown, _plane_still(0.0, (0.0, 0.0)), std_format="elsewhere_v1"
     )
-    produced = run_feature(ds, TrajectorySmooth(), tracks_run_id=unknown)
+    with pytest.warns(UserWarning, match="elsewhere_v1"):
+        produced = run_feature(ds, TrajectorySmooth(), tracks_run_id=unknown)
     add_tracks_table(ds, known, _plane_still(0.0, (0.0, 0.0)), std_format="mosaic_v1")
     reference = Result(feature=produced.feature, run_id=produced.run_id)
     both = PoseEgocentric(

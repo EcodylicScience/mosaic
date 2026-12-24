@@ -43,7 +43,11 @@ from mosaic.core.pipeline.entry_cameras import unknown_camera_remedy
 from mosaic.core.pipeline.index_csv import index_records
 from mosaic.core.pipeline.index_lock import LOCK_SUFFIX
 from mosaic.core.pipeline.track_space import require_pixel_positions
-from mosaic.core.pipeline.tracks_index import TracksCameras, tracks_rows
+from mosaic.core.pipeline.tracks_index import (
+    TracksCameras,
+    recorded_schema,
+    tracks_rows,
+)
 from mosaic.tracking.frame_extraction import get_frame_manifests
 from mosaic.tracking.frame_extraction.frame_runs import frame_rows
 from mosaic.core.annotations.split import default_group_key, split_filenames
@@ -1309,7 +1313,7 @@ def tracks_to_yolo_pose(
             row["group"],
             row["sequence"],
             "tracks_to_yolo_pose",
-            schema=row["std_format"] or "trex_v1",
+            schema=recorded_schema(row),
         )
         pairs.append((video.manifest, ds.resolve_path(row["abs_path"])))
         videos.append((video.stem, video.camera))

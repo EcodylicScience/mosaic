@@ -11,7 +11,7 @@ from typing import Final
 import pandas as pd
 
 from mosaic.core.pose_columns import keypoint_suffixes
-from mosaic.core.spaces import TrackSpace
+from mosaic.core.spaces import TrackSpace, is_track_space
 from mosaic.entry_points import (
     NAMESPACED_NAME,
     InstalledOrigin,
@@ -38,6 +38,7 @@ __all__ = [
     "IncompleteTrackColumnsError",
     "TrackSchema",
     "TrackSchemaError",
+    "TrackSchemaRecordError",
     "UnknownTrackSchemaError",
     "builtin_track_schemas",
     "ensure_track_schema",
@@ -52,6 +53,9 @@ __all__ = [
     "schema_record",
     "schema_space",
     "schema_spaces",
+    "table_family",
+    "table_space",
+    "table_spaces",
     "track_schema_origin",
     "uninstalled_schema_remedy",
 ]
@@ -406,6 +410,10 @@ class TrackSchemaError(ValueError):
     """
 
 
+class TrackSchemaRecordError(TrackSchemaError):
+    """A table's recorded base or space differs from its installed schema's."""
+
+
 class UnknownTrackSchemaError(TrackSchemaError):
     """A caller named a schema that is not registered.
 
@@ -516,6 +524,76 @@ def schema_spaces(schema_names: Iterable[str]) -> frozenset[TrackSpace]:
         if space is not None:
             spaces.add(space)
     return frozenset(spaces)
+
+
+def _installed_as_recorded(table: TableSchema) -> TrackSchema | None:
+    """The registered schema of *table*, checked against what the row records.
+
+    A blank name is the legacy schema.
+
+    Raises:
+        TrackSchemaRecordError: The row records a base or a space, and the
+            registered schema has another.
+    """
+    name = table.name or LEGACY_SCHEMA
+    schema = get_track_schema(name)
+    if schema is None or not (table.base or table.space):
+        return schema
+    installed = schema_record(name)
+    if (table.base, table.space) == (installed.base, installed.space):
+        return schema
+    origin = track_schema_origin(name)
+    source = "" if origin is None else f" of {origin.describe()}"
+    raise TrackSchemaRecordError(
+        f"A tracks row of schema {name!r} records base {table.base or '(none)'!r} and "
+        f"space {table.space or '(none)'!r}, and the registered schema{source} has "
+        f"base {installed.base or '(none)'!r} and space "
+        f"{installed.space or '(none)'!r}. Install the version of the package that "
+        "wrote the table, or convert it again with --overwrite."
+    )
+
+
+def table_family(table: TableSchema) -> str:
+    """The family of the table that *table* describes.
+
+    The registry's answer for a registered schema. For another one, the family of
+    the recorded base, or the name itself when the row records none. A blank name
+    is the legacy schema.
+
+    Raises:
+        TrackSchemaRecordError: As the registry and the record disagree.
+    """
+    name = table.name or LEGACY_SCHEMA
+    if _installed_as_recorded(table) is None and table.base:
+        return schema_family(table.base)
+    return schema_family(name)
+
+
+def table_space(table: TableSchema) -> TrackSpace | None:
+    """The space of the table that *table* describes, ``None`` when it is unknown.
+
+    The registry's answer for a registered schema, else the recorded one, which
+    is unknown when this release has no such space. A blank name is the legacy
+    schema.
+
+    Raises:
+        TrackSchemaRecordError: As the registry and the record disagree.
+    """
+    schema = _installed_as_recorded(table)
+    if schema is not None:
+        return schema.space
+    return table.space if is_track_space(table.space) else None
+
+
+def table_spaces(tables: Iterable[TableSchema]) -> frozenset[TrackSpace]:
+    """The space of each of *tables*, those it can name (:func:`table_space`).
+
+    Raises:
+        TrackSchemaRecordError: As the registry and a record disagree.
+    """
+    return frozenset(
+        space for table in set(tables) if (space := table_space(table)) is not None
+    )
 
 
 def _incomplete_keypoints(
