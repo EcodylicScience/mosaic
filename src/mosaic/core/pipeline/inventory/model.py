@@ -422,7 +422,7 @@ class CamerasUnknown:
         sequence: The entry's sequence.
         variants: The tracks variants of those rows, sorted.
         resolved: Whether every camera of the entry is tracked again by the
-            recipe of each of those variants.
+            recipe of each of those variants, at its version or a later one.
     """
 
     group: str

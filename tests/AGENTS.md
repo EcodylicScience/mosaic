@@ -97,6 +97,8 @@ CONTRIBUTING.md gives the conditions of `test_suite_layout.py` and
   pandas.
 - `test_identity_terms.py`: a payload function reading a `HASH_EXCLUDE` field, an
   `IDENTITY_TERM` field that no payload function reads.
+- `test_set_only_terms.py`: a tracker or `infer-*` op that records a term only when it is
+  set and does not declare it in `SET_ONLY_TERMS`, or a field no listed value changes.
 - `test_params_declaration.py`: a parameter field without a description
   declaration, a declared fact or a `HASH_EXCLUDE` or `IDENTITY_TERM` marker missing
   from the schema, a field without a descriptive name, in a declared model or in

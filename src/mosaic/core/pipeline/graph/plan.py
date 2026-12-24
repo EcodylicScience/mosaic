@@ -83,7 +83,12 @@ from ..convert_ops import (
     ConvertTracksParams,
 )
 from ..manifest import MixedTrackSchemas, tracks_table_columns
-from ..tracks_index import AmbiguousTracksVariant, rows_without_tracklets
+from ..tracks_index import (
+    AmbiguousTracksVariant,
+    rows_without_tracklets,
+    tracks_rows,
+    unpinned_read,
+)
 from ..tracks_raw_index import read_tracks_raw_index
 from ..inventory.cache import InventoryCache
 from ..inventory.wire import RefitWire, asked_refit, refit_wire
@@ -110,6 +115,7 @@ from ..fit_scope import fitted_by
 from ..index import FitDrift, feature_run_root, feature_run_roots
 from ..inventory.scan import (
     inventory as scan_inventory,
+    narrow_target,
     reportable_universe,
     run_covered_entries,
 )
@@ -652,6 +658,10 @@ class Plan:
             declares no reach or one no params bound (:func:`~.reach.reach_findings`).
             Their problems are in ``problems``. Not part of the wire or the
             fingerprint.
+        unknown_camera: Each entry of the request that a read of the tracks
+            naming no variant leaves without a row, with the variants of its
+            rows. A caution names them. Empty under ``tracks_run_id``. Not part
+            of the wire, the fingerprint or plan equality.
         tracks_run_id: The tracks variant that each feature step without a
             ``tracks`` reference reads, ``None`` for each entry's one variant.
             The fingerprint covers it when it is set.
@@ -717,6 +727,10 @@ class Plan:
     refit: frozenset[str] = frozenset()
     request_scope: Scope | None = None
     tracks_run_id: str | None = None
+    unknown_camera: Mapping[Entry, tuple[str, ...]] = field(
+        default_factory=lambda: cast("dict[Entry, tuple[str, ...]]", {}),
+        compare=False,
+    )
     locked: tuple[str, ...] = ()
     track_space_refusals: Mapping[str, TrackSpaceRefused] = field(
         default_factory=dict[str, TrackSpaceRefused], compare=False
@@ -1069,6 +1083,17 @@ class _Resolution:
     """What this dataset refuses in the step, found by resolving its identity."""
     ambiguous_labels: AmbiguousLabelsVariant | None = None
     """The entry of two labeled variants the step's labels met, when it met one."""
+
+
+def _unknown_camera_in_scope(
+    ds: Dataset, tracks_run_id: str | None, narrowing: Scope | None
+) -> dict[Entry, tuple[str, ...]]:
+    """The entries of *narrowing* whose tracks an unpinned read leaves out."""
+    if tracks_run_id is not None:
+        return {}
+    _, unread = unpinned_read(ds, tracks_rows(ds))
+    kept = narrow_target(frozenset(unread), narrowing)
+    return {entry: variants for entry, variants in unread.items() if entry in kept}
 
 
 def plan_pipeline(
@@ -1609,6 +1634,7 @@ def plan_pipeline(
             refit=asked,
             request_scope=narrowing,
             tracks_run_id=tracks_run_id,
+            unknown_camera=_unknown_camera_in_scope(ds, tracks_run_id, narrowing),
             locked=locked,
             track_space_refusals=refused_spaces,
             ambiguous_labels=findings.ambiguous_labels,

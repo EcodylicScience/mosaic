@@ -16,7 +16,8 @@ cut off. The paths of a move are taken from the dataset as it is opened. The
 record stays, marked finished, until the features pass has relocated the runs over
 the old variant, and each pass in between names the move to the passes above it.
 
-A working root that was swept moves nothing, and its rows are still remapped. A
+A working root that was swept moves nothing, and its rows are still remapped,
+where its index was not swept with it. A
 record whose tracks move was never made is discarded, because the tracks pass
 records it again when it makes the move. Once the move was made the record stays:
 a run that names no camera may write the old id again, and a run that was refused
@@ -63,7 +64,7 @@ from mosaic.core.pipeline.reconcile_moves import (
     require_index,
     write_move_record,
 )
-from mosaic.core.pipeline.reconcile_features import runs_before_move
+from mosaic.core.pipeline.reconcile_features import runs_by_reading
 from mosaic.core.pipeline.reconcile_variants import relocated_cell
 from mosaic.core.pipeline.tracking_roots import TRACKING_ROOTS, tracking_root_default
 from mosaic.core.pipeline.tracks_identity import read_tracks_variant
@@ -119,6 +120,15 @@ class TrackingReconciler:
                     old_root=old_root_path,
                     new_root=new_root_path,
                 )
+            if (
+                (old, new) in unfinished
+                and self._has_variant(new)
+                and state.is_blocked("tracks", old)
+            ):
+                # The tracks pass failed to finish the move in this pass, and
+                # reports it. The working root follows once its rows have moved.
+                reported.add(old)
+                continue
             marked = record.tracks_moved or record.finished
             if not marked and not self._tracks_moved(old, new):
                 if (old, new) in unfinished and self._has_variant(new):
@@ -145,14 +155,16 @@ class TrackingReconciler:
                 root = self._ds.get_root("tracks")
                 builder.error(
                     f"{self.key}/{old}: the tracks variant moved to {new}, and "
-                    f"{root / new} is gone; restore it, or delete the move record "
+                    f"{root / new} is gone; restore it, or remove the feature runs over "
+                    f"{old} and delete the move record "
                     f"{move_record_path(self._ds, record)}"
                 )
                 continue
             if marked and self._written_again(old):
                 if record.finished:
-                    self._enter(state, old, new)
-                    builder.add(self._held_finding(record))
+                    self._enter(state, old, new, earlier=True)
+                    held = self._held_finding(record)
+                    builder.add(held.with_action("reported") if apply else held)
                 else:
                     root = self._ds.get_root("tracks")
                     builder.error(
@@ -165,7 +177,7 @@ class TrackingReconciler:
                 record = replace(record, tracks_moved=True)
                 write_move_record(self._ds, record)
             if record.finished:
-                self._enter(state, old, new)
+                self._enter(state, old, new, earlier=True)
                 continue
             old_root, new_root = Path(record.old_root), Path(record.new_root)
             if (
@@ -207,8 +219,12 @@ class TrackingReconciler:
             self._report_planned(state, builder, reported)
         return builder.build()
 
-    def _enter(self, state: ReconcileState, old: str, new: str) -> None:
+    def _enter(
+        self, state: ReconcileState, old: str, new: str, *, earlier: bool = False
+    ) -> None:
         """Name the move to the passes above, which relocate the runs over *old*."""
+        if earlier:
+            state.earlier.add((self.key, old))
         state.record_move("tracks", old, new)
         state.record_move(self.key, old, new)
 
@@ -237,8 +253,23 @@ class TrackingReconciler:
     def _held_finding(self, record: MoveRecord) -> ReconcileFinding:
         """What a finished record over a variant written again leaves to do."""
         old, new = record.old_address, record.new_address
-        runs = runs_before_move(self._ds, old, new)
-        held = ", ".join(runs) if runs else "none"
+        runs = runs_by_reading(self._ds, old, new)
+        named = f"Feature runs from before the move: {_listed(runs['before'])}. "
+        if runs["shared"]:
+            named += (
+                f"Cannot be told apart, to compute again: {_listed(runs['shared'])}. "
+            )
+        if runs["undecided"]:
+            named += f"Undecided, not relocated: {_listed(runs['undecided'])}. "
+        if runs["unplaced"]:
+            named += (
+                "No row tells what they read, to compute again: "
+                f"{_listed(runs['unplaced'])}. "
+            )
+        if runs["mixed"]:
+            named += (
+                f"Partly over linked rows, to compute again: {_listed(runs['mixed'])}. "
+            )
         return ReconcileFinding(
             key=self.key,
             verdict="identity_shift_recompute",
@@ -248,8 +279,8 @@ class TrackingReconciler:
             run_root=record.old_root,
             reason=(
                 f"tracks variant {old} was written again after it moved to {new}. "
-                f"Feature runs from before the move: {held}. A pass relocates "
-                "those whose features it can rebuild. For the rest, reconcile "
+                f"{named}A pass relocates those from before the move whose "
+                "features it can rebuild. For the rest, reconcile "
                 "from a process that has their features registered, or delete "
                 f"{move_record_path(self._ds, record)}, which gives up relocating "
                 "them"
@@ -338,7 +369,9 @@ class TrackingReconciler:
         def moved(cell: str) -> str:
             return relocated_cell(ds, cell, old_root, new_root)
 
-        require_index(record)
+        # An index swept with both working roots has no rows to remap.
+        if old_root.exists() or new_root.exists():
+            require_index(record)
         unparsed: list[str] = []
         if old_root.exists() and not new_root.exists():
             _ = shutil.move(str(old_root), str(new_root))
@@ -378,7 +411,7 @@ class TrackingReconciler:
                             }
                         ),
                     )
-        if record.index_path:
+        if record.index_path and Path(record.index_path).exists():
             self._remap_rows(record, moved, camera, params_hash, builder)
         write_move_record(ds, replace(record, finished=True))
         return unparsed
@@ -405,6 +438,10 @@ class TrackingReconciler:
             path_columns=("abs_path", *TRACKING_ROOTS[kind].path_columns),
             cells={"camera": camera, "params_hash": params_hash},
         )
+
+
+def _listed(runs: list[str]) -> str:
+    return ", ".join(runs) if runs else "none"
 
 
 def _holds_entry_output(run_root: Path) -> bool:

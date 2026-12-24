@@ -32,6 +32,8 @@ from .tracks_index import (
     records_no_ids,
     rows_in_scope,
     select_variant_rows,
+    prefer_known_rows,
+    unpinned_candidates,
     tracks_rows,
 )
 
@@ -203,7 +205,9 @@ def tracks_covariates(
     if tracks_run_id is None and variants is not None:
         rows = rows[rows["run_id"].astype(str).isin({*variants, ""})]
     rows = rows_in_scope(rows, set(entries))
-    chosen = _chosen_rows(rows, tracks_run_id)
+    if tracks_run_id is None and variants is None:
+        rows = unpinned_candidates(ds, rows, warn=False)
+    chosen = _chosen_rows(ds, rows, tracks_run_id)
     found: dict[Entry, EntryCovariates] = {}
     for _, series in chosen.iterrows():
         entry = (str(series["group"]), str(series["sequence"]))
@@ -211,8 +215,16 @@ def tracks_covariates(
     return {entry: found.get(entry, NO_COVARIATES) for entry in entries}
 
 
-def _chosen_rows(rows: pd.DataFrame, tracks_run_id: str | None) -> pd.DataFrame:
-    """Reduce *rows* to one per entry, leaving out each entry that is ambiguous."""
+def _chosen_rows(
+    ds: Dataset, rows: pd.DataFrame, tracks_run_id: str | None
+) -> pd.DataFrame:
+    """Reduce *rows* to one per entry, leaving out each entry that is ambiguous.
+
+    With no variant named, the rows of a known camera are preferred first
+    (:func:`~mosaic.core.pipeline.tracks_index.prefer_known_rows`).
+    """
+    if tracks_run_id is None:
+        rows = prefer_known_rows(ds, rows)
     while True:
         try:
             return select_variant_rows(rows, tracks_run_id)

@@ -86,8 +86,10 @@ from tests.helpers import (
     RecordingStarter,
     add_tracks_table,
     add_alternating_labels,
+    add_recorded_variant,
     add_tracks_variant,
     calms21_dataset,
+    camera_clips,
     chain_recipe,
     convert_tracks_from_raw,
     invoke_ok,
@@ -1356,6 +1358,52 @@ def test_list_sequences_names_an_ambiguous_variant_by_the_refusal_reason(
     refused = _refusal(backend, "list_sequences", dataset=_uuid(dataset))
 
     assert (refused.kind, refused.reason) == ("invalid", "variant_ambiguous")
+
+
+def test_list_sequences_leaves_a_row_of_unknown_camera_out(tmp_path: Path) -> None:
+    ds = make_dataset(tmp_path)
+    write_media_index(
+        ds,
+        camera_clips(("g", "multi", ("left", "right")), ("g", "solo", ("left",))),
+    )
+    blank = add_recorded_variant(ds, "trex", ("g", "multi"), ("g", "solo"))
+    left = add_recorded_variant(ds, "trex", ("g", "multi"), camera="left")
+    served = LocalBackend([ds.manifest_path], warm=False)
+
+    page = _call(served, "list_sequences", SequencePage, dataset=_uuid(ds))
+
+    assert [(row.sequence, row.tracks_variant) for row in page.items] == [
+        ("multi", left),
+        ("solo", blank),
+    ]
+
+
+def test_an_entry_of_unknown_camera_is_told_apart_from_one_never_tracked(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset(tmp_path)
+    write_media_index(
+        ds,
+        camera_clips(
+            ("g", "multi", ("left", "right")),
+            ("g", "solo", ("left",)),
+            ("g", "untracked", ("left",)),
+        ),
+    )
+    blank = add_recorded_variant(ds, "trex", ("g", "multi"), ("g", "solo"))
+    served = LocalBackend([ds.manifest_path], warm=False)
+
+    page = _call(served, "list_sequences", SequencePage, dataset=_uuid(ds))
+    plan = _call(
+        served, "plan_recipe", PlanPage, dataset=_uuid(ds), recipe=SPEED_RECIPE
+    )
+
+    notes = {row.sequence: row.tracks_note for row in page.items}
+    assert notes["solo"] is None and notes["untracked"] is None
+    assert "before per-camera tracking" in str(notes["multi"])
+    assert blank in str(notes["multi"])
+    (caution,) = [c for c in plan.cautions if "per-camera" in c.message]
+    assert "g__multi" in caution.message
 
 
 def test_a_submitted_request_runs_detached_and_its_output_is_previewed(

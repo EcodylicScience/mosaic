@@ -41,7 +41,10 @@ are in `graph/AGENTS.md`.
   `rows_unmatched` event before the entry's `entry_end`. `build_manifest` records the
   entries of a run with a scope that the intersection leaves out
   (`ResolvedScope.entries_left_out`), and `run_feature` writes one `entries_unmatched`
-  event. `RunLogSnapshot` folds them as `entries_rows_unmatched` (the distinct entries
+  event. Under every scope those entries include the ones an unpinned `tracks` input
+  loses to an unknown camera (`ResolvedScope.unknown_camera`). The event then carries
+  the reason as `message`, and `run_feature` warns with it. `build_manifest` itself
+  does not warn. `RunLogSnapshot` folds them as `entries_rows_unmatched` (the distinct entries
   with a `rows_unmatched` event) and `entries_unmatched` (the last event's count). The
   status wires and the `mosaic run` payload report both counts. Neither event is a
   status or terminal, and neither marks the run `partial`
@@ -854,6 +857,20 @@ are in `graph/AGENTS.md`.
   root exists and old one does not, discards one whose old root still exists, and
   errors on both or neither. A reconciler leaves a run the state marks `pending` to its
   record.
+- A move that raises is withdrawn from the state and its artifact blocked
+  (`retract_move`), so no run above follows it until a pass has finished it
+  (`tests/core/pipeline/test_reconcile_camera_moves.py`).
+- A run follows a tracks move by the rows it read (the table of `reading_of_move`). Rows
+  read through a link do not move with the variant of the same id here. The finished
+  `tracking` record stays while a run needs it: one that has not followed yet, and one
+  that cannot follow, which every pass then reports.
+- The hygiene step of a full reconcile keeps the tracker run rows of a variant of unknown
+  camera (`undecided_variants`), also once runs of a later version resolve it: without
+  them the variant could move to the first camera.
+- A re-tracked variant resolves a blank row at the same or a later version of the op
+  (`TracksRecipe.is_repeated_by`). A payload term that is recorded only when it is set
+  is declared in `SET_ONLY_TERMS` (`tests/meta/test_set_only_terms.py`), since a param
+  that only the later version records is no difference.
 - Under `apply` with `stop_on_error`, `PassBuilder.error` raises `ReconcileStopped`,
   which names the findings applied so far, across kinds
   (`tests/core/pipeline/test_reconcile.py`).

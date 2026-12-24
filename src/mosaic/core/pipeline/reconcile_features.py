@@ -17,6 +17,7 @@ an upstream lands before the downstream that reads it.
 from __future__ import annotations
 
 import shutil
+import sys
 from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -72,11 +73,15 @@ from mosaic.core.pipeline.reconcile import (
 from mosaic.core.pipeline.reconcile_cameras import tracks_terms
 from mosaic.core.pipeline.reconcile_moves import (
     MoveRecord,
+    RunReading,
+    VariantEntries,
     delete_move_record,
+    move_record_path,
     pending_moves,
-    reads_before_move,
+    reading_of_move,
     relocate_by_record,
     resume_recorded_moves,
+    retract_move,
     variant_entries,
 )
 from mosaic.core.pipeline.input_join import InputJoin
@@ -91,7 +96,7 @@ from mosaic.core.pipeline.run import (
     input_manifest,
 )
 from mosaic.core.pipeline.rows_file import FeatureParams, IndexMutation
-from mosaic.core.pipeline.tracks_identity import read_variant_sidecar, tracks_run_id
+from mosaic.core.pipeline.tracks_identity import read_tracks_variant, tracks_run_id
 from mosaic.core.pipeline.types import Result
 from mosaic.core.scope import Scope
 
@@ -224,8 +229,9 @@ class _RunRead:
     # read by ``_relocate`` to rewrite the run's recorded provenance so the next
     # pass reproduces its new identifier.
     scope: "ResolvedScope | None" = None
-    # Set by ``_classify`` when the identity of the run cannot be computed.
-    recompute_failed: bool = False
+    # Set by ``_moves_of``: why the run cannot follow a move of its tracks, when some
+    # of the rows that it read did not move or cannot be told.
+    unfollowed: str = ""
 
 
 def _run_ids(ds: "Dataset", storage_name: str) -> list[str]:
@@ -236,23 +242,37 @@ def _run_ids(ds: "Dataset", storage_name: str) -> list[str]:
     return sorted({str(run_id) for run_id in frame["run_id"]})
 
 
-# The tracks variants and the entries that a run records.
+def _covered(
+    ds: "Dataset", storage_name: str, run_id: str, latest: set[tuple[str, str]]
+) -> set[tuple[str, str]]:
+    """The entries that a run read: those it has rows of, and those of *latest*.
+
+    *latest* is the scope of its latest invocation, all that its record names. A run
+    filled by several invocations has a row of every entry.
+    """
+    frame = feature_index(feature_index_path(ds, storage_name)).read(run_id=run_id)
+    rows = zip(frame["group"], frame["sequence"], strict=True)
+    return latest | {(str(group), str(sequence)) for group, sequence in rows}
+
+
+# The tracks variants that a run records, and the entries that it read.
 type _Recorded = tuple[tuple[str, ...], set[tuple[str, str]]]
 
 
 def _recorded(ds: "Dataset", storage_name: str, run_id: str) -> _Recorded | None:
-    """What a run records, ``None`` when its record is unreadable.
+    """What a run read, ``None`` when its record is unreadable.
 
     A run with no record at all can never be relocated, and reads no variant.
     """
     read = read_run_params(feature_run_root(ds, storage_name, run_id))
     if read.params is None:
         return None if read.state == "unreadable" else ((), set())
-    return read.params.variant_ids()[0], read.params.entry_scope()
+    latest = read.params.entry_scope()
+    return read.params.variant_ids()[0], _covered(ds, storage_name, run_id, latest)
 
 
-def runs_before_move(ds: "Dataset", old: str, new: str) -> list[str]:
-    """The feature runs that read the tracks variant *old* before it moved to *new*.
+def runs_by_reading(ds: "Dataset", old: str, new: str) -> dict[RunReading, list[str]]:
+    """The feature runs that name the tracks variant *old*, which moved to *new*.
 
     Args:
         ds: The dataset.
@@ -260,41 +280,107 @@ def runs_before_move(ds: "Dataset", old: str, new: str) -> list[str]:
         new: The run id after it.
 
     Returns:
-        ``<storage>/<run id>`` of each such run whose record can be read.
+        ``<storage>/<run id>`` of each such run whose record can be read, by
+        which rows of *old* it read, for a move that an earlier pass finished.
     """
     variants = variant_entries(ds)
-    runs: list[str] = []
+    runs: dict[RunReading, list[str]] = {
+        "before": [],
+        "later": [],
+        "shared": [],
+        "linked": [],
+        "mixed": [],
+        "unplaced": [],
+        "undecided": [],
+    }
     for storage_name in feature_storages(ds):
         for run_id in _run_ids(ds, storage_name):
             run = _recorded(ds, storage_name, run_id)
             if run is None or old not in run[0]:
                 continue
-            if reads_before_move(variants, old, new, run[1]):
-                runs.append(f"{storage_name}/{run_id}")
+            reading = reading_of_move(ds, variants, old, new, *run, earlier=True)
+            runs[reading].append(f"{storage_name}/{run_id}")
     return runs
 
 
 @contextmanager
 def _moves_of(
+    ds: "Dataset",
     read: _RunRead,
     state: ReconcileState,
-    variants: dict[str, set[tuple[str, str]]],
-) -> Generator[None]:
+    variants: VariantEntries,
+) -> Generator[dict[str, RunReading]]:
     """Hide from *state* each tracks move that is not of *read*.
 
-    A run over a variant written again under the old id of a move read the new
-    rows, and is not relocated with the runs from before the move.
+    A run over a variant written again under the old id of a move is relocated
+    only when it is from before the move, and one over rows of a linked dataset
+    alone reads none that moved. A run that mixes such rows with rows that moved, one
+    whose entries have no row, and one that may be from before or after the move keep
+    the move in *state*, and ``unfollowed`` tells why they cannot follow it.
+
+    Yields:
+        Which rows the run read, by the old id of each move that it names.
     """
     hidden: dict[tuple[ReconcileKey, str], str] = {}
+    readings: dict[str, RunReading] = {}
     for old in read.tracks_old:
         new = state.remap.get(("tracking", old))
-        if new is not None and not reads_before_move(variants, old, new, read.entries):
+        if new is None:
+            continue
+        entries = _covered(ds, read.storage_name, read.run_id, read.entries)
+        reading = reading_of_move(
+            ds,
+            variants,
+            old,
+            new,
+            read.tracks_old,
+            entries,
+            earlier=("tracking", old) in state.earlier,
+        )
+        readings[old] = reading
+        if reading == "unplaced":
+            read.unfollowed = (
+                f"no index has a row of the entries it read from tracks variant {old}, "
+                f"so nothing tells whether they moved to {new}; compute it again "
+                "or remove it"
+            )
+        elif reading == "mixed":
+            read.unfollowed = (
+                f"it read some rows of tracks variant {old} in this dataset, which "
+                f"moved to {new}, and some through a link, which did not; compute "
+                "it again"
+            )
+        elif reading == "shared":
+            read.unfollowed = (
+                f"nothing tells whether it read the rows of tracks variant {old} that "
+                f"moved to {new}, or the other rows that have the old id now; remove "
+                "the run and compute it again, or, if it was made after the move, "
+                f"delete the move record {_record_path_of(ds, old, new)}"
+            )
+        elif reading != "before":
             for key in ("tracks", "tracking"):
                 hidden[(key, old)] = state.remap.pop((key, old))
     try:
-        yield
+        yield readings
     finally:
         state.remap.update(hidden)
+
+
+def _record_path_of(ds: "Dataset", old: str, new: str) -> Path:
+    """The record of the move of tracks variant *old* to *new*."""
+    return next(
+        move_record_path(ds, record)
+        for record in pending_moves(ds.base_dir)
+        if (record.key, record.old_address, record.new_address)
+        == ("tracking", old, new)
+    )
+
+
+def _needs_move(reading: RunReading, *, followed: bool) -> bool:
+    """Whether a later pass needs the move to relocate or to report the run."""
+    if reading == "before":
+        return not followed
+    return reading in ("shared", "mixed", "unplaced", "undecided")
 
 
 class FeatureReconciler:
@@ -422,9 +508,11 @@ class FeatureReconciler:
             finish=self._finish_move,
         )
         reads: list[_RunRead] = []
-        # What each run that could not be read, rebuilt or recomputed records,
-        # ``None`` for a run whose record cannot be read either.
-        unread: list[_Recorded | None] = []
+        # The old id of each move that a run still needs, and whether a run whose
+        # record cannot be read may need any.
+        needed: set[str] = set()
+        unknown = False
+        waiting: list[str] = []
         variants = variant_entries(self._ds)
         for storage_name in feature_storages(self._ds):
             for run_id in _run_ids(self._ds, storage_name):
@@ -434,31 +522,69 @@ class FeatureReconciler:
                     reads.append(self._read_run(storage_name, run_id))
                 except Exception as exc:  # noqa: BLE001 - a user feature's constructor can raise anything; the error is listed and the sweep goes on (rw-losses-reported)
                     builder.error(f"features/{storage_name}/{run_id}: {exc}")
-                    unread.append(_recorded(self._ds, storage_name, run_id))
+                    recorded = _recorded(self._ds, storage_name, run_id)
+                    if recorded is None:
+                        unknown = True
+                    else:
+                        needed |= self._needed_moves(recorded, state, variants)
         for read in _topo_order(reads):
-            with _moves_of(read, state, variants):
-                processed = self._process(read, state, builder, apply=apply)
-            if not processed:
-                unread.append(_recorded(self._ds, read.storage_name, read.run_id))
-        if apply:
-            self._delete_tracking_records(state, unread, variants)
+            with _moves_of(self._ds, read, state, variants) as readings:
+                followed = self._process(read, state, builder, apply=apply)
+            needed |= {
+                old
+                for old, reading in readings.items()
+                if _needs_move(reading, followed=followed)
+            }
+            if "undecided" in readings.values():
+                waiting.append(f"{read.storage_name}/{read.run_id}")
+            unknown = unknown or (
+                read.feature is None
+                and _recorded(self._ds, read.storage_name, read.run_id) is None
+            )
+        if waiting:
+            print(
+                "[reconcile] a linked dataset cannot be read, and these feature runs "
+                f"may have read tracks through it, so they wait: {', '.join(waiting)}",
+                file=sys.stderr,
+            )
+        if apply and not unknown:
+            self._delete_tracking_records(state, needed)
         return builder.build()
+
+    def _needed_moves(
+        self, run: _Recorded, state: ReconcileState, variants: VariantEntries
+    ) -> set[str]:
+        """The old id of each move that a run which was not processed needs."""
+        return {
+            old
+            for old in run[0]
+            if (new := state.remap.get(("tracking", old))) is not None
+            and _needs_move(
+                reading_of_move(
+                    self._ds,
+                    variants,
+                    old,
+                    new,
+                    *run,
+                    earlier=("tracking", old) in state.earlier,
+                ),
+                followed=False,
+            )
+        }
 
     def _delete_tracking_records(
         self,
         state: ReconcileState,
-        unread: list[_Recorded | None],
-        variants: dict[str, set[tuple[str, str]]],
+        needed: set[str],
     ) -> None:
-        """Delete each finished ``tracking`` record whose runs have been decided.
+        """Delete each finished ``tracking`` record that no run needs.
 
         Such a record is what names a moved variant to a later pass. It is deleted
-        once this pass has named the move and has read every run over the old
-        variant, so that each was relocated or given its final verdict. A record
-        stays through a pass without the ``tracking`` pass, and through a pass in
-        which a run that may have read the variant before it moved could not be
-        read, rebuilt or recomputed: another process, which has its feature, may
-        relocate it.
+        once this pass has named the move and every run over the rows that moved has
+        followed it. A run that did not follow keeps it: another process, which has its
+        feature, may relocate the run, or else each pass reports it until the run is
+        removed. So does a pass without the ``tracking`` pass, and one that could not
+        complete the tracks move.
         """
         for record in pending_moves(self._ds.base_dir):
             old = record.old_address
@@ -467,14 +593,8 @@ class FeatureReconciler:
                 and record.finished
                 and ("tracks", old) in state.remap
                 and ("tracking", old) in state.remap
-                and not any(
-                    run is None
-                    or (
-                        old in run[0]
-                        and reads_before_move(variants, old, record.new_address, run[1])
-                    )
-                    for run in unread
-                )
+                and not state.is_blocked("tracks", old)
+                and old not in needed
             ):
                 delete_move_record(self._ds, record)
 
@@ -486,7 +606,7 @@ class FeatureReconciler:
         *,
         apply: bool,
     ) -> bool:
-        """Decide one run, and return whether it could be read and recomputed."""
+        """Decide one run, and return whether it was relocated."""
         # Before the classification, which points the rebuilt feature at its
         # upstreams' new addresses, and before any move is recorded. A dry run
         # reads the inputs where they sit. The errors caught are the ones a read
@@ -510,7 +630,8 @@ class FeatureReconciler:
             # no directory. A dry run reports the same.
             reason = (
                 f"cannot re-address {read.run_id} -> {new_run_id}; "
-                "target directory already exists"
+                "target directory already exists: the new run is there, and the old "
+                "run can be removed"
             )
             builder.error(f"features/{read.storage_name}: {reason}")
             verdict = "identity_shift_recompute"
@@ -539,11 +660,18 @@ class FeatureReconciler:
 
         if not apply:
             builder.add(finding)
-            return True
-        if marks:
-            self._write_summary_marks(read, marks, builder)
-        builder.add(self._apply(read, finding, builder))
-        return read.feature is not None and not read.recompute_failed
+            return False
+        try:
+            if marks:
+                self._write_summary_marks(read, marks, builder)
+            applied = self._apply(read, finding, builder)
+        except Exception as exc:  # noqa: BLE001 - a run that cannot be written must not lose the report of the moves made; the error is listed and the next pass finishes it (rw-losses-reported)
+            if ("features", read.run_id) in state.remap:
+                retract_move(state, "features", read.run_id)
+            builder.error(f"features/{read.storage_name}/{read.run_id}: {exc}")
+            return False
+        builder.add(applied)
+        return applied.action == "relocated"
 
     def _block_unreadable(
         self,
@@ -725,7 +853,6 @@ class FeatureReconciler:
                 join=read.join,
             )
         except Exception as exc:  # noqa: BLE001 - a user feature's identity terms can raise anything; the run is reported unresolvable and the sweep goes on (rw-losses-reported)
-            read.recompute_failed = True
             return (
                 "unresolvable_pre_provenance",
                 read.run_id,
@@ -738,7 +865,7 @@ class FeatureReconciler:
             # An input is now at an unknown address, so this run cannot be a pure
             # re-address whether or not its own digest happens to have moved.
             return "identity_shift_recompute", new_run_id, blocked
-        conflict = self._camera_conflict(read, state)
+        conflict = self._camera_conflict(read, state) or read.unfollowed
         if conflict:
             return "identity_shift_recompute", new_run_id, conflict
 
@@ -832,9 +959,7 @@ class FeatureReconciler:
             if new is None:
                 continue
             root = self._ds.get_root("tracks")
-            sidecar = read_variant_sidecar(
-                root / new / "params.json"
-            ) or read_variant_sidecar(root / old / "params.json")
+            sidecar = read_tracks_variant(root, new) or read_tracks_variant(root, old)
             if sidecar is None or new != tracks_run_id(
                 sidecar.op,
                 sidecar.version,

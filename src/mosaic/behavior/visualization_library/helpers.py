@@ -23,7 +23,7 @@ import cv2
 
 from mosaic.core.pipeline.manifest import tracks_variants_read
 from mosaic.core.pipeline.track_space import require_pixel_positions
-from mosaic.core.pipeline.tracks_index import entry_tracks_row
+from mosaic.core.pipeline.tracks_index import prefer_known_rows, tracks_rows
 from mosaic.core.pipeline.column_contract import AnyOf, Column, Requirement, Template
 from mosaic.core.pipeline.parquet_reader import (
     ParquetUnreadable,
@@ -706,10 +706,12 @@ def require_pixel_inputs(
         require_pixel_positions(ds, group, sequence, who, schema=schema)
         return
     behind = tracks_variants_read(ds, scope.tracks_variants, scope.feature_inputs)
-    holding = [
-        variant
-        for variant in sorted(behind or ())
-        if not entry_tracks_row(ds, group, sequence, variant).empty
+    rows = tracks_rows(ds)
+    mine = rows[
+        (rows["group"].astype(str) == group)
+        & (rows["sequence"].astype(str) == sequence)
+        & rows["run_id"].astype(str).isin(behind or ())
     ]
+    holding = sorted({str(run_id) for run_id in prefer_known_rows(ds, mine)["run_id"]})
     for variant in holding or [None]:
         require_pixel_positions(ds, group, sequence, who, tracks_run_id=variant)

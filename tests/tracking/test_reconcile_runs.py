@@ -35,7 +35,6 @@ from mosaic.core.pipeline.reconcile_moves import (
     mark_tracks_moved,
     move_record_path,
     pending_moves,
-    reads_before_move,
     write_move_record,
 )
 from mosaic.core.pipeline.reconcile_variants import relocated_cell
@@ -278,8 +277,18 @@ def _findings(report: ReconcileReport, key: str) -> list[tuple[str, str, str]]:
     ]
 
 
+def _no_entries(_ds: Dataset) -> frozenset[tuple[str, str]]:
+    return frozenset()
+
+
 def _run_reader(ds: Dataset, **params: object) -> str:
-    run_id = run_feature(ds, _Reader(params=dict(params))).run_id
+    """Run the reader over every table, those of unknown camera included."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(
+            "mosaic.core.pipeline.tracks_index._cached_multi_camera_entries",
+            _no_entries,
+        )
+        run_id = run_feature(ds, _Reader(params=dict(params))).run_id
     assert run_id is not None
     return run_id
 
@@ -692,6 +701,7 @@ def test_a_marked_record_whose_variant_is_gone_is_kept(tmp_path: Path) -> None:
 
     (error,) = report.errors
     assert variant.new in error
+    assert f"remove the feature runs over {variant.old}" in error
     assert variant.old_root.is_dir()
     assert len(pending_moves(ds.base_dir)) == 1
 
@@ -979,9 +989,12 @@ def test_a_run_naming_a_camera_moves_only_with_that_camera(
         assert _feature_ids(ds) == {old_run}
         (finding,) = [f for f in report.findings if f.key == "features"]
         assert "'right'" in finding.reason
+        later = ds.reconcile(apply=True)
+        assert [verdict for _, verdict, _ in _findings(later, "features")] == [expected]
+        assert [record.key for record in pending_moves(ds.base_dir)] == ["tracking"]
     else:
         assert old_run not in _feature_ids(ds)
-    assert pending_moves(ds.base_dir) == []
+        assert pending_moves(ds.base_dir) == []
 
 
 def _tracks_record(variant: _Variant) -> MoveRecord:
@@ -1238,25 +1251,109 @@ def test_a_moved_dataset_finishes_a_record_that_holds_absolute_paths(
     assert pending_moves(ds.base_dir) == []
 
 
-@pytest.mark.parametrize(
-    ("variants", "entries", "expected"),
-    [
-        ({"new": {"a"}}, {"b"}, True),
-        ({"old": {"a"}}, {"b"}, True),
-        ({"old": {"b"}, "new": {"a"}}, {"a"}, True),
-        ({"old": {"b"}, "new": {"a"}}, {"b"}, False),
-        ({"old": {"b"}, "new": {"a"}}, {"c"}, False),
-        ({"old": {"a"}, "new": {"a"}}, {"a"}, False),
-        ({"old": {"b"}, "new": {"a"}}, set[str](), False),
-    ],
-)
-def test_which_runs_read_a_variant_before_its_move(
-    variants: dict[str, set[str]], entries: set[str], expected: bool
+@pytest.mark.parametrize("what", ["root", "kind"])
+def test_a_record_over_removed_working_roots_finishes(
+    tmp_path: Path, what: str
 ) -> None:
-    keyed = {run: {("", name) for name in names} for run, names in variants.items()}
-    covered = {("", name) for name in entries}
+    variant = _variant(tmp_path)
+    ds = variant.ds
+    kind_root = ds.get_root(variant.kind)
+    shutil.rmtree(kind_root.parent if what == "root" else kind_root)
+    _record_and_move(variant)
 
-    assert reads_before_move(keyed, "old", "new", covered) is expected
+    report = ds.reconcile(apply=True)
+
+    assert report.errors == ()
+    assert not kind_root.exists()
+    assert pending_moves(ds.base_dir) == []
+
+
+def _write_again(variant: _Variant, sequence: str) -> None:
+    """Track *sequence* under the old id of *variant* after its move."""
+    _recreate_old(variant)
+    add_tracks_table(variant.ds, variant.old, track_table("", sequence, n_rows=4))
+
+
+def test_a_run_over_a_second_variant_is_from_before_the_move(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    variant = _variant(tmp_path)
+    ds = variant.ds
+    other = tracks_run_id("sleap", "0.1", {"confidence": 0.9})
+    _ = write_tracks_variant(
+        ds.get_root("tracks"), other, "sleap", "0.1", {"confidence": 0.9}
+    )
+    add_tracks_table(ds, other, track_table("", "third", n_rows=4))
+    before = _run_reader(ds)
+    _record_and_move(variant)
+    with monkeypatch.context() as patch:
+        patch.delitem(FEATURES, _Reader.__name__)
+        _ = ds.reconcile(apply=True)
+        _write_again(variant, "single")
+        held = ds.reconcile(apply=True)
+
+    (finding,) = [f for f in held.findings if f.key == "tracking"]
+    assert finding.action == "reported"
+    assert f"{_Reader.name}__from__tracks/{before}" in finding.reason
+    assert [record.key for record in pending_moves(ds.base_dir)] == ["tracking"]
+
+    report = ds.reconcile(apply=True)
+
+    assert (before, "identity_shift_relocatable", "relocated") in _findings(
+        report, "features"
+    )
+    assert pending_moves(ds.base_dir) == []
+
+
+def test_a_run_sharing_an_entry_with_the_new_rows_is_named_and_left(
+    tmp_path: Path,
+) -> None:
+    variant = _variant(tmp_path)
+    ds = variant.ds
+    before = _run_reader(ds)
+    _record_and_move(variant)
+    _ = ds.reconcile(apply=True, only=("tracking",))
+    _write_again(variant, "seq_a")
+
+    report = ds.reconcile(apply=True)
+
+    (finding,) = [f for f in report.findings if f.key == "tracking"]
+    assert (
+        "Cannot be told apart, to compute again: "
+        f"{_Reader.name}__from__tracks/{before}" in finding.reason
+    )
+    assert before in _feature_ids(ds)
+    assert (before, "identity_shift_recompute", "reported") in _findings(
+        report, "features"
+    )
+    assert [record.key for record in pending_moves(ds.base_dir)] == ["tracking"]
+
+
+def test_a_run_over_a_moved_variant_without_rows_keeps_the_record(
+    tmp_path: Path,
+) -> None:
+    variant = _variant(tmp_path)
+    ds = variant.ds
+    before = _run_reader(ds)
+    _record_and_move(variant)
+    _ = ds.reconcile(apply=True, only=("tracking",))
+    for table in (ds.get_root("tracks") / variant.new).glob("*.parquet"):
+        table.unlink()
+    _ = ds.reindex(dry_run=False)
+    _write_again(variant, "single")
+
+    report = ds.reconcile(apply=True)
+
+    (finding,) = [f for f in report.findings if f.key == "tracking"]
+    assert (
+        "No row tells what they read, to compute again: "
+        f"{_Reader.name}__from__tracks/{before}" in finding.reason
+    )
+    assert (before, "identity_shift_recompute", "reported") in _findings(
+        report, "features"
+    )
+    assert before in _feature_ids(ds)
+    assert [record.key for record in pending_moves(ds.base_dir)] == ["tracking"]
 
 
 def test_naming_tracks_brings_the_tracking_pass(tmp_path: Path) -> None:

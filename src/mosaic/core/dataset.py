@@ -350,6 +350,7 @@ from .pipeline.tracks_index import (
     FrameAxisMismatch,
     FrameTailShortfall,
     TracksRowDraft,
+    unpinned_candidates,
     variant_candidate_rows,
     frame_axis_mismatches,
     frame_tail_shortfalls,
@@ -965,9 +966,10 @@ class _EntryTracks:
     def _read(self) -> dict[Entry, str]:
         if self._paths is not None:
             return self._paths
-        candidates = variant_candidate_rows(
-            tracks_rows(self._dataset), self._tracks_run_id
-        )
+        index = tracks_rows(self._dataset)
+        if self._tracks_run_id is None:
+            index = unpinned_candidates(self._dataset, index)
+        candidates = variant_candidate_rows(index, self._tracks_run_id)
         rows = candidates
         if self._tracks_run_id is None:
             held = sorted({str(name) for name in candidates["run_id"]})
@@ -6720,6 +6722,10 @@ class Dataset:
         ``reconcile --apply`` remaps them. Until then the index keeps every row,
         and the skip is printed to standard error.
 
+        **The run rows of a variant of unknown camera.** For a tracker variant that
+        names no camera, on entries of several cameras, they may tell ``reconcile``
+        which camera it read. Dropping them is said on standard error.
+
         Args:
             root: Restrict to one root key. If None, every registered root is
                 reconciled.
@@ -6729,10 +6735,35 @@ class Dataset:
         Returns:
             ``{index_csv_path: num_rows_dropped}`` for every index with drops.
         """
+        return self._reindex(root, dry_run=dry_run)
+
+    def _reindex(
+        self,
+        root: str | None = None,
+        *,
+        dry_run: bool,
+        moved: Collection[str] | None = None,
+    ) -> dict[str, int]:
+        """The body of :meth:`reindex`, which a reconcile pass runs with *moved*.
+
+        Args:
+            root: As in :meth:`reindex`.
+            dry_run: As in :meth:`reindex`.
+            moved: The tracks variants that the calling reconcile pass moved. Such a
+                pass keeps the run rows of every other variant of unknown camera, so
+                that the next one decides from the same records.
+
+        Returns:
+            As in :meth:`reindex`.
+        """
         from .pipeline.dataset_indexes import iter_dataset_indexes, reconcilable_index
+        from .pipeline.tracking_roots import TRACKING_ROOTS
 
         results: dict[str, int] = {}
         moving = self._indexes_mid_move()
+        # Read before the loop drops rows of the tracks index.
+        undecided = self._variants_of_unknown_camera()
+        held = undecided.difference(moved) if moved is not None else frozenset[str]()
         for index in iter_dataset_indexes(self):
             if root is not None and index.root_key != root:
                 continue
@@ -6741,12 +6772,61 @@ class Dataset:
                 continue
             if self._kept_for_move(index.path, moving):
                 continue
-            dropped = factory(index.path).prune_missing(
-                self.resolve_path, dry_run=dry_run
+            opened = factory(index.path)
+            keep: frozenset[str] = frozenset()
+            spec = TRACKING_ROOTS.get(index.root_key)
+            if undecided and spec is not None and spec.retention == "tracker":
+                keep = held
+                missing = opened.prune_missing(self.resolve_path, dry_run=True)
+                evidence = (
+                    undecided & {str(run_id) for run_id in missing["run_id"]}
+                    if len(missing)
+                    else frozenset[str]()
+                )
+                if kept := sorted(evidence & held):
+                    print(
+                        f"[reindex] kept the run rows of {', '.join(kept)} in "
+                        f"{index.path}: they may tell which camera each variant "
+                        "read, and the next reconcile decides from them.",
+                        file=sys.stderr,
+                    )
+                self._warn_camera_records("reindex", evidence - held, dry_run=dry_run)
+            dropped = opened.prune_missing(
+                self.resolve_path, keep_runs=keep, dry_run=dry_run
             )
             if len(dropped) > 0:
                 results[str(index.path)] = len(dropped)
         return results
+
+    def _variants_of_unknown_camera(self) -> frozenset[str]:
+        """The own tracks variants whose camera only the records of their run may tell.
+
+        A media index that cannot be read leaves every variant one.
+        """
+        from .pipeline.inventory.cameras import undecided_variants
+
+        if not self.has_root("tracks") or not tracks_index_path(self).exists():
+            return frozenset()
+        try:
+            return undecided_variants(self)
+        except (OSError, ValueError, KeyError):
+            return frozenset(str(value) for value in read_tracks_index(self)["run_id"])
+
+    def _warn_camera_records(
+        self, command: str, variants: Collection[str], *, dry_run: bool
+    ) -> None:
+        """Say on standard error that *command* removes the records of a camera."""
+        if not variants:
+            return
+        verb = "would remove" if dry_run else "removes"
+        print(
+            f"[{command}] {verb} the run records of {', '.join(sorted(variants))}, "
+            "which may tell the camera that each variant read. Run `mosaic reconcile "
+            "--apply` first, and track again per camera what it reports for that. A "
+            "variant that it reports as ok is sure to keep its id only while the "
+            "records exist.",
+            file=sys.stderr,
+        )
 
     def _indexes_mid_move(self) -> set[Path]:
         """The indexes that an unfinished reconcile move names, resolved."""
@@ -6900,7 +6980,13 @@ class Dataset:
                 file=sys.stderr,
             )
         else:
-            pruned = self.reindex(dry_run=not apply)
+            moved = {
+                finding.old_address
+                for finding in report.findings
+                if finding.key == "tracks"
+                and finding.verdict == "identity_shift_relocatable"
+            }
+            pruned = self._reindex(dry_run=not apply, moved=moved)
         repathed = self.make_portable(dry_run=not apply)
         return dataclasses.replace(report, pruned=pruned, repathed=repathed)
 
@@ -9359,6 +9445,13 @@ class Dataset:
                     return declined_sweep(reason)
 
         report = summarize(decided, applied=apply)
+        going_runs = {entry.run_id for entry in decided if deletable(entry.verdict)}
+        if going_runs:
+            self._warn_camera_records(
+                "sweep-tracking",
+                going_runs & self._variants_of_unknown_camera(),
+                dry_run=not apply,
+            )
         if not apply:
             return report
         return self._perform_sweep(report, deletable)

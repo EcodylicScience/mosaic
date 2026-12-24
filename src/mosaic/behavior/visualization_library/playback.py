@@ -110,7 +110,12 @@ def build_overlay(
 
 
 def _drawn_camera(
-    ds: "Dataset", group: str, sequence: str, tracks_run_id: str | None
+    ds: "Dataset",
+    group: str,
+    sequence: str,
+    tracks_run_id: str | None,
+    *,
+    supplied_overlay: bool,
 ) -> str | None:
     """The camera that the tracks row of the drawn variant records.
 
@@ -118,12 +123,17 @@ def _drawn_camera(
     the entry has none, or it has one camera and two variants where
     *tracks_run_id* names neither, which only a supplied overlay gets past.
 
+    A supplied overlay may hold the positions of any variant, so with none named
+    every row of the entry is judged, those of unknown camera too.
+
     Raises:
         ValueError: The entry has several cameras, and two variants where
             *tracks_run_id* names neither.
     """
     try:
-        row = entry_tracks_row(ds, group, sequence, tracks_run_id)
+        row = entry_tracks_row(
+            ds, group, sequence, tracks_run_id, every_camera=supplied_overlay
+        )
     except AmbiguousTracksVariant as ambiguous:
         rows = ds.match_media_rows(group, sequence)
         if rows["camera"].fillna("").nunique() < 2:
@@ -291,7 +301,11 @@ def play_video(
     # synchronized multi-camera recording is one sequence with several cameras,
     # and two views are not one timeline.
     drawn = _drawn_camera(
-        ds, group, sequence, tracks_run_id_of_runs(ds, feature_runs, tracks_run_id)
+        ds,
+        group,
+        sequence,
+        tracks_run_id_of_runs(ds, feature_runs, tracks_run_id),
+        supplied_overlay=overlay_data is not None,
     )
     if drawn is not None:
         behind = _cameras_behind(ds, (group, sequence), drawn, feature_runs)

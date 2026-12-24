@@ -595,6 +595,8 @@ class LocalBackend:
             read_frame_extent,
             select_variant_rows,
             tracks_rows,
+            unknown_camera_message,
+            unpinned_read,
         )
         from mosaic.core.recording import division_placement, recording_name
 
@@ -603,6 +605,9 @@ class LocalBackend:
         index = tracks_rows(dataset)
         if args.group is not None:
             index = index[index["group"] == args.group]
+        unread: dict[tuple[str, str], tuple[str, ...]] = {}
+        if args.tracks_variant is None:
+            index, unread = unpinned_read(dataset, index)
         try:
             selected = select_variant_rows(index, args.tracks_variant)
         except ValueError as error:
@@ -633,6 +638,7 @@ class LocalBackend:
                     n_keypoints=count_cell(record.get("n_keypoints")),
                     frame_min=None if extent is None else extent[0],
                     frame_max=None if extent is None else extent[1],
+                    tracks_note=None,
                     **division_placement(placed.get((group, sequence))),
                 )
             )
@@ -650,6 +656,11 @@ class LocalBackend:
                     n_keypoints=None,
                     frame_min=None,
                     frame_max=None,
+                    tracks_note=(
+                        unknown_camera_message({(group, sequence): found})
+                        if (found := unread.get((group, sequence)))
+                        else None
+                    ),
                     **division_placement(placed.get((group, sequence))),
                 )
                 for group, sequence in sorted(entries - tracked)

@@ -489,6 +489,21 @@ class MediaClip:
     codec: str = "h264"
 
 
+def camera_clips(*entries: tuple[str, str, Sequence[str]]) -> list[MediaClip]:
+    """One clip for each camera of each ``(group, sequence, cameras)`` entry."""
+    return [
+        MediaClip(
+            group=group,
+            sequence=sequence,
+            camera=camera,
+            filename=f"{group}_{sequence}_{camera}.mp4",
+            video_uuid=f"{group}-{sequence}-{camera}",
+        )
+        for group, sequence, cameras in entries
+        for camera in cameras
+    ]
+
+
 def entry_clips(
     sequence: str = "sess",
     *,

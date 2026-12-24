@@ -4,15 +4,15 @@ A light module, because both users need it at *module* scope and one of them
 must stay import-light: ``SleapOp`` defers every SLEAP import into ``run()`` so
 registering the op does not drag in the subprocess machinery, and reading a
 version constant must not undo that. Its only runtime import is the stdlib-only
-:mod:`mosaic.tracking.common.release`, and it imports the probe's response type
-for annotations alone.
+:mod:`mosaic.core.release`, and it imports the probe's response type for annotations
+alone.
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Final
 
-from mosaic.tracking.common.release import release_numbers
+from mosaic.core.release import release_numbers
 
 if TYPE_CHECKING:
     from mosaic.tracking.sleap.probe import SleapProbeResponse

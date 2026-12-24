@@ -9,24 +9,25 @@ hold a blank row. Single-camera entries, and nameless entries, each camera of wh
 its own stem-labeled entry, are in neither.
 
 A blank row is resolved when every camera that the media index lists for its entry has
-a row on that entry in a variant of the same recipe
-(:func:`~mosaic.core.pipeline.tracks_identity.recipe_without_camera`). Only the
-dataset's own rows and records decide it, since only they can be re-addressed.
+a row on that entry in a variant that repeats its recipe, at the same or a later version
+of the op (:meth:`~mosaic.core.pipeline.tracks_identity.TracksRecipe.is_repeated_by`).
+Only the dataset's own rows and records decide it, since only they can be re-addressed.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cache
+from operator import eq
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from mosaic.core.entry import CameraEntry, Entry
-from mosaic.core.pipeline.entry_cameras import indexed_cameras
+from mosaic.core.pipeline.entry_cameras import multi_camera_entries
 from mosaic.core.pipeline.index_csv import index_records
 from mosaic.core.pipeline.tracking_roots import reads_media
-from mosaic.core.pipeline.tracks_identity import recipe_without_camera
+from mosaic.core.pipeline.tracks_identity import TracksRecipe, recipe_without_camera
 from mosaic.core.pipeline.tracks_index import (
     TracksCameras,
     read_tracks_index,
@@ -43,7 +44,7 @@ if TYPE_CHECKING:
 
     from ._read import IndexReader
 
-__all__ = ["camera_summaries", "resolved_pairs"]
+__all__ = ["camera_summaries", "resolved_pairs", "undecided_variants"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,8 +62,11 @@ def resolved_pairs(ds: Dataset) -> frozenset[tuple[str, str, str]]:
     A pair is a variant's blank tracker or ``infer-*`` row on a multi-camera entry
     such that every camera that the media index lists for the entry has a row on
     that entry, naming the camera, from a tracker or ``infer-*`` producer, in a
-    variant of the same recipe. A row read through a linked dataset does not
-    count, and a variant whose ``params.json`` cannot be read is of no recipe.
+    variant that repeats the recipe of the blank one
+    (:meth:`~mosaic.core.pipeline.tracks_identity.TracksRecipe.is_repeated_by`).
+    Two cameras may be tracked at two later versions. A row read through a linked
+    dataset does not count, and a variant whose ``params.json`` cannot be read is
+    of no recipe.
 
     Args:
         ds: The dataset. Never written to.
@@ -70,12 +74,34 @@ def resolved_pairs(ds: Dataset) -> frozenset[tuple[str, str, str]]:
     Returns:
         The resolved pairs. Empty without a multi-camera entry.
     """
-    entries = _multi_camera_entries(ds)
+    entries = multi_camera_entries(ds)
     if not entries:
         return frozenset()
     cameras = TracksCameras(ds)
     rows = _tracked_rows(read_tracks_index(ds), entries, cameras)
     return _resolved(ds.get_root("tracks"), rows, entries, cameras)
+
+
+def undecided_variants(ds: Dataset) -> frozenset[str]:
+    """Return the own variants whose camera only their run records may tell.
+
+    A variant is one when it has a blank row that no runs of its own version
+    resolve. Where they do, the variant of each camera exists already and nothing
+    moves. Runs of a later version leave those ids free, and the variant can still
+    move: to the camera that its run records tell or, once they are gone, to the
+    first camera, even if it read several. Empty without a multi-camera entry.
+    """
+    entries = multi_camera_entries(ds)
+    if not entries:
+        return frozenset()
+    cameras = TracksCameras(ds)
+    rows = _tracked_rows(read_tracks_index(ds), entries, cameras)
+    resolved = _resolved(ds.get_root("tracks"), rows, entries, cameras, repeats=eq)
+    return frozenset(
+        row.variant
+        for row in rows
+        if not row.camera and (row.variant, *row.entry) not in resolved
+    )
 
 
 def camera_summaries(
@@ -105,7 +131,7 @@ def camera_summaries(
     if noted_media_index(ds, reader) is None:
         return frozenset(), ()
     try:
-        entries = _multi_camera_entries(ds)
+        entries = multi_camera_entries(ds)
     except (OSError, ValueError, KeyError) as exc:
         errors.append(f"tracks-variant: cannot read the media index: {exc}")
         return frozenset(), ()
@@ -155,15 +181,6 @@ def camera_summaries(
     return untracked, unknown
 
 
-def _multi_camera_entries(ds: Dataset) -> dict[Entry, set[str]]:
-    """Return the cameras of each named entry that the media index lists twice or more."""
-    return {
-        entry: set(cameras)
-        for entry, cameras in indexed_cameras(ds).items()
-        if len(cameras) > 1
-    }
-
-
 def _tracked_rows(
     frame: pd.DataFrame,
     entries: Mapping[Entry, set[str]],
@@ -185,8 +202,12 @@ def _resolved(
     rows: Sequence[_TrackedRow],
     entries: Mapping[Entry, set[str]],
     cameras: TracksCameras,
+    *,
+    repeats: Callable[[TracksRecipe, TracksRecipe], bool] = TracksRecipe.is_repeated_by,
 ) -> frozenset[tuple[str, str, str]]:
     """Return the blank rows of *rows* that :func:`resolved_pairs` defines as resolved.
+
+    *repeats* says whether its second recipe tracks a camera as its first did.
 
     A variant's ``params.json`` is read only for an entry whose rows name every
     camera, once per variant.
@@ -198,7 +219,7 @@ def _resolved(
             variants.add(row.variant)
 
     @cache
-    def recipe(variant: str) -> tuple[str, str, dict[str, object]] | None:
+    def recipe(variant: str) -> TracksRecipe | None:
         sidecar = cameras.sidecar(tracks_root, variant)
         return None if sidecar is None else recipe_without_camera(variant, sidecar)
 
@@ -209,7 +230,10 @@ def _resolved(
             continue
         wanted = recipe(row.variant)
         if wanted is not None and all(
-            any(recipe(variant) == wanted for variant in by_camera[camera])
+            any(
+                (again := recipe(variant)) is not None and repeats(wanted, again)
+                for variant in by_camera[camera]
+            )
             for camera in entries[row.entry]
         ):
             resolved.add((row.variant, *row.entry))

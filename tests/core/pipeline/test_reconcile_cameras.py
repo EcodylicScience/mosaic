@@ -126,13 +126,17 @@ def _recovered(found: CameraReaddress) -> list[tuple[str, str, str | None]]:
 
 
 def _track_per_camera(
-    ds: Dataset, kind: str, settings: Mapping[str, JsonValue], *entries: Entry
+    ds: Dataset,
+    kind: str,
+    settings: Mapping[str, JsonValue],
+    *entries: Entry,
+    version: str = "0.1",
 ) -> None:
     """Write the variants that runs of *settings* over each camera write."""
     for camera in ("left", "right"):
         payload = {**settings, "camera": camera}
-        variant = tracks_run_id(kind, "0.1", payload)
-        _ = write_tracks_variant(ds.get_root("tracks"), variant, kind, "0.1", payload)
+        variant = tracks_run_id(kind, version, payload)
+        _ = write_tracks_variant(ds.get_root("tracks"), variant, kind, version, payload)
         for group, sequence in entries:
             add_tracks_table(
                 ds,
@@ -780,6 +784,26 @@ def test_a_variant_tracked_again_per_camera_on_every_entry_is_resolved(
     found = _selected(ds, variant)
 
     assert (found.verdict, found.camera, found.new_run_id) == ("resolved", "", "")
+
+
+@pytest.mark.parametrize(
+    ("composition", "verdict"), [("before", "resolved"), (None, "move")]
+)
+def test_a_later_version_resolves_only_a_variant_whose_camera_is_lost(
+    tmp_path: Path, composition: str | None, verdict: str
+) -> None:
+    ds = _dataset(tmp_path)
+    variant = write_pre_camera_variant(
+        ds,
+        "trex",
+        [PreCameraEntry("seq_a", composition=composition)],
+        settings={"threshold": 1},
+    )
+
+    _track_per_camera(ds, "trex", {"threshold": 1, "smooth": 2}, _A, version="0.2")
+
+    assert resolved_pairs(ds) == {(variant, *_A)}
+    assert _selected(ds, variant).verdict == verdict
 
 
 def test_the_camera_variants_of_one_recipe_resolve_no_other(tmp_path: Path) -> None:

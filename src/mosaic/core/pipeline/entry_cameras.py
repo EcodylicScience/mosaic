@@ -33,7 +33,7 @@ path from two entries.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Final, Protocol
 
 from mosaic_media import MediaProbeError
 
@@ -62,6 +62,8 @@ __all__ = [
     "cameras_read",
     "entry_key_owners",
     "indexed_cameras",
+    "multi_camera_entries",
+    "UNKNOWN_CAMERA_REMEDY",
     "resolve_entry_media",
     "route_cameras_read",
     "shared_key_error",
@@ -108,6 +110,13 @@ class _CameraRefused(Refusal):
                 "camera": camera,
             },
         )
+
+
+UNKNOWN_CAMERA_REMEDY: Final = (
+    f"Run `mosaic reconcile -m {MANIFEST_PLACEHOLDER} --apply`, or track the entry "
+    "again with the camera parameter set and read those tracks"
+)
+"""What gives tracks of unknown camera a camera, shared by each message of one."""
 
 
 class CameraRequired(_CameraRefused):
@@ -176,9 +185,7 @@ class CameraUnknown(_CameraRefused):
             rest = (
                 f"no camera is known for the coordinates that {reader} reads: a "
                 "tracks row or a run behind them records none, and no variant "
-                "record names one. Run `mosaic "
-                f"reconcile -m {MANIFEST_PLACEHOLDER} --apply`, or track the entry "
-                "again with the camera parameter set and read those tracks"
+                f"record names one. {UNKNOWN_CAMERA_REMEDY}"
             )
         super().__init__(
             head + rest,
@@ -286,6 +293,15 @@ def indexed_cameras(ds: Dataset) -> dict[Entry, tuple[str, ...]]:
         entry: tuple(sorted(cameras))
         for entry, cameras in media_cameras(ds).items()
         if not is_nameless_entry(*entry)
+    }
+
+
+def multi_camera_entries(ds: Dataset) -> dict[Entry, set[str]]:
+    """Return the cameras of each entry that :func:`indexed_cameras` lists twice or more."""
+    return {
+        entry: set(cameras)
+        for entry, cameras in indexed_cameras(ds).items()
+        if len(cameras) > 1
     }
 
 

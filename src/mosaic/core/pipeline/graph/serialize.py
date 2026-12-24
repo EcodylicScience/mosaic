@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Final, cast
 
 from pydantic import TypeAdapter
 
+from ..tracks_index import unknown_camera_message
 from .cpu_fit_advice import card_device_cautions, cpu_fit_cautions
 from .digest import document_digest, recipe_digest
 from .heldout import deferred_fit_cautions, listed
@@ -283,7 +284,7 @@ def _plan_cautions(
                 + _roles_named(plan),
             )
         )
-    elif plan.covers_dataset and not plan.scope:
+    elif plan.covers_dataset and not plan.scope and not plan.unknown_camera:
         scanned = _scanned_clause(plan, " (", ")")
         cautions.append(
             Problem(
@@ -295,7 +296,7 @@ def _plan_cautions(
                 "describe_dataset list the next steps",
             )
         )
-    elif plan.covers_dataset:
+    elif plan.covers_dataset and plan.scope:
         cautions.append(
             Problem(
                 "",
@@ -303,6 +304,9 @@ def _plan_cautions(
                 _covered_sentence(plan) + _roles_covered(plan),
             )
         )
+    if plan.unknown_camera:
+        message = unknown_camera_message(plan.unknown_camera)
+        cautions.append(Problem("", "scope", message))
     if plan.growth:
         cautions.append(Problem("", "scope", _growth_sentence(plan.growth)))
     cautions.extend(deferred_fit_cautions(plan))
@@ -391,6 +395,8 @@ def _covered_sentence(plan: Plan) -> str:
     converting step adds, an entry two steps add counted once in the total.
     """
     adds = dict(sorted(plan.conversion_adds.items()))
+    if not adds and plan.unknown_camera:
+        return f"the plan covers {_entries(len(plan.scope))} of the dataset"
     if not adds:
         return f"the plan covers all {len(plan.scope)} entries of the dataset"
     covered = f"the plan covers the {len(plan.scope)} converted entries of the dataset"

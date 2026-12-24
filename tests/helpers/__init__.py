@@ -247,6 +247,8 @@ What lives where:
 - ``pyproject_requirements``: the requirements a ``pyproject.toml`` declares,
   the distributions they name, and what an extra installs through its
   self-references.
+- ``media_payloads``: the parameters of each tracker and ``infer-*`` op, and the
+  payload that a run of them records.
 - ``params_models`` -- every shipped ``Params`` model, found by walking the subclasses
   of ``Params`` once their modules are imported.
 - ``paths`` -- the repository, the source package, the ``tests`` directory and
@@ -634,6 +636,7 @@ from tests.helpers.media import (
     clean_facts_cells,
     clip_facts,
     dot_image,
+    camera_clips,
     entry_clips,
     export_entry_store,
     index_media_sequence,
@@ -707,6 +710,11 @@ from tests.helpers.mat_files import (
     write_mat_elements,
     write_mat_with_oversized_dimensions,
     write_v73_mat,
+)
+from tests.helpers.media_payloads import (
+    MEDIA_PRODUCERS,
+    media_params,
+    media_payload,
 )
 from tests.helpers.mock_dataset import MockDataset
 from tests.helpers.multi_head import (
@@ -1209,6 +1217,7 @@ from tests.helpers.tracks import (
     KEYPOINT_CONVERTER_FORMATS,
     add_raw_track_files,
     add_track_sequences,
+    add_recorded_variant,
     add_tracks_table,
     add_tracks_variant,
     add_tracks_variant_in_bulk,
@@ -1857,6 +1866,7 @@ __all__ = [
     "add_raw_track_files",
     "add_track_sequences",
     "add_moving_tracks",
+    "add_recorded_variant",
     "add_tracks_table",
     "drop_camera_column",
     "record_variant_camera",
@@ -1908,6 +1918,7 @@ __all__ = [
     "export_entry_store",
     "dotted_values",
     "encoders_listed",
+    "camera_clips",
     "entry_clips",
     "entry_error_lines",
     "entry_error_reasons",
@@ -2054,6 +2065,9 @@ __all__ = [
     "named_recipe",
     "narrowed_params",
     "params_models",
+    "MEDIA_PRODUCERS",
+    "media_params",
+    "media_payload",
     "nameless_store_dataset",
     "name_of",
     "names_called_by",

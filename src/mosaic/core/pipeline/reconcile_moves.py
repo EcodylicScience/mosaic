@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -40,22 +40,29 @@ from mosaic.core.pipeline.reconcile import (
     ReconcileState,
     ReconcileStopped,
 )
-from mosaic.core.pipeline.tracks_index import read_tracks_index
+from mosaic.core.pipeline.linked_rows import LINK_ID_COLUMN
+from mosaic.core.pipeline.op_identity import parse_op_run_id
+from mosaic.core.pipeline.tracks_index import read_tracks_index, tracks_rows
 
 if TYPE_CHECKING:
+    import pandas as pd
+
     from mosaic.core.dataset import Dataset
 
 __all__ = [
     "MoveRecord",
+    "RunReading",
+    "VariantEntries",
     "delete_move_record",
     "holds_table",
     "mark_tracks_moved",
     "move_record_path",
     "pending_moves",
-    "reads_before_move",
+    "reading_of_move",
     "relocate_by_record",
     "require_index",
     "resume_recorded_moves",
+    "retract_move",
     "variant_entries",
     "write_move_record",
 ]
@@ -198,10 +205,57 @@ def require_index(record: MoveRecord) -> None:
         raise FileNotFoundError(f"the index {record.index_path} does not exist")
 
 
-def variant_entries(ds: Dataset) -> dict[str, set[tuple[str, str]]]:
-    """The entries that each tracks variant has a row for."""
+def retract_move(state: ReconcileState, key: ReconcileKey, old_address: str) -> None:
+    """Withdraw from *state* a move that failed, and block its artifact.
+
+    The rows still name *old_address*, so nothing above may follow the move. The
+    move of a tracks variant takes that of its working root with it.
+    """
+    _ = state.remap.pop((key, old_address), None)
+    if key == "tracks":
+        _ = state.remap.pop(("tracking", old_address), None)
+    state.record_blocked(key, old_address)
+
+
+@dataclass(frozen=True)
+class VariantEntries:
+    """The entries that each tracks variant has a row for.
+
+    Attributes:
+        own: The entries of each variant in the dataset's own index.
+        linked: The variants that each entry has rows of in a linked dataset, not
+            counting a row that an own row of the variant hides.
+        links_read: Whether every linked dataset that provides tracks was read.
+    """
+
+    own: dict[str, set[tuple[str, str]]]
+    linked: dict[tuple[str, str], set[str]] = field(default_factory=dict)
+    links_read: bool = True
+
+
+def variant_entries(ds: Dataset) -> VariantEntries:
+    """The entries of the tracks variants of *ds* and of the datasets it links.
+
+    A linked dataset that cannot be read contributes none, and ``links_read`` tells.
+    """
+    own = _entries_by_variant(read_tracks_index(ds))
+    if not ds.manifest.links:
+        return VariantEntries(own)
+    try:
+        merged = tracks_rows(ds)
+    except (OSError, ValueError):
+        return VariantEntries(own, links_read=False)
+    linked: dict[tuple[str, str], set[str]] = {}
+    for run_id, entries in _entries_by_variant(
+        merged[merged[LINK_ID_COLUMN] != ""]
+    ).items():
+        for entry in entries:
+            linked.setdefault(entry, set()).add(run_id)
+    return VariantEntries(own, linked, not ds.unreachable_links("tracks"))
+
+
+def _entries_by_variant(frame: pd.DataFrame) -> dict[str, set[tuple[str, str]]]:
     entries: dict[str, set[tuple[str, str]]] = {}
-    frame = read_tracks_index(ds)
     for run_id, group, sequence in zip(
         frame["run_id"], frame["group"], frame["sequence"], strict=True
     ):
@@ -209,27 +263,124 @@ def variant_entries(ds: Dataset) -> dict[str, set[tuple[str, str]]]:
     return entries
 
 
-def reads_before_move(
-    variants: dict[str, set[tuple[str, str]]],
+type RunReading = Literal[
+    "before", "later", "shared", "linked", "mixed", "unplaced", "undecided"
+]
+
+
+def reading_of_move(
+    ds: Dataset,
+    variants: VariantEntries,
     old: str,
     new: str,
+    named: Collection[str],
     entries: set[tuple[str, str]],
-) -> bool:
-    """Whether a run that names *old* read the variant that moved to *new*.
+    *,
+    earlier: bool = False,
+) -> RunReading:
+    """Which rows a run that names *old* read, *old* moving or having moved to *new*.
 
-    It did unless *old* and *new* both have rows: the variant has moved and *old*
-    is written again. A run is then of the moved variant when *new* has every
-    entry the run covers and *old* none.
+    The own rows of *old* and *new* are the rows that move. Once *old* has a table
+    again beside the directory of *new*, its rows are written later and only those of
+    *new* have moved. A run that names *new* too was made after the move: it read the
+    rows of *new* there, and nothing of it moved.
+
+    A linked dataset may hold a variant of the same id, which does not move with this
+    one. An entry was read through a link when a linked dataset has a row of it under
+    *old*, or, once that dataset has moved its variant, under another id of the same
+    op and version, and no other variant that the run names has the entry. An own row
+    hides a linked one.
+
+    The first line that fits decides. "Later", "moved" and "linked" say that an entry
+    of the run has such a row, and "links read" that every linked dataset was read:
+
+    ===========  =====  =========  ==========  ============
+    own rows     linked names new  links read  reading
+    ===========  =====  =========  ==========  ============
+    later        any    yes        any         later
+    later+moved  any    no         any         shared
+    later        any    no         any         later
+    moved        some   no         any         mixed
+    moved        same   no         any         shared (1)
+    moved        none   no         no          undecided (2)
+    moved        none   no         any         before
+    any          some   yes        any         linked
+    none         some   no         any         linked
+    any          none   yes        no          undecided (2)
+    none         none   no         no          undecided (2)
+    any          none   yes        any         unplaced
+    none         none   no         any         unplaced
+    ===========  =====  =========  ==========  ============
+
+    1. A linked dataset has a row of a moved entry under *old*, which the own row hid
+       until the move. A run made since an *earlier* pass made the move read that one,
+       and a run from before it that did not follow then read the row that moved.
+    2. When an entry has no row. A linked dataset that cannot be read may hold it.
+
+    Only a run that reads ``before`` follows the move. One that reads ``shared`` may be
+    from before the move or from after it, so it is reported for a recompute. A run
+    over own rows and over an entry of a link that has been removed reads ``before``
+    too: nothing tells that entry from one whose own row was dropped.
 
     Args:
-        variants: The entries of each tracks variant, from :func:`variant_entries`.
+        ds: The dataset.
+        variants: What :func:`variant_entries` returns.
         old: The run id before the move.
         new: The run id after it.
-        entries: The entries the run covers.
+        named: Every tracks variant that the run names.
+        entries: The entries that the run read.
+        earlier: Whether an earlier pass finished the move.
     """
-    if old not in variants or new not in variants:
-        return True
-    return bool(entries) and entries <= variants[new] and not entries & variants[old]
+    root = ds.get_root("tracks")
+    own_old = variants.own.get(old, set())
+    own_new = variants.own.get(new, set())
+    written_again = (root / new).exists() and holds_table(root / old)
+    made_since = new in named
+
+    later = entries & own_old if written_again else set[tuple[str, str]]()
+    moved = set[tuple[str, str]]()
+    if not made_since:
+        moved = entries & (own_new if written_again else own_old | own_new)
+    if later:
+        return "shared" if moved else "later"
+
+    unmoved = entries - moved
+    placed = {entry for entry in unmoved if _has_row(variants, named, entry)}
+    linked = {
+        entry
+        for entry in unmoved
+        if old in variants.linked.get(entry, set())
+        or (entry not in placed and _has_moved_linked(variants, old, entry))
+    }
+    if linked:
+        return "mixed" if moved else "linked"
+    if earlier and any(old in variants.linked.get(entry, set()) for entry in moved):
+        return "shared"
+    if not variants.links_read and unmoved - placed:
+        return "undecided"
+    return "before" if moved else "unplaced"
+
+
+def _has_row(
+    variants: VariantEntries, named: Collection[str], entry: tuple[str, str]
+) -> bool:
+    """Whether a variant of *named* has a row of *entry*, own or linked."""
+    linked = variants.linked.get(entry, set())
+    return any(
+        entry in variants.own.get(run_id, set()) or run_id in linked for run_id in named
+    )
+
+
+def _has_moved_linked(
+    variants: VariantEntries, old: str, entry: tuple[str, str]
+) -> bool:
+    """Whether a linked row of *entry* may be one that *old* named before it moved."""
+    recipe = parse_op_run_id(old)
+    return recipe is not None and any(
+        found is not None
+        and (found.kind, found.version) == (recipe.kind, recipe.version)
+        for found in map(parse_op_run_id, variants.linked.get(entry, set()))
+    )
 
 
 type _Finish = Callable[[MoveRecord], None]
@@ -360,6 +511,7 @@ def resume_recorded_moves(
         except ReconcileStopped:
             raise
         except Exception as exc:  # noqa: BLE001 - a bad record must not abort the sweep; the record stays and the error is listed (rw-losses-reported)
+            retract_move(state, key, old)
             builder.error(
                 f"{key}/{old}: cannot finish the recorded move "
                 f"{move_record_path(ds, record)}: {exc}"

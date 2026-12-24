@@ -36,15 +36,22 @@ silently rewritten by someone merely looking at it.
 from __future__ import annotations
 
 import math
+import threading
+import warnings
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Literal, Protocol, cast, get_args
 
+import numpy as np
 import pandas as pd
 
 from mosaic.core.entry import Entry, EntryKeyCollisionError
 from mosaic.core.helpers import make_entry_key, text_cell, to_safe_name
+from mosaic.core.pipeline.entry_cameras import (
+    UNKNOWN_CAMERA_REMEDY,
+    multi_camera_entries,
+)
 from mosaic.core.pipeline.entry_keys import (
     append_refusing_key_collision,
     key_collision_at_write,
@@ -72,6 +79,7 @@ from mosaic.core.pipeline.index_commit import (
     overlaid_index,
     read_committed_index,
     read_index_frame,
+    stamp_with_overlay,
     write_index_file,
 )
 from mosaic.core.pipeline.index_csv import (
@@ -82,10 +90,11 @@ from mosaic.core.pipeline.index_csv import (
     project_to_schema,
 )
 from mosaic.core.pipeline.row_families import register_row_family
+from mosaic.core.pipeline.index_stamp import FileStamp, IndexStamp, file_stamp
 from mosaic.core.pipeline.linked_rows import merge_linked_rows
 from mosaic.core.pipeline.stored_table import StoredTable
 from mosaic.core.pipeline.op_identity import parse_op_run_id
-from mosaic.core.pipeline.tracking_roots import TRACKING_ROOTS
+from mosaic.core.pipeline.tracking_roots import TRACKING_ROOTS, reads_media
 from mosaic.core.pipeline.tracks_axis import (
     BackfillReads,
     RuleValue,
@@ -160,6 +169,10 @@ __all__ = [
     "FrameTailShortfall",
     "AmbiguousTracksVariant",
     "TracksCameras",
+    "unpinned_candidates",
+    "unpinned_read",
+    "unknown_camera_message",
+    "prefer_known_rows",
     "TailAllowance",
     "frame_axis_findings",
     "frame_axis_mismatches",
@@ -694,6 +707,184 @@ class AmbiguousTracksVariant(ValueError):
         super().__init__(_ambiguous_variant_message(entry, list(variants)))
 
 
+_MULTI_CAMERA_CACHE: Final[
+    dict[Path, tuple[tuple[FileStamp, IndexStamp], frozenset[Entry]]]
+] = {}
+"""This process's multi-camera entries of each media index."""
+
+_MULTI_CAMERA_LOCK: Final = threading.Lock()
+
+
+def _cached_multi_camera_entries(ds: Dataset) -> frozenset[Entry]:
+    """The entries that the media index of *ds* lists with two or more cameras.
+
+    The index is read again only when the file or the process's pending records
+    of it change, so a caller that asks once per entry reads it once.
+    """
+    media_root = ds.resolve_media_root()
+    if not ds.has_root(media_root):
+        return frozenset()
+    path = ds.get_root(media_root) / "index.csv"
+    with _MULTI_CAMERA_LOCK:
+        stamps = (file_stamp(path), stamp_with_overlay(path))
+        cached = _MULTI_CAMERA_CACHE.get(path)
+        if cached is not None and cached[0] == stamps:
+            return cached[1]
+        entries = frozenset(multi_camera_entries(ds))
+        _MULTI_CAMERA_CACHE[path] = (stamps, entries)
+        return entries
+
+
+def _unknown_camera_rows(ds: Dataset, frame: pd.DataFrame) -> np.ndarray:
+    """Which rows of *frame* were made before per-camera tracking.
+
+    Such a row is of a tracker or an ``infer-*`` op, names no camera that
+    :class:`TracksCameras` can find, belongs to *ds* itself, and is of an entry
+    that the media index of *ds* lists with two or more cameras. The media index
+    is read only when a row passes the checks that its cells answer.
+    """
+    found = np.zeros(len(frame), dtype=bool)
+    if frame.empty:
+        return found
+    linked = frame["link_id"] if "link_id" in frame.columns else [""] * len(frame)
+    suspects = [
+        position
+        for position, (producer, camera, link_id) in enumerate(
+            zip(frame["producer"], frame[_CAMERA], linked, strict=True)
+        )
+        if not text_cell(camera)
+        and not text_cell(link_id)
+        and reads_media(text_cell(producer))
+    ]
+    if not suspects:
+        return found
+    several = _cached_multi_camera_entries(ds)
+    if not several:
+        return found
+    cameras = TracksCameras(ds)
+    for position in suspects:
+        row = frame.iloc[position]
+        entry = (text_cell(row["group"]), text_cell(row["sequence"]))
+        found[position] = entry in several and not cameras.of(row)
+    return found
+
+
+def unknown_camera_message(unread: Mapping[Entry, tuple[str, ...]]) -> str:
+    """Why the tracks of each entry of *unread* are not read, and what reads them.
+
+    Args:
+        unread: Each entry with the variants of its rows of unknown camera, as
+            :func:`unpinned_read` returns them.
+    """
+    keys = sorted(make_entry_key(*entry) for entry in unread)
+    listing = ", ".join(keys[:3])
+    if len(keys) > 3:
+        listing += f" and {len(keys) - 3} more"
+    variants = ", ".join(
+        sorted({repr(variant) for found in unread.values() for variant in found})
+    )
+    return (
+        f"The tracks of {listing} in {variants} were made before per-camera "
+        "tracking, and nothing names the camera that they were read at. Each of "
+        "these entries has several cameras, so a read that names no variant "
+        f"leaves those tracks out. {UNKNOWN_CAMERA_REMEDY}. To read the tracks "
+        "as they are, name the variant (tracks_run_id=, run_id= on load_tracks, "
+        "or --tracks-run-id on the command line)."
+    )
+
+
+def unpinned_read(
+    ds: Dataset, frame: pd.DataFrame
+) -> tuple[pd.DataFrame, dict[Entry, tuple[str, ...]]]:
+    """Return :func:`unpinned_candidates` of *frame*, and what it leaves nothing of.
+
+    For a caller that reports the entries itself.
+
+    Args:
+        ds: The dataset whose media index names the cameras of each entry.
+        frame: Tracks index rows, such as :func:`tracks_rows` returns.
+
+    Returns:
+        The rows kept, and each entry of *frame* that has none, with the
+        variants of its rows, sorted.
+    """
+    left_out = _unknown_camera_rows(ds, frame)
+    if not left_out.any():
+        return frame, {}
+    kept = frame.loc[~left_out]
+    remaining = set(zip(kept["group"], kept["sequence"], strict=True))
+    lost = frame.loc[left_out]
+    unread: dict[Entry, set[str]] = {}
+    for group, sequence, run_id in zip(
+        lost["group"], lost["sequence"], lost["run_id"], strict=True
+    ):
+        if (group, sequence) not in remaining:
+            entry = (text_cell(group), text_cell(sequence))
+            unread.setdefault(entry, set()).add(text_cell(run_id))
+    return kept.reset_index(drop=True), {
+        entry: tuple(sorted(variants)) for entry, variants in sorted(unread.items())
+    }
+
+
+def unpinned_candidates(
+    ds: Dataset, frame: pd.DataFrame, *, warn: bool = True
+) -> pd.DataFrame:
+    """Return the rows of *frame* that a read naming no tracks variant chooses from.
+
+    A row of a tracker or an ``infer-*`` op whose camera is unknown, on an entry
+    that the media index lists with two or more cameras, was made before
+    per-camera tracking and is left out. A row read through a link is kept. The
+    index keeps every row, and a read that names its variant reads it.
+
+    Every reader that resolves tracks without a named variant takes its rows from
+    here or from :func:`unpinned_read` before :func:`select_variant_rows` or
+    :func:`variant_candidate_rows`, so all of them resolve the same rows.
+
+    Args:
+        ds: The dataset whose media index names the cameras of each entry.
+        frame: Tracks index rows, such as :func:`tracks_rows` returns.
+        warn: Whether to warn of an entry that has no row left. A read of the
+            tables warns. A plan, a report and a read of one entry pass
+            ``False``, since each says it in its own result or concerns other
+            entries.
+
+    Warns:
+        UserWarning: Under *warn*, an entry has no row left, with the reason and
+            the remedy.
+    """
+    kept, unread = unpinned_read(ds, frame)
+    if warn and unread:
+        warnings.warn(unknown_camera_message(unread), UserWarning, stacklevel=2)
+    return kept
+
+
+def prefer_known_rows(ds: Dataset, frame: pd.DataFrame) -> pd.DataFrame:
+    """Return *frame* without the rows of unknown camera that another row replaces.
+
+    For a reader of named variants: a row that :func:`unpinned_candidates` leaves
+    out is left out here only where its entry has a labeled row of known camera in
+    *frame*, so the only labeled row of an entry is read.
+
+    Args:
+        ds: The dataset whose media index names the cameras of each entry.
+        frame: Tracks index rows of the variants named.
+    """
+    unknown = _unknown_camera_rows(ds, frame)
+    if not unknown.any():
+        return frame
+    entries = list(zip(frame["group"], frame["sequence"], strict=True))
+    known = {
+        entry
+        for entry, left, run_id in zip(entries, unknown, frame["run_id"], strict=True)
+        if not left and text_cell(run_id)
+    }
+    keep = [
+        not left or entry not in known
+        for entry, left in zip(entries, unknown, strict=True)
+    ]
+    return frame.loc[keep].reset_index(drop=True)
+
+
 def variant_candidate_rows(df: pd.DataFrame, run_id: str | None = None) -> pd.DataFrame:
     """Reduce a tracks frame to one row per entry and recipe. Order-preserving.
 
@@ -701,6 +892,8 @@ def variant_candidate_rows(df: pd.DataFrame, run_id: str | None = None) -> pd.Da
     does not need the choice made. ``run_id`` given keeps that variant exactly.
     ``None`` applies the rule that an empty ``run_id`` is unknown, so it keeps a
     labelled row of an entry over an unlabelled one, and the last row of a recipe.
+    A caller that passes ``None`` passes *df* through :func:`unpinned_candidates`
+    first.
     """
     if df.empty:
         return df.reset_index(drop=True)
@@ -759,6 +952,9 @@ def select_variant_rows(df: pd.DataFrame, run_id: str | None = None) -> pd.DataF
     The rows come from :func:`variant_candidate_rows`, so what counts as a
     candidate is decided once.
 
+    A caller that passes ``run_id=None`` passes *df* through
+    :func:`unpinned_candidates` first.
+
     Raises:
         AmbiguousTracksVariant: An entry carries two recipes and ``run_id`` is
             ``None``.
@@ -781,12 +977,28 @@ def select_variant_rows(df: pd.DataFrame, run_id: str | None = None) -> pd.DataF
 def variant_entry_rows(ds: Dataset, run_id: str | None, entry: Entry) -> pd.DataFrame:
     """The tracks-index rows of *entry* in variant *run_id*, none when it has no row.
 
-    *run_id* is read as by :func:`select_variant_rows`. Reads the merged rows
-    of :func:`tracks_rows` and writes nothing.
+    *run_id* is read as by :func:`select_variant_rows`, over the
+    :func:`unpinned_candidates` when it is ``None``. Reads the merged rows of
+    :func:`tracks_rows` and writes nothing.
+
+    Raises:
+        AmbiguousTracksVariant: As :func:`select_variant_rows`.
+        FileNotFoundError: *run_id* is ``None`` and every row of the entry is one
+            that :func:`unpinned_candidates` leaves out.
     """
-    rows = select_variant_rows(tracks_rows(ds), run_id)
+    rows = tracks_rows(ds)
+    if run_id is None:
+        rows, unread = unpinned_read(ds, rows)
+        if entry in unread:
+            raise FileNotFoundError(unknown_camera_message({entry: unread[entry]}))
+    rows = select_variant_rows(rows, run_id)
     if rows.empty:
         return rows
+    return _rows_of_entry(rows, entry)
+
+
+def _rows_of_entry(rows: pd.DataFrame, entry: Entry) -> pd.DataFrame:
+    """The rows of *rows* that are of *entry*."""
     group, sequence = entry
     return rows[
         (rows["group"].astype(str) == group)
@@ -1183,9 +1395,18 @@ def _tracks_frame_of_text(base: pd.DataFrame) -> pd.DataFrame:
 
 
 def entry_tracks_row(
-    ds: Dataset, group: str, sequence: str, run_id: str | None
+    ds: Dataset,
+    group: str,
+    sequence: str,
+    run_id: str | None,
+    *,
+    every_camera: bool = False,
 ) -> pd.DataFrame:
     """The tracks row of one entry that the loader reads under *run_id*.
+
+    With *every_camera*, a ``None`` *run_id* chooses among every row of the entry,
+    those of unknown camera too, which the loader leaves out: for a caller that
+    holds positions read from a variant that nothing names.
 
     Returns:
         The one row, or an empty frame when the entry has none.
@@ -1198,6 +1419,8 @@ def entry_tracks_row(
     if index.empty:
         return index
     hit = index[(index["group"] == group) & (index["sequence"] == sequence)]
+    if run_id is None and not every_camera:
+        hit = unpinned_candidates(ds, hit, warn=False)
     return select_variant_rows(hit, run_id)
 
 
@@ -1688,6 +1911,8 @@ def rows_without_tracklets(
     ``None`` to read them for this call.
     """
     frame = tracks_rows(ds) if index is None else index
+    if tracks_run_id is None:
+        frame = unpinned_candidates(ds, frame, warn=False)
     try:
         rows = rows_in_scope(select_variant_rows(frame, tracks_run_id), entries)
     except AmbiguousTracksVariant:
@@ -1720,9 +1945,8 @@ def tracklets_by_entry(
     wanted_variants = set(variants)
     wanted_entries = set(entries)
     answers: dict[Entry, set[bool | None]] = {}
-    for _, row in index.iterrows():
-        if text_cell(row.get("run_id")) not in wanted_variants:
-            continue
+    rows = prefer_known_rows(ds, index[index["run_id"].isin(wanted_variants)])
+    for _, row in rows.iterrows():
         entry = (text_cell(row.get("group")), text_cell(row.get("sequence")))
         if entry in wanted_entries:
             answers.setdefault(entry, set()).add(read_carries_tracklets(row))
@@ -2140,8 +2364,13 @@ def read_variant_rows(
     df = tracks_rows(ds)
     if groups is not None:
         df = df[df["group"].astype(str).isin(set(groups))]
-    if run_id is None and variants is not None:
-        df = df[df["run_id"].astype(str).isin({*variants, ""})]
+    if run_id is None:
+        if variants is None:
+            df = unpinned_candidates(ds, df, warn=False)
+        else:
+            df = prefer_known_rows(
+                ds, df[df["run_id"].astype(str).isin({*variants, ""})]
+            )
     return select_variant_rows(df, run_id)
 
 
@@ -3356,9 +3585,8 @@ def tracks_compositions(
         return {}
     wanted = set(variants)
     per_entry: dict[tuple[str, str], set[str]] = {}
-    for _, row in index.iterrows():
-        if str(row.get("run_id", "")) not in wanted:
-            continue
+    rows = prefer_known_rows(ds, index[index["run_id"].isin(wanted)])
+    for _, row in rows.iterrows():
         entry = (str(row.get("group", "")), str(row.get("sequence", "")))
         digest = _numbered_composition(row)
         if digest:

@@ -28,6 +28,7 @@ registry. The record names no run id and no composition.
 
 from __future__ import annotations
 
+import contextlib
 import warnings
 from collections.abc import Iterator
 from collections.abc import Set as AbstractSet
@@ -41,6 +42,7 @@ from mosaic.core.pipeline.track_universe import run_is_track_shaped
 from mosaic.core.pipeline.tracks_index import (
     AmbiguousTracksVariant,
     entry_tracks_row,
+    variant_entry_rows,
 )
 from mosaic.core.pipeline.types.feature import DeclaresOutputTrackSpace
 from mosaic.core.schema import schema_space, schema_spaces
@@ -289,9 +291,21 @@ def require_pixel_positions(
 def _recorded_schema(
     ds: Dataset, group: str, sequence: str, tracks_run_id: str | None
 ) -> str:
-    """The schema an entry's tracks row records, chosen as the loader chooses."""
+    """The schema an entry's tracks row records, chosen as the loader chooses.
+
+    ``""`` without a row, which reads as the legacy schema.
+
+    Raises:
+        FileNotFoundError: As the loader raises for an entry whose rows an
+            unpinned read leaves out
+            (:func:`~mosaic.core.pipeline.tracks_index.variant_entry_rows`).
+    """
     chosen = entry_tracks_row(ds, group, sequence, tracks_run_id)
     if chosen.empty:
+        if tracks_run_id is None:
+            # Another entry's ambiguity is not this entry's answer.
+            with contextlib.suppress(AmbiguousTracksVariant):
+                _ = variant_entry_rows(ds, None, (group, sequence))
         return ""
     return str(chosen["std_format"].iloc[0])
 

@@ -10,6 +10,7 @@ from mosaic.core.pipeline.tracks_index import (
     row_tables,
     select_variant_rows,
     tracks_rows,
+    unpinned_candidates,
 )
 from mosaic.core.scope import Scope
 
@@ -66,7 +67,10 @@ def yield_sequences(
     shared variant selector an entry answering to two of them would be yielded
     twice under one name.
     """
-    df_idx = _filter_index(select_variant_rows(tracks_rows(ds), run_id), scope)
+    rows = tracks_rows(ds)
+    if run_id is None:
+        rows = unpinned_candidates(ds, rows)
+    df_idx = _filter_index(select_variant_rows(rows, run_id), scope)
 
     for row in index_records(df_idx):
         g, s = row["group"], row["sequence"]

@@ -22,7 +22,7 @@ from typing import Final, Literal
 import yaml
 
 from mosaic.core.narrowing import is_object_list, is_str_mapping, value_at
-from mosaic.tracking.common.release import release_numbers
+from mosaic.core.release import release_numbers
 from mosaic.tracking.common.sleap_export_files import TRAINING_CONFIG_FILENAMES
 from mosaic.tracking.sleap.version import SLEAP_NN_BELOW
 

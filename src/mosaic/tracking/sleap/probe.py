@@ -52,7 +52,7 @@ from mosaic.core.pipeline.toolenv import (
     subprocess_env,
     tool_invocation,
 )
-from mosaic.tracking.common.release import release_numbers
+from mosaic.core.release import release_numbers
 from mosaic.tracking.sleap.run import (
     SLEAP_ENV,
     SleapError,

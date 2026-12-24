@@ -58,6 +58,7 @@ from mosaic.core.pipeline.reconcile_moves import (
     mark_tracks_moved,
     relocate_by_record,
     resume_recorded_moves,
+    retract_move,
     write_move_record,
 )
 from mosaic.core.pipeline.reconcile import (
@@ -273,6 +274,8 @@ class _VariantReconciler:
             except ReconcileStopped:
                 raise
             except Exception as exc:  # noqa: BLE001 - a bad variant must not abort the sweep
+                if (self.key, site.run_id) in state.remap:
+                    retract_move(state, self.key, site.run_id)
                 builder.error(f"{self.key}/{site.run_id}: {exc}")
         return builder.build()
 
@@ -634,18 +637,30 @@ class TracksReconciler(_VariantReconciler):
                 self._move_to_camera(site, sidecar, found, state, builder, apply=apply)
                 return True
             else:
-                resolved = all(
+                # Runs of a later version can resolve the rows of an empty target.
+                made = self._has_tracks(found.new_run_id)
+                resolved = made and all(
                     (old, *item.entry) in indexed.resolved for item in found.entries
                 )
-                reason = (
-                    f"superseded by {found.new_run_id}, made by the same recipe from "
-                    f"camera {found.camera!r}; "
-                ) + (
-                    "every multi-camera entry is tracked per camera"
-                    if resolved
-                    else "track the multi-camera entries again per camera "
-                    "(--set camera=<camera>)"
-                )
+                if made:
+                    reason = (
+                        f"superseded by {found.new_run_id}, made by the same recipe "
+                        f"from camera {found.camera!r}; "
+                    ) + (
+                        "every multi-camera entry is tracked per camera"
+                        if resolved
+                        else "track the multi-camera entries again per camera "
+                        "(--set camera=<camera>)"
+                    )
+                else:
+                    empty = self._existing(site, sidecar, found)
+                    reason = (
+                        f"{found.new_run_id}, the variant of the same recipe from "
+                        f"camera {found.camera!r}, has no tracks; run {sidecar.op} "
+                        f"again with --set camera={found.camera}, or remove "
+                        f"{' and '.join(empty)} and reconcile again, which moves "
+                        "this variant there"
+                    )
         if resolved and sidecar.identity_scheme != self.current_scheme:
             # The variant is current at its id, and only its marker is not.
             return False
@@ -679,8 +694,7 @@ class TracksReconciler(_VariantReconciler):
             if (made.op, made.version, made.params) == recipe:
                 return True, ""
             return False, f"{root} records another recipe"
-        work = self._working_root(sidecar.op, found.new_run_id)
-        taken = [str(path) for path in (root, work) if path.exists()]
+        taken = self._existing(site, sidecar, found)
         if not taken:
             return False, ""
         return False, (
@@ -688,6 +702,18 @@ class TracksReconciler(_VariantReconciler):
             f"as after a run that stopped; run {sidecar.op} again with "
             f"--set camera={found.camera}, which writes the variant"
         )
+
+    def _existing(
+        self, site: _VariantSite, sidecar: VariantSidecar, found: CameraReaddress
+    ) -> list[str]:
+        """Return the directories that exist at the id a variant would move to."""
+        root = site.parent / found.new_run_id
+        work = self._working_root(sidecar.op, found.new_run_id)
+        return [str(path) for path in (root, work) if path.exists()]
+
+    def _has_tracks(self, run_id: str) -> bool:
+        """Return whether the dataset's own index has a row of the variant *run_id*."""
+        return run_id in set(read_tracks_index(self._ds)["run_id"])
 
     def _move_to_camera(
         self,

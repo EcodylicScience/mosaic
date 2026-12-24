@@ -275,7 +275,8 @@ class RunLogSnapshot(TypedDict):
     ``rows_unmatched`` events: each entry whose merge dropped rows at one input
     position or more. ``entries_unmatched`` is the ``count`` of the attempt's last
     ``entries_unmatched`` event: the entries that an intersection of the inputs
-    left out of the run. Both reset at each ``started`` event and, like
+    left out of the run, and those whose tracks are of unknown camera, for which
+    the event carries a ``message`` saying why. Both reset at each ``started`` event and, like
     ``entries_time_irregular``, do not bear on the attempt's success. A reader
     that predates the events folds the log as before.
 
@@ -1738,12 +1739,18 @@ class JsonlRunLog:
         )
 
     def entries_unmatched(
-        self, count: int, entries: Sequence[tuple[str, Sequence[int]]]
+        self,
+        count: int,
+        entries: Sequence[tuple[str, Sequence[int]]],
+        *,
+        message: str = "",
     ) -> None:
         """Record that the inputs' intersection left *count* entries out of the run.
 
         *entries* names some of them, at most five as the caller lists them, each
-        with the positions of the inputs that lack it. It is an ordinary event
+        with the positions of the inputs that lack it. *message* says why where the
+        run knows, as for tracks of unknown camera, and the event carries it only
+        then. It is an ordinary event
         kind, for the reason :meth:`entry_failed` gives, and never a status.
         """
         self._emit(
@@ -1753,6 +1760,7 @@ class JsonlRunLog:
                 {"key": key, "inputs": [int(position) for position in positions]}
                 for key, positions in entries
             ],
+            **({"message": message} if message else {}),
         )
 
     def parents_dropped(self, entries_dropped: Sequence[DroppedEntry]) -> None:

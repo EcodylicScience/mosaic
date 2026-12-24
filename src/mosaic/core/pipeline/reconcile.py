@@ -139,6 +139,9 @@ class ReconcileState:
     them to the recorded move and reads no run under that id.
     """
 
+    earlier: set[tuple[ReconcileKey, str]] = field(default_factory=set)
+    """The moves in ``remap`` that an earlier pass finished, by their old id."""
+
     def record_move(self, key: ReconcileKey, old_id: str, new_id: str) -> None:
         self.remap[(key, old_id)] = new_id
 

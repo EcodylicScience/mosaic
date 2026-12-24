@@ -268,10 +268,11 @@ def refuse_mixed_schemas(
         ) from exc
     if not readers:
         return
-    from ..tracks_index import select_variant_rows, tracks_rows
+    from ..tracks_index import select_variant_rows, tracks_rows, unpinned_candidates
 
     try:
-        _ = select_variant_rows(tracks_rows(ds), None)
+        rows = unpinned_candidates(ds, tracks_rows(ds), warn=False)
+        _ = select_variant_rows(rows, None)
     except AmbiguousTracksVariant as ambiguous:
         raise _variant_ambiguous(step_id or readers[0], readers, ambiguous) from None
 

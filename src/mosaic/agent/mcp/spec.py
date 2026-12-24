@@ -1645,6 +1645,9 @@ class SequenceRow(StrictModel):
         frame_count: A division's frames.
         start_utc: When a division's first frame was recorded, ISO 8601 UTC.
         follows_gap: Whether a gap or a store boundary precedes a division.
+        tracks_note: Why the tracks fields are ``None`` for an entry that was
+            tracked: its tracks were made before per-camera tracking, and a
+            ``tracks_variant`` reads them. ``None`` otherwise.
     """
 
     group: str
@@ -1661,6 +1664,7 @@ class SequenceRow(StrictModel):
     frame_count: int | None
     start_utc: str | None
     follows_gap: bool | None
+    tracks_note: str | None
 
 
 class SequencePage(StrictModel):

@@ -39,6 +39,7 @@ from mosaic.core.pipeline.tracks_index import (
     FrameExtents,
     frame_extents_of,
     select_variant_rows,
+    unpinned_candidates,
     tracks_rows,
 )
 from mosaic.core.raw_report import RawReport, raw_report
@@ -446,7 +447,8 @@ def _member_extents(
     extents: FrameExtents = {}
     for _, members in rows.groupby(rows["group"].astype(str), sort=True):
         try:
-            resolved = select_variant_rows(members)
+            known = unpinned_candidates(ds, members, warn=False)
+            resolved = select_variant_rows(known)
         except ValueError:
             continue
         extents.update(frame_extents_of(resolved))

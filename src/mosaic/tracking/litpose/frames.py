@@ -42,10 +42,10 @@ from mosaic.core.pipeline.toolenv import (
     subprocess_env,
     tool_invocation,
 )
+from mosaic.core.release import release_numbers
 from mosaic.core.strict_model import StrictModel
 from mosaic.core.wording import counted
 from mosaic.tracking.common.cuda_devices import CUDA_VISIBLE_DEVICES
-from mosaic.tracking.common.release import release_numbers
 from mosaic.tracking.frame_predictions.adapter import (
     AdapterResult,
     FrameImage,

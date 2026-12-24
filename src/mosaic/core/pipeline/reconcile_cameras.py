@@ -129,7 +129,8 @@ class CameraReaddress:
         verdict: ``"move"`` when every entry holds several cameras and was read
             from one camera. ``"retrack"`` when the variant stays at its id and
             its multi-camera entries are to be tracked per camera, and
-            ``"resolved"`` when they have been.
+            ``"resolved"`` when they have been, by its recipe at the same or a later
+            version. A variant that can move does, whatever has been tracked since.
         reason: Why, in words.
     """
 

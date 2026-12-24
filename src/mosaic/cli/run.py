@@ -699,8 +699,9 @@ def _unmatched_counts(ds: Dataset, execution_id: str) -> dict[str, int]:
     The run reports them as it reports ``entries_written``: through the log, which
     the queue leaves as the only record of what the child did.
     ``entries_rows_unmatched`` counts the entries that had rows dropped, and
-    ``entries_unmatched`` the entries that the inputs' intersection left out of
-    the run. An attempt with no log reports 0 of each.
+    ``entries_unmatched`` the entries that the run lost before any ran: those
+    the inputs' intersection left out, and those whose tracks are of unknown
+    camera. An attempt with no log reports 0 of each.
     """
     snapshot = read_run(run_log_dir_for(ds), execution_id)
     if snapshot is None:

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, Generic, TypeVar
@@ -483,6 +483,7 @@ class IndexCSV(Generic[RowT]):
         self,
         resolver: Callable[[str], Path],
         *,
+        keep_runs: Collection[str] = (),
         dry_run: bool = False,
     ) -> pd.DataFrame:
         """Drop rows whose ``abs_path`` resolves to a non-existent file.
@@ -496,6 +497,8 @@ class IndexCSV(Generic[RowT]):
         Args:
             resolver: Maps a stored ``abs_path`` string to an absolute
                 filesystem path (e.g. ``ds.resolve_path``).
+            keep_runs: The run ids whose rows are kept whether or not their file
+                exists.
             dry_run: If True, report what would be dropped without rewriting.
 
         Returns:
@@ -514,7 +517,13 @@ class IndexCSV(Generic[RowT]):
             df = self.family.typed(base)
             if df.empty or "abs_path" not in df.columns:
                 return IndexBuild(None, df.iloc[0:0])
-            keep_mask = [resolver(str(p)).exists() for p in df["abs_path"]]
+            kept = (
+                df["run_id"].isin(list(keep_runs)) if keep_runs else [False] * len(df)
+            )
+            keep_mask = [
+                held or resolver(str(p)).exists()
+                for held, p in zip(kept, df["abs_path"], strict=True)
+            ]
             keep = df[keep_mask].reset_index(drop=True)
             dropped = df[[not m for m in keep_mask]].reset_index(drop=True)
             return IndexBuild(keep if len(dropped) > 0 else None, dropped)

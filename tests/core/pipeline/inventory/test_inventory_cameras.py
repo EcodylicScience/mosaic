@@ -27,21 +27,19 @@ from mosaic.core.pipeline.inventory import (
 )
 from mosaic.core.pipeline.inventory import cameras as cameras_module
 from mosaic.core.pipeline.inventory import scan as scan_module
-from mosaic.core.pipeline.inventory.cameras import resolved_pairs
+from mosaic.core.pipeline.inventory.cameras import resolved_pairs, undecided_variants
 from mosaic.core.pipeline.ops import run_op
 from mosaic.core.pipeline.tracks_identity import (
     read_tracks_variant,
-    recipe_without_camera,
-    tracks_run_id,
-    write_tracks_variant,
 )
 from mosaic.core.pipeline.tracks_index import read_tracks_index
 from mosaic.core.scope import Scope
 from mosaic.tracking import dataset_inventory
 from tests.helpers import (
     TRACKER_RUNS,
-    MediaClip,
+    add_recorded_variant,
     add_tracks_table,
+    camera_clips,
     copy_of,
     install_fake_pose_inference,
     make_dataset,
@@ -54,53 +52,14 @@ _CONVERSION = "convert-trex_npz.0.2-aaaaaaaaaa"
 _RESAMPLED = "resample-tracks.0.1-bbbbbbbbbb"
 
 
-def _clips(*entries: tuple[str, str, Sequence[str]]) -> list[MediaClip]:
-    return [
-        MediaClip(
-            group=group,
-            sequence=sequence,
-            camera=camera,
-            filename=f"{group}_{sequence}_{camera}.mp4",
-            video_uuid=f"{group}-{sequence}-{camera}",
-        )
-        for group, sequence, cameras in entries
-        for camera in cameras
-    ]
-
-
 def _dataset(base: Path, *entries: tuple[str, str, Sequence[str]]) -> Dataset:
     ds = make_dataset(base)
-    write_media_index(ds, _clips(*entries))
+    write_media_index(ds, camera_clips(*entries))
     return ds
 
 
 def _two_cameras(base: Path) -> Dataset:
     return _dataset(base, ("g", "s", ("left", "right")))
-
-
-def _variant(
-    ds: Dataset,
-    producer: str,
-    *entries: tuple[str, str],
-    camera: str = "",
-    settings: dict[str, object] | None = None,
-    version: str = "0.1",
-    row_camera: str | None = None,
-) -> str:
-    """Record a variant of *producer* as its run does, one row per entry."""
-    payload: dict[str, object] = {"threshold": 1} if settings is None else settings
-    if camera:
-        payload = {**payload, "camera": camera}
-    run_id = tracks_run_id(producer, version, payload)
-    _ = write_tracks_variant(ds.get_root("tracks"), run_id, producer, version, payload)
-    for group, sequence in entries:
-        add_tracks_table(
-            ds,
-            run_id,
-            track_table(group, sequence),
-            camera=camera if row_camera is None else row_camera,
-        )
-    return run_id
 
 
 def _cameras(found: DatasetInventory) -> list[CameraEntry]:
@@ -112,7 +71,7 @@ def _cameras(found: DatasetInventory) -> list[CameraEntry]:
 
 def test_a_tracked_camera_leaves_the_other_listed(tmp_path: Path) -> None:
     ds = _two_cameras(tmp_path)
-    _ = _variant(ds, "trex", ("g", "s"), camera="left")
+    _ = add_recorded_variant(ds, "trex", ("g", "s"), camera="left")
 
     found = inventory(ds)
 
@@ -136,7 +95,7 @@ def test_single_camera_and_nameless_entries_are_in_neither_summary(
     tmp_path: Path,
 ) -> None:
     ds = _dataset(tmp_path, ("g", "solo", ("",)), ("", "", ("left", "right")))
-    _ = _variant(ds, "trex", ("g", "solo"))
+    _ = add_recorded_variant(ds, "trex", ("g", "solo"))
 
     found = inventory(ds)
 
@@ -170,7 +129,7 @@ def test_a_dataset_with_no_media_index_has_empty_summaries(
 ) -> None:
     ds = make_dataset(tmp_path)
     if tracked:
-        _ = _variant(ds, "trex", ("g", "s"))
+        _ = add_recorded_variant(ds, "trex", ("g", "s"))
 
     found = inventory(ds)
 
@@ -198,7 +157,7 @@ def test_entries_that_share_one_entry_key_are_judged_apart(tmp_path: Path) -> No
     ds = _dataset(
         tmp_path, ("a", "b__c", ("left", "right")), ("a__b", "c", ("left", "right"))
     )
-    _ = _variant(ds, "trex", ("a", "b__c"), camera="left")
+    _ = add_recorded_variant(ds, "trex", ("a", "b__c"), camera="left")
 
     assert _cameras(inventory(ds)) == [
         ("a", "b__c", "right"),
@@ -215,34 +174,36 @@ def test_a_blank_row_is_resolved_once_every_camera_has_its_recipe(
     tmp_path: Path, producer: str
 ) -> None:
     ds = _two_cameras(tmp_path)
-    blank = _variant(ds, producer, ("g", "s"))
+    blank = add_recorded_variant(ds, producer, ("g", "s"))
 
     [unknown] = inventory(ds).cameras_unknown
     assert unknown == CamerasUnknown("g", "s", (blank,), resolved=False)
     assert _cameras(inventory(ds)) == [("g", "s", "left"), ("g", "s", "right")]
 
-    _ = _variant(ds, producer, ("g", "s"), camera="left")
+    _ = add_recorded_variant(ds, producer, ("g", "s"), camera="left")
     [unknown] = inventory(ds).cameras_unknown
     assert not unknown.resolved
     assert resolved_pairs(ds) == frozenset()
 
-    _ = _variant(ds, producer, ("g", "s"), camera="right")
+    _ = add_recorded_variant(ds, producer, ("g", "s"), camera="right")
     found = inventory(ds)
     assert found.cameras_unknown == (CamerasUnknown("g", "s", (blank,), resolved=True),)
     assert found.untracked_cameras == frozenset()
     assert resolved_pairs(ds) == {(blank, "g", "s")}
+    assert undecided_variants(ds) == frozenset()
 
 
 @pytest.mark.parametrize(
-    ("settings", "version"), [({"threshold": 2}, "0.1"), (None, "0.2")]
+    ("settings", "version"),
+    [({"threshold": 2}, "0.9"), ({"threshold": 2}, "0.10"), (None, "0.8")],
 )
 def test_another_recipe_of_one_camera_does_not_resolve(
     tmp_path: Path, settings: dict[str, object] | None, version: str
 ) -> None:
     ds = _two_cameras(tmp_path)
-    _ = _variant(ds, "trex", ("g", "s"))
-    _ = _variant(ds, "trex", ("g", "s"), camera="left")
-    _ = _variant(
+    _ = add_recorded_variant(ds, "trex", ("g", "s"), version="0.9")
+    _ = add_recorded_variant(ds, "trex", ("g", "s"), camera="left", version="0.9")
+    _ = add_recorded_variant(
         ds, "trex", ("g", "s"), camera="right", settings=settings, version=version
     )
 
@@ -252,12 +213,32 @@ def test_another_recipe_of_one_camera_does_not_resolve(
     assert found.untracked_cameras == frozenset()
 
 
+def test_later_versions_of_one_recipe_resolve_an_entry_together(
+    tmp_path: Path,
+) -> None:
+    """Each camera may be tracked at a later version of its own."""
+    ds = _two_cameras(tmp_path)
+    blank = add_recorded_variant(ds, "trex", ("g", "s"), version="0.8")
+    _ = add_recorded_variant(ds, "trex", ("g", "s"), camera="left", version="0.9")
+    _ = add_recorded_variant(
+        ds,
+        "trex",
+        ("g", "s"),
+        camera="right",
+        settings={"threshold": 1, "smooth": False},
+        version="0.10",
+    )
+
+    assert resolved_pairs(ds) == {(blank, "g", "s")}
+    assert undecided_variants(ds) == {blank}
+
+
 def test_two_blank_recipes_are_judged_one_by_one(tmp_path: Path) -> None:
     ds = _two_cameras(tmp_path)
-    again = _variant(ds, "trex", ("g", "s"))
-    other = _variant(ds, "trex", ("g", "s"), settings={"threshold": 2})
+    again = add_recorded_variant(ds, "trex", ("g", "s"))
+    other = add_recorded_variant(ds, "trex", ("g", "s"), settings={"threshold": 2})
     for camera in ("left", "right"):
-        _ = _variant(ds, "trex", ("g", "s"), camera=camera)
+        _ = add_recorded_variant(ds, "trex", ("g", "s"), camera=camera)
 
     found = inventory(ds)
 
@@ -273,9 +254,9 @@ def test_an_unreadable_record_is_no_recipe(
     tmp_path: Path, broken: str, damage: str
 ) -> None:
     ds = _two_cameras(tmp_path)
-    runs = {"blank": _variant(ds, "trex", ("g", "s"))}
+    runs = {"blank": add_recorded_variant(ds, "trex", ("g", "s"))}
     for camera in ("left", "right"):
-        runs[camera] = _variant(ds, "trex", ("g", "s"), camera=camera)
+        runs[camera] = add_recorded_variant(ds, "trex", ("g", "s"), camera=camera)
     record = ds.get_root("tracks") / runs[broken] / "params.json"
     if damage == "missing":
         record.unlink()
@@ -290,9 +271,9 @@ def test_an_unreadable_record_is_no_recipe(
 
 def test_a_row_of_a_camera_no_longer_indexed_covers_nothing(tmp_path: Path) -> None:
     ds = _two_cameras(tmp_path)
-    _ = _variant(ds, "trex", ("g", "s"))
-    _ = _variant(ds, "trex", ("g", "s"), camera="left")
-    _ = _variant(ds, "trex", ("g", "s"), camera="center")
+    _ = add_recorded_variant(ds, "trex", ("g", "s"))
+    _ = add_recorded_variant(ds, "trex", ("g", "s"), camera="left")
+    _ = add_recorded_variant(ds, "trex", ("g", "s"), camera="center")
 
     found = inventory(ds)
 
@@ -303,8 +284,8 @@ def test_a_row_of_a_camera_no_longer_indexed_covers_nothing(tmp_path: Path) -> N
 def test_an_entry_with_an_unnamed_camera_is_never_resolved(tmp_path: Path) -> None:
     """A blank cell is unknown, so it never names the camera that has no name."""
     ds = _dataset(tmp_path, ("g", "s", ("", "right")))
-    blank = _variant(ds, "trex", ("g", "s"))
-    _ = _variant(ds, "trex", ("g", "s"), camera="right")
+    blank = add_recorded_variant(ds, "trex", ("g", "s"))
+    _ = add_recorded_variant(ds, "trex", ("g", "s"), camera="right")
 
     found = inventory(ds)
 
@@ -312,18 +293,6 @@ def test_an_entry_with_an_unnamed_camera_is_never_resolved(tmp_path: Path) -> No
     assert found.cameras_unknown == (
         CamerasUnknown("g", "s", (blank,), resolved=False),
     )
-
-
-def test_the_recipe_is_the_producer_its_version_and_every_term_but_the_camera(
-    tmp_path: Path,
-) -> None:
-    ds = _two_cameras(tmp_path)
-    run_id = _variant(ds, "trex", ("g", "s"), camera="left", version="0.3")
-    sidecar = read_tracks_variant(ds.get_root("tracks"), run_id)
-    assert sidecar is not None
-
-    assert recipe_without_camera(run_id, sidecar) == ("trex", "0.3", {"threshold": 1})
-    assert recipe_without_camera("legacy", sidecar) is None
 
 
 # --- the producers' own rows ----------------------------------------------------
@@ -349,7 +318,7 @@ def test_a_producer_s_own_per_camera_runs_resolve_its_blank_run(
     params = _producer(producer, tmp_path, monkeypatch)
     ds = _dataset(tmp_path / "ds", ("", "s", ("left",)))
     _ = run_op(ds, producer, params)
-    write_media_index(ds, _clips(("", "s", ("left", "right"))))
+    write_media_index(ds, camera_clips(("", "s", ("left", "right"))))
 
     [unknown] = dataset_inventory(ds).cameras_unknown
     assert not unknown.resolved
@@ -400,15 +369,15 @@ def test_a_variant_s_camera_is_the_one_that_every_row_names(
 def _linked_pair(tmp_path: Path) -> tuple[Dataset, Dataset]:
     source = _two_cameras(tmp_path / "source")
     copy = copy_of(source, tmp_path / "copy", provides=("tracks",))
-    write_media_index(copy, _clips(("g", "s", ("left", "right"))))
+    write_media_index(copy, camera_clips(("g", "s", ("left", "right"))))
     return source, copy
 
 
 def test_a_linked_row_tracks_its_camera_and_resolves_nothing(tmp_path: Path) -> None:
     source, copy = _linked_pair(tmp_path)
     for camera in ("left", "right"):
-        _ = _variant(source, "trex", ("g", "s"), camera=camera)
-    blank = _variant(copy, "trex", ("g", "s"))
+        _ = add_recorded_variant(source, "trex", ("g", "s"), camera=camera)
+    blank = add_recorded_variant(copy, "trex", ("g", "s"))
 
     found = inventory(copy)
 
@@ -421,7 +390,7 @@ def test_a_linked_row_tracks_its_camera_and_resolves_nothing(tmp_path: Path) -> 
 
 def test_a_linked_blank_row_is_not_listed_as_unknown(tmp_path: Path) -> None:
     source, copy = _linked_pair(tmp_path)
-    _ = _variant(source, "trex", ("g", "s"))
+    _ = add_recorded_variant(source, "trex", ("g", "s"))
 
     found = inventory(copy)
 
@@ -432,7 +401,7 @@ def test_a_linked_blank_row_is_not_listed_as_unknown(tmp_path: Path) -> None:
 def test_an_own_row_shadows_a_linked_row_of_its_variant(tmp_path: Path) -> None:
     """The record names no camera, so the own blank row hides the linked cell."""
     source, copy = _linked_pair(tmp_path)
-    run_id = _variant(source, "trex", ("g", "s"), row_camera="left")
+    run_id = add_recorded_variant(source, "trex", ("g", "s"), row_camera="left")
     add_tracks_table(copy, run_id, track_table("g", "s"))
 
     assert _cameras(inventory(copy)) == [("g", "s", "left"), ("g", "s", "right")]
@@ -460,7 +429,7 @@ def _two_entries(tmp_path: Path) -> Dataset:
     ds = _dataset(
         tmp_path, ("g", "a", ("left", "right")), ("h", "b", ("left", "right"))
     )
-    _ = _variant(ds, "trex", ("g", "a"), ("h", "b"))
+    _ = add_recorded_variant(ds, "trex", ("g", "a"), ("h", "b"))
     return ds
 
 
@@ -494,7 +463,7 @@ def test_the_summaries_belong_to_the_tracks_kind(tmp_path: Path) -> None:
 
 def test_the_wire_carries_both_summaries_whole_on_every_page(tmp_path: Path) -> None:
     ds = _two_entries(tmp_path)
-    run_id = _variant(ds, "trex", ("g", "a"), camera="left")
+    run_id = add_recorded_variant(ds, "trex", ("g", "a"), camera="left")
     found = inventory(ds)
 
     wire = inventory_wire(ds, found, limit=1)
@@ -549,8 +518,8 @@ def _counted_reads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         monkeypatch,
         calls,
         cameras_module,
-        "indexed_cameras",
-        cameras_module.indexed_cameras,
+        "multi_camera_entries",
+        cameras_module.multi_camera_entries,
     )
     for module in (cameras_module, scan_module):
         _count(monkeypatch, calls, module, "read_tracks_index", read_tracks_index)
@@ -570,13 +539,13 @@ def test_one_read_of_each_index_serves_the_records_and_both_summaries(
 ) -> None:
     ds = _two_entries(tmp_path)
     for camera in ("left", "right"):
-        _ = _variant(ds, "trex", ("g", "a"), ("h", "b"), camera=camera)
+        _ = add_recorded_variant(ds, "trex", ("g", "a"), ("h", "b"), camera=camera)
     calls = _counted_reads(monkeypatch)
 
     found = inventory(ds, kinds=["tracks-variant"])
 
     assert [unknown.resolved for unknown in found.cameras_unknown] == [True, True]
-    assert calls.count("indexed_cameras") == 1
+    assert calls.count("multi_camera_entries") == 1
     assert calls.count("read_tracks_index") == 1
     # The blank variant and the two camera variants, once each over two entries.
     assert calls.count("read_tracks_variant") == 3
@@ -592,7 +561,7 @@ def test_a_record_is_read_once_and_only_for_a_blank_row(
     reads: int,
 ) -> None:
     ds = _dataset(tmp_path, ("g", "s", cameras))
-    _ = _variant(ds, "trex", ("g", "s"), row_camera=row_camera)
+    _ = add_recorded_variant(ds, "trex", ("g", "s"), row_camera=row_camera)
     calls = _counted_reads(monkeypatch)
 
     _ = inventory(ds, kinds=["tracks-variant"])
@@ -603,7 +572,7 @@ def test_a_record_is_read_once_and_only_for_a_blank_row(
 def test_the_summaries_write_nothing(tmp_path: Path) -> None:
     ds = _two_entries(tmp_path)
     for camera in ("left", "right"):
-        _ = _variant(ds, "trex", ("g", "a"), camera=camera)
+        _ = add_recorded_variant(ds, "trex", ("g", "a"), camera=camera)
     before = tree_snapshot(ds.base_dir)
 
     _ = inventory(ds)
@@ -614,11 +583,11 @@ def test_the_summaries_write_nothing(tmp_path: Path) -> None:
 
 def test_a_held_inventory_follows_the_media_index(tmp_path: Path) -> None:
     ds = _dataset(tmp_path, ("g", "s", ("left",)))
-    _ = _variant(ds, "trex", ("g", "s"))
+    _ = add_recorded_variant(ds, "trex", ("g", "s"))
     cache = InventoryCache(ds)
     assert cache.get().cameras_unknown == ()
 
-    write_media_index(ds, _clips(("g", "s", ("left", "right"))))
+    write_media_index(ds, camera_clips(("g", "s", ("left", "right"))))
     _ = cache.revalidate()
 
     assert [unknown.sequence for unknown in cache.get().cameras_unknown] == ["s"]

@@ -27,6 +27,7 @@ from mosaic.core.pipeline.tracks_index import (
     read_first_frame,
     rows_in_scope,
     select_variant_rows,
+    unpinned_candidates,
     tracks_rows,
 )
 
@@ -91,6 +92,8 @@ def chained_source_rows(
         index = index[
             [text_cell(value) != producer for value in index["producer"]]
         ].reset_index(drop=True)
+    if source_tracks_run_id is None:
+        index = unpinned_candidates(ds, index)
     resolved = select_variant_rows(index, source_tracks_run_id)
     if resolved.empty:
         return resolved

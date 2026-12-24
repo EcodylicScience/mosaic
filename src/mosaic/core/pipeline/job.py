@@ -752,16 +752,20 @@ class JobContext:
             )
 
     def entries_unmatched(
-        self, count: int, entries: Sequence[tuple[str, Sequence[int]]]
+        self,
+        count: int,
+        entries: Sequence[tuple[str, Sequence[int]]],
+        *,
+        message: str = "",
     ) -> None:
         """Record that the inputs' intersection left *count* entries out of the run.
 
         *entries* names at most five of them, each with the positions of the
-        inputs that lack it. A report like :meth:`rows_unmatched`. Without a
-        run-log it is a no-op.
+        inputs that lack it. *message* says why, where the run knows. A report like
+        :meth:`rows_unmatched`. Without a run-log it is a no-op.
         """
         if self.run_log is not None:
-            self.run_log.entries_unmatched(count, entries)
+            self.run_log.entries_unmatched(count, entries, message=message)
 
     def entries_written(self, count: int) -> None:
         """Record how many entries this attempt leaves holding an output row.

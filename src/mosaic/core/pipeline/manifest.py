@@ -68,6 +68,8 @@ from .tracks_index import (
     row_tables,
     tracks_index_path,
     tracks_rows,
+    unpinned_candidates,
+    unpinned_read,
     variant_candidate_rows,
 )
 from .types import (
@@ -148,6 +150,9 @@ class ResolvedInput:
         tracks_cameras: The camera each of those rows records, for the tracks
             resolver only. What ``ResolvedScope.tracks_cameras`` is narrowed
             from.
+        unknown_camera: Each entry of the selector that an unpinned read of the
+            tracks leaves without a row, with the variants of its rows
+            (:func:`~.tracks_index.unpinned_read`), for the tracks resolver only.
         tracks_compositions: Per entry, each upstream row's
             ``consumed_tracks_composition``, for the feature resolver only.
             Covers every resolvable entry, so a neighbor outside the scope
@@ -169,6 +174,9 @@ class ResolvedInput:
     tracks_variants: tuple[str, ...] = ()
     tracks_schemas: dict[tuple[str, str], str] = field(default_factory=dict)
     tracks_cameras: Mapping[Entry, str] = field(default_factory=dict[Entry, str])
+    unknown_camera: Mapping[Entry, tuple[str, ...]] = field(
+        default_factory=dict[Entry, tuple[str, ...]]
+    )
     tracks_compositions: Mapping[tuple[str, str], str] = field(
         default_factory=dict[tuple[str, str], str]
     )
@@ -328,7 +336,11 @@ def build_manifest(
 
     Without *join* and without *stack*, ``ResolvedScope.entries_left_out`` names
     each entry that the intersection leaves out of a run whose selector is set,
-    with the inputs that lack it.
+    with the inputs that lack it. Under every reading and every selector it also
+    names each selected entry that the run loses because the ``"tracks"`` input
+    leaves out its rows of unknown camera, which
+    ``ResolvedScope.unknown_camera`` names with their variants. Nothing warns
+    here: the run that reads the entries does.
 
     *stack* is the reading of a feature that declares ``stacks_inputs``: its
     inputs are runs over disjoint parts of the data, and the entries are their
@@ -397,6 +409,7 @@ def build_manifest(
     variants: tuple[str, ...] = ()
     tracks_schemas: dict[tuple[str, str], str] = {}
     tracks_cameras: Mapping[Entry, str] = {}
+    unread: dict[Entry, tuple[str, ...]] = {}
     result_spaces: set[TrackSpace] = set()
     # ``None`` marks the tracks input, whose spaces are read from the schemas of
     # the entries that survive the intersection.
@@ -415,6 +428,7 @@ def build_manifest(
             variants = input_result.tracks_variants
             tracks_schemas = input_result.tracks_schemas
             tracks_cameras = input_result.tracks_cameras
+            unread.update(input_result.unknown_camera)
             per_input_spaces.append(None)
             per_input_tracks.append(None)
             per_input_sources.append(None)
@@ -464,6 +478,21 @@ def build_manifest(
         if join is not None or selector.is_unset
         else _left_out_of(per_input_entries, shared_entries)
     )
+    unknown_camera = {
+        entry: variants
+        for entry, variants in unread.items()
+        if entry not in shared_entries
+    }
+    if unknown_camera:
+        lost = {
+            entry: tuple(
+                position
+                for position, entries in enumerate(per_input_entries)
+                if entry not in entries
+            )
+            for entry in unknown_camera
+        }
+        entries_left_out = dict(sorted({**entries_left_out, **lost}.items()))
 
     # Per-entry, and therefore read *after* the narrowing -- the opposite of
     # tracks_variants above, which is a property of the dataset under the
@@ -526,6 +555,7 @@ def build_manifest(
         ),
         feature_inputs=tuple(feature_inputs),
         entries_left_out=entries_left_out,
+        unknown_camera=unknown_camera,
     )
 
     # Neighbors are the adjacent members of a divided recording
@@ -1185,7 +1215,11 @@ def _resolve_tracks(
     predates variants yields an empty tuple and hashes exactly as it always has.
     """
     selector = scope if scope is not None else Scope()
-    df = select_variant_rows(tracks_rows(ds), run_id)
+    rows = tracks_rows(ds)
+    unread: dict[Entry, tuple[str, ...]] = {}
+    if run_id is None:
+        rows, unread = unpinned_read(ds, rows)
+    df = select_variant_rows(rows, run_id)
     if run_id is not None and df.empty:
         if on_missing_run == "raise":
             msg = f"No tracks rows for run_id {run_id!r} in {tracks_index_path(ds)}"
@@ -1243,6 +1277,7 @@ def _resolve_tracks(
         tuple(sorted(resolved_variants)),
         {entry: schema_by_entry[entry] for entry in scoped},
         {entry: camera_by_entry[entry] for entry in scoped},
+        {entry: variants for entry, variants in unread.items() if selected(entry)},
     )
 
 
@@ -1347,7 +1382,10 @@ def refuse_mixed_track_schemas(
             each.
     """
     selector = scope if scope is not None else Scope()
-    candidates = variant_candidate_rows(tracks_rows(ds), tracks_run_id)
+    rows = tracks_rows(ds)
+    if tracks_run_id is None:
+        rows = unpinned_candidates(ds, rows, warn=False)
+    candidates = variant_candidate_rows(rows, tracks_run_id)
     tables, _ = _tables_on_disk(ds, candidates)
     selected = _entry_selected(selector)
     _refuse_mixed_schemas(

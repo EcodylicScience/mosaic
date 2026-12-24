@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import shutil
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
@@ -20,13 +20,20 @@ import pandas as pd
 import pytest
 
 from mosaic.behavior.feature_library.speed_angvel import SpeedAngvel
+from mosaic.behavior.feature_library.temporal_stacking import TemporalStackingFeature
 from mosaic.behavior.visualization_library.egocentric_crop import EgocentricCrop
 from mosaic.core.dataset import Dataset
 from mosaic.core.json_value import JsonValue
-from mosaic.core.pipeline import reconcile, reconcile_moves, reconcile_variants
+from mosaic.core.manifest import DatasetLink
+from mosaic.core.pipeline import (
+    reconcile,
+    reconcile_features,
+    reconcile_moves,
+    reconcile_variants,
+)
 from mosaic.core.pipeline.index import feature_index, feature_index_path
 from mosaic.core.pipeline.index_csv import IndexCSV
-from mosaic.core.pipeline.markers import read_phase_marker
+from mosaic.core.pipeline.markers import read_phase_marker, write_phase_marker
 from mosaic.core.pipeline.ops import run_op
 from mosaic.core.pipeline.reconcile import (
     ReconcileFinding,
@@ -35,7 +42,12 @@ from mosaic.core.pipeline.reconcile import (
 )
 from mosaic.core.pipeline.reconcile_moves import (
     MoveRecord,
+    RunReading,
+    VariantEntries,
+    delete_move_record,
+    move_record_path,
     pending_moves,
+    reading_of_move,
     write_move_record,
 )
 from mosaic.core.pipeline.run import AllEntriesFailed, run_feature
@@ -46,6 +58,7 @@ from mosaic.core.pipeline.tracks_identity import (
     write_tracks_variant,
 )
 from mosaic.core.pipeline.variant_sidecar import TRACKS_IDENTITY_SCHEME
+from mosaic.core.scope import Scope
 from mosaic.tracking import register_ops
 from mosaic.tracking.reconcile_runs import TrackingReconciler
 from tests.helpers import (
@@ -65,6 +78,7 @@ from tests.helpers import (
     latest_events,
     make_dataset,
     set_tracks_cell,
+    take_link_offline,
     track_table,
     tree_snapshot,
     write_media_index,
@@ -289,7 +303,7 @@ def test_a_feature_follows_the_moved_variant_and_a_rerun_reuses_it(
 ) -> None:
     ds = _dataset(tmp_path / "ds")
     variant = _variant(ds, {"seq_a": "right", "seq_b": "right"})
-    old_run = _speed(ds)
+    old_run = _speed(ds, variant.old)
 
     report = ds.reconcile(apply=True)
 
@@ -312,8 +326,8 @@ def test_a_second_pass_reports_every_artifact_current_and_writes_nothing(
     tmp_path: Path,
 ) -> None:
     ds = _dataset(tmp_path)
-    _ = _variant(ds, {"seq_a": "right", "seq_b": "right"})
-    _ = _speed(ds)
+    variant = _variant(ds, {"seq_a": "right", "seq_b": "right"})
+    _ = _speed(ds, variant.old)
     _ = ds.reconcile(apply=True)
     artifacts = [ds.get_root(name) for name in ("tracks", "trex", "features")]
     before = [tree_snapshot(root) for root in artifacts]
@@ -383,7 +397,7 @@ def test_a_variant_of_no_one_camera_is_to_be_tracked_again(
         variant = _variant(
             ds, {"seq_a": None, "seq_b": None}, swept=True, composition="other-media"
         )
-    run_id = _speed(ds)
+    run_id = _speed(ds, variant.old)
     artifacts = [ds.get_root(name) for name in ("tracks", "trex", "features")]
     before = [tree_snapshot(root) for root in artifacts]
 
@@ -430,6 +444,40 @@ def test_a_mixed_variant_is_current_once_its_entries_are_tracked_per_camera(
     assert list(_tracks_rows(ds, variant.old)["camera"]) == ["", ""]
     for root, snapshot in zip(kept, before, strict=True):
         assert_tree_unchanged(root, snapshot)
+
+
+def test_a_variant_whose_camera_is_known_moves_beside_runs_of_a_later_version(
+    tmp_path: Path,
+) -> None:
+    ds = _dataset(tmp_path)
+    variant = _variant(ds, {"seq_a": "right", "seq_b": "right"}, swept=True)
+    for camera in _CAMERAS:
+        _ = replace(variant, version="0.2").track(camera, "seq_a", "seq_b")
+
+    report = ds.reconcile(apply=True)
+
+    assert report.errors == ()
+    finding = _the(report, variant.old)
+    assert (finding.verdict, finding.new_address, finding.action) == (
+        "identity_shift_relocatable",
+        variant.named("right"),
+        "relocated",
+    )
+
+
+def test_a_variant_of_no_one_camera_is_current_once_a_later_version_tracked_it(
+    tmp_path: Path,
+) -> None:
+    ds = _dataset(tmp_path)
+    variant = _variant(ds, {"seq_a": "left", "seq_b": "right"})
+    for camera in _CAMERAS:
+        _ = replace(variant, version="0.2").track(camera, "seq_a", "seq_b")
+
+    report = ds.reconcile(apply=True)
+
+    assert report.errors == ()
+    assert _the(report, variant.old).verdict == "ok"
+    assert variant.tracks(variant.old).is_dir()
 
 
 def test_a_record_that_does_not_reproduce_its_id_moves_no_variant(
@@ -483,7 +531,7 @@ def test_a_run_of_the_same_recipe_supersedes_the_variant(
 def test_a_target_of_another_recipe_is_an_error(tmp_path: Path, apply: bool) -> None:
     ds = _dataset(tmp_path)
     variant = _variant(ds, {"seq_a": "right", "seq_b": "right"})
-    _ = _speed(ds)
+    _ = _speed(ds, variant.old)
     new = variant.named("right")
     _ = write_tracks_variant(
         ds.get_root("tracks"), new, variant.kind, variant.version, {"confidence": 0.1}
@@ -587,7 +635,7 @@ def test_a_stop_before_the_tracking_pass_is_finished_by_the_next_pass(
 ) -> None:
     ds = _dataset(tmp_path)
     variant = _variant(ds, {"seq_a": "right", "seq_b": "right"})
-    old_run = _speed(ds)
+    old_run = _speed(ds, variant.old)
 
     def killed(*args: object, **kwargs: object) -> None:
         del args, kwargs
@@ -852,3 +900,848 @@ def test_a_variant_whose_working_root_was_swept_is_still_moved(
     assert not np.any(
         [ds.resolve_path(cell).exists() for cell in rows["source_abs_path"]]
     )
+
+
+# --- a move that fails --------------------------------------------------------------
+
+
+def test_a_move_that_fails_leaves_the_runs_over_the_variant(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _dataset(tmp_path)
+    variant = _variant(ds, {"seq_a": "right", "seq_b": "right"})
+    before = _speed(ds, variant.old)
+    move = shutil.move
+
+    def denied(source: str, destination: str) -> str:
+        if Path(source).parent == ds.get_root("tracks").resolve():
+            raise PermissionError("the directory is read-only")
+        return str(move(source, destination))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(reconcile_variants.shutil, "move", denied)
+        failed = ds.reconcile(apply=True)
+
+    (error,) = failed.errors
+    assert "the directory is read-only" in error
+    assert _found(failed, "tracking") == []
+    (feature,) = _found(failed, "features")
+    assert (feature.verdict, feature.action) == ("identity_shift_recompute", "reported")
+    assert variant.old in feature.reason
+    assert feature.new_address == before
+    assert _speed_ids(ds) == {before}
+    assert _speed(ds, variant.old) == before
+    assert variant.work(variant.old).is_dir()
+
+    report = ds.reconcile(apply=True)
+
+    assert report.errors == ()
+    (feature,) = _found(report, "features")
+    assert (feature.old_address, feature.action) == (before, "relocated")
+    assert _speed_ids(ds) == {feature.new_address}
+    assert pending_moves(ds.base_dir) == []
+
+
+@pytest.mark.parametrize("passes", [1, 2], ids=["the-move", "and-its-resume"])
+def test_a_move_that_fails_after_its_directory_moved_is_finished_with_its_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, passes: int
+) -> None:
+    ds = _dataset(tmp_path)
+    variant = _variant(ds, {"seq_a": "right", "seq_b": "right"})
+    before = _speed(ds, variant.old)
+    new = variant.named("right")
+
+    def denied(*args: object, **kwargs: object) -> int:
+        del args, kwargs
+        raise OSError("the index cannot be written")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(IndexCSV, "remap_run_id", denied)
+        for _ in range(passes):
+            failed = ds.reconcile(apply=True)
+            (error,) = failed.errors
+            assert "the index cannot be written" in error
+            assert _found(failed, "tracking") == []
+            (feature,) = _found(failed, "features")
+            assert feature.verdict == "identity_shift_recompute"
+
+    assert variant.tracks(new).is_dir() and not variant.tracks(variant.old).exists()
+    assert _speed_ids(ds) == {before}
+    assert variant.work(variant.old).is_dir()
+    assert [
+        (record.key, record.tracks_moved) for record in pending_moves(ds.base_dir)
+    ] == [("tracking", False), ("tracks", False)]
+
+    report = ds.reconcile(apply=True)
+
+    assert report.errors == ()
+    assert len(_tracks_rows(ds, new)) == 2
+    assert variant.work(new).is_dir() and not variant.work(variant.old).exists()
+    (feature,) = _found(report, "features")
+    assert (feature.old_address, feature.action) == (before, "relocated")
+    assert _speed_ids(ds) == {feature.new_address}
+    assert pending_moves(ds.base_dir) == []
+
+
+def test_a_move_to_the_current_scheme_that_fails_leaves_the_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = make_dataset(tmp_path)
+    old = f"{tracks_run_id('trex', '0.1', _SETTINGS).rsplit('-', 1)[0]}-0123456789"
+    add_tracks_table(ds, old, track_table("", "seq_a", n_rows=4))
+    _ = write_tracks_variant(ds.get_root("tracks"), old, "trex", "0.1", _SETTINGS)
+    params = ds.get_root("tracks") / old / "params.json"
+    record = json.loads(params.read_text())
+    record["identity_scheme"] = "an earlier scheme"
+    _ = params.write_text(json.dumps(record))
+    before = _speed(ds, old)
+
+    def denied(source: str, destination: str) -> str:
+        del source, destination
+        raise PermissionError("the directory is read-only")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(reconcile_variants.shutil, "move", denied)
+        failed = ds.reconcile(apply=True)
+
+    assert len(failed.errors) == 1
+    assert _speed_ids(ds) == {before}
+
+    report = ds.reconcile(apply=True)
+
+    assert report.errors == ()
+    assert _the(report, old).action == "relocated"
+    (feature,) = _found(report, "features")
+    assert (feature.old_address, feature.action) == (before, "relocated")
+
+
+# --- runs over the rows of a linked dataset ------------------------------------------
+
+
+@dataclass(frozen=True)
+class _Linking:
+    """A dataset with ``seq_a`` that reads ``seq_c`` of the same variant id by a link."""
+
+    variant: _Variant
+    source: _Variant
+
+    @property
+    def ds(self) -> Dataset:
+        return self.variant.ds
+
+    def speed(self, *sequences: str) -> str:
+        """Run over *sequences* of the variant's old id."""
+        result = run_feature(
+            self.ds,
+            SpeedAngvel(),
+            scope=Scope(entries=[("", sequence) for sequence in sequences]),
+            tracks_run_id=self.variant.old,
+        )
+        assert result.run_id is not None
+        return result.run_id
+
+
+def _remove_run(ds: Dataset, run_id: str) -> None:
+    storage = feature_index_path(ds, "speed-angvel__from__tracks")
+    shutil.rmtree(storage.parent / run_id)
+    _ = ds.reindex(dry_run=False)
+
+
+def _linking(tmp_path: Path) -> _Linking:
+    source = _dataset(tmp_path / "source", ("seq_c",))
+    ds = _dataset(tmp_path / "ds", ("seq_a",))
+    linked = _variant(source, {"seq_c": "left"})
+    variant = _variant(ds, {"seq_a": "right"})
+    assert variant.old == linked.old
+    source.save()
+    link = DatasetLink(
+        id=f"source-{source.uuid}", path=str(source.base_dir), provides=("tracks",)
+    )
+    _ = ds.add_link(link, save=False)
+    ds.save()
+    return _Linking(variant, linked)
+
+
+@pytest.mark.parametrize("source_first", [False, True])
+def test_a_run_over_linked_rows_does_not_follow_the_own_variant(
+    tmp_path: Path, source_first: bool
+) -> None:
+    both = _linking(tmp_path)
+    linked = both.speed("seq_c")
+    if source_first:
+        assert both.source.ds.reconcile(apply=True).errors == ()
+
+    dry = both.ds.reconcile()
+    report = both.ds.reconcile(apply=True)
+
+    for found in (dry, report):
+        assert found.errors == ()
+        (feature,) = _found(found, "features")
+        assert (feature.old_address, feature.verdict) == (linked, "ok")
+    assert _the(report, both.variant.old).action == "relocated"
+    assert _speed_ids(both.ds) == {linked}
+    assert pending_moves(both.ds.base_dir) == []
+
+
+@pytest.mark.parametrize("source_first", [False, True])
+@pytest.mark.parametrize("calls", [1, 2], ids=["one-call", "two-calls"])
+def test_a_run_over_own_and_linked_rows_is_to_be_computed_again(
+    tmp_path: Path, source_first: bool, calls: int
+) -> None:
+    both = _linking(tmp_path)
+    if calls == 1:
+        mixed = both.speed("seq_a", "seq_c")
+    else:
+        mixed = both.speed("seq_a")
+        assert both.speed("seq_c") == mixed
+    if source_first:
+        assert both.source.ds.reconcile(apply=True).errors == ()
+
+    dry = both.ds.reconcile()
+    report = both.ds.reconcile(apply=True)
+
+    for found in (dry, report):
+        assert found.errors == ()
+        (feature,) = _found(found, "features")
+        assert (feature.old_address, feature.verdict) == (
+            mixed,
+            "identity_shift_recompute",
+        )
+        assert "through a link" in feature.reason
+        assert both.variant.old in feature.reason
+    assert _speed_ids(both.ds) == {mixed}
+
+    fresh = _speed(both.ds)
+    again = both.ds.reconcile(apply=True)
+
+    # The run that reads the moved rows under their new id is current.
+    verdicts = {f.old_address: f.verdict for f in _found(again, "features")}
+    assert verdicts == {mixed: "identity_shift_recompute", fresh: "ok"}
+    assert [record.key for record in pending_moves(both.ds.base_dir)] == ["tracking"]
+
+    _remove_run(both.ds, mixed)
+    assert both.ds.reconcile(apply=True).errors == ()
+    assert pending_moves(both.ds.base_dir) == []
+
+
+_OLD, _NEW, _OTHER = "trex.0.1-00000000aa", "trex.0.1-00000000bb", "trex.0.1-00000000cc"
+_ELSEWHERE = "trex.0.1-00000000dd"
+
+
+@dataclass(frozen=True)
+class _Reads:
+    """A run that names ``_OLD``, and the rows of its entries.
+
+    ``again`` are the own rows of ``_OLD`` written after the move, and ``own`` the
+    own rows of ``_NEW``.
+    """
+
+    entries: str
+    own: str = ""
+    again: str = ""
+    linked: Mapping[str, str] = field(default_factory=dict[str, str])
+    other: str = ""
+    names: str = ""
+    links_read: bool = True
+    earlier: bool = False
+
+
+def _entries(sequences: str) -> set[tuple[str, str]]:
+    return {("", sequence) for sequence in sequences}
+
+
+@pytest.mark.parametrize(
+    ("reads", "expected"),
+    [
+        (_Reads("a", again="a", own="b"), "later"),
+        (_Reads("ac", again="a", own="b", linked={"c": _OLD}), "later"),
+        (_Reads("ab", again="a", own="b", names=_NEW), "later"),
+        (_Reads("ab", again="a", own="b"), "shared"),
+        (_Reads("a", again="a", own="a"), "shared"),
+        (_Reads("a", own="a", linked={"a": _OLD}, earlier=True), "shared"),
+        (_Reads("a", own="a", linked={"a": _OLD}), "before"),
+        (_Reads("a", own="a"), "before"),
+        (_Reads("a", own="a", links_read=False), "before"),
+        (_Reads("ac", own="a"), "before"),
+        (_Reads("a", own="a", again="b"), "before"),
+        (_Reads("ac", own="a", links_read=False), "undecided"),
+        (_Reads("ac", own="a", linked={"c": _OLD}), "mixed"),
+        (_Reads("ac", own="a", again="b", linked={"c": _OLD}), "mixed"),
+        (_Reads("ac", own="a", linked={"c": _ELSEWHERE}), "mixed"),
+        (_Reads("ac", own="a", linked={"c": "trex.0.2-00000000dd"}), "before"),
+        (_Reads("ac", own="a", linked={"c": "sleap.0.1-00000000dd"}), "before"),
+        (_Reads("c", own="a", linked={"c": _OLD}), "linked"),
+        (_Reads("c", own="a", again="b", linked={"c": _OLD}), "linked"),
+        (_Reads("ac", own="a", linked={"c": _OLD}, names=_NEW), "linked"),
+        (_Reads("a", own="a", linked={"a": _OLD}, names=_NEW), "linked"),
+        (_Reads("c", own="a"), "unplaced"),
+        (_Reads("c", own="a", again="b"), "unplaced"),
+        (_Reads("ac", own="a", names=_NEW), "unplaced"),
+        (_Reads("", own="a"), "unplaced"),
+        (_Reads("c", own="a", links_read=False), "undecided"),
+        (_Reads("ac", own="a", names=_NEW, links_read=False), "undecided"),
+        (_Reads("ab", own="a", other="b", names=_OTHER, links_read=False), "before"),
+        (
+            _Reads("ab", own="a", other="b", linked={"b": _OLD}, names=_OTHER),
+            "mixed",
+        ),
+        (
+            _Reads("ab", own="a", other="b", linked={"b": _ELSEWHERE}, names=_OTHER),
+            "before",
+        ),
+        (_Reads("ac", own="a", linked={"c": _OTHER}, names=_OTHER), "before"),
+    ],
+)
+def test_which_rows_a_run_over_a_moved_variant_read(
+    tmp_path: Path, reads: _Reads, expected: RunReading
+) -> None:
+    ds = make_dataset(tmp_path)
+    own = {_NEW: _entries(reads.own), _OTHER: _entries(reads.other)}
+    (ds.get_root("tracks") / _NEW).mkdir(parents=True)
+    if reads.again:
+        own[_OLD] = _entries(reads.again)
+        (ds.get_root("tracks") / _OLD).mkdir()
+        (ds.get_root("tracks") / _OLD / "table.parquet").touch()
+    variants = VariantEntries(
+        own=own,
+        linked={("", sequence): {run} for sequence, run in reads.linked.items()},
+        links_read=reads.links_read,
+    )
+    named = [_OLD, *([reads.names] if reads.names else [])]
+
+    reading = reading_of_move(
+        ds,
+        variants,
+        _OLD,
+        _NEW,
+        named,
+        _entries(reads.entries),
+        earlier=reads.earlier,
+    )
+
+    assert reading == expected
+
+
+@pytest.mark.parametrize("mid_move", [False, True])
+def test_the_rows_of_the_old_id_are_the_ones_that_move(
+    tmp_path: Path, mid_move: bool
+) -> None:
+    ds = make_dataset(tmp_path)
+    (ds.get_root("tracks") / (_NEW if mid_move else _OLD)).mkdir(parents=True)
+    variants = VariantEntries(own={_OLD: _entries("a")})
+
+    reading = reading_of_move(ds, variants, _OLD, _NEW, [_OLD], _entries("a"))
+
+    assert reading == "before"
+
+
+def test_a_failed_move_leaves_a_run_over_linked_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    both = _linking(tmp_path)
+    linked = both.speed("seq_c")
+
+    def denied(source: str, destination: str) -> str:
+        del source, destination
+        raise PermissionError("the directory is read-only")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(reconcile_variants.shutil, "move", denied)
+        failed = both.ds.reconcile(apply=True)
+
+    assert len(failed.errors) == 1
+    assert _speed_ids(both.ds) == {linked}
+
+    (feature,) = _found(both.ds.reconcile(apply=True), "features")
+    assert (feature.old_address, feature.verdict) == (linked, "ok")
+
+
+def test_an_own_row_that_hides_a_linked_one_is_the_row_that_a_run_read(
+    tmp_path: Path,
+) -> None:
+    both = _linking(tmp_path)
+    source = both.source.ds
+    _index_media(source, ("seq_a",))
+    add_tracks_table(source, both.source.old, track_table("", "seq_a", n_rows=4))
+    before = both.speed("seq_a")
+
+    report = both.ds.reconcile(apply=True)
+
+    (feature,) = _found(report, "features")
+    assert (feature.old_address, feature.action) == (before, "relocated")
+
+
+@pytest.mark.parametrize("sequences", [("seq_c",), ("seq_a", "seq_c")])
+def test_a_run_over_rows_of_an_unreachable_link_waits_for_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], sequences: tuple[str, ...]
+) -> None:
+    both = _linking(tmp_path)
+    before = both.speed(*sequences)
+    away = take_link_offline(both.ds)
+
+    report = away.reconcile(apply=True)
+
+    (feature,) = _found(report, "features")
+    assert (feature.old_address, feature.verdict) == (before, "ok")
+    assert _speed_ids(away) == {before}
+    waiting = [line for line in capsys.readouterr().err.splitlines() if before in line]
+    assert len(waiting) == 1 and "link" in waiting[0]
+    # The move stays recorded for a pass that reads the link.
+    assert [record.key for record in pending_moves(away.base_dir)] == ["tracking"]
+
+
+def test_a_run_over_own_rows_alone_does_not_wait_for_a_link(tmp_path: Path) -> None:
+    both = _linking(tmp_path)
+    before = both.speed("seq_a")
+    away = take_link_offline(both.ds)
+
+    report = away.reconcile(apply=True)
+
+    (feature,) = _found(report, "features")
+    assert (feature.old_address, feature.action) == (before, "relocated")
+    assert pending_moves(away.base_dir) == []
+
+
+# --- the run rows that tell a variant's camera -----------------------------------------
+
+
+@pytest.mark.parametrize("fails", [False, True], ids=["mixed", "failed-move"])
+def test_a_full_pass_keeps_the_run_rows_that_tell_an_undecided_camera(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    fails: bool,
+) -> None:
+    ds = _dataset(tmp_path)
+    read = {"seq_a": "right", "seq_b": "right" if fails else "left"}
+    variant = _variant(ds, read, swept=True)
+    index = ds.get_root("trex") / "index.csv"
+
+    def denied(source: str, destination: str) -> str:
+        del source, destination
+        raise PermissionError("the directory is read-only")
+
+    with monkeypatch.context() as patch:
+        if fails:
+            patch.setattr(reconcile_variants.shutil, "move", denied)
+        first = ds.reconcile(apply=True)
+
+    assert first.pruned == {}
+    assert len(_csv(index)) == 2
+    printed = capsys.readouterr().err
+    assert str(index) in printed and variant.old in printed
+
+    second = ds.reconcile(apply=True)
+
+    finding = _the(second, variant.old)
+    if fails:
+        assert finding.new_address == variant.named("right")
+        assert "tracker_rows: 2" in finding.reason
+        # The camera is in the rows of the moved variant, so its run rows may go.
+        assert list(second.pruned.values()) == [2]
+    else:
+        assert finding == _the(first, variant.old)
+        assert second.pruned == {}
+
+
+def test_a_mixed_variant_that_a_later_version_resolves_keeps_its_run_rows(
+    tmp_path: Path,
+) -> None:
+    """Without the rows, each entry would read as made from its first camera."""
+    ds = _dataset(tmp_path)
+    variant = _variant(ds, {"seq_a": "right", "seq_b": "left"}, swept=True)
+    for camera in _CAMERAS:
+        _ = replace(variant, version="0.2").track(camera, "seq_a", "seq_b")
+    index = ds.get_root("trex") / "index.csv"
+
+    for _ in range(2):
+        report = ds.reconcile(apply=True)
+
+        assert report.errors == ()
+        assert report.pruned == {}
+        assert len(_csv(index)) == 2
+        finding = _the(report, variant.old)
+        assert (finding.verdict, finding.action) == ("ok", "reported")
+        assert variant.tracks(variant.old).is_dir()
+
+
+def test_a_dry_run_counts_the_run_rows_that_apply_would_drop(tmp_path: Path) -> None:
+    ds = _dataset(tmp_path)
+    _ = _variant(ds, {"seq_a": "right", "seq_b": "right"}, swept=True)
+
+    dry = ds.reconcile()
+    report = ds.reconcile(apply=True)
+
+    assert list(dry.pruned.values()) == list(report.pruned.values()) == [2]
+
+
+@pytest.mark.parametrize("later", [False, True], ids=["alone", "tracked-later"])
+@pytest.mark.parametrize("apply", [False, True])
+def test_a_reindex_names_the_variants_whose_camera_record_it_drops(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], apply: bool, later: bool
+) -> None:
+    """Runs of a later version leave the camera of the variant to its records."""
+    ds = _dataset(tmp_path)
+    variant = _variant(ds, {"seq_a": "right", "seq_b": "left"}, swept=True)
+    if later:
+        for camera in _CAMERAS:
+            _ = replace(variant, version="0.2").track(camera, "seq_a", "seq_b")
+    index = ds.get_root("trex") / "index.csv"
+
+    dropped = ds.reindex(dry_run=not apply)
+
+    assert dropped == {str(index): 2}
+    (line,) = capsys.readouterr().err.splitlines()
+    assert variant.old in line
+    assert "mosaic reconcile --apply" in line
+    assert "only while the records exist" in line
+
+
+@pytest.mark.parametrize("apply", [False, True])
+def test_a_sweep_names_the_variants_whose_camera_record_it_deletes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], apply: bool
+) -> None:
+    ds = _dataset(tmp_path)
+    variant = _variant(ds, {"seq_a": "right", "seq_b": "left"})
+    for sequence in ("seq_a", "seq_b"):
+        work = variant.work(variant.old) / sequence
+        for phase in TRACKING_ROOTS["trex"].phases:
+            marker = read_phase_marker(work, phase)
+            assert marker is not None
+            write_phase_marker(
+                work,
+                marker.model_copy(update={"completed_at": "2020-01-01T00:00:00+00:00"}),
+            )
+
+    report = ds.sweep_tracking(
+        apply=apply, roots=["trex"], retention_overrides={"tracker": 0}
+    )
+
+    assert len(report.of("complete_aged")) == 2
+    (line,) = capsys.readouterr().err.splitlines()
+    assert variant.old in line
+    assert "mosaic reconcile --apply" in line
+
+
+def test_a_reindex_of_a_variant_that_names_its_camera_is_silent(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ds = _dataset(tmp_path)
+    variant = _variant(ds, {"seq_a": "right", "seq_b": "right"})
+    assert ds.reconcile(apply=True).errors == ()
+    shutil.rmtree(variant.work(variant.named("right")))
+    _ = capsys.readouterr()
+
+    dropped = ds.reindex(dry_run=False)
+
+    assert list(dropped.values()) == [2]
+    assert capsys.readouterr().err == ""
+
+
+# --- a target with no tracks -------------------------------------------------------------
+
+
+@pytest.mark.parametrize("later", [False, True], ids=["alone", "tracked-later"])
+@pytest.mark.parametrize("working_root", [False, True])
+def test_a_target_without_tracks_is_to_be_filled_or_removed(
+    tmp_path: Path, working_root: bool, later: bool
+) -> None:
+    """Runs of a later version put no tracks in the target."""
+    ds = _dataset(tmp_path)
+    variant = _variant(ds, {"seq_a": "right", "seq_b": "right"})
+    new = variant.track("right")
+    if later:
+        for camera in _CAMERAS:
+            _ = replace(variant, version="0.2").track(camera, "seq_a", "seq_b")
+    if working_root:
+        variant.work(new).mkdir()
+
+    report = ds.reconcile(apply=True)
+
+    assert report.errors == ()
+    finding = _the(report, variant.old)
+    assert (finding.verdict, finding.new_address) == (
+        "identity_shift_recompute",
+        variant.old,
+    )
+    assert "superseded" not in finding.reason
+    assert "has no tracks" in finding.reason
+    assert "--set camera=right" in finding.reason
+    assert str(variant.tracks(new)) in finding.reason
+    assert (str(variant.work(new)) in finding.reason) is working_root
+
+    shutil.rmtree(variant.tracks(new))
+    if working_root:
+        shutil.rmtree(variant.work(new))
+    assert _the(ds.reconcile(apply=True), variant.old).action == "relocated"
+
+
+def test_a_target_with_tracks_supersedes_the_variant(tmp_path: Path) -> None:
+    ds = _dataset(tmp_path)
+    variant = _variant(ds, {"seq_a": "right", "seq_b": "right"})
+    new = variant.track("right", "seq_a")
+
+    finding = _the(ds.reconcile(apply=True), variant.old)
+
+    assert finding.verdict == "identity_shift_recompute"
+    assert finding.reason.startswith(f"superseded by {new}")
+
+
+@pytest.mark.parametrize("unreachable_first", [False, True])
+def test_a_run_over_rows_of_a_removed_link_is_to_be_computed_again(
+    tmp_path: Path, unreachable_first: bool
+) -> None:
+    both = _linking(tmp_path)
+    before = both.speed("seq_c")
+    ds = both.ds
+    if unreachable_first:
+        ds = take_link_offline(ds)
+        _ = ds.reconcile(apply=True)
+    (link,) = ds.manifest.links
+    _ = ds.remove_link(link.id)
+
+    for _ in range(2):
+        report = ds.reconcile(apply=True)
+
+        assert report.errors == ()
+        (feature,) = _found(report, "features")
+        assert (feature.old_address, feature.verdict) == (
+            before,
+            "identity_shift_recompute",
+        )
+        assert both.variant.old in feature.reason
+        assert feature.reason.endswith("compute it again or remove it")
+        assert _speed_ids(ds) == {before}
+        assert [record.key for record in pending_moves(ds.base_dir)] == ["tracking"]
+
+
+def test_a_later_run_over_a_linked_row_that_an_own_one_would_hide_stays(
+    tmp_path: Path,
+) -> None:
+    both = _linking(tmp_path)
+    add_tracks_table(
+        both.source.ds, both.source.old, track_table("", "seq_a", n_rows=4)
+    )
+    mixed = both.speed("seq_a", "seq_c")
+    _ = both.ds.reconcile(apply=True)
+    _remove_run(both.ds, mixed)
+    # Only the linked row has the old id now.
+    later = both.speed("seq_a")
+    assert [record.key for record in pending_moves(both.ds.base_dir)] == ["tracking"]
+
+    _assert_shared(both.ds, later)
+
+
+def _assert_shared(ds: Dataset, run_id: str) -> None:
+    """Every pass reports *run_id* until the record of the move is deleted."""
+    (record,) = [r for r in pending_moves(ds.base_dir) if r.key == "tracking"]
+    for _ in range(2):
+        report = ds.reconcile(apply=True)
+
+        assert report.errors == ()
+        (feature,) = _found(report, "features")
+        assert (feature.old_address, feature.verdict) == (
+            run_id,
+            "identity_shift_recompute",
+        )
+        assert pending_moves(ds.base_dir) == [record]
+        assert record.key == "tracking"
+        assert str(move_record_path(ds, record)) in feature.reason
+        assert "remove the run" in feature.reason
+        assert _speed_ids(ds) == {run_id}
+
+    delete_move_record(ds, record)
+    (feature,) = _found(ds.reconcile(apply=True), "features")
+    assert (feature.old_address, feature.verdict) == (run_id, "ok")
+
+
+def test_a_run_over_a_row_that_hides_a_linked_one_follows_in_the_pass_of_the_move(
+    tmp_path: Path,
+) -> None:
+    both = _linking(tmp_path)
+    add_tracks_table(
+        both.source.ds, both.source.old, track_table("", "seq_a", n_rows=4)
+    )
+    before = both.speed("seq_a")
+
+    report = both.ds.reconcile(apply=True)
+
+    assert report.errors == ()
+    assert [f.action for f in _found(report, "features")] == ["relocated"]
+    assert before not in _speed_ids(both.ds)
+    assert pending_moves(both.ds.base_dir) == []
+
+
+@pytest.mark.parametrize("again", ["linked", "own"])
+def test_a_run_that_did_not_follow_is_reported_once_the_old_id_has_rows_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, again: str
+) -> None:
+    both = _linking(tmp_path)
+    ds, variant = both.ds, both.variant
+    if again == "linked":
+        source = both.source
+        add_tracks_table(source.ds, source.old, track_table("", "seq_a", n_rows=4))
+    before = both.speed("seq_a")
+
+    def denied(source: str, destination: str) -> str:
+        if Path(source).is_relative_to(ds.get_root("features")):
+            raise PermissionError("the features are read-only")
+        return str(move(source, destination))
+
+    move = shutil.move
+    with monkeypatch.context() as patch:
+        patch.setattr(reconcile_variants.shutil, "move", denied)
+        assert len(ds.reconcile(apply=True).errors) == 1
+    if again == "own":
+        _ = write_tracks_variant(
+            ds.get_root("tracks"), variant.old, "trex", variant.version, _SETTINGS
+        )
+        add_tracks_table(ds, variant.old, track_table("", "seq_a", n_rows=4))
+
+    _assert_shared(ds, before)
+
+
+def test_a_record_kept_for_a_run_holds_no_index_back(tmp_path: Path) -> None:
+    both = _linking(tmp_path)
+    _ = both.speed("seq_a", "seq_c")
+    _ = both.ds.reconcile(apply=True)
+    assert [record.key for record in pending_moves(both.ds.base_dir)] == ["tracking"]
+    new = both.variant.named("right")
+    shutil.rmtree(both.variant.work(new))
+    for table in both.variant.tracks(new).glob("*.parquet"):
+        table.unlink()
+
+    dropped = both.ds.reindex(dry_run=False)
+
+    assert sorted(dropped.values()) == [1, 1]
+
+
+# --- a feature run that fails to move ------------------------------------------------
+
+
+@pytest.mark.parametrize("stage", ["directory", "marker"])
+def test_a_feature_run_that_fails_to_move_is_reported_and_finished_next(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stage: str
+) -> None:
+    ds = _dataset(tmp_path)
+    variant = _variant(ds, {"seq_a": "right", "seq_b": "right"})
+    upstream = _speed(ds, variant.old)
+    speed = run_feature(ds, SpeedAngvel(), tracks_run_id=variant.old)
+    stacked = TemporalStackingFeature(TemporalStackingFeature.Inputs((speed,)))
+    downstream = run_feature(ds, stacked).run_id
+    features = ds.get_root("features")
+    move = shutil.move
+
+    def denied(source: str, destination: str) -> str:
+        if Path(source).is_relative_to(features):
+            raise PermissionError("the features are read-only")
+        return str(move(source, destination))
+
+    with monkeypatch.context() as patch:
+        if stage == "directory":
+            patch.setattr(reconcile_variants.shutil, "move", denied)
+        else:
+
+            def refused(run_root: Path, scheme: str) -> None:
+                del run_root, scheme
+                raise PermissionError("the features are read-only")
+
+            patch.setattr(reconcile_features, "write_identity_scheme", refused)
+        failed = ds.reconcile(apply=True)
+
+    (error,) = failed.errors
+    assert upstream in error and "read-only" in error
+    assert _the(failed, variant.old).action == "relocated"
+    assert [f.action for f in _found(failed, "tracking")] == ["relocated"]
+    assert upstream in _speed_ids(ds)
+    (reader,) = [f for f in _found(failed, "features") if f.old_address == downstream]
+    assert (reader.verdict, reader.action) == ("identity_shift_recompute", "reported")
+    assert upstream in reader.reason
+    assert "tracking" in [record.key for record in pending_moves(ds.base_dir)]
+
+    report = ds.reconcile(apply=True)
+
+    assert report.errors == ()
+    assert upstream not in _speed_ids(ds)
+    assert _speed(ds) in _speed_ids(ds)
+    assert len(_speed_ids(ds)) == 1
+    (reader,) = [f for f in _found(report, "features") if f.old_address == downstream]
+    assert reader.action == "relocated"
+    assert pending_moves(ds.base_dir) == []
+
+
+def test_the_command_lists_the_moves_beside_a_feature_run_that_fails_to_move(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _dataset(tmp_path)
+    ds.save()
+    variant = _variant(ds, {"seq_a": "right", "seq_b": "right"})
+    before = _speed(ds, variant.old)
+    move = shutil.move
+
+    def denied(source: str, destination: str) -> str:
+        if Path(source).is_relative_to(ds.get_root("features")):
+            raise PermissionError("the features are read-only")
+        return str(move(source, destination))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(reconcile_variants.shutil, "move", denied)
+        output = invoke_ok(
+            ["reconcile", "--manifest", str(ds.manifest_path), "--apply", "--json"]
+        ).stdout
+
+    payload = json.loads(output)
+    (error,) = payload["errors"]
+    assert before in error
+    assert (variant.old, variant.named("right"), "relocated") in [
+        (f["old_address"], f["new_address"], f["action"]) for f in payload["findings"]
+    ]
+
+
+def test_an_error_after_the_tracks_record_is_gone_keeps_the_move(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _dataset(tmp_path)
+    variant = _variant(ds, {"seq_a": "right", "seq_b": "right"})
+    before = _speed(ds, variant.old)
+    delete = reconcile_moves.delete_move_record
+
+    def late(dataset: Dataset, record: MoveRecord) -> None:
+        delete(dataset, record)
+        if record.key == "tracks":
+            raise OSError("the share went away")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(reconcile_moves, "delete_move_record", late)
+        failed = ds.reconcile(apply=True)
+
+    assert len(failed.errors) == 1
+    assert _speed_ids(ds) == {before}
+    assert [record.key for record in pending_moves(ds.base_dir)] == ["tracking"]
+
+    report = ds.reconcile(apply=True)
+
+    (feature,) = _found(report, "features")
+    assert (feature.old_address, feature.action) == (before, "relocated")
+    assert pending_moves(ds.base_dir) == []
+
+
+def test_a_blocked_move_without_runs_keeps_its_record_for_one_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _dataset(tmp_path)
+    _ = _variant(ds, {"seq_a": "right", "seq_b": "right"})
+    delete = reconcile_moves.delete_move_record
+
+    def late(dataset: Dataset, record: MoveRecord) -> None:
+        delete(dataset, record)
+        if record.key == "tracks":
+            raise OSError("the share went away")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(reconcile_moves, "delete_move_record", late)
+        _ = ds.reconcile(apply=True)
+
+    assert [record.key for record in pending_moves(ds.base_dir)] == ["tracking"]
+    assert ds.reconcile(apply=True).errors == ()
+    assert pending_moves(ds.base_dir) == []

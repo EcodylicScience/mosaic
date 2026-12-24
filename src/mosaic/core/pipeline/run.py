@@ -224,7 +224,11 @@ from .media_scale import (
     entry_media_scale_cells,
     scale_cameras,
 )
-from .tracks_index import tracklets_by_entry, tracks_compositions
+from .tracks_index import (
+    tracklets_by_entry,
+    tracks_compositions,
+    unknown_camera_message,
+)
 from .types.data_config import META_COLS
 from .ops import IdentityDeferred
 from .types.feature import (
@@ -2649,6 +2653,19 @@ def _serve_linked_entries(
     return served
 
 
+def _warn_unknown_camera(scope: ResolvedScope) -> str:
+    """Warn of the entries that *scope* lost to an unknown camera, and say why.
+
+    Returns:
+        The warning's message, ``""`` when the scope lost none.
+    """
+    if not scope.unknown_camera:
+        return ""
+    message = unknown_camera_message(scope.unknown_camera)
+    warnings.warn(message, UserWarning, stacklevel=3)
+    return message
+
+
 def _state_expected_entries(
     ctx: JobContext,
     ds: Dataset,
@@ -3905,8 +3922,7 @@ def _run_feature_impl(
     # written at the end is one such an attempt never records. A global feature's
     # ResolvedScope is empty and honestly records none.
     ctx.tracks_variant(resolved.tracks_variants)
-    # The entries of the selector that the inputs' intersection leaves out of the
-    # run, counted in full and named for the first few.
+    # The entries that the run loses, counted in full and named for the first few.
     if resolved.entries_left_out:
         ctx.entries_unmatched(
             len(resolved.entries_left_out),
@@ -3916,6 +3932,7 @@ def _run_feature_impl(
                     resolved.entries_left_out.items()
                 )[:UNMATCHED_SAMPLE]
             ],
+            message=_warn_unknown_camera(resolved),
         )
 
     # What a batch's commit judges, stated before any entry runs: every entry the
@@ -6104,6 +6121,7 @@ def load_values(
     manifest, resolved_scope = build_manifest(
         ds, selection.inputs, selector, tracks_run_id=tracks_run_id
     )
+    _ = _warn_unknown_camera(resolved_scope)
 
     check_one_filter_per_boundary(
         filter_start_frame, filter_end_frame, filter_start_time, filter_end_time

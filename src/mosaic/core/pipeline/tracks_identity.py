@@ -28,10 +28,12 @@ identifier of one that does not.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
 from mosaic.core.narrowing import is_str_mapping
+from mosaic.core.release import release_numbers
 
 from ._utils import json_ready
 from .index_commit import IndexBuild, write_index_file
@@ -40,6 +42,8 @@ from .rows_file import IndexMutation, VariantCorrection, VariantParams
 from .variant_sidecar import VariantSidecar
 
 __all__ = [
+    "SET_ONLY_TERMS",
+    "TracksRecipe",
     "convert_variant_payload",
     "converted_format",
     "converter_op",
@@ -140,6 +144,9 @@ def tracker_variant_payload(settings: Mapping[str, object]) -> dict[str, object]
     return dict(settings)
 
 
+_PARAMS: Final = "params"
+"""The key of an inference variant's payload that contains its op params."""
+
 _MODEL: Final = "model"
 """The key of an inference variant's payload that names its model."""
 
@@ -169,7 +176,7 @@ def infer_variant_payload(
     -- wrong in both directions, and the first is the one that reports a cache
     hit over another model's output.
     """
-    payload: dict[str, object] = {"params": dict(params_identity), _MODEL: model_id}
+    payload: dict[str, object] = {_PARAMS: dict(params_identity), _MODEL: model_id}
     if media:
         payload["media"] = media
     if camera:
@@ -413,24 +420,84 @@ def recorded_camera(sidecar: VariantSidecar) -> str:
     return camera if isinstance(camera, str) else ""
 
 
-def recipe_without_camera(
-    run_id: str, sidecar: VariantSidecar
-) -> tuple[str, str, dict[str, object]] | None:
-    """Return what a variant was made with, apart from the camera it read.
+SET_ONLY_TERMS: Final = frozenset({"camera", "media"})
+"""The payload terms that a tracker or an ``infer-*`` op records only when set.
 
-    Two variants of one recipe differ at most in their camera, so they are the
-    same processing of each camera.
+A payload without one of them says that the run left it unset. Every other term is
+recorded by each run of a version, whatever its value
+(``tests/meta/test_set_only_terms.py``).
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class TracksRecipe:
+    """What a tracks variant was made with, apart from the camera it read.
+
+    Attributes:
+        op: The producer.
+        version: The producer's version.
+        payload: The recorded payload without its ``camera`` term.
+    """
+
+    op: str
+    version: str
+    payload: Mapping[str, object]
+
+    def is_repeated_by(self, other: TracksRecipe) -> bool:
+        """Return whether *other* is this recipe at the same or a later version.
+
+        At one version the payloads are equal. A later version may record params
+        that this one does not have, which are no difference, and it records each
+        param that this one has with the same value. A term of
+        :data:`SET_ONLY_TERMS` that one payload lacks is unset there, and it is
+        compared in both directions. The keys within one setting are part of its
+        value. An earlier version repeats nothing, and neither does another version
+        when this one has no release numbers to compare.
+        """
+        if self.op != other.op:
+            return False
+        if self.version == other.version:
+            return self.payload == other.payload
+        numbers = release_numbers(self.version)
+        if not numbers or release_numbers(other.version) <= numbers:
+            return False
+        if any(
+            self.payload.get(term) != other.payload.get(term) for term in SET_ONLY_TERMS
+        ):
+            return False
+        return _records_each(other.payload, self.payload)
+
+
+def _records_each(later: Mapping[str, object], earlier: Mapping[str, object]) -> bool:
+    """Return whether *later* records every term of *earlier* with the same value.
+
+    An ``infer-*`` payload contains its op params under ``params``, which are
+    compared one by one.
+    """
+    for name, value in earlier.items():
+        if name not in later:
+            return False
+        recorded = later[name]
+        if name == _PARAMS and is_str_mapping(value) and is_str_mapping(recorded):
+            if not _records_each(recorded, value):
+                return False
+        elif recorded != value:
+            return False
+    return True
+
+
+def recipe_without_camera(run_id: str, sidecar: VariantSidecar) -> TracksRecipe | None:
+    """Return what a variant was made with, apart from the camera it read.
 
     Args:
         run_id: The variant, whose name gives the producer and its version.
         sidecar: The variant's record.
 
     Returns:
-        The producer, its version and the recorded payload without its
-        ``camera`` term, or ``None`` for a *run_id* that names no version.
+        The recipe, or ``None`` for a *run_id* that names no version.
     """
     parsed = parse_op_run_id(run_id)
     if parsed is None:
         return None
     payload = {name: term for name, term in sidecar.params.items() if name != "camera"}
-    return parsed.kind, parsed.version, payload
+    return TracksRecipe(parsed.kind, parsed.version, payload)

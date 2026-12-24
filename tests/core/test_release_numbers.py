@@ -1,10 +1,10 @@
-"""The leading release numbers of a tool's version string."""
+"""The leading release numbers of a version string."""
 
 from __future__ import annotations
 
 import pytest
 
-from mosaic.tracking.common.release import release_numbers
+from mosaic.core.release import release_numbers
 
 
 @pytest.mark.parametrize(

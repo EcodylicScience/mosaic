@@ -2130,6 +2130,59 @@ def convert_tracks_from_raw(
     add_tracks_variant(dataset, run_id, *sequences, std_format=std_format)
 
 
+def add_recorded_variant(
+    dataset: Dataset,
+    producer: str,
+    *entries: tuple[str, str],
+    camera: str = "",
+    settings: dict[str, object] | None = None,
+    version: str = "0.1",
+    row_camera: str | None = None,
+    std_format: str = "trex_v1",
+    carries_tracklets: bool | None = None,
+) -> str:
+    """Record a variant of *producer* as its run does, one table per entry.
+
+    Args:
+        dataset: The dataset to write into.
+        producer: The op that the variant's record names.
+        entries: The ``(group, sequence)`` entries to write.
+        camera: The camera that the run names, a setting of the record and the
+            cell of each row, or ``""`` for a run that names none.
+        settings: The run's other settings.
+        version: The producer's version.
+        row_camera: The cell of each row in place of *camera*, as a release
+            without the column leaves it blank.
+        std_format: As in :func:`add_tracks_table`.
+        carries_tracklets: As in :func:`add_tracks_table`.
+
+    Returns:
+        The variant's run id.
+    """
+    from mosaic.core.pipeline.tracks_identity import (
+        tracks_run_id,
+        write_tracks_variant,
+    )
+
+    payload: dict[str, object] = {"threshold": 1} if settings is None else settings
+    if camera:
+        payload = {**payload, "camera": camera}
+    run_id = tracks_run_id(producer, version, payload)
+    _ = write_tracks_variant(
+        dataset.get_root("tracks"), run_id, producer, version, payload
+    )
+    for group, sequence in entries:
+        add_tracks_table(
+            dataset,
+            run_id,
+            track_table(group, sequence),
+            camera=camera if row_camera is None else row_camera,
+            std_format=std_format,
+            carries_tracklets=carries_tracklets,
+        )
+    return run_id
+
+
 def add_tracks_table(
     dataset: Dataset,
     run_id: str,

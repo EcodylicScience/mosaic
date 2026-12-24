@@ -36,7 +36,7 @@ question, and because ``feature_storages`` sits on the ``build_manifest`` path.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from importlib import import_module
 from pathlib import Path
@@ -254,7 +254,11 @@ class ReconcilableIndex(Protocol):
     """
 
     def prune_missing(
-        self, resolver: Callable[[str], Path], *, dry_run: bool = False
+        self,
+        resolver: Callable[[str], Path],
+        *,
+        keep_runs: Collection[str] = (),
+        dry_run: bool = False,
     ) -> pd.DataFrame: ...
 
     def drop_entries(

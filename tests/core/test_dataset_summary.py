@@ -43,7 +43,9 @@ from tests.helpers import (
     MediaClip,
     speed_recipe,
     UPDATE_GOLDEN_ENV,
+    add_recorded_variant,
     add_tracks_table,
+    camera_clips,
     add_tracks_variant,
     calms21_dataset,
     converted_source,
@@ -243,6 +245,31 @@ def test_a_divided_recording_is_ordered_by_its_tracks_extents(
     ds = make_dataset(tmp_path / "ds")
     add_tracks_table(ds, "convert.a", track_table("night", "s1", start_frame=40))
     add_tracks_table(ds, "convert.a", track_table("night", "s2", n_rows=40))
+    ds.set_continuous_groups(["night"])
+
+    summary = dataset_summary(open_dataset(ds.manifest_path, ensure_roots=False))
+
+    (night,) = summary.recordings
+    assert isinstance(night, DividedRecordingSummary)
+    assert (night.first_sequence, night.last_sequence) == ("night:s2", "night:s1")
+
+
+def test_a_member_is_placed_by_the_row_of_its_known_camera(tmp_path: Path) -> None:
+    """A blank tracker row of a member is no second variant of it."""
+    ds = make_dataset(tmp_path / "ds")
+    write_media_index(
+        ds,
+        camera_clips(
+            ("night", "s1", ("left", "right")), ("night", "s2", ("left", "right"))
+        ),
+    )
+    _ = add_recorded_variant(ds, "trex", ("night", "s2"))
+    left = add_recorded_variant(
+        ds, "trex", ("night", "s1"), ("night", "s2"), camera="left"
+    )
+    add_tracks_table(
+        ds, left, track_table("night", "s1", start_frame=40), camera="left"
+    )
     ds.set_continuous_groups(["night"])
 
     summary = dataset_summary(open_dataset(ds.manifest_path, ensure_roots=False))

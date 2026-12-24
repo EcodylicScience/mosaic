@@ -39,6 +39,7 @@ from .tracks_index import (
     row_tables,
     select_variant_rows,
     tracks_rows,
+    unpinned_candidates,
 )
 from .types import ParquetLoadSpec
 from .types.data_config import ALIGN_COLS, META_COLS, SUMMARY_KEYS
@@ -252,6 +253,8 @@ def _tracks(ds: Dataset, scope: Scope, variant: str | None) -> dict[Entry, Store
     scoped = filter_index_rows(tracks_rows(ds), scope=scope)
     if scoped.empty:
         return {}
+    if variant is None:
+        scoped = unpinned_candidates(ds, scoped)
     try:
         records = index_records(select_variant_rows(scoped, variant))
     except AmbiguousTracksVariant as exc:

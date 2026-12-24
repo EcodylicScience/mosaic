@@ -15,6 +15,7 @@ filter, so its displayed count could exceed what its own cache gate accepted.
 
 from __future__ import annotations
 
+import contextlib
 from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -48,6 +49,7 @@ from mosaic.core.pipeline.tracks_index import (
     read_tracks_index,
     row_tables,
     select_variant_rows,
+    unpinned_candidates,
     tracks_index_path,
     tracks_rows,
 )
@@ -149,7 +151,17 @@ def entry_universe(ds: Dataset, tracks_run_id: str | None = None) -> frozenset[E
     is the same shape of wrong answer as measuring transcode against a run
     directory it never had.
     """
-    frame = select_variant_rows(tracks_rows(ds), tracks_run_id)
+    return _resolved_universe(ds, tracks_run_id, warn=True)
+
+
+def _resolved_universe(
+    ds: Dataset, tracks_run_id: str | None, *, warn: bool
+) -> frozenset[Entry]:
+    """:func:`entry_universe`, saying under *warn* which entries it left out."""
+    rows = tracks_rows(ds)
+    if tracks_run_id is None:
+        rows = unpinned_candidates(ds, rows, warn=warn)
+    frame = select_variant_rows(rows, tracks_run_id)
     return _entries_of(existing_tracks_records(ds, _entry_columns(frame)))
 
 
@@ -403,9 +415,15 @@ def reportable_universe(
     has to say which variant when they come to process it.
     """
     try:
-        return entry_universe(ds, tracks_run_id)
+        return _resolved_universe(ds, tracks_run_id, warn=False)
     except ValueError:
-        return _entries_of(existing_tracks_records(ds, _entry_columns(tracks_rows(ds))))
+        rows = tracks_rows(ds)
+        if tracks_run_id is None:
+            # A media index that cannot be read refuses the narrowing, and a
+            # report then lists every row.
+            with contextlib.suppress(ValueError, OSError):
+                rows = unpinned_candidates(ds, rows, warn=False)
+        return _entries_of(existing_tracks_records(ds, _entry_columns(rows)))
 
 
 def feature_run_target(

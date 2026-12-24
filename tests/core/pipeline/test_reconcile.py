@@ -1611,15 +1611,14 @@ def test_a_crash_after_the_marks_and_before_the_marker_leaves_the_run_selected(
 
     def dies_on_the_consumer(run_root: Path, scheme: str) -> None:
         if run_root == root:
-            msg = "killed before the marker"
-            raise RuntimeError(msg)
+            raise KeyboardInterrupt
         real(run_root, scheme)
 
     with monkeypatch.context() as crashing:
         crashing.setattr(
             reconcile_features_module, "write_identity_scheme", dies_on_the_consumer
         )
-        with pytest.raises(RuntimeError, match="killed before the marker"):
+        with pytest.raises(KeyboardInterrupt):
             _ = ds.reconcile(apply=True, only=("features",))
 
     assert summary_cells(ds, result) == {"seq_a": "legacy:arena", "seq_b": ""}
@@ -2006,8 +2005,8 @@ def test_a_move_cut_off_before_the_remap_is_completed_by_the_next_pass(
     cut_off = _FailsOnce(IndexCSV[TracksIndexRow].remap_run_id)
     with monkeypatch.context() as patched:
         patched.setattr(IndexCSV, "remap_run_id", cut_off)
-        with pytest.raises(OSError, match="No space left"):
-            _ = ds.reconcile(apply=True, only=("features",))
+        (error,) = ds.reconcile(apply=True, only=("features",)).errors
+    assert "No space left" in error
     true_root = _run_root(ds, true_run_id)
     assert true_root.exists()
     assert not _run_root(ds, fake_run_id).exists()
@@ -2083,8 +2082,8 @@ def test_a_move_recorded_before_it_was_made_is_dropped_by_the_next_pass(
 
     with monkeypatch.context() as patched:
         patched.setattr(reconcile_features_module.shutil, "move", refuse_to_move)
-        with pytest.raises(OSError, match="Input/output error"):
-            _ = ds.reconcile(apply=True, only=("features",))
+        (error,) = ds.reconcile(apply=True, only=("features",)).errors
+    assert "Input/output error" in error
     assert _run_root(ds, fake_run_id).exists()
     assert len(pending_moves(ds.base_dir)) == 1
 
@@ -2093,6 +2092,21 @@ def test_a_move_recorded_before_it_was_made_is_dropped_by_the_next_pass(
     assert [f.action for f in finished.findings] == ["relocated"]
     assert pending_moves(ds.base_dir) == []
     assert _run_root(ds, true_run_id).exists()
+
+
+def test_a_run_whose_new_address_is_taken_names_the_one_to_remove(
+    scenario_dataset: Dataset, registered_feature: type[Feature]
+) -> None:
+    del registered_feature
+    ds = scenario_dataset
+    fake_run_id, true_run_id = _shift_a_run(ds)
+    assert _run(ds) == true_run_id
+
+    (error,) = ds.reconcile(apply=True, only=("features",)).errors
+
+    assert f"{fake_run_id} -> {true_run_id}; target directory already exists" in error
+    assert "the new run is there, and the old run can be removed" in error
+    assert _run_root(ds, fake_run_id).exists()
 
 
 def _shifted_variant(ds: Dataset, op: str, *, target_taken: bool) -> tuple[str, str]:

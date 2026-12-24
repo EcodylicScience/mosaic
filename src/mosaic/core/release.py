@@ -1,7 +1,7 @@
-"""Reading the release numbers of a tool's version string.
+"""Reading the release numbers of a version string, of a tool or of an op.
 
-A leaf module that imports only the standard library. A tracker's version
-module can use it at module scope without importing the tracker.
+A leaf module that imports only the standard library. A module that must stay cheap
+to import can use it at module scope.
 """
 
 from __future__ import annotations

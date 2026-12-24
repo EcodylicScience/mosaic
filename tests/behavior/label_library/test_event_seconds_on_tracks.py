@@ -32,7 +32,10 @@ from tests.helpers import (
     entry_error_lines,
     failed_entries,
     latest_snapshot,
+    add_recorded_variant,
     add_tracks_table,
+    camera_clips,
+    write_media_index,
     invoke_json,
     dropped_frame_times,
     dropped_frame_tracks,
@@ -216,6 +219,26 @@ def test_a_pinned_tracks_run_id_picks_the_variant_the_clock_reads(
         tmp_path,
         _boris_table(float(times[10]), float(times[20])),
         tracks_run_id=VARIANT,
+    )
+
+    assert frames.tolist() == list(range(10, 21))
+
+
+def test_a_blank_tracker_row_is_no_second_clock_beside_a_known_camera(
+    tmp_path: Path,
+) -> None:
+    times = dropped_frame_times()
+    ds = make_dataset(tmp_path / "ds")
+    write_media_index(ds, camera_clips(("", SEQUENCE, ("left", "right"))))
+    blank = add_recorded_variant(ds, "trex", ("", SEQUENCE))
+    left = add_recorded_variant(ds, "trex", ("", SEQUENCE), camera="left")
+    table = dropped_frame_tracks(ids=(0,), sequence=SEQUENCE)
+    add_tracks_table(ds, left, table, std_format="mosaic_v1", camera="left")
+    late = table.assign(time=table["time"] + 100.0)
+    add_tracks_table(ds, blank, late, std_format="mosaic_v1")
+
+    frames = _convert_pickle(
+        ds, tmp_path, _boris_table(float(times[10]), float(times[20]))
     )
 
     assert frames.tolist() == list(range(10, 21))

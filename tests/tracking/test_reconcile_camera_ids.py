@@ -7,130 +7,46 @@ the camera that it read, and its new params are what that run records.
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
 from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline.entry_cameras import indexed_cameras
-from mosaic.core.pipeline.ops import OpIdentity
+from mosaic.core.pipeline.ops import OPS, OpIdentity
 from mosaic.core.pipeline.reconcile_cameras import camera_readdress
 from mosaic.core.pipeline.tracks_identity import (
     read_tracks_variant,
-    tracker_variant_payload,
     write_tracks_variant,
 )
 from mosaic.core.pipeline.tracks_index import read_tracks_index
+from mosaic.tracking import register_ops
 from mosaic.tracking.common.mint import tracker_identity
-from mosaic.tracking.litpose.dataset_runs import (
-    LITPOSE_KIND,
-    LITPOSE_VERSION,
-    litpose_settings,
-)
-from mosaic.tracking.litpose.params import LitposeParams
-from mosaic.tracking.ops.infer import (
-    InferPoseOp,
-    PoseInferParams,
-    infer_identity,
-    infer_payload,
-)
-from mosaic.tracking.sleap.dataset_runs import (
-    SLEAP_KIND,
-    SLEAP_VERSION,
-    sleap_settings,
-)
-from mosaic.tracking.sleap.params import SleapParams
-from mosaic.tracking.trex.dataset_runs import (
-    TREX_KIND,
-    TREX_TRACK_VERSION,
-    trex_settings,
-)
-from mosaic.tracking.trex.params import TrexParams
-from mosaic.tracking.ultralytics_track.dataset_runs import (
-    ULTRALYTICS_KIND,
-    ULTRALYTICS_VERSION,
-    ultralytics_settings,
-)
-from mosaic.tracking.ultralytics_track.params import UltralyticsParams
+from mosaic.tracking.ops.infer import infer_identity, infer_payload
 from tests.helpers import (
     MediaClip,
     PreCameraEntry,
     make_dataset,
+    media_params,
+    media_payload,
     write_media_index,
     write_pre_camera_variant,
 )
 
-type _Run = Callable[[str], tuple[dict[str, object], OpIdentity]]
-"""The payload and identity of a run of one producer that names a camera."""
+register_ops()
 
 
-def _tracker(
-    kind: str, version: str, settings: Callable[[str], dict[str, object]]
-) -> _Run:
-    def run(camera: str) -> tuple[dict[str, object], OpIdentity]:
-        made = settings(camera)
-        return tracker_variant_payload(made), tracker_identity(kind, version, made)
-
-    return run
-
-
-def _infer(camera: str) -> tuple[dict[str, object], OpIdentity]:
-    params = PoseInferParams(model="model", camera=camera)
-    return (
-        infer_payload(params, "model-id", 640),
-        infer_identity("infer-pose", InferPoseOp.version, params, "model-id", 640),
-    )
-
-
-_RUNS: dict[str, tuple[str, _Run]] = {
-    "trex": (
-        TREX_TRACK_VERSION,
-        _tracker(
-            TREX_KIND,
-            TREX_TRACK_VERSION,
-            lambda camera: trex_settings(
-                TrexParams(detect_type="background_subtraction", camera=camera),
-                detect_model_id=None,
-                vi_model_id=None,
-            ),
-        ),
-    ),
-    "sleap": (
-        SLEAP_VERSION,
-        _tracker(
-            SLEAP_KIND,
-            SLEAP_VERSION,
-            lambda camera: sleap_settings(
-                SleapParams(model_paths=["model"], camera=camera), model_id="model-id"
-            ),
-        ),
-    ),
-    "litpose": (
-        LITPOSE_VERSION,
-        _tracker(
-            LITPOSE_KIND,
-            LITPOSE_VERSION,
-            lambda camera: litpose_settings(
-                LitposeParams(model_path="model", camera=camera), model_id="model-id"
-            ),
-        ),
-    ),
-    "ultralytics": (
-        ULTRALYTICS_VERSION,
-        _tracker(
-            ULTRALYTICS_KIND,
-            ULTRALYTICS_VERSION,
-            lambda camera: ultralytics_settings(
-                UltralyticsParams(model_path="model", camera=camera),
-                model_id="model-id",
-                imgsz=640,
-                tracker_config={},
-            ),
-        ),
-    ),
-    "infer-pose": (InferPoseOp.version, _infer),
-}
+def _run(kind: str, camera: str) -> tuple[dict[str, object], OpIdentity]:
+    """Return the payload and identity of a run of *kind* that names *camera*."""
+    params = media_params(kind, {"camera": camera})
+    version = OPS[kind].version
+    if kind == "infer-pose":
+        return (
+            infer_payload(params, "model-id", 640),
+            infer_identity(kind, version, params, "model-id", 640),
+        )
+    made = media_payload(params)
+    return made, tracker_identity(kind, version, made)
 
 
 def _dataset(base: Path) -> Dataset:
@@ -156,13 +72,15 @@ def _recorded(ds: Dataset, variant: str) -> dict[str, object]:
     return dict(sidecar.params)
 
 
-@pytest.mark.parametrize("kind", sorted(_RUNS))
+@pytest.mark.parametrize(
+    "kind", ["infer-pose", "litpose", "sleap", "trex", "ultralytics"]
+)
 def test_the_new_id_is_that_of_a_run_naming_the_camera(
     tmp_path: Path, kind: str
 ) -> None:
-    version, run = _RUNS[kind]
-    unset, _ = run("")
-    named, identity = run("right")
+    version = OPS[kind].version
+    unset, _ = _run(kind, "")
+    named, identity = _run(kind, "right")
     assert "camera" not in unset
     ds = _dataset(tmp_path)
     video = ds.get_root("media_raw") / "seq_a-right.mp4"

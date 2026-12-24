@@ -48,6 +48,7 @@ from mosaic.core.pipeline.types import Result
 from tests.helpers import (
     CAMERA_CODE_BASES,
     add_labels,
+    add_recorded_variant,
     add_tracks_row,
     drop_camera_column,
     record_variant_camera,
@@ -619,6 +620,43 @@ def test_play_video_asks_which_variant_a_supplied_overlay_draws(
         )
 
     assert "reconcile" not in str(refused.value)
+    assert not (tmp_path / "out.mp4").exists()
+
+
+def _play_supplied(ds: Dataset, out: Path, camera: str | None) -> None:
+    _ = play_video(
+        ds,
+        "",
+        "s",
+        feature_runs={},
+        overlay_data={"per_frame": {}},
+        output_path=out,
+        camera=camera,
+    )
+
+
+def test_a_supplied_overlay_over_a_blank_and_a_known_row_asks_for_the_variant(
+    dataset: Dataset, tmp_path: Path
+) -> None:
+    """The overlay may hold the positions of either row."""
+    _ = add_recorded_variant(dataset, "trex", ("", "s"))
+    _ = add_recorded_variant(dataset, "trex", ("", "s"), camera="left")
+
+    with pytest.raises(ValueError, match="pass tracks_run_id="):
+        _play_supplied(dataset, tmp_path / "out.mp4", None)
+
+    assert not (tmp_path / "out.mp4").exists()
+
+
+@pytest.mark.parametrize("asked", [None, "right"], ids=["unset", "asked"])
+def test_a_supplied_overlay_over_a_blank_row_alone_is_refused(
+    dataset: Dataset, tmp_path: Path, asked: str | None
+) -> None:
+    _ = add_recorded_variant(dataset, "trex", ("", "s"))
+
+    with pytest.raises(CameraUnknown):
+        _play_supplied(dataset, tmp_path / "out.mp4", asked)
+
     assert not (tmp_path / "out.mp4").exists()
 
 

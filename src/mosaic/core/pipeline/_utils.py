@@ -198,11 +198,18 @@ class ResolvedScope:
     entries_left_out: Mapping[Entry, tuple[int, ...]] = field(
         default_factory=dict[Entry, tuple[int, ...]]
     )
-    """The entries that the intersection of the inputs left out of a run whose
-    selector names entries, each with the declared positions of the inputs that
-    lack it. Empty for a run with no selector, which names no entry to lose, for a
-    step that stacks its inputs and for a step that declares its merge, whose
-    entries are input 0's. Never hashed."""
+    """The entries that the run loses, each with the declared positions of the
+    inputs that lack it: those that the intersection of the inputs left out of a
+    run whose selector names entries, and those of ``unknown_camera`` under every
+    selector. The intersection leaves none for a run with no selector, which names
+    no entry to lose, for a step that stacks its inputs and for a step that
+    declares its merge, whose entries are input 0's. Never hashed."""
+    unknown_camera: Mapping[Entry, tuple[str, ...]] = field(
+        default_factory=dict[Entry, tuple[str, ...]]
+    )
+    """The entries of ``entries_left_out`` that the ``tracks`` input lost because
+    nothing names the camera of their rows, each with the variants of those rows.
+    Never hashed."""
     series_layout: SeriesLayout | None = None
     """The recordings of a run that reads each series across a recording, with
     each member's case per input and the parts they make
