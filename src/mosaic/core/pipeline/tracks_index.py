@@ -3511,17 +3511,12 @@ def _tracks_row(
         ),
         pair_frames="" if measures is None else _pair_frames_cell(measures),
         ids_per_frame="" if measures is None else _ids_per_frame_cell(measures),
-        converter_distribution=_converter_distribution_cell(draft.converter_origin),
+        converter_distribution=""
+        if draft.converter_origin is None
+        else draft.converter_origin.distribution_cell(),
         table_digest=draft.table_digest,
         output_digest=draft.output_digest,
     )
-
-
-def _converter_distribution_cell(origin: InstalledOrigin | None) -> str:
-    """The ``converter_distribution`` cell of *origin*: ``<name> <version>``, or blank."""
-    if origin is None:
-        return ""
-    return f"{origin.distribution} {origin.version}".strip()
 
 
 # Reconciled through the shared registry, beside the tracker indexes, so one

@@ -455,14 +455,11 @@ def render_media_steps() -> str:
 
 
 def render_track_formats() -> str:
-    from mosaic.core.label_converter import (
-        LABEL_CONVERTERS,
-        ensure_label_converters_registered,
-    )
+    from mosaic.core.label_converter import builtin_label_converters
     from mosaic.core.schema import TRACK_SCHEMAS
     from mosaic.core.track_converter import builtin_track_converters
 
-    ensure_label_converters_registered()
+    label_converters = builtin_label_converters()
     track_converters = builtin_track_converters()
 
     lines = [
@@ -471,7 +468,7 @@ def render_track_formats() -> str:
         "# Track formats, schemas and label formats",
         "",
         f"{len(track_converters)} track converters read a tracker's output into one of",
-        f"{len(TRACK_SCHEMAS)} registered schemas, and {len(LABEL_CONVERTERS)} label",
+        f"{len(TRACK_SCHEMAS)} registered schemas, and {len(label_converters)} label",
         "converters read manual annotations and external predictions. A converter",
         "declares the schema it emits, in one place, and that declaration is what",
         "validation and the tracks index both read.",
@@ -542,8 +539,8 @@ def render_track_formats() -> str:
         "| Name | Label kind | What it reads |",
         "| --- | --- | --- |",
     ]
-    for key in sorted(LABEL_CONVERTERS, key=lambda k: (str(k[0]), str(k[1]))):
-        cls = LABEL_CONVERTERS[key]
+    for key in sorted(label_converters, key=lambda k: (str(k[0]), str(k[1]))):
+        cls = label_converters[key]
         name, label_kind = key
         lines.append(
             f"| `{name}` | `{label_kind}` | {escape_cell(summary_line(cls))} |"
@@ -714,10 +711,7 @@ def render_help_cards() -> str:
 def render_index() -> str:
     from mosaic.behavior.feature_library import FEATURES
     from mosaic.core.help_cards import load_help_cards
-    from mosaic.core.label_converter import (
-        LABEL_CONVERTERS,
-        ensure_label_converters_registered,
-    )
+    from mosaic.core.label_converter import builtin_label_converters
     from mosaic.core.media.preprocess import MEDIA_STEPS
     from mosaic.core.pipeline.ops import OPS
     from mosaic.core.schema import TRACK_SCHEMAS
@@ -725,7 +719,6 @@ def render_index() -> str:
     from mosaic.tracking import register_ops
 
     register_ops()
-    ensure_label_converters_registered()
 
     return (
         f"{BANNER}\n"
@@ -746,7 +739,7 @@ def render_index() -> str:
         "run applies to make a media variant, with their parameters |\n"
         "| [CLI](cli.md) | Every `mosaic` command and flag |\n"
         f"| [Track formats](track-formats.md) | {len(builtin_track_converters())} track "
-        f"converters, {len(TRACK_SCHEMAS)} schemas, {len(LABEL_CONVERTERS)} label "
+        f"converters, {len(TRACK_SCHEMAS)} schemas, {len(builtin_label_converters())} label "
         "converters |\n"
         f"| [Help cards](help-cards.md) | {len(load_help_cards())} cards on how to "
         "choose the value of a parameter |\n"

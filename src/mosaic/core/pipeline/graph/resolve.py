@@ -1940,13 +1940,13 @@ type RegistryName = Literal[
 """The process-global registries that a definition's source must leave unchanged."""
 
 type RegistrySnapshot = dict[RegistryName, frozenset[str]]
-"""The keys each registry holds, a label converter's as ``<format>:<kind>``."""
+"""The keys each registry holds, a label converter's as ``<format>.<kind>``."""
 
 
 def registry_snapshot() -> RegistrySnapshot:
     """The keys every registry holds now, to compare with a later snapshot."""
     from mosaic.behavior.feature_library import FEATURES
-    from mosaic.core.label_converter import LABEL_CONVERTERS
+    from mosaic.core.label_converter import LABEL_CONVERTERS, label_converter_name
     from mosaic.core.pipeline.ops import OPS
     from mosaic.core.schema import TRACK_SCHEMAS
     from mosaic.core.track_converter import TRACK_CONVERTERS
@@ -1956,7 +1956,7 @@ def registry_snapshot() -> RegistrySnapshot:
         "OPS": frozenset(OPS),
         "TRACK_CONVERTERS": frozenset(TRACK_CONVERTERS),
         "LABEL_CONVERTERS": frozenset(
-            f"{source_format}:{label_kind}"
+            label_converter_name(source_format, label_kind)
             for source_format, label_kind in LABEL_CONVERTERS
         ),
         "TRACK_SCHEMAS": frozenset(TRACK_SCHEMAS),

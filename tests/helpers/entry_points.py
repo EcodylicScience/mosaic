@@ -25,11 +25,21 @@ from typing import ClassVar, override
 import pytest
 
 import mosaic.entry_points as entry_points_module
+from mosaic.core.label_converter import (
+    INSTALLED_STATE as LABEL_STATE,
+)
+from mosaic.core.label_converter import (
+    LABEL_CONVERTERS,
+    ensure_label_converters_registered,
+)
 from mosaic.core.track_converter import (
-    INSTALLED_STATE,
+    INSTALLED_STATE as TRACK_STATE,
+)
+from mosaic.core.track_converter import (
     TRACK_CONVERTERS,
     ensure_track_converters_registered,
 )
+from mosaic.entry_points import InstalledState
 from tests.helpers.processes import run_child
 
 __all__ = [
@@ -37,6 +47,7 @@ __all__ = [
     "CountingEntryPoint",
     "FailingEntryPoint",
     "install_entry_points",
+    "installed_label_converters",
     "installed_track_converters",
     "plugin_module",
     "run_with_distribution",
@@ -158,21 +169,43 @@ def installed_track_converters(
         The groups that each lookup asked for, in order.
     """
     ensure_track_converters_registered()
+    with _reloaded(monkeypatch, TRACK_CONVERTERS, TRACK_STATE, found) as groups:
+        yield groups
+
+
+@contextmanager
+def installed_label_converters(
+    monkeypatch: pytest.MonkeyPatch, *found: EntryPoint
+) -> Generator[list[str]]:
+    """Do what :func:`installed_track_converters` does, for label converters."""
+    ensure_label_converters_registered()
+    with _reloaded(monkeypatch, LABEL_CONVERTERS, LABEL_STATE, found) as groups:
+        yield groups
+
+
+@contextmanager
+def _reloaded[Key, Registered](
+    monkeypatch: pytest.MonkeyPatch,
+    registry: dict[Key, Registered],
+    state: InstalledState,
+    found: tuple[EntryPoint, ...],
+) -> Generator[list[str]]:
+    """Let the next ``ensure`` load *found*, then restore *registry* and *state*."""
     groups = install_entry_points(monkeypatch, *found)
-    registered = dict(TRACK_CONVERTERS)
-    origins = dict(INSTALLED_STATE.origins)
-    refusals = dict(INSTALLED_STATE.refusals)
-    monkeypatch.setattr(INSTALLED_STATE, "loaded", False)
+    registered = dict(registry)
+    origins = dict(state.origins)
+    refusals = dict(state.refusals)
+    monkeypatch.setattr(state, "loaded", False)
     try:
         yield groups
     finally:
-        TRACK_CONVERTERS.clear()
-        TRACK_CONVERTERS.update(registered)
-        INSTALLED_STATE.origins.clear()
-        INSTALLED_STATE.origins.update(origins)
-        INSTALLED_STATE.refusals.clear()
-        INSTALLED_STATE.refusals.update(refusals)
-        INSTALLED_STATE.loaded = True
+        registry.clear()
+        registry.update(registered)
+        state.origins.clear()
+        state.origins.update(origins)
+        state.refusals.clear()
+        state.refusals.update(refusals)
+        state.loaded = True
 
 
 def plugin_module(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str) -> str:

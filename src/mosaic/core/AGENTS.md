@@ -18,12 +18,15 @@ covers that package. Layering and the `Params` hashing rule are in the root guid
   numpy inside `evaluate`, so the column contract reads an expression's names without
   numpy. It is not in `LEAF_MODULES`, whose walk reads function bodies. The test
   reads its module-level statements and checks that importing it loads no numpy.
-- `ensure_track_converters_registered` imports `track_library` on every call, and
-  `ensure_label_converters_registered` returns when `LABEL_CONVERTERS` is non-empty. Do
-  not guard the first on emptiness. A caller who registers a converter first would lose
+- `ensure_track_converters_registered` imports `track_library` and
+  `ensure_label_converters_registered` imports `behavior.label_library` on every call.
+  Do not guard either on emptiness. A caller who registers a converter first would lose
   every built-in (`test_registering_a_converter_first_keeps_the_built_ins` in
-  `tests/core/track_library/test_track_converters.py`). The first call of a process also
-  loads the converters that installed packages declare in `mosaic.track_converters`.
+  `tests/core/track_library/test_track_converters.py` and
+  `tests/core/test_installed_label_converters.py`). The first call of a process also
+  loads the converters that installed packages declare in `mosaic.track_converters` and
+  `mosaic.label_converters`, through `load_installed_classes` in
+  `mosaic/entry_points.py`, which every entry point group of classes shares.
 - `core/media/` imports nothing from `behavior` or `tracking`. It does import
   `core.pipeline` modules (`media_index`, `joined_export`, `index_lock`, `provenance`).
 - `core/media/__init__.py` and `core/media/preprocess/__init__.py` bind their names
@@ -417,6 +420,13 @@ importing `mosaic.tracking` registers none.
   built-in's, and its distribution is recorded in the tracks index's
   `converter_distribution` and never hashed
   (`tests/core/track_library/test_installed_track_converters.py`).
+- An installed label converter is named `<src_format>.<label_kind>`, and its format
+  follows the track namespace rule. `builtin_label_converters` is the set that the
+  generated reference reads. `register_label_converter` refuses a pair as
+  `register_track_converter` refuses a format. A built-in of `data_named_kinds` answers
+  the undeclared kinds of its format before any other class. The labels index records
+  `converter_distribution`, never hashed
+  (`tests/core/test_installed_label_converters.py`).
 - A converter that keeps empty frames declares `keep_empty_frames: KeepEmptyFrames`
   (`track_converter.py`) and drops it at its default with
   `self.drop_at_default(super().identity_dump(), ("keep_empty_frames",))`, so an

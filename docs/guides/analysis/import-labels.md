@@ -96,8 +96,8 @@ CSV/TSV export and the original CalMS21 `.json`, which load without the flag. Se
 model's or a second annotator's per-frame predictions into the `predictions` kind
 instead: see
 [score predictions made outside mosaic](classifier-score-and-evaluate.md#score-predictions-made-outside-mosaic).
-If your annotation tool is not here, the label converter registry works the same way the
-track converter registry does.
+If your annotation tool is not here, write a converter for it: see
+[converters for your own format](#converters-for-your-own-format).
 
 A CalMS21 file names its classes in each sequence's `metadata.vocab`. The Task 1 and
 Task 2 sequences convert into the `behavior` kind, with the ids `attack` 0,
@@ -126,6 +126,50 @@ no tracks frame is left out and listed in the file's `dropped_event_ids`. The fi
 the `segments_v1` format: segments alone, with no label per frame, because events
 overlap and involve up to four animals. `label-statistics` reads it. Every reader that
 goes frame by frame refuses it and names the file.
+
+## Converters for your own format
+
+A label converter subclasses `LabelConverter`. It declares the raw format it
+reads (`src_format`), the label kind it produces (`label_kind`) and a `version`,
+and implements `convert`.
+
+**An installed package** is found by every process that has the package: the
+command line, a queue's workers and mosaic-api. Declare the converter in the
+package's `pyproject.toml`:
+
+```toml
+[project.entry-points."mosaic.label_converters"]
+"acme__ethovision_csv.behavior" = "acme_labels.converters:EthovisionConverter"
+```
+
+The entry point's name is the `src_format` and the `label_kind` joined by a dot.
+**Write it in quotes.** TOML reads an unquoted dot as a nested table, so
+`acme__ethovision_csv.behavior = ...` declares no entry point of that name. The
+format is a namespace and a name joined by two underscores, under the rule of
+[installed track converters](../tracking/write-a-converter.md#shipping-it). The
+label kind is lowercase letters, digits and underscores. A format can feed two
+kinds, with one entry point each, and every class of one format names a sequence
+from a file's stem by the same rule.
+
+mosaic refuses an entry point rather than guess, and the built-ins keep working.
+It refuses one whose name has no label kind, breaks the namespace rule, repeats
+another entry point's name or is a built-in's pair. It refuses one whose class is
+not a `LabelConverter`, whose `src_format` and `label_kind` differ from the
+name, whose `version` is not digits separated by dots or which fails to load. It
+also refuses a second class of one format that names sequences by another rule,
+or that answers undeclared kinds (`data_named_kinds`) as the first does. The
+entry points are decided in the order of their names. Asking for a refused
+format raises an error that names the entry point and its package.
+
+The labels index records the package and its version in the
+`converter_distribution` column of each file it converted. That record is not
+part of the variant's identifier. Raise the class's `version` when its output
+changes.
+
+**A notebook** is the Python-only route. Register the class with
+`@register_label_converter` before the first call that names the format. A fresh
+`mosaic` process never runs the cell, so the command line refuses the format by
+name.
 
 ## SLEAP labels files
 

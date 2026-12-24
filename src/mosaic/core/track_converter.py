@@ -38,12 +38,9 @@ conversion that never sets it keeps its variant.
 from __future__ import annotations
 
 import math
-import re
-import threading
-from collections.abc import Hashable, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Hashable, Mapping, Sequence
+from dataclasses import dataclass
 from importlib import import_module
-from importlib.metadata import EntryPoint
 from pathlib import Path
 from typing import Annotated, Any, ClassVar, Final, Generic, TypeVar, final, override
 
@@ -59,10 +56,13 @@ from mosaic.core.params import (
 from mosaic.core.root_lookup import RootLookup
 from mosaic.core.schema import TRACK_SCHEMAS
 from mosaic.entry_points import (
-    EntryPointRefused,
+    NAMESPACED_NAME,
+    ClassGroup,
     InstalledOrigin,
-    installed_entry_points,
-    load_entry_point,
+    InstalledState,
+    builtin_classes,
+    load_installed_classes,
+    qualified_name,
 )
 
 __all__ = [
@@ -72,7 +72,6 @@ __all__ = [
     "EntryHints",
     "FrameRateUnknownError",
     "REPEATED_FRAMES_REMEDY",
-    "InstalledConverterState",
     "KeepEmptyFrames",
     "TimedTrackConvertParams",
     "TrackConvertParams",
@@ -98,12 +97,6 @@ REPEATED_FRAMES_REMEDY: Final = (
     "recording in the converter."
 )
 """What a refusal of a merged table says to change."""
-
-_INSTALLED_NAME: Final = re.compile(r"[a-z0-9]+(_[a-z0-9]+)*__[a-z0-9_]+")
-"""An installed ``src_format``: a namespace and a name joined by ``__``."""
-
-_VERSION: Final = re.compile(r"[0-9]+(\.[0-9]+)*")
-"""A converter version, the segment that a conversion's run id carries."""
 
 _STRICT_SCHEMA_DESCRIPTION = (
     "Raise when the converted table is missing a required column or prefix, "
@@ -492,11 +485,6 @@ class TrackConverter(Generic[P]):
 TRACK_CONVERTERS: dict[str, type[TrackConverter[Any]]] = {}
 
 
-def _qualified_name(cls: type) -> str:
-    """Return *cls* spelled as ``module.qualname``."""
-    return f"{cls.__module__}.{cls.__qualname__}"
-
-
 def register_track_converter[C: type[TrackConverter[Any]]](cls: C) -> C:
     """Register a converter class under its declared ``src_format``.
 
@@ -532,10 +520,10 @@ def register_track_converter[C: type[TrackConverter[Any]]](cls: C) -> C:
             f"the registered track schemas: {known}."
         )
     registered = TRACK_CONVERTERS.get(src_format)
-    if registered is not None and _qualified_name(registered) != _qualified_name(cls):
+    if registered is not None and qualified_name(registered) != qualified_name(cls):
         raise ValueError(
             f"src_format={src_format!r} is registered to "
-            f"{_qualified_name(registered)}, and {_qualified_name(cls)} cannot "
+            f"{qualified_name(registered)}, and {qualified_name(cls)} cannot "
             "take it. Give the converter a src_format of its own."
         )
     TRACK_CONVERTERS[src_format] = cls
@@ -574,31 +562,8 @@ def get_track_converter(src_format: str) -> TrackConverter[TrackConvertParams]:
     )
 
 
-@dataclass(slots=True)
-class InstalledConverterState:
-    """What the load of the ``mosaic.track_converters`` group has found.
-
-    One instance, :data:`INSTALLED_STATE`, is mutated in place for the life of the
-    process.
-
-    Attributes:
-        origins: The entry point of each accepted installed converter, by format.
-        refusals: The message of each refused entry point, by the name it declares.
-        loaded: Whether the load has run.
-        loading: Whether a thread is running the load now.
-        lock: Held for the whole load, so a second thread waits for it.
-    """
-
-    origins: dict[str, InstalledOrigin] = field(
-        default_factory=dict[str, InstalledOrigin]
-    )
-    refusals: dict[str, str] = field(default_factory=dict[str, str])
-    loaded: bool = False
-    loading: bool = False
-    lock: threading.RLock = field(default_factory=threading.RLock)
-
-
-INSTALLED_STATE: Final = InstalledConverterState()
+INSTALLED_STATE: Final = InstalledState()
+"""What the load of the ``mosaic.track_converters`` group has found."""
 
 
 def ensure_track_converters_registered() -> None:
@@ -621,7 +586,8 @@ def ensure_track_converters_registered() -> None:
 
     The converters that installed packages declare in the group
     ``mosaic.track_converters`` load on the first call of the process, after the
-    built-ins, and never again: :func:`_load_installed_converters` explains what
+    built-ins, and never again: :func:`~mosaic.entry_points.load_installed_classes`
+    explains what
     each entry point must be, and an entry point that is not is recorded in
     :func:`refused_track_converters` and not registered. This call does not raise
     for one, so an installed package that fails does not take the built-ins down
@@ -640,206 +606,53 @@ def ensure_track_converters_registered() -> None:
     "no such format" for a format that is registered.
     """
     _ = import_module("mosaic.core.track_library")
-    state = INSTALLED_STATE
-    if state.loaded:
-        return
-    with state.lock:
-        if state.loaded or state.loading:
-            return
-        state.loading = True
-        try:
-            _load_installed_converters()
-        finally:
-            state.loading = False
-            state.loaded = True
+    INSTALLED_STATE.load_once(_load_installed_converters)
 
 
-class _InstalledLoad:
-    """One load of the group: the entry points, and which keys are provisional.
-
-    A plugin module may decorate several converters, so importing it for one
-    entry point can register keys that other entry points name. A key is
-    provisional while the entry point of that name, which names its class, has not
-    been decided. A key whose name is decided already, or that no entry point of
-    its own name names, is refused: a name refused without an import, because it
-    is declared twice, breaks the namespace rule or is a built-in's, stays refused
-    with its own message when a later module decorates its class.
-    """
-
-    def __init__(self) -> None:
-        self.builtin = frozenset(builtin_track_converters())
-        self.declared = installed_entry_points(TRACK_CONVERTER_GROUP)
-        self.provisional: set[str] = set()
-        self.undecided = set(self.declared)
-
-    def run(self) -> None:
-        """Decide each entry point in the order of its name.
-
-        An error that no check foresaw refuses the entry point it came from, with
-        the keys it added removed, and the load goes on with the next.
-        """
-        for name, found in self.declared.items():
-            self.undecided.discard(name)
-            before = frozenset(TRACK_CONVERTERS)
-            try:
-                self._decide(name, found)
-            except Exception as error:
-                owners = " and ".join(
-                    InstalledOrigin.from_entry_point(each).describe() for each in found
-                )
-                message = (
-                    f"{owners} could not be decided: {type(error).__name__}: {error}"
-                )
-                added = frozenset(TRACK_CONVERTERS) - before
-                self.refuse(name, message, added | self._own_keys(name))
-
-    def _decide(self, name: str, found: tuple[EntryPoint, ...]) -> None:
-        """Accept or refuse the entry points that declare *name*."""
-        first = found[0]
-        if len(found) > 1:
-            self.refuse(name, self._twice(name, found), self._own_keys(name))
-        elif name in self.builtin:
-            self.refuse(name, self._refusal(first, "names a built-in format"))
-        elif not _INSTALLED_NAME.fullmatch(name):
-            self.refuse(
-                name,
-                self._refusal(
-                    first,
-                    "does not name a namespace and a name joined by '__' "
-                    "(lowercase letters, digits and '_')",
-                ),
-                self._own_keys(name),
-            )
-        else:
-            self._load(name, first)
-
-    def refuse(
-        self, name: str, message: str, discard: frozenset[str] = frozenset()
-    ) -> None:
-        """Record *message* under *name* and remove the keys of *discard*."""
-        INSTALLED_STATE.refusals[name] = message
-        _ = INSTALLED_STATE.origins.pop(name, None)
-        for key in discard:
-            if key in self.builtin:
-                continue
-            _ = TRACK_CONVERTERS.pop(key, None)
-            _ = INSTALLED_STATE.origins.pop(key, None)
-            self.provisional.discard(key)
-
-    def _own_keys(self, name: str) -> frozenset[str]:
-        """The key *name* when an earlier module left it provisional."""
-        return frozenset({name}) & self.provisional
-
-    @staticmethod
-    def _refusal(found: EntryPoint, reason: str) -> str:
-        return f"{InstalledOrigin.from_entry_point(found).describe()} {reason}."
-
-    @staticmethod
-    def _twice(name: str, found: tuple[EntryPoint, ...]) -> str:
-        origins = " and ".join(
-            InstalledOrigin.from_entry_point(each).describe() for each in found
-        )
-        return (
-            f"The format {name!r} is declared twice in the group "
-            f"{TRACK_CONVERTER_GROUP!r}, by {origins}. Neither is registered."
-        )
-
-    def _declared_class(self, key: str, registered: type[object]) -> bool:
-        """Does the entry point named *key* name *registered*?"""
-        return any(
-            each.module == registered.__module__
-            and each.attr == registered.__qualname__
-            for each in self.declared.get(key, ())
-        )
-
-    def _load(self, name: str, found: EntryPoint) -> None:
-        origin = InstalledOrigin.from_entry_point(found)
-        before = frozenset(TRACK_CONVERTERS)
-        try:
-            cls = load_entry_point(found, TrackConverter, subclass=True)
-        except EntryPointRefused as error:
-            added = frozenset(TRACK_CONVERTERS) - before
-            self.refuse(name, str(error), added | self._own_keys(name))
-            return
-        added = frozenset(TRACK_CONVERTERS) - before
-        problem = self._problem(origin, name, cls)
-        if problem is None:
-            try:
-                _ = register_track_converter(cls)
-            except ValueError as error:
-                problem = self._refusal(
-                    found, f"cannot register {cls.__name__}: {error}"
-                )
-        if problem is not None:
-            self.refuse(name, problem, added | self._own_keys(name))
-            return
-        INSTALLED_STATE.origins[name] = origin
-        _ = INSTALLED_STATE.refusals.pop(name, None)
-        self.provisional.discard(name)
-        for key in sorted(added - {name}, key=str):
-            registered = TRACK_CONVERTERS[key]
-            if key in self.undecided and self._declared_class(key, registered):
-                self.provisional.add(key)
-                continue
-            message = (
-                f"{origin.describe()} registered the format {key!r}, which no "
-                f"entry point of the group {TRACK_CONVERTER_GROUP!r} names. "
-                "It is not registered."
-            )
-            if key not in self.undecided:
-                message = INSTALLED_STATE.refusals.get(key, message)
-            self.refuse(key, message, frozenset({key}))
-
-    @staticmethod
-    def _problem(
-        origin: InstalledOrigin, name: str, cls: type[TrackConverter[Any]]
-    ) -> str | None:
-        """Why *cls* cannot be the converter of *name*, or ``None``."""
-        src_format = getattr(cls, "src_format", "")
-        if not isinstance(src_format, str) or src_format != name:
-            return (
-                f"{origin.describe()} names {cls.__name__}, whose src_format is "
-                f"{src_format!r}, not {name!r}."
-            )
-        version = getattr(cls, "version", "")
-        if not isinstance(version, str) or not _VERSION.fullmatch(version):
-            return (
-                f"{origin.describe()} names {cls.__name__}, whose version "
-                f"{version!r} does not match {_VERSION.pattern!r}."
-            )
+def _installed_format_problem(name: str) -> str | None:
+    """Why *name* cannot be an installed ``src_format``, or ``None``."""
+    if NAMESPACED_NAME.fullmatch(name):
         return None
+    return (
+        "does not name a namespace and a name joined by '__' "
+        "(lowercase letters, digits and '_')"
+    )
+
+
+def _converter_problem(
+    name: str,
+    cls: type[TrackConverter[Any]],
+    settled: Mapping[str, type[TrackConverter[Any]]],
+) -> str | None:
+    """Why *cls* cannot be the converter of the format *name*, or ``None``."""
+    _ = settled
+    src_format = getattr(cls, "src_format", "")
+    if isinstance(src_format, str) and src_format == name:
+        return None
+    return f"whose src_format is {src_format!r}, not {name!r}"
 
 
 def _load_installed_converters() -> None:
-    """Load every entry point of ``mosaic.track_converters`` in the order of its name.
+    """Load every entry point of ``mosaic.track_converters``.
 
-    The entry point's name is the converter's ``src_format``, and its object is a
-    ``TrackConverter`` subclass. An entry point is refused, with its message
-    recorded under its name, when:
-
-    - two entry points declare the name, or the name is a built-in's or breaks the
-      namespace rule, which gives an installed format a ``__`` that no built-in
-      holds;
-    - it cannot be loaded, names an object that is not a class, or a class that is
-      not a ``TrackConverter`` subclass;
-    - the class's ``src_format`` differs from the name, or its ``version`` does not
-      match the pattern that a conversion's run id carries;
-    - its registration is refused, because a class of another module holds the
-      format.
-
-    A plugin module may decorate several converters with
-    :func:`register_track_converter`. A key that the import of an entry point's
-    module adds is therefore kept when the entry point of the same name names the
-    same class and has not been decided yet, and still passes that entry point's
-    checks when its name comes up. Any other key is refused and removed, and so is
-    every key that the import of a refused entry point added. A key whose name was
-    refused earlier keeps that refusal's message. An error that none of these
-    checks foresaw refuses only the entry point it came from. The outcome depends
-    on the entry points alone, not on which of a module's entry points loads
-    first. An accepted converter is registered explicitly, so a key removed earlier
-    returns when its own entry point is accepted, although its module is cached.
+    The entry point's name is the converter's ``src_format``, which the namespace
+    rule gives a ``__`` that no built-in holds.
+    :func:`~mosaic.entry_points.load_installed_classes` says what is refused.
     """
-    _InstalledLoad().run()
+    load_installed_classes(
+        ClassGroup(
+            group=TRACK_CONVERTER_GROUP,
+            noun="format",
+            base=TrackConverter,
+            registry=TRACK_CONVERTERS,
+            state=INSTALLED_STATE,
+            register=register_track_converter,
+            spell=str,
+            key_of=str,
+            name_problem=_installed_format_problem,
+            class_problem=_converter_problem,
+        )
+    )
 
 
 def track_converter_origin(src_format: str) -> InstalledOrigin | None:
@@ -866,11 +679,7 @@ def builtin_track_converters() -> dict[str, type[TrackConverter[Any]]]:
     what a process has registered.
     """
     ensure_track_converters_registered()
-    return {
-        src_format: cls
-        for src_format, cls in TRACK_CONVERTERS.items()
-        if cls.__module__.startswith("mosaic.")
-    }
+    return builtin_classes(TRACK_CONVERTERS)
 
 
 def format_merges_per_sequence(src_format: str) -> bool:

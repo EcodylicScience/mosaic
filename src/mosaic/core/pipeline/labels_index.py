@@ -78,6 +78,7 @@ from mosaic.core.pipeline.variant_rows import (
     refuse_unnamed_entry,
     validated_entries,
 )
+from mosaic.entry_points import InstalledOrigin
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
@@ -174,6 +175,13 @@ class LabelsIndexRow(RunIndexRowBase):
     """The digest of the label file's bytes, taken before the file's rename.
 
     Blank for a row written before the column existed, which is read unchecked.
+    """
+    converter_distribution: str = ""
+    """The installed package that supplied the converter, as ``<name> <version>``.
+
+    Blank for a built-in converter, a converter registered in Python, a row that no
+    conversion wrote and a row written before the column. Provenance only, in no
+    identifier.
     """
 
 
@@ -561,6 +569,7 @@ class LabelsRowDraft:
     source_md5: str = ""
     consumed_source_roots: Sequence[str] = ()
     output_digest: str | None = None
+    converter_origin: InstalledOrigin | None = None
 
 
 def encode_label_ids(ids: Iterable[object]) -> str:
@@ -663,6 +672,7 @@ def write_labels_row(
     source_md5: str = "",
     consumed_source_roots: Sequence[str] = (),
     output_digest: str | None = None,
+    converter_origin: InstalledOrigin | None = None,
 ) -> None:
     """Record one converted-labels table. The only way to write one row of this index.
 
@@ -681,6 +691,10 @@ def write_labels_row(
     ``None`` measures the file at ``out_path``, for a row that records a file the
     caller did not write. An unreadable file records a blank, which reads
     unchecked.
+
+    ``converter_origin`` is the entry point and distribution of an installed
+    converter, ``None`` for any other writer. It is recorded as the
+    ``converter_distribution`` cell.
 
     Call this *after* writing the ``.npz``: ``IndexRowBase`` existence-checks an
     absolute ``abs_path``.
@@ -704,6 +718,7 @@ def write_labels_row(
                 source_md5=source_md5,
                 consumed_source_roots=consumed_source_roots,
                 output_digest=output_digest,
+                converter_origin=converter_origin,
             )
         ],
     )
@@ -766,6 +781,9 @@ def write_labels_rows(ds: Dataset, drafts: Sequence[LabelsRowDraft]) -> None:
                 if draft.output_digest is None
                 else draft.output_digest
             ),
+            converter_distribution=""
+            if draft.converter_origin is None
+            else draft.converter_origin.distribution_cell(),
         )
         for (group, sequence), draft, composition in zip(
             entries, drafts, compositions, strict=True

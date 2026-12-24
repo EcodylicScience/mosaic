@@ -27,11 +27,21 @@ out is what closes the converter/dataset import cycle, as it did for tracks.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from importlib import import_module
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Generic, TypeVar, override
+from typing import (
+    TYPE_CHECKING,
+    Annotated,
+    Any,
+    ClassVar,
+    Final,
+    Generic,
+    TypeVar,
+    override,
+)
 
 import numpy as np
 from pydantic import field_validator
@@ -47,27 +57,54 @@ from mosaic.core.timebase import (
     first_frames_at_or_after,
     last_frames_at_or_before,
 )
+from mosaic.entry_points import (
+    NAMESPACED_NAME,
+    ClassGroup,
+    InstalledOrigin,
+    InstalledState,
+    builtin_classes,
+    load_installed_classes,
+    qualified_name,
+)
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
 
 __all__ = [
     "ClockedLabelConverter",
+    "INSTALLED_STATE",
     "LABEL_CONVERTERS",
+    "LABEL_CONVERTER_GROUP",
     "LabelConvertParams",
     "LabelConverter",
     "LabelEntry",
     "TrackBounds",
     "TrackClock",
     "TracksPlacementRefused",
+    "builtin_label_converters",
     "ensure_label_converters_registered",
     "entry_group",
     "get_label_converter",
+    "label_converter_name",
+    "label_converter_origin",
     "label_sequence_from_stem",
+    "refused_label_converters",
     "register_label_converter",
     "registered_label_formats",
     "validate_label_format",
 ]
+
+LABEL_CONVERTER_GROUP: Final = "mosaic.label_converters"
+"""The entry point group in which an installed package declares label converters."""
+
+_INSTALLED_KIND: Final = re.compile(r"[a-z0-9_]+")
+"""The label kind of an installed converter."""
+
+_DECLARE: Final = (
+    "An installed package declares a converter in the group "
+    f"{LABEL_CONVERTER_GROUP!r} under the name '<src_format>.<label_kind>'."
+)
+"""What a refusal says of a converter that a package declares."""
 
 _GROUP_FROM_DESCRIPTION = (
     "Which group name a converter assigns to the output. infile assigns the "
@@ -462,6 +499,14 @@ def entry_group(
 
 LABEL_CONVERTERS: dict[tuple[str, str], type[LabelConverter[Any]]] = {}
 
+INSTALLED_STATE: Final = InstalledState()
+"""What the load of the ``mosaic.label_converters`` group has found."""
+
+
+def label_converter_name(src_format: str, label_kind: str) -> str:
+    """The pair as an entry point of the group names it, ``<format>.<kind>``."""
+    return f"{src_format}.{label_kind}"
+
 
 def register_label_converter[C: type[LabelConverter[Any]]](cls: C) -> C:
     """Register a converter under its ``(src_format, label_kind)`` pair.
@@ -469,6 +514,15 @@ def register_label_converter[C: type[LabelConverter[Any]]](cls: C) -> C:
     Keyed on the pair, not ``src_format`` alone, because one raw format can be a
     source for two kinds -- and, unlike a track converter, a label converter
     additionally names which kind it produces.
+
+    A pair names one converter for the life of the process, as a track format
+    does: a class of another module or qualified name is refused, and a class of
+    the same module and qualified name replaces the registered one, so a notebook
+    cell run again keeps working.
+
+    Raises:
+        ValueError: when *cls* declares no ``src_format`` or ``label_kind``, or
+            when another class holds the pair, naming both.
     """
     src_format = getattr(cls, "src_format", "")
     label_kind = getattr(cls, "label_kind", "")
@@ -476,12 +530,20 @@ def register_label_converter[C: type[LabelConverter[Any]]](cls: C) -> C:
         raise ValueError(
             f"{cls.__name__} must declare a non-empty src_format and label_kind"
         )
+    registered = LABEL_CONVERTERS.get((src_format, label_kind))
+    if registered is not None and qualified_name(registered) != qualified_name(cls):
+        name = label_converter_name(src_format, label_kind)
+        raise ValueError(
+            f"The label converter {name!r} is registered to "
+            f"{qualified_name(registered)}, and {qualified_name(cls)} cannot take "
+            "it. Give the converter a src_format or a label_kind of its own."
+        )
     LABEL_CONVERTERS[(src_format, label_kind)] = cls
     return cls
 
 
 def ensure_label_converters_registered() -> None:
-    """Fill :data:`LABEL_CONVERTERS` from the in-tree library when nothing has.
+    """Register every built-in label converter, then every installed one, once.
 
     A converter registers only as a side effect of importing the module that
     defines it. Nothing imports the label library, so a caller who reached a
@@ -489,23 +551,141 @@ def ensure_label_converters_registered() -> None:
     format they named does not exist, when what was missing was an import they
     had no reason to know about.
 
-    :func:`~mosaic.core.track_converter.ensure_track_converters_registered` is
-    the same call for tracks. That registry used to fill for free, because
-    ``mosaic.core`` imported ``track_library`` on every import of anything
-    beneath it -- which is what made a leaf import cost pandas and h5py.
+    As :func:`~mosaic.core.track_converter.ensure_track_converters_registered`
+    does for tracks, the built-ins are imported on every call, and not guarded on
+    the registry being empty: a caller who registers a converter of their own
+    first, or an installed one that loads first, would otherwise leave every
+    built-in missing. Every caller therefore pays ``mosaic.behavior``'s import
+    cost, which is real, because importing any part of it imports all of it.
 
-    Guarded on emptiness, so a caller who registered converters of their own
-    keeps exactly those and pays none of ``mosaic.behavior``'s import cost --
-    which is real, because importing any part of it imports all of it.
+    The converters that installed packages declare in the group
+    ``mosaic.label_converters`` load on the first call of the process, after the
+    built-ins. An entry point that is refused is recorded in
+    :func:`refused_label_converters` and not registered, and this call does not
+    raise for it.
 
     The import is deferred into the call rather than written at module scope:
     ``core`` is the layer ``behavior`` is built on, and the two would otherwise
     be a cycle. This is the same shape ``mosaic.core``'s own ``__getattr__``
     uses to reach the feature registry.
     """
-    if LABEL_CONVERTERS:
-        return
     _ = import_module("mosaic.behavior.label_library")
+    INSTALLED_STATE.load_once(_load_installed_converters)
+
+
+def _key_of(name: str) -> tuple[str, str] | None:
+    """The ``(src_format, label_kind)`` that the entry point *name* declares."""
+    src_format, dot, label_kind = name.partition(".")
+    return (src_format, label_kind) if dot else None
+
+
+def _name_problem(name: str) -> str | None:
+    """Why *name* cannot name an installed label converter, or ``None``."""
+    key = _key_of(name)
+    if key is None:
+        return (
+            "names no label kind: the name is '<src_format>.<label_kind>', which "
+            "pyproject.toml takes in quotes"
+        )
+    src_format, label_kind = key
+    if not NAMESPACED_NAME.fullmatch(src_format):
+        return (
+            "does not name a namespace and a name joined by '__' before the dot "
+            "(lowercase letters, digits and '_')"
+        )
+    if not _INSTALLED_KIND.fullmatch(label_kind):
+        return (
+            "does not name a label kind of lowercase letters, digits and '_' "
+            "after the dot"
+        )
+    return None
+
+
+def _converter_problem(
+    name: str,
+    cls: type[LabelConverter[Any]],
+    settled: Mapping[tuple[str, str], type[LabelConverter[Any]]],
+) -> str | None:
+    """Why *cls* cannot be the converter of *name*, or ``None``."""
+    src_format = getattr(cls, "src_format", "")
+    label_kind = getattr(cls, "label_kind", "")
+    if not (isinstance(src_format, str) and isinstance(label_kind, str)) or (
+        label_converter_name(src_format, label_kind) != name
+    ):
+        return (
+            f"whose src_format and label_kind name "
+            f"{f'{src_format}.{label_kind}'!r}, not {name!r}"
+        )
+    others = [
+        other
+        for (registered, kind), other in sorted(settled.items())
+        if registered == src_format and kind != label_kind
+    ]
+    for other in others:
+        if not _same_stem_rule(cls, other):
+            return (
+                "which names a sequence from a file's stem by another rule than "
+                f"{qualified_name(other)}, registered for the same src_format"
+            )
+        if cls.data_named_kinds and other.data_named_kinds:
+            return (
+                "which answers the kinds that no converter declares, as "
+                f"{qualified_name(other)} does for the same src_format"
+            )
+    return None
+
+
+def _load_installed_converters() -> None:
+    """Load every entry point of ``mosaic.label_converters``.
+
+    The entry point's name is ``<src_format>.<label_kind>``, whose format follows
+    the track converters' namespace rule.
+    :func:`~mosaic.entry_points.load_installed_classes` says what is refused.
+    """
+    load_installed_classes(
+        ClassGroup(
+            group=LABEL_CONVERTER_GROUP,
+            noun="converter",
+            base=LabelConverter,
+            registry=LABEL_CONVERTERS,
+            state=INSTALLED_STATE,
+            register=register_label_converter,
+            spell=lambda key: label_converter_name(*key),
+            key_of=_key_of,
+            name_problem=_name_problem,
+            class_problem=_converter_problem,
+        )
+    )
+
+
+def label_converter_origin(
+    converter: LabelConverter[Any],
+) -> InstalledOrigin | None:
+    """Return the entry point and distribution of an installed converter.
+
+    ``None`` for a built-in, and for a converter that a caller registered in Python.
+    """
+    ensure_label_converters_registered()
+    cls = type(converter)
+    return INSTALLED_STATE.origins.get(
+        label_converter_name(cls.src_format, cls.label_kind)
+    )
+
+
+def refused_label_converters() -> dict[str, str]:
+    """Return each refused entry point's name and the message that says why."""
+    ensure_label_converters_registered()
+    return dict(INSTALLED_STATE.refusals)
+
+
+def builtin_label_converters() -> dict[tuple[str, str], type[LabelConverter[Any]]]:
+    """Return the converters that ship with mosaic, by ``(src_format, label_kind)``.
+
+    The generated reference and the README counts read this set, and so do not
+    change with what a process has registered.
+    """
+    ensure_label_converters_registered()
+    return builtin_classes(LABEL_CONVERTERS)
 
 
 def registered_label_formats() -> frozenset[str]:
@@ -526,20 +706,35 @@ def validate_label_format(src_format: str) -> str:
     Returns *src_format* unchanged, so it can wrap an assignment.
 
     Raises:
-        ValueError: naming the formats that do exist. Checking only the format
+        ValueError: the recorded refusals of the installed entry points of
+            *src_format*, else naming the formats that do exist. Checking only the format
             half is deliberate rather than a limitation: the pair is what a
             conversion resolves, and refusing at indexing on a kind nobody has
             named yet would reject a source that is going to convert fine.
     """
     known = registered_label_formats()
     if src_format not in known:
+        refused = [
+            message
+            for name, message in sorted(INSTALLED_STATE.refusals.items())
+            if name.partition(".")[0] == src_format
+        ]
+        if refused:
+            raise ValueError(" ".join(refused))
         listed = ", ".join(sorted(known)) or "(none registered)"
         raise ValueError(
             f"No label converter registered for src_format={src_format!r}. "
             f"Known: {listed}. Write one in label_library/ and register it "
-            f"before indexing, or import the module that registers yours."
+            f"before indexing, or import the module that registers yours. {_DECLARE}"
         )
     return src_format
+
+
+def _same_stem_rule(
+    one: type[LabelConverter[Any]], other: type[LabelConverter[Any]]
+) -> bool:
+    """Whether two converters name a sequence from a file's stem by one rule."""
+    return one.sequence_from_stem.__func__ is other.sequence_from_stem.__func__
 
 
 def label_sequence_from_stem(src_format: str) -> Callable[[str], str]:
@@ -571,7 +766,7 @@ def label_sequence_from_stem(src_format: str) -> Callable[[str], str]:
     )
     first = classes[0]
     for other in classes[1:]:
-        if other.sequence_from_stem.__func__ is not first.sequence_from_stem.__func__:
+        if not _same_stem_rule(other, first):
             msg = (
                 f"{first.__qualname__} and {other.__qualname__} are both "
                 f"registered for src_format={src_format!r} and name a "
@@ -589,29 +784,41 @@ def get_label_converter(
 
     A converter of ``data_named_kinds`` that is registered for *src_format* also
     answers every kind no converter is registered for. The kind is then
-    :attr:`~LabelConverter.produced_kind` of the instance.
+    :attr:`~LabelConverter.produced_kind` of the instance. A built-in one answers
+    before any other. An entry point refused for the pair itself is raised unless
+    a built-in answers.
 
     Raises:
-        ValueError: with the registered pairs listed, because "no converter for
-            X" is almost always a typo or a missing import of the module that
-            would have registered it. The same exception the track resolver
-            raises, so that one kind of mistake has one kind of answer wherever
-            a format is named.
+        ValueError: the recorded refusal of an installed entry point of the pair,
+            else with the registered pairs listed, because "no converter for X"
+            is almost always a typo, a missing import of the module that would
+            have registered it, or a package that is not installed. The same
+            exception the track resolver raises, so that one kind of mistake has
+            one kind of answer wherever a format is named.
     """
     ensure_label_converters_registered()
     cls = LABEL_CONVERTERS.get((src_format, label_kind))
-    if cls is None:
-        for (registered_format, _kind), registered in LABEL_CONVERTERS.items():
-            if registered_format == src_format and registered.data_named_kinds:
-                return registered(label_kind)
-        known = (
-            ", ".join(f"{s}/{k}" for s, k in sorted(LABEL_CONVERTERS))
-            or "(none registered)"
-        )
-        raise ValueError(
-            f"No label converter registered for src_format={src_format!r}, "
-            f"label_kind={label_kind!r}. Known: {known}. Write one in "
-            f"label_library/ and register it, or import the module that "
-            f"registers yours."
-        )
-    return cls()
+    if cls is not None:
+        return cls()
+    refusal = INSTALLED_STATE.refusals.get(label_converter_name(src_format, label_kind))
+    open_kinds = [
+        registered
+        for (registered_format, _kind), registered in LABEL_CONVERTERS.items()
+        if registered_format == src_format and registered.data_named_kinds
+    ]
+    built_in = builtin_classes(LABEL_CONVERTERS).values()
+    open_kinds.sort(key=lambda each: each not in built_in)
+    if open_kinds and (refusal is None or open_kinds[0] in built_in):
+        return open_kinds[0](label_kind)
+    if refusal is not None:
+        raise ValueError(refusal)
+    known = (
+        ", ".join(sorted(label_converter_name(*key) for key in LABEL_CONVERTERS))
+        or "(none registered)"
+    )
+    raise ValueError(
+        f"No label converter registered for src_format={src_format!r}, "
+        f"label_kind={label_kind!r}. Known: {known}. Write one in "
+        f"label_library/ and register it, or import the module that "
+        f"registers yours. {_DECLARE}"
+    )

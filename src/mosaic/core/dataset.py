@@ -134,6 +134,7 @@ from .label_converter import (
     TrackClock,
     TracksPlacementRefused,
     get_label_converter,
+    label_converter_origin,
     label_sequence_from_stem,
 )
 from .media.prune import (
@@ -15216,6 +15217,7 @@ class Dataset:
                 source=src_path,
                 source_md5=source_md5,
                 output_digest=written_digest,
+                converter_origin=label_converter_origin(converter),
                 # Frames read off the entry's tracks are made from them as well.
                 consumed_source_roots=(
                     ("labels_raw", "tracks_raw")

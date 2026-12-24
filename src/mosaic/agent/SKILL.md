@@ -699,6 +699,14 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
 
 ### Converters and raw files
 
+- A label format mosaic does not read needs a label converter. A package installed in the
+  environment can declare one in the entry point group `mosaic.label_converters`, under
+  the name `<src_format>.<label_kind>` (quoted in `pyproject.toml`, such as
+  `"acme__ethovision_csv.behavior"`), and `mosaic scan`, `mosaic convert-labels` and the
+  queue's workers find it wherever the package is installed. A converter registered in a
+  notebook is not found by them:
+  https://ecodylicscience.github.io/mosaic/guides/analysis/import-labels/#converters-for-your-own-format.
+
 - A format mosaic does not read needs a converter. A package installed in the environment
   can declare one (its format is named like `acme__ctrax_mat`), and the CLI and the
   queue's workers find it wherever the package is installed. A converter registered in a

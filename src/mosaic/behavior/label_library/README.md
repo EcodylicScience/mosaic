@@ -842,7 +842,11 @@ Raised by `index_labels_raw` for a format nothing claims, and by
 `convert_all_labels` for a `(format, kind)` pair nothing claims. Both list what
 is registered, so compare that list against the format you passed.
 
-Make sure you:
+An installed package declares its converter in the entry point group
+`mosaic.label_converters` instead, under the quoted name
+`"<src_format>.<label_kind>"`. A refused entry point is raised with its reason.
+
+For a converter in this library, make sure you:
 1. Imported your module in `__init__.py`
 2. Called `register_label_converter()` on your class (imported from
    `mosaic.core.label_converter`)
