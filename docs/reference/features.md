@@ -783,7 +783,7 @@ Version `0.8` &middot; `mosaic.behavior.feature_library.temporal_stacking.Tempor
 
 Build temporal context windows over the series of each individual or pair.
 
-Focus parameters: `half`, `skip`, `sigma_stack`, `win_sec`.
+Focus parameters: `half`, `skip`, `sigma_stack`.
 
 | Parameter | Name | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- | --- |
@@ -1400,7 +1400,7 @@ Version `0.5` &middot; `mosaic.behavior.feature_library.extract_templates.Extrac
 
 Subsample per-sequence data into a template matrix, writing only the sampled rows.
 
-Focus parameters: `n_templates`, `strategy`.
+Focus parameters: `n_templates`, `strategy`, `pool`.
 
 | Parameter | Name | Type | Default | Constraints | Description |
 | --- | --- | --- | --- | --- | --- |

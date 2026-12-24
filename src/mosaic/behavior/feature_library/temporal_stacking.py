@@ -293,7 +293,6 @@ class TemporalStackingFeature:
             "half",
             "skip",
             "sigma_stack",
-            "win_sec",
         )
 
         half: Annotated[

@@ -153,7 +153,11 @@ class ExtractTemplates:
     class Params(Params):
         """ExtractTemplates parameters."""
 
-        focus_parameters: ClassVar[tuple[str, ...]] = ("n_templates", "strategy")
+        focus_parameters: ClassVar[tuple[str, ...]] = (
+            "n_templates",
+            "strategy",
+            "pool",
+        )
 
         strategy: Annotated[
             Literal["random", "farthest_first"],
