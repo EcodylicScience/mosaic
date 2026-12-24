@@ -37,7 +37,10 @@ MotionMapper) computes MotionMapper's Morlet log amplitude for either wavelet fe
 and a NaN, or in `individual-wavelet` a missing frame, then blanks about 32 s at 0.2 Hz
 and 1.3 s at 5 Hz on each side. Under `motionmapper` the series ends are padded with
 zeros; `edge: reflect` mirrors each series there instead and changes only rows within
-that reach of an end.
+that reach of an end. Set `kernel: fourier` only to match results made with the Fourier
+form of the transform (mosaic before 0.29.0); near half the frame rate its values read
+the whole series, `edge` and a missing value reach farther, and `series: "recording"`
+refuses it.
 
 `lightning-action` and `sequence-classifier` model the temporal structure themselves and
 skip this step. See [Model the sequence directly](#model-the-sequence-directly),
