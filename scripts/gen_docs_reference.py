@@ -456,9 +456,10 @@ def render_media_steps() -> str:
 
 def render_track_formats() -> str:
     from mosaic.core.label_converter import builtin_label_converters
-    from mosaic.core.schema import TRACK_SCHEMAS
+    from mosaic.core.schema import builtin_track_schemas
     from mosaic.core.track_converter import builtin_track_converters
 
+    schemas = builtin_track_schemas()
     label_converters = builtin_label_converters()
     track_converters = builtin_track_converters()
 
@@ -468,7 +469,7 @@ def render_track_formats() -> str:
         "# Track formats, schemas and label formats",
         "",
         f"{len(track_converters)} track converters read a tracker's output into one of",
-        f"{len(TRACK_SCHEMAS)} registered schemas, and {len(label_converters)} label",
+        f"{len(schemas)} registered schemas, and {len(label_converters)} label",
         "converters read manual annotations and external predictions. A converter",
         "declares the schema it emits, in one place, and that declaration is what",
         "validation and the tracks index both read.",
@@ -506,8 +507,8 @@ def render_track_formats() -> str:
         "by the `scale-to-cm` feature rather than stored in the table.",
         "",
     ]
-    for name in sorted(TRACK_SCHEMAS):
-        schema = TRACK_SCHEMAS[name]
+    for name in sorted(schemas):
+        schema = schemas[name]
         lines += [f"### `{name}`", ""]
         description = str(getattr(schema, "description", "") or "").strip()
         if description:
@@ -714,7 +715,7 @@ def render_index() -> str:
     from mosaic.core.label_converter import builtin_label_converters
     from mosaic.core.media.preprocess import MEDIA_STEPS
     from mosaic.core.pipeline.ops import OPS
-    from mosaic.core.schema import TRACK_SCHEMAS
+    from mosaic.core.schema import builtin_track_schemas
     from mosaic.core.track_converter import builtin_track_converters
     from mosaic.tracking import register_ops
 
@@ -739,7 +740,7 @@ def render_index() -> str:
         "run applies to make a media variant, with their parameters |\n"
         "| [CLI](cli.md) | Every `mosaic` command and flag |\n"
         f"| [Track formats](track-formats.md) | {len(builtin_track_converters())} track "
-        f"converters, {len(TRACK_SCHEMAS)} schemas, {len(builtin_label_converters())} label "
+        f"converters, {len(builtin_track_schemas())} schemas, {len(builtin_label_converters())} label "
         "converters |\n"
         f"| [Help cards](help-cards.md) | {len(load_help_cards())} cards on how to "
         "choose the value of a parameter |\n"

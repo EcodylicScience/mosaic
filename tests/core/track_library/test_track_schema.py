@@ -16,8 +16,12 @@ a dataset nothing had validated.
 
 from __future__ import annotations
 
+import importlib.util
 import re
+import sys
+from collections.abc import Generator
 from pathlib import Path
+from types import ModuleType
 
 import pandas as pd
 import pytest
@@ -36,7 +40,9 @@ from mosaic.core.schema import (
     TrackSchema,
     TrackSchemaError,
     UnknownTrackSchemaError,
+    builtin_track_schemas,
     ensure_track_schema,
+    nearest_builtin_schema,
     register_track_schema,
     schema_family,
     schema_space,
@@ -670,3 +676,112 @@ def test_lmt_v1_description_states_the_units() -> None:
     assert "pixels" in description
     assert "millimeters" in description
     assert "scale-to-cm" in description
+
+
+# --- A name holds one definition -----------------------------------------------
+
+HELD = "acme__held"
+
+
+@pytest.fixture
+def held() -> Generator[str]:
+    """A name that the test registers, removed after it."""
+    yield HELD
+    _ = TRACK_SCHEMAS.pop(HELD, None)
+
+
+def _register_from(module: str, schema: TrackSchema) -> None:
+    """Call ``register_track_schema`` from code that runs as the module *module*."""
+    namespace: dict[str, object] = {
+        "__name__": module,
+        "register": register_track_schema,
+        "schema": schema,
+    }
+    exec("register(schema)", namespace)
+
+
+@pytest.mark.parametrize("name", [HELD, "mosaic_v1"])
+def test_another_module_cannot_redefine_a_held_name(name: str, held: str) -> None:
+    if name == held:
+        _register_from("acme_first", TrackSchema(name=name, required={"frame"}))
+    first = TRACK_SCHEMAS[name]
+    owner = "acme_first" if name == held else "mosaic.core.schema"
+
+    with pytest.raises(ValueError) as caught:
+        _register_from("acme_second", TrackSchema(name=name, required={"time"}))
+
+    assert not isinstance(caught.value, TrackSchemaError)
+    for part in (name, owner, "acme_second"):
+        assert part in str(caught.value)
+    assert TRACK_SCHEMAS[name] is first
+
+
+def test_an_equal_definition_registers_from_any_module(held: str) -> None:
+    """Equality is of the resolved schemas, and leaves the description out."""
+    _register_from(
+        "acme_first",
+        TrackSchema(name=held, extends="mosaic_v1", required={"tail"}),
+    )
+    resolved = TRACK_SCHEMAS[held]
+
+    _register_from(
+        "acme_second",
+        TrackSchema(
+            name=held,
+            extends="mosaic_v1",
+            required=set(resolved.required),
+            space="image_px",
+            description="The same columns.",
+        ),
+    )
+
+    assert TRACK_SCHEMAS[held].required == resolved.required
+
+
+def test_a_module_replaces_its_own_definition(held: str) -> None:
+    _register_from("acme_first", TrackSchema(name=held, required={"frame"}))
+
+    _register_from("acme_first", TrackSchema(name=held, required={"time"}))
+
+    assert TRACK_SCHEMAS[held].required == {"time"}
+
+
+def test_a_removed_name_is_free_for_any_module(held: str) -> None:
+    _register_from("acme_first", TrackSchema(name=held, required={"frame"}))
+    _ = TRACK_SCHEMAS.pop(held)
+
+    _register_from("acme_second", TrackSchema(name=held, required={"time"}))
+
+    assert TRACK_SCHEMAS[held].required == {"time"}
+
+
+def test_the_built_in_view_leaves_out_a_registered_schema(held: str) -> None:
+    before = builtin_track_schemas()
+
+    register_track_schema(TrackSchema(name=held, extends="trex_v2"))
+
+    assert builtin_track_schemas() == before
+    assert "mosaic_v1" in before
+    assert held not in builtin_track_schemas()
+    assert nearest_builtin_schema(held) == "trex_v2"
+    assert nearest_builtin_schema("mosaic_v1") == "mosaic_v1"
+
+
+def test_the_generated_reference_lists_built_in_schemas_only(held: str) -> None:
+    generator = _reference_generator()
+    pages = (generator.render_index(), generator.render_track_formats())
+
+    register_track_schema(TrackSchema(name=held, extends="mosaic_v1"))
+
+    assert (generator.render_index(), generator.render_track_formats()) == pages
+
+
+def _reference_generator() -> ModuleType:
+    """``scripts/gen_docs_reference.py`` as a module."""
+    path = Path(__file__).parents[3] / "scripts" / "gen_docs_reference.py"
+    spec = importlib.util.spec_from_file_location("gen_docs_reference", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Iterable
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
@@ -28,8 +29,10 @@ __all__ = [
     "TrackSchema",
     "TrackSchemaError",
     "UnknownTrackSchemaError",
+    "builtin_track_schemas",
     "ensure_track_schema",
     "keypoint_families",
+    "nearest_builtin_schema",
     "register_track_schema",
     "schema_family",
     "schema_space",
@@ -111,9 +114,18 @@ class TrackSchema:
 
 TRACK_SCHEMAS: dict[str, TrackSchema] = {}
 
+_MODULES: Final[dict[str, str]] = {}
+"""The module that registered each name of :data:`TRACK_SCHEMAS`."""
+
 
 def register_track_schema(schema: TrackSchema) -> None:
     """Register *schema* under its declared name, resolving ``extends`` now.
+
+    A name holds one definition, because the tables on disk record the name
+    alone. A different definition under a held name is refused unless the module
+    that registered the name makes the call, so a notebook cell that is run again
+    replaces its schema. An equal definition registers from any module. Equality
+    is of the resolved schemas and leaves ``description`` out.
 
     Resolution is eager rather than walked at validation time, so a base that is
     not registered fails at import -- where the traceback names the schema doing
@@ -126,7 +138,15 @@ def register_track_schema(schema: TrackSchema) -> None:
         TrackSchemaError: If an extension declares a ``space`` or ``pose_axes``
             different from its base's. A family is one space: register a root
             schema for another.
+        ValueError: If another module holds the name with a different
+            definition. Not a :class:`TrackSchemaError`, which the conversion
+            loops read as an answer about a table.
     """
+    _register(schema, str(sys._getframe(1).f_globals.get("__name__", "")))
+
+
+def _register(schema: TrackSchema, module: str) -> None:
+    """Register *schema* as the module *module* registers it."""
     if schema.extends is not None:
         base = TRACK_SCHEMAS.get(schema.extends)
         if base is None:
@@ -161,7 +181,55 @@ def register_track_schema(schema: TrackSchema) -> None:
             pose_axes=base.pose_axes,
             all_or_none=base.all_or_none + schema.all_or_none,
         )
+    held = TRACK_SCHEMAS.get(schema.name)
+    if held is not None:
+        owner = _MODULES.get(schema.name, "")
+        equal = replace(held, description="") == replace(schema, description="")
+        if owner != module and not equal:
+            raise ValueError(
+                f"The track schema {schema.name!r} is registered by the module "
+                f"{owner!r}, and the module {module!r} cannot register a different "
+                "definition under it. Give the schema a name of its own."
+            )
+        if owner != module:
+            module = owner
     TRACK_SCHEMAS[schema.name] = schema
+    _MODULES[schema.name] = module
+
+
+def _is_builtin(name: str) -> bool:
+    return _MODULES.get(name, "").startswith("mosaic.")
+
+
+def builtin_track_schemas() -> dict[str, TrackSchema]:
+    """Return the schemas that ship with mosaic, by name.
+
+    A schema counts as built in when a module under ``mosaic.`` registered it, so
+    one that a notebook, a test or an installed package registers is not one. The
+    generated reference and the README counts read this set.
+    """
+    return {
+        name: schema for name, schema in TRACK_SCHEMAS.items() if _is_builtin(name)
+    }
+
+
+def nearest_builtin_schema(schema_name: str) -> str | None:
+    """The first built-in schema on the ``extends`` chain of *schema_name*.
+
+    The schema itself when it is built in, and ``None`` when the chain holds no
+    built-in or the name is not registered.
+    """
+    seen: set[str] = set()
+    current: str | None = schema_name
+    while current is not None and current not in seen:
+        seen.add(current)
+        schema = TRACK_SCHEMAS.get(current)
+        if schema is None:
+            return None
+        if _is_builtin(current):
+            return current
+        current = schema.extends
+    return None
 
 
 class TrackSchemaError(ValueError):
