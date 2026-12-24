@@ -8,6 +8,41 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: smoothing no longer counts a missing value as 0
+
+The run ids of `speed-angvel` with `smooth_window` set move, and so do those of
+`trajectory-smooth` with `savgol_window` set, unless it sets both `interpolate_centroid`
+and `interpolate_pose`. In the run-id goldens only the two `speed-angvel` lines with
+`smooth_window` move. No feature version, other run id of the two features, entry name
+or index column moves.
+
+- Fixed: `speed-angvel` and `trajectory-smooth` filled a missing speed or position with 0
+  before the Savitzky-Golay filter, which gave wrong values in the rows beside it,
+  without a warning. Each run of consecutive rows that have a value is now filtered
+  alone, and a missing row stays missing. In `trajectory-smooth` a run of fewer rows than
+  `savgol_window` is left unsmoothed. In `speed-angvel` it takes the largest odd window
+  that fits, and a run of fewer than 3 rows keeps its unsmoothed speed.
+- Wrong values, `speed-angvel` with `smooth_window`: `speed_smooth` beside every missing
+  speed, and at the start of every track, whose first row has no speed. Its other columns
+  are right.
+- Wrong values, `trajectory-smooth` with `savgol_window`: beside a gap, the centroid with
+  `interpolate_centroid` off and the body points with `interpolate_pose` off were wrong,
+  usually pulled toward (0, 0). A column of `angle_columns` with `interpolate_pose` off
+  was biased, mostly where the angle turns.
+- Right values: a `trajectory-smooth` run with both interpolations, which keeps its run
+  id, and one over tables without a gap, which gets a new run id and the same values.
+- One-time recompute: run the steps with a moved run id again, and everything computed
+  from them, fitted models included. The old runs stay on disk under their run ids. A
+  step that names an old run by its run id keeps reading it. Point such a step at the
+  new run. `mosaic reconcile` reports an old run as `identity_shift_recompute` and does
+  not move it.
+- Changed: the declared temporal reach counts the window that is fitted beside a gap or
+  a track end. It is at least `smooth_window` rows for `speed-angvel`. For
+  `trajectory-smooth` without interpolation it is at least `savgol_window - 1` rows plus
+  half of `median_window`. A plan can now refuse a `cv_gap_frames` that it accepted.
+- Added: `Params.value_terms` names the identity keys that mark a change of the computed
+  values, which `mosaic reconcile` reads to recognize a run from before the change.
+
 ## Unreleased: label converters from installed packages
 
 No run id, recipe hash, op version, feature version, entry name or golden line moves. The
