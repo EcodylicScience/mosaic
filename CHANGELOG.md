@@ -307,8 +307,61 @@ names and focus lists for parameters" below.
 
 ## Unreleased: one tracks variant for each camera, and media variants that hold every camera
 
-No existing run id, recipe hash, entry name or golden line moves. A tracker or `infer-*`
-run that names a camera has a run id of its own.
+No recipe hash, entry name or golden line moves. A tracker or `infer-*` run that names a
+camera has a run id of its own.
+
+**On a dataset with several cameras, run `mosaic reconcile --apply` after upgrading,
+before any feature.** Until then a feature that names no tracks variant finds no tracks
+on the entries of several cameras.
+
+### Upgrade steps for a dataset with several cameras
+
+The
+[guide](docs/guides/pipelines/keep-organized.md#tracks-of-several-cameras-that-name-none)
+gives the detail of steps 1 to 3 and 6 to 9. Reconcile names the scorings of the dataset
+it runs on and of those it links. In a dataset that links this one, save the new scoring
+revisions, update the ids and compute the feature runs again yourself. The `--json`
+report of reconcile lists each old and new id.
+
+1. Do not run `mosaic reindex` or `mosaic sweep-tracking` before step 3. They can remove
+   the records that tell which camera a variant read, and now warn when they do. Without
+   the records a variant can move to the id of the wrong camera, or has to be tracked
+   again.
+2. Run `mosaic reconcile`, the dry run. When standard error names a scoring whose
+   revisions link a variant that moves, save a new revision of it that links the new id
+   beside the old one, in the app that wrote it or with `write_scoring_revision`. A
+   revision that links only the old id labels no tracks after the move.
+3. Run `mosaic reconcile --apply`, and read `errors` in its `--json` report. Running it
+   again finishes an interrupted or partly failed pass. A server that manages the
+   dataset can refuse its maintenance while reconcile reports such tracks, and its
+   records of runs keep the old ids.
+4. Set `camera` in each tracker and `infer-*` step of a recipe. Without it, the step
+   fails its entries of several cameras.
+5. Run again each `preprocess` recipe whose variant reads `partial`, which adds the
+   missing cameras. Tracking a camera that the media variant lacks fails.
+6. Track again each variant that is reported as `identity_shift_recompute`, once for
+   each camera, with `--entries` naming its entries of several cameras. Tracks of
+   `infer-pose` and `infer-points` 0.1 and 0.2 and of `infer-localizer` 0.1 are always
+   among them. Name the variant that a feature reads with `--tracks-run-id`.
+7. Update the references that keep an old id, which is unknown after a move:
+   `tracks_run_id`, `bind` and `pins` of a request, `source_tracks_run_id` of
+   `assign-arenas`, `assign-identities`, `resample-tracks` and `select-frames`,
+   `tracks_run_id` of `convert-labels`, and the frame selections that `select-frames`
+   recorded. Labels placed on a moved variant keep their id and stay readable.
+   Converting them again over the new id makes a second labels variant. Name one with
+   `labels_run_id`, or remove the old one.
+8. Compute again what does not follow a move: the tracks that `resample-tracks`,
+   `assign-arenas` or `assign-identities` made from a moved or tracked-again variant,
+   each feature run that reconcile reports, and the feature runs over a moved variant in
+   a dataset that links this one. After a move, a read that names no variant refuses an
+   entry of several cameras that has such tracks beside the moved variant. Name the
+   variant to read.
+9. Render again, with `overwrite`, each overlay made with an explicit `camera=` over
+   tracks that record no camera. It keeps its run id and is served from cache, and it
+   may show one camera's coordinates on another's video.
+10. Convert again the output of `tracks_to_yolo_pose` that [Pose datasets from
+    tracks](#pose-datasets-from-tracks) names. Some datasets of single cameras need this
+    too.
 
 ### The camera that a tracker or an inference op reads
 
@@ -318,9 +371,8 @@ run that names a camera has a run id of its own.
   frame axis of its camera. Its label is "Camera name".
 - Changed: with `camera` unset, an entry of several cameras fails alone with
   `camera_required`. The run reads `partial`, or fails when it loses every entry.
-  Before, the run read its first camera alone. Rerunning such a tracker or recipe step
-  now fails those entries until its params name a camera. The tables that an earlier run
-  wrote for them stay.
+  Before, the run read its first camera alone. The tables that an earlier run wrote for
+  these entries stay.
 - A run whose scope names an entry without the named camera fails that entry with
   `camera_absent`. An unscoped run leaves such entries out, and says so when no entry
   holds the camera.
@@ -345,12 +397,83 @@ run that names a camera has a run id of its own.
   when the run named none and for a converted table. An op that derives a variant writes
   its source's camera. An older index is read with the column blank.
 - Changed: a tracks row on an entry of several cameras has an unknown camera when
-  neither its cell nor its variant's record names one. `mosaic measure-tracks` does not
-  establish its `media_frames`.
+  neither its cell nor its variant's record names one, nor, for a table made from
+  another, the table it was made from. `mosaic measure-tracks` does not establish its
+  `media_frames`.
 - A release of mosaic without the `camera` column drops the cells of that column when
   it writes the tracks index. The camera of such a row is then read from its variant's
   `params.json`, and for a table made from another from the table it was made from, so
   no run needs to be repeated.
+
+### Tracks made before a run named its camera
+
+- Changed: `mosaic reconcile` moves a tracker or `infer-*` variant that names no camera
+  to the id of a run that names the camera it read. It moves only when every entry of
+  the variant has several cameras and recorded evidence confirms that all were read from
+  the same one. The working root under `_tracking/`, the run rows and the feature runs
+  over the variant follow. The `--json` report lists each old and new id.
+- Any other such variant is reported as `identity_shift_recompute` with the reason, and
+  keeps its id. The feature runs over it stay current: with this verdict, such a variant
+  does not mark them for recompute. It reads `ok` once its entries of several cameras
+  are tracked again. A full apply keeps the records of the camera for the variants that
+  it does not move.
+- Changed: a read that names no tracks variant leaves out tracks of unknown camera on an
+  entry of several cameras. A read that names the variant gets them. Tracks read through
+  a link are not left out. A feature that names none and loses a variant this way gets a
+  new run id.
+- Changed: tracks that `resample-tracks`, `assign-arenas` or `assign-identities` made
+  from tracks of unknown camera have an unknown camera too, as have those whose source
+  is no longer indexed and does not lead back to a conversion. A read that names no
+  variant leaves them out only when the entry has no other tracks with a variant id that
+  it reads. Otherwise it refuses, as with any two variants. Run the op again over tracks
+  of a known camera.
+- Added: `mosaic reconcile` names on standard error the tracks made from a variant that
+  moves.
+- Each such read says which entries it leaves out:
+  - A feature run, `resample-tracks` and `assign-arenas` in a warning and their log.
+    `entries_unmatched` counts these entries too, also in a run without a scope.
+  - A plan in a caution, and MCP `list_sequences` in the new `tracks_note`.
+  - `mosaic pipeline run`, `submit`, `score`, `verify`, `input-size` and `settle` on
+    standard error.
+  - `mosaic pipeline run`, `submit` and `score` with `--json`, and MCP
+    `submit_pipeline`, in the new `unknown_camera`: a list of `group`, `sequence` and
+    `tracks_variants` that is empty when none is left out.
+  - A step that `mosaic pipeline verify` compared in its reason, which names the entries
+    that it did not compare.
+- `mosaic pipeline status` does not show the entries left out afterwards.
+- Changed: a label conversion that places events on tracks by their times fails an entry
+  whose tracks are all of unknown camera, with the reason. It does not place the labels
+  at the converter's own frame rate. The other entries convert, and the run reads
+  `partial`. A conversion that names the variant with `tracks_run_id` reads it.
+- Added: the payload of every `mosaic run --kind` has `entries_unmatched` and
+  `entries_rows_unmatched`.
+- Changed: the refusal of a source whose events are all unlinked says when a linked
+  variant has no tracks any more.
+- Reconcile reports a feature run on every pass, until you remove it, when the run
+  cannot follow a move: it read both tracks of the dataset and linked ones, it names
+  another camera, none of its tracks has a row any more, or other tracks have the old id
+  now and nothing tells which it read. In the last case, deleting the move record that
+  the report names also ends it, and gives up relocating the other runs that wait for
+  that move.
+- While a linked dataset cannot be read, the runs that may have read it wait, and
+  standard error names them.
+- Changed: a feature run that `mosaic reconcile --apply` cannot write is listed as an
+  error, and the pass goes on and exits 0, as for a tracks variant. Before, the command
+  failed with exit code 1 and no report.
+- Fixed: `mosaic reconcile --apply` leaves one index row per entry when a variant or run
+  moves to the id of a run whose folder was deleted by hand. The rows of the deleted run
+  stayed beside the moved ones.
+- Changed: a tracks or label variant does not move to an id whose index rows name files
+  that exist. It is listed as an error that names one of the files.
+- Fixed: `mosaic reconcile` reports a run of several inputs from before summary keys
+  were joined for a recompute while the inputs of one of its entries cannot be read.
+  Before, it marked the run as current with that entry unchecked. It checks the entries
+  of such a run over two or more tracks variants in the variants that the run records.
+  Before, it blocked the run when any entry of the dataset had tracks of two variants.
+- Added: the artifact kind `tracking` of `mosaic reconcile`, the working roots of
+  tracking runs. `--only tracks` brings it.
+- Changed: `mosaic reindex` leaves an index alone while a reconcile move over it is
+  unfinished, and says so on standard error.
 
 ### `preprocess` writes every camera
 
@@ -360,9 +483,9 @@ run that names a camera has a run id of its own.
   fits no camera of an entry, and a camera that it does not fit beside one that it fits
   fails alone.
 - Existing variants keep their ids. One that lacks a camera of an entry it covers reads
-  `partial`, and running its recipe again, directly or in a pipeline, adds the cameras.
-  A camera that the recipe can never fit keeps the step `partial`, and `--allow-partial`
-  lets the steps after it run on what was written.
+  `partial` until its recipe runs again, directly or in a pipeline. A camera that the
+  recipe can never fit keeps the step `partial`, and `--allow-partial` lets the steps
+  after it run on what was written.
 - Fixed: the commit of a batched run that writes a row per camera (`predict-frames`,
   and now `preprocess`) judges each camera of an entry that an attempt marked written
   under the entry's own name. Before, it judged the entry as a whole, so a replaced
@@ -385,10 +508,7 @@ run that names a camera has a run id of its own.
   two camera variants takes `tracks_run_id`.
 - Changed: the crops, `overlay` and `play_video` refuse an entry of several cameras
   whose tracks record no camera, as tables tracked before this change do, also with
-  `camera` given. Track the entry again with `camera` set and read those tracks.
-- Re-render with `overwrite` any overlay made earlier with an explicit `camera=` over
-  tracks that record no camera. It keeps its run id and is served from cache, and it may
-  show one camera's coordinates on another's video.
+  `camera` given.
 
 ### Pose datasets from tracks
 
@@ -433,6 +553,15 @@ run that names a camera has a run id of its own.
   rows of unknown camera. `ArtifactRecord.camera` and `ArtifactWire.camera` name the
   camera of a tracks variant or tracker run. `mosaic inventory` prints a note for each
   list, and `--json` holds both whole.
+- Added: `mosaic describe --json` and MCP `describe_dataset` have `cameras_unknown` too,
+  and the text form prints a note on standard error.
+- An entry of `cameras_unknown` is `resolved` once every camera of it has tracks of the
+  same op, at the same or a later version, with every setting that the old tracks record
+  equal, apart from the `source_tracks_run_id` of tracks made from others. A setting
+  that only the later version records does not count, except `media`. An earlier version
+  never counts. A default `infer-pose` 0.5 run resolves 0.4 at the same image size. A
+  default `infer-points` 0.5 run does not, since `dor` changed from 0.3 to unset: add
+  `"dor": 0.3` to its `--params`.
 - Changed: MCP `get_inventory` returns `InventoryPage`, which adds
   `untracked_cameras_total` and `cameras_unknown_total` to `InventoryWire`. A listing
   names 20 entries of each list, and a call with `ref` names none.
@@ -489,6 +618,23 @@ run that names a camera has a run id of its own.
 - Changed: `entry_media_scales` and `entry_media_scale_cells` take a mapping of each
   entry to the camera to read, or `None` for every camera. `entry_cm_per_pixel` and
   `FeatureBuild` require `tracks_cameras`.
+- Changed: a caller of `Dataset.reconcile` calls `mosaic.tracking.register_ops()` first.
+  Without it, each tracks variant of unknown camera on an entry of several is listed as
+  an error and none moves.
+- Changed: `ReconcileKey` has the member `"tracking"`, and
+  `mosaic.tracking.reconcile_runs.TrackingReconciler` reconciles it.
+- Moved: `mosaic.tracking.common.release` to `mosaic.core.release`.
+- Added: `unpinned_candidates`, `unpinned_read` and `UnknownCameraWarning`, the category
+  of the warning about entries left out (`core.pipeline.tracks_index`). Code that calls
+  `select_variant_rows` or `variant_candidate_rows` without a run id passes its rows
+  through one of them first.
+- Added: `camera_readdress`, `CameraReaddress`, `RecoveredCamera`, `CameraRoute` and
+  `tracks_terms` (`core.pipeline.reconcile_cameras`), `indexed_cameras` and
+  `multi_camera_entries` (`core.pipeline.entry_cameras`), and `reads_media`
+  (`core.pipeline.tracking_roots`).
+- Added optional parameters: `cells` of `IndexCSV.remap_run_id`, which sets named cells
+  of the rows in the same write, `keep_runs` of `prune_missing` and `message` of
+  `entries_unmatched`.
 - Added: a feature may implement `set_tracks_cameras` (`SetsTracksCameras`) to receive
   the camera of the tracks behind each entry, and `set_mixed_cameras` with it
   (`ReadsEntryVideo`) when it places coordinates on video.

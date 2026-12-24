@@ -173,9 +173,58 @@ A release of mosaic without the `camera` column drops the column's cells when it
 the tracks index. The camera of such a table is then read from the variant's
 `params.json`, and for a table made from another, as by `resample-tracks`, from the
 table that it was made from.
+
 `mosaic inventory --json` lists, under `untracked_cameras`, the cameras of multi-camera
-entries that no tracker or inference op has tracked, and under `cameras_unknown` the
-entries with such tracks of unknown camera.
+entries that no tracker or inference op has tracked.
+
+### Tracks of unknown camera
+
+A release from before the `camera` parameter read one camera of an entry of several and
+recorded none. A read that names no variant leaves such tracks out, because their camera
+is unknown. `mosaic reconcile --apply` moves them to the id of the camera where it is
+certain, see [tracks of several cameras that name
+none](../guides/pipelines/keep-organized.md#tracks-of-several-cameras-that-name-none).
+Track the others again.
+
+On an entry of several cameras, `resample-tracks`, `assign-arenas` or
+`assign-identities` may have made tracks from such tracks. Their camera is unknown too,
+also when their source is no longer indexed, unless the records of the sources lead to
+a conversion. A read that names no variant leaves them out only when it would read
+nothing else of the entry but tracks with no variant id. Beside another variant, such as
+the moved one, they are a second choice, and the read refuses until it names one.
+Reconcile does not move them. Run the op again over the moved or tracked-again variant,
+named with `source_tracks_run_id`.
+
+To read the tracks as they are, name the variant with `tracks_run_id`. Tracks read
+through a link are not left out: reconcile the linked dataset.
+
+Each read without a named variant says which entries it leaves out. A feature run,
+`resample-tracks` and `assign-arenas` say so in a warning and their log, and count them
+in `entries_unmatched`. A plan has a caution, and the MCP tool `list_sequences` a
+`tracks_note`. `mosaic pipeline run`, `submit` and `score` and the MCP tool
+`submit_pipeline` list them under `unknown_camera`, which is empty when none is left
+out. The three commands, and `mosaic pipeline verify`, `input-size` and `settle`, name
+them on standard error. The reason of a verified step names the entries that it did not
+compare. `mosaic pipeline status` does not show these entries afterwards. A feature that
+lost a variant this way gets a new run id.
+
+Converting labels that are [placed on tracks](../guides/analysis/import-labels.md) by
+their times fails each entry whose tracks are all of unknown camera, with the reason.
+The other entries convert, and the run reads `partial`.
+
+`mosaic inventory --json` and `mosaic describe --json` list the entries under
+`cameras_unknown`, with the variants. An entry is `resolved` once every camera of it has
+tracks that repeat each of those variants:
+
+- The op is the same, at the same or a later version. An earlier version never counts.
+- Every setting that the old tracks record has the same value. A setting that only the
+  later version records does not count, except `media`, which always does. For tracks
+  made from other tracks, `source_tracks_run_id` does not count either.
+
+A default `infer-pose` 0.5 run resolves the tracks of a default 0.4 run over a model
+trained at 640 pixels. For another model, set `imgsz` to the size that the old run used.
+A default `infer-points` 0.5 run does not resolve those of 0.4, whose `dor` was 0.3 by
+default and is now unset. Add `"dor": 0.3` to its `--params`.
 
 ## The schema families
 

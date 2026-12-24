@@ -39,7 +39,10 @@ scoring:
   an individual of the scoring, and the scoring links it to a tracked object of a
   variant. The step reads the variant its `tracks` input names, or the one its input
   runs read. Where that is not one variant, name it with `--tracks-run-id` or
-  `tracks_run_id`. A plan refuses a step whose input rows lack an individual.
+  `tracks_run_id`. A plan refuses a step whose input rows lack an individual. When
+  `mosaic reconcile` gives the variant another id, [save a revision that links the new
+  id](../pipelines/keep-organized.md#tracks-of-several-cameras-that-name-none) before
+  you apply it.
 - **A run reports the labels it leaves out.** Three losses are counted:
   events with an unlinked individual or partner (no object in the variant), events that
   name the same individual as partner, and overlapped frames. Each entry that loses

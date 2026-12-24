@@ -92,6 +92,12 @@ therefore opens too. A manifest in a newer format than your mosaic understands r
 `ManifestVersionError` rather than being read under the wrong rules. Upgrade mosaic
 instead of editing the version.
 
+After an upgrade, reconcile a dataset with several cameras before you run a feature. A
+feature that names no tracks variant leaves out the tracks that name no camera on
+entries of several. `mosaic reconcile --apply` moves the tracks whose camera is certain
+and lists those to track again. See [tracks of several cameras that name
+none](guides/pipelines/keep-organized.md#tracks-of-several-cameras-that-name-none).
+
 A top-level key that mosaic does not use survives a load and a save. A key you add to
 `dataset.yaml` by hand is kept.
 
@@ -1430,6 +1436,10 @@ that the dataset or a reachable link already finished is reused while a link is 
 
 A dataset that links another reads data that the other removed as absent, and computes
 it again at its next run, into its own roots.
+
+`mosaic reconcile` changes only the dataset that it is given. Reconcile a linked dataset
+by itself. When a tracks variant of the linked dataset moves to a new id, the features
+that this dataset computed over it keep the old one. Compute them again.
 
 To train one model from several datasets, see
 [train one model from several datasets](guides/tracking/train-a-pose-model.md#5-train-one-model-from-several-datasets).

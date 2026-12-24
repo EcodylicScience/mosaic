@@ -621,50 +621,57 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   naming the largest gap and `resample-tracks`. The row windows of `trajectory-smooth`
   (`savgol_window`, `expand_frames`, `long_run_frames`) and of `speed-angvel`
   (`smooth_window`, `step_size`) stay in rows and warn the same way, without a rate;
-  `trajectory-smooth` fills a position at its `time`, not its row. The warning is a `time_irregular` event
-  of the run-log, so `mosaic status` and the status tools of a run or request report
-  `entries_time_irregular` and list the first 20 in `time_irregular`: the entry, the
-  feature, the largest step and the frames it lies between. The run still `finished`.
-  `temporal-stack` takes an explicit `fps` to skip the measure. Run `resample-tracks`
-  first to give it a uniform grid: it interpolates on `time`. A BORIS label event in
-  seconds maps to the last frame of the entry's tracks whose `time` is at or before
-  it, so convert the tracks before the labels (a recipe runs a `convert-labels` step
-  after its steps that write tracks). Name the tracks variant the
-  features will read with `tracks_run_id`, for example the `resample-tracks` one: the
-  labels are placed on that variant's frames, and the labels variant names it, so each
-  tracks variant has its own labels. Without `tracks_run_id` the conversion uses the
-  variant the entries the labels name have, and refuses entries on different ones. An
-  entry with no tracks in that variant gets no label file and is reported as a failed
-  entry (`partial`); convert its tracks and run `mosaic convert-labels` again. A
-  resubmitted pipeline runs the step only when some raw file has no entry whose label
-  file was converted from that file as it is now, and a run then converts every lost
-  entry. A file with another converted entry is not planned unless another file makes
-  the step run, so run `mosaic convert-labels` again for it.
+  `trajectory-smooth` fills a position at its `time`, not its row. The warning is a
+  `time_irregular` event of the run-log, so `mosaic status` and the status tools of a
+  run or request report `entries_time_irregular` and list the first 20 in
+  `time_irregular`: the entry, the feature, the largest step and the frames it lies
+  between. The run still `finished`. `temporal-stack` takes an explicit `fps` to skip
+  the measure. Run `resample-tracks` first to give it a uniform grid: it interpolates on
+  `time`. A BORIS label event in seconds maps to the last frame of the entry's tracks
+  whose `time` is at or before it, so convert the tracks before the labels (a recipe
+  runs a `convert-labels` step after its steps that write tracks). Name the tracks
+  variant the features will read with `tracks_run_id`, for example the `resample-tracks`
+  one: the labels are placed on that variant's frames, and the labels variant names it,
+  so each tracks variant has its own labels. Without `tracks_run_id` the conversion uses
+  the variant the entries the labels name have, and refuses entries on different ones.
+  An entry with no tracks in that variant gets no label file and is reported as a failed
+  entry (`partial`); convert its tracks and run `mosaic convert-labels` again. So is an
+  entry whose tracks are all of unknown camera, while `tracks_run_id` is unset:
+  reconcile first, or name the variant. A resubmitted pipeline runs the step only when
+  some raw file has no entry whose label file was converted from that file as it is now,
+  and a run then converts every lost entry. A file with another converted entry is not
+  planned unless another file makes the step run, so run `mosaic convert-labels` again
+  for it.
 - A step that reads a behavior scoring's revisions (see Reading results with labels) can
   leave labels out, and does not become `partial`. The run-log gets a `labels_left_out`
   event for each entry that loses any, with the revision's key and number and three
-  counts: `unlinked_events` (an event whose individual or partner has no linked object in
-  the tracks variant), `self_partner_events` and `overlap_frames` (frames that
+  counts: `unlinked_events` (an event whose individual or partner has no linked object
+  in the tracks variant), `self_partner_events` and `overlap_frames` (frames that
   overlapping categories leave unlabeled). `mosaic status` prints a line for each, and
   the status tools of a run or request report `entries_labels_left_out` and list the
   first 20 in `labels_left_out`. A nonzero count means the step trained or scored on
   fewer labels than the scoring contains. Tell the user. In Python, `load_values` issues
   one `LabelsLeftOutWarning` (`mosaic.core.pipeline`) for each such entry. A run and
   `load_values` refuse a source whose events are all unlinked in the tracks variant, and
-  the message names `tracks_run_id`: name the variant the scoring was linked to. A run
-  alone refuses a source whose revisions hold no sequence of its entries, and the
-  message names the revision and the entries asked for: scope the run to entries the
-  scoring scored. `load_values` reads every frame of such a source as unlabeled.
-- A merge that drops rows or leaves entries out of a run does not mark it `partial`.
-  The run-log gets a `rows_unmatched` event for each entry and input position with
-  dropped rows. It gets one `entries_unmatched` event when the run's scope names entries
-  that an input lacks. `mosaic status`, `mosaic run` and the status tools report
+  the message names `tracks_run_id`: name the variant the scoring was linked to. When it
+  says that the linked variant has no tracks here, the scoring needs a new revision that
+  links the current id, saved in the app that wrote the scoring or with
+  `write_scoring_revision` (`mosaic.core.annotations.projection`), which takes the
+  events of every sequence of the scoring. A run alone refuses a source whose revisions
+  hold no sequence of its entries, and the message names the revision and the entries
+  asked for: scope the run to entries the scoring scored. `load_values` reads every
+  frame of such a source as unlabeled.
+- A merge that drops rows or leaves entries out of a run does not mark it `partial`. The
+  run-log gets a `rows_unmatched` event for each entry and input position with dropped
+  rows. It gets one `entries_unmatched` event when the run's scope names entries that an
+  input lacks, or when entries whose tracks are of unknown camera are left out, with or
+  without a scope. `mosaic status`, `mosaic run` and the status tools report
   `entries_rows_unmatched` (entries with dropped rows) and `entries_unmatched` (entries
-  left out). On an undeclared step a nonzero count means the output has fewer rows or
-  entries than the inputs. Tell the user, and declare `join` where every row of input 0
-  must stay. A step with `join` keeps every row of input 0. There
-  `entries_rows_unmatched` counts the entries where `extra: "drop"` dropped later-input
-  rows that matched none. Input 0 loses nothing.
+  left out), for a `mosaic run --kind` op too. On an undeclared step a nonzero count
+  means the output has fewer rows or entries than the inputs. Tell the user, and declare
+  `join` where every row of input 0 must stay. A step with `join` keeps every row of
+  input 0. There `entries_rows_unmatched` counts the entries where `extra: "drop"`
+  dropped later-input rows that matched none. Input 0 loses nothing.
 - Velocity, speed and heading angle come from features. The `mosaic_v1` schema refuses
   them in a tracks table. Run `speed-angvel`, or `heading` with its method chosen.
   `speed-angvel` writes `angvel` only over a table with an `ANGLE` column. Without one,
@@ -1377,6 +1384,34 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
   when no single camera is known for its coordinates, and the message says what to
   change. `preprocess` and `extract-frames` write every camera
   (https://ecodylicscience.github.io/mosaic/concepts/tracks/#several-cameras).
+- Tracks from before the `camera` setting name no camera on such an entry. A read that
+  names no variant leaves them out and says so: a run in `entries_unmatched`, a plan in
+  a caution, `list_sequences` in `tracks_note`, `mosaic pipeline run`, `submit` and
+  `score` and the tool `submit_pipeline` in `unknown_camera`, `mosaic pipeline verify`,
+  `input-size` and `settle` on standard error. A verified step's reason names the
+  entries that it did not compare. `mosaic pipeline status` does not show them later.
+  `mosaic describe --json` and `describe_dataset` list them in `cameras_unknown`. Tracks
+  that `resample-tracks`, `assign-arenas` or `assign-identities` made from such tracks
+  are left out when the entry has no other variant to read; beside one, such as the
+  moved one, the read refuses: name the variant. Reconcile does not move them: run the
+  op again over the moved or tracked-again variant (`source_tracks_run_id`). Tell the
+  user when you see the report. The remedy is `mosaic reconcile --apply`, before any
+  feature. Propose it with its dry run first, and run no `mosaic reindex` or `mosaic
+  sweep-tracking` before it: they can remove the records that tell the camera, and a
+  variant can then move to the wrong camera or has to be tracked again. The dry run
+  names on standard error each scoring whose revisions link a variant that moves. Before
+  the apply, a new revision of that scoring has to link the new id beside the old one,
+  or its labels map to no tracks. The app that wrote the scoring saves it, or
+  `write_scoring_revision` with the events of every sequence, as the page below shows. A
+  variant that it reports as `identity_shift_recompute` to track again is tracked once
+  per camera with `--set camera=<serial>` (`"camera"` in the `--params` of an `infer-*`
+  op), `--entries` naming the entries of several cameras, and its old settings. Name the
+  variant that a feature then reads with `--tracks-run-id`. Update the ids of moved
+  variants in scripts, `source_tracks_run_id`, the `tracks_run_id` of `convert-labels`,
+  `bind` and `pins` from the `--json` report, and read its `errors`: the command exits 0
+  with them, and running it again finishes the pass. In Python, call
+  `mosaic.tracking.register_ops()` before `ds.reconcile`. Details:
+  https://ecodylicscience.github.io/mosaic/guides/pipelines/keep-organized/#tracks-of-several-cameras-that-name-none.
 - TRex detects with YOLO unless `detect_type` says otherwise, and refuses that without
   a `detect_model`, a `train-pose` or `train-points` run id or weights path. State
   `detect_type=background_subtraction` when the user has no detection model. Unset,
@@ -1650,10 +1685,13 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
   asked for every entry, and reads `partial` once the dataset gains a sequence.
 - On a dataset with several cameras, the inventory also lists `untracked_cameras`, the
   cameras that no tracker or inference op has tracked, and `cameras_unknown`, the
-  entries with such tracks that record no camera. `mosaic inventory --json` lists both
-  whole. `get_inventory` gives their totals (`untracked_cameras_total`,
-  `cameras_unknown_total`) and names 20 of each in a listing, none under `ref`. Narrow
-  by `entries` to see the others.
+  entries with such tracks that record no camera. One of these is `resolved` once every
+  camera has tracks of the same op at the same or a later version with every setting
+  that the old tracks record equal, `source_tracks_run_id` aside. A default
+  `infer-points` 0.5 run does not resolve 0.4: add `"dor": 0.3`. `mosaic inventory
+  --json` lists both whole. `get_inventory` gives their totals
+  (`untracked_cameras_total`, `cameras_unknown_total`) and names 20 of each in a
+  listing, none under `ref`. Narrow by `entries` to see the others.
 - Conversion is a recipe step: `convert-tracks` and `convert-labels` with
   `source_format`. Scan the sources first. A feature reads the converted tracks through
   `"tracks": {"step": <id>}` and the converted labels through
@@ -2249,7 +2287,8 @@ project directory, or `mosaic agent install --desktop` for Claude Desktop
   (https://github.com/EcodylicScience/mosaic/blob/main/CHANGELOG.md) after an update,
   and run `mosaic reconcile` if it says an identifier moved. It removes no run directory
   and has no `--force`: a run it reports and leaves stays on disk, and every later pass
-  reports it again until you remove it or recompute it.
+  reports it again until you remove it or recompute it. On a dataset with several
+  cameras, run it after the upgrade that adds the `camera` setting, before any feature.
 - **Two ffmpeg builds** in one environment crash a process at a different point each
   run (`Trace/BPT trap: 5`). On macOS every import also warns that `AVFFrameReceiver`
   is implemented twice, with or without a crash. Either symptom means the environment

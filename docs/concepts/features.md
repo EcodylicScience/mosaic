@@ -246,14 +246,16 @@ cover, and the run still ends `finished`. The run-log records each loss. A decla
 
 - `rows_unmatched` is one event for each entry and input position that dropped rows. It
   gives the counts and up to five key values of each side.
-- `entries_unmatched` is one event for a run with a scope (entries, groups or sequences)
-  when the inputs' intersection leaves out entries the scope names. It gives their count
-  and up to five of them with the inputs that lack each. A run without a scope reports
-  none.
+- `entries_unmatched` is one event for a run that leaves entries out. It counts the
+  entries that the scope of the run (entries, groups or sequences) names and an input
+  lacks, and lists up to five of them with the inputs that lack each. It also counts the
+  entries whose [tracks are of unknown camera](tracks.md#tracks-of-unknown-camera), in a
+  run without a scope too, and then says why in `message`.
 
 `mosaic status` and `mosaic run` print `entries_rows_unmatched`, the number of entries
-with a `rows_unmatched` event, and `entries_unmatched`, the count of the other event. A
-step that must keep every row declares `join`.
+with a `rows_unmatched` event, and `entries_unmatched`, the count of the other event.
+Every `mosaic run --kind` prints both, for an op too. A step that must keep every row
+declares `join`.
 
 ## Arenas
 

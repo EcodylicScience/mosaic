@@ -73,7 +73,7 @@ inventory_wire(ds, found, status_not=["complete"], limit=20)
 | --- | --- |
 | `mosaic reindex` | Files were deleted underneath the index; drops rows whose files are gone |
 | `mosaic reprobe-media` | Media metadata is wrong or missing; re-probes in place |
-| `mosaic reconcile` | The identity scheme moved in a mosaic upgrade; re-addresses artifacts |
+| `mosaic reconcile` | A mosaic upgrade moved identifiers, or [tracks name no camera](#tracks-of-several-cameras-that-name-none); re-addresses artifacts |
 | `mosaic sweep-tracking` | Reclaim tracker working directories that are finished and past their window |
 | `mosaic prune-media` | Delete transcode derivatives and store exports no forward link reaches |
 | `mosaic prune-exports` | Delete the current store exports, as for a finished project |
@@ -223,15 +223,180 @@ Add `--stop-on-error` to stop at the first error a pass would otherwise list and
 from, such as a target directory that already exists. The pass then changes nothing
 after it and names what it had already applied. A dry run still lists every error.
 
-A pass cut off while moving a run, by a killed process or a full disk, records the
-move first. Run `--apply` again and it finishes the move, reports it as relocated and
-leaves the run where its new identifier says.
+A pass records each move before it makes it. When a pass was cut off, by a killed
+process or a full disk, or could not move or write a run, run `--apply` again. It
+finishes the move, reports it as relocated and leaves the run where its new identifier
+says. A run that could not be moved or written is listed as an error, and the command
+still exits 0 without `--stop-on-error`. Read `errors` in the `--json` report from a
+script. Until a move is finished, `mosaic reindex` leaves its index as it is.
 
 One thing it cannot repair: a pipeline request still in flight. `Request.entries`
 became `Request.scope`, request models forbid unknown fields, and there is no
 migration, so a `.mosaic/pipelines/requests/*.json` written before the upgrade fails
 to load. A submission whose steps have finished keeps its results, which are
 addressed by `run_id`. Resubmit one that is still running.
+
+### Tracks of several cameras that name none
+
+A tracker or an `infer-*` op names the camera that it reads of an entry of [several
+cameras](../../concepts/tracks.md#several-cameras). Earlier releases read one camera of
+such an entry and recorded none. On those entries, a read that names no tracks variant
+leaves such tracks out. After you upgrade a dataset with several cameras, reconcile it
+before you run a feature.
+
+Do not run `mosaic reindex` or `mosaic sweep-tracking` before that. They can remove the
+records that tell which camera a variant read, and they warn when they do. Without the
+records a variant can move to the id of the wrong camera, or has to be tracked again.
+`mosaic reconcile --apply` keeps those records for each variant that it cannot decide.
+
+Start with the dry run, which changes nothing:
+
+```bash
+mosaic reconcile -m dataset.yaml
+```
+
+**Scoring revisions.** A [scoring revision](../analysis/classifier-scoring-revisions.md)
+links its individuals to the tracked objects of a tracks variant by the variant's id.
+Reconcile does not change a revision. Once the variant has moved, a revision that links
+only the old id labels no tracks. The dry run names on standard error each scoring of
+this dataset, and of the datasets it links, whose revisions link a variant that moves,
+with the old and the new id. It does not name those of a [dataset that links this
+one](#datasets-that-link-a-reconciled-one). When the dry run names one, save a new
+revision of that scoring before you apply. It links the same objects under the new id
+beside the old one. Save it in the app that wrote the scoring, or with
+`write_scoring_revision`, which takes the events of every sequence of the scoring:
+
+```python
+from dataclasses import replace
+
+from mosaic.core.annotations.behavior_events import read_behavior_events
+from mosaic.core.annotations.projection import write_scoring_revision
+
+scoring, old, new = "7", "<old id>", "<new id>"
+latest = ds.get_root("labels_raw") / "behavior" / scoring / "rev3"
+
+
+def link_new(individual):
+    links = dict(individual.links)
+    if old in links:
+        links[new] = links[old]
+    return replace(individual, links=links)
+
+
+events = read_behavior_events(latest / "events.mosaic.json")
+sequences = tuple(
+    replace(sequence, individuals=tuple(map(link_new, sequence.individuals)))
+    for sequence in events.sequences
+)
+write_scoring_revision(
+    ds,
+    scoring_key=scoring,
+    events=replace(events, sequences=sequences),
+    csv=(latest / "events.csv").read_bytes(),
+    origin={"note": f"links {new} beside {old}"},
+)
+```
+
+`ds` is the loaded dataset. For a revision of a linked dataset, take `latest` from that
+dataset's `labels_raw`. Start from the latest revision, here `rev3`. When several
+variants move, add all their new ids in one revision. A step that names a `revision`
+number then has to name the new one.
+
+Then apply:
+
+```bash
+mosaic reconcile -m dataset.yaml --apply
+```
+
+In Python, call `mosaic.tracking.register_ops()` before `Dataset.reconcile`. Without it
+each of these variants is listed as an error and none moves.
+
+**What moves.** A variant moves to the id of a run that names its camera when each of
+its entries has several cameras and recorded evidence confirms that all were read from
+the same one. Its folder under `_tracking/`, its run rows and the feature runs over it
+move with it, and nothing is computed again. The `--json` report lists each old and new
+id.
+
+**What to track again.** Any other variant is reported as `identity_shift_recompute`
+with the reason. It keeps its id, and the features over it stay current. A variant also
+stays when a run that names its camera already exists. Tracks of `infer-pose` and
+`infer-points` 0.1 and 0.2 and of `infer-localizer` 0.1 never move, because those
+versions left no record of the camera. Track the entries of several cameras again, once
+for each camera, with `--set camera=<name>` on `mosaic track` or `"camera"` in the
+`--params` of `mosaic run`. Scope each run with `--entries` to the entries of several
+cameras, which keeps it from tracking the other entries again. When the tracker reads a
+`preprocess` variant that reads `partial`, run its recipe again first, which adds the
+missing cameras. Each of these entries then has one variant per camera. Name the one
+that a feature reads with `--tracks-run-id`. The old variant then reads `ok` once [every
+camera is tracked with the same
+settings](../../concepts/tracks.md#tracks-of-unknown-camera).
+
+**Which feature runs to compute again.** Reconcile reports a feature run on every pass,
+until you remove it, when the run cannot follow the tracks that moved:
+
+- It read some tracks of this dataset and some through a link.
+- It names another camera than the one that the tracks were read from.
+- None of the tracks that it read has a row any more, for example after a link was
+  removed.
+- Other tracks have the old id now, and nothing tells which of the two it read.
+
+Compute such a run again and remove the old one. In the last case the report also names
+a move record. Delete that file instead if the run was made after the move. That gives
+up relocating the other runs that wait for the same move.
+
+A run of several inputs from before summary keys were joined is also reported while the
+inputs of one of its entries cannot be read. Restore them and reconcile again, or remove
+the run and compute it again.
+
+While a linked dataset cannot be read, the runs that may have read it wait, and standard
+error names them. Bring the link back and reconcile again.
+
+**What to update by hand.** Reconcile does not rewrite these references. Each keeps the
+old id, which is unknown after the move:
+
+- `tracks_run_id` of a request, a script or a command, and a step that `bind` or `pins`
+  ties to a feature run that moved;
+- `source_tracks_run_id` of `assign-arenas`, `assign-identities`, `resample-tracks` and
+  `select-frames`, and the frame selections that `select-frames` recorded;
+- `tracks_run_id` of `convert-labels`;
+- the links of a scoring revision, which a new revision replaces.
+
+Labels that `convert-labels` placed on a moved variant keep their id and stay readable.
+Converting them again over the new id makes a second labels variant. Name the one to
+read with `labels_run_id`, or remove the old one.
+
+Tracks that `resample-tracks`, `assign-arenas` or `assign-identities` made from a moved
+variant keep their id and name no camera. Reconcile names them on standard error. Run
+the op again over the moved variant before you read, draw or crop them. The same holds
+for tracks made from a variant that you track again. Render again, with `overwrite`, an
+overlay that was made with an explicit `camera` over tracks that name none.
+
+Running the op again writes a new variant and leaves the old one in place. A read that
+names no variant refuses the entry while it has more than one variant, such as the
+moved one and the new one made from it, so name the new variant. You may remove the old
+variant to clean up, which does not end the refusal by itself:
+
+```python
+from mosaic.core.scope import Scope
+
+ds.drop_entries(
+    scope=Scope(entries=[("<group>", "<sequence>")]),
+    run_id="<old id>",
+    delete_files=True,
+)
+```
+
+- Without `run_id` it deletes every variant of the entry.
+- List every entry that the old variant holds.
+- It returns the number of rows dropped, so 0 means a wrong id.
+
+#### Datasets that link a reconciled one
+
+Reconcile names the scorings of the dataset it runs on and of those it links. In a
+dataset that links this one, save the new scoring revisions, update the ids and compute
+the feature runs again yourself. The `--json` report of the reconciled dataset lists
+each old and new id. Keep the report of the apply, since a later pass does not list the
+moves again.
 
 ## Describing the dataset
 
