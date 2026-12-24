@@ -11,7 +11,7 @@ from typing import Final
 import pandas as pd
 
 from mosaic.core.pose_columns import keypoint_suffixes
-from mosaic.core.spaces import TrackSpace, is_track_space
+from mosaic.core.spaces import TableSchema, TrackSpace, is_track_space
 from mosaic.entry_points import (
     NAMESPACED_NAME,
     InstalledOrigin,
@@ -259,23 +259,6 @@ def nearest_builtin_schema(schema_name: str) -> str | None:
             return current
         current = schema.extends
     return None
-
-
-@dataclass(frozen=True, slots=True)
-class TableSchema:
-    """The schema that one tracks table records.
-
-    Attributes:
-        name: The ``std_format`` cell, ``""`` for a row written before that column.
-        base: The ``std_format_base`` cell, the nearest built-in schema that the
-            schema builds on, ``""`` when none is recorded.
-        space: The ``std_format_space`` cell, ``""`` when none is recorded. Text,
-            so that a space which only a later release knows is copied.
-    """
-
-    name: str
-    base: str = ""
-    space: str = ""
 
 
 def schema_record(schema_name: str) -> TableSchema:

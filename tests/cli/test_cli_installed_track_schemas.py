@@ -264,4 +264,10 @@ def test_a_schema_module_that_raises_is_named(tmp_path: Path) -> None:
 def test_the_reference_pages_leave_installed_schemas_out(tmp_path: Path) -> None:
     script = str(REPO_ROOT / "scripts" / "gen_docs_reference.py")
 
-    _ = _ok(_installed(tmp_path / "plugin", [sys.executable, script, "--check"]))
+    # Every page read from a registry. The command page is read from the Typer
+    # app, whose spelling of an option follows the installed Typer.
+    pages = ("features", "help-cards", "index", "media-steps", "ops", "track-formats")
+    argv = [sys.executable, script, "--check"]
+    argv += [arg for page in pages for arg in ("--page", page)]
+
+    _ = _ok(_installed(tmp_path / "plugin", argv))

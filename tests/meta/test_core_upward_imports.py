@@ -53,7 +53,7 @@ ALLOWED: Final[frozenset[Site]] = frozenset(
         # ``LABEL_CONVERTERS`` fills only when the label library is imported.
         (
             "core/label_converter.py",
-            ("ensure_label_converters_registered",),
+            ("_import_built_in_converters",),
             "mosaic.behavior.label_library",
         ),
         # ``FEATURES`` and ``OPS`` fill only when the modules that populate them

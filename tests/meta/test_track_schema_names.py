@@ -7,11 +7,11 @@ An installed schema is named ``<namespace>__<name>``. A built-in contains no
 from __future__ import annotations
 
 import ast
-from pathlib import Path
 
 import pytest
 
 from mosaic.core.schema import builtin_track_schemas
+from tests.helpers import REPO_ROOT
 
 BUILT_IN_SCHEMAS = sorted(builtin_track_schemas())
 
@@ -21,7 +21,7 @@ def test_a_built_in_schema_name_has_no_double_underscore(name: str) -> None:
     assert "__" not in name
 
 
-SOURCE = Path(__file__).resolve().parents[2] / "src" / "mosaic"
+SOURCE = REPO_ROOT / "src" / "mosaic"
 
 READS_THE_REGISTRY = {"core/schema.py", "tracking/__init__.py"}
 """The registry's own module, and the re-export of it."""

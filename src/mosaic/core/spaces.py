@@ -1,14 +1,16 @@
 """The spaces a track table's spatial columns are measured in.
 
 This leaf imports only the standard library. A reader of a declared space, such
-as a definition's sidecar, avoids loading pandas.
+as a definition's sidecar, or of what a tracks row records of its schema, avoids
+loading pandas.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Final, Literal, TypeIs
 
-__all__ = ["TRACK_SPACES", "TrackSpace", "is_track_space"]
+__all__ = ["TRACK_SPACES", "TableSchema", "TrackSpace", "is_track_space"]
 
 type TrackSpace = Literal["image_px", "plane_cm", "world_m", "body_lengths"]
 """What a table's spatial columns are measured in, and against what.
@@ -45,3 +47,20 @@ TRACK_SPACES: Final[tuple[TrackSpace, ...]] = (
 def is_track_space(value: object) -> TypeIs[TrackSpace]:
     """Whether *value* is one of :data:`TRACK_SPACES`."""
     return isinstance(value, str) and value in TRACK_SPACES
+
+
+@dataclass(frozen=True, slots=True)
+class TableSchema:
+    """The schema that one tracks table records.
+
+    Attributes:
+        name: The ``std_format`` cell, ``""`` for a row written before that column.
+        base: The ``std_format_base`` cell, the nearest built-in schema that the
+            schema builds on, ``""`` when none is recorded.
+        space: The ``std_format_space`` cell, ``""`` when none is recorded. Text,
+            so that a space which only a later release knows is copied.
+    """
+
+    name: str
+    base: str = ""
+    space: str = ""

@@ -282,7 +282,8 @@ def _rewrite(
 ) -> None:
     """Rewrite the index at *path* with *header*, setting *cells* of *run_id*."""
     frame = pd.read_csv(path, dtype=str, keep_default_na=False)
-    assert set(frame.columns) <= {*header, "camera"}, sorted(frame.columns)
+    later = {"camera", "std_format_base", "std_format_space"}
+    assert set(frame.columns) <= {*header, *later}, sorted(frame.columns)
     for (group, sequence), values in cells.items():
         selected = (
             (frame["run_id"] == run_id)

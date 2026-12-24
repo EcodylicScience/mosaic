@@ -58,7 +58,12 @@ from mosaic.core.scope import Scope
 from mosaic.core.track_converter import EntryHints
 from mosaic.core.track_library.lmt import LmtSqliteConverter, LmtSqliteParams
 
-from tests.helpers import add_tracks_variant, default_lmt_recording, write_lmt_sqlite
+from tests.helpers import (
+    REPO_ROOT,
+    add_tracks_variant,
+    default_lmt_recording,
+    write_lmt_sqlite,
+)
 
 
 def _minimal_trex_v1_frame() -> pd.DataFrame:
@@ -784,7 +789,7 @@ def test_the_generated_reference_lists_built_in_schemas_only(held: str) -> None:
 
 def _reference_generator() -> ModuleType:
     """``scripts/gen_docs_reference.py`` as a module."""
-    path = Path(__file__).parents[3] / "scripts" / "gen_docs_reference.py"
+    path = REPO_ROOT / "scripts" / "gen_docs_reference.py"
     spec = importlib.util.spec_from_file_location("gen_docs_reference", path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)

@@ -18,8 +18,7 @@ from mosaic.core.pipeline.file_digest import file_digest
 from mosaic.core.pipeline.markers import ATOMIC_TEMP_SUFFIX
 from mosaic.core.pipeline.series_layout import SeriesLayout, SeriesMemberFiles
 from mosaic.core.pipeline.storage_names import text_digest
-from mosaic.core.schema import TableSchema
-from mosaic.core.spaces import TrackSpace
+from mosaic.core.spaces import TableSchema, TrackSpace
 
 # ``now_iso`` / ``new_execution_id`` now live in the dependency-light leaf
 # ``mosaic.runlog`` (so external readers can import them without the heavy pipeline).

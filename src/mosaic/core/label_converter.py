@@ -532,7 +532,7 @@ def register_label_converter[C: type[LabelConverter[Any]]](cls: C) -> C:
     carried = registers_from_schema_module(cls)
     if carried:
         # So that a built-in's pair is refused as it is from any other module.
-        _ = import_module("mosaic.behavior.label_library")
+        _import_built_in_converters()
     src_format = getattr(cls, "src_format", "")
     label_kind = getattr(cls, "label_kind", "")
     if not src_format or not label_kind:
@@ -551,6 +551,11 @@ def register_label_converter[C: type[LabelConverter[Any]]](cls: C) -> C:
     if carried and registered is None:
         carry_registration(LABEL_CONVERTERS, (src_format, label_kind))
     return cls
+
+
+def _import_built_in_converters() -> None:
+    """Import the module that registers the built-in label converters."""
+    _ = import_module("mosaic.behavior.label_library")
 
 
 def ensure_label_converters_registered() -> None:
@@ -580,7 +585,7 @@ def ensure_label_converters_registered() -> None:
     be a cycle. This is the same shape ``mosaic.core``'s own ``__getattr__``
     uses to reach the feature registry.
     """
-    _ = import_module("mosaic.behavior.label_library")
+    _import_built_in_converters()
     if not ensure_track_schemas_registered():
         # A schema's module is looking up a converter as it is imported.
         return
