@@ -124,6 +124,33 @@ def install_entry_points(
     return groups
 
 
+def write_distribution(
+    directory: Path,
+    entry_points_txt: str,
+    modules: Mapping[str, str],
+    *,
+    name: str = "x",
+) -> None:
+    """Write the metadata and modules of a distribution *name* of version 1.0.
+
+    Args:
+        directory: A directory that a child finds on ``PYTHONPATH``.
+        entry_points_txt: The content of the distribution's ``entry_points.txt``.
+        modules: The source of each module the entry points name, by module name.
+        name: The distribution's name.
+    """
+    dist_info = directory / f"{name}.dist-info"
+    dist_info.mkdir(exist_ok=True)
+    _ = (dist_info / "METADATA").write_text(
+        f"Metadata-Version: 2.1\nName: {name}\nVersion: 1.0\n", encoding="utf-8"
+    )
+    _ = (dist_info / "entry_points.txt").write_text(entry_points_txt, encoding="utf-8")
+    for module, source in modules.items():
+        _ = (directory / f"{module}.py").write_text(
+            textwrap.dedent(source), encoding="utf-8"
+        )
+
+
 def run_with_distribution(
     tmp_path: Path,
     entry_points_txt: str,
@@ -139,16 +166,7 @@ def run_with_distribution(
         modules: The source of each module the entry points name, by module name.
         argv: The command to run, its first item usually ``sys.executable``.
     """
-    dist_info = tmp_path / "x.dist-info"
-    dist_info.mkdir()
-    _ = (dist_info / "METADATA").write_text(
-        "Metadata-Version: 2.1\nName: x\nVersion: 1.0\n", encoding="utf-8"
-    )
-    _ = (dist_info / "entry_points.txt").write_text(entry_points_txt, encoding="utf-8")
-    for name, source in modules.items():
-        _ = (tmp_path / f"{name}.py").write_text(
-            textwrap.dedent(source), encoding="utf-8"
-        )
+    write_distribution(tmp_path, entry_points_txt, modules)
     inherited = os.environ.get("PYTHONPATH")
     path = os.pathsep.join([str(tmp_path), inherited] if inherited else [str(tmp_path)])
     return run_child(argv, env={**os.environ, "PYTHONPATH": path})

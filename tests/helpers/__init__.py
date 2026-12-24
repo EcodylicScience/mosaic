@@ -534,6 +534,7 @@ from tests.helpers.entry_points import (
     installed_track_converters,
     plugin_module,
     run_with_distribution,
+    write_distribution,
 )
 from tests.helpers.entry_writes import WriteOutput, wrapped_write
 from tests.helpers.environment import (
@@ -2255,6 +2256,7 @@ __all__ = [
     "installed_track_converters",
     "plugin_module",
     "run_with_distribution",
+    "write_distribution",
     "isolate_card_leases",
     "write_reader_params",
     "window_centers",
