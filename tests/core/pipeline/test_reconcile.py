@@ -22,6 +22,7 @@ import pandas as pd
 import pytest
 from pydantic import Field
 
+from mosaic.behavior.feature_library.individual_wavelet import IndividualWavelet
 from mosaic.behavior.feature_library.speed_angvel import SpeedAngvel
 from mosaic.core.annotations.tag_table import TagRead
 from mosaic.core.dataset import Dataset, TrackVariantRecord
@@ -453,6 +454,54 @@ def test_a_smoothed_run_of_the_current_rule_reconciles_ok(
 ) -> None:
     ds = scenario_dataset
     _ = run_feature(ds, SpeedAngvel(params={"smooth_window": 5}))
+
+    _only_finding(ds.reconcile(), "ok")
+
+
+_MORLET: dict[str, object] = {
+    "method": "motionmapper",
+    "omega0": 5.0,
+    "cols": ["feat_a"],
+}
+
+
+@pytest.mark.parametrize("scheme", ["6", FEATURE_IDENTITY_SCHEME])
+def test_a_run_of_the_earlier_morlet_kernel_is_recomputed_and_not_moved(
+    scenario_dataset: Dataset, monkeypatch: pytest.MonkeyPatch, scheme: str
+) -> None:
+    """A ``motionmapper`` run without a ``kernel`` term holds other values.
+
+    Such a run also carries the earlier feature version, which reconcile keeps.
+    """
+    ds = scenario_dataset
+    current = IndividualWavelet.Params.identity_dump
+
+    def without_kernel(self: IndividualWavelet.Params) -> dict[str, object]:
+        return {k: v for k, v in current(self).items() if k != "kernel"}
+
+    with monkeypatch.context() as earlier:
+        earlier.setattr(IndividualWavelet.Params, "identity_dump", without_kernel)
+        earlier.setattr(IndividualWavelet, "version", "0.2")
+        inputs = IndividualWavelet.Inputs(("tracks",))
+        old_run_id = run_feature(ds, IndividualWavelet(inputs, _MORLET)).run_id
+    assert old_run_id is not None
+    old_root = feature_run_root(ds, "individual-wavelet__from__tracks", old_run_id)
+    write_identity_scheme(old_root, scheme)
+
+    report = ds.reconcile(apply=True)
+
+    _only_finding(report, "identity_shift_recompute")
+    assert old_root.exists()
+
+
+@pytest.mark.parametrize("kernel", ["sampled", "fourier"])
+def test_a_morlet_run_of_either_kernel_reconciles_ok(
+    scenario_dataset: Dataset, kernel: str
+) -> None:
+    ds = scenario_dataset
+    inputs = IndividualWavelet.Inputs(("tracks",))
+    params = {**_MORLET, "kernel": kernel}
+    _ = run_feature(ds, IndividualWavelet(inputs, params))
 
     _only_finding(ds.reconcile(), "ok")
 

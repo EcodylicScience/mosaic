@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 import warnings
@@ -14,6 +15,7 @@ from mosaic.behavior.feature_library.wavelet import (
     CLAMPED_SHARE_THRESHOLD,
     MorletBand,
     WaveletEdge,
+    WaveletKernel,
     WaveletParams,
     log_power,
     morlet_band,
@@ -24,7 +26,7 @@ from mosaic.behavior.feature_library.wavelet import (
     wavelet_dtype,
     wavelet_spectra,
 )
-from tests.helpers import narrowed_params
+from tests.helpers import GOLDEN_DIR, narrowed_params
 
 
 def test_the_attributes_describe_the_band_the_wavelet_and_the_inputs() -> None:
@@ -89,12 +91,12 @@ def test_a_reflect_edge_is_named_after_omega0_in_the_motionmapper_attributes() -
 
 
 @pytest.mark.parametrize("params", [WaveletParams(), WaveletParams(method="pywt")])
-def test_the_pywt_method_dumps_without_method_omega0_and_edge(
+def test_the_pywt_method_dumps_without_method_omega0_edge_and_kernel(
     params: WaveletParams,
 ) -> None:
     dumped = params.identity_dump()
 
-    left_out = ("method", "omega0", "edge")
+    left_out = ("method", "omega0", "edge", "kernel")
     assert not set(left_out) & set(dumped)
     full = WaveletParams().model_dump()
     assert dumped == {k: v for k, v in full.items() if k not in left_out}
@@ -723,3 +725,168 @@ def test_only_the_motionmapper_method_names_its_kernel_in_the_identity() -> None
     assert WaveletParams(
         method="motionmapper", omega0=5.0, edge="reflect"
     ).identity_dump() == {**morlet, "edge": "reflect"}
+
+
+# The Fourier form of the Morlet transform.
+
+# Stored values of ``morlet_log_amplitude`` as mosaic computed it before commit
+# ``ee426680a`` sampled the kernel in time. They were written by loading
+# ``wavelet.py`` of that commit's parent from the history (``git show
+# ee426680a^:src/mosaic/behavior/feature_library/wavelet.py``), calling its
+# ``morlet_log_amplitude`` on ``_reference_signal`` of each case below with the
+# band ``REFERENCE_BAND``, ``REFERENCE_FPS`` and a floor of ``REFERENCE_FLOOR``,
+# and keeping every ``REFERENCE_STRIDE``th row, with NaN as null. They are
+# compared at 1e-9 in the natural log of the amplitude.
+REFERENCE = GOLDEN_DIR / "morlet_fourier_reference.json"
+REFERENCE_FPS = 10.0
+REFERENCE_BAND = (1.0, 4.0, 3, OMEGA0)  # up to 0.8 of the Nyquist frequency
+REFERENCE_FLOOR = -50.0
+REFERENCE_STRIDE = 5
+# Eight scales of the lowest frequency are 65 samples, so 40 and 41 are shorter.
+REFERENCE_LENGTHS = (40, 41, 150, 151)
+REFERENCE_CASES: list[tuple[int, WaveletEdge, bool]] = [
+    (n_time, edge, missing)
+    for n_time in REFERENCE_LENGTHS
+    for edge in EDGES
+    for missing in (False, True)
+]
+
+
+def _reference_id(n_time: int, edge: WaveletEdge, missing: bool) -> str:
+    return f"{n_time}-{edge}-{'missing' if missing else 'whole'}"
+
+
+def _reference_signal(n_time: int, missing: bool) -> np.ndarray:
+    """A slow drift, two sines and a fast one, with one sample blank if *missing*."""
+    t = np.arange(n_time, dtype=np.float64)
+    signal = (
+        np.sin(0.9 * t) + 0.5 * np.sin(2.3 * t + 1.0) + 0.3 * np.sin(2.9 * t) + 0.01 * t
+    )
+    if missing:
+        signal[n_time - 3] = np.nan
+    return signal[:, None]
+
+
+def _fourier(
+    signal: np.ndarray, band: MorletBand, fps: float, edge: WaveletEdge = "zero"
+) -> np.ndarray:
+    return morlet_log_amplitude(
+        signal, band, fps, REFERENCE_FLOOR, edge=edge, kernel="fourier"
+    )
+
+
+@pytest.mark.parametrize(
+    ("n_time", "edge", "missing"),
+    REFERENCE_CASES,
+    ids=[_reference_id(*case) for case in REFERENCE_CASES],
+)
+def test_the_fourier_kernel_gives_the_values_of_the_earlier_transform(
+    n_time: int, edge: WaveletEdge, missing: bool
+) -> None:
+    stored = json.loads(REFERENCE.read_text())[_reference_id(n_time, edge, missing)]
+    expected = np.array(stored, dtype=np.float64)
+
+    out = _fourier(
+        _reference_signal(n_time, missing),
+        morlet_band(*REFERENCE_BAND),
+        REFERENCE_FPS,
+        edge,
+    )
+
+    np.testing.assert_allclose(
+        out[::REFERENCE_STRIDE], expected, atol=1e-9, rtol=0, equal_nan=True
+    )
+
+
+def test_the_sampled_kernel_is_the_default_and_differs_near_the_nyquist_band() -> None:
+    band = morlet_band(*REFERENCE_BAND)
+    signal = _reference_signal(151, False)
+
+    default = morlet_log_amplitude(signal, band, REFERENCE_FPS, REFERENCE_FLOOR)
+    sampled = morlet_log_amplitude(
+        signal, band, REFERENCE_FPS, REFERENCE_FLOOR, kernel="sampled"
+    )
+
+    np.testing.assert_array_equal(default, sampled)
+    assert float(np.max(np.abs(_fourier(signal, band, REFERENCE_FPS) - sampled))) > 0.1
+
+
+def test_the_fourier_kernel_reads_beyond_the_blank_rows_of_a_missing_value() -> None:
+    """The 0 read for a NaN reaches rows outside the reach that is blanked."""
+    band = morlet_band(3.0, 4.0, 2, OMEGA0)
+    signal = 100.0 + np.random.default_rng(3).standard_normal((600, 1))
+    holed = signal.copy()
+    holed[300] = np.nan
+    zeroed = signal.copy()
+    zeroed[300] = 0.0
+
+    out = _fourier(holed, band, REFERENCE_FPS)
+
+    reference = _fourier(zeroed, band, REFERENCE_FPS)
+    finite = np.isfinite(out)
+    np.testing.assert_array_equal(out[finite], reference[finite])
+    reach = math.ceil(8 * band.scales[-1] * REFERENCE_FPS)
+    far = np.abs(np.arange(600) - 300) > reach
+    moved = np.abs(out[:, -1] - _fourier(signal, band, REFERENCE_FPS)[:, -1])
+    assert float(np.max(moved[far])) > 0.01
+
+
+def test_the_kernel_enters_the_identity_as_its_value_under_motionmapper_only() -> None:
+    plain = WaveletParams(method="motionmapper", omega0=5.0)
+    fourier = WaveletParams(method="motionmapper", omega0=5.0, kernel="fourier")
+
+    assert plain.kernel == "sampled"
+    assert plain.identity_dump()["kernel"] == "sampled"
+    assert fourier.identity_dump() == {**plain.identity_dump(), "kernel": "fourier"}
+    assert "kernel" not in WaveletParams().identity_dump()
+    assert WaveletParams(**WaveletParams().model_dump()).kernel == "sampled"
+    assert WaveletParams(**fourier.model_dump()).kernel == "fourier"
+
+
+def test_the_fourier_kernel_under_pywt_is_refused_naming_the_method() -> None:
+    with pytest.raises(ValueError, match=r"kernel.*method: motionmapper"):
+        _ = WaveletParams(kernel="fourier")
+
+
+def test_an_unknown_kernel_is_refused() -> None:
+    with pytest.raises(ValidationError, match="kernel"):
+        _ = WaveletParams.model_validate(
+            {"method": "motionmapper", "omega0": 5.0, "kernel": "analytic"}
+        )
+
+
+def test_a_model_without_the_kernel_field_keeps_the_identity_of_the_sampled_one() -> (
+    None
+):
+    payload: dict[str, object] = {"method": "motionmapper", "omega0": 5.0}
+
+    identity = (
+        narrowed_params(WaveletParams, {"kernel"})
+        .model_validate(payload)
+        .identity_dump()
+    )
+
+    assert identity == WaveletParams.model_validate(payload).identity_dump()
+
+
+def test_the_attributes_name_the_kernel_only_when_it_is_fourier() -> None:
+    plain = WaveletParams(method="motionmapper", omega0=5.0)
+    fourier = plain.model_copy(update={"kernel": "fourier"})
+
+    assert "kernel" not in wavelet_attrs(plain, 30.0, ["PC0"])
+    assert wavelet_attrs(fourier, 30.0, ["PC0"])["kernel"] == "fourier"
+
+
+@pytest.mark.parametrize("kernel", ["sampled", "fourier"])
+def test_the_kernel_reaches_the_motionmapper_spectra(kernel: WaveletKernel) -> None:
+    signal = np.random.default_rng(11).standard_normal((300, 2))
+    params = WaveletParams(
+        method="motionmapper", omega0=5.0, f_min=1.0, f_max=4.0, kernel=kernel
+    )
+
+    np.testing.assert_array_equal(
+        wavelet_spectra(signal, params, 10.0),
+        morlet_log_amplitude(
+            signal, morlet_band(1.0, 4.0, 25, 5.0), 10.0, -3.0, kernel=kernel
+        ),
+    )

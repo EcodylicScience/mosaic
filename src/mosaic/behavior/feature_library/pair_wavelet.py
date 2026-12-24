@@ -101,13 +101,18 @@ class PairWavelet:
     ``omega0``, which that method requires and the other refuses: each column
     gives the natural log of its normalized amplitude, computed by convolving the
     padded series with the wavelet in the Fourier domain, clamped from below
-    at ``log_floor``, in float64. ``edge`` sets the padding: ``zero``, the
+    at ``log_floor``, in float64. ``kernel`` says how the wavelet is applied:
+    ``sampled``, the default, convolves with it in time, and ``fourier``
+    multiplies the spectrum of the whole padded series by its Fourier factor, to
+    match results made that way. ``edge`` sets the padding: ``zero``, the
     default, is the linear convolution of a finite series, and ``reflect``
     mirrors the series about its end samples. The rule changes only rows within 8
-    scales of an end. A NaN blanks the rows within 8 scales of it in
-    the columns it touches, and no others. A ``wavelet`` other than its default
-    is refused under ``motionmapper``, and so is an ``edge`` other than ``zero``
-    under ``pywt``.
+    scales of an end, except under ``fourier`` in a band near the Nyquist
+    frequency. A NaN blanks the rows within 8 scales of it in the columns it
+    touches, and no others. Under ``fourier``, rows outside those can still
+    depend on the missing value. A ``wavelet`` other than its default is refused
+    under ``motionmapper``, and so are an ``edge`` other than ``zero`` and a
+    ``kernel`` other than ``sampled`` under ``pywt``.
 
     Differences from Berman et al. (2014):
 
@@ -183,7 +188,8 @@ class PairWavelet:
         the scale is the frame rate over ``f_min`` times the central frequency.
         Under ``motionmapper`` the support is ``8 s fps`` samples at the scale of
         ``f_min``, ``s = (omega0 + sqrt(2 + omega0^2)) / (4 pi f_min)`` seconds,
-        and no row reads further. The frame rate is measured from the
+        and no row reads further under ``kernel: "sampled"``. Under
+        ``"fourier"`` a row near the Nyquist frequency reads the whole series. The frame rate is measured from the
         input's ``time`` column, and a table at 60 frames per second reads twice
         the samples of one at 30, so no params bound the reach.
         """

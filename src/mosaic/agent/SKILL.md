@@ -1247,7 +1247,10 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   computes MotionMapper's Morlet log amplitude for either wavelet feature, and a NaN, or
   in `individual-wavelet` a missing frame, then blanks about 32 s at 0.2 Hz and 1.3 s at
   5 Hz on each side. `edge: reflect` mirrors each series at its ends instead of
-  padding with zeros and changes only rows within that reach of an end
+  padding with zeros and changes only rows within that reach of an end. Set
+  `kernel: fourier` only to match results made with the Fourier form of the transform
+  (mosaic before 0.29.0); near half the frame rate its values read the whole series,
+  `edge` and a missing value reach farther, and `series: "recording"` refuses it
   (https://ecodylicscience.github.io/mosaic/guides/analysis/classifier-sequence-networks/).
 - Set `series: "recording"` on `arhmm` or `individual-wavelet` when the data is a
   divided recording (the sequences of a continuous group). A state or a coefficient then

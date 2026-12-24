@@ -30,6 +30,15 @@ amplitude is
 which gives a unit sinusoid at any band frequency one value. It runs in float64
 throughout, and its output is float64.
 
+``kernel`` chooses how the second transform applies the wavelet. ``sampled``, the
+default, is the convolution above. ``fourier`` multiplies the spectrum of the
+whole padded series by ``H(w)``, sampled on the FFT grid up to the Nyquist
+frequency. It is the form of mosaic before 0.29.0, kept to match results that
+were made with it. Far below the Nyquist frequency the two agree to rounding on a
+series longer than the longest reach. ``H`` has not fallen to zero at the Nyquist
+frequency for a band near it, the grid cuts it off with a step, and a coefficient
+of such a band then depends on the whole series and on its length.
+
 **Methods.** ``method`` chooses between them. ``pywt``, the default, is the
 transform above. ``motionmapper`` is the second transform. :func:`wavelet_spectra`,
 :func:`wavelet_dtype` and :func:`wavelet_attrs` are the one place the choice is
@@ -43,9 +52,10 @@ from __future__ import annotations
 
 import logging
 import math
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Annotated, Literal, Self, override
+from typing import Annotated, ClassVar, Literal, Self, override
 
 import numpy as np
 import numpy.typing as npt
@@ -63,6 +73,7 @@ __all__ = [
     "MorletBand",
     "WaveletBand",
     "WaveletEdge",
+    "WaveletKernel",
     "WaveletMethod",
     "WaveletParams",
     "half_support",
@@ -94,16 +105,31 @@ _N_FREQ_DESCRIPTION = (
 _METHOD_DESCRIPTION = (
     "The transform. pywt is the PyWavelets wavelet named by wavelet, with its "
     "float32 log power. motionmapper is the Morlet wavelet of Berman et al. "
-    "2014 with omega0, its normalized amplitude by FFT convolution padded as "
-    "edge says, and the float64 log amplitude."
+    "2014 with omega0, its normalized amplitude by FFT, applied as kernel says "
+    "to the series padded as edge says, and the float64 log amplitude."
 )
 
 _EDGE_DESCRIPTION = (
-    "How motionmapper pads each series at its two ends before the convolution. "
+    "How motionmapper pads each series at its two ends before the transform. "
     "zero pads with zeros, the linear convolution of a finite series (Berman et "
     "al. 2014, eq. C1). reflect mirrors the series about its end samples "
     "(numpy.pad mode reflect). The rule changes only rows within about eight "
-    "scales of an end. Applies under method motionmapper only."
+    "scales of an end, except under kernel fourier, where in a band near the "
+    "Nyquist frequency it changes rows farther in. Applies under method "
+    "motionmapper only."
+)
+
+_KERNEL_DESCRIPTION = (
+    "How motionmapper applies the Morlet wavelet. sampled convolves the series "
+    "with the wavelet sampled every 1 / fps seconds and cut at eight scales, so "
+    "a row reads the rows within eight scales of it. fourier multiplies the "
+    "spectrum of the whole padded series by the wavelet's Fourier factor. "
+    "Choose it only to match results that were made with it, as mosaic before "
+    "0.29.0 made them. Far below half the frame rate the two agree on a series "
+    "longer than eight scales of f_min. Near it, fourier gives other values, "
+    "which depend on the whole series and on its length, rows beyond those a "
+    "missing value blanks and, under overlap_frames, the loaded length "
+    "included. Applies under method motionmapper only."
 )
 
 _OMEGA0_DESCRIPTION = (
@@ -136,8 +162,10 @@ _COLS_DESCRIPTION = (
 
 type WaveletMethod = Literal["pywt", "motionmapper"]
 type WaveletEdge = Literal["zero", "reflect"]
+type WaveletKernel = Literal["sampled", "fourier"]
 type Float32Array = npt.NDArray[np.float32]
 type Float64Array = npt.NDArray[np.float64]
+type Complex128Array = npt.NDArray[np.complex128]
 
 
 class WaveletParams(Params):
@@ -187,6 +215,12 @@ class WaveletParams(Params):
     edge: Annotated[
         WaveletEdge, Declared(_EDGE_DESCRIPTION, descriptive_name="Edge padding method")
     ] = "zero"
+    kernel: Annotated[
+        WaveletKernel,
+        Declared(_KERNEL_DESCRIPTION, descriptive_name="Morlet wavelet form"),
+    ] = "sampled"
+
+    value_terms: ClassVar[tuple[str, ...]] = ("kernel",)
 
     @model_validator(mode="after")
     def _method_fits_its_params(self) -> Self:
@@ -208,6 +242,13 @@ class WaveletParams(Params):
             msg = "edge applies only with method: motionmapper"
             raise ValueError(msg)
         if (
+            has_fields(self, "method", "kernel")
+            and self.method == "pywt"
+            and self.kernel != "sampled"
+        ):
+            msg = "kernel applies only with method: motionmapper"
+            raise ValueError(msg)
+        if (
             has_fields(self, "method", "wavelet")
             and self.method == "motionmapper"
             and self.wavelet != _DEFAULT_WAVELET
@@ -224,16 +265,16 @@ class WaveletParams(Params):
         """The hashed params, less what leaves the result as it was.
 
         ``method`` is left out while it is ``pywt``, ``omega0`` while it is unset,
-        ``edge`` while it is ``zero``, and ``wavelet`` under ``motionmapper``,
-        which does not read it. A run that sets none of them keeps the identity
-        of a params set without them.
+        ``edge`` while it is ``zero``, ``wavelet`` under ``motionmapper``, which
+        does not read it, and ``kernel`` under ``pywt``, which does not read it.
+        A run that sets none of them keeps the identity of a params set without
+        them.
 
-        Under ``motionmapper`` the dump adds ``kernel``: the transform is the
-        Morlet kernel sampled in time and cut at eight scales, where it was the
-        Fourier factor sampled on the FFT grid, which a band near the Nyquist
-        frequency left reading the whole series. A ``motionmapper`` run reads
-        other values than before, so its identifier moves, and a ``pywt`` run
-        keeps its own.
+        Under ``motionmapper`` the dump holds ``kernel``, at its default too.
+        A run written while the transform had only the Fourier form, before the
+        sampled kernel, has no such term and holds other values than ``sampled``
+        computes. The term is in :attr:`value_terms`, so ``mosaic reconcile``
+        leaves such a run where it is.
         """
         dumped = super().identity_dump()
         if getattr(self, "method", "pywt") == "pywt":
@@ -244,7 +285,9 @@ class WaveletParams(Params):
             _ = dumped.pop("edge", None)
         if getattr(self, "method", "pywt") == "motionmapper":
             _ = dumped.pop("wavelet", None)
-            dumped["kernel"] = "sampled"
+            dumped["kernel"] = getattr(self, "kernel", "sampled")
+        else:
+            _ = dumped.pop("kernel", None)
         return dumped
 
 
@@ -332,7 +375,7 @@ def wavelet_attrs(
         The band, wavelet, frame rate and input columns, keyed by name. Under
         ``motionmapper`` the wavelet is ``"morlet"``, the scales are in seconds,
         and ``method`` and ``omega0`` follow the input columns, then ``edge``
-        unless it is ``zero``.
+        unless it is ``zero`` and ``kernel`` unless it is ``sampled``.
     """
     head: dict[str, object]
     tail: dict[str, object] = {}
@@ -346,6 +389,8 @@ def wavelet_attrs(
         tail = {"method": params.method, "omega0": band.omega0}
         if params.edge != "zero":
             tail["edge"] = params.edge
+        if params.kernel != "sampled":
+            tail["kernel"] = params.kernel
     else:
         pywt_band = _pywt_band_of(params, fps)
         head = {
@@ -386,7 +431,12 @@ def wavelet_spectra(
     """
     if params.method == "motionmapper":
         return morlet_log_amplitude(
-            signal, _morlet_band_of(params), fps, params.log_floor, params.edge
+            signal,
+            _morlet_band_of(params),
+            fps,
+            params.log_floor,
+            params.edge,
+            params.kernel,
         )
     return log_power(
         signal, _pywt_band_of(params, fps), params.wavelet, fps, params.log_floor
@@ -394,7 +444,7 @@ def wavelet_spectra(
 
 
 def half_support(params: WaveletParams, fps: float) -> int:
-    """Return the samples on each side of a row that its coefficients read.
+    """Return the samples on each side of a row that its wavelet support covers.
 
     A coefficient is blank where its wavelet support covers a missing frame, so
     this is the farthest a missing frame blanks a row, at the lowest frequency,
@@ -403,7 +453,9 @@ def half_support(params: WaveletParams, fps: float) -> int:
     ``f_min``, found on the transform itself. Under ``motionmapper`` it is
     ``ceil(8 * s * fps)``, where
     ``s = (omega0 + sqrt(2 + omega0**2)) / (4 * pi * f_min)`` seconds, the reach
-    of the blanking in :func:`morlet_log_amplitude`.
+    of the blanking in :func:`morlet_log_amplitude`. It is also the farthest
+    row a coefficient reads, except under ``kernel="fourier"``, whose
+    coefficients near the Nyquist frequency read the whole series.
 
     Args:
         params: The feature's wavelet params.
@@ -495,29 +547,46 @@ def morlet_log_amplitude(
     fps: float,
     log_floor: float,
     edge: WaveletEdge = "zero",
+    kernel: WaveletKernel = "sampled",
 ) -> Float64Array:
     """Return the clamped log amplitude of each column of *signal* at each frequency.
 
-    Per column, a NaN sample reads as 0. The series is padded by ``support``
-    samples at each end, the ``ceil(8 * s * fps)`` of the largest scale ``s``:
-    under ``edge="zero"`` with zeros, the linear convolution of a finite series
+    Per column, a NaN sample reads as 0. The Morlet wavelet of each scale ``s``
+    has the Fourier factor
+    ``H(w) = pi**-0.25 * sqrt(s) * exp(-(s * w + omega0) ** 2 / 2)``, applied as
+    *kernel* says.
+
+    Under ``kernel="sampled"`` the series is padded by ``support`` samples at
+    each end, the ``ceil(8 * s * fps)`` of the largest scale: under
+    ``edge="zero"`` with zeros, the linear convolution of a finite series
     (Berman et al. 2014, eq. C1), and under ``edge="reflect"`` with its mirror
-    about the end samples (``numpy.pad`` mode ``reflect``). It is convolved, by FFT
-    and without wrap, with the Morlet kernel of each scale
+    about the end samples (``numpy.pad`` mode ``reflect``). It is convolved, by
+    FFT and without wrap, with the Morlet kernel of each scale
 
         ``pi**-0.25 * exp(-i * omega0 * t / s) * exp(-t**2 / (2 * s**2)) / sqrt(2 * pi * s)``
 
     sampled at ``t = k / fps`` for ``|k| <= ceil(8 * s * fps)`` and scaled by
-    ``1 / fps``. The kernel is that of the Fourier factor
-    ``H(w) = pi**-0.25 * sqrt(s) * exp(-(s * w + omega0) ** 2 / 2)``, cut where its
-    envelope is below 1.3e-14 of its peak. A coefficient reads the samples within
+    ``1 / fps``. The kernel is that of ``H``, cut where its envelope is below
+    1.3e-14 of its peak. A coefficient reads the samples within
     ``ceil(8 * s * fps)`` of its row and no others, for every band up to the
     Nyquist frequency, and the padding differs from a longer series only within
-    that reach of an end. The amplitude is
+    that reach of an end.
+
+    Under ``kernel="fourier"`` an odd length gets one zero appended to reach an
+    even length ``M``, and ``M // 2`` samples go before and after, so the padded
+    length is ``2 * M``. Under ``edge="zero"`` those samples are zeros. Under
+    ``edge="reflect"`` they mirror the series about its end samples, and the
+    rest of the padded length stays zero. The spectrum of the padded series is
+    multiplied by ``H`` at ``w = 2 * pi * fftfreq`` in rad/s, and the samples of
+    the series are kept. Where ``H`` has not fallen to zero at the Nyquist
+    frequency, a coefficient depends on the whole series and on its length.
+
+    The amplitude is
     ``|q| * pi**-0.25 * exp((omega0 - sqrt(omega0**2 + 2)) ** 2 / 4) / sqrt(2 * s)``
     and the output its natural log, clamped from below at *log_floor*. An
     amplitude of exactly 0 gives *log_floor*. A row within
-    ``ceil(8 * s * fps)`` samples of a NaN of its column is NaN.
+    ``ceil(8 * s * fps)`` samples of a NaN of its column is NaN, under either
+    kernel.
 
     Args:
         signal: The series, one column each, shape ``(n_time, n_columns)``.
@@ -525,6 +594,7 @@ def morlet_log_amplitude(
         fps: The frame rate in frames per second.
         log_floor: The value the log amplitude is clamped to from below.
         edge: The padding rule at the two ends of each series.
+        kernel: How the wavelet is applied to the padded series.
 
     Returns:
         Float64 array of shape ``(n_time, n_columns * n_freq)``. The columns run
@@ -543,32 +613,23 @@ def morlet_log_amplitude(
     n_freq = len(band.scales)
     omega0 = band.omega0
     reaches = [math.ceil(8.0 * float(scale) * float(fps)) for scale in band.scales]
-    support = max(reaches)
     normalization = np.pi**-0.25 * np.exp(
         0.25 * (omega0 - np.sqrt(omega0**2 + 2.0)) ** 2
     )
-    kernels: list[npt.NDArray[np.complex128]] = []
-    for scale, reach in zip(band.scales, reaches):
-        seconds = np.arange(-reach, reach + 1) / float(fps)
-        kernels.append(
-            np.pi**-0.25
-            / np.sqrt(2.0 * np.pi * scale)
-            * np.exp(-1j * omega0 * seconds / scale)
-            * np.exp(-(seconds**2) / (2.0 * scale**2))
-            / float(fps)
-        )
+    coefficients_of = (
+        _fourier_coefficients(band, fps, n_time, edge)
+        if kernel == "fourier"
+        else _sampled_coefficients(band, fps, n_time, edge, reaches)
+    )
     out = np.empty((n_time, n_columns * n_freq), dtype=np.float64)
     for column in range(n_columns):
         missing = np.isnan(signal[:, column])
         series = np.where(missing, 0.0, signal[:, column])
-        padded = np.pad(
-            series, support, mode="reflect" if edge == "reflect" else "constant"
-        )
         nan_count = np.concatenate(([0], np.cumsum(missing)))
         rows = np.arange(n_time, dtype=np.intp)
-        for j, (scale, reach, kernel) in enumerate(zip(band.scales, reaches, kernels)):
-            valid = fftconvolve(padded, kernel, mode="valid")
-            coefficients = valid[support - reach : support - reach + n_time]
+        for j, (scale, reach, coefficients) in enumerate(
+            zip(band.scales, reaches, coefficients_of(series))
+        ):
             amplitude = np.abs(coefficients) * normalization / np.sqrt(2.0 * scale)
             with np.errstate(divide="ignore"):
                 log_amplitude = np.maximum(np.log(amplitude), log_floor)
@@ -580,6 +641,73 @@ def morlet_log_amplitude(
                 log_amplitude[near > 0] = np.nan
             out[:, column * n_freq + j] = log_amplitude
     return out
+
+
+def _sampled_coefficients(
+    band: MorletBand,
+    fps: float,
+    n_time: int,
+    edge: WaveletEdge,
+    reaches: list[int],
+) -> Callable[[Float64Array], Iterator[Complex128Array]]:
+    """Return the convolution of a series of *n_time* samples with each kernel.
+
+    The kernels are sampled once, and the returned function gives one complex
+    coefficient series per scale of *band*.
+    """
+    omega0 = band.omega0
+    support = max(reaches)
+    kernels: list[Complex128Array] = []
+    for scale, reach in zip(band.scales, reaches):
+        seconds = np.arange(-reach, reach + 1) / float(fps)
+        kernels.append(
+            np.pi**-0.25
+            / np.sqrt(2.0 * np.pi * scale)
+            * np.exp(-1j * omega0 * seconds / scale)
+            * np.exp(-(seconds**2) / (2.0 * scale**2))
+            / float(fps)
+        )
+
+    def coefficients(series: Float64Array) -> Iterator[Complex128Array]:
+        padded = np.pad(
+            series, support, mode="reflect" if edge == "reflect" else "constant"
+        )
+        for reach, kernel in zip(reaches, kernels):
+            valid = fftconvolve(padded, kernel, mode="valid")
+            central = valid[support - reach : support - reach + n_time]
+            yield np.asarray(central, dtype=np.complex128)
+
+    return coefficients
+
+
+def _fourier_coefficients(
+    band: MorletBand, fps: float, n_time: int, edge: WaveletEdge
+) -> Callable[[Float64Array], Iterator[Complex128Array]]:
+    """Return the product of a series' spectrum with each Fourier factor.
+
+    The padded length sets the FFT grid, and so the values near the Nyquist
+    frequency. The returned function gives one complex coefficient series per
+    scale of *band*, for a series of *n_time* samples.
+    """
+    even = n_time + n_time % 2
+    start = even // 2
+    angular = 2.0 * np.pi * np.fft.fftfreq(2 * even, d=1.0 / float(fps))
+
+    def coefficients(series: Float64Array) -> Iterator[Complex128Array]:
+        padded = np.zeros(2 * even, dtype=np.float64)
+        padded[start : start + n_time] = series
+        if edge == "reflect":
+            padded[: start + n_time + start] = np.pad(series, start, mode="reflect")
+        spectrum = np.fft.fft(padded)
+        for scale in band.scales:
+            response = (
+                np.pi**-0.25
+                * np.sqrt(scale)
+                * np.exp(-0.5 * (scale * angular + band.omega0) ** 2)
+            )
+            yield np.fft.ifft(spectrum * response)[start : start + n_time]
+
+    return coefficients
 
 
 def wavelet_columns(in_cols: list[str], n_freq: int) -> list[str]:

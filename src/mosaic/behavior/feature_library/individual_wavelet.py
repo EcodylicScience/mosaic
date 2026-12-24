@@ -8,11 +8,12 @@ numeric feature column. The transform is the one ``pair-wavelet`` runs, shared i
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Annotated, ClassVar, Literal, final, override
+from typing import Annotated, ClassVar, Literal, Self, final, override
 
 import numpy as np
 import numpy.typing as npt
 import pandas as pd
+from pydantic import model_validator
 
 from mosaic.core.pipeline.column_contract import (
     AnyOf,
@@ -25,7 +26,7 @@ from mosaic.core.pipeline.column_contract import (
     Requirement,
     kept,
 )
-from mosaic.core.params import Declared
+from mosaic.core.params import Declared, has_fields
 from mosaic.core.pipeline.series_context import require_frame
 from mosaic.core.pipeline.types import (
     COLUMNS as C,
@@ -72,7 +73,16 @@ _SERIES_DESCRIPTION = (
     "cut into entries. It reads the entries beside an entry up to the half "
     "support of the wavelet at f_min, and refuses a table without frame, a part "
     "whose frames restart across its entries or whose entries step "
-    "differently, and overlap_frames."
+    "differently, and overlap_frames. It also refuses kernel fourier, whose "
+    "values near half the frame rate depend on the whole series."
+)
+
+_FOURIER_UNDER_RECORDING = (
+    "kernel: fourier cannot be combined with series: recording. Under recording "
+    "an entry reads the entries beside it only up to eight scales of f_min, and "
+    "a fourier coefficient near half the frame rate depends on the whole series "
+    "and its length, so the values would not be those of the whole recording "
+    "part. Use series: entry, or kernel: sampled"
 )
 
 
@@ -111,14 +121,20 @@ class IndividualWavelet:
     ``omega0``, which that method requires and the other refuses: each column
     gives the natural log of its normalized amplitude, computed by convolving the
     padded series with the wavelet in the Fourier domain, clamped from below
-    at ``log_floor``, in float64. ``edge`` sets the padding: ``zero``, the
+    at ``log_floor``, in float64. ``kernel`` says how the wavelet is applied:
+    ``sampled``, the default, convolves with it in time, and ``fourier``
+    multiplies the spectrum of the whole padded series by its Fourier factor, to
+    match results made that way. ``edge`` sets the padding: ``zero``, the
     default, is the linear convolution of a finite series, and ``reflect``
     mirrors the series about its end samples. The rule changes only rows within 8
-    scales of an end. Under it a NaN, or a frame the table lacks,
+    scales of an end, except under ``fourier`` in a band near the Nyquist
+    frequency. Under ``motionmapper`` a NaN, or a frame the table lacks,
     blanks the rows within 8 scales of it in the columns it touches, and no
-    others, so each blank run is ``2 * ceil(8 * s * fps) + 1`` rows long. A
-    ``wavelet`` other than its default is refused under ``motionmapper``, and so
-    is an ``edge`` other than ``zero`` under ``pywt``.
+    others, so each blank run is ``2 * ceil(8 * s * fps) + 1`` rows long. Under
+    ``fourier``, rows outside a blank run can still depend on the missing value.
+    A ``wavelet`` other than its default is refused under ``motionmapper``, and
+    so are an ``edge`` other than ``zero`` and a ``kernel`` other than
+    ``sampled`` under ``pywt``.
 
     **Clamped columns.** When at least 99 % of the finite coefficients of an input
     column, across all its frequencies, sit at ``log_floor``, the feature logs one
@@ -149,7 +165,8 @@ class IndividualWavelet:
     scope included, and the rows of an entry are the same wherever the recording
     is cut. It refuses a table without ``frame``, a part whose frames restart
     across its entries or whose entries step differently, and ``overlap_frames``.
-    The default, ``"entry"``, is the behavior above.
+    It also refuses ``kernel: "fourier"``, whose coefficients are not bounded by
+    the half support. The default, ``"entry"``, is the behavior above.
 
     **Track spaces.** The transform reads the columns it is given as series and
     interprets no coordinate, so it computes in every track space. Over
@@ -205,6 +222,16 @@ class IndividualWavelet:
             Declared(_SERIES_DESCRIPTION, descriptive_name="Span of each series"),
         ] = "entry"
 
+        @model_validator(mode="after")
+        def _a_recording_series_has_a_bounded_reach(self) -> Self:
+            if (
+                has_fields(self, "series", "kernel")
+                and self.series == "recording"
+                and self.kernel == "fourier"
+            ):
+                raise ValueError(_FOURIER_UNDER_RECORDING)
+            return self
+
         @override
         def identity_dump(self) -> dict[str, object]:
             """The hashed params, with ``series`` left out while it is ``"entry"``.
@@ -231,9 +258,11 @@ class IndividualWavelet:
         the scale is the frame rate over ``f_min`` times the central frequency.
         Under ``motionmapper`` the support is ``8 s fps`` samples at the scale of
         ``f_min``, ``s = (omega0 + sqrt(2 + omega0^2)) / (4 pi f_min)`` seconds,
-        and no row reads further. The function
+        and no row reads further under ``kernel: "sampled"``. Under
+        ``"fourier"`` a row near the Nyquist frequency reads the whole series.
+        The function
         :func:`~mosaic.behavior.feature_library.wavelet.half_support` computes
-        the first two, and ``series_context`` returns it under ``series:
+        the first two supports, and ``series_context`` returns it under ``series:
         "recording"``. The frame rate is measured from the input's ``time``
         column, and a table at 60 frames per second reads twice the samples of
         one at 30, so no params bound the reach.

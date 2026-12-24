@@ -240,6 +240,16 @@ CASES: tuple[Case, ...] = (
         params={"method": "motionmapper", "omega0": 5.0},
     ),
     Case(
+        case_id="pair-wavelet/method-motionmapper-kernel-fourier",
+        feature="pair-wavelet",
+        params={"method": "motionmapper", "omega0": 5.0, "kernel": "fourier"},
+    ),
+    Case(
+        case_id="individual-wavelet/method-motionmapper-kernel-fourier",
+        feature="individual-wavelet",
+        params={"method": "motionmapper", "omega0": 5.0, "kernel": "fourier"},
+    ),
+    Case(
         case_id="individual-wavelet/series-recording",
         feature="individual-wavelet",
         params={"series": "recording"},
@@ -1530,7 +1540,9 @@ def test_the_motionmapper_run_id_moves_with_omega0_and_not_with_the_default_wave
     golden = read_string_golden(GOLDEN)[case.case_id]
     params = case.params or {}
 
-    explicit = _identifier(replace(case, params={**params, "wavelet": "cmor1.5-1.0"}))
+    explicit = _identifier(
+        replace(case, params={**params, "wavelet": "cmor1.5-1.0", "kernel": "sampled"})
+    )
     other = _identifier(replace(case, params={**params, "omega0": 6.0}))
 
     assert _identifier(case) == golden

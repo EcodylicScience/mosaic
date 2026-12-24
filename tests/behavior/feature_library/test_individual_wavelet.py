@@ -24,6 +24,7 @@ from mosaic.behavior.feature_library.pair_wavelet import PairWavelet
 from mosaic.behavior.feature_library.wavelet import (
     log_power,
     morlet_band,
+    morlet_log_amplitude,
     wavelet_band,
     wavelet_columns,
 )
@@ -1036,3 +1037,36 @@ def test_entry_output_is_what_the_transform_writes_on_disk(tmp_path: Path) -> No
             np.testing.assert_array_equal(
                 mine[column].to_numpy(), expected[column].to_numpy(), err_msg=column
             )
+
+
+def test_the_fourier_kernel_is_refused_under_recording_with_its_reason() -> None:
+    with pytest.raises(
+        ValueError, match=r"(?s)kernel: fourier.*series: recording.*whole series"
+    ):
+        _ = IndividualWavelet.Params(
+            method="motionmapper", omega0=5.0, series="recording", kernel="fourier"
+        )
+
+
+def test_the_fourier_kernel_transforms_each_individual_and_names_itself() -> None:
+    table = _tracks(names=("a",))
+    params: dict[str, object] = {
+        "method": "motionmapper",
+        "omega0": 5.0,
+        "kernel": "fourier",
+        **NARROW_BAND,
+    }
+
+    out = _feature(params).apply(table)
+
+    expected = morlet_log_amplitude(
+        _series(table, 0, ["a"]),
+        morlet_band(2.0, 10.0, 5, 5.0),
+        FPS,
+        -3.0,
+        kernel="fourier",
+    )
+    np.testing.assert_array_equal(
+        _individual(out, 0)[_w_columns(out)].to_numpy(), expected
+    )
+    assert out.attrs["kernel"] == "fourier"
