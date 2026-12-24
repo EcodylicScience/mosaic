@@ -37,7 +37,7 @@ import numpy as np
 import numpy.typing as npt
 import pandas as pd
 from scipy.ndimage import correlate1d
-from scipy.signal import savgol_coeffs
+from scipy.signal import savgol_coeffs, savgol_filter
 
 from mosaic.core.pipeline.types import COLUMNS as C
 from mosaic.core.pose_columns import (
@@ -68,6 +68,7 @@ __all__ = [
     "keypoint_positions",
     "row_norm",
     "savgol_derivatives",
+    "savgol_filter_finite_runs",
 ]
 
 type FloatArray = npt.NDArray[np.float64]
@@ -470,6 +471,49 @@ def _runs(mask: BoolArray) -> tuple[IntArray, IntArray]:
     padded = np.concatenate(([False], mask, [False]))
     edges = np.flatnonzero(padded[1:] != padded[:-1]).astype(np.int64)
     return edges[0::2], edges[1::2]
+
+
+def savgol_filter_finite_runs(
+    values: FloatArray,
+    window: int,
+    polyorder: int,
+    *,
+    shortest_window: int | None = None,
+) -> FloatArray:
+    """``savgol_filter`` applied to each run of consecutive finite *values* alone.
+
+    No window reaches across a missing value, so a missing value has no
+    influence on any other row. An array without one is filtered whole.
+
+    Args:
+        values: One series, in row order.
+        window: The window length, in rows.
+        polyorder: The order of the polynomial fitted in each window.
+        shortest_window: What a run shorter than *window* is filtered with. Unset,
+            such a run is left unsmoothed. Set, it takes the largest odd window
+            that fits it, and is left unsmoothed when that is below this many
+            rows.
+
+    Returns:
+        The filtered series. Every finite row of *values* is finite in it, and
+        every other row is NaN.
+    """
+    finite = np.isfinite(values)
+    out = np.where(finite, values, np.nan)
+    starts, ends = _runs(finite)
+    for start, end in zip(starts.tolist(), ends.tolist(), strict=True):
+        length = end - start
+        fitted = window
+        if length < window:
+            if shortest_window is None:
+                continue
+            fitted = length - (length + 1) % 2
+            if fitted < shortest_window:
+                continue
+        out[start:end] = savgol_filter(
+            values[start:end], window_length=fitted, polyorder=polyorder
+        )
+    return out
 
 
 def _cover(starts: IntArray, ends: IntArray, n: int) -> BoolArray:

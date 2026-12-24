@@ -47,9 +47,9 @@ def _speed(table: pd.DataFrame, window: int) -> pd.DataFrame:
 
 
 def _smoothed(speed: np.ndarray, window: int) -> np.ndarray:
-    """Savitzky-Golay of *speed* with its NaN rows filled by zero and masked after."""
-    result = savgol_filter(np.nan_to_num(speed), window, 1)
-    result[np.isnan(speed)] = np.nan
+    """Savitzky-Golay of *speed* from its second row, the first that has a value."""
+    result = speed.copy()
+    result[1:] = savgol_filter(speed[1:], window, 1)
     return result
 
 

@@ -6,7 +6,6 @@ from typing import Annotated, ClassVar, final, override
 import numpy as np
 import pandas as pd
 from pydantic import Field
-from scipy.signal import savgol_filter
 
 from mosaic.core.pipeline.feature_levels import RelatesLevel
 from mosaic.core.individuals import iter_individuals
@@ -29,6 +28,7 @@ from mosaic.core.pipeline.types import (
 from mosaic.core.params import Declared, Params
 from mosaic.core.timebase import step_seconds, warn_if_table_irregular
 
+from .derivatives import savgol_filter_finite_runs
 from .helpers import ensure_columns
 from .registry import register_feature
 
@@ -45,8 +45,10 @@ _STEP_SIZE_DESCRIPTION = (
 _SMOOTH_WINDOW_DESCRIPTION = (
     "The window Savitzky-Golay smoothing (polyorder 1) averages speed "
     "over to produce speed_smooth. Unset, speed_smooth is not emitted. "
-    "Smoothing raises when the window is 0 or 1. A series (an individual's "
-    "rows, cut by segment_col and max_step_s) with fewer rows than the "
+    "Smoothing raises when the window is 0 or 1. Each run of consecutive "
+    "rows that have a speed is smoothed alone within its series (an "
+    "individual's rows, cut by segment_col and max_step_s), so no window "
+    "reaches across a row without a speed. A run with fewer rows than the "
     "window is smoothed with the largest odd window that fits, and one with "
     "fewer than 3 rows keeps its unsmoothed speed. The window counts rows, "
     "not seconds, and the filter assumes evenly spaced rows: on a table "
@@ -172,7 +174,9 @@ class SpeedAngvel:
       - speed_step / angvel_step: same, but using a configurable step_size
         (omitted if step_size is None; angvel_step also needs ANGLE)
       - speed_smooth: Savitzky-Golay smoothed speed (polyorder=1), only present
-        when smooth_window is set in Params. The window counts rows, so on a
+        when smooth_window is set in Params. Each run of rows that have a
+        speed is smoothed alone, and a row without one has none here either.
+        The window counts rows, so on a
         table whose ``time`` steps are uneven it spans uneven seconds and the
         run warns, naming the largest step. ``step_size`` is a row lag and warns
         the same way.
@@ -291,10 +295,17 @@ class SpeedAngvel:
             """The hashed params, with the series fields left out while unset.
 
             A run that sets neither keeps the identity it had before they existed.
+
+            A run that sets ``smooth_window`` adds ``smooth_runs``: its filter
+            runs over each stretch of speeds alone, where a missing speed, such
+            as the one of a series' first row, counted as 0.
             """
-            return self.drop_at_default(
+            dumped = self.drop_at_default(
                 super().identity_dump(), ("segment_col", "max_step_s")
             )
+            if self.smooth_window is not None:
+                dumped["smooth_runs"] = "finite"
+            return dumped
 
     def __init__(
         self,
@@ -365,27 +376,22 @@ class SpeedAngvel:
         return pd.concat(out_parts, axis=0, ignore_index=True)
 
     @staticmethod
-    def _smooth_speed(speed: np.ndarray, window: int) -> np.ndarray:
-        """Apply Savitzky-Golay filter (polyorder=1) to speed, handling NaN/inf."""
-        rows = len(speed)
-        if window > rows:
-            window = rows - (rows + 1) % 2
-            if window < _MIN_SMOOTH_WINDOW:
-                return speed.copy()
-        bad = ~np.isfinite(speed)
-        filled = speed.copy()
-        filled[bad] = 0.0
-        smoothed = savgol_filter(filled, window_length=window, polyorder=1)
-        smoothed[bad] = np.nan
-        return smoothed
-
-    @classmethod
     def _smooth_each_series(
-        cls, speed: np.ndarray, starts: np.ndarray, window: int
+        speed: np.ndarray, starts: np.ndarray, window: int
     ) -> np.ndarray:
-        """Smooth *speed* within each series, so no window reads across a start."""
+        """Smooth *speed* (polyorder 1) within each series and each run of speeds.
+
+        No window reads across a series start or a row without a speed.
+        """
         pieces = np.split(speed, np.flatnonzero(starts)[1:])
-        return np.concatenate([cls._smooth_speed(piece, window) for piece in pieces])
+        return np.concatenate(
+            [
+                savgol_filter_finite_runs(
+                    piece, window, 1, shortest_window=_MIN_SMOOTH_WINDOW
+                )
+                for piece in pieces
+            ]
+        )
 
     def _compute_one_id(self, sub: pd.DataFrame, order_col: str) -> pd.DataFrame:
         """Measure one individual's rows, sorted by *order_col*."""

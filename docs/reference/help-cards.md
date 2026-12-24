@@ -298,7 +298,7 @@ Basis: a starting point to check, not a published recommendation.
 
 **How to check.** Plot speed and speed_smooth together for one animal, over a stretch where it rests and one where it moves fast. The jitter at rest should shrink and the fast movement should keep its height and timing. If the peak drops clearly, shorten the window.
 
-**Common mistake.** Reading speed_smooth beside missing positions. Where a row has no position, the missing speed enters the average as 0, so values within half a window of it usually come out too low. The same happens at the start of every track. If the gap is within one window of the end of a track, the last values can also come out too high. Fill short gaps before this step. Ignore speed_smooth within half a window of any remaining gap or track start, and in the whole last window of a track if a gap falls in it. Also, steps with a speed_col setting do not choose speed_smooth by themselves. Name it there if you want it.
+**Common mistake.** Reading every value of speed_smooth as an average over the same number of rows. Each run of rows that have a speed is smoothed alone, so a missing position splits the series. A run shorter than the window is averaged over fewer rows, and one of fewer than 3 rows keeps its unsmoothed speed. Within half a window of a gap, a track start or a track end, the value comes from a line fitted to the nearest full window, which follows a sharp change less closely. Fill short gaps before this step. Also, steps with a speed_col setting do not choose speed_smooth by themselves. Name it there if you want it.
 
 **Sources.** None.
 

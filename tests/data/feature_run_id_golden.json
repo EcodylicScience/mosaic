@@ -1,7 +1,7 @@
 {
   "approach-avoidance/default": "0.5-400e28a5cc",
   "archive/guppies/id-tag-columns": "0.1-53787a4e91",
-  "archive/guppies/speed-angvel-from-smooth": "0.3-302cdf779e",
+  "archive/guppies/speed-angvel-from-smooth": "0.3-683300133d",
   "archive/guppies/trajectory-smooth": "0.4-ba37d967f6",
   "arhmm/from-pair-wavelet/model-scope-a": "0.5-bda8325c6b",
   "arhmm/from-pair-wavelet/model-scope-ab": "0.5-bda8325c6b",
@@ -144,7 +144,7 @@
   "speed-angvel/overlap-0": "0.3-f112f20bfb",
   "speed-angvel/overlap-30": "0.3-6d3e255265",
   "speed-angvel/overlap-60": "0.3-66eab531d2",
-  "speed-angvel/params-smooth": "0.3-0b2000b0a3",
+  "speed-angvel/params-smooth": "0.3-afdcf976d6",
   "speed-angvel/scope-a": "0.3-f112f20bfb",
   "speed-angvel/scope-ab": "0.3-f112f20bfb",
   "speed-angvel/tracks-one-variant": "0.3-fd159a9841",

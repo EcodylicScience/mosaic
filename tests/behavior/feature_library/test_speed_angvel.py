@@ -315,6 +315,7 @@ def test_unset_segment_col_and_max_step_s_leave_the_identity_unchanged() -> None
     assert SpeedAngvel.Params(step_size=2, smooth_window=5).identity_dump() == {
         "step_size": 2,
         "smooth_window": 5,
+        "smooth_runs": "finite",
     }
 
 

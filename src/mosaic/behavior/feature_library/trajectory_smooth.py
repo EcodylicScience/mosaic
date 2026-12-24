@@ -8,7 +8,6 @@ import numpy as np
 import numpy.typing as npt
 import pandas as pd
 from pydantic import model_validator
-from scipy.signal import savgol_filter
 
 from mosaic.core.pipeline.feature_levels import RelatesLevel
 from mosaic.core.individuals import iter_individuals
@@ -33,6 +32,7 @@ from mosaic.core.params import Declared, Params
 from mosaic.core.pose_columns import pose_column_pairs
 from mosaic.core.timebase import step_seconds, warn_if_table_irregular
 
+from .derivatives import savgol_filter_finite_runs
 from .helpers import ensure_columns
 from .registry import register_feature
 
@@ -173,7 +173,8 @@ def _smooth_angle(
 
     The cosine and sine are each filtered (running median, then Savitzky-Golay)
     and the angle is read back with ``atan2``, so a heading that crosses the +-pi
-    seam is smoothed as the small turn it is. A non-finite angle stays missing.
+    seam is smoothed as the small turn it is. A non-finite angle stays missing,
+    and no Savitzky-Golay window reaches across it.
     """
     finite = np.isfinite(angle)
     cos, sin = np.cos(angle), np.sin(angle)
@@ -181,21 +182,11 @@ def _smooth_angle(
         cos = _median_with_nan(cos, median_window)
         sin = _median_with_nan(sin, median_window)
     if savgol_window is not None:
-        cos = _savgol_with_nan(cos, savgol_window, polyorder)
-        sin = _savgol_with_nan(sin, savgol_window, polyorder)
+        cos = savgol_filter_finite_runs(cos, savgol_window, polyorder)
+        sin = savgol_filter_finite_runs(sin, savgol_window, polyorder)
     out = np.arctan2(sin, cos)
     out[~finite] = np.nan
     return out
-
-
-def _savgol_with_nan(arr: np.ndarray, window: int, polyorder: int) -> np.ndarray:
-    """Apply Savitzky-Golay filter, handling NaN/inf values."""
-    bad = ~np.isfinite(arr)
-    filled = arr.copy()
-    filled[bad] = 0.0
-    smoothed = savgol_filter(filled, window_length=window, polyorder=polyorder)
-    smoothed[bad] = np.nan
-    return smoothed
 
 
 _SPEED_THRESHOLD_DESCRIPTION = (
@@ -231,8 +222,10 @@ _EXPAND_FRAMES_DESCRIPTION = (
 
 _SAVGOL_WINDOW_DESCRIPTION = (
     "Unset, no Savitzky-Golay smoothing is applied. Set, smooths centroid "
-    "and pose positions regardless of the interpolation settings, for an "
-    "id with at least this many rows. Must exceed savgol_polyorder. An "
+    "and pose positions regardless of the interpolation settings. Each run "
+    "of an id's consecutive rows that have a value is filtered alone, so no "
+    "window reaches across a missing value, and a run with fewer rows than "
+    "the window is left unsmoothed. Must exceed savgol_polyorder. An "
     "odd value keeps the filter window centered. Rows, not seconds, and "
     "the filter assumes evenly spaced rows: on a table with uneven time steps "
     "the window spans uneven time and the run warns. Run resample-tracks "
@@ -305,8 +298,10 @@ class TrajectorySmooth:
       4. Smoothing: with ``median_window``, a centered running median over
          the centroid, the pose keypoints, ``position_columns`` and
          ``angle_columns``; then savgol_filter on the same columns (always,
-         regardless of interpolation flags). An angle column is filled and
-         smoothed on its unit vector, so the +-pi seam is no jump.
+         regardless of interpolation flags), on each run of rows that have a
+         value alone. A run shorter than ``savgol_window`` is left unsmoothed.
+         An angle column is filled and smoothed on its unit vector, so the
+         +-pi seam is no jump.
 
     Output is the full track DataFrame with smoothed positions replacing
     originals, plus these columns:
@@ -468,11 +463,22 @@ class TrajectorySmooth:
 
             A run that sets none of ``angle_columns``, ``position_columns`` and
             ``median_window`` has the identity it had before they existed.
+
+            A run that sets ``savgol_window`` without both interpolations adds
+            ``savgol_runs``: its filter runs over each stretch of values alone,
+            where a missing value counted as 0. With both interpolations every
+            filtered column has a value on every row or on none, so such a run
+            reads what it read before and keeps its identifier.
             """
-            return self.drop_at_default(
+            dumped = self.drop_at_default(
                 super().identity_dump(),
                 ("angle_columns", "position_columns", "median_window"),
             )
+            if self.savgol_window is not None and not (
+                self.interpolate_centroid and self.interpolate_pose
+            ):
+                dumped["savgol_runs"] = "finite"
+            return dumped
 
     def __init__(
         self,
@@ -644,13 +650,8 @@ class TrajectorySmooth:
             if p.interpolate_pose:
                 values[bad] = np.nan
                 values = _fill_angle_on_axis(values, axis)
-            savgol = (
-                p.savgol_window
-                if p.savgol_window is not None and n >= p.savgol_window
-                else None
-            )
             sub[angle_col] = _smooth_angle(
-                values, p.median_window, savgol, p.savgol_polyorder
+                values, p.median_window, p.savgol_window, p.savgol_polyorder
             )
 
         # --- Step 5a: Running median ---
@@ -665,26 +666,17 @@ class TrajectorySmooth:
                     )
 
         # --- Step 5: Savgol smoothing ---
-        if p.savgol_window is not None and n >= p.savgol_window:
-            window = p.savgol_window
-            polyorder = p.savgol_polyorder
-
-            # Centroid
+        if p.savgol_window is not None:
+            # Pose always, regardless of interpolate_pose.
+            savgol_cols = [*pose_pairs]
             if x_col in sub.columns and y_col in sub.columns:
-                sub[x_col] = _savgol_with_nan(
-                    sub[x_col].to_numpy(dtype=float), window, polyorder
-                )
-                sub[y_col] = _savgol_with_nan(
-                    sub[y_col].to_numpy(dtype=float), window, polyorder
-                )
-
-            # Pose (always, regardless of interpolate_pose)
-            for px_col, py_col in pose_pairs:
-                sub[px_col] = _savgol_with_nan(
-                    sub[px_col].to_numpy(dtype=float), window, polyorder
-                )
-                sub[py_col] = _savgol_with_nan(
-                    sub[py_col].to_numpy(dtype=float), window, polyorder
-                )
+                savgol_cols.append((x_col, y_col))
+            for pair in savgol_cols:
+                for col in pair:
+                    sub[col] = savgol_filter_finite_runs(
+                        sub[col].to_numpy(dtype=float),
+                        p.savgol_window,
+                        p.savgol_polyorder,
+                    )
 
         return sub
