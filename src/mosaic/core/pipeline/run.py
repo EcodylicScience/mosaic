@@ -1799,6 +1799,7 @@ def compute_run_id(
     overlap_frames: int = 0,
     time_window: TimeWindow = TimeWindow(),
     join: InputJoin | None = None,
+    without_value_terms: bool = False,
 ) -> tuple[str, str]:
     """Compute the content-addressed ``(run_id, params_hash)`` for a run.
 
@@ -1876,6 +1877,10 @@ def compute_run_id(
     whether or not its author bumped ``version``. The name is not hashed, because
     the storage name holds it.
 
+    ``without_value_terms`` leaves the params' ``value_terms`` out of
+    ``_params``, which gives the identifier that a run had before the values
+    changed. Only ``mosaic reconcile`` asks for it.
+
     Raises:
         MissingScopeDeclaration: if *feature* declares no ``scope_dependent``.
     """
@@ -1896,8 +1901,15 @@ def compute_run_id(
             f"('media_raw',) if it reads video, () for a feature that only reads "
             f"the tables its inputs hand it, which is almost all of them."
         )
+    terms = identity_terms(feature.params, feature.inputs)
+    if without_value_terms:
+        terms["_params"] = {
+            key: value
+            for key, value in feature.params.identity_dump().items()
+            if key not in feature.params.value_terms
+        }
     hashable: dict[str, object] = {
-        **identity_terms(feature.params, feature.inputs),
+        **terms,
         "_frame_range": [frame_start, frame_end],
     }
     if feature.scope_dependent:

@@ -530,6 +530,15 @@ class Params(DeclaredModel):
             schema["x-mosaic-focus-parameters"] = focus
         return schema
 
+    value_terms: ClassVar[tuple[str, ...]] = ()
+    """The :meth:`identity_dump` keys that mark a change of the computed values.
+
+    A params set whose runs compute other values than they did adds such a key.
+    ``mosaic reconcile`` then tells a run written before the change by its
+    identifier, which the current params give once these keys are left out, and
+    does not move it to the new one.
+    """
+
     def identity_dump(self) -> dict[str, object]:
         """model_dump() minus HASH_EXCLUDE- and IDENTITY_TERM-marked fields --
         the run_id hash input.

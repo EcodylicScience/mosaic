@@ -22,6 +22,7 @@ import pandas as pd
 import pytest
 from pydantic import Field
 
+from mosaic.behavior.feature_library.speed_angvel import SpeedAngvel
 from mosaic.core.annotations.tag_table import TagRead
 from mosaic.core.dataset import Dataset, TrackVariantRecord
 from mosaic.core.pipeline import parquet_reader
@@ -418,6 +419,42 @@ def test_unexplained_digest_under_current_scheme_is_declined(
     report = ds.reconcile(apply=True)
     _only_finding(report, "unresolvable_pre_provenance")
     assert not true_root.exists()  # nothing moved
+
+
+def _zero_filled_identity(self: SpeedAngvel.Params) -> dict[str, object]:
+    """The identity a smoothed speed had while a missing speed counted as 0."""
+    dumped = Params.identity_dump(self)
+    return self.drop_at_default(dumped, ("segment_col", "max_step_s"))
+
+
+@pytest.mark.parametrize("scheme", ["6", FEATURE_IDENTITY_SCHEME])
+def test_a_run_of_an_earlier_smoothing_is_recomputed_and_not_moved(
+    scenario_dataset: Dataset, monkeypatch: pytest.MonkeyPatch, scheme: str
+) -> None:
+    """Its stored values differ from what its recipe computes now."""
+    ds = scenario_dataset
+    params: dict[str, object] = {"smooth_window": 5}
+    with monkeypatch.context() as earlier:
+        earlier.setattr(SpeedAngvel.Params, "identity_dump", _zero_filled_identity)
+        old_run_id = run_feature(ds, SpeedAngvel(params=params)).run_id
+    assert old_run_id is not None
+    old_root = feature_run_root(ds, "speed-angvel__from__tracks", old_run_id)
+    write_identity_scheme(old_root, scheme)
+
+    report = ds.reconcile(apply=True)
+
+    _only_finding(report, "identity_shift_recompute")
+    assert old_root.exists()
+    assert run_feature(ds, SpeedAngvel(params=params)).run_id != old_run_id
+
+
+def test_a_smoothed_run_of_the_current_rule_reconciles_ok(
+    scenario_dataset: Dataset,
+) -> None:
+    ds = scenario_dataset
+    _ = run_feature(ds, SpeedAngvel(params={"smooth_window": 5}))
+
+    _only_finding(ds.reconcile(), "ok")
 
 
 def test_missing_provenance_is_never_relocated(

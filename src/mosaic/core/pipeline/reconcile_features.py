@@ -20,7 +20,7 @@ import shutil
 import sys
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, TypeGuard
 
@@ -239,6 +239,20 @@ class _RunRead:
     # Set by ``_summary_marks``: why the marker of the run is not raised, when the
     # inputs of an unmarked entry cannot be read.
     unread: str = ""
+
+
+def _recorded_scope(read: _RunRead) -> ResolvedScope:
+    """The scope that a run recorded, its upstreams as they were."""
+    return ResolvedScope(
+        entries=set(read.entries),
+        frame_start=read.frame_start,
+        frame_end=read.frame_end,
+        tracks_variants=tuple(sorted(set(read.tracks_old))),
+        labels_variants=tuple(sorted(set(read.labels_old))),
+        labels_content=read.labels_content,
+        label_revisions=read.label_revisions,
+        compositions=read.compositions,
+    )
 
 
 def _run_ids(ds: "Dataset", storage_name: str) -> list[str]:
@@ -861,6 +875,15 @@ class FeatureReconciler:
                 "its tag term was digested over the tag values",
             )
 
+        # Read before the substitution below changes the rebuilt feature: the
+        # recorded identifier is the one of the recorded upstreams.
+        if self._predates_values(read, recorded_hash):
+            return (
+                "identity_shift_recompute",
+                read.run_id,
+                "computed before its values changed; recompute rather than move",
+            )
+
         # Substitute every upstream's new address (features, tracks, labels) into
         # this run's inputs before recomputing. Mutates the rebuilt feature in
         # place, the same idiom `resolve_references` uses.
@@ -871,15 +894,10 @@ class FeatureReconciler:
         labels_new = tuple(
             sorted({state.resolved("labels", v) for v in read.labels_old})
         )
-        scope = ResolvedScope(
-            entries=set(read.entries),
-            frame_start=read.frame_start,
-            frame_end=read.frame_end,
+        scope = replace(
+            _recorded_scope(read),
             tracks_variants=tracks_new,
             labels_variants=labels_new,
-            labels_content=read.labels_content,
-            label_revisions=read.label_revisions,
-            compositions=read.compositions,
         )
         read.scope = scope
         try:
@@ -959,6 +977,34 @@ class FeatureReconciler:
             f"identity machinery moved ({read.run_id} -> {new_run_id}); "
             f"recipe confirmed unchanged",
         )
+
+    def _predates_values(self, read: _RunRead, recorded_hash: str) -> bool:
+        """True when the run was written before its params' ``value_terms``.
+
+        The params of such a run give its recorded identifier with those terms
+        left out. Its stored values are not the ones the recipe computes now, so
+        no move may give it the identifier that names them, whatever else moved
+        it.
+        """
+        feature = read.feature
+        if feature is None:
+            return False
+        if not set(feature.params.value_terms) & set(feature.params.identity_dump()):
+            return False
+        try:
+            _, earlier = compute_run_id(
+                feature,
+                read.frame_start,
+                read.frame_end,
+                _recorded_scope(read),
+                overlap_frames=read.overlap_frames,
+                time_window=read.time_window,
+                join=read.join,
+                without_value_terms=True,
+            )
+        except Exception:  # noqa: BLE001 - a user feature's identity terms can raise anything; the recompute below reports it
+            return False
+        return earlier == recorded_hash
 
     def _upstream_moved(self, read: _RunRead, state: ReconcileState) -> bool:
         """True if any upstream this run reads was re-addressed this pass."""

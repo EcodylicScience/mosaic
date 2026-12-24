@@ -363,6 +363,7 @@ class TrajectorySmooth:
             "savgol_window",
             "interpolate_pose",
         )
+        value_terms: ClassVar[tuple[str, ...]] = ("savgol_runs",)
 
         speed_threshold: Annotated[
             float | None,

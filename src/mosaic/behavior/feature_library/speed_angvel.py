@@ -260,6 +260,7 @@ class SpeedAngvel:
 
     class Params(Params):
         focus_parameters: ClassVar[tuple[str, ...]] = ("smooth_window", "max_step_s")
+        value_terms: ClassVar[tuple[str, ...]] = ("smooth_runs",)
 
         step_size: Annotated[
             int | None,
