@@ -8,6 +8,39 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: a tracks table is read through a reference to it
+
+No run id, recipe hash, op version, feature version, entry name, index column or golden
+line moves.
+
+- Added: `mosaic.core.pipeline.StoredTable`, a reference to a parquet table, with
+  `exists`, `is_file`, `footer`, `column_names` and `opened`. Its `path` is the file.
+- Added: `row_tables`, `row_table` and `located_row_table` in
+  `mosaic.core.pipeline.tracks_index`, which give the reference of a tracks row, and
+  `ROW_TABLE_COLUMNS`, the columns that a row needs for it. `tracks_row_table` and
+  `located_tracks_table` do not change.
+
+### Breaking changes to the Python API
+
+Each of these takes or gives a `StoredTable` where it had a `Path`, and `table.path`
+gives the path.
+
+- Changed: the pairs of `mosaic.core.pipeline.FileSpecs`, and with them of
+  `ManifestEntry.file_specs`, `prev_file_specs` and `next_file_specs`.
+- Changed: `ValuesEntry.paths` in `mosaic.core.pipeline.values`.
+- Changed: in `mosaic.core.pipeline.loading`, `load_entry_data` with its `read_frame`,
+  `load_neighbor`, `load_parquet_dataframe`, whose first parameter is now `table`, and
+  `entry_summary_join`.
+- Changed: `ValueSelection.read_entry` with its `read_frame` in
+  `mosaic.core.pipeline.run`.
+- Changed: `ResolvedInput.path_map` and `path_map_all` in
+  `mosaic.core.pipeline.manifest`.
+- Changed: `SeriesMemberFiles.file_specs` in `mosaic.core.pipeline.series_layout`.
+- Changed: `NeighborLoad.file_specs` and `EntryLoad.file_specs` in
+  `mosaic.core.pipeline.entry_task`.
+- Changed: `ConversionFacts.tables` and `ConversionFacts.located_table` in
+  `mosaic.core.dataset`, which `Dataset.conversion_facts` returns.
+
 ## Unreleased: `mosaic agent install` writes a skill for consolidating an analysis
 
 No run id, recipe hash, op version, feature version, entry name, index column or golden

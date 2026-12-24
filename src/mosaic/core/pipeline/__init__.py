@@ -69,6 +69,7 @@ if TYPE_CHECKING:
         declared_tables_of_run as declared_tables_of_run,
         load_run_table as load_run_table,
     )
+    from .stored_table import StoredTable as StoredTable
     from .types import (
         DefinitionModel as DefinitionModel,
         Feature as Feature,
@@ -127,6 +128,7 @@ _MODULE_OF: Final[dict[str, str]] = {
     "declared_run_tables": ".run_tables",
     "declared_tables_of_run": ".run_tables",
     "load_run_table": ".run_tables",
+    "StoredTable": ".stored_table",
     "DefinitionModel": ".types",
     "Feature": ".types",
     "Inputs": ".types",
@@ -168,6 +170,7 @@ __all__ = [
     "RunRead",
     "RunSummary",
     "RunSummaryWire",
+    "StoredTable",
     "build_manifest",
     "declared_run_tables",
     "declared_tables_of_run",
