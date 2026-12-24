@@ -16089,7 +16089,9 @@ class Dataset:
         # fell through to *re-converting* rather than reading the table it had.
         hit = variant_entry_rows(self, run_id, (group, sequence))
         if len(hit) == 1:
-            return pd.read_parquet(self.resolve_path(hit.iloc[0]["abs_path"]))
+            (table,) = row_tables(self, index_records(hit))
+            with table.opened() as path:
+                return pd.read_parquet(path)
 
         if prefer != "standard":
             raise FileNotFoundError(
@@ -16117,7 +16119,8 @@ class Dataset:
             )
 
         std_path = self.convert_one_track(hit.iloc[0], params=convert_params or {})
-        return pd.read_parquet(std_path)
+        with StoredTable(std_path).opened() as path:
+            return pd.read_parquet(path)
 
     # --- Pipeline delegation methods ---
 

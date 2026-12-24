@@ -65,6 +65,7 @@ from mosaic.core.pipeline.tracks_index import (
     read_known_tail_loss,
     read_media_frames,
     row_in_scope,
+    row_tables,
     select_variant_rows,
     tracks_rows,
 )
@@ -943,7 +944,9 @@ def _write_entry(
         OSError: The table cannot be read, or a file cannot be written.
         ClaimLost: Another process holds the entry.
     """
-    table = read_parquet_table(ds.resolve_path(row.get("abs_path", "")))
+    (stored,) = row_tables(ds, [row])
+    with stored.opened() as table_path:
+        table = read_parquet_table(table_path)
     chosen = select_entry_frames(table, row, params)
     path = seq_dir / SELECTION_FILE_NAME
     hold.require()

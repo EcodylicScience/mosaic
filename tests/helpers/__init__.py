@@ -911,7 +911,7 @@ from tests.helpers.rows_files import (
     terminal_of,
 )
 from tests.helpers.staged_tracks import STAGED_VARIANT, staged_track_table
-from tests.helpers.stored_tables import answer_from_copies, stored_specs
+from tests.helpers.stored_tables import answer_from_copies, move_tables, stored_specs
 from tests.helpers.runlog import (
     all_logged_events,
     entry_error_lines,
@@ -2117,6 +2117,7 @@ __all__ = [
     "STAGED_VARIANT",
     "staged_track_table",
     "answer_from_copies",
+    "move_tables",
     "stored_specs",
     "record_score_run",
     "record_frames_row",

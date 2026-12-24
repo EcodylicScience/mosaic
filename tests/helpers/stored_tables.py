@@ -17,7 +17,7 @@ from mosaic.core.pipeline._loaders import LoadSpec, ParquetLoadSpec
 from mosaic.core.pipeline.parquet_reader import ParquetFooter
 from mosaic.core.pipeline.stored_table import StoredTable
 
-__all__ = ["answer_from_copies", "stored_specs"]
+__all__ = ["answer_from_copies", "move_tables", "stored_specs"]
 
 
 def stored_specs(*paths: Path) -> list[tuple[StoredTable, LoadSpec]]:
@@ -63,3 +63,15 @@ def answer_from_copies(
     monkeypatch.setattr(StoredTable, "footer", footer)
     monkeypatch.setattr(StoredTable, "column_names", column_names)
     monkeypatch.setattr(StoredTable, "opened", opened)
+
+
+def move_tables(monkeypatch: pytest.MonkeyPatch, root: Path, aside: Path) -> None:
+    """Move every table under *root* into *aside* and answer for it from there."""
+    moved: dict[Path, Path] = {}
+    for path in sorted(root.rglob("*.parquet")):
+        copy = aside / path.relative_to(root)
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        _ = path.rename(copy)
+        moved[path] = copy
+    assert moved, f"no table under {root}"
+    answer_from_copies(monkeypatch, moved)

@@ -28,6 +28,7 @@ from mosaic.core.pipeline.graph import plan_pipeline, plan_wire, read_recipe
 from mosaic.core.pipeline.graph.conversion_remainder import conversion_remainder
 from mosaic.core.pipeline.index_csv import index_records
 from mosaic.core.pipeline.input_size import manifest_input_sizes
+from mosaic.core.pipeline.iteration import yield_sequences
 from mosaic.core.pipeline.inventory import (
     entry_universe,
     existing_tracks_records,
@@ -64,13 +65,13 @@ from tests.helpers import (
     add_track_sequences,
     add_tracks_table,
     add_tracks_variant,
-    answer_from_copies,
     assert_ran_in_mode,
     calms21_dataset,
     converted_source,
     copy_dataset,
     divided_recording,
     make_dataset,
+    move_tables,
     output_bytes,
     result_outputs,
     result_run_root,
@@ -79,18 +80,6 @@ from tests.helpers import (
     summary_cells,
     track_table,
 )
-
-
-def _move_tables(monkeypatch: pytest.MonkeyPatch, root: Path, aside: Path) -> None:
-    """Move every table under *root* into *aside* and answer for it from there."""
-    moved: dict[Path, Path] = {}
-    for path in sorted(root.rglob("*.parquet")):
-        copy = aside / path.relative_to(root)
-        copy.parent.mkdir(parents=True, exist_ok=True)
-        _ = path.rename(copy)
-        moved[path] = copy
-    assert moved, f"no table under {root}"
-    answer_from_copies(monkeypatch, moved)
 
 
 def _variant(ds: Dataset) -> str:
@@ -129,6 +118,21 @@ def _preview(ds: Dataset) -> object:
     return preview_artifact(ds, ref, CONVERTED_ENTRIES[0])
 
 
+def _yielded(ds: Dataset) -> object:
+    return [
+        (group, sequence, table.to_csv())
+        for group, sequence, table in yield_sequences(ds)
+    ]
+
+
+def _loaded(ds: Dataset) -> str:
+    return ds.load_tracks(*CONVERTED_ENTRIES[0]).to_csv()
+
+
+def _loaded_by_run_id(ds: Dataset) -> str:
+    return ds.load_tracks(*CONVERTED_ENTRIES[0], run_id=_variant(ds)).to_csv()
+
+
 SURFACES: dict[str, Callable[[Dataset], object]] = {
     "entry_universe": entry_universe,
     "reportable_universe": reportable_universe,
@@ -152,6 +156,9 @@ SURFACES: dict[str, Callable[[Dataset], object]] = {
     "plan_values": _plan,
     "iter_values": _iterated,
     "preview_artifact": _preview,
+    "yield_sequences": _yielded,
+    "load_tracks": _loaded,
+    "load_tracks-run_id": _loaded_by_run_id,
 }
 
 
@@ -178,7 +185,7 @@ def test_a_surface_answers_for_a_table_that_only_its_reference_reaches(
     ds = _source(tmp_path)
     before = surface(ds)
 
-    _move_tables(monkeypatch, ds.get_root("tracks"), tmp_path / "aside")
+    move_tables(monkeypatch, ds.get_root("tracks"), tmp_path / "aside")
 
     assert surface(ds) == before
 
@@ -189,7 +196,7 @@ def test_the_located_row_table_is_the_reference_to_the_rows_table(
     ds = converted_source(tmp_path / "ds")
     paths = _located(ds)
 
-    _move_tables(monkeypatch, ds.get_root("tracks"), tmp_path / "aside")
+    move_tables(monkeypatch, ds.get_root("tracks"), tmp_path / "aside")
     variant = _variant(ds)
 
     assert [
@@ -207,7 +214,7 @@ def test_a_feature_input_resolves_outputs_that_only_their_references_reach(
     before = build_manifest(ds, inputs)
     assert len(before[0]) == len(CONVERTED_ENTRIES)
 
-    _move_tables(monkeypatch, ds.get_root("features"), tmp_path / "aside")
+    move_tables(monkeypatch, ds.get_root("features"), tmp_path / "aside")
 
     assert build_manifest(ds, inputs) == before
 
@@ -239,7 +246,7 @@ def test_a_second_conversion_finds_every_table_current(
     assert (first.converted, first.current) == (2, 0)
     tracks = ds.get_root("tracks")
 
-    _move_tables(monkeypatch, tracks, tmp_path / "aside")
+    move_tables(monkeypatch, tracks, tmp_path / "aside")
     second = ds.convert_all_tracks(merge_per_sequence=merge_per_sequence)
 
     assert (second.converted, second.current, second.failed) == (2, 2, 0)
@@ -253,7 +260,7 @@ def test_a_conversion_of_one_file_without_facts_finds_its_table_current(
     _ = ds.convert_all_tracks(merge_per_sequence=False)
     paths = sorted(ds.get_root("tracks").rglob("*.parquet"))
 
-    _move_tables(monkeypatch, ds.get_root("tracks"), tmp_path / "aside")
+    move_tables(monkeypatch, ds.get_root("tracks"), tmp_path / "aside")
     raw_index = ds.get_root("tracks_raw") / "index.csv"
     row = pd.Series(read_tracks_raw_index(raw_index)[0])
     outcome = ds.convert_track_file(row, {}, False)
@@ -344,7 +351,7 @@ def test_a_plan_reports_a_column_that_one_table_lacks(
     before = plan_wire(plan_pipeline(ds, recipe, step_scopes=scopes)).cautions
     assert any("'angvel' will be missing" in caution.message for caution in before)
 
-    _move_tables(monkeypatch, ds.get_root("tracks"), tmp_path / "aside")
+    move_tables(monkeypatch, ds.get_root("tracks"), tmp_path / "aside")
 
     after = plan_wire(plan_pipeline(ds, recipe, step_scopes=scopes)).cautions
 
@@ -359,7 +366,7 @@ def test_a_per_entry_run_reads_the_tracks_that_only_their_references_reach(
     before = output_bytes(ds, first)
     assert len(before) == len(CONVERTED_ENTRIES)
 
-    _move_tables(monkeypatch, ds.get_root("tracks"), tmp_path / "aside")
+    move_tables(monkeypatch, ds.get_root("tracks"), tmp_path / "aside")
     second = run_feature(ds, SpeedAngvel(), overwrite=True)
 
     assert second.run_id == first.run_id
@@ -368,7 +375,8 @@ def test_a_per_entry_run_reads_the_tracks_that_only_their_references_reach(
 
 
 ROWS: Final = 12
-"""The frames of each sequence of the datasets of the feature runs."""
+"""The frames of each sequence of the datasets that ``_sequences`` and
+``_shared_summary_key`` build."""
 
 
 class _Window(TracksFeature):
@@ -455,9 +463,9 @@ def _recording(
 def _shared_summary_key(
     root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[Dataset, Callable[[], Feature]]:
-    # The tracks and one run both hold the summary key ``arena``. A run that
-    # is read as an input is tested by its path before the manifest, so only
-    # the tracks can be moved.
+    # The tracks and one run both hold the summary key ``arena``. The lookup of
+    # a run that is read as an input tests each file by its path, outside the
+    # manifest, so only the tracks can be moved.
     ds = make_dataset(root)
     for sequence in ("s1", "s2", "s3"):
         table = track_table("g", sequence, n_rows=ROWS, n_ids=2)
@@ -512,7 +520,7 @@ def test_a_feature_run_reads_inputs_that_only_their_references_reach(
     expected = case.run(untouched, feature(), mode)
     case.reached(untouched, expected)
 
-    _move_tables(monkeypatch, ds.get_root("tracks"), tmp_path / "aside")
+    move_tables(monkeypatch, ds.get_root("tracks"), tmp_path / "aside")
     result = case.run(ds, feature(), mode)
 
     assert_ran_in_mode(ds, mode, entries=len(output_bytes(untouched, expected)))

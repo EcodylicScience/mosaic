@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import weakref
 from pathlib import Path
 
 import pandas as pd
@@ -129,3 +130,26 @@ def test_a_copy_yields_the_sequences_of_its_source(tmp_path: Path) -> None:
         CONVERTED_ENTRIES
     )
     assert all(not table.empty for _, _, table in results)
+
+
+def test_yield_sequences_holds_no_table_that_the_consumer_dropped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A consumer that drops each table before the next one holds one, not two."""
+    source = converted_source(tmp_path / "source")
+    dropped: list[weakref.ref[pd.DataFrame]] = []
+    alive_at_read: list[bool] = []
+    read_parquet = pd.read_parquet
+
+    def watching_read(path: Path) -> pd.DataFrame:
+        alive_at_read.extend(reference() is not None for reference in dropped)
+        return read_parquet(path)
+
+    monkeypatch.setattr(pd, "read_parquet", watching_read)
+    sequences = yield_sequences(source)
+    _, _, table = next(sequences)
+    dropped.append(weakref.ref(table))
+    del table
+    _ = next(sequences)
+
+    assert alive_at_read == [False]

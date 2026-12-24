@@ -1299,6 +1299,20 @@ def test_an_empty_tracks_index_resolves_empty_rather_than_raising(
     assert scope.entries == set()
 
 
+def test_loading_an_indexed_table_that_is_absent_raises_and_does_not_convert(
+    tmp_path: Path,
+) -> None:
+    ds = converted_source(tmp_path / "ds")
+    tracks = ds.get_root("tracks")
+    for path in tracks.rglob("*.parquet"):
+        path.unlink()
+
+    with pytest.raises(FileNotFoundError):
+        _ = ds.load_tracks(*CONVERTED_ENTRIES[0])
+
+    assert list(tracks.rglob("*.parquet")) == []
+
+
 def test_two_real_variants_of_an_entry_refuse_to_resolve_unasked(
     tmp_path: Path,
 ) -> None:

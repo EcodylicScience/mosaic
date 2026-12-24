@@ -104,6 +104,7 @@ from tests.helpers import (
     renewed_while_silent,
     index_locked_out,
     make_dataset,
+    move_tables,
     record_entry_selection,
     recorded_mutations,
     rowed_entries,
@@ -925,6 +926,20 @@ def test_overwrite_selects_every_entry_again_under_the_same_run_id(
     assert again == first
     assert selected == ["s1", "s2", "s1", "s2"]
     assert [row["finished_at"] != "" for row in _rows(ds, first)] == [True, True]
+
+
+def test_a_run_reads_the_tables_that_only_their_references_reach(
+    ds: Dataset, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_id = _run(ds)
+    chosen = [pd.read_parquet(_selection_file(ds, run_id, e)) for e in (S1, S2)]
+
+    move_tables(monkeypatch, ds.get_root("tracks"), tmp_path / "aside")
+
+    assert _run(ds, overwrite=True) == run_id
+    for entry, expected in zip((S1, S2), chosen, strict=True):
+        again = pd.read_parquet(_selection_file(ds, run_id, entry))
+        pd.testing.assert_frame_equal(again, expected)
 
 
 def test_an_entry_that_fails_under_overwrite_leaves_the_run(
