@@ -322,18 +322,18 @@ class SpeedAngvel:
         """Rows on each side that one row reads.
 
         A difference reaches back ``step_size`` rows (one without it). The
-        Savitzky-Golay window of ``speed_smooth`` is centered, so it reads
-        ``smooth_window // 2`` rows of speed on each side, and each speed reads
-        one row further back. Near a sequence's ends the filter fits its first
-        or last window instead, which reaches further and is not counted. The
-        reach counts rows, which are consecutive frames on a table that drops
+        Savitzky-Golay window of ``speed_smooth`` is centered on its row except
+        at the ends of a run of speeds, which a gap, a series start or a
+        sequence's end makes: there the filter fits the run's first or last
+        window, so a row reads up to ``smooth_window - 1`` rows of speed on one
+        side, and each speed reads one row further back. The reach counts rows, which are consecutive frames on a table that drops
         none. On one that does, the rows span uneven seconds. A series start
         only removes values, so ``segment_col`` and ``max_step_s`` do not
         lengthen the reach.
         """
         reach = params.step_size or 1
         if params.smooth_window is not None:
-            reach = max(reach, params.smooth_window // 2 + 1)
+            reach = max(reach, params.smooth_window)
         return reach
 
     def load_state(

@@ -496,21 +496,22 @@ class TrajectorySmooth:
 
         A bad or missing frame is filled from the nearest good frames, however far
         away they are, so no param bounds an interpolating run. Without
-        interpolation a row reads the Savitzky-Golay window (``savgol_window // 2``
-        rows, centered), after it the running median (``median_window // 2``
-        rows more), and, for ``bad_frame``, a displacement flag expanded by
-        ``expand_frames`` (the speed of a frame reads one further back). Near a
-        sequence's ends the filter fits its first or last window, which reaches
-        further and is not counted. The reach counts rows, which are consecutive
-        frames on a table that drops none. On one that does, a row window spans
-        uneven seconds.
+        interpolation a row reads the Savitzky-Golay window, after it the
+        running median (``median_window // 2`` rows more), and, for
+        ``bad_frame``, a displacement flag expanded by ``expand_frames`` (the
+        speed of a frame reads one further back). The window is centered on its
+        row except at the ends of a run of values, which a gap or a sequence's
+        end makes: there the filter fits the run's first or last window, so a row
+        reads up to ``savgol_window - 1`` rows on one side. The reach counts
+        rows, one per frame on a table that drops none. On one that does, a row
+        window spans uneven seconds.
         """
         if params.interpolate_centroid or params.interpolate_pose:
             return None
         reach = 0
         if params.speed_threshold is not None:
             reach = params.expand_frames + 1
-        smoothing = (params.savgol_window or 1) // 2 + (params.median_window or 1) // 2
+        smoothing = (params.savgol_window or 1) - 1 + (params.median_window or 1) // 2
         return max(reach, smoothing)
 
     def load_state(

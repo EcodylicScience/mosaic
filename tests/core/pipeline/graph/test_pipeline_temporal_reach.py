@@ -205,7 +205,7 @@ def test_a_stack_reads_its_window_and_its_smoothing() -> None:
 def test_a_trajectory_smooth_without_interpolation_reads_its_filter() -> None:
     off = {"interpolate_centroid": False, "interpolate_pose": False}
     assert _reach("trajectory-smooth", **off) == 0
-    assert _reach("trajectory-smooth", savgol_window=11, **off) == 5
+    assert _reach("trajectory-smooth", savgol_window=11, **off) == 10
     assert _reach("trajectory-smooth", speed_threshold=3.0, expand_frames=2, **off) == 3
 
 
@@ -220,8 +220,8 @@ def test_a_trajectory_smooth_that_interpolates_reads_an_unbounded_span() -> None
 def test_a_speed_reads_back_one_step_and_its_smoothing_window() -> None:
     assert _reach("speed-angvel") == 1
     assert _reach("speed-angvel", step_size=4) == 4
-    assert _reach("speed-angvel", smooth_window=9) == 5
-    assert _reach("speed-angvel", step_size=8, smooth_window=9) == 8
+    assert _reach("speed-angvel", smooth_window=9) == 9
+    assert _reach("speed-angvel", step_size=12, smooth_window=9) == 12
 
 
 def test_a_wavelet_reach_is_unknown_because_the_data_may_set_the_frame_rate() -> None:

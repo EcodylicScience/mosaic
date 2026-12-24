@@ -259,8 +259,15 @@ def test_a_bridged_prediction_reaches_only_its_own_frame(tmp_path: Path) -> None
 )
 def test_a_speed_declares_the_distance_it_reads(params: dict[str, object]) -> None:
     feature = SpeedAngvel(params=params)
+    window = feature.params.smooth_window
 
-    measured = _farthest_change(feature.apply, _track(), "X")
+    # A window reads farthest beside a gap, where it is fitted to one side of its
+    # row. The speeds before this gap end one window after the moved frame.
+    tracks = _track()
+    if window is not None:
+        tracks.loc[AT + window + 1, ["X", "Y"]] = np.nan
+
+    measured = _farthest_change(feature.apply, tracks, "X")
 
     assert measured == feature.temporal_reach(feature.params)
 
@@ -291,6 +298,30 @@ def test_a_trajectory_smooth_declares_the_distance_it_reads(
     # A moved frame that is flagged and filled is not covered by a window alone, so
     # the declaration may be wider than what one frame reaches, never narrower.
     assert measured <= reach
+
+
+@pytest.mark.parametrize("median", [None, 5])
+def test_a_trajectory_smooth_reads_a_window_beside_a_gap(median: int | None) -> None:
+    feature = TrajectorySmooth(
+        params={
+            "interpolate_centroid": False,
+            "savgol_window": 11,
+            "median_window": median,
+        }
+    )
+    # The row after the gap is fitted on the window that starts there, whose last
+    # row is the moved one.
+    tracks = _track()
+    tracks.loc[AT - 11, ["X", "Y"]] = np.nan
+
+    measured = _farthest_change(feature.apply, tracks, "X", threshold=1e-9)
+
+    reach = feature.temporal_reach(feature.params)
+    assert reach is not None
+    if median is None:
+        assert measured == reach
+    else:
+        assert 10 <= measured <= reach
 
 
 def test_a_wavelet_declares_no_reach_because_the_time_column_sets_the_frame_rate() -> (
