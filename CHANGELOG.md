@@ -14,14 +14,18 @@ No run id, recipe hash, op version, feature version, entry name, index column or
 line moves.
 
 - Fixed: when a share refused the examination of a path (`PermissionError`, "Host is
-  down"), a plan with a `convert-labels` step on a dataset with a path map, and
-  `mosaic describe --raw`, with or without one, raised. The plan now reads as it did
-  before the refusal. The report names its files. It lists a source in `missing_sources`,
-  with none of its pattern misses, when its path, its folder, a listed file or a file met
-  while walking it for a pattern is refused, so a source with a pattern that holds a link
-  into an offline share is listed too. A duplicate does not name a directory source for a file it cannot examine, and does not name
-  at all a source whose files it cannot walk, such as one holding such a link. A
-  conversion that must read a refused file still raises.
+  down"), a plan with a `convert-labels` step on a dataset with a path map raised. The
+  plan now reads as it did before the refusal. A conversion that must read a refused
+  file still raises.
+- Fixed: `mosaic describe --raw` raised over such a share, with or without a path map.
+  It now lists a source in `missing_sources`, with none of its pattern misses, when the
+  source's path, its folder or one of its listed files is refused. A source with a
+  pattern is also listed when it holds a link into an offline share.
+- The refused files stay in the report's duplicates and unhashed files. A duplicate does
+  not name a source that declares a folder for a file it cannot examine, and never names
+  a source that holds a link into an offline share.
+- A refused folder below a source's own folder is passed over, as before, and the report
+  does not name it.
 
 ## Unreleased: a changed entry that a step cannot compute stops the step
 

@@ -11,8 +11,10 @@ It is a read. It opens the raw indexes, the tracks index and the run-logs, and
 lists the directories of the declared tracks and labels sources by file name.
 It opens no tracks table and no raw file, writes nothing and creates nothing: a
 source whose path is missing is reported and not walked. So is one that an
-``OSError`` refuses, as an offline share does, wherever the examination meets
-it, and none of its pattern misses are reported.
+``OSError`` refuses, as an offline share does, and none of its pattern misses
+are reported. A folder below a source's own that refuses to be listed is the
+exception: the walk passes over it, as a scan does, and the report does not
+name it.
 
 The module loads no pandas on import. The index readers and the manifest, which
 load it, are imported inside the functions that read them.
@@ -483,8 +485,10 @@ def _source_findings(ds: Dataset) -> tuple[list[PatternMiss], list[MissingSource
     A source is listed as missing, with no pattern miss, when its path does not
     exist, or when an ``OSError`` refuses its path, its folder, one of its
     listed files or a file that the walk meets, such as a link into an offline
-    share. A source with a pattern whose format has no registered converter is
-    not walked, because it cannot say how its files name a sequence.
+    share. The walk passes over a folder below the source's own that refuses to
+    be listed, so the misses then leave out its files. A source with a pattern
+    whose format has no registered converter is not walked, because it cannot say
+    how its files name a sequence.
     """
     from mosaic.core.pipeline.tracks_index import resolve_raw_files
 
