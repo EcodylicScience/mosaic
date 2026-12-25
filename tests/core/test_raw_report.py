@@ -941,3 +941,121 @@ def test_a_refused_share_is_reported_beside_the_reachable_files(
         MissingSource(kind="labels", source="plain", path=str(share / "raw")),
     ]
     assert report.missing_source_paths == 2
+
+
+_MAPPED = pytest.mark.parametrize("mapped", [False, True], ids=["no-map", "path-map"])
+_ONLY_B = r"(b)\.csv$"
+
+
+def _report_refusing(ds: Dataset, directory: Path, *, mapped: bool) -> RawReport:
+    """The report while *directory* refuses every examination below it."""
+    if mapped:
+        ds.remap_roots({"/recorded": "/here"})
+    with refused_directory(directory):
+        return raw_report(ds)
+
+
+@needs_refusal
+@_MAPPED
+def test_a_refused_source_folder_leaves_its_duplicate_to_the_reachable_source(
+    root: Path, mapped: bool
+) -> None:
+    ds = _dataset(root)
+    share, near = root / "share", root / "near"
+    for path in (share / "a.csv", near / "a.csv"):
+        _ = _write(path, b"copy")
+    _labels_source(ds, "near", near)
+    _labels_source(ds, "off", share)
+    _ = ds.scan_labels()
+
+    report = _report_refusing(ds, share, mapped=mapped)
+
+    assert [(found.sources, found.paths) for found in report.duplicates] == [
+        (["labels:near"], [str(near / "a.csv"), str(share / "a.csv")])
+    ]
+    assert report.missing_sources == [
+        MissingSource(kind="labels", source="off", path=str(share))
+    ]
+
+
+@needs_refusal
+@_MAPPED
+@pytest.mark.parametrize(
+    "fields",
+    [
+        pytest.param({"sequence_path_pattern": _ONLY_B}, id="directory-pattern"),
+        pytest.param(
+            {"files": ["a.csv", "b.csv"], "sequence_path_pattern": _ONLY_B},
+            id="files-pattern",
+        ),
+        pytest.param({"files": ["a.csv", "b.csv"]}, id="files-plain"),
+    ],
+)
+def test_a_source_whose_folder_is_refused_is_missing_and_not_walked(
+    root: Path, mapped: bool, fields: dict[str, object]
+) -> None:
+    ds = _dataset(root)
+    share = root / "share"
+    for name in ("a.csv", "b.csv"):
+        _ = _write(share / name, name.encode())
+    # A file list takes no patterns, so the source is not made by `_labels_source`.
+    patterns = {} if "files" in fields else {"patterns": ["*.csv"]}
+    ds.add_scan_source(
+        LabelsScanSource.model_validate(
+            {"id": "off", "path": str(share), **patterns, **fields}
+        )
+    )
+    _ = ds.scan_labels()
+
+    report = _report_refusing(ds, share, mapped=mapped)
+
+    assert report.missing_sources == [
+        MissingSource(kind="labels", source="off", path=str(share))
+    ]
+    assert report.pattern_misses == []
+
+
+@needs_refusal
+@_MAPPED
+def test_a_link_into_a_refused_share_lists_its_source_with_no_partial_miss(
+    root: Path, mapped: bool
+) -> None:
+    ds = _dataset(root)
+    share, near = root / "share", root / "near"
+    _ = _write(share / "c.csv", b"linked")
+    for name in ("a.csv", "b.csv"):
+        _ = _write(near / name, name.encode())
+    (near / "l.csv").symlink_to(share / "c.csv")
+    _labels_source(ds, "near", near, sequence_path_pattern=_ONLY_B)
+    _ = ds.scan_labels()
+
+    report = _report_refusing(ds, share, mapped=mapped)
+
+    assert report.missing_sources == [
+        MissingSource(kind="labels", source="near", path=str(near))
+    ]
+    assert report.pattern_misses == []
+
+
+@needs_refusal
+@_MAPPED
+def test_a_refused_subfolder_leaves_its_source_named_for_the_reachable_files(
+    root: Path, mapped: bool
+) -> None:
+    ds = _dataset(root)
+    tree = root / "tree"
+    paths = [
+        tree / "locked" / "c.csv",
+        tree / "open" / "a.csv",
+        tree / "open" / "b.csv",
+    ]
+    _write_all(paths, lambda _: b"copy")
+    _labels_source(ds, "all", tree, recursive=True)
+    _ = ds.scan_labels()
+
+    report = _report_refusing(ds, tree / "locked", mapped=mapped)
+
+    assert [(found.sources, found.paths) for found in report.duplicates] == [
+        (["labels:all"], [str(path) for path in paths])
+    ]
+    assert report.missing_sources == []

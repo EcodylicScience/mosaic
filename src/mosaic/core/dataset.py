@@ -10635,10 +10635,14 @@ class Dataset:
 
         The sources are those of :meth:`raw_index_sources`, in declared order, and
         each one's :meth:`source_claim` is built on the first lookup that needs it
-        and kept, so a caller that never asks builds none. A source whose claim
-        cannot be built because its storage refuses the examination of a path, as
-        an offline share does, claims nothing, and the other sources are still
-        named. The path is compared as given: resolve it first to follow links.
+        and kept, so a caller that never asks builds none. An ``OSError``, as an
+        offline share raises, leaves a source unnamed, and the other sources are
+        still named. A source whose claim cannot be built then claims nothing for
+        every path, which includes a reachable source that holds a link into
+        refused storage. A refusal when a claim is asked about one path means
+        only that the source does not claim that path, and it is still named for
+        its other files. The path is compared as given: resolve it first to
+        follow links.
         """
         sources = self.raw_index_sources(kind)
         claims: dict[str, ScanClaim] = {}
@@ -10651,8 +10655,11 @@ class Dataset:
                         claims[source.id] = self.source_claim(source)
                     except OSError:
                         claims[source.id] = ScanClaim()
-                if claims[source.id].claims(path):
-                    found.append(source.id)
+                try:
+                    if claims[source.id].claims(path):
+                        found.append(source.id)
+                except OSError:
+                    continue
             return found
 
         return claiming

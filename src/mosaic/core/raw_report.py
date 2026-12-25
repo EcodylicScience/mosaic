@@ -10,8 +10,9 @@ steps.
 It is a read. It opens the raw indexes, the tracks index and the run-logs, and
 lists the directories of the declared tracks and labels sources by file name.
 It opens no tracks table and no raw file, writes nothing and creates nothing: a
-source whose path is missing, or refuses to be examined as an offline share
-does, is reported and not walked.
+source whose path is missing is reported and not walked. So is one that an
+``OSError`` refuses, as an offline share does, wherever the examination meets
+it, and none of its pattern misses are reported.
 
 The module loads no pandas on import. The index readers and the manifest, which
 load it, are imported inside the functions that read them.
@@ -19,9 +20,11 @@ load it, are imported inside the functions that read them.
 
 from __future__ import annotations
 
+import os
 import re
 from collections import defaultdict
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from statistics import median
@@ -35,6 +38,7 @@ from mosaic.runlog import read_runs, read_time_irregular, run_log_dir
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
+    from mosaic.core.manifest import RawScanSource
 
 __all__ = [
     "RAW_REPORT_SAMPLE",
@@ -123,7 +127,8 @@ class PatternMiss(StrictModel):
 class MissingSource(StrictModel):
     """A declared source whose path cannot be reached, such as an unmounted share.
 
-    The path does not exist, or its examination is refused.
+    The path does not exist, or the source cannot be read: an ``OSError``
+    refuses its path, its folder, or a file of it.
 
     Attributes:
         kind: The kind of the source.
@@ -221,7 +226,7 @@ class RawReport(StrictModel):
         time_irregular: The entries that a method read with uneven time steps.
         time_irregular_entries: How many entries there are.
         missing_sources: The declared tracks and labels sources whose path
-            does not exist or refuses to be examined.
+            does not exist, or that an ``OSError`` refuses.
         missing_source_paths: How many such sources there are.
     """
 
@@ -374,18 +379,27 @@ def _sequence_rule(kind: RawKind, src_format: str) -> Callable[[str], str] | Non
         return None
 
 
-def _source_findings(ds: Dataset) -> tuple[list[PatternMiss], list[MissingSource]]:
-    """The files each pattern misses and the sources whose path cannot be reached.
+def _require_enterable(source: RawScanSource, base: Path) -> None:
+    """Raise an ``OSError`` when *source* cannot be entered at *base*.
 
-    Each source is judged by the rules a scan applies (``sequence_rule`` and
-    ``group_for_path``) to the files a scan would walk. A file whose sequence
-    path pattern names no sequence is a miss of that pattern, and so is one
-    whose capture names nothing, which a scan refuses. The report raises
-    neither. A source whose path does not exist, or refuses to be examined, is
-    reported and not walked, and so is a source whose format has no registered
-    converter, which cannot say how its files name a sequence.
+    A directory source's folder is listed, and each file of a ``files`` source is
+    examined, because a refused folder still ``exists``. A listed file that is
+    absent is not a refusal, and a directory source whose path is a file is not
+    listed.
     """
-    from mosaic.core.pipeline.tracks_index import resolve_raw_files
+    if source.mode == "files":
+        for entry in source.files:
+            with suppress(FileNotFoundError, NotADirectoryError):
+                _ = (base / entry).stat()
+    elif base.is_dir():
+        with os.scandir(base):
+            pass
+
+
+def _pattern_misses(
+    kind: RawKind, source: RawScanSource, base: Path
+) -> list[PatternMiss]:
+    """The files that each pattern of *source*, found at *base*, misses."""
     from mosaic.core.pipeline.tracks_raw_index import (
         SequenceCaptureError,
         group_for_path,
@@ -393,87 +407,102 @@ def _source_findings(ds: Dataset) -> tuple[list[PatternMiss], list[MissingSource
         walked_paths,
     )
 
+    group_declared = source.group_path_pattern or source.group_pattern
+    stem_rule = _sequence_rule(kind, source.src_format)
+    if (
+        source.sequence_path_pattern is None and group_declared is None
+    ) or stem_rule is None:
+        return []
+    name_sequence = sequence_rule(
+        sequence_from_stem=stem_rule,
+        sequence_path_pattern=source.sequence_path_pattern,
+        path_root=base,
+        source=source.id,
+    )
+    group_re = re.compile(source.group_pattern) if source.group_pattern else None
+    path_re = (
+        re.compile(source.group_path_pattern) if source.group_path_pattern else None
+    )
+    search = [base / entry for entry in source.files] if source.files else [base]
+    misses: list[PatternMiss] = []
+    sequence_missed: list[str] = []
+    group_missed: list[str] = []
+    for path in walked_paths(
+        search,
+        source.patterns,
+        recursive=source.recursive,
+        exclude_patterns=source.exclude_patterns,
+    ):
+        try:
+            named = name_sequence(path)
+        except SequenceCaptureError:
+            named = None
+        if named is None:
+            sequence_missed.append(str(path))
+        elif (
+            group_for_path(
+                path,
+                sequence_rule=name_sequence,
+                multi_sequences_per_file=source.multi_sequences_per_file,
+                group_from=source.group_from,
+                group_re=group_re,
+                path_re=path_re,
+                path_root=base,
+                group_from_path=None,
+            )
+            is None
+        ):
+            group_missed.append(str(path))
+    for pattern, missed in (
+        (source.sequence_path_pattern, sequence_missed),
+        (group_declared, group_missed),
+    ):
+        if pattern is not None and missed:
+            missed.sort()
+            misses.append(
+                PatternMiss(
+                    kind=kind,
+                    source=source.id,
+                    pattern=pattern,
+                    count=len(missed),
+                    paths=missed[:RAW_REPORT_SAMPLE],
+                )
+            )
+    return misses
+
+
+def _source_findings(ds: Dataset) -> tuple[list[PatternMiss], list[MissingSource]]:
+    """The files each pattern misses and the sources that cannot be reached.
+
+    Each source is judged by the rules a scan applies (``sequence_rule`` and
+    ``group_for_path``) to the files a scan would walk. A file whose sequence
+    path pattern names no sequence is a miss of that pattern, and so is one
+    whose capture names nothing, which a scan refuses. The report raises
+    neither.
+
+    A source is listed as missing, with no pattern miss, when its path does not
+    exist, or when an ``OSError`` refuses its path, its folder, one of its
+    listed files or a file that the walk meets, such as a link into an offline
+    share. A source with a pattern whose format has no registered converter is
+    not walked, because it cannot say how its files name a sequence.
+    """
+    from mosaic.core.pipeline.tracks_index import resolve_raw_files
+
     misses: list[PatternMiss] = []
     missing: list[MissingSource] = []
     for kind in _KINDS:
         for source in ds.raw_index_sources(kind):
+            base: Path | None = None
             try:
                 base = ds.resolve_source_path(source)
-                absent = missing_path_finding(kind, source.id, base) is not None
+                if missing_path_finding(kind, source.id, base) is None:
+                    _require_enterable(source, base)
+                    misses.extend(_pattern_misses(kind, source, base))
+                    continue
             except OSError:
-                (base,) = resolve_raw_files(ds, [source.path])
-                absent = True
-            if absent:
-                missing.append(
-                    MissingSource(kind=kind, source=source.id, path=str(base))
-                )
-                continue
-            group_declared = source.group_path_pattern or source.group_pattern
-            stem_rule = _sequence_rule(kind, source.src_format)
-            if (
-                source.sequence_path_pattern is None and group_declared is None
-            ) or stem_rule is None:
-                continue
-            name_sequence = sequence_rule(
-                sequence_from_stem=stem_rule,
-                sequence_path_pattern=source.sequence_path_pattern,
-                path_root=base,
-                source=source.id,
-            )
-            group_re = (
-                re.compile(source.group_pattern) if source.group_pattern else None
-            )
-            path_re = (
-                re.compile(source.group_path_pattern)
-                if source.group_path_pattern
-                else None
-            )
-            search = (
-                [base / entry for entry in source.files] if source.files else [base]
-            )
-            sequence_missed: list[str] = []
-            group_missed: list[str] = []
-            for path in walked_paths(
-                search,
-                source.patterns,
-                recursive=source.recursive,
-                exclude_patterns=source.exclude_patterns,
-            ):
-                try:
-                    named = name_sequence(path)
-                except SequenceCaptureError:
-                    named = None
-                if named is None:
-                    sequence_missed.append(str(path))
-                elif (
-                    group_for_path(
-                        path,
-                        sequence_rule=name_sequence,
-                        multi_sequences_per_file=source.multi_sequences_per_file,
-                        group_from=source.group_from,
-                        group_re=group_re,
-                        path_re=path_re,
-                        path_root=base,
-                        group_from_path=None,
-                    )
-                    is None
-                ):
-                    group_missed.append(str(path))
-            for pattern, missed in (
-                (source.sequence_path_pattern, sequence_missed),
-                (group_declared, group_missed),
-            ):
-                if pattern is not None and missed:
-                    missed.sort()
-                    misses.append(
-                        PatternMiss(
-                            kind=kind,
-                            source=source.id,
-                            pattern=pattern,
-                            count=len(missed),
-                            paths=missed[:RAW_REPORT_SAMPLE],
-                        )
-                    )
+                if base is None:
+                    (base,) = resolve_raw_files(ds, [source.path])
+            missing.append(MissingSource(kind=kind, source=source.id, path=str(base)))
     misses.sort(key=lambda miss: (_KIND_ORDER[miss.kind], miss.source))
     missing.sort(key=lambda gone: (_KIND_ORDER[gone.kind], gone.source))
     return misses, missing

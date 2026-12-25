@@ -16,9 +16,12 @@ line moves.
 - Fixed: when a share refused the examination of a path (`PermissionError`, "Host is
   down"), a plan with a `convert-labels` step on a dataset with a path map, and
   `mosaic describe --raw`, with or without one, raised. The plan now reads as it did
-  before the refusal. The report names its files, lists a source whose path is refused in
-  `missing_sources` and does not walk it, and that source is named as claiming no
-  duplicate. A conversion that must read a refused file still raises.
+  before the refusal. The report names its files. It lists a source in `missing_sources`,
+  with none of its pattern misses, when its path, its folder, a listed file or a file met
+  while walking it for a pattern is refused, so a source with a pattern that holds a link
+  into an offline share is listed too. A duplicate does not name a directory source for a file it cannot examine, and does not name
+  at all a source whose files it cannot walk, such as one holding such a link. A
+  conversion that must read a refused file still raises.
 
 ## Unreleased: a changed entry that a step cannot compute stops the step
 
