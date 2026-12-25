@@ -20,6 +20,7 @@ __all__ = [
     "FloatArray",
     "distortion_and_jacobian",
     "limit_radius",
+    "linear_points",
     "undistort_normalized",
 ]
 
@@ -30,6 +31,12 @@ _NEWTON_ITERATIONS = 50
 
 Every point takes all of them. A stop that depended on the other points would let
 them change its last bits.
+"""
+
+_SINGULAR_TOLERANCE = 1e-12
+"""The determinant, relative to the cube of a third of the trace, of a singular system.
+
+A third of the trace is the mean eigenvalue of the 3x3 matrix.
 """
 
 _REAL_ROOT_TOLERANCE = 1e-6
@@ -173,3 +180,97 @@ def limit_radius(distortion: FloatArray) -> float:
             if root.real > 0 and abs(root.imag) <= _REAL_ROOT_TOLERANCE * abs(root):
                 largest = max(largest, float(root.real))
     return float(1 / np.sqrt(largest)) if largest > 0 else float("inf")
+
+
+def linear_points(
+    x: FloatArray,
+    y: FloatArray,
+    weights: FloatArray,
+    rotations: FloatArray,
+    translations: FloatArray,
+) -> FloatArray:
+    """Solve each point from the rays of several cameras, by a weighted DLT.
+
+    The rows of the direct linear transformation for ``(X, 1)`` minimize an
+    algebraic error. They are solved for the finite point ``X`` about the mean
+    center of all cameras passed in, as a symmetric 3x3 system by cofactors.
+
+    Args:
+        x: Undistorted normalized x, ``(C, N)`` for C cameras and N points.
+        y: Undistorted normalized y, ``(C, N)``.
+        weights: ``(C, N)``, the weight of each squared residual. A weight of 0
+            leaves a camera out of a point, whose ``x`` and ``y`` may then be
+            anything.
+        rotations: ``(C, 3, 3)``, world to camera.
+        translations: ``(C, 3)``, world to camera.
+
+    Returns:
+        ``(N, 3)``, world coordinates. A point is NaN when its system is
+        singular, which is when its determinant is at most 1e-12 of the cube of
+        a third of its trace, or when a coordinate is not finite. No warning is
+        raised.
+    """
+    n_cameras, n_points = x.shape
+    origin = np.zeros(3)
+    # Explicit loops throughout: a numpy reduction can add in another order.
+    for camera in range(n_cameras):
+        rotation = rotations[camera]
+        translation = translations[camera]
+        for axis in range(3):
+            origin[axis] -= (
+                rotation[0, axis] * translation[0]
+                + rotation[1, axis] * translation[1]
+                + rotation[2, axis] * translation[2]
+            )
+    origin = origin / n_cameras
+
+    m00, m01, m02, m11, m12, m22, v0, v1, v2 = (np.zeros(n_points) for _ in range(9))
+    with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
+        for camera in range(n_cameras):
+            weight = weights[camera]
+            read = weight != 0
+            rotation = rotations[camera]
+            # The translation for points relative to the origin.
+            shift = [
+                translations[camera, row]
+                + rotation[row, 0] * origin[0]
+                + rotation[row, 1] * origin[1]
+                + rotation[row, 2] * origin[2]
+                for row in range(3)
+            ]
+            for row, coordinate in ((0, x[camera]), (1, y[camera])):
+                value = np.where(read, coordinate, 0.0)
+                a0, a1, a2 = (
+                    value * rotation[2, axis] - rotation[row, axis] for axis in range(3)
+                )
+                b = shift[row] - value * shift[2]
+                m00 += weight * a0 * a0
+                m01 += weight * a0 * a1
+                m02 += weight * a0 * a2
+                m11 += weight * a1 * a1
+                m12 += weight * a1 * a2
+                m22 += weight * a2 * a2
+                v0 += weight * a0 * b
+                v1 += weight * a1 * b
+                v2 += weight * a2 * b
+
+        c00 = m11 * m22 - m12 * m12
+        c01 = m02 * m12 - m01 * m22
+        c02 = m01 * m12 - m02 * m11
+        c11 = m00 * m22 - m02 * m02
+        c12 = m01 * m02 - m00 * m12
+        c22 = m00 * m11 - m01 * m01
+        determinant = m00 * c00 + m01 * c01 + m02 * c02
+        third = (m00 + m11 + m22) / 3
+        points = np.stack(
+            [
+                (c00 * v0 + c01 * v1 + c02 * v2) / determinant + origin[0],
+                (c01 * v0 + c11 * v1 + c12 * v2) / determinant + origin[1],
+                (c02 * v0 + c12 * v1 + c22 * v2) / determinant + origin[2],
+            ],
+            axis=-1,
+        )
+        solved = (determinant > _SINGULAR_TOLERANCE * third * third * third) & (
+            np.isfinite(points).all(axis=-1)
+        )
+    return np.where(solved[:, None], points, np.nan)

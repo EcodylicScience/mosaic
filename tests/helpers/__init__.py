@@ -55,7 +55,8 @@ What lives where:
   label converters that the conversion tests register. It also writes raw predictions
   tables and scans them as a labels source.
 - ``cameras`` contains calibrated cameras with invented intrinsics, one that looks
-  at a point and a ring of them.
+  at a point and a ring of them. It also makes seeded points and their pixels, and
+  compares two triangulations bit for bit.
 - ``cgroup_cpus`` -- fake cgroup v2 and v1 trees that limit CPU time, a host with a given
   processor count and affinity, and a pod limited to a quota of CPUs.
 - ``clocks`` -- a clock that reads one second every time, for a module's ``datetime``.
@@ -375,7 +376,10 @@ from tests.helpers.catalogs import (
 )
 from tests.helpers.cameras import (
     RATIONAL_DISTORTION,
+    assert_same_triangulation,
     camera_looking_at,
+    projected_pixels,
+    random_points,
     ring_of_cameras,
 )
 from tests.helpers.cgroup_cpus import (
@@ -2034,7 +2038,10 @@ __all__ = [
     "entry_error_reasons",
     "NoonClock",
     "RATIONAL_DISTORTION",
+    "assert_same_triangulation",
     "camera_looking_at",
+    "projected_pixels",
+    "random_points",
     "ring_of_cameras",
     "CGROUP_PERIOD",
     "limit_cpus_to_quota",

@@ -2,14 +2,23 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import fields
 
 import numpy as np
 import numpy.typing as npt
 
-from mosaic.core.cameras import Camera
+from mosaic.core.cameras import Camera, project
+from mosaic.core.triangulation import TriangulatedPoints
 
-__all__ = ["RATIONAL_DISTORTION", "camera_looking_at", "ring_of_cameras"]
+__all__ = [
+    "RATIONAL_DISTORTION",
+    "assert_same_triangulation",
+    "camera_looking_at",
+    "projected_pixels",
+    "random_points",
+    "ring_of_cameras",
+]
 
 RATIONAL_DISTORTION = (0.2, -0.9, 8e-4, -5e-4, 0.1, 0.3, -0.4, 0.2)
 """The coefficients of an invented rational model, limit radius about 0.75."""
@@ -105,3 +114,44 @@ def ring_of_cameras(
             distortion=distortion,
         )
     return cameras
+
+
+def random_points(
+    n: int, *, seed: int = 0, extent: float = 0.3
+) -> npt.NDArray[np.float64]:
+    """Return *n* seeded points, uniform in a cube of half side *extent*."""
+    return np.random.default_rng(seed).uniform(-extent, extent, size=(n, 3))
+
+
+def projected_pixels(
+    points: npt.ArrayLike,
+    cameras: Mapping[str, Camera],
+    *,
+    noise_px: float = 0.0,
+    seed: int = 1,
+) -> dict[str, npt.NDArray[np.float64]]:
+    """Return the pixels of *points* in each camera, with seeded Gaussian noise.
+
+    The noise is drawn in camera name order, which makes the pixels independent
+    of the order of *cameras*.
+    """
+    rng = np.random.default_rng(seed)
+    pixels: dict[str, npt.NDArray[np.float64]] = {}
+    for name, camera in sorted(cameras.items()):
+        projected = project(points, camera)
+        pixels[name] = projected + rng.normal(0.0, noise_px, size=projected.shape)
+    return pixels
+
+
+def assert_same_triangulation(
+    first: TriangulatedPoints, second: TriangulatedPoints
+) -> None:
+    """Assert that every field of two results is equal bit for bit."""
+    assert first.cameras == second.cameras
+    for field in fields(first):
+        if field.name == "cameras":
+            continue
+        one: npt.NDArray[np.generic] = getattr(first, field.name)
+        other: npt.NDArray[np.generic] = getattr(second, field.name)
+        assert (one.dtype, one.shape) == (other.dtype, other.shape), field.name
+        assert one.tobytes() == other.tobytes(), field.name
