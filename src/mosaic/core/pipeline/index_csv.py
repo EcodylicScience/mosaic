@@ -233,6 +233,14 @@ class IndexCSV(Generic[RowT]):
             msg = f"{self.row_cls.__name__} is not a run index row type"
             raise TypeError(msg)
 
+    def needs_no_file(self, cells: Mapping[str, object]) -> bool:
+        """Whether the row of *cells* records no file (:meth:`IndexRowBase.needs_no_file`).
+
+        Raises:
+            TypeError: If the rows of this index have no path.
+        """
+        return self._assert_path_index().needs_no_file(cells)
+
     def _assert_path_index(self) -> type[IndexRowBase]:
         """Refuse a path question an index whose rows have no path cannot answer.
 
@@ -796,14 +804,16 @@ class IndexCSV(Generic[RowT]):
         written is a blank cell to fill. Without *cells* the header stays as it is.
 
         *resolver* maps a stored ``abs_path`` to a filesystem path, and with it the
-        write leaves one row per entry. Of the rows that already have *new_run_id*,
-        those whose file is gone are dropped. Where one whose file exists names an
-        entry that *old_run_id* names too, that later row is kept in place of the
-        restamped one. Rows are dropped only when one has *old_run_id*, so a repeat
-        keeps the rows that an earlier call restamped. The rows are compared after
-        the run's directory has moved, so a caller first drops those that a deleted
-        run left under *new_run_id* (:meth:`prune_missing` with *only_run*): the
-        moved files would stand in for theirs.
+        write leaves one row per entry. A row that already has *new_run_id* is held
+        when its file exists or it records none
+        (:meth:`IndexRowBase.needs_no_file`), and the others under that id are
+        dropped. Where a held one names an entry that *old_run_id* names too, that
+        later row is kept in place of the restamped one. Rows are dropped only when
+        one has *old_run_id*, so a repeat keeps the rows that an earlier call
+        restamped. The rows are compared after the run's directory has moved, so a
+        caller first drops those that a deleted run left under *new_run_id*
+        (:meth:`prune_missing` with *only_run*): the moved files would stand in for
+        theirs.
 
         Raises:
             ValueError: A name in *cells* is not a column of the index. Nothing is
@@ -822,7 +832,14 @@ class IndexCSV(Generic[RowT]):
         def restamp(df: pd.DataFrame, in_run: "pd.Series[bool]") -> int:
             if resolver is not None and in_run.any():
                 replaced.extend(
-                    _replaced_rows(df, old_run_id, new_run_id, family, resolver)
+                    _replaced_rows(
+                        df,
+                        old_run_id,
+                        new_run_id,
+                        family,
+                        resolver,
+                        self.needs_no_file,
+                    )
                 )
             df.loc[in_run, "run_id"] = new_run_id
             if path_rewrite is not None:
@@ -966,6 +983,7 @@ def _replaced_rows(
     new_run_id: str,
     family: RowFamily[object],
     resolver: Callable[[str], Path],
+    needs_no_file: Callable[[Mapping[str, object]], bool],
 ) -> list[object]:
     """Return the labels of the rows that restamping *old_run_id* leaves out.
 
@@ -978,19 +996,21 @@ def _replaced_rows(
     ]
     dropped: list[object] = []
     held: set[tuple[str, ...]] = set()
-    rows = list(zip(df.index, df["run_id"], df["abs_path"], entries, strict=True))
-    for label, run_id, cell, entry in rows:
-        if run_id != new_run_id:
-            continue
-        stored = text_cell(cell)
-        if stored and resolver(stored).exists():
+    rows = list(zip(df.index, df["run_id"], entries, strict=True))
+    under_new = df["run_id"] == new_run_id
+    for (label, _, entry), cells in zip(
+        (row for row in rows if row[1] == new_run_id),
+        df[under_new].to_dict("records"),
+        strict=True,
+    ):
+        record = {str(column): cell for column, cell in cells.items()}
+        stored = text_cell(record["abs_path"])
+        if needs_no_file(record) or (stored and resolver(stored).exists()):
             held.add(entry)
         else:
             dropped.append(label)
     dropped.extend(
-        label
-        for label, run_id, _, entry in rows
-        if run_id == old_run_id and entry in held
+        label for label, run_id, entry in rows if run_id == old_run_id and entry in held
     )
     return dropped
 

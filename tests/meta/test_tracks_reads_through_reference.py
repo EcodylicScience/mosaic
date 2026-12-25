@@ -405,7 +405,7 @@ ALLOWED: Final[tuple[Group, ...]] = (
             *_in(
                 "core/pipeline/reconcile_moves.py",
                 "drop_rows_of_deleted_target: exists",
-                "target_file: exists",
+                "target_rows: exists",
             ),
             *_in(
                 "core/pipeline/reconcile_variants.py",

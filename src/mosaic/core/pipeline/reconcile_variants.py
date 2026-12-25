@@ -62,7 +62,7 @@ from mosaic.core.pipeline.reconcile_moves import (
     relocate_by_record,
     resume_recorded_moves,
     retract_move,
-    target_file,
+    target_rows,
     write_move_record,
 )
 from mosaic.core.pipeline.reconcile import (
@@ -195,6 +195,28 @@ def _classify_variant(
         f"identity machinery moved ({recorded_run_id} -> {new_run_id}); "
         f"recipe confirmed unchanged",
     )
+
+
+def _drop_source_rows_code(manifest_path: Path, run_id: str) -> str:
+    """Return the Python that drops every ``source`` row of *run_id*.
+
+    Unindented, so that it runs as printed. It ends the message that holds it.
+    """
+    lines = (
+        "from mosaic.core.dataset import Dataset",
+        "from mosaic.core.pipeline.index_csv import index_records",
+        "from mosaic.core.pipeline.tracks_index import is_source_row, read_tracks_index",
+        "from mosaic.core.scope import Scope",
+        "",
+        f"ds = Dataset({str(manifest_path)!r}).load()",
+        "entries = [",
+        '    (row["group"], row["sequence"])',
+        "    for row in index_records(read_tracks_index(ds))",
+        f'    if row["run_id"] == {run_id!r} and is_source_row(row)',
+        "]",
+        f"ds.drop_entries(scope=Scope(entries=entries), run_id={run_id!r})",
+    )
+    return "\n".join(lines)
 
 
 class _VariantReconciler:
@@ -349,12 +371,32 @@ class _VariantReconciler:
 
     def _rows_in_use(self, index: MovableIndex, address: str) -> str:
         """Return why the rows of *index* keep *address* from being moved to, or ``""``."""
-        path = target_file(self._ds, index, address)
-        if path is None:
+        rows = target_rows(self._ds, index, address)
+        if not rows:
             return ""
+        filed = [row for row in rows if not row.needs_no_file]
+        unfiled = [row for row in rows if row.needs_no_file]
+        if not unfiled:
+            return (
+                f"{index.path} has rows of {address} whose files exist, such as "
+                f"{filed[0].path}; move those files away, or remove the variant that "
+                "is not wanted"
+            )
+        kept = ""
+        if filed:
+            kept = (
+                f" The id also has rows whose table exists ({len(filed)}, such as "
+                f"{filed[0].path}). The call below leaves them, and they keep the id "
+                "in use until those files are moved away, after which the move drops "
+                "their rows."
+            )
         return (
-            f"{index.path} has rows of {address} whose files exist, such as {path}; "
-            "move those files away, or remove the variant that is not wanted"
+            f"{index.path} has rows of {address} that are converted when they are "
+            f"read ({len(unfiled)}, such as {unfiled[0].entry}); such a row is a "
+            "finished measurement. Deleting the directory of the variant or running "
+            f"`mosaic reindex` does not remove it.{kept} To give up those "
+            "measurements, run this in Python:\n\n"
+            f"{_drop_source_rows_code(self._ds.manifest_path.absolute(), address)}"
         )
 
     def _decide_camera(

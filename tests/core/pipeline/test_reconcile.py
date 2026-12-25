@@ -10,6 +10,7 @@ site drifting from the real one.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sys
 import threading
@@ -59,8 +60,9 @@ from mosaic.core.pipeline.generations import (
 from mosaic.core.pipeline.dataset_lock import DatasetLockHeld, dataset_lock_path
 from mosaic.core.pipeline.index_commit import end_direct_files, record_direct
 from mosaic.core.pipeline.visibility import OsView
-from mosaic.core.pipeline.index_csv import IndexCSV
+from mosaic.core.pipeline.index_csv import IndexCSV, index_records
 from mosaic.core.pipeline.job import job_context
+from mosaic.core.pipeline.labels_index import labels_index
 from mosaic.core.pipeline.reconcile import (
     IdentityReconciler,
     ReconcileFinding,
@@ -77,7 +79,10 @@ from mosaic.core.pipeline.tracks_index import read_tracks_index
 from mosaic.core.pipeline.reconcile_moves import (
     MoveRecord,
     pending_moves,
+    reading_of_move,
+    target_rows,
     relocate_by_record,
+    variant_entries,
 )
 from mosaic.core.pipeline.reconcile_variants import TracksReconciler, relocated_cell
 from mosaic.core.pipeline.run import compute_run_id, run_feature
@@ -109,6 +114,10 @@ from mosaic.core.scope import Scope
 from mosaic.core.track_library.sleap import SleapAnalysisH5Converter
 
 from tests.helpers import (
+    assert_tree_unchanged,
+    converted_read_dataset,
+    registered_read_converters,
+    tree_snapshot,
     CONVERTED_ENTRIES,
     BinnedRows,
     SteppedClock,
@@ -2784,3 +2793,452 @@ def test_the_command_counts_the_tasks_of_every_file_of_the_batch(
         refuse_uncommitted_rows(ds.base_dir)
 
     assert f"--batch {ROWS_BATCH} --expect-tasks 3" in str(refused.value)
+
+
+# --- Moves of a tracks variant whose rows are converted when they are read ----
+
+
+@pytest.fixture
+def read_converters() -> Iterator[None]:
+    """The converters of :func:`converted_read_dataset`."""
+    with registered_read_converters():
+        yield
+
+
+def _shifted_source_variant(
+    tmp_path: Path,
+    *,
+    while_stored: Callable[[Dataset], None] | None = None,
+    source: list[tuple[str, str]] | None = None,
+) -> tuple[Dataset, str, str]:
+    """A converted variant of entries ``a`` and ``b``, shifted, as ``source`` rows.
+
+    *while_stored* runs over the shifted variant before its tables are removed:
+    a ``source`` row cannot be read under an id that its params do not name.
+    *source* names the entries whose rows become ``source`` rows, all of them
+    where it is ``None``. The other rows keep their tables.
+
+    Returns:
+        The dataset, the id the variant stands at and the id its params name.
+    """
+    ds = converted_read_dataset(tmp_path / "ds", ["a", "b"], columns={"feat_a": 1.0})
+    true_id = str(read_tracks_index(ds)["run_id"].iloc[0])
+    fake_id = _fabricate_tracks_shift(ds, true_id, scheme="1")
+    if while_stored is not None:
+        while_stored(ds)
+    as_source_rows(ds, source)
+    return ds, fake_id, true_id
+
+
+def _cut_off_move(ds: Dataset, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stop an apply pass after the directory moved and before the rows did."""
+    cut_off = _FailsOnce(IndexCSV[TracksIndexRow].remap_run_id)
+    with monkeypatch.context() as patched:
+        patched.setattr(IndexCSV, "remap_run_id", cut_off)
+        report = ds.reconcile(apply=True, only=("tracks",))
+    assert any("No space left" in error for error in report.errors)
+
+
+def _rows_by_variant(ds: Dataset) -> dict[tuple[str, str], dict[str, str]]:
+    """The cells of each tracks row, by run id and sequence."""
+    return {
+        (record["run_id"], record["sequence"]): record
+        for record in index_records(read_tracks_index(ds))
+    }
+
+
+def _measured_under(ds: Dataset, sequence: str, old: str, new: str) -> dict[str, str]:
+    """Add a row of *sequence* under *new*, as a conversion that measured it would.
+
+    Returns the cells of the added row.
+    """
+    rows = read_tracks_index(ds)
+    measured = rows[(rows["run_id"] == old) & (rows["sequence"] == sequence)].copy()
+    measured["run_id"] = new
+    root = ds.get_root("tracks")
+    measured["abs_path"] = [
+        relocated_cell(ds, str(cell), root / old, root / new)
+        for cell in measured["abs_path"]
+    ]
+    measured["table_digest"] = "measured-again"
+    pd.concat([rows, measured]).to_csv(tracks_index_path(ds), index=False)
+    return _rows_by_variant(ds)[new, sequence]
+
+
+def _variant_of(ds: Dataset) -> str:
+    """The run id of the one variant of *ds*."""
+    (run_id,) = set(read_tracks_index(ds)["run_id"])
+    return str(run_id)
+
+
+def _values(ds: Dataset, run_id: str) -> dict[str, float]:
+    """The first ``X`` of each entry of the variant *run_id*, read from its row."""
+    return {
+        sequence: float(ds.load_tracks("g", sequence, run_id=run_id)["X"].iloc[0])
+        for sequence in ("a", "b")
+    }
+
+
+def _one_modification_time(root: Path) -> None:
+    for path in (root, *root.rglob("*")):
+        os.utime(path, (1_600_000_000, 1_600_000_000))
+
+
+@pytest.mark.usefixtures("read_converters")
+@pytest.mark.parametrize("source", [None, [("g", "b")]], ids=["all", "mixed"])
+@pytest.mark.parametrize("cut_off", [False, True])
+def test_a_variant_of_source_rows_moves_with_its_rows_and_params(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cut_off: bool,
+    source: list[tuple[str, str]] | None,
+) -> None:
+    values: list[dict[str, float]] = []
+    ds, fake_id, true_id = _shifted_source_variant(
+        tmp_path,
+        while_stored=lambda ds: values.append(_values(ds, _variant_of(ds))),
+        source=source,
+    )
+    if cut_off:
+        _cut_off_move(ds, monkeypatch)
+
+    applied = ds.reconcile(apply=True, only=("tracks",))
+
+    assert [finding.action for finding in applied.findings][0] == "relocated"
+    assert not applied.errors
+    root = ds.get_root("tracks")
+    assert (root / true_id / "params.json").is_file()
+    assert not (root / fake_id).exists()
+    rows = _rows_by_variant(ds)
+    assert sorted(rows) == [(true_id, "a"), (true_id, "b")]
+    assert [row["storage"] for row in rows.values()] == [
+        "source" if source is None else "",
+        "source",
+    ]
+    assert [_values(ds, true_id)] == values
+
+
+@pytest.mark.usefixtures("read_converters")
+@pytest.mark.parametrize(
+    "source", [None, [("g", "a")], [("g", "b")]], ids=["all", "a", "b"]
+)
+def test_a_row_measured_under_the_new_id_after_a_cut_off_move_is_kept(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    source: list[tuple[str, str]] | None,
+) -> None:
+    ds, fake_id, true_id = _shifted_source_variant(tmp_path, source=source)
+    _cut_off_move(ds, monkeypatch)
+    measured = _measured_under(ds, "a", fake_id, true_id)
+
+    applied = ds.reconcile(apply=True, only=("tracks",))
+
+    assert not applied.errors
+    rows = _rows_by_variant(ds)
+    assert sorted(rows) == [(true_id, "a"), (true_id, "b")]
+    assert rows[true_id, "a"] == measured
+    assert rows[true_id, "b"]["storage"] == ("" if source == [("g", "a")] else "source")
+
+
+@pytest.mark.usefixtures("read_converters")
+@pytest.mark.parametrize("source", [None, [("g", "b")]], ids=["all", "mixed"])
+def test_a_variant_of_source_rows_made_again_under_its_old_id_is_both(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    registered_feature: type[Feature],
+    source: list[tuple[str, str]] | None,
+) -> None:
+    """Every file has one modification time: no time decides."""
+    del registered_feature
+    runs: list[str] = []
+    ds, fake_id, true_id = _shifted_source_variant(
+        tmp_path,
+        while_stored=lambda ds: runs.append(
+            str(run_feature(ds, _ReconcileFeature()).run_id)
+        ),
+        source=source,
+    )
+    (run_id,) = runs
+    _cut_off_move(ds, monkeypatch)
+    # A conversion under the old id makes the directory for its params.json
+    # before it writes a row.
+    _ = write_tracks_variant(
+        ds.get_root("tracks"), fake_id, _TRACKS_OP, _TRACKS_VERSION, _TRACKS_PARAMS
+    )
+    _one_modification_time(ds.base_dir)
+    before = tree_snapshot(ds.base_dir)
+
+    preview = ds.reconcile()
+
+    assert any("left both" in error for error in preview.errors)
+    assert not [f for f in preview.findings if f.action == "relocated"]
+    assert_tree_unchanged(ds.base_dir, before)
+    rows = _rows_by_variant(ds)
+
+    applied = ds.reconcile(apply=True)
+
+    assert any("left both" in error for error in applied.errors)
+    assert _rows_by_variant(ds) == rows
+    assert (ds.get_root("tracks") / fake_id).is_dir()
+    assert (ds.get_root("tracks") / true_id).is_dir()
+    assert feature_run_root(ds, _storage(ds), run_id).is_dir()
+    assert not [
+        finding
+        for finding in (*preview.findings, *applied.findings)
+        if finding.key == "features" and finding.new_address != run_id
+    ]
+    assert [record.old_address for record in pending_moves(ds.base_dir)] == [fake_id]
+
+
+def test_stored_rows_under_the_old_id_let_a_cut_off_move_finish(
+    scenario_dataset: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run that refused every entry leaves the params alone under the old id."""
+    ds = scenario_dataset
+    true_id = _make_tracks_variant(ds)
+    fake_id = _fabricate_tracks_shift(ds, true_id, scheme="1")
+    _cut_off_move(ds, monkeypatch)
+    _ = write_tracks_variant(
+        ds.get_root("tracks"), fake_id, _TRACKS_OP, _TRACKS_VERSION, _TRACKS_PARAMS
+    )
+
+    applied = ds.reconcile(apply=True, only=("tracks",))
+
+    assert not any("left both" in error for error in applied.errors)
+    run_ids = set(read_tracks_index(ds)["run_id"])
+    assert true_id in run_ids and fake_id not in run_ids
+    assert pending_moves(ds.base_dir) == []
+
+
+@pytest.mark.usefixtures("read_converters")
+@pytest.mark.parametrize("copied", ["nothing", "everything"])
+def test_a_stop_of_the_copy_that_a_move_makes_is_both_and_removes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, copied: str
+) -> None:
+    """``shutil.move`` copies and deletes when a rename fails."""
+    ds, fake_id, true_id = _shifted_source_variant(tmp_path)
+    root = ds.get_root("tracks")
+    copytree = shutil.copytree
+
+    def refuse_rename(source: str, destination: str) -> None:
+        raise OSError(18, "Invalid cross-device link")
+
+    def stop_copy(source: str, destination: str, **options: object) -> str:
+        del options
+        if copied == "everything":
+            _ = copytree(source, destination)
+        else:
+            Path(destination).mkdir()
+        raise OSError(5, "Input/output error")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "rename", refuse_rename)
+        patched.setattr(shutil, "copytree", stop_copy)
+        stopped = ds.reconcile(apply=True, only=("tracks",))
+    assert any("Input/output error" in error for error in stopped.errors)
+    old = tree_snapshot(root / fake_id)
+    new = tree_snapshot(root / true_id)
+    rows = _rows_by_variant(ds)
+
+    applied = ds.reconcile(apply=True, only=("tracks",))
+
+    assert any("left both" in error for error in applied.errors)
+    assert_tree_unchanged(root / fake_id, old)
+    assert_tree_unchanged(root / true_id, new)
+    assert _rows_by_variant(ds) == rows
+
+
+@pytest.mark.usefixtures("read_converters")
+def test_a_move_to_an_id_that_has_only_source_rows_is_refused(tmp_path: Path) -> None:
+    """Their directory is gone, and no file lies where a row names one."""
+    ds, fake_id, true_id = _shifted_source_variant(tmp_path)
+    _ = _measured_under(ds, "a", fake_id, true_id)
+    assert not (ds.get_root("tracks") / true_id).exists()
+    rows = _rows_by_variant(ds)
+    before = tree_snapshot(ds.base_dir)
+
+    preview = ds.reconcile(only=("tracks",))
+
+    assert_tree_unchanged(ds.base_dir, before)
+    applied = ds.reconcile(apply=True, only=("tracks",))
+    for report in (preview, applied):
+        (error,) = report.errors
+        assert "converted when they are read" in error
+        assert "('g', 'a')" in error
+    assert _rows_by_variant(ds) == rows
+    assert (ds.get_root("tracks") / fake_id).is_dir()
+    assert pending_moves(ds.base_dir) == []
+
+
+@pytest.mark.usefixtures("read_converters")
+def test_a_run_after_a_move_reads_source_rows_made_again_under_the_old_id(
+    tmp_path: Path,
+) -> None:
+    ds = converted_read_dataset(tmp_path / "ds", ["a", "b"])
+    old = str(read_tracks_index(ds)["run_id"].iloc[0])
+    as_source_rows(ds)
+    new = "convert-read__companion.0.1-0000000000"
+    (ds.get_root("tracks") / new).mkdir()
+
+    reading = reading_of_move(
+        ds, variant_entries(ds), old, new, [old], {("g", "a"), ("g", "b")}
+    )
+
+    assert reading == "later"
+
+
+def _run_the_remedy(error: str) -> None:
+    """Run the Python at the end of *error*, exactly as it is printed."""
+    _, code = error.split("run this in Python:\n\n")
+    exec(compile(code, "<the printed remedy>", "exec"), {})
+
+
+@pytest.mark.usefixtures("read_converters")
+def test_the_remedy_of_a_refused_move_onto_source_rows_frees_the_id(
+    tmp_path: Path,
+) -> None:
+    values: list[dict[str, float]] = []
+    ds, fake_id, true_id = _shifted_source_variant(
+        tmp_path, while_stored=lambda ds: values.append(_values(ds, _variant_of(ds)))
+    )
+    _ = _measured_under(ds, "a", fake_id, true_id)
+    _ = _measured_under(ds, "b", fake_id, true_id)
+    (error,) = ds.reconcile(apply=True, only=("tracks",)).errors
+    assert "reindex" in error and "does not remove" in error
+
+    _run_the_remedy(error)
+
+    assert sorted(_rows_by_variant(ds)) == [(fake_id, "a"), (fake_id, "b")]
+    applied = ds.reconcile(apply=True, only=("tracks",))
+    assert not applied.errors
+    assert sorted(_rows_by_variant(ds)) == [(true_id, "a"), (true_id, "b")]
+    assert [_values(ds, true_id)] == values
+
+
+@pytest.mark.usefixtures("read_converters")
+def test_the_remedy_runs_as_a_stopped_pass_prints_it(tmp_path: Path) -> None:
+    ds, fake_id, true_id = _shifted_source_variant(tmp_path)
+    _ = _measured_under(ds, "a", fake_id, true_id)
+    with pytest.raises(ReconcileStopped) as stopped:
+        _ = ds.reconcile(apply=True, only=("tracks",), stop_on_error=True)
+
+    _run_the_remedy(str(stopped.value))
+
+    assert sorted(_rows_by_variant(ds)) == [(fake_id, "a"), (fake_id, "b")]
+
+
+@pytest.mark.usefixtures("read_converters")
+def test_the_remedy_names_the_stored_rows_that_it_leaves(tmp_path: Path) -> None:
+    ds, fake_id, true_id = _shifted_source_variant(tmp_path, source=[("g", "a")])
+    _ = _measured_under(ds, "a", fake_id, true_id)
+    _ = _measured_under(ds, "b", fake_id, true_id)
+    # A table of the new id that is there although its directory is not.
+    elsewhere = ds.base_dir / "elsewhere.parquet"
+    stored = _rows_by_variant(ds)[fake_id, "b"]["abs_path"]
+    _ = shutil.copy(ds.resolve_path(stored), elsewhere)
+    rows = read_tracks_index(ds)
+    measured = (rows["run_id"] == true_id) & (rows["sequence"] == "b")
+    rows.loc[measured, "abs_path"] = str(elsewhere)
+    rows.to_csv(tracks_index_path(ds), index=False)
+    (error,) = ds.reconcile(apply=True, only=("tracks",)).errors
+    assert "rows whose table exists" in error
+    assert str(elsewhere) in error
+
+    _run_the_remedy(error)
+
+    assert sorted(_rows_by_variant(ds)) == [
+        (fake_id, "a"),
+        (fake_id, "b"),
+        (true_id, "b"),
+    ]
+    (again,) = ds.reconcile(apply=True, only=("tracks",)).errors
+    assert "whose files exist" in again and str(elsewhere) in again
+    elsewhere.unlink()
+    assert not ds.reconcile(apply=True, only=("tracks",)).errors
+    assert sorted(_rows_by_variant(ds)) == [(true_id, "a"), (true_id, "b")]
+
+
+def test_an_index_whose_rows_name_files_takes_an_id_by_its_files_alone(
+    scenario_dataset: Dataset, tmp_path: Path
+) -> None:
+    """A ``storage`` column means nothing outside the tracks index."""
+    path = tmp_path / "labels" / "index.csv"
+    path.parent.mkdir()
+    _ = path.write_text(
+        "run_id,group,sequence,abs_path,storage\nnew,g,a,labels/new/g__a.npz,source\n"
+    )
+
+    assert target_rows(scenario_dataset, labels_index(path), "new") == []
+
+
+@pytest.mark.usefixtures("read_converters")
+def test_an_unreadable_storage_cell_is_an_error_of_the_recorded_move(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds, fake_id, _ = _shifted_source_variant(tmp_path, source=[("g", "b")])
+    _cut_off_move(ds, monkeypatch)
+    _ = write_tracks_variant(
+        ds.get_root("tracks"), fake_id, _TRACKS_OP, _TRACKS_VERSION, _TRACKS_PARAMS
+    )
+    rows = read_tracks_index(ds)
+    rows.loc[rows["sequence"] == "a", "storage"] = "remote"
+    rows.to_csv(tracks_index_path(ds), index=False)
+    before = tree_snapshot(ds.base_dir)
+
+    preview = ds.reconcile(only=("tracks",))
+
+    assert_tree_unchanged(ds.base_dir, before)
+    index = tracks_index_path(ds).read_bytes()
+    applied = ds.reconcile(apply=True, only=("tracks",))
+    for report in (preview, applied):
+        assert any(
+            "recorded move" in error and "'remote'" in error for error in report.errors
+        )
+    assert tracks_index_path(ds).read_bytes() == index
+    assert (ds.get_root("tracks") / fake_id).is_dir()
+    assert [record.old_address for record in pending_moves(ds.base_dir)] == [fake_id]
+
+
+def _shifted_with_an_unreadable_cell(tmp_path: Path) -> tuple[Dataset, str]:
+    """A shifted variant one of whose rows has a ``storage`` cell of no known value.
+
+    Returns:
+        The dataset and the id that the variant's params name.
+    """
+    ds, _, true_id = _shifted_source_variant(tmp_path, source=[("g", "b")])
+    rows = read_tracks_index(ds)
+    rows.loc[rows["sequence"] == "a", "storage"] = "remote"
+    rows.to_csv(tracks_index_path(ds), index=False)
+    return ds, true_id
+
+
+@pytest.mark.usefixtures("read_converters")
+def test_a_full_pass_reports_an_unreadable_storage_cell_and_what_it_moved(
+    tmp_path: Path,
+) -> None:
+    ds, true_id = _shifted_with_an_unreadable_cell(tmp_path)
+
+    report = ds.reconcile(apply=True)
+
+    (error,) = report.errors
+    assert "'remote'" in error and str(tracks_index_path(ds)) in error
+    assert true_id in [
+        finding.new_address
+        for finding in report.findings
+        if finding.action == "relocated"
+    ]
+    assert report.pruned == {}
+    assert sorted(_rows_by_variant(ds)) == [(true_id, "a"), (true_id, "b")]
+
+
+@pytest.mark.usefixtures("read_converters")
+def test_a_full_pass_that_stops_at_an_unreadable_storage_cell_names_what_it_moved(
+    tmp_path: Path,
+) -> None:
+    ds, true_id = _shifted_with_an_unreadable_cell(tmp_path)
+
+    with pytest.raises(ReconcileStopped) as stopped:
+        _ = ds.reconcile(apply=True, stop_on_error=True)
+
+    assert "'remote'" in stopped.value.message
+    assert [finding.new_address for finding in stopped.value.applied] == [true_id]

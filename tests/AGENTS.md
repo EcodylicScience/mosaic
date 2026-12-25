@@ -26,6 +26,9 @@ The placement, import and conftest rules are "Where a test goes" in
 ## Shared code
 
 - A helper imports the feature library only inside the function that needs it.
+- A test of a tracks row of storage `source` makes one with `as_source_rows`, whose
+  rows can be read, or with `mark_as_source` (`tests/helpers/source_rows.py`). Both
+  remove the row's table.
 - A new `importorskip` (or module-level `find_spec` probe) names a module that a
   CI job installs, listed in the `CI_*_MODULES` tuples of
   `tests/helpers/environment.py`. A guard on a base dependency fails too

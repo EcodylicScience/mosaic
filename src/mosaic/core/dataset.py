@@ -6491,8 +6491,9 @@ class Dataset:
                 narrows to the ``(group, sequence)`` pairs it names, since a
                 tracks row is keyed without a camera.
             delete_files: Also unlink each row's parquet and its appearance
-                table, after the rows are dropped. Off by default -- an
-                orphaned table is recoverable, a deleted one is not.
+                table, after the rows are dropped. A row of storage ``source``
+                has none. Off by default -- an orphaned table is recoverable, a
+                deleted one is not.
             run_id: Drop only this variant's rows for those entries. ``None``,
                 the default, drops every variant -- which is what a rename
                 cleanup wants, and what this did when an entry could only have
@@ -6589,8 +6590,15 @@ class Dataset:
         return write_index_file(path, drop, dataset_dir=self.base_dir)
 
     def _unlink_tracks_tables(self, rows: Iterable[Mapping[str, str]]) -> None:
-        """Unlink each tracks row's table and appearance table if present."""
+        """Unlink each tracks row's table and appearance table if present.
+
+        A ``source`` row has neither, so nothing is unlinked for it. A file where
+        its table would be belongs to a conversion whose rows are not committed
+        yet.
+        """
         for row in rows:
+            if is_source_row(row):
+                continue
             self.resolve_path(row["abs_path"]).unlink(missing_ok=True)
             appearance = recorded_appearance_path(self, row)
             if appearance is not None:
@@ -6894,6 +6902,7 @@ class Dataset:
         from .pipeline.definitions.scope import definition_scope
         from .pipeline.reconcile import (
             ReconcileStopped,
+            applied_findings,
             identity_reconcilers,
             run_reconcile,
         )
@@ -6929,7 +6938,19 @@ class Dataset:
         # repair them: ``make_portable`` relativizes against *this* root, which a
         # foreign prefix does not sit under. Only ``rewrite_index_paths``, with a
         # prefix map the caller supplies, can. So skip the pruning and say so.
-        stale = self._foreign_path_indexes()
+        # A cell that cannot be read leaves it unknown whether its row may be
+        # dropped, so no row is, and the report still says what moved.
+        stale: set[str] = set()
+        unreadable = ""
+        try:
+            stale = self._foreign_path_indexes()
+        except ValueError as exc:
+            unreadable = f"dangling rows were not dropped: {exc}"
+            if apply and stop_on_error:
+                raise ReconcileStopped(
+                    unreadable, applied_findings(report.findings)
+                ) from exc
+        errors = (*report.errors, unreadable) if unreadable else report.errors
         pruned: dict[str, int] = {}
         if stale:
             listing = ", ".join(sorted(stale)[:3])
@@ -6945,7 +6966,7 @@ class Dataset:
                 "; ds.make_portable()",
                 file=sys.stderr,
             )
-        else:
+        elif not unreadable:
             moved = {
                 finding.old_address
                 for finding in report.findings
@@ -6954,7 +6975,9 @@ class Dataset:
             }
             pruned = self._reindex(dry_run=not apply, moved=moved)
         repathed = self.make_portable(dry_run=not apply)
-        return dataclasses.replace(report, pruned=pruned, repathed=repathed)
+        return dataclasses.replace(
+            report, errors=errors, pruned=pruned, repathed=repathed
+        )
 
     def _warn_of_moves(
         self, findings: Iterable[ReconcileFinding], *, applied: bool
@@ -6993,6 +7016,10 @@ class Dataset:
 
         A ``source`` row of the tracks index is passed over whole. No file lies at
         its ``abs_path``, and its raw source may be on a share that is offline.
+
+        Raises:
+            ValueError: If a ``storage`` cell of the tracks index does not parse.
+                The message names the index.
         """
         from .pipeline.dataset_indexes import reconcilable_index
 
@@ -7004,7 +7031,11 @@ class Dataset:
             if frame is None:
                 continue
             if index.root_key == "tracks":
-                stored = [not is_source_row(row) for _, row in frame.iterrows()]
+                try:
+                    stored = [not is_source_row(row) for _, row in frame.iterrows()]
+                except ValueError as exc:
+                    msg = f"{index.path}: {exc}"
+                    raise ValueError(msg) from exc
                 frame = frame.loc[pd.Series(stored, index=frame.index, dtype=bool)]
             for column in ("abs_path", *index.path_columns):
                 if column not in frame.columns:

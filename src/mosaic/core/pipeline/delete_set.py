@@ -12,6 +12,10 @@ What is worth keeping is its *safeguards*, and those are here: nothing outside
 the dataset's roots is ever unlinked, and every removal is checked against the
 set that was previewed.
 
+**A source row has no file.** A tracks row of storage ``source`` is dropped and
+nothing is deleted for it. A file where its table would be belongs to a
+conversion whose rows are not committed yet.
+
 **Three states, not two.** A reached artifact is a candidate, or it is
 *declined* with a reason. Declines are reported rather than silently omitted,
 because "would delete 0" reads as an invitation to pass ``apply`` when the truth
@@ -46,7 +50,7 @@ from .fit_scope import read_run_fit_scope
 from .index import feature_index, feature_index_path
 from .index_csv import index_records
 from .provenance import reached_by
-from .tracks_index import tracks_index, tracks_index_path
+from .tracks_index import is_source_row, tracks_index, tracks_index_path
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
@@ -248,7 +252,10 @@ def _decline_partial_fits(
 
 
 def _apply(ds: Dataset, candidates: Sequence[DeleteCandidate]) -> list[str]:
-    """Unlink each candidate and drop the row that named it.
+    """Drop the row that named each candidate, then unlink the candidate.
+
+    A candidate whose dropped row is a ``source`` row has no file, and nothing is
+    unlinked for it.
 
     Rows first, then files, so a crash between the two leaves rows naming files
     that are gone -- which a reconcile removes -- rather than files nothing names,
@@ -256,17 +263,25 @@ def _apply(ds: Dataset, candidates: Sequence[DeleteCandidate]) -> list[str]:
     """
     _assert_inside_roots(ds, candidates)
 
+    fileless: set[tuple[str, str, tuple[str, str]]] = set()
     for (kind, name, run_id), group in _grouped(candidates).items():
         entries = [candidate.entry for candidate in group]
         if kind == "features":
             index = feature_index(feature_index_path(ds, name))
         else:
             index = tracks_index(tracks_index_path(ds))
-        _ = index.drop_entries(scope=Scope(entries=entries), run_id=run_id)
+        dropped = index.drop_entries(scope=Scope(entries=entries), run_id=run_id)
+        if kind == "tracks":
+            fileless.update(
+                (kind, run_id, (row["group"], row["sequence"]))
+                for row in index_records(dropped)
+                if is_source_row(row)
+            )
 
     removed: list[str] = []
     for candidate in candidates:
-        if not candidate.abs_path:
+        key = (candidate.kind, candidate.run_id, candidate.entry)
+        if not candidate.abs_path or key in fileless:
             continue
         path = ds.resolve_path(candidate.abs_path)
         if path.exists():

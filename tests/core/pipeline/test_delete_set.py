@@ -8,7 +8,7 @@ changes the walk later.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -27,7 +27,9 @@ from mosaic.core.pipeline.index import (
     feature_run_root,
 )
 from mosaic.core.pipeline.media_index import MediaIndexScope
-from mosaic.core.pipeline.tracks_index import read_tracks_index
+from mosaic.core.pipeline.ops import run_op
+from mosaic.core.pipeline.index_commit import forget_pending
+from mosaic.core.pipeline.tracks_index import read_tracks_index, tracks_index_path
 from mosaic.core.pipeline.run import run_feature
 from mosaic.core.pipeline.types import Feature, Inputs
 from mosaic.core.pipeline.types.results import Result
@@ -43,7 +45,13 @@ from tests.helpers import (
     move_raw_composition,
     CropLike,
     assert_tree_unchanged,
+    as_source_rows,
     convert_tracks_from_raw,
+    converted_read_dataset,
+    execution_id,
+    in_a_batch,
+    registered_read_converters,
+    write_read_file,
     converted_source,
     copy_of,
     record_consumption,
@@ -526,3 +534,85 @@ class TestRunsDownstreamOfAReachedRun:
 
         assert report.candidates == ()
         assert report.declined == ()
+
+
+# --- A source row has no file ---------------------------------------------------
+
+_ATTEMPT = execution_id(81)
+_BATCH = "batch-of-several"
+
+
+@pytest.fixture
+def read_converters() -> Iterator[None]:
+    """The converters of :func:`converted_read_dataset`."""
+    forget_pending()
+    with registered_read_converters():
+        yield
+    forget_pending()
+
+
+def _drop_by_entries(ds: Dataset) -> None:
+    assert ds.drop_entries(scope=Scope(entries=[("g", "a")]), delete_files=True) == 1
+
+
+def _drop_by_raw_tracks(ds: Dataset) -> None:
+    dropped = ds.drop_raw_tracks([ds.base_dir / "raw"])
+    assert len(dropped.tracks) == 1
+
+
+def _drop_by_delete_set(ds: Dataset) -> None:
+    raw = ds.base_dir / "raw" / "a.rt"
+    _ = write_read_file(raw, value=7.0, frames=12)
+    _ = ds.index_tracks_raw(
+        [raw.parent],
+        patterns=["*.rt"],
+        src_format="read__companion",
+        group_from_path=lambda _path: "g",
+    )
+    report = delete_set(ds, "tracks_raw", scope=Scope(entries=[("g", "a")]), apply=True)
+    assert [candidate.kind for candidate in report.candidates] == ["tracks"]
+
+
+@pytest.mark.usefixtures("read_converters")
+@pytest.mark.parametrize("source", [True, False], ids=["source", "stored"])
+@pytest.mark.parametrize(
+    "drop", [_drop_by_entries, _drop_by_raw_tracks, _drop_by_delete_set]
+)
+def test_dropping_a_row_removes_a_file_only_of_a_stored_row(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    drop: Callable[[Dataset], None],
+    source: bool,
+) -> None:
+    """The file beside a ``source`` row is the table of an uncommitted attempt."""
+    ds = converted_read_dataset(tmp_path / "ds", ["a"])
+    table = ds.resolve_path(str(read_tracks_index(ds)["abs_path"].iloc[0]))
+    if source:
+        as_source_rows(ds)
+        with monkeypatch.context() as patched:
+            in_a_batch(patched, _BATCH)
+            _ = run_op(
+                ds,
+                "convert-tracks",
+                {"source_format": "read__companion"},
+                execution_id=_ATTEMPT,
+                overwrite=True,
+            )
+        forget_pending()
+        assert list(read_tracks_index(ds)["storage"]) == ["source"]
+    # An appearance table beside the row's table goes where the table goes.
+    appearance = table.parent / "appearance" / table.name
+    appearance.parent.mkdir()
+    _ = appearance.write_bytes(b"vectors")
+    rows = read_tracks_index(ds)
+    rows["appearance_abs_path"] = ds.relative_to_root(appearance)
+    rows.to_csv(tracks_index_path(ds), index=False)
+    assert table.is_file()
+
+    drop(ds)
+
+    assert read_tracks_index(ds).empty
+    assert table.is_file() is source
+    if drop is not _drop_by_delete_set:
+        assert appearance.is_file() is source
+        assert (ds.base_dir / "raw" / "a.rt").is_file()

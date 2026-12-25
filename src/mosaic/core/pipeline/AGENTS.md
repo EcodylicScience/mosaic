@@ -865,9 +865,15 @@ are in `graph/AGENTS.md`.
   The `tracking` pass reads its records itself, by the rules below.
   `resume_recorded_moves` finishes a record whose new root exists and old one does not,
   discards one whose old root alone exists, and errors on both or neither. An old
-  `tracks` directory that contains no table counts as gone: a run that was refused every
-  entry under the old id leaves only the variant's params there. A reconciler leaves a
-  run the state marks `pending` to its record.
+  `tracks` directory counts as gone unless `was_written_again` says otherwise: it
+  contains a table, or the index has a `source` row under the old id. A run that was
+  refused every entry under the old id leaves only the variant's params there.
+  `reading_of_move` asks the same function. A reconciler leaves a run the state marks
+  `pending` to its record.
+- A move is refused when the new id has rows whose files exist, or `source` rows
+  (`target_rows`). `remap_run_id` keeps a row under the new id that is a `source` row or
+  whose file exists, in place of the restamped row of the same entry, so a conversion
+  that measured entries there after a cut-off move loses nothing.
 - A move that raises is listed in the report's `errors`, and the pass goes on. The move
   is withdrawn from the state and its artifact blocked (`retract_move`). No run above
   follows it until a pass has finished it
@@ -949,6 +955,14 @@ are in `graph/AGENTS.md`.
 - `row_in_scope` is the one filter of resolved rows to a run's entries, and
   `rows_in_scope` applies it to a frame. `None` covers every row, and an empty list
   covers none.
+- A row of storage `source` records a finished conversion and has no file at its
+  `abs_path`. Every rule that asks whether the file of a row exists, or that deletes or
+  replaces by that path, reads `storage` first: `is_source_row`, or the row class's
+  `needs_no_file` where the index family is not known. Such a row is kept by
+  `prune_missing` and `_replaced_rows` and keeps its variant's id in use, so no move
+  takes that id. It is dropped without removing a file (`Dataset.drop_entries`,
+  `drop_raw_tracks`, `delete_set`). A file beside it can be the new table of a batch
+  that has not committed.
 - A tracks table is tested and read through its `TableReference`
   (`table_reference.py`), which `row_tables`, `row_table` or `located_row_table` makes
   from a row: a `StoredTable` (`stored_table.py`), or a `ConvertedOnRead`

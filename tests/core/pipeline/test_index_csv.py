@@ -1339,6 +1339,25 @@ def _restamp_with_camera(dataset: Dataset) -> int:
 
 
 class TestRemapRunId:
+    def test_each_row_under_the_new_id_is_held_by_its_own_file(
+        self, tmp_path: Path
+    ) -> None:
+        dataset = _tracks_with_path_cells(tmp_path)
+        add_tracks_table(dataset, _NEW_VARIANT, track_table("", "a"))
+        add_tracks_table(dataset, _NEW_VARIANT, track_table("", "b"))
+        before = _raw_index(dataset).set_index(["run_id", "sequence"])["abs_path"]
+        dataset.resolve_path(before[_NEW_VARIANT, "a"]).unlink()
+
+        _ = tracks_index(tracks_index_path(dataset)).remap_run_id(
+            _OLD_VARIANT, _NEW_VARIANT, resolver=dataset.resolve_path
+        )
+
+        after = _raw_index(dataset).set_index("sequence")["abs_path"].to_dict()
+        assert after == {
+            "a": before[_OLD_VARIANT, "a"],
+            "b": before[_NEW_VARIANT, "b"],
+        }
+
     def test_named_cells_are_set_on_the_restamped_rows_alone(
         self, tmp_path: Path
     ) -> None:

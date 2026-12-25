@@ -394,6 +394,9 @@ importing `mosaic.tracking` registers none.
 
 ## Track converters and schemas
 
+- A `Dataset` method that tests or deletes a tracks table by path reads the row's
+  `storage` first, and reads a table through its reference. The rules are in the
+  [core.pipeline guide](pipeline/AGENTS.md#the-tracks-index).
 - `TrackConverter.output_schema` is the one place a converter names its schema
   (`TrackingRoot.output_schema` for a tracker). Neither has a default: registering a
   converter that declares no schema, or one outside `TRACK_SCHEMAS`, raises, and a

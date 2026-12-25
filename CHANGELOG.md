@@ -27,10 +27,26 @@ No run id, recipe hash, op version, feature version, entry name or golden line m
   conversion that is refused or fails raises `SourceReadFailed`, which names the entry,
   the cause and a remedy. In a feature run it fails the entry, and the entry whose
   overlap neighbor it is, and the others are computed. A fit that needs the entry fails
-  the run.
+  the run. A `source` row of a linked dataset is not converted. Its read fails, and the
+  message gives the command that stores the table.
 - New: `mosaic preview` and the MCP's `preview_output` report `storage`, `table` or
   `source`, and `path` names the raw file of a `source` row. Such a preview that
   cannot convert is a `conflict`. What a converter prints goes to standard error.
+- New: the operations that need the stored file refuse a `source` row before they write:
+  `resample-tracks`, `assign-arenas`, `assign-identities`, `upgrade-tracks`,
+  `tracks_to_yolo_pose`, a label conversion that places labels on tracks, and a
+  conversion of a window of another dataset's tracks. The message gives the command that
+  stores the entry's table, with `--store table`. That option arrives together with the
+  first command that writes such a row.
+- New: `mosaic reconcile` moves a variant of `source` rows with its rows and
+  `params.json`. It refuses a move to an id that has `source` rows, and after an
+  interrupted move it keeps the `source` rows that a conversion has since written under
+  the new id. A variant that has `source` rows under its old id, with its directory there
+  again, is reported as left in both places.
+- New: dropping a `source` row (`Dataset.drop_entries` with `delete_files`,
+  `Dataset.drop_raw_tracks`, `delete_set`) removes no file.
+- Added: `ConvertedOnRead`, `TableReference` and `SourceReadFailed` in
+  `mosaic.core.pipeline`.
 - Fixed: what a library prints during a call of `mosaic agent serve` could reach
   standard output when the server ended. It goes to standard error.
 - Fixed: what a process worker prints no longer reaches standard output, so
@@ -42,6 +58,35 @@ No run id, recipe hash, op version, feature version, entry name or golden line m
   holds one.
 - Fixed: `Dataset.convert_one_track` leaves `source_md5` blank in `tracks/index.csv` for
   a raw row whose `md5` cell is NaN. It recorded `nan`.
+- Changed: the message of `mosaic reconcile --stop-on-error` lists what was applied
+  first and ends with the error.
+
+### Breaking changes to the Python API
+
+Each of these now takes or gives a `TableReference` of
+`mosaic.core.pipeline.table_reference`: a `StoredTable`, or a `ConvertedOnRead` for a row
+of storage `source`. `table.path` gives the path, which names no file for the second.
+
+- Changed: the pairs of `mosaic.core.pipeline.FileSpecs`, and with them of
+  `ManifestEntry.file_specs`, `prev_file_specs` and `next_file_specs`.
+- Changed: `ValuesEntry.paths` in `mosaic.core.pipeline.values`.
+- Changed: in `mosaic.core.pipeline.loading`, `load_entry_data` with its `read_frame`,
+  `load_neighbor`, `load_parquet_dataframe`, whose first parameter is now `table`, and
+  `entry_summary_join`.
+- Changed: `ValueSelection.read_entry` with its `read_frame` in
+  `mosaic.core.pipeline.run`.
+- Changed: `ResolvedInput.path_map` and `path_map_all` in
+  `mosaic.core.pipeline.manifest`.
+- Changed: `SeriesMemberFiles.file_specs` in `mosaic.core.pipeline.series_layout`.
+- Changed: `NeighborLoad.file_specs` and `EntryLoad.file_specs` in
+  `mosaic.core.pipeline.entry_task`.
+- Changed: `ConversionFacts.tables` and `ConversionFacts.located_table` in
+  `mosaic.core.dataset`, which `Dataset.conversion_facts` returns.
+
+One function is gone:
+
+- Removed: `discard_empty_labels_variant` in `mosaic.core.pipeline.labels_identity`. A
+  label conversion that is refused records no variant, so it has none to remove.
 
 ## Unreleased: a step with every entry left out computes nothing
 
@@ -241,26 +286,8 @@ line moves.
 
 ### Breaking changes to the Python API
 
-Each of these takes or gives a `TableReference` of
-`mosaic.core.pipeline.table_reference` where it had a `Path`: a `StoredTable`, or a
-`ConvertedOnRead` for a row of storage `source`. `table.path` gives the path, which
-names no file for the second.
-
-- Changed: the pairs of `mosaic.core.pipeline.FileSpecs`, and with them of
-  `ManifestEntry.file_specs`, `prev_file_specs` and `next_file_specs`.
-- Changed: `ValuesEntry.paths` in `mosaic.core.pipeline.values`.
-- Changed: in `mosaic.core.pipeline.loading`, `load_entry_data` with its `read_frame`,
-  `load_neighbor`, `load_parquet_dataframe`, whose first parameter is now `table`, and
-  `entry_summary_join`.
-- Changed: `ValueSelection.read_entry` with its `read_frame` in
-  `mosaic.core.pipeline.run`.
-- Changed: `ResolvedInput.path_map` and `path_map_all` in
-  `mosaic.core.pipeline.manifest`.
-- Changed: `SeriesMemberFiles.file_specs` in `mosaic.core.pipeline.series_layout`.
-- Changed: `NeighborLoad.file_specs` and `EntryLoad.file_specs` in
-  `mosaic.core.pipeline.entry_task`.
-- Changed: `ConversionFacts.tables` and `ConversionFacts.located_table` in
-  `mosaic.core.dataset`, which `Dataset.conversion_facts` returns.
+Each type that had the `Path` of a tracks table now has a reference to it. They are
+listed under the same heading of the section on rows of storage `source`, above.
 
 ## Unreleased: `mosaic agent install` writes a skill for consolidating an analysis
 

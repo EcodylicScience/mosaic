@@ -38,7 +38,7 @@ updated reconciler -- the driver, taxonomy and report do not move.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar, Literal, Protocol
@@ -61,6 +61,7 @@ __all__ = [
     "ReconcileStopped",
     "UpstreamRemap",
     "Verdict",
+    "applied_findings",
     "identity_reconcilers",
     "known_keys",
     "register_identity_reconciler",
@@ -198,11 +199,19 @@ class ReconcilePass:
 _UNCHANGED_ACTIONS: tuple[FindingAction, ...] = ("none", "reported")
 
 
+def applied_findings(
+    findings: Iterable[ReconcileFinding],
+) -> tuple[ReconcileFinding, ...]:
+    """The *findings* that changed something, in their order."""
+    return tuple(f for f in findings if f.action not in _UNCHANGED_ACTIONS)
+
+
 class ReconcileStopped(ClassifiedError):
     """An apply with ``stop_on_error`` met an error and made no later change.
 
     ``applied`` lists the findings that changed something before the stop, across
-    every kind, in the order they were applied.
+    every kind, in the order they were applied. The text ends with the error, which
+    may end with code to run.
     """
 
     error_kind: ClassVar = "conflict"
@@ -221,7 +230,8 @@ class ReconcileStopped(ClassifiedError):
             or "none"
         )
         super().__init__(
-            f"reconcile stopped at: {message}. Applied before it: {listing}"
+            f"reconcile stopped at an error. Applied before it: {listing}. "
+            f"The error: {message}"
         )
 
     def error_detail(self) -> dict[str, JsonValue] | None:
@@ -451,8 +461,9 @@ def run_reconcile(
         try:
             result = rec.reconcile(state, apply=apply, stop_on_error=stop_on_error)
         except ReconcileStopped as stopped:
-            earlier = tuple(f for f in findings if f.action not in _UNCHANGED_ACTIONS)
-            raise ReconcileStopped(stopped.message, earlier + stopped.applied) from None
+            raise ReconcileStopped(
+                stopped.message, applied_findings(findings) + stopped.applied
+            ) from None
         findings.extend(result.findings)
         backups.extend(result.backups)
         errors.extend(result.errors)
@@ -486,10 +497,7 @@ class PassBuilder:
         """Record *message*, or raise :class:`ReconcileStopped` when stopping on it."""
         self.errors.append(message)
         if self.stop_on_error:
-            raise ReconcileStopped(
-                message,
-                tuple(f for f in self.findings if f.action not in _UNCHANGED_ACTIONS),
-            )
+            raise ReconcileStopped(message, applied_findings(self.findings))
 
     def build(self) -> ReconcilePass:
         return ReconcilePass(
