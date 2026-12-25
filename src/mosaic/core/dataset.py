@@ -122,7 +122,6 @@ from .track_converter import (
     ensure_track_converters_registered,
     format_merges_per_sequence,
     get_track_converter,
-    REPEATED_FRAMES_REMEDY,
     merge_on_column_union,
     track_converter_origin,
 )
@@ -154,7 +153,6 @@ from .entry import (
     entry_token,
     validate_entry_name,
 )
-from .individuals import refuse_repeated_rows
 from .arenas import ArenaKey, ArenaLayout
 from .recording import (
     OrderFacts,
@@ -209,7 +207,13 @@ from .pipeline._utils import (
 from .pipeline.id_tags import read_id_tags
 from .pipeline.input_join import InputJoin
 from .pipeline.media_scale import CameraScalesDisagree
-from .pipeline.placement import FrameBound, place_converted
+from .pipeline.entry_conversion import (
+    ConversionBounds,
+    convert_entry_table,
+    placed_conversion,
+    placed_hints,
+)
+from .pipeline.placement import FrameBound
 from .pipeline.appearance import recorded_appearance_path
 from .pipeline.scan_claim import ScanClaim, Unclaimed
 from .scan_findings import (
@@ -2584,9 +2588,6 @@ class TrackFileOutcome:
 _CLIP_FRAME_TOLERANCE: Final = 2
 """The frames past its clips' recorded count a standalone table may hold, per clip."""
 
-_CENTER_MARGIN: Final = 0.05
-"""The part of the width or height that a body center may lie outside the picture."""
-
 
 @dataclass(frozen=True, slots=True)
 class _MediaExtent:
@@ -3215,100 +3216,6 @@ def shared_source_files(
     return shared
 
 
-@dataclass(frozen=True, slots=True)
-class _ConversionBounds:
-    """What a converted table of one entry may hold.
-
-    Attributes:
-        frames: The frames the table may hold, ``None`` when it has no frame bound.
-        width: The width of the picture that bounds the body center's ``X``,
-            ``None`` when it is not bounded.
-        height: The height that bounds ``Y``, ``None`` when it is not bounded.
-    """
-
-    frames: FrameBound | None = None
-    width: int | None = None
-    height: int | None = None
-
-
-def _refuse_center_outside(
-    df: pd.DataFrame, entry: Entry, source: str, bounds: _ConversionBounds
-) -> None:
-    """Refuse a table whose body center lies far outside its media's picture.
-
-    A finite ``X`` more than 5% of the width outside ``[0, width]``, or ``Y`` of
-    the height, is outside. Rows are read in table order, and the first outside
-    value is named.
-
-    Raises:
-        ValueError: Naming *entry* and *source*, the axis, the first value outside
-            and the limit it passed.
-    """
-    first: tuple[int, str, float, float, int] | None = None
-    for axis, size in (("X", bounds.width), ("Y", bounds.height)):
-        if size is None or axis not in df.columns:
-            continue
-        values = df[axis].to_numpy(dtype=np.float64, na_value=np.nan)
-        margin = size * _CENTER_MARGIN
-        low, high = -margin, size + margin
-        outside = np.flatnonzero(
-            np.isfinite(values) & ((values < low) | (values > high))
-        )
-        if outside.size and (first is None or int(outside[0]) < first[0]):
-            row = int(outside[0])
-            value = float(values[row])
-            first = (row, axis, value, low if value < low else high, size)
-    if first is None:
-        return
-    _, axis, value, limit, size = first
-    extent = "width" if axis == "X" else "height"
-    message = (
-        f"the converted table of entry {entry_token(*entry)!r} ({source}) has "
-        f"{axis} {value:g}, past {limit:g}: its media's recorded {extent} of "
-        f"{size} and a margin of 5%. The table may belong to another sequence, or "
-        "be made at another resolution."
-    )
-    raise ValueError(message)
-
-
-def _placed_conversion(
-    df: pd.DataFrame,
-    hints: EntryHints,
-    entry: Entry,
-    source: str,
-    bounds: _ConversionBounds,
-) -> pd.DataFrame:
-    """Return a converted table on its recording's axis, refusing a repeated row.
-
-    Run at every convert site before the schema check. A division's table is
-    numbered from the division's first frame and placed at it, and a table that
-    reaches past the division's frames is refused, since it is numbered on the
-    recording's axis already. A standalone entry's table past its clips' frames,
-    and a body center far outside the media's picture, are refused too.
-
-    Args:
-        df: The converter's table.
-        hints: The entry the table was converted for, placed at its division.
-        entry: The entry the table is written under.
-        source: The source, which a refusal names.
-        bounds: What the table may hold (:meth:`Dataset._conversion_bounds`).
-
-    Raises:
-        ValueError: If the table cannot be placed, lies outside *bounds*, or an
-            individual has two rows of one frame. The message names *entry* and
-            *source*.
-    """
-    placed = place_converted(df, hints, bounds.frames)
-    _refuse_center_outside(placed, entry, source, bounds)
-    if "frame" in placed.columns:
-        refuse_repeated_rows(
-            placed,
-            f"the converted table of entry {entry_token(*entry)!r} ({source})",
-            remedy=REPEATED_FRAMES_REMEDY,
-        )
-    return placed
-
-
 _TRACKING_OUTPUT_KINDS: Final[tuple[ArtifactKind, ...]] = (
     "tracker-run",
     "frame-run",
@@ -3361,19 +3268,10 @@ def _refuse_assigned_store(rows: Iterable[Mapping[str, object]]) -> None:
         raise DivisionRefused("assigned_store", message)
 
 
-def _placed_hints(hints: EntryHints, division: OrderFacts | None) -> EntryHints:
-    """Return *hints* placed at *division*'s first frame and time offset."""
-    if division is None or division.first_frame is None:
-        return hints
-    return dataclasses.replace(
-        hints, first_frame=division.first_frame, time_offset=division.time_offset
-    )
-
-
 def _recorded_first_frame(division: OrderFacts | None) -> int | None:
     """The first frame that a conversion records its table as numbered from.
 
-    The frame :func:`_placed_hints` moved the table by, so only a division has
+    The frame :func:`placed_hints` moved the table by, so only a division has
     one. Every other conversion keeps the frame numbers of its source and records
     none.
     """
@@ -13621,7 +13519,7 @@ class Dataset:
                     division = self.division_facts([(out_group_canon, canon_seq)]).get(
                         (out_group_canon, canon_seq)
                     )
-                    hints = _placed_hints(
+                    hints = placed_hints(
                         EntryHints(
                             group=canon_group_infile,
                             sequence=canon_seq,
@@ -13634,31 +13532,20 @@ class Dataset:
                     input_path = converter.input_file(
                         src_path, conv_params, source_md5, self._root_lookup()
                     )
-                    df_std = converter.convert(input_path, conv_params, hints)
-
-                    # Overwrite group column in DataFrame to match policy
-                    if (
-                        "group" in df_std.columns
-                        and out_group_canon != canon_group_infile
-                    ):
-                        df_std["group"] = out_group_canon
-
-                    df_std = _placed_conversion(
-                        df_std,
+                    df_std = convert_entry_table(
+                        converter,
+                        input_path,
+                        conv_params,
                         hints,
-                        (out_group_canon, canon_seq),
-                        f"{src_path}::{canon_seq}",
-                        self._conversion_bounds(
-                            (out_group_canon, canon_seq), division, std_fmt, facts
-                        ),
-                    )
-
-                    # Ensure schema, then write
-                    _, _schema_report = ensure_track_schema(
-                        df_std,
-                        std_fmt,
-                        strict=conv_params.strict_schema,
+                        entry=(out_group_canon, canon_seq),
                         source=f"{src_path}::{canon_seq}",
+                        bounds=functools.partial(
+                            self._conversion_bounds,
+                            (out_group_canon, canon_seq),
+                            division,
+                            std_fmt,
+                            facts,
+                        ),
                     )
                     staged = stage_table(df_std, out_path, execution_id)
                     if not frames_asked:
@@ -13749,7 +13636,7 @@ class Dataset:
         division = self.division_facts([(group_value, seq_value)]).get(
             (group_value, seq_value)
         )
-        hints = _placed_hints(
+        hints = placed_hints(
             EntryHints(
                 group=group_value,
                 sequence=seq_value,
@@ -13760,18 +13647,20 @@ class Dataset:
         input_path = converter.input_file(
             src_path, conv_params, source_md5, self._root_lookup()
         )
-        df_std = converter.convert(input_path, conv_params, hints)
-        df_std = _placed_conversion(
-            df_std,
+        df_std = convert_entry_table(
+            converter,
+            input_path,
+            conv_params,
             hints,
-            (group_value, seq_value),
-            str(src_path),
-            self._conversion_bounds((group_value, seq_value), division, std_fmt, facts),
-        )
-
-        # Validate/coerce against the declared standard format schema (if any)
-        _, _schema_report = ensure_track_schema(
-            df_std, std_fmt, strict=conv_params.strict_schema, source=str(src_path)
+            entry=(group_value, seq_value),
+            source=str(src_path),
+            bounds=functools.partial(
+                self._conversion_bounds,
+                (group_value, seq_value),
+                division,
+                std_fmt,
+                facts,
+            ),
         )
 
         staged = stage_table(df_std, out_path, execution_id)
@@ -13794,7 +13683,7 @@ class Dataset:
                     std_format=std_fmt,
                     n_rows=int(len(df_std)),
                     source=src_path,
-                    source_md5=str(raw_row.get("md5", "")),
+                    source_md5=source_md5,
                     consumed_source_roots=("tracks_raw",),
                     carries_tracklets=converter.tracklets(conv_params),
                     camera="",
@@ -14493,7 +14382,7 @@ class Dataset:
         division: OrderFacts | None,
         schema: str,
         facts: ConversionFacts | None,
-    ) -> _ConversionBounds:
+    ) -> ConversionBounds:
         """The bounds that a converted table of *entry* must lie within.
 
         A division keeps its division record's frame count with no tolerance. A
@@ -14519,8 +14408,8 @@ class Dataset:
         else:
             frames = extent.frames
         if extent is None or schema_space(schema) != "image_px":
-            return _ConversionBounds(frames)
-        return _ConversionBounds(frames, extent.width, extent.height)
+            return ConversionBounds(frames)
+        return ConversionBounds(frames, extent.width, extent.height)
 
     def _raw_track_rows(self) -> pd.DataFrame | None:
         """The rows of ``tracks_raw/index.csv``, ``None`` when it holds none to read."""
@@ -14813,7 +14702,7 @@ class Dataset:
             return outcome
 
         media = self._conversion_media(facts, entry)
-        hints = _placed_hints(
+        hints = placed_hints(
             EntryHints(
                 group=text_cell(group),
                 sequence=text_cell(sequence),
@@ -14853,7 +14742,7 @@ class Dataset:
 
         merged_entry = (text_cell(group), text_cell(sequence))
         try:
-            merged_df = _placed_conversion(
+            merged_df = placed_conversion(
                 merge_on_column_union(
                     dfs, source=f"entry {entry_token(*merged_entry)!r}"
                 ),

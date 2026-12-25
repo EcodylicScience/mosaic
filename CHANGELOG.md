@@ -17,6 +17,8 @@ No run id, recipe hash, op version, feature version, entry name or golden line m
   file, and an index without them reads as blank. A row of storage `source` records a
   conversion whose table is not stored: `mosaic reindex` and `mosaic reconcile` keep it,
   and `mosaic measure-tracks` leaves its cells. No command writes such a row yet.
+- Fixed: `Dataset.convert_one_track` leaves `source_md5` blank in `tracks/index.csv` for
+  a raw row whose `md5` cell is NaN. It recorded `nan`.
 
 ## Unreleased: a step with every entry left out computes nothing
 

@@ -1033,6 +1033,23 @@ def test_convert_one_track_fills_the_digest_of_the_row_it_is_handed(
     assert _recorded_compositions(ds) == [_composition_of(md5_of(source))]
 
 
+def test_convert_one_track_records_a_blank_digest_for_a_nan_md5_cell(
+    tmp_path: Path,
+) -> None:
+    ds = sleap_import_dataset(tmp_path / "ds")
+    source = write_sleap_import(ds, "a")
+    # A plain read spells the blank digest NaN, and a file whose mtime moved since
+    # the scan is not hashed for it, so the cell stays NaN through the conversion.
+    row = pd.read_csv(tracks_raw_index_path(ds)).iloc[0]
+    assert pd.isna(row["md5"])
+    moved = source.stat().st_mtime + 60
+    os.utime(source, (moved, moved))
+
+    _ = ds.convert_one_track(row)
+
+    assert list(read_tracks_index(ds)["source_md5"]) == [""]
+
+
 def test_a_merged_entry_records_the_composition_of_all_its_files(
     tmp_path: Path,
 ) -> None:
