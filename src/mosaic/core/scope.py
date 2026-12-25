@@ -42,6 +42,7 @@ __all__ = [
     "SCOPE_PARAM_KEYS",
     "Scope",
     "camera_grain_refusal",
+    "empty_selector_refusal",
     "scope_in_params_refusal",
 ]
 
@@ -312,6 +313,32 @@ def scope_in_params_refusal(params: Mapping[str, object], *, prefix: str = "") -
         f"no op declares. Name the scope with {flags} instead, and leave "
         f"{prefix}params to the settings the model validates."
     )
+
+
+def empty_selector_refusal(scope: Scope) -> str:
+    """Why a run may not take *scope*, or ``""`` where no list of it is empty.
+
+    An explicitly empty selector names no entry on every input, and the run
+    would compute nothing. A caller who names nothing almost certainly meant
+    every sequence.
+
+    Args:
+        scope: The selector a caller sent.
+
+    Returns:
+        The refusal, or ``""``.
+    """
+    for name, narrowing in (
+        ("groups", scope.groups),
+        ("sequences", scope.sequences),
+        ("entries", scope.entries),
+    ):
+        if narrowing is not None and not narrowing:
+            return (
+                f"Scope({name}=[]) selects nothing, so the run would compute "
+                f"nothing. Omit the scope to mean every sequence."
+            )
+    return ""
 
 
 def camera_grain_refusal(scope: Scope | None) -> str:

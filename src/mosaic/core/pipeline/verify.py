@@ -720,7 +720,8 @@ def _build(ds: Dataset, planned: PlannedStep, plan: Plan, n_threads: int) -> _Re
         )
     _ = resolve_references(ds, feature)
     asked = asked_of(planned, plan)
-    selector = Scope(entries=sorted(asked)) if asked else Scope()
+    # An empty list stays empty: an unset selector would cover every entry.
+    selector = Scope(entries=sorted(asked))
     if feature.inputs.is_empty:
         manifest: Manifest = {}
         resolved = ResolvedScope(selector=selector)

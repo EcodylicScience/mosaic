@@ -52,6 +52,7 @@ from .plan import plan_pipeline, step_target
 from .quarantine import narrow_by_quarantine
 from .request import load_recipe_for_request
 from .resolve import StepBuildError, build_step_feature
+from .step_preflight import emptied_parent_message, emptied_parents
 
 if TYPE_CHECKING:
     from collections.abc import Collection
@@ -283,7 +284,13 @@ def _step_input_size(ds: Dataset, request: Request, step_id: str) -> StepInputSi
     target = step_target(planned, plan)
 
     reason = "" if planned.unread else _unready(planned, plan)
-    feature = _step_feature(planned, tolerate_failure=bool(reason))
+    # A step with every entry left out has nothing to measure, so no feature is
+    # built for it.
+    feature = (
+        None
+        if planned.emptied
+        else _step_feature(planned, tolerate_failure=bool(reason))
+    )
     measured = StepEntrySizes(sizes={}, resolved=None, reason=reason)
     if feature is not None and not reason and not planned.unread:
         measured = step_entry_sizes(ds, planned, target, feature=feature)
@@ -375,6 +382,8 @@ def _unready(planned: PlannedStep, plan: Plan) -> str:
     own = [problem for problem in plan.problems if problem.step == planned.step_id]
     if own:
         return f"the plan refuses step {planned.step_id!r}: {own[0].message}"
+    for parent in emptied_parents(plan, planned):
+        return emptied_parent_message(planned.step_id, parent)
     return ""
 
 

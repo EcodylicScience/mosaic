@@ -20,6 +20,7 @@ import json
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 import pytest
@@ -29,13 +30,23 @@ from mosaic.core.pipeline.graph import (
     QUARANTINE_AFTER,
     CoverageShortfall,
     FileFailureStore,
+    Plan,
     Recipe,
+    RecipeRefused,
     entry_errors_wire,
     execute_step,
+    load_request,
     plan_pipeline,
+    request_status_wire,
+    run_pipeline,
     submit_request,
 )
+from mosaic.core.pipeline.graph import step as step_module
+from mosaic.core.pipeline.graph.input_size import step_input_size
+from mosaic.core.pipeline.graph.settle import settle_step
 from mosaic.core.pipeline.graph.step_preflight import refuse_shortfall
+from mosaic.core.pipeline.ops import ScopeRefused
+from mosaic.core.pipeline.refusal import StepRefused
 from mosaic.core.pipeline.types import (
     DependencyLookup,
     Inputs,
@@ -807,3 +818,457 @@ def test_a_reader_through_a_params_reference_is_not_measured_over_the_lost_entry
     entry_by_entry = replace(reader, status_parents=())
     with pytest.raises(CoverageShortfall):
         refuse_shortfall(plan, entry_by_entry)
+
+
+# --- a step with every entry left out ------------------------------------------------
+
+QUARANTINED = [("", "seq_a"), ("", "seq_c")]
+"""The entries of a request whose first step holds every one of them back."""
+
+SECOND_STEPS: dict[str, Document] = {
+    "frame-aggregate": {
+        "id": "second",
+        "type": "feature",
+        "feature": "frame-aggregate",
+        "inputs": [{"step": "first"}],
+        "params": CONSUMER_PARAMS["frame-aggregate"],
+    },
+    "extract-templates": {
+        "id": "second",
+        "type": "feature",
+        "feature": "extract-templates",
+        "inputs": [{"step": "first"}],
+        "params": CONSUMER_PARAMS["extract-templates"],
+    },
+    "resample-tracks": {
+        "id": "second",
+        "type": "op",
+        "kind": "resample-tracks",
+        "params": {"target_fps": 10.0},
+        "after": ["first"],
+    },
+}
+"""A per-entry feature, a feature fitted on its scope, and an op."""
+
+
+def _left_out_recipe(second: str) -> Recipe:
+    """A first step, *second* below it, and a feature reading what *second* made."""
+    third: Document = {"id": "third", "type": "feature", "feature": "speed-angvel"}
+    if second == "resample-tracks":
+        third |= {"inputs": ["tracks"], "tracks": {"step": "second"}}
+    else:
+        third |= {"inputs": ["tracks"], "after": ["second"]}
+    return Recipe.model_validate(
+        {
+            "schema_version": 1,
+            "name": "every entry left out",
+            "steps": [
+                {
+                    "id": "first",
+                    "type": "feature",
+                    "feature": "test-partial-one",
+                    "inputs": ["tracks"],
+                    "params": {"doomed": ""},
+                },
+                SECOND_STEPS[second],
+                third,
+            ],
+        }
+    )
+
+
+def _quarantine(
+    dataset: Dataset, recipe: Recipe, entries: list[tuple[str, str]]
+) -> None:
+    """Hold *entries* back from the first step of *recipe*."""
+    run_id = plan_pipeline(dataset, recipe).step("first").run_id
+    assert run_id is not None
+    store = FileFailureStore(dataset.base_dir)
+    for group, sequence in entries:
+        for _ in range(QUARANTINE_AFTER):
+            _ = store.note_entry_failure(
+                (STORAGE, run_id, group, sequence), error="apply failed on purpose"
+            )
+
+
+def _outputs(dataset: Dataset) -> dict[str, bytes]:
+    """Every file under the feature and tracks roots, indexes included."""
+    return {
+        str(path): path.read_bytes()
+        for root in ("features", "tracks")
+        for path in (dataset.base_dir / root).rglob("*")
+        if path.is_file()
+    }
+
+
+@pytest.mark.parametrize("second", list(SECOND_STEPS))
+def test_a_step_with_every_entry_left_out_computes_nothing(
+    tracked: Dataset, second: str
+) -> None:
+    recipe = _left_out_recipe(second)
+    _quarantine(tracked, recipe, QUARANTINED)
+    before = _outputs(tracked)
+
+    done = run_pipeline(
+        tracked, recipe, scope=Scope(entries=QUARANTINED), allow_partial=True
+    )
+
+    assert _outputs(tracked) == before
+    assert [
+        (outcome.step_id, outcome.state, outcome.covered, outcome.target)
+        for outcome in done.outcomes
+    ] == [(step_id, "cached", 0, 0) for step_id in ("first", "second", "third")]
+    store = FileFailureStore(tracked.base_dir)
+    assert store.exclusions(done.request_id).entries == frozenset(QUARANTINED)
+    request = load_request(tracked.base_dir, done.request_id)
+    report = request_status_wire(tracked.base_dir, request)
+    assert report.status == "finished"
+
+
+@pytest.mark.parametrize("second", list(SECOND_STEPS))
+def test_overwrite_computes_nothing_for_a_step_with_every_entry_left_out(
+    tracked: Dataset, second: str
+) -> None:
+    recipe = _left_out_recipe(second)
+    _quarantine(tracked, recipe, QUARANTINED)
+    request = submit_request(
+        tracked, recipe, scope=Scope(entries=QUARANTINED), allow_partial=True
+    ).request
+    before = _outputs(tracked)
+
+    outcomes = [
+        execute_step(tracked, request, step_id, overwrite=True)
+        for step_id in ("first", "second", "third")
+    ]
+
+    assert _outputs(tracked) == before
+    assert [outcome.state for outcome in outcomes] == ["cached"] * 3
+
+
+def test_a_refit_computes_nothing_for_a_step_with_every_entry_left_out(
+    tracked: Dataset,
+) -> None:
+    recipe = _left_out_recipe("extract-templates")
+    _quarantine(tracked, recipe, QUARANTINED)
+    request = submit_request(
+        tracked,
+        recipe,
+        scope=Scope(entries=QUARANTINED),
+        allow_partial=True,
+        refit=["second"],
+    ).request
+    before = _outputs(tracked)
+
+    _ = execute_step(tracked, request, "first")
+    second = execute_step(tracked, request, "second")
+
+    assert _outputs(tracked) == before
+    assert second.state == "cached"
+
+
+def test_a_step_scope_holding_only_left_out_entries_computes_nothing(
+    tracked: Dataset,
+) -> None:
+    recipe = _left_out_recipe("frame-aggregate")
+    _quarantine(tracked, recipe, [("", "seq_a")])
+
+    done = run_pipeline(
+        tracked,
+        recipe,
+        allow_partial=True,
+        step_scopes={
+            "second": Scope(entries=[("", "seq_a")]),
+            "third": Scope(entries=[("", "seq_a")]),
+        },
+    )
+
+    assert [outcome.state for outcome in done.outcomes] == ["ran", "cached", "cached"]
+    assert not list((tracked.base_dir / "features").glob("frame-aggregate*"))
+
+
+def test_an_emptied_step_is_sized_and_settled_without_a_run(tracked: Dataset) -> None:
+    recipe = _left_out_recipe("frame-aggregate")
+    _quarantine(tracked, recipe, QUARANTINED)
+    request = submit_request(
+        tracked, recipe, scope=Scope(entries=QUARANTINED), allow_partial=True
+    ).request
+    _ = execute_step(tracked, request, "first")
+
+    sized = step_input_size(tracked, request, "second")
+    settled = settle_step(tracked, request, "second", owner="")
+
+    assert (sized.inputs_ready, sized.entries, sized.entries_to_compute) == (True, 0, 0)
+    assert (settled.settle.outcome, settled.settle.state) == ("settled", "cached")
+
+
+def test_an_op_that_takes_no_entries_runs_when_every_entry_is_left_out(
+    tracked: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    document: Document = {
+        "schema_version": 1,
+        "steps": [
+            {
+                "id": "first",
+                "type": "feature",
+                "feature": "test-partial-one",
+                "inputs": ["tracks"],
+                "params": {"doomed": ""},
+            },
+            {
+                "id": "train",
+                "type": "op",
+                "kind": "train-pose",
+                "params": {"data": "datasets/pose/data.yaml", "epochs": 1},
+                "after": ["first"],
+            },
+        ],
+    }
+    recipe = Recipe.model_validate(document)
+    _quarantine(tracked, recipe, QUARANTINED)
+    request = submit_request(
+        tracked, recipe, scope=Scope(entries=QUARANTINED), allow_partial=True
+    ).request
+    _ = execute_step(tracked, request, "first")
+    seen: list[Scope | None] = []
+
+    def _capture(*args: object, scope: Scope | None = None, **kwargs: object) -> str:
+        seen.append(scope)
+        return "train-pose.0.2-0000000000"
+
+    monkeypatch.setattr(step_module, "run_op", _capture)
+    _ = execute_step(tracked, request, "train")
+
+    assert seen == [Scope()]
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [Scope(entries=[]), Scope(groups=[]), Scope(sequences=[])],
+    ids=["entries", "groups", "sequences"],
+)
+def test_an_empty_request_scope_is_refused_before_anything_is_recorded(
+    tracked: Dataset, scope: Scope
+) -> None:
+    before = _outputs(tracked)
+
+    with pytest.raises(ValueError, match="selects nothing"):
+        _ = run_pipeline(tracked, _left_out_recipe("frame-aggregate"), scope=scope)
+
+    assert _outputs(tracked) == before
+    assert not (tracked.base_dir / ".mosaic" / "pipelines").exists()
+    assert not (tracked.base_dir / ".mosaic" / "runs").exists()
+
+
+@pytest.mark.parametrize("second", ["frame-aggregate", "resample-tracks"])
+@pytest.mark.parametrize(
+    "scope",
+    [Scope(entries=[]), Scope(groups=["absent"])],
+    ids=["recorded empty", "absent group"],
+)
+def test_a_step_is_refused_an_unset_scope_in_place_of_no_entry(
+    tracked: Dataset, second: str, scope: Scope
+) -> None:
+    """A request file can hold a scope that a submission refuses or selects nothing."""
+    request = submit_request(tracked, _left_out_recipe(second)).request
+    recorded = request.model_copy(update={"scope": scope})
+    before = _outputs(tracked)
+    step_id = "first" if second == "frame-aggregate" else "second"
+
+    with pytest.raises(ScopeRefused, match="selects no entry"):
+        _ = execute_step(tracked, recorded, step_id)
+
+    assert _outputs(tracked) == before
+
+
+# --- a step that reads an emptied step through a params reference ---------------------
+
+
+def _fit_recipe(
+    templates: int = 4, reader: Document | None = None, doomed: str = ""
+) -> Recipe:
+    """A first step, *templates* fitted below it, and *reader*, which names them."""
+    first: Document = {
+        "id": "first",
+        "type": "feature",
+        "feature": "test-partial-one",
+        "inputs": ["tracks"],
+        "params": {"doomed": doomed},
+    }
+    fit: Document = {
+        "id": "fit",
+        "type": "feature",
+        "feature": "extract-templates",
+        "inputs": [{"step": "first"}],
+        "params": {"n_templates": templates},
+    }
+    kmeans: Document = {
+        "id": "reader",
+        "type": "feature",
+        "feature": "global-kmeans",
+        "inputs": [{"step": "first"}],
+        "params": {"templates": {"step": "fit"}, "k": 2, "n_init": 1},
+    }
+    return Recipe.model_validate(
+        {"schema_version": 1, "name": "fit", "steps": [first, fit, reader or kmeans]}
+    )
+
+
+FIT_ON_SEQ_A: dict[str, Scope] = {"fit": Scope(entries=[("", "seq_a")])}
+
+
+@pytest.mark.parametrize("earlier_fit", [False, True], ids=["none", "another"])
+def test_a_reader_of_an_emptied_fit_is_refused(
+    tracked: Dataset, earlier_fit: bool
+) -> None:
+    recipe = _fit_recipe()
+    if earlier_fit:
+        # Another first step, so that the one under test is not already complete.
+        _ = run_pipeline(tracked, _fit_recipe(templates=3, doomed="none"))
+    _quarantine(tracked, recipe, [("", "seq_a")])
+    before = _outputs(tracked)
+
+    with pytest.raises(StepRefused, match="'fit'.*left out") as raised:
+        _ = run_pipeline(tracked, recipe, allow_partial=True, step_scopes=FIT_ON_SEQ_A)
+
+    assert (raised.value.reason, raised.value.step_id) == ("upstream_empty", "reader")
+    written = set(_outputs(tracked)) - set(before)
+    assert not [path for path in written if "global-kmeans" in path]
+
+
+def test_a_step_ordered_after_an_emptied_step_runs(tracked: Dataset) -> None:
+    after: Document = {
+        "id": "reader",
+        "type": "feature",
+        "feature": "frame-aggregate",
+        "inputs": [{"step": "first"}],
+        "params": CONSUMER_PARAMS["frame-aggregate"],
+        "after": ["fit"],
+    }
+    recipe = _fit_recipe(reader=after)
+    _quarantine(tracked, recipe, [("", "seq_a")])
+
+    done = run_pipeline(tracked, recipe, allow_partial=True, step_scopes=FIT_ON_SEQ_A)
+
+    assert [outcome.state for outcome in done.outcomes] == ["ran", "cached", "ran"]
+
+
+def test_a_reader_of_an_emptied_fit_is_not_sized_or_settled(tracked: Dataset) -> None:
+    recipe = _fit_recipe()
+    _quarantine(tracked, recipe, [("", "seq_a")])
+    request = submit_request(
+        tracked, recipe, allow_partial=True, step_scopes=FIT_ON_SEQ_A
+    ).request
+    _ = execute_step(tracked, request, "first")
+    _ = execute_step(tracked, request, "fit")
+
+    sized = step_input_size(tracked, request, "reader")
+    settled = settle_step(tracked, request, "reader", owner="")
+
+    assert not sized.inputs_ready
+    assert "'fit'" in sized.reason
+    assert "left out" in sized.reason
+    assert (settled.settle.outcome, settled.settle.reason) == (
+        "not_attempted",
+        "inputs_not_ready",
+    )
+
+
+def test_a_reader_whose_own_quarantine_empties_the_fit_is_refused(
+    tracked: Dataset,
+) -> None:
+    """The exclusion that the reader records narrows every step of the request."""
+    recipe = _fit_recipe()
+    reader = run_pipeline(tracked, recipe, step_scopes=FIT_ON_SEQ_A).outcomes[-1]
+    store = FileFailureStore(tracked.base_dir)
+    storage = "global-kmeans__from__test-partial-one__from__tracks"
+    for _ in range(QUARANTINE_AFTER):
+        _ = store.note_entry_failure((storage, reader.run_id, "", "seq_a"), error="x")
+    request = submit_request(
+        tracked, recipe, allow_partial=True, step_scopes=FIT_ON_SEQ_A
+    ).request
+    _ = execute_step(tracked, request, "first")
+    _ = execute_step(tracked, request, "fit")
+
+    with pytest.raises(StepRefused, match="left out"):
+        _ = execute_step(tracked, request, "reader", overwrite=True)
+
+
+def test_a_step_is_refused_a_parent_that_has_no_run(tracked: Dataset) -> None:
+    """A reference to no run would be read as the latest run of its storage."""
+    from mosaic.core.pipeline.graph.step_preflight import refuse_unresolved_parents
+
+    resolved = plan_pipeline(tracked, _fit_recipe())
+    fit = replace(resolved.step("fit"), run_id=None)
+    plan = replace(
+        resolved,
+        steps=tuple(fit if step.step_id == "fit" else step for step in resolved.steps),
+    )
+
+    with pytest.raises(StepRefused, match="'fit' has no run") as raised:
+        refuse_unresolved_parents(plan, plan.step("reader"))
+
+    assert raised.value.reason == "parent_unrecorded"
+
+
+def test_a_step_is_not_run_while_a_step_it_reads_has_no_run(
+    tracked: Dataset, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    request = submit_request(tracked, _fit_recipe()).request
+    _ = execute_step(tracked, request, "first")
+    _ = execute_step(tracked, request, "fit")
+    planned = step_module.plan_pipeline
+
+    def without_the_fit(*args: Any, **kwargs: Any) -> Plan:
+        plan = planned(*args, **kwargs)
+        steps = tuple(
+            replace(step, run_id=None) if step.step_id == "fit" else step
+            for step in plan.steps
+        )
+        return replace(plan, steps=steps)
+
+    monkeypatch.setattr(step_module, "plan_pipeline", without_the_fit)
+    before = _outputs(tracked)
+
+    with pytest.raises(StepRefused, match="'fit' has no run"):
+        _ = execute_step(tracked, request, "reader")
+
+    assert _outputs(tracked) == before
+
+
+def test_a_pinned_step_below_an_emptied_step_serves_its_run(tracked: Dataset) -> None:
+    recipe = _fit_recipe()
+    # Fitted below another first step, so that the one under test is not complete.
+    pinned = run_pipeline(tracked, _fit_recipe(doomed="none")).outcomes[1].run_id
+    _quarantine(tracked, recipe, [("", "seq_a"), ("", DOOMED), ("", "seq_c")])
+
+    done = run_pipeline(tracked, recipe, allow_partial=True, pins={"fit": pinned})
+
+    first, fit = done.outcomes[:2]
+    assert (first.run_id, fit.state, fit.run_id) == ("", "cached", pinned)
+
+
+# --- a request scope that selects no entry of the dataset -----------------------------
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [Scope(groups=["absent"]), Scope(sequences=["absent"])],
+    ids=["groups", "sequences"],
+)
+def test_a_scope_selecting_no_entry_of_the_dataset_is_refused_at_submit(
+    tracked: Dataset, scope: Scope
+) -> None:
+    recipe = _left_out_recipe("frame-aggregate")
+
+    with pytest.raises(RecipeRefused, match="not in the dataset") as raised:
+        _ = submit_request(tracked, recipe, scope=scope)
+
+    assert [problem.where for problem in raised.value.plan.problems] == ["scope"]
+    assert not (tracked.base_dir / ".mosaic" / "pipelines").exists()
+
+
+def test_a_plan_refuses_an_empty_scope_as_a_submission_does(tracked: Dataset) -> None:
+    with pytest.raises(ScopeRefused, match="selects nothing"):
+        _ = plan_pipeline(
+            tracked, _left_out_recipe("frame-aggregate"), scope=Scope(entries=[])
+        )

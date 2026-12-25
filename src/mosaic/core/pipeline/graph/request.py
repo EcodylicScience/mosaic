@@ -27,11 +27,12 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, ClassVar
 
 from mosaic.runlog import new_execution_id, now_iso
-from mosaic.core.scope import Scope
+from mosaic.core.scope import Scope, empty_selector_refusal
 
 from ..definitions.scope import definition_scope
 from ..definitions.store import is_definition_slug, parse_definition_slug
 from ..error_kind import ClassifiedError, ErrorKind
+from ..ops import ScopeRefused
 from ..parallelism import ParallelSettings, parallel_flags
 from ..tag_reads import resolve_tag_ref
 from ..tracks_index import tracks_rows, unpinned_read
@@ -273,10 +274,14 @@ def planning_request(
     *scoring_revisions* is recorded as given.
 
     Raises:
+        ScopeRefused: *scope* holds an empty list, which selects nothing.
         ValueError: A choice the request refuses, such as a step both bound
             and pinned, or a *tag_revision* that names another key than
             ``dataset``.
     """
+    refusal = "" if scope is None else empty_selector_refusal(scope)
+    if refusal:
+        raise ScopeRefused(refusal)
     if applied is not None:
         pins, tracks_run_id = applied.pins, applied.tracks_run_id
     return Request(

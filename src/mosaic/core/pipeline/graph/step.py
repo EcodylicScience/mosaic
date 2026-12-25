@@ -62,7 +62,7 @@ from ..inventory.model import (
     MediaVariantRef,
 )
 from ..job import Cancelled, parents_dropped_for_job
-from ..ops import run_op
+from ..ops import ScopeRefused, run_op
 from ..parent_commits import after_batches_from_environment, await_parent_batches
 from ..parallelism import (
     DEFAULT_ADMISSION_MARGIN,
@@ -90,6 +90,8 @@ from .plan import (
     plan_pipeline,
 )
 from .step_preflight import (
+    refuse_emptied_parent,
+    refuse_unresolved_parents,
     RecipeRefusedAtStep,
     labels_variant_refusal,
     parents_dropped_in_scope,
@@ -702,6 +704,12 @@ def _before_run(
         if settle_only and cancel_token is not None:
             cancel_token.raise_if_cancelled()
         return _unread(ds, planned, attempt=attempt, owner=owner)
+    if planned.emptied:
+        # Every entry is left out: there is nothing to compute, under overwrite
+        # or refit either.
+        if settle_only and cancel_token is not None:
+            cancel_token.raise_if_cancelled()
+        return _emptied(ds, planned, attempt=attempt, owner=owner, probe=marker)
     # A pinned step serves its run and computes nothing, under overwrite or
     # refit too: recomputing it would fit over this request's entries under the
     # pin's name. A feature step with drift work runs, and ``run_feature``
@@ -753,11 +761,17 @@ def _before_run(
         if not request.allow_partial:
             raise narrowed.shortfall()
         plan, planned = narrowed.plan, narrowed.planned
+        if planned.emptied:
+            return _emptied(ds, planned, attempt=attempt, owner=owner, probe=marker)
+        # The exclusion narrows every step, so it can empty one that this step
+        # reads.
+        refuse_emptied_parent(plan, planned)
         failing = _failing_entries(
             ds, request, planned, excluded, subset, load=not settle_only
         )
         if planned.is_complete and not failing:
             return _cached(ds, planned, attempt=attempt, owner=owner, probe=marker)
+    refuse_unresolved_parents(plan, planned)
     asked = asked_with_failing(planned, plan, failing)
     if isinstance(subset, NamedSubset):
         # Every named entry, computed or not: ``run_feature`` serves the computed
@@ -1198,17 +1212,29 @@ def _run(
     blocks the *preview*, and by the time the step starts the artifact its
     identity covers is on disk and it names itself.
     """
+    # An op runs under the selector the plan gave it, rather than the entry tuple
+    # *asked* enumerates from it. The planner resolved this same selector for
+    # plan_identity, and a step cannot cover more than the identifier it was
+    # minted for.
+    scope = (
+        planned.spec.entries
+        if planned.kind == "op"
+        else Scope(entries=sorted(asked))
+        if asked
+        else Scope()
+    )
+    if planned.has_intended_entries and scope.is_unset:
+        raise ScopeRefused(
+            f"step {planned.step_id!r}: the scope selects no entry, and a run "
+            f"without one would cover every entry"
+        )
     if planned.kind == "op":
         with parents_dropped_for_job(parents_dropped):
             run_id = run_op(
                 ds,
                 planned.spec.op_kind,
                 build_step_op_params(planned.spec),
-                # The selector the plan gave this step, rather than the entry tuple
-                # *asked* enumerates from it. The planner resolved this same
-                # selector for plan_identity, and a step cannot cover more than the
-                # identifier it was minted for.
-                scope=planned.spec.entries,
+                scope=scope,
                 overwrite=overwrite,
                 execution_id=attempt,
                 owner=owner,
@@ -1258,7 +1284,7 @@ def _run(
                 measure_worker_base=measure_worker_base,
                 probe=probe,
                 phases=phases,
-                scope=Scope(entries=sorted(asked)) if asked else None,
+                scope=None if scope.is_unset else scope,
                 asks_every_entry=asks_every_entry,
                 overwrite=overwrite,
                 refit=refit,
@@ -1510,6 +1536,38 @@ def _unread(
     with no run id, which releases whatever waits on it. The steps below it are
     bound and read none of it.
     """
+    return _settled_without_a_run(
+        ds, planned, state="unread", attempt=attempt, owner=owner
+    )
+
+
+def _emptied(
+    ds: Dataset,
+    planned: PlannedStep,
+    *,
+    attempt: str,
+    owner: str,
+    probe: ProbeRecord | None = None,
+) -> StepOutcome:
+    """The record of a step whose every entry is left out.
+
+    It reads as cached over no entry: nothing is computed and no run is named.
+    """
+    return _settled_without_a_run(
+        ds, planned, state="cached", attempt=attempt, owner=owner, probe=probe
+    )
+
+
+def _settled_without_a_run(
+    ds: Dataset,
+    planned: PlannedStep,
+    *,
+    state: Literal["cached", "unread"],
+    attempt: str,
+    owner: str,
+    probe: ProbeRecord | None = None,
+) -> StepOutcome:
+    """Record a finished cache hit with no run id, which releases what waits on it."""
     _record_terminal(
         ds,
         attempt,
@@ -1518,13 +1576,15 @@ def _unread(
         owner=owner,
         cache_hit=True,
         gpu_card=leased_card(),
+        probe=probe,
     )
     return StepOutcome(
         step_id=planned.step_id,
         kind=planned.kind,
         run_id="",
-        state="unread",
+        state=state,
         execution_id=attempt,
+        subset="" if probe is None else probe.kind,
     )
 
 

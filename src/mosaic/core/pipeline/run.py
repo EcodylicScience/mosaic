@@ -36,7 +36,7 @@ from mosaic.version import installed_version
 from mosaic.core.filter_bounds import TimeWindow, check_one_filter_per_boundary
 from mosaic.core.helpers import UNLABELED, make_entry_key
 from mosaic.core.params import Params
-from mosaic.core.scope import Scope
+from mosaic.core.scope import Scope, empty_selector_refusal
 from mosaic.core.stored_paths import stored_form
 
 from ._utils import (
@@ -3784,23 +3784,13 @@ def _run_feature_impl(
     # inputs resolve, the same answer an absent narrowing has always given here.
     selector = scope if scope is not None else Scope()
 
-    # An explicitly empty selector names no entry on every input, and the run
-    # would compute nothing. A caller who names nothing almost certainly meant
-    # every sequence, and the entry point refuses it. A refit builds its own
-    # selector over its training entries and is not checked here. An op
-    # answers this question instead of refusing it, through
-    # ``check_scope_takes``, which reads the selector rather than the
-    # resolution.
-    for name, narrowing in (
-        ("groups", selector.groups),
-        ("sequences", selector.sequences),
-        ("entries", selector.entries),
-    ):
-        if narrowing is not None and not narrowing:
-            raise ValueError(
-                f"Scope({name}=[]) selects nothing, so the run would compute "
-                f"nothing. Omit the scope to mean every sequence."
-            )
+    # An explicitly empty selector is refused. A refit builds its own selector
+    # over its training entries and is not checked here. An op answers this
+    # question instead of refusing it, through ``check_scope_takes``, which reads
+    # the selector rather than the resolution.
+    refusal = empty_selector_refusal(selector)
+    if refusal:
+        raise ValueError(refusal)
 
     # A definition's model is checked before any root of the run is written.
     _refuse_unusable_model(ds, feature, storage_feature_name)

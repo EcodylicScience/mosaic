@@ -258,3 +258,19 @@ def test_a_moved_current_after_the_plan_refuses_its_fingerprint(
     assert isinstance(refused, ErrorEnvelope), refused
     assert refused.kind == "conflict"
     assert starter.started == []
+
+
+@pytest.mark.parametrize("tool", ["plan_recipe", "submit_pipeline"])
+def test_an_empty_scope_is_an_invalid_argument(dataset: Dataset, tool: str) -> None:
+    starter = RecordingStarter()
+    backend = LocalBackend([dataset.manifest_path], warm=False, start_driver=starter)
+
+    refused = call_tool(
+        backend,
+        tool,
+        {"dataset": dataset.manifest.uuid, "recipe": SPEED_RECIPE, "entries": []},
+    )
+
+    assert isinstance(refused, ErrorEnvelope), refused
+    assert (refused.kind, "selects nothing" in refused.message) == ("invalid", True)
+    assert not (dataset.base_dir / ".mosaic" / "pipelines").exists()

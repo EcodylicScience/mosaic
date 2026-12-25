@@ -79,6 +79,10 @@ if TYPE_CHECKING:
 
 
 __all__ = [
+    "emptied_parent_message",
+    "emptied_parents",
+    "refuse_emptied_parent",
+    "refuse_unresolved_parents",
     "CoverageShortfall",
     "RecipeRefusedAtStep",
     "labels_variant_refusal",
@@ -188,6 +192,7 @@ def preflight(
     """
     planned = plan.step(step_id)
     _refuse_card_device(planned)
+    refuse_emptied_parent(plan, planned)
     _refuse_empty_upstream(plan, planned, allow_partial=allow_partial)
     _refuse_variant_disagreement(ds, plan, planned)
     if not allow_partial:
@@ -892,6 +897,60 @@ def _refuse_card_device(planned: PlannedStep) -> None:
         f"'cuda' or leave it unset.",
         {"card": card, "device": device},
     )
+
+
+def emptied_parents(plan: Plan, planned: PlannedStep) -> tuple[str, ...]:
+    """The steps that *planned* reads and that have every entry left out.
+
+    None for a step that is itself settled without computing, or complete, which
+    reads nothing.
+    """
+    if planned.emptied or planned.is_complete:
+        return ()
+    return tuple(parent for parent in planned.data_parents if plan.step(parent).emptied)
+
+
+def emptied_parent_message(step_id: str, parent: str) -> str:
+    """Why *step_id* cannot read *parent*, whose entries were all left out."""
+    return (
+        f"step {parent!r} had every one of its entries left out and computed "
+        f"nothing, so step {step_id!r} has nothing of it to read."
+    )
+
+
+def refuse_emptied_parent(plan: Plan, planned: PlannedStep) -> None:
+    """Refuse a step that reads a step whose entries were all left out.
+
+    Such a parent names no run, and a reference to no run is read as the latest
+    run of its storage. ``allow_partial`` does not answer it.
+
+    Raises:
+        StepRefused: ``upstream_empty``.
+    """
+    for parent in emptied_parents(plan, planned):
+        raise StepRefused(
+            "upstream_empty",
+            planned.step_id,
+            emptied_parent_message(planned.step_id, parent),
+            {"parent": parent, "target": 0},
+        )
+
+
+def refuse_unresolved_parents(plan: Plan, planned: PlannedStep) -> None:
+    """Refuse to run a step while a step that it reads has no run.
+
+    Raises:
+        StepRefused: ``parent_unrecorded``.
+    """
+    for parent in planned.data_parents:
+        if plan.step(parent).run_id is None:
+            raise StepRefused(
+                "parent_unrecorded",
+                planned.step_id,
+                f"step {parent!r} has no run, so step {planned.step_id!r} cannot "
+                f"name what it reads. Run {parent!r} first.",
+                {"parent": parent},
+            )
 
 
 def _refuse_empty_upstream(

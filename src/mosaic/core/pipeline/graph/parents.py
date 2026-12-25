@@ -53,11 +53,12 @@ def pinned_parents(
 
     An ancestor with no run-log contributes nothing and is resolved normally --
     that is a step served from an earlier request's cache, which is the ordinary
-    state of a partly built graph, not a fault. A process in attempt mode first
-    waits for the log, up to the visibility limit, because a host that lags behind
-    the share cannot tell a log that is not visible yet from one that does not exist,
-    and would resolve another run than its parent recorded. The wait reads and
-    writes nothing else.
+    state of a partly built graph, not a fault. So does a finished cache hit that
+    names no run, which is a step settled without computing. A process in attempt
+    mode first waits for the log, up to the visibility limit, because a host that
+    lags behind the share cannot tell a log that is not visible yet from one that
+    does not exist, and would resolve another run than its parent recorded. The
+    wait reads and writes nothing else.
 
     Args:
         ds: The dataset.
@@ -85,6 +86,10 @@ def pinned_parents(
             continue
         if snapshot["run_id"]:
             pinned[ancestor] = snapshot["run_id"]
+            continue
+        if snapshot["cache_hit"] and snapshot["status"] == "finished":
+            # Settled without a run, as a step with every entry left out is. There
+            # is no identifier to pin, and it is resolved normally.
             continue
         raise StepRefused(
             "parent_unrecorded",
