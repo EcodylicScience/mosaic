@@ -71,6 +71,7 @@ from mosaic.core.wording import and_listed, counted
 
 from ...nameless_entries import nameless_labels, split_nameless
 from ..column_contract import PairRead
+from ..applied_model import find_unusable_model
 from ..definitions.fit_run import refuse_unusable_fit_run
 from ..definitions.scope import definition_scope
 from ..definitions.store import (
@@ -4408,12 +4409,28 @@ def _resolve_feature_step(
     # params reference the recipe wrote literally -- a global fitter's templates,
     # named but not pinned -- is resolved from the dataset here, and a run that
     # hashed it as None would predict one identifier and execute another.
-    _ = resolve_references(ds, feature)
+    # A run refuses a model reference that leads to no model before pinning it,
+    # and the pinning below would refuse it here.
+    unusable = find_unusable_model(ds, feature)
+    if unusable is None:
+        _ = resolve_references(ds, feature)
     scope_dependent = bool(getattr(feature, "scope_dependent", False))
     # Read off the instance as ``scope_dependent`` is: several features narrow
     # both in ``__init__``, as a model they are given is applied and not fitted.
     fits = bool(getattr(feature, "fits", False))
     reach = feature_reach(feature)
+    if unusable is not None:
+        if pinned:
+            return _pinned_without_identity(step, spec, scope_dependent, fits, reach)
+        where = f"params.{unusable.field}"
+        problem = Problem(step.id, where, str(unusable.refusal))
+        return _Resolution(
+            step=_unresolved_feature(step, spec, problem.message),
+            scope_dependent=scope_dependent,
+            fits=fits,
+            reach=reach,
+            problems=(problem,),
+        )
 
     named = _request_labels_variant(ds, spec, feature, labels_run_ids)
     if isinstance(named, str):

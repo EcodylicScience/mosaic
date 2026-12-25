@@ -41,6 +41,7 @@ __all__ = [
     "FitRunReason",
     "fit_run_candidates",
     "is_apply_text",
+    "linked_run_holders",
     "other_feature_text",
     "other_version_text",
     "refuse_unpinned_model",
@@ -98,6 +99,21 @@ def fit_run_candidates(
     Returns:
         The candidates, sorted by run id.
     """
+    holders = linked_run_holders(ds, storage)
+    return tuple(
+        FitCandidate(run_id, holders[run_id])
+        for run_id in sorted(holders)
+        if _is_fit_of(ds, storage, run_id, digest)
+    )
+
+
+def linked_run_holders(ds: Dataset, storage: str) -> dict[str, str]:
+    """Each run directory of *storage*, and the link of the dataset that holds it.
+
+    The directories are listed in each dataset of ``ds.lookup_order("features")``,
+    not read from an index. A run id maps to the first dataset that holds it,
+    ``""`` for *ds* itself.
+    """
     holders: dict[str, str] = {}
     for linked in ds.lookup_order("features"):
         directory = feature_index_path(linked.dataset, storage).parent
@@ -106,11 +122,7 @@ def fit_run_candidates(
         for child in directory.iterdir():
             if child.is_dir():
                 _ = holders.setdefault(child.name, linked.link_id)
-    return tuple(
-        FitCandidate(run_id, holders[run_id])
-        for run_id in sorted(holders)
-        if _is_fit_of(ds, storage, run_id, digest)
-    )
+    return holders
 
 
 def _is_fit_of(ds: Dataset, storage: str, run_id: str, digest: str) -> bool:

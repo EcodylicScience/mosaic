@@ -67,6 +67,7 @@ if TYPE_CHECKING:
     from mosaic.core.pipeline.types import Feature
     from mosaic.core.params import DeclaredModel, Params
 
+from ..applied_model import fitted_model_fields
 from ..column_contract import (
     PAIR_RULE_FIELD,
     Column,
@@ -683,15 +684,6 @@ def _keeps_track_frame(provides: Provides | None) -> bool | None:
     return None if provides.payload_families else False
 
 
-def _fitted_model_fields(cls: type) -> tuple[str, ...]:
-    """The params fields that *cls* declares as naming a fitted model.
-
-    A feature that fits and declares none names ``model``.
-    """
-    default = ("model",) if getattr(cls, "fits", False) is True else ()
-    return tuple(str(f) for f in getattr(cls, "fitted_model_fields", default))
-
-
 def _feature_declaration(cls: type) -> Declaration:
     """Read one feature class as a producer and a consumer."""
     from mosaic.core.pipeline.loading import (
@@ -755,7 +747,7 @@ def _feature_declaration(cls: type) -> Declaration:
         requires=requires,
         provides=provides,
         param_defaults=_param_defaults(cls, default_fields),
-        fitted_model_fields=_fitted_model_fields(cls),
+        fitted_model_fields=fitted_model_fields(cls),
         costly_fit=getattr(cls, "costly_fit", False) is True,
         fits=getattr(cls, "fits", False) is True,
         follows_ids=getattr(cls, "follows_ids", True) is True,

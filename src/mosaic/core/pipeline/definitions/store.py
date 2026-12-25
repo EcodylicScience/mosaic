@@ -318,6 +318,9 @@ type DefinitionModelRefusedReason = Literal[
 class DefinitionModelMissing(_Coded, ClassifiedError):
     """A model reference that leads to no fit to apply.
 
+    A built-in's model reference shares the class and its code, and ``name`` is then
+    the built-in's (:mod:`~mosaic.core.pipeline.applied_model`).
+
     ``unpinned`` is a reference without a run id, and ``candidates`` lists the runs
     it could name. ``missing`` is an absent run. ``unfitted`` is a run whose fit
     is unsaved.
@@ -357,7 +360,12 @@ class DefinitionModelMissing(_Coded, ClassifiedError):
 
 
 class DefinitionModelRefused(_Coded, ClassifiedError):
-    """A model reference that names a fit its definition may not apply."""
+    """A model reference that names a fit its definition may not apply.
+
+    A built-in's model reference that names a run which applied a model raises it as
+    ``is_apply``, and ``name`` is then the built-in's
+    (:mod:`~mosaic.core.pipeline.applied_model`).
+    """
 
     error_kind: ClassVar[ErrorKind] = "invalid"
     code: ClassVar[str] = "definition_model_refused"

@@ -69,6 +69,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, TypeGuard
 
+from .applied_model import refuse_applied_model
 from .definitions.fit_run import refuse_unpinned_model
 from .track_universe import current_run_id
 from .types import Feature, Result
@@ -116,6 +117,9 @@ def resolve_references(ds: Dataset, feature: Feature) -> tuple[Resolution, ...]:
     A definition's ``model`` that names no run is refused first and never
     pinned. Fit and apply runs share one storage, and the latest run would be a
     guess (:func:`~mosaic.core.pipeline.definitions.fit_run.refuse_unpinned_model`).
+    So is a model reference of a built-in that leads to a run holding no model,
+    such as a run that applied one
+    (:func:`~mosaic.core.pipeline.applied_model.refuse_applied_model`).
 
     Args:
         ds: Dataset whose feature indexes name the available runs.
@@ -128,14 +132,17 @@ def resolve_references(ds: Dataset, feature: Feature) -> tuple[Resolution, ...]:
         the unset ``GlobalModelParams.templates`` default, not a dependency.
 
     Raises:
-        DefinitionModelMissing: A definition's ``model`` names no run.
+        DefinitionModelMissing: A definition's ``model`` names no run, or a
+            built-in's model reference leads to no model.
         DefinitionModelRefused: A definition's ``model`` names no run of another
-            storage than the definition's own.
+            storage than the definition's own, or a built-in's model reference
+            names a run that applied a model.
         LinkUnreachableError: A definition's ``model`` names no run, no dataset
             read holds a fit of its version, and a link providing features is
             unreachable.
     """
     refuse_unpinned_model(ds, feature)
+    refuse_applied_model(ds, feature)
     resolutions: list[Resolution] = []
 
     for position, item in enumerate(feature.inputs.root):
