@@ -20,7 +20,14 @@ import numpy as np
 from mosaic.core._camera_geometry import FloatArray, rotation_about
 from mosaic.core.narrowing import is_object_list, is_str_mapping
 
-__all__ = ["CalibrationContent", "CameraFields", "read_anipose", "read_esk"]
+__all__ = [
+    "CalibrationContent",
+    "CameraFields",
+    "array_field",
+    "read_anipose",
+    "read_esk",
+    "shown",
+]
 
 _SHOWN_CHARACTERS = 200
 """The characters of a file's value that a refusal shows."""
@@ -80,7 +87,7 @@ def read_anipose(data: bytes, file: str) -> CalibrationContent:
     stated_error = None
     for table, entry in document.items():
         if not is_str_mapping(entry):
-            message = f"{file}: {table!r} must be a table, got {_shown(entry)}"
+            message = f"{file}: {table!r} must be a table, got {shown(entry)}"
             raise ValueError(message)
         if table == "metadata":
             stated_error = _stated_error(entry.get("error"), file)
@@ -125,7 +132,7 @@ def read_esk(data: bytes, file: str) -> CalibrationContent:
     skipped: dict[str, str] = {}
     for name, entry in document.items():
         if not is_str_mapping(entry):
-            message = f"{file}: camera {name!r} must be an object, got {_shown(entry)}"
+            message = f"{file}: camera {name!r} must be an object, got {shown(entry)}"
             raise ValueError(message)
         reason = _no_pose_reason(entry)
         if reason is not None:
@@ -134,9 +141,9 @@ def read_esk(data: bytes, file: str) -> CalibrationContent:
         cameras.append(
             CameraFields(
                 name=name,
-                K=_array(entry, "K", (3, 3), name, file),
-                distortion=_array(entry, "dist", (8,), name, file),
-                world_to_camera=_array(entry, "word2cam", (4, 4), name, file),
+                K=array_field(entry, "K", (3, 3), name, file),
+                distortion=array_field(entry, "dist", (8,), name, file),
+                world_to_camera=array_field(entry, "word2cam", (4, 4), name, file),
                 image_size=None,
             )
         )
@@ -146,28 +153,30 @@ def read_esk(data: bytes, file: str) -> CalibrationContent:
 def _anipose_camera(entry: Mapping[str, object], table: str, file: str) -> CameraFields:
     name = entry.get("name")
     if not isinstance(name, str) or not name:
-        message = f"{file}: the table {table!r} has no camera name, got {_shown(name)}"
+        message = f"{file}: the table {table!r} has no camera name, got {shown(name)}"
         raise ValueError(message)
     fisheye = entry.get("fisheye", False)
     if fisheye is not False:
         message = (
-            f"{file}: camera {name!r}: fisheye must be false, got {_shown(fisheye)}. "
+            f"{file}: camera {name!r}: fisheye must be false, got {shown(fisheye)}. "
             "The camera model is not a fisheye model"
         )
         raise ValueError(message)
-    intrinsics = _array(entry, "matrix", (3, 3), name, file)
-    vector = _array(entry, "rotation", (3,), name, file)
+    intrinsics = array_field(entry, "matrix", (3, 3), name, file)
+    vector = array_field(entry, "rotation", (3,), name, file)
     if not np.isfinite(vector).all():
-        message = f"{file}: camera {name!r}: rotation is not finite: {_shown(vector.tolist())}"
+        message = (
+            f"{file}: camera {name!r}: rotation is not finite: {shown(vector.tolist())}"
+        )
         raise ValueError(message)
     world_to_camera = np.eye(4)
     world_to_camera[:3, :3] = _rotation_of(vector)
-    world_to_camera[:3, 3] = _array(entry, "translation", (3,), name, file)
+    world_to_camera[:3, 3] = array_field(entry, "translation", (3,), name, file)
     return CameraFields(
         name=name,
         K=intrinsics,
         # The number of coefficients is the camera's to check.
-        distortion=_array(entry, "distortions", (None,), name, file),
+        distortion=array_field(entry, "distortions", (None,), name, file),
         world_to_camera=world_to_camera,
         image_size=_image_size(entry, name, file) if "size" in entry else None,
     )
@@ -183,11 +192,11 @@ def _rotation_of(vector: FloatArray) -> FloatArray:
 
 
 def _image_size(entry: Mapping[str, object], name: str, file: str) -> tuple[int, int]:
-    width, height = _array(entry, "size", (2,), name, file).tolist()
+    width, height = array_field(entry, "size", (2,), name, file).tolist()
     if not (width.is_integer() and height.is_integer()):
         message = (
             f"{file}: camera {name!r}: size must be two whole numbers, got "
-            f"{_shown([width, height])}"
+            f"{shown([width, height])}"
         )
         raise ValueError(message)
     return int(width), int(height)
@@ -210,7 +219,7 @@ def _no_pose_reason(entry: Mapping[str, object]) -> str | None:
     return None
 
 
-def _shown(value: object) -> str:
+def shown(value: object) -> str:
     """Return *value* as a message shows it, cut short when it is long."""
     text = repr(value)
     if len(text) <= _SHOWN_CHARACTERS:
@@ -233,7 +242,7 @@ def _has_shape(value: object, shape: tuple[int | None, ...]) -> bool:
     )
 
 
-def _array(
+def array_field(
     entry: Mapping[str, object],
     field: str,
     shape: tuple[int | None, ...],
@@ -249,7 +258,7 @@ def _array(
         size = " x ".join("any" if n is None else str(n) for n in shape)
         message = (
             f"{file}: camera {name!r}: {field} must be numbers of shape {size}, "
-            f"got {_shown(value)}"
+            f"got {shown(value)}"
         )
         raise ValueError(message)
     return np.array(value, dtype=np.float64)
@@ -259,9 +268,9 @@ def _stated_error(value: object, file: str) -> float | None:
     if value is None:
         return None
     if not (isinstance(value, int | float) and _has_shape(value, ())):
-        message = f"{file}: [metadata] error must be a number, got {_shown(value)}"
+        message = f"{file}: [metadata] error must be a number, got {shown(value)}"
         raise ValueError(message)
     if not math.isfinite(value):
-        message = f"{file}: [metadata] error is not finite: {_shown(value)}"
+        message = f"{file}: [metadata] error is not finite: {shown(value)}"
         raise ValueError(message)
     return float(value)

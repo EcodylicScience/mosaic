@@ -646,15 +646,20 @@ importing `mosaic.tracking` registers none.
 - `_camera_geometry.py` contains arithmetic on arrays: distortion, limit radius, inverse,
   linear solve and Rodrigues' formula. `_calibration_files.py` reads an `anipose` or
   `esk` file into plain arrays per camera and does not build a `Camera`. `cameras.py`
-  imports both, and `triangulation.py` imports `cameras.py` and `_camera_geometry.py`. No
-  module imports one named after it here. `check_calibration` therefore solves with
-  `linear_points` and not with `triangulate_points`.
+  imports both, and `triangulation.py` imports `cameras.py` and `_camera_geometry.py`.
+  `_calibration_dannce.py` imports `_calibration_files.py`. No module imports one named
+  after it. `check_calibration` therefore solves with `linear_points` and not with
+  `triangulate_points`.
+- `_calibration_dannce.py` reads DANNCE `.mat` calibrations. No module imports it, and
+  `read_calibration` refuses the format `dannce`, because the reader has read no real
+  file (`tests/core/test_calibration_dannce.py`).
 - Conventions are OpenCV's. The `cameras.py` docstring states them.
 - Importing `cameras.py` or `triangulation.py` loads numpy and the standard library.
   It does not load pandas, h5py, scipy, cv2 or pydantic (`tests/core/test_cameras.py`,
-  `tests/core/test_triangulation.py`). The one deferred import is in
-  `WorldTransform.from_axes`, because importing `core.track_library` loads pandas and
-  pydantic. Annotations name pandas under `TYPE_CHECKING`.
+  `tests/core/test_triangulation.py`). Importing `core.track_library` loads pandas and
+  pydantic. The two modules that need it import it inside a function:
+  `WorldTransform.from_axes`, and `_calibration_dannce.py` for `safe_load`. Annotations
+  name pandas under `TYPE_CHECKING`.
 - A strong distortion folds the image, and a second ray then projects to a pixel.
   `Camera.limit_radius` is where the radial distortion stops increasing. `project`
   gives NaN at and beyond it. `undistort` returns a ray only when it projects back
@@ -670,5 +675,6 @@ importing `mosaic.tracking` registers none.
   reduction or `einsum` can add in another order.
 - Tests: `tests/core/test_cameras.py`, `test_undistortion.py`,
   `test_world_transform.py`, `test_triangulation.py`, `test_triangulation_order.py`,
-  `test_calibration_files.py` and `test_calibration_check.py`, with rigs of invented
-  numbers in `tests/helpers/cameras.py`.
+  `test_calibration_files.py`, `test_calibration_check.py` and
+  `test_calibration_dannce.py`, with rigs of invented numbers in
+  `tests/helpers/cameras.py`.
