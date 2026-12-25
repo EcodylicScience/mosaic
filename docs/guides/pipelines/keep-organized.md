@@ -30,6 +30,15 @@ A recipe rerun recomputes the drifted entries of a feature step and serves the r
 A run whose rows predate a recorded composition reads `complete-but-drifted` until its
 next run.
 
+A recipe step fails when an input of an entry that already has a result holds no rows
+for it any more. The earlier result stays, and the error names the entries. Restore
+their rows, leave them out of the scope, or pass `--allow-partial` to go on with the
+earlier result, which the run warns about. A scoring has no `--allow-partial`: restore
+the rows and score again.
+
+A step that loses an entry to another error keeps the entry's earlier result too.
+`pipeline score` names such entries in its warnings.
+
 A run is measured against the sequences it was asked for. A template sampler run on the
 training sequences, or a classifier applied to the test sequences through a step scope,
 reads `complete` when it has all of them, and `partial` only when it lost some. A run

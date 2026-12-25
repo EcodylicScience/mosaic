@@ -8,6 +8,27 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: a changed entry that a step cannot compute stops the step
+
+No run id, recipe hash, op version, feature version, entry name, index column or golden
+line moves.
+
+- Fixed: when the inputs of an entry changed so that a recipe step found no rows for it,
+  the step wrote nothing, its earlier result stayed indexed, and the recipe went on and
+  could be scored with it. The step now fails as `coverage_shortfall`, naming the
+  entries, whether `run_pipeline`, `run_request` or `mosaic run --graph-request` runs
+  it. The earlier result is not removed. With `allow_partial` the step reads `stalled`,
+  the steps below read the earlier result, and the step reads `complete-but-drifted`.
+  `StepOutcome.stale_entries` names those entries, and a warning does. Backoff and
+  quarantine do not count them, so an entry is computed as soon as its rows are back.
+  `run_feature` outside a recipe is unchanged.
+- The same holds for an entry that fails because one of several inputs holds no rows
+  for it, which also stays in `failed_entries`. An earlier result of no rows does not
+  stop the step.
+- Fixed: `pipeline score` did not say which entries a step lost, so an entry with an
+  earlier result was scored from it without a word. The result's `warnings` now name
+  the entries of each such step.
+
 ## Unreleased: a recipe that tracks covers the videos without tracks
 
 No recipe hash, op version, feature version, entry name, index column or golden line

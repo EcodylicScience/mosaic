@@ -1254,6 +1254,57 @@ def entries_excluded_for_job(
         _entries_excluded.reset(token)
 
 
+type EmptyLoadsHandler = Callable[[str, tuple[Entry, ...], tuple[str, ...], bool], bool]
+"""Takes a run id, the entries an input holds no rows for, the failed keys and whether
+every entry that the run computed failed. Returns whether every failed entry keeps an
+earlier result."""
+
+_empty_loads: ContextVar[EmptyLoadsHandler | None] = ContextVar(
+    "empty_loads_for_job", default=None
+)
+"""The handler of the :func:`empty_loads_for_job` block of this context."""
+
+
+@contextmanager
+def empty_loads_for_job(handler: EmptyLoadsHandler) -> Generator[None]:
+    """Hand *handler* the entries that a run inside the block found no rows for.
+
+    A run calls :func:`report_empty_loads` once, inside its attempt, so an error
+    that *handler* raises is the attempt's recorded failure.
+    """
+    token = _empty_loads.set(handler)
+    try:
+        yield
+    finally:
+        _empty_loads.reset(token)
+
+
+def report_empty_loads(
+    run_id: str,
+    entries: tuple[Entry, ...],
+    failed_keys: tuple[str, ...],
+    nothing_computed: bool,
+) -> bool:
+    """Report the entries of *run_id* that an input holds no rows for.
+
+    Such an entry wrote nothing. Its load gave no rows, or it failed with one of
+    :data:`~.loading.EMPTY_INPUT_REFUSALS` and is in *failed_keys* too.
+
+    Called by ``run_feature`` after its rows are recorded, with *nothing_computed*
+    true when every entry that it computed failed. Nothing happens without such an
+    entry or outside :func:`empty_loads_for_job`.
+
+    Returns:
+        Whether every failed entry keeps an earlier result, as the handler judges it,
+        ``False`` where no handler was asked. A run that computed nothing raises
+        unless it is true.
+    """
+    handler = _empty_loads.get()
+    if handler is None or not entries:
+        return False
+    return handler(run_id, entries, failed_keys, nothing_computed)
+
+
 @contextmanager
 def job_context(
     ds: "Dataset",

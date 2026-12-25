@@ -26,8 +26,9 @@ leased are not questions about how much, and no flag here unlocks them.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
+from mosaic.core.entry import entry_token
 from mosaic.core.scope import Scope
 from mosaic.runlog import dropped_entry_order
 
@@ -95,6 +96,8 @@ __all__ = [
     "refuse_mixed_reads",
     "refuse_mixed_schemas",
     "track_space_refusals",
+    "EarlierResultKept",
+    "named_entries",
 ]
 
 
@@ -116,6 +119,7 @@ class CoverageShortfall(StepRefused):
         detail: str,
         *,
         entry_scoped: bool = False,
+        message: str = "",
     ) -> None:
         self.covered: int = covered
         self.target: int = target
@@ -126,14 +130,71 @@ class CoverageShortfall(StepRefused):
             else "Its identity covers the set it was fitted on. This is a "
             "different run from the one planned"
         )
+        if not message:
+            message = (
+                f"step {step_id!r} would run over {covered} of {target} entries: "
+                f"{detail}. {consequence}. Pass allow_partial to proceed "
+                f"deliberately, or complete the steps above it first."
+            )
         super().__init__(
             "coverage_shortfall",
             step_id,
-            f"step {step_id!r} would run over {covered} of {target} entries: "
-            f"{detail}. {consequence}. Pass allow_partial to proceed "
-            f"deliberately, or complete the steps above it first.",
+            message,
             {"covered": covered, "target": target, "detail": detail},
         )
+
+
+def named_entries(entries: Sequence[Entry]) -> str:
+    """The first of *entries* by name, and how many more there are."""
+    named = ", ".join(entry_token(*entry) for entry in entries[:MISSING_SAMPLE])
+    if len(entries) > MISSING_SAMPLE:
+        named += f" and {len(entries) - MISSING_SAMPLE} more"
+    return named
+
+
+_RUN_REMEDY: Final = (
+    "Restore the rows and run again, leave the entries out of the request's scope, "
+    "or pass allow_partial to go on with the earlier result."
+)
+
+
+class EarlierResultKept(CoverageShortfall):
+    """A step found an input without rows for entries that hold a result of its run.
+
+    Raised inside the step's attempt, which records it, so the step ends failed
+    in every driver and the steps below it do not run. The result is left in
+    place.
+    """
+
+    def __init__(
+        self,
+        step_id: str,
+        kept: Sequence[Entry],
+        target: int,
+        *,
+        remedy: str = _RUN_REMEDY,
+    ) -> None:
+        self.kept: tuple[Entry, ...] = tuple(kept)
+        many = len(kept) != 1
+        counted = f"{len(kept)} entries" if many else "1 entry"
+        named = named_entries(kept)
+        message = (
+            f"step {step_id!r} found an input with no rows for {counted} that "
+            f"already {'hold' if many else 'holds'} a result: {named}. The earlier "
+            f"result is still in place and indexed, though the step cannot compute "
+            f"it from the present inputs. {remedy}"
+        )
+        super().__init__(
+            step_id,
+            target - len(kept),
+            target,
+            f"an input holds no rows for {counted} with an earlier result: {named}",
+            message=message,
+        )
+
+    def with_remedy(self, remedy: str) -> "EarlierResultKept":
+        """The same refusal for a caller whose options differ."""
+        return EarlierResultKept(self.step_id, self.kept, self.target, remedy=remedy)
 
 
 class RecipeRefusedAtStep(StepRefused):

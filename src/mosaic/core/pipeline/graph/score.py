@@ -73,6 +73,7 @@ from mosaic.core.scope import Scope
 from mosaic.core.splits import HELD_OUT_ROLES, role_of
 from mosaic.core.strict_model import StrictModel, is_none
 from mosaic.core.wording import and_listed
+from mosaic.runlog import read_entry_errors, run_log_dir
 from mosaic.user_paths import user_path
 
 from ..dataset_lock import dataset_lock_holders_path
@@ -81,14 +82,15 @@ from ..index_lock import LOCK_SUFFIX
 from ..inventory.scan import narrow_target, tracked_entries
 from .digest import recipe_digest
 from .model import FeatureStepSpec, OpStepSpec, Recipe, StepRef, UnknownCameraWire
-from .plan import Plan, PlannedStep, plan_pipeline
+from .plan import MISSING_SAMPLE, Plan, PlannedStep, plan_pipeline
 from .cameras import request_recipe
-from .request import PlanChanged, submit_request
+from .request import PlanChanged, Request, submit_request
 from .rollup import blocked_by
 from .run import CoverageShortfall, run_pipeline
 from .step_ids import expanded_step_id, split_step_id
 from ..tracks_index import unknown_camera_message
 from .serialize import plan_fingerprint, unknown_camera_wire
+from .step_preflight import EarlierResultKept
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Mapping, Sequence
@@ -889,8 +891,42 @@ def _camera_warning(name: str, cameras: Collection[str]) -> str | None:
     )
 
 
+_EARLIER_RESULT_REMEDY: Final = (
+    "Restore their rows and score again: --reuse reads the data in the --out copy, "
+    "and a new --out copies the study as it is."
+)
+
+
+def _lost_entries(ds: Dataset, request: Request, failed: Collection[str]) -> list[str]:
+    """One line for each step of *request* that lost entries, naming the first.
+
+    A step of *failed* has its own line, and kept no result to be read.
+    """
+    lines: list[str] = []
+    for step, execution_id in request.step_executions.items():
+        if step in failed:
+            continue
+        page = read_entry_errors(
+            run_log_dir(ds.base_dir), execution_id, limit=MISSING_SAMPLE
+        )
+        total = page["total"]
+        if not total:
+            continue
+        named = ", ".join(record["key"] for record in page["items"])
+        if page["has_more"]:
+            named += f" and {total - len(page['items'])} more"
+        counted = f"{total} entries" if total != 1 else "1 entry"
+        lines.append(
+            f"{step} lost {counted}: {named}. Where a lost entry has an earlier "
+            "result, it is still in place and is read"
+        )
+    return lines
+
+
 def _failure(error: Exception) -> str:
     """Why a step failed, without the option of a run that a scoring does not have."""
+    if isinstance(error, EarlierResultKept):
+        return f"{error.detail['detail']}. {_EARLIER_RESULT_REMEDY}"
     if isinstance(error, CoverageShortfall):
         found = f"{error.covered} of {error.target} entries"
         return f"it would run over {found}: {error.detail['detail']}"
@@ -1448,6 +1484,8 @@ def score_heldout(
     except Exception as error:
         per_camera = any(each.camera is not None for each in evaluated)
         if not per_camera or error not in failures.values():
+            if isinstance(error, EarlierResultKept):
+                raise error.with_remedy(_EARLIER_RESULT_REMEDY) from error
             raise
         warnings.extend(
             f"{step} failed: {_failure(failed)}" for step, failed in failures.items()
@@ -1457,6 +1495,7 @@ def score_heldout(
             below = blocked_by(driven, submitted, step)
             stopped |= dict.fromkeys(below, "below a failed step")
         stopped |= dict.fromkeys(failures, "failed")
+    warnings.extend(_lost_entries(ds, submitted, failures))
 
     # 6. the scores
     final, _ = _plan(ds, scoring, all_scopes, scope)

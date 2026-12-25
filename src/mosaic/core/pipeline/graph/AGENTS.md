@@ -566,6 +566,17 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   below it shows drift once it recomputes, when it is planned again at its
   start. `has_complete_run` asks only whether a complete run exists, which `verify_plan`
   and `score_heldout` read. A bound or pinned step is served (`test_pipeline_run.py`).
+  An entry that an input holds no rows for writes nothing, whether its load is empty
+  or it fails with one of `EMPTY_INPUT_REFUSALS`, so it can keep the output of an
+  earlier attempt. `run_feature` reports those entries (`job.report_empty_loads`).
+  For one that holds rows, here or behind a link, the step raises `EarlierResultKept`
+  inside its attempt, so its run-log reads `failed` in every driver. Under
+  `allow_partial` or a subset it returns them as `StepOutcome.stale_entries`, with an
+  `EarlierResultWarning`. A kept entry is not counted by backoff or quarantine, and a
+  run that computed nothing raises no `AllEntriesFailed` when every entry it lost is
+  kept. Do not decide this from drift: a step pinned to an earlier
+  tag revision reads drifted and keeps its output rightly
+  (`test_pipeline_stale_entry.py`, `test_pipeline_tag_revision.py`).
   A feature step that is not complete is asked for its drifted entries inside its target
   beside its missing ones (`_entries_for`), because `run_feature` serves or recomputes
   only the entries it is asked for. It has no drift work, and its reason stays

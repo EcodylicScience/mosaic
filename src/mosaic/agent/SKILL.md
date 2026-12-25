@@ -1719,8 +1719,11 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
   or `complete-but-drifted`. A fit whose inputs changed reads `complete-but-drifted`
   over every entry of its run, and `inventory show` prints a `Refit:` line with what
   changed. `mosaic pipeline run` recomputes a drifted feature step's moved entries and
-  serves the rest, and fits a drifted fit again. `mosaic runs` and `mosaic status`
-  report attempts. A feature run is measured over the entries it was asked for, and
+  serves the rest, and fits a drifted fit again. A recipe step that finds no rows for an
+  entry that already has a result keeps that result and fails with
+  `coverage_shortfall` naming it. `--allow-partial` goes on with the earlier result, so
+  ask the user before you pass it. `mosaic runs` and `mosaic status` report attempts.
+  A feature run is measured over the entries it was asked for, and
   `complete` means it has all of them. A classifier applied through a step scope to the
   test groups is complete when it has the test groups. A run invoked without a scope was
   asked for every entry, and reads `partial` once the dataset gains a sequence.
@@ -1795,6 +1798,8 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
   and the command exits 0. It fails when no evaluation finished, or when the request
   itself is refused. A fit that was not planned before, such as for a camera that only
   the held-out entries have, stops the scoring as a moved run id does.
+- A scoring's `warnings` name the entries that a step lost. A lost entry with an earlier
+  result is scored from that result, so report it with the score.
 
 ## Reading results with labels
 

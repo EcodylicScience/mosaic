@@ -685,6 +685,43 @@ def test_a_camera_that_saw_one_animal_leaves_the_other_scored(tmp_path: Path) ->
     assert not any("allow_partial" in each for each in reasons)
 
 
+def _reading_too(recipe: Recipe, read: str) -> Recipe:
+    """*recipe* with the output of step *read* as a second input of its fit."""
+    document = recipe.model_dump(mode="json")
+    for step in document["steps"]:
+        if step["id"] in ("labeled", "classify"):
+            step["inputs"] = [*step["inputs"], {"step": read}]
+    return Recipe.model_validate(document)
+
+
+@pytest.mark.parametrize(
+    "recipe",
+    [CLASSIFIED, _reading_too(CLASSIFIED, "heading")],
+    ids=["one-input", "two-inputs"],
+)
+def test_a_camera_that_lost_an_animal_after_a_scoring_names_the_entry(
+    tmp_path: Path, recipe: Recipe
+) -> None:
+    study = scored_camera_study(tmp_path / "study", ONE_TEST)
+    out = tmp_path / "out"
+    _ = _score(study, out, recipe)
+    _change_test_tracks(
+        open_dataset(out / study.manifest_path.name),
+        lambda table: table.drop_duplicates("frame"),
+    )
+
+    again = _score(study, out, recipe, reuse=True)
+
+    assert _items(again, "clf") == [("a", ["classify@a"])]
+    [failed] = [each for each in again.warnings if each.startswith("classify@b")]
+    assert "test:t1" in failed
+    assert "no rows" in failed
+    assert "--reuse" in failed
+    assert "allow_partial" not in failed
+    # The failed step has its one line.
+    assert not any("lost" in each for each in again.warnings)
+
+
 def test_a_scoring_with_no_finished_evaluation_names_each_one(
     one_test: Dataset, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

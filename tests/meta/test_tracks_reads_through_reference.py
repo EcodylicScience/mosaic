@@ -526,6 +526,7 @@ ALLOWED: Final[tuple[Group, ...]] = (
                 "named_files_exist: read_footer",
             ),
             *_in("core/pipeline/graph/score.py", "run_group_scores: read_parquet"),
+            *_in("core/pipeline/graph/step.py", "_holds_rows: output_n_rows"),
             *_in(
                 "core/pipeline/loading.py",
                 "build_nn_lookup: read_parquet",

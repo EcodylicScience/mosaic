@@ -129,6 +129,7 @@ from .inventory.params import (
     read_run_params,
 )
 from .loading import (
+    EMPTY_INPUT_REFUSALS,
     CROSS_JOIN_FEATURES,
     UNMATCHED_SAMPLE,
     EntryRowsMissing,
@@ -265,7 +266,7 @@ from .types import (
 )
 from .types.inputs import InputsLike
 from .label_series import LabelRevisionRef
-from .job import CancelToken, JobContext, job_context
+from .job import CancelToken, JobContext, job_context, report_empty_loads
 from .entry_pool import EntryFailure, EntryPool, dataset_ref
 from .entry_task import (
     EntryLoad,
@@ -5182,6 +5183,8 @@ def _run_feature_impl(
                 """
                 _ = state.in_flight.leave(make_entry_key(group, sequence))
                 ctx.entry_failed_unless_cancelled(make_entry_key(group, sequence), exc)
+                if isinstance(exc, EMPTY_INPUT_REFUSALS):
+                    without_rows.add(make_entry_key(group, sequence))
                 print(
                     f"[feature:{feature.name}] apply failed for ({group},{sequence}): {exc}",
                     file=sys.stderr,
@@ -5255,6 +5258,7 @@ def _run_feature_impl(
                     # recorded.
                     _ = state.in_flight.leave(key)
                     _ = outcome_set.pop(key, None)
+                    without_rows.add(key)
                     return
                 if in_processes:
                     # The worker reports the seconds from the end of its apply to
@@ -5388,7 +5392,9 @@ def _run_feature_impl(
 
             def _lower_unhanded() -> None:
                 while unhanded:
-                    _ = state.in_flight.leave(unhanded.pop())
+                    key = unhanded.pop()
+                    _ = state.in_flight.leave(key)
+                    without_rows.add(key)
 
             def _hold_back() -> None:
                 """Wait for one entry in flight, counted as a wait of the gate."""
@@ -5822,6 +5828,9 @@ def _run_feature_impl(
 
             return _PhaseOutcome(cache_hit=cache_hit, computed=len(compute_manifest))
 
+        # The entry keys that wrote nothing because an input holds no rows for them.
+        without_rows: set[str] = set()
+
         applied: list[_PhaseOutcome] = []
         for index, (phase_settings, phase_entries) in enumerate(phase_plan):
             if index:
@@ -5929,7 +5938,13 @@ def _run_feature_impl(
     ):
         idx.mark_finished(run_id)
     failed_entries = tuple(ctx.failed_keys)
-    if every_entry_failed:
+    empty = {resolve_sequence_identity(key, entry_map) for key in without_rows}
+    # Before the raise below: a run that computed nothing may still have nothing to
+    # fail for, when every entry it lost keeps an earlier result.
+    all_kept = report_empty_loads(
+        run_id, tuple(sorted(empty)), failed_entries, every_entry_failed
+    )
+    if every_entry_failed and not all_kept:
         msg = (
             f"[feature:{storage_feature_name}] every one of "
             f"{len(failed_entries)} attempted entries failed, so run_id={run_id} "

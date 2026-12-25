@@ -32,7 +32,9 @@ no graph-wide view, and creates nothing.
 from __future__ import annotations
 
 import socket
+import warnings
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import TYPE_CHECKING, Final, Literal
 
 from mosaic.core.entry import entry_token
@@ -53,6 +55,7 @@ from mosaic.runlog import (
 )
 
 from ..entry_claim import RunRootHeld
+from ..index import feature_run_roots
 from ..input_size import by_rows
 from ..inventory.cache import InventoryCache
 from ..convert_ops import ConvertTracksOp
@@ -62,9 +65,15 @@ from ..inventory.model import (
     FeatureRunRef,
     MediaVariantRef,
 )
-from ..job import Cancelled, entries_excluded_for_job, parents_dropped_for_job
+from ..job import (
+    Cancelled,
+    entries_excluded_for_job,
+    empty_loads_for_job,
+    parents_dropped_for_job,
+)
 from ..ops import ScopeRefused, run_op
 from ..parent_commits import after_batches_from_environment, await_parent_batches
+from ..parquet_reader import output_n_rows
 from ..parallelism import (
     DEFAULT_ADMISSION_MARGIN,
     ParallelSettings,
@@ -74,7 +83,7 @@ from ..parallelism import (
 from ..definitions.scope import definition_scope
 from ..definitions.store import is_definition_slug
 from ..refusal import Refusal, RefusalReason, StepRefused
-from ..run import ApplyPhase, run_feature
+from ..run import ApplyPhase, build_output_path, run_feature
 from ..visibility import directory_changes_allowed
 from .cameras import RecordedExpansionUnreadable, request_recipe
 from .claims import FileFailureStore
@@ -95,6 +104,8 @@ from .plan import (
 )
 from .step_ids import id_is_named
 from .step_preflight import (
+    EarlierResultKept,
+    named_entries,
     refuse_emptied_parent,
     refuse_unresolved_parents,
     RecipeRefusedAtStep,
@@ -158,6 +169,10 @@ it for what it is beats guessing one of the two.
 """
 
 
+class EarlierResultWarning(UserWarning):
+    """A step went on with results that it could not compute from its inputs."""
+
+
 @dataclass(frozen=True, slots=True)
 class StepOutcome:
     """What happened to one step of one request.
@@ -187,6 +202,10 @@ class StepOutcome:
         entries_asked: The entries the attempt asked its run for, a probe's
             largest first, otherwise in ``(group, sequence)`` order. Empty for an
             attempt that ran nothing, and for an op step that takes no entries.
+        stale_entries: The entries an input holds no rows for that keep an earlier
+            result, sorted. The state is then ``stalled``. Only a request that
+            allows partial input, and a subset, return them. Any other attempt
+            raises :class:`~.step_preflight.EarlierResultKept`.
     """
 
     step_id: str
@@ -200,6 +219,7 @@ class StepOutcome:
     target: int = 0
     subset: Literal["", "probe", "named"] = ""
     entries_asked: tuple[Entry, ...] = ()
+    stale_entries: tuple[Entry, ...] = ()
 
     @property
     def diverged(self) -> bool:
@@ -398,6 +418,9 @@ def execute_step(
                 subset=subset,
                 settle_only=settle_only,
             )
+        except EarlierResultKept:
+            # Raised inside the attempt, which has recorded it.
+            raise
         except StepRefused as refusal:
             # Written here because nothing else will: a refusal happens before
             # ``run_feature`` opens the run-log it would otherwise own, and the queue
@@ -539,13 +562,31 @@ def _execute(
         ),
         parents_dropped=ready.parents_dropped,
         entries_excluded=ready.entries_excluded,
+        # A subset leaves the refusal to the step's own attempt.
+        refuse_kept_over=None
+        if subset is not None or request.allow_partial
+        else len(step_target(ready.planned, ready.plan)),
     )
     outcome = replace(
         outcome,
         subset="" if ready.probe is None else ready.probe.kind,
         entries_asked=ready.asked,
     )
-    return _measured(ds, ready, outcome)
+    measured = _measured(ds, ready, outcome)
+    if measured.stale_entries and subset is None:
+        _warn_earlier_results(step_id, measured.stale_entries)
+    return measured
+
+
+def _warn_earlier_results(step_id: str, kept: Sequence[Entry]) -> None:
+    """Warn that step *step_id* went on with the earlier results of *kept*."""
+    counted = f"{len(kept)} entries" if len(kept) != 1 else "1 entry"
+    message = (
+        f"step {step_id!r} could not compute {counted} again, since an input holds "
+        f"no rows for them: {named_entries(kept)}. Their earlier results are still "
+        f"in place, and later steps read them."
+    )
+    warnings.warn(message, EarlierResultWarning, stacklevel=2)
 
 
 _PROBE_PARALLEL: Final = ParallelSettings(
@@ -1312,6 +1353,7 @@ def _run(
     process_pair: bool = False,
     parents_dropped: Sequence[DroppedEntry] = (),
     entries_excluded: Sequence[ExcludedEntry] = (),
+    refuse_kept_over: int | None = None,
 ) -> StepOutcome:
     """Do the work, and record what it lost.
 
@@ -1322,6 +1364,10 @@ def _run(
     worker runs its entries one at a time in threads. The worker-base measure is
     left to the process workers there, which measure themselves, and kept where the
     process phase has no worker processes.
+
+    A feature step's entry that finds no rows and holds an earlier result raises
+    :class:`~.step_preflight.EarlierResultKept` when *refuse_kept_over* gives the
+    size of the step's target, and is returned in the outcome otherwise.
 
     A step whose identity the plan could not resolve is run anyway: the deferral
     blocks the *preview*, and by the time the step starts the artifact its
@@ -1371,6 +1417,29 @@ def _run(
         )
 
     spec = planned.spec
+    kept_entries: list[Entry] = []
+
+    def keep(
+        run_id: str,
+        empty: tuple[Entry, ...],
+        failed: tuple[str, ...],
+        nothing_computed: bool,
+    ) -> bool:
+        # Such an entry wrote nothing, so an output that an earlier run of this id
+        # wrote for it is still in place, here or behind a link.
+        roots = feature_run_roots(ds, planned.storage_name, run_id)
+        kept = tuple(entry for entry in empty if _holds_rows(entry, roots))
+        kept_entries.extend(kept)
+        all_kept = set(failed) <= {make_entry_key(*entry) for entry in kept}
+        # A run that computed nothing and lost another entry fails for that.
+        other_failure = nothing_computed and not all_kept
+        if not kept or refuse_kept_over is None or other_failure:
+            return all_kept
+        _record_entry_outcomes(
+            store, planned, run_id, asked, failed, kept=kept, execution_id=attempt
+        )
+        raise EarlierResultKept(planned.step_id, kept, refuse_kept_over)
+
     try:
         # The step's own definition loads here, and no other.
         with definition_scope(ds, load=is_definition_slug(spec.feature)):
@@ -1392,6 +1461,7 @@ def _run(
         with (
             parents_dropped_for_job(parents_dropped),
             entries_excluded_for_job(entries_excluded),
+            empty_loads_for_job(keep),
         ):
             result = run_feature(
                 ds,
@@ -1427,6 +1497,9 @@ def _run(
         # A cancel is not counted as a failure, because backoff and quarantine
         # read the failure count.
         raise
+    except EarlierResultKept:
+        # Not a failure of the step, so backoff and quarantine do not count it.
+        raise
     except RunRootHeld:
         # Another execution is fitting this run. Contention is not a failure of
         # the step, so backoff and quarantine do not count it either.
@@ -1459,6 +1532,7 @@ def _run(
         result.run_id,
         asked,
         result.failed_entries,
+        kept=kept_entries,
         execution_id=attempt,
     )
     store.clear_step((planned.storage_name, result.run_id))
@@ -1466,7 +1540,8 @@ def _run(
         step_id=planned.step_id,
         kind="feature",
         run_id=result.run_id,
-        state="ran",
+        state="stalled" if kept_entries else "ran",
+        stale_entries=tuple(kept_entries),
         planned_run_id=planned.run_id,
         execution_id=attempt,
         failed_entries=result.failed_entries,
@@ -1523,6 +1598,19 @@ def _probe_phases(
     )
 
 
+def _holds_rows(entry: Entry, roots: Sequence[Path]) -> bool:
+    """Whether the output that is read for *entry* holds rows.
+
+    The output of the first of *roots* that has one is read. One of no rows, such
+    as a filter's, holds no result that could be taken for a current one.
+    """
+    for root in roots:
+        path = build_output_path(*entry, root)
+        if path.exists():
+            return output_n_rows(path) > 0
+    return False
+
+
 def _record_entry_outcomes(
     store: FailureStore,
     planned: PlannedStep,
@@ -1530,9 +1618,14 @@ def _record_entry_outcomes(
     asked: tuple[Entry, ...],
     failed_keys: tuple[str, ...],
     *,
+    kept: Sequence[Entry],
     execution_id: str,
 ) -> None:
     """Count what attempt *execution_id* lost, and forget what it recovered.
+
+    An entry of *kept* holds an earlier result and no rows to compute another from.
+    It is neither counted nor cleared, so that it is computed as soon as its rows are
+    back.
 
     Keyed by entry rather than by step, because a deterministically bad sequence
     would otherwise quarantine a whole branch: one corrupt video is a reason to
@@ -1542,7 +1635,10 @@ def _record_entry_outcomes(
         make_entry_key(group, sequence): (group, sequence) for group, sequence in asked
     }
     failed: set[Entry] = set()
+    kept_keys = {make_entry_key(*entry) for entry in kept}
     for key in failed_keys:
+        if key in kept_keys:
+            continue
         entry = by_key.get(key)
         if entry is None:
             # An entry key nothing asked for: the run widened its own scope, or
@@ -1562,7 +1658,7 @@ def _record_entry_outcomes(
             execution_id=execution_id,
         )
     for entry in asked:
-        if entry not in failed:
+        if entry not in failed and entry not in kept:
             store.clear_entry((planned.storage_name, run_id, entry[0], entry[1]))
 
 
