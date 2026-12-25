@@ -285,6 +285,11 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   binds is kept as `recipe_uses` after that request's hold lapses
   (`test_a_run_another_recipe_recorded_is_kept_after_its_hold`). It does not import
   `FEATURES`; `run_reference_fields` in `resolve.py` answers for it.
+- The steps of several cameras share a storage, so the coverage rules compare an entry of
+  several cameras by camera (`CoveredCameras`, `covered_cameras.py`): the cameras of the
+  tracks that a stored run recorded against those that `Plan.row_cameras` gives the
+  steps. Tracks of unknown camera of such an entry are never covered, so the run is kept.
+  An entry of one camera is compared without it (`test_pipeline_camera_cleanup.py`).
 - A submission may **retire** saved recipes by digest (`retire`, `retirement.py`). The
   runs their requests wrote become candidates in any storage, and a retired request
   stops keeping them as `recipe_uses`; the runs it only found done or bound, and a run
@@ -408,6 +413,13 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   recorded, or unknown. A recipe that names both cameras itself is refused too. A params
   reference, an `after` and tracks of no known camera bring none. A step that reads such a
   step has the problem too.
+- A bind of `<step>@<camera>` to a run whose tracks are known to be of another camera is
+  a `Problem` at `bind.<id>`, over the entries that the step covers
+  (`JoinedCameras.of_served`, `test_pipeline_camera_addressing.py`). A pin is not
+  checked, because cameras may share one fit.
+- `Plan.untracked_cameras` holds the cameras of `DatasetInventory.untracked_cameras` that
+  no step of a whole-dataset plan tracks, and a caution counts their entries
+  (`test_pipeline_camera_candidates.py`).
 - A `<step>@<camera>` that joins an expanded step has a `Problem` at `tracks` for each
   entry which that step covers and which holds no tracks of the camera.
 - Tables that an op derives per camera, such as those of `resample-tracks`, are not camera
@@ -490,7 +502,8 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   (`test_pipeline_plan_problems.py`).
 - An op step's scope comes from the plan through `_op_scope`. An op with `scope_takes =
   "none"` is asked for no entry, and `check_scope_takes` (`core/pipeline/ops.py`) refuses
-  a mismatch at plan time. A `scope_dependent` step is asked for all of its scope and a
+  a mismatch at plan time, a camera under `scope_camera = "refuses"` included. A
+  `scope_dependent` step is asked for all of its scope and a
   scope-free one for the remainder (`_entries_for`, `test_pipeline_plan.py`). A
   `per_entry` op step is asked for its target less the entries that only a link covers
   (`ArtifactView.linked_only`), and an entry this dataset's own rows cover stays in
@@ -619,7 +632,11 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   `ModelScore.camera` is absent from the dump for a step that does not expand, and `""`
   for the kept bare step of one that does (`test_pipeline_score_cameras.py`). The report
   files of a recipe without expanded steps are pinned by
-  `tests/data/pipeline_score_report.json`.
+  `tests/data/pipeline_score_report.json`. When the evaluations expand, a step error that
+  `run_pipeline` handed to `on_step_error` is a warning and the finished evaluations are
+  scored, less those that failed or are below a failed step, whose earlier run may be
+  stale. Every other error of the run, and each step error of a recipe that does not
+  expand, is raised.
 - A step scope and the request's scope narrow a `convert-tracks` step, and the step's
   effective scope is what both select. `_scoped_conversion` resolves them as
   `resolve_op_scope` does, against the raw rows of the step's format
@@ -774,8 +791,13 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   after `started`, whether it runs, is cached, is emptied or stalls. A subset records
   none. `_unheld_exclusions` in `step.py` alone decides which: the entries that the
   quarantine took from the step's target (`PlannedStep.excluded_entries`), without those
-  that its run holds. An entry that the step excluded itself, or that has drifted where
-  drift is work, stays listed. The run-log counts the last process's event in
+  that its run holds with a file and an index row (`PlannedStep.held_exclusions`). An
+  entry that has drifted where drift is work, or whose table an op of
+  `compares_written_tables` names as stale, stays listed and is no work of the step. So
+  does an entry that a feature step excluded itself, but an op does not list its own
+  exclusion of a current table. The view that gives a step its status leaves the
+  quarantined entries out, so that a file of one without a row is no damage of the run.
+  The run-log counts the last process's event in
   `entries_excluded`, without the entries that `entries_failed` counts. A `finished`
   attempt with either count reads `partial`, and so does its request. An `entry_error`
   of an earlier process hides no exclusion (`tests/core/test_runlog_readers.py`).
@@ -925,9 +947,11 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   stall without `allow_partial`, leave the branch unrecorded and keep the lease, so
   the request resumes, unless every step left unrecorded sits below a recorded
   failure: the lease is then released and the request reads `failed`. It raises the
-  first error after the other steps ran. It stops before a step that a cancel recorded
-  `cancelled`, and records its unended steps `cancelled` on `Cancelled` or
-  `KeyboardInterrupt` (`test_pipeline_run.py`).
+  first error after the other steps ran. A refusal that every step meets
+  (`_REFUSALS_OF_EVERY_STEP`) ends the run at once and is raised in place of an earlier
+  error. It stops before a step that a cancel recorded `cancelled`, and records its
+  unended steps `cancelled` on `Cancelled` or `KeyboardInterrupt`
+  (`test_pipeline_run.py`).
 - A request's cleanup runs in its driver after every step finished, in `run_request`
   and `run_pipeline` alike (`run_cleanup`, `cleanup.py`), under the driver's lease; it
   records no step. It removes only the approved runs that are still removable. Before
@@ -983,6 +1007,9 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
 
 ## Declarations and the registries
 
+- A `Declaration` (`compatibility.py`) holds an op's `scope_takes`, `scope_dependent`
+  and `scope_camera`, which `resolve.py` reads from the op class. A feature keeps the
+  empty defaults.
 - Only `resolve.py` imports `FEATURES`, and only inside functions. Parsing, ordering,
   lane decisions and status views do not pay the feature-library import
   (`tests/meta/test_graph_imports.py`). Its import of `mosaic.tracking` is listed under

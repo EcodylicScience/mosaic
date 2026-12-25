@@ -110,11 +110,13 @@ mosaic pipeline run    -m dataset.yaml --request <request id>
 `mosaic pipeline run --recipe` takes the same flags. Planning writes nothing. A run is
 kept when its feature is costly to fit again (a GPU model, kpms, VAME, an overlay), when
 its `params.json` is missing, when an attempt that may still run names it or reads it,
-when another request holds it, when it covers entries or a fit its replacement does
-not, when it is younger than `--min-age-hours` (24 by default) or among the
-`--keep-newest` newest (1 by default), and when a kept run reads it. Only the storages
-the recipe names are touched, never tracks, models or media, unless you retire an
-earlier recipe (below). A dataset that a service manages refuses a cleanup.
+when another request holds it, when it covers entries, a camera of an entry or a fit
+that its replacement does not, when it is younger than `--min-age-hours` (24 by
+default) or among the `--keep-newest` newest (1 by default), and when a kept run reads
+it. `--keep-newest` counts per storage, and the cameras of a step share one, so
+the default keeps the newest run of one camera only. Only the storages the recipe names
+are touched, never tracks, models or media, unless you retire an earlier recipe (below).
+A dataset that a service manages refuses a cleanup.
 
 #### Runs in a storage the recipe no longer names
 
@@ -242,7 +244,8 @@ A tracker or an `infer-*` op names the camera that it reads of an entry of [seve
 cameras](../../concepts/tracks.md#several-cameras). Earlier releases read one camera of
 such an entry and recorded none. On those entries, a read that names no tracks variant
 leaves such tracks out. After you upgrade a dataset with several cameras, reconcile it
-before you run a feature.
+before you run a feature or a recipe. Until then, a recipe with a tracking step tracks
+those entries again, once per camera.
 
 Do not run `mosaic reindex` or `mosaic sweep-tracking` before that. They can remove the
 records that tell which camera a variant read, and they warn when they do. Without the

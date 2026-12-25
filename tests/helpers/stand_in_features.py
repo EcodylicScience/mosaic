@@ -10,6 +10,8 @@ saves its state, for the tests of the claim a fit holds, and
 :class:`ScopedFittingFeature` fits over its scope, for the tests of a fit whose recorded
 entries change. :class:`CenteringFeature` fits a mean and applies it, in worker
 processes too, for the tests of a fit that a linked dataset holds.
+:class:`TracksFit` fits over the tracks of its scope, for the tests of the camera that a
+fit is of.
 :class:`ParallelFeature` declares ``parallelizable``, and a subclass that sets
 ``kill_on`` ends the process computing those sequences, for the tests of a run that
 computes several entries at once. :class:`LabelsClassifier` reads ground-truth labels
@@ -63,6 +65,7 @@ from mosaic.core.pipeline.types import (
     InputStream,
     Result,
     TrackInput,
+    TrackInputs,
 )
 from mosaic.core.pipeline.feature_levels import EmitsLevel
 from mosaic.core.pipeline.loading import CoreSelector
@@ -780,6 +783,17 @@ class CenteringFeature(PlainFeature):
         if self.mean is None:
             raise RuntimeError("no fitted mean is loaded")
         return df.assign(X=df["X"] - self.mean)
+
+
+class TracksFit(CenteringFeature):
+    """A step that fits over its scope and reads the tracks themselves."""
+
+    name = "test-tracks-fit"
+    scope_dependent = True
+    fits = True
+
+    class Inputs(TrackInputs):
+        pass
 
 
 class LabelsClassifier:

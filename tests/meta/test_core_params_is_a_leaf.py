@@ -245,8 +245,8 @@ def test_region_geometry_imports_only_numpy_the_standard_library_and_regions() -
     assert third_party == {"numpy"}
 
 
-def test_arenas_imports_only_entry_recording_and_regions() -> None:
-    """``core.arenas`` reaches ``entry``, ``recording`` and ``regions`` in mosaic.
+def test_arenas_imports_only_four_core_leaves() -> None:
+    """``core.arenas`` reaches ``entry``, ``recording``, ``regions`` and ``strict_model``.
 
     ``arenas`` is a pure model that the agent server imports lazily and whose
     schema the API routes publish, so it carries none of the numpy geometry or
@@ -261,15 +261,20 @@ def test_arenas_imports_only_entry_recording_and_regions() -> None:
         for module in imported.reaches
         if module.split(".", 1)[0] == "mosaic"
     }
-    allowed = {"mosaic.core.entry", "mosaic.core.recording", "mosaic.core.regions"}
+    allowed = {
+        "mosaic.core.entry",
+        "mosaic.core.recording",
+        "mosaic.core.regions",
+        "mosaic.core.strict_model",
+    }
     outside = sorted(
         module
         for module in reached
         if not any(module == name or module.startswith(f"{name}.") for name in allowed)
     )
     assert not outside, (
-        f"core/arenas.py reaches {outside}. Its mosaic imports are entry, recording "
-        f"and regions."
+        f"core/arenas.py reaches {outside}. Its mosaic imports are entry, "
+        f"recording, regions and strict_model."
     )
     assert {module for module in reached if module in allowed} == allowed
 

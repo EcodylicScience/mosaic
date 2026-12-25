@@ -124,7 +124,12 @@ When `mosaic` is not on `PATH`, run `<python> -m mosaic` with the interpreter be
 - `mosaic.core.manifest`: `MediaScanSource`, `TracksScanSource`, `LabelsScanSource`.
 - `mosaic.core.scope`: `Scope`, which narrows a feature run or a pipeline, to
   entries (`Scope(entries=[(group, sequence)])`) or to whole groups
-  (`Scope(groups=["train"])`). A pipeline refuses a scope that names a camera.
+  (`Scope(groups=["train"])`). An entry may name a camera,
+  `(group, sequence, camera)`. In Python, `plan_pipeline`, `submit_request` and
+  `run_pipeline` then narrow the recipe's per-camera steps to the named cameras. A
+  feature run and every op but `export-store` refuse such a scope. On the command line
+  only `mosaic run --kind export-store --scope '{"entries":[["g","s1","a"]]}'` takes
+  one. The pipeline verbs and the MCP tools do not.
 - `mosaic.behavior.feature_library`: the feature classes, such as `SpeedAngvel`,
   `HeadingFeature` and `ScaleToCm`. `Inputs` and `Result` from
   `mosaic.core.pipeline.types` chain one feature onto another. An input names a
@@ -1112,6 +1117,12 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   `mosaic pipeline run --json` lists each such step under `partial` with its failed
   entries. Under `--request`, `verdict` reads `partial`, `status` stays `finished` and
   `ran` includes the partial steps. The exit code is 0.
+- A request with `allow_partial` that left out an entry after three failed attempts
+  reads `partial` too, and `mosaic wait` exits 1. `mosaic pipeline status`, and the
+  `partial` list of `pipeline run --json`, list the entry at each step computed
+  without it, with the step whose failures led to it
+  (`entries_excluded`, `excluded_entries`). Count distinct `key`s. An exclusion
+  names no camera: `speed@b` can list an entry that `speed@a` left out.
 
 ### Inputs, rows and entries
 
@@ -1394,9 +1405,10 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
 - A sequence that several synchronized cameras recorded is one entry, and a tracker or
   an `infer-*` op reads one camera of it per run. Name the camera with the `camera`
   setting (`--set camera=<serial>` on `mosaic track`, `"camera"` in the `--params` of
-  `mosaic run` or in a recipe step's `params`), as the media index's `camera` cell
-  names it. Unset, such an entry fails with `camera_required`, which names its cameras;
-  ask the user which to track. A run whose scope names an entry that lacks the camera
+  `mosaic run`), as the media index's `camera` cell names it. Unset, a direct run
+  fails such an entry with `camera_required`, which names its cameras; ask the user
+  which to track. A recipe needs no `camera`: the plan copies the step per camera (see
+  Pipelines and inventory). A run whose scope names an entry that lacks the camera
   fails it with `camera_absent`, and an unscoped run leaves it out. Each camera gives a
   run id and a tracks variant of its own, on its own frames, so name the variant that a
   feature reads with `tracks_run_id` (`--tracks-run-id`). The overlay, the crops,
@@ -1416,7 +1428,8 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
   are left out when the entry has no other variant to read; beside one, such as the
   moved one, the read refuses: name the variant. Reconcile does not move them: run the
   op again over the moved or tracked-again variant (`source_tracks_run_id`). Tell the
-  user when you see the report. The remedy is `mosaic reconcile --apply`, before any
+  user when you see the report. Until then, a plan of a recipe tracks such an entry
+  again, once per camera. The remedy is `mosaic reconcile --apply`, before any
   feature. Propose it with its dry run first, and run no `mosaic reindex` or `mosaic
   sweep-tracking` before it: they can remove the records that tell the camera, and a
   variant can then move to the wrong camera or has to be tracked again. The dry run
@@ -1758,6 +1771,22 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
   that would only re-score. A `test` group that is already in the dataset is scored
   with an `evaluate-labels` step narrowed to it, once. An `evaluate-labels` step that
   reads a sealed group asks the user to confirm (`score_sealed`).
+- A recipe whose tracker or `infer-*` step leaves `camera` unset plans that step once
+  per camera, `<step>@<camera>`, over the entries that list several cameras, and as
+  `<step>` over the entries of one. The steps that read it are copied the same way, and
+  so is a feature step without a `tracks` reference whose entries hold one variant per
+  camera of one tracking recipe. The recipe file does not change. Set `camera` in a
+  step to read one camera. `step_scopes` and `refit` take the step's id, for every
+  copy, or `<step>@<camera>`; `bind` and `pins` take `<step>@<camera>` only. Step ids
+  may not contain `@`.
+  Details: https://ecodylicscience.github.io/mosaic/concepts/tracks/#cameras-in-a-recipe.
+- A recipe with per-camera steps is scored once per name and camera, and no figure is
+  averaged over cameras. Labels name no camera. Report only the camera the labels were
+  made on, unless they hold for every camera. A camera whose evaluation does not finish,
+  also when it lost one entry, gets no score: a warning names it, the others are scored,
+  and the command exits 0. It fails when no evaluation finished, or when the request
+  itself is refused. A fit that was not planned before, such as for a camera that only
+  the held-out entries have, stops the scoring as a moved run id does.
 
 ## Reading results with labels
 
@@ -2309,7 +2338,8 @@ project directory, or `mosaic agent install --desktop` for Claude Desktop
   and run `mosaic reconcile` if it says an identifier moved. It removes no run directory
   and has no `--force`: a run it reports and leaves stays on disk, and every later pass
   reports it again until you remove it or recompute it. On a dataset with several
-  cameras, run it after the upgrade that adds the `camera` setting, before any feature.
+  cameras, run it after the upgrade that adds the `camera` setting, before any feature
+  or recipe.
 - **Two ffmpeg builds** in one environment crash a process at a different point each
   run (`Trace/BPT trap: 5`). On macOS every import also warns that `AVFFrameReceiver`
   is implemented twice, with or without a crash. Either symptom means the environment

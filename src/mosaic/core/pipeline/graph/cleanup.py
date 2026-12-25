@@ -52,8 +52,10 @@ A candidate is kept, by the first rule that matches:
    keeps only the runs it did not write, and the runs it bound or pinned.
 8. It holds entries its replacement lacks (``wider_coverage``), or it is a
    scope-dependent fit over entries its replacement does not cover
-   (``other_fit_scope``). A retired run in a storage the recipe does not name has
-   no replacement, and this rule does not apply to it.
+   (``other_fit_scope``). An entry of several cameras is covered per camera, and
+   tracks of unknown camera of such an entry are not covered. A retired run in a
+   storage the recipe does not name has no replacement, and this rule does not apply
+   to it.
 9. It is younger than ``min_age_hours`` (``young``).
 10. It is among the ``keep_newest`` newest superseded runs of its storage
     (``newest``).
@@ -94,6 +96,7 @@ from ..definitions.store import is_definition_slug
 from ..error_kind import ClassifiedError
 from ..feature_run_removal import removal_label
 from ..storage_names import SHORTENED_MARKER, feature_slug_of
+from .covered_cameras import CoveredCameras, Replacement
 from .model import REQUEST_HOLD_FLOOR_HOURS, CleanupPolicy, FeatureStepSpec
 
 if TYPE_CHECKING:
@@ -494,7 +497,9 @@ def judge_runs(
     for record in records:
         keeper = keepers.get(record.name)
         if keeper is not None and record.run_id in keeper.run_ids:
-            keeper.entries.update(_entries_of(record) - {GLOBAL_ENTRY})
+            held = frozenset(_entries_of(record) - {GLOBAL_ENTRY})
+            keeper.entries.update(held)
+            keeper.replacement.runs.append(((record.name, record.run_id), held))
     base = ds.base_dir
     own_id = own_request.request_id if own_request is not None else ""
     retiring = frozenset(retire)
@@ -543,6 +548,7 @@ def judge_runs(
     short = frozenset(short_storages)
     ranks = _newest_ranks(judged)
     fits: dict[tuple[str, str], FitScope | None] = {}
+    cameras = CoveredCameras(ds)
 
     decided: dict[tuple[str, str], tuple[str, str]] = {}
     for record in judged:
@@ -559,6 +565,7 @@ def judge_runs(
             holds=holds,
             short=record.name in short,
             fit=fit,
+            cameras=cameras,
             policy=policy,
             rank=ranks[key],
             moment=moment,
@@ -1204,11 +1211,15 @@ def _read_by_any(
 
 @dataclass(slots=True)
 class _Keeper:
-    """What one storage's steps expect: their runs and the entries they cover."""
+    """What one storage's steps expect: their runs and the entries they cover.
+
+    ``replacement`` holds the entries of each step and run apart, for their cameras.
+    """
 
     step_id: str
     run_ids: set[str] = field(default_factory=set[str])
     entries: set[Entry] = field(default_factory=set[Entry])
+    replacement: Replacement = field(default_factory=Replacement)
     unresolved: str = ""
 
 
@@ -1247,7 +1258,9 @@ def _keepers(
                 keeper.unresolved = keeper.unresolved or planned.step_id
             else:
                 keeper.run_ids.add(run_id)
-            keeper.entries.update(step_target(planned, plan))
+            target = step_target(planned, plan)
+            keeper.entries.update(target)
+            keeper.replacement.steps.append((plan, planned.step_id, target))
     return keepers
 
 
@@ -1546,6 +1559,7 @@ def _first_reason(
     holds: _Holds,
     short: bool,
     fit: FitScope | None,
+    cameras: CoveredCameras,
     policy: CleanupPolicy,
     rank: int,
     moment: datetime.datetime,
@@ -1593,7 +1607,7 @@ def _first_reason(
     if user:
         return ("recipe_uses", f"{user} uses it")
     coverage = (
-        _coverage_reason(record, keeper, short, fit, global_entry)
+        _coverage_reason(record, keeper, short, fit, cameras, global_entry)
         if keeper is not None
         else None
     )
@@ -1616,9 +1630,14 @@ def _coverage_reason(
     keeper: _Keeper,
     short: bool,
     fit: FitScope | None,
+    cameras: CoveredCameras,
     global_entry: Entry,
 ) -> tuple[str, str] | None:
-    """Keep a run that holds entries, or a fit, its replacement does not."""
+    """Keep a run that holds entries, or a fit, its replacement does not.
+
+    An entry of several cameras is compared per camera (:mod:`~.covered_cameras`).
+    """
+    run = (record.name, record.run_id)
     if short:
         return (
             "wider_coverage",
@@ -1638,6 +1657,9 @@ def _coverage_reason(
                 "other_fit_scope",
                 f"it was fitted over {outside} entries its replacement does not cover",
             )
+        lacking = cameras.lacking(run, fitted, keeper.replacement)
+        if lacking:
+            return ("other_fit_scope", f"it was fitted over {lacking}")
     held = _entries_of(record) - {global_entry}
     beyond = held - keeper.entries
     if beyond:
@@ -1645,6 +1667,9 @@ def _coverage_reason(
             "wider_coverage",
             f"it holds {len(beyond)} entries its replacement does not",
         )
+    lacking = cameras.lacking(run, held, keeper.replacement)
+    if lacking:
+        return ("wider_coverage", f"it holds {lacking}")
     return None
 
 

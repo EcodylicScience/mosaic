@@ -1704,7 +1704,8 @@ class SubmittedStep(StrictModel):
     """One step of a submitted request.
 
     Attributes:
-        step: The step's id in the recipe.
+        step: The planned id of the step: its id in the recipe, or
+            ``<step>@<camera>`` for one camera of a step that the plan expands.
         runs: The feature slug or op kind it runs.
         execution_id: The attempt the request assigned it.
         lane: The queue lane of its work.

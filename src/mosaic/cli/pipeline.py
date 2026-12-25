@@ -941,14 +941,14 @@ def _failed_attempt(
     assigned every step one. A refused step can be refused after its attempt
     finished, when the run finds coverage did not move. An error raised inside an
     attempt, such as a tracker's refusal of a codec or a missing optional
-    dependency, does not name its step. The run raises the first error of its
-    steps, and they run in the request's order. Its attempt is therefore the
-    first failed one in the run-logs, leaving out the steps recorded failed for
-    a failed parent (``PARENT_FAILED_TYPE``). Both are empty when neither
-    answers, as for an error raised before any step started.
+    dependency, does not name its step, and neither does a refusal of the saved
+    recipe, which can follow the failure of another step. Its attempt is the first
+    failed one whose run-log records the error's message, whole or cut at its end.
+    Both are empty when neither answers, as for an error raised before any step
+    started.
     """
-    from mosaic.core.pipeline.graph import PARENT_FAILED_TYPE, request_rollup
-    from mosaic.runlog import error_summary
+    from mosaic.core.pipeline.graph import request_rollup
+    from mosaic.runlog import error_fields, record_text
 
     named = error.error_step() or ""
     if request is None:
@@ -956,10 +956,8 @@ def _failed_attempt(
     if named:
         return named, request.step_executions.get(named, "")
     for attempt in request_rollup(base_dir, request).steps:
-        if (
-            attempt.status == "failed"
-            and error_summary(attempt.error_json)["type"] != PARENT_FAILED_TYPE
-        ):
+        message = record_text(error_fields(attempt.error_json) or {}, "message")
+        if message and str(error).startswith(message):
             return attempt.step_id, attempt.execution_id
     return "", ""
 
@@ -1245,7 +1243,7 @@ def run_command(
         except Refusal as refusal:
             # A step's own refusal, or one raised inside a step's attempt, such as a
             # tracker's refusal of a codec. The run raises the first one after the
-            # steps on other branches have run.
+            # steps on other branches have run, or at once one that every step meets.
             step_id, execution_id = _failed_attempt(ds.base_dir, submitted, refusal)
             exit_refused(execution_id, refusal, step_id=step_id, as_json=as_json)
         except ClassifiedError as error:

@@ -26,6 +26,8 @@ from mosaic.core.pipeline.graph import (
     StepRefused,
     plan_pipeline,
     plan_wire,
+    run_pipeline,
+    submit_request,
 )
 from mosaic.core.pipeline.graph.plan import asked_of
 from mosaic.core.pipeline.graph.request import computed_runs
@@ -42,6 +44,7 @@ from tests.helpers import (
     TEMPLATES_OF_SPEED_STEP,
     TREX_STEP,
     TREX_STEP_PARAMS,
+    TracksFit,
     add_raw_track_files,
     add_trex_groups,
     completed_plan,
@@ -49,8 +52,10 @@ from tests.helpers import (
     emptied_steps,
     problem_places,
     recipe_of,
+    registered_features,
     run_chain_of_camera,
     step_targets,
+    trex_step_variant,
 )
 
 register_ops()
@@ -83,9 +88,9 @@ def two(tmp_path: Path) -> Dataset:
     )
 
 
-def _run_of(ds: Dataset, step_id: str) -> BoundRef:
-    """The run of the chain's *step_id* over ``s1``, read from its camera ``a``."""
-    ran = run_chain_of_camera(ds, S1, camera="a").step(step_id)
+def _run_of(ds: Dataset, step_id: str, camera: str = "a") -> BoundRef:
+    """The run of the chain's *step_id* over ``s1``, read from its *camera*."""
+    ran = run_chain_of_camera(ds, S1, camera=camera).step(step_id)
     assert ran.run_id
     return BoundRef(feature=ran.storage_name, run_id=ran.run_id)
 
@@ -250,15 +255,15 @@ def test_a_scope_that_names_only_bound_cameras_is_a_problem_of_its_key(
     tmp_path: Path,
 ) -> None:
     ds = dataset_of_cameras(tmp_path / "ds", {S1: ["a", "b"]})
-    run = _run_of(ds, "extract-templates")
     cameras = ("extract-templates@a", "extract-templates@b")
+    runs = {step: _run_of(ds, "extract-templates", step[-1]) for step in cameras}
 
     def problems(key: str, *bound: str) -> list[tuple[str, str, str]]:
         plan = plan_pipeline(
             ds,
             CHAIN,
             scope=ON_S1,
-            bind=dict.fromkeys(bound, run),
+            bind={step: runs[step] for step in bound},
             step_scopes={key: ON_S1},
             refuse=False,
         )
@@ -383,14 +388,17 @@ def test_a_bound_reader_is_offered_no_other_camera_when_the_others_are_bound(
 def test_a_scope_of_entries_that_only_bound_cameras_hold_names_those_cameras(
     mixed: Dataset,
 ) -> None:
-    run = _run_of(mixed, "extract-templates")
+    runs = {
+        f"extract-templates@{camera}": _run_of(mixed, "extract-templates", camera)
+        for camera in "ab"
+    }
 
     def message(scope: Scope) -> str:
         plan = plan_pipeline(
             mixed,
             CHAIN,
             scope=Scope(entries=[S1, S2]),
-            bind={"extract-templates@a": run, "extract-templates@b": run},
+            bind=runs,
             step_scopes={"extract-templates": scope},
             refuse=False,
         )
@@ -622,6 +630,100 @@ def test_a_bind_of_one_camera_serves_its_run(mixed: Dataset) -> None:
     assert statuses["speed-angvel@a"] == "bound"
     assert statuses["speed-angvel@b"] != "bound"
     assert plan.step("speed-angvel@a").run_id == run.run_id
+
+
+@pytest.mark.parametrize("step_id", ["speed-angvel", "extract-templates"])
+def test_a_bind_to_a_run_of_another_camera_is_refused(
+    mixed: Dataset, step_id: str
+) -> None:
+    run = _run_of(mixed, step_id)
+    bind = {f"{step_id}@b": run}
+
+    plan = plan_pipeline(mixed, CHAIN, scope=ON_S1, bind=bind, refuse=False)
+
+    (problem,) = plan.problems
+    assert (problem.step, problem.where) == (f"{step_id}@b", f"bind.{step_id}@b")
+    assert problem.message == (
+        f"binds this step, which is of camera 'b', to run {run.run_id!r} of "
+        f"{run.feature!r}, whose tracks are of camera 'a'. Bind it to a run over the "
+        f"tracks of its own camera"
+    )
+    with pytest.raises(RecipeRefused):
+        _ = submit_request(mixed, CHAIN, scope=ON_S1, bind=bind)
+
+
+def test_a_bind_to_a_fit_that_reads_the_tracks_of_another_camera_is_refused(
+    tmp_path: Path,
+) -> None:
+    ds = dataset_of_cameras(tmp_path / "ds", {S1: ["a", "b"]})
+    step = {"id": "fit", "type": "feature", "feature": TracksFit.name}
+    recipe = recipe_of({**step, "inputs": ["tracks"]})
+    for camera in "ab":
+        _ = trex_step_variant(ds, S1, camera=camera)
+
+    with registered_features(TracksFit):
+        _ = run_pipeline(ds, recipe)
+        ran = plan_pipeline(ds, recipe).step("fit@b")
+        assert ran.run_id
+        run = BoundRef(feature=ran.storage_name, run_id=ran.run_id)
+        plan = plan_pipeline(ds, recipe, bind={"fit@a": run}, refuse=False)
+
+    assert problem_places(plan) == [("fit@a", "bind.fit@a")]
+
+
+def test_a_bind_to_a_fit_over_other_entries_is_judged_by_its_camera(
+    two: Dataset,
+) -> None:
+    run = _run_of(two, "extract-templates")
+    bind = {"extract-templates@b": run}
+
+    plan = plan_pipeline(two, CHAIN, scope=ON_S3, bind=bind, refuse=False)
+
+    assert ("extract-templates@b", "bind.extract-templates@b") in problem_places(plan)
+
+
+def test_a_bind_of_a_step_that_is_not_planned_per_camera_is_accepted(
+    tmp_path: Path,
+) -> None:
+    ds = dataset_of_cameras(tmp_path / "ds", {S1: ["a"]})
+    run = _run_of(ds, "speed-angvel")
+
+    plan = plan_pipeline(ds, TRACKED_SPEED, bind={"speed-angvel": run}, refuse=False)
+
+    assert plan.problems == ()
+
+
+def test_a_bind_to_a_run_of_unknown_camera_is_accepted(tmp_path: Path) -> None:
+    ds = dataset_of_cameras(tmp_path / "ds", {S1: ["a", "b"]})
+    ran = run_chain_of_camera(ds, S1).step("speed-angvel")
+    assert ran.run_id
+    run = BoundRef(feature=ran.storage_name, run_id=ran.run_id)
+
+    plan = plan_pipeline(
+        ds, TRACKED_SPEED, scope=ON_S1, bind={"speed-angvel@b": run}, refuse=False
+    )
+
+    assert plan.problems == ()
+
+
+def test_a_bind_is_judged_by_the_entries_that_its_step_covers(tmp_path: Path) -> None:
+    """The run holds ``s1`` from ``a``, and an entry that ``@a`` lacks from ``c``."""
+    ds = dataset_of_cameras(tmp_path / "ds", {S1: ["a", "b"], S2: ["c"]})
+    speed = {
+        name: value for name, value in SPEED_OF_TREX_STEP.items() if name != "tracks"
+    }
+    for entry, camera in ((S1, "a"), (S2, "c")):
+        _ = trex_step_variant(ds, entry, camera=camera)
+    [outcome] = run_pipeline(ds, recipe_of(speed)).outcomes
+    run = BoundRef(feature="speed-angvel__from__tracks", run_id=outcome.run_id)
+
+    def problems(camera: str) -> list[tuple[str, str]]:
+        bind = {f"speed-angvel@{camera}": run}
+        plan = plan_pipeline(ds, TRACKED_SPEED, bind=bind, refuse=False)
+        return problem_places(plan)
+
+    assert problems("a") == []
+    assert problems("b") == [("speed-angvel@b", "bind.speed-angvel@b")]
 
 
 def test_a_bind_a_refit_or_a_pin_of_an_unknown_camera_lists_the_planned_ones(

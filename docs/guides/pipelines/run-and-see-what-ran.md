@@ -106,10 +106,12 @@ ds.run_feature(
 )
 ```
 
-A pipeline's scope names `(group, sequence)` entries. `plan_pipeline`, `submit_request`
-and `run_pipeline` refuse a `Scope` that names a camera, `(group, sequence, camera)`.
-Name the entry without the camera, and name the camera that a tracker or `infer-*` step
-reads in the `camera` of its `params`.
+A pipeline's scope names `(group, sequence)` entries. In Python, `plan_pipeline`,
+`submit_request` and `run_pipeline` also take `(group, sequence, camera)`, which narrows
+the steps that the plan copies per camera to the named cameras. The command line and the
+MCP tools cannot name a camera in a recipe's scope, and a step scope cannot either. A
+recipe step that reads media with no `camera` set is planned once per camera, as
+`<step>@<camera>` ([cameras in a recipe](../../concepts/tracks.md#cameras-in-a-recipe)).
 
 ### Keep the entries when the dataset grows
 
@@ -188,13 +190,25 @@ driver's process. `--brief` lists only the steps that are running or did not fin
 cleanly, and counts the rest.
 
 `mosaic pipeline run --json` prints a `partial` list for a step that finished and lost
-some entries: its `step`, `execution_id` and `run_id`, `entries_failed`, and the first
-`failed_entries` with each error (`failed_entries_has_more` is true when it lost more
-than it lists). An entry that its parents' commits dropped is listed first, with
-`reason` `parents_dropped` and no error. The list is empty when no step lost an entry.
+some entries or left some out: its `step`, `execution_id` and `run_id`,
+`entries_failed`, and the first `failed_entries` with each error
+(`failed_entries_has_more` is true when it lost more than it lists), and the same for the
+entries that it left out after repeated failures (`entries_excluded`, `excluded_entries`,
+`excluded_entries_has_more`). An entry that its parents' commits dropped is listed first
+among the failed ones, with `reason` `parents_dropped` and no error. The list is empty
+when no step lost an entry or left one out. A step of a kind without per-entry coverage,
+such as `extract-frames`, can list as left out an entry whose result an earlier run
+already holds.
 Under `--request`, the payload's `status` is the request's one-shot status and stays
 `finished` for a partial run, `verdict` reads `partial`, and `ran` lists every step that
 started, partial ones included. The exit code is 0 for a partial run.
+
+A request submitted with `--allow-partial` also reads `partial` when it left out an
+entry that had failed three times. `mosaic pipeline status` lists that entry at each
+step computed without it, with the step whose failures led to it (`entries_excluded`,
+`excluded_entries`), and `mosaic wait` then exits 1. One entry appears at several steps:
+count distinct `key`s. An exclusion names no camera. A step for one camera can
+list an entry that another camera's step left out.
 
 ### When a process is gone
 

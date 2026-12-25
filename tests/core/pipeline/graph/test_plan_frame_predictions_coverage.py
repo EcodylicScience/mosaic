@@ -203,3 +203,21 @@ def test_a_reextracted_entry_stays_drifted_through_the_plan(
     assert planned.drift == (S1,)
     assert planned.status == "complete-but-drifted"
     assert planned.coverage.covered == {S1, S2, S3}
+
+
+def test_a_run_holds_only_the_quarantined_entries_that_it_predicted(
+    dataset: Dataset,
+) -> None:
+    for entry in (S1, S2):
+        _extracted(dataset, entry)
+    _ = _predicted(dataset, S1)
+
+    planned = plan_pipeline(
+        dataset,
+        RECIPE,
+        scope=Scope(entries=[S1, S2, S3, ("G", "S4")]),
+        quarantined=[S1, S2, S3],
+    ).step(STEP)
+
+    assert planned.excluded_entries == (S1, S2, S3)
+    assert planned.held_exclusions == (S1,)

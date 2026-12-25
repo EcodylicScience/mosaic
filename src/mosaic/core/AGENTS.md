@@ -331,10 +331,11 @@ importing `mosaic.tracking` registers none.
   numpy, the standard library and `regions` only, and neither `arenas.py`, `regions.py`
   nor `agent/mcp/spec.py` imports it (`tests/meta/test_core_params_is_a_leaf.py`).
 - `arenas.py` declares a layout and its lookup order, and imports pydantic,
-  `entry`, `recording` and `regions` only (`tests/meta/test_core_params_is_a_leaf.py`).
-  An arena's `boundary` (a circle or a polygon, told apart by `kind`) and `rois` leave
-  a dump when `None` or empty (`Field(exclude_if=...)`), so a layout without them keeps
-  its digest and its file bytes (`tests/core/test_arenas.py`).
+  `entry`, `recording`, `regions` and `strict_model` only
+  (`tests/meta/test_core_params_is_a_leaf.py`). An arena's `boundary` (a circle or a
+  polygon, told apart by `kind`) and `rois` leave a dump when `None` or empty
+  (`Field(exclude_if=...)`), so a layout without them keeps its digest and its file bytes
+  (`tests/core/test_arenas.py`).
   `ArenaLayout.assignment_digest()` is the digest with every boundary and region of
   interest cleared. It equals `digest()` for a layout without them.
   `pipeline/arena_index.py` stores one JSON file per `(RecordingKey, camera)` and a row

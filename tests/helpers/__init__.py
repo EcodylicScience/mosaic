@@ -1206,6 +1206,7 @@ from tests.helpers.stand_in_features import (
     ScopedFittingFeature,
     SidecarFeature,
     TagReader,
+    TracksFit,
     labels_classifier_registered,
 )
 from tests.helpers.summary_joins import (
@@ -2448,6 +2449,7 @@ __all__ = [
     "ZEBRAFISH_3D_DIM_NAMES",
     "TRACKTOR_STEM",
     "TagReader",
+    "TracksFit",
     "IdTrackerAiExport",
     "IdTrackerAiH5Export",
     "IdTrackerRecording",

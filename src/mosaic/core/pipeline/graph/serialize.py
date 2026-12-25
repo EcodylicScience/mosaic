@@ -320,6 +320,20 @@ def _plan_cautions(
     if plan.unknown_camera:
         message = unknown_camera_message(plan.unknown_camera)
         cautions.append(Problem("", "scope", message))
+    untracked = {
+        (group, sequence) for group, sequence, _ in plan.untracked_cameras
+    } & covered_entries(plan)
+    if untracked:
+        one = len(untracked) == 1
+        cautions.append(
+            Problem(
+                "",
+                "scope",
+                f"{_entries(len(untracked))} {'has' if one else 'have'} no tracker or "
+                f"inference tracks of one or more of {'its' if one else 'their'} "
+                f"cameras. `mosaic inventory --json` lists them in untracked_cameras",
+            )
+        )
     if plan.growth:
         cautions.append(Problem("", "scope", _growth_sentence(plan.growth)))
     cautions.extend(deferred_fit_cautions(plan))

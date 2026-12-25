@@ -61,12 +61,10 @@ from mosaic.core.pipeline.ops import (
 )
 from mosaic.core.pipeline.run import AllEntriesFailed
 from mosaic.core.pipeline.tracks_index import read_tracks_index
-from mosaic.core.pipeline.types import TrackInputs
 from mosaic.core.scope import Scope
 from mosaic.runlog import new_execution_id, read_run, run_log_dir
 from mosaic.tracking import register_ops
 from tests.helpers import (
-    CenteringFeature,
     MakeStore,
     MediaClip,
     PreCameraEntry,
@@ -75,6 +73,7 @@ from tests.helpers import (
     SPEED_OF_TREX_STEP,
     TEMPLATES_OF_SPEED_STEP,
     TREX_STEP,
+    TracksFit,
     add_raw_track_files,
     add_recorded_variant,
     add_tracks_table,
@@ -925,23 +924,12 @@ def test_an_apply_over_a_camera_without_a_fit_is_refused(tmp_path: Path) -> None
     assert _run_roots(ds, TEMPLATES_STORAGE) == fits
 
 
-class _TracksFit(CenteringFeature):
-    """A step that fits over its scope and reads the tracks themselves."""
-
-    name = "test-tracks-fit"
-    scope_dependent = True
-    fits = True
-
-    class Inputs(TrackInputs):
-        pass
-
-
 def test_an_apply_of_a_fit_that_reads_the_tracks_serves_each_camera(
     mixed: Dataset,
 ) -> None:
     """The pin of the bare step does not keep it from having one step per camera."""
-    recipe = recipe_of({**SPEED, "id": "fit", "feature": _TracksFit.name})
-    with registered_features(_TracksFit):
+    recipe = recipe_of({**SPEED, "id": "fit", "feature": TracksFit.name})
+    with registered_features(TracksFit):
         fit = _fit_request(mixed, recipe)
 
         submitted = submit_request(mixed, recipe, applies_request_id=fit.request_id)

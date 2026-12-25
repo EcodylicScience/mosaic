@@ -17,6 +17,7 @@ request and scoped to it.
 from __future__ import annotations
 
 import json
+import shutil
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
@@ -48,20 +49,24 @@ from mosaic.core.pipeline.graph.input_size import step_input_size
 from mosaic.core.pipeline.graph.settle import settle_step
 from mosaic.core.pipeline.graph.step_preflight import refuse_shortfall
 from mosaic.core.pipeline.index import feature_run_root
+from mosaic.core.pipeline.inventory.cache import InventoryCache
 from mosaic.core.pipeline.ops import ScopeRefused
 from mosaic.core.pipeline.refusal import StepRefused
+from mosaic.core.pipeline.tracks_identity import tracks_variant_root
 from mosaic.core.pipeline.types import (
     DependencyLookup,
     Inputs,
     InputStream,
     TrackInput,
 )
+from mosaic.core.pipeline.writers import write_parquet_atomic
 from mosaic.core.params import Params
 from mosaic.core.scope import Scope
 from mosaic.runlog import new_execution_id, read_run, run_log_dir
 from tests.helpers import (
     SPEED_OF_CONVERTED_STEP,
     SidecarFeature,
+    add_tracks_table,
     add_tracks_variant,
     all_logged_events,
     CONVERT_TRACKS_STEP,
@@ -71,6 +76,7 @@ from tests.helpers import (
     make_dataset,
     registered_features,
     sidecar_recipe,
+    track_table,
     write_trex_npz,
 )
 
@@ -890,9 +896,10 @@ def _quarantine(
     entries: list[tuple[str, str]],
     *,
     step: str = "first",
+    tracks_run_id: str | None = None,
 ) -> None:
     """Hold *entries* back from *step* of *recipe*."""
-    planned = plan_pipeline(dataset, recipe).step(step)
+    planned = plan_pipeline(dataset, recipe, tracks_run_id=tracks_run_id).step(step)
     assert planned.run_id is not None
     store = FileFailureStore(dataset.base_dir)
     for group, sequence in entries:
@@ -1578,3 +1585,155 @@ def test_an_entry_two_steps_left_out_names_the_first_in_plan_order(
         "right": [("seq_a", "right")],
         "speed": [("seq_a", "left")],
     }
+
+
+def test_an_output_without_its_row_leaves_a_step_complete_and_its_entry_listed(
+    tracked: Dataset,
+) -> None:
+    """A run killed between a file and its row does not hold the entry.
+
+    Nor does it in an inventory that the caller first read over every entry.
+    """
+    first = run_pipeline(tracked, TRACK_THEN_SPEED, scope=Scope(entries=[SEQ_C]))
+    _quarantine(tracked, TRACK_THEN_SPEED, [SEQ_A], step="track")
+    storage = plan_pipeline(tracked, TRACK_THEN_SPEED).step("speed").storage_name
+    run_root = feature_run_root(tracked, storage, first.outcomes[1].run_id)
+    _ = shutil.copyfile(run_root / "seq_c.parquet", run_root / "seq_a.parquet")
+
+    planned = plan_pipeline(
+        tracked, TRACK_THEN_SPEED, scope=BOTH, quarantined=[SEQ_A]
+    ).step("speed")
+    whole = InventoryCache(tracked)
+    _ = whole.get(scope=BOTH)
+    over_whole = plan_pipeline(
+        tracked, TRACK_THEN_SPEED, scope=BOTH, quarantined=[SEQ_A], inventory=whole
+    ).step("speed")
+    done = run_pipeline(tracked, TRACK_THEN_SPEED, scope=BOTH, allow_partial=True)
+
+    assert (planned.status, planned.held_exclusions) == ("complete", ())
+    assert over_whole.held_exclusions == ()
+    assert [outcome.state for outcome in done.outcomes] == ["cached", "cached"]
+    assert _excluded(_report(tracked, done.request_id))["speed"] == [("seq_a", "track")]
+
+
+def _resample(*after: str) -> Document:
+    return {**SECOND_STEPS["resample-tracks"], "after": list(after)}
+
+
+RESAMPLE_ALONE = _steps(_resample())
+TRACK_THEN_RESAMPLE = _steps(_tracking(), _resample("track"))
+
+
+@pytest.fixture
+def plain(tmp_path: Path) -> Dataset:
+    """Two track tables without a derived column, which a resampled table forbids."""
+    dataset = make_dataset(tmp_path / "plain")
+    for _, sequence in QUARANTINED:
+        table = track_table("", sequence, n_ids=2)
+        add_tracks_table(dataset, VARIANT, table, std_format="mosaic_v1")
+    return dataset
+
+
+def _rewrite_source(dataset: Dataset, sequence: str) -> None:
+    """Write other positions into one source table, leaving its row as it is."""
+    root = tracks_variant_root(dataset.get_root("tracks"), VARIANT)
+    path = root / f"{sequence}.parquet"
+    table = pd.read_parquet(path)
+    table["X"] = table["X"] + 1.0
+    _ = write_parquet_atomic(table, path)
+
+
+def test_an_op_lists_the_entry_it_ran_without(plain: Dataset) -> None:
+    _quarantine(
+        plain, TRACK_THEN_RESAMPLE, [SEQ_A], step="track", tracks_run_id=VARIANT
+    )
+
+    done = run_pipeline(
+        plain,
+        TRACK_THEN_RESAMPLE,
+        scope=BOTH,
+        tracks_run_id=VARIANT,
+        allow_partial=True,
+    )
+
+    report = _report(plain, done.request_id)
+    assert [
+        (outcome.state, outcome.covered, outcome.target) for outcome in done.outcomes
+    ] == [("ran", 1, 1)] * 2
+    assert _excluded(report)["second"] == [("seq_a", "track")]
+    assert report.steps[1].outcome == "partial"
+
+
+@pytest.mark.parametrize("stale", [True, False], ids=["stale", "current"])
+def test_an_op_lists_an_entry_left_out_whose_table_is_stale(
+    plain: Dataset, stale: bool
+) -> None:
+    """The stale table of an entry left out is no work of the step."""
+    _ = run_pipeline(plain, RESAMPLE_ALONE, scope=BOTH)
+    if stale:
+        _rewrite_source(plain, "seq_a")
+    _quarantine(
+        plain, TRACK_THEN_RESAMPLE, [SEQ_A], step="track", tracks_run_id=VARIANT
+    )
+
+    planned = plan_pipeline(
+        plain,
+        TRACK_THEN_RESAMPLE,
+        scope=BOTH,
+        tracks_run_id=VARIANT,
+        quarantined=[SEQ_A],
+    ).step("second")
+    done = run_pipeline(
+        plain,
+        TRACK_THEN_RESAMPLE,
+        scope=BOTH,
+        tracks_run_id=VARIANT,
+        allow_partial=True,
+    )
+
+    assert (planned.status, planned.drift_work) == ("complete", ())
+    assert planned.held_exclusions == (() if stale else (SEQ_A,))
+    assert done.outcomes[1].state == "cached"
+    second = _report(plain, done.request_id).steps[1]
+    assert second.outcome == ("partial" if stale else "finished")
+    assert [entry.key for entry in second.excluded_entries] == (
+        ["seq_a"] if stale else []
+    )
+
+
+def test_an_op_short_of_an_entry_lists_a_stale_table_left_out(plain: Dataset) -> None:
+    _ = run_pipeline(plain, RESAMPLE_ALONE, scope=Scope(entries=[SEQ_A]))
+    _rewrite_source(plain, "seq_a")
+    _quarantine(
+        plain, TRACK_THEN_RESAMPLE, [SEQ_A], step="track", tracks_run_id=VARIANT
+    )
+
+    done = run_pipeline(
+        plain,
+        TRACK_THEN_RESAMPLE,
+        scope=BOTH,
+        tracks_run_id=VARIANT,
+        allow_partial=True,
+    )
+
+    assert done.outcomes[1].state == "ran"
+    assert _excluded(_report(plain, done.request_id))["second"] == [("seq_a", "track")]
+
+
+@pytest.mark.parametrize("table", ["current", "stale", "absent"])
+def test_an_op_lists_its_own_exclusion_unless_it_holds_a_current_table(
+    plain: Dataset, table: str
+) -> None:
+    """An op is asked for its whole target, so a held entry can use up its attempts."""
+    if table != "absent":
+        _ = run_pipeline(plain, RESAMPLE_ALONE, scope=Scope(entries=[SEQ_A]))
+    if table == "stale":
+        _rewrite_source(plain, "seq_a")
+    _quarantine(plain, RESAMPLE_ALONE, [SEQ_A], step="second")
+
+    done = run_pipeline(plain, RESAMPLE_ALONE, scope=BOTH, allow_partial=True)
+
+    report = _report(plain, done.request_id)
+    listed = [] if table == "current" else [("seq_a", "second")]
+    assert _excluded(report) == {"second": listed}
+    assert report.verdict == ("partial" if listed else "finished")

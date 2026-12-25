@@ -19,9 +19,10 @@ import pandas as pd
 import pytest
 
 from mosaic.behavior.feature_library.evaluate_labels import EvaluateLabels
-from mosaic.core.dataset import Dataset
-from mosaic.core.evaluation import EvaluationReport
+from mosaic.behavior.feature_library.xgboost_feature import XgboostFeature
+from mosaic.core.dataset import Dataset, open_dataset
 from mosaic.core.pipeline.graph import (
+    HeldOutFiles,
     Plan,
     PlannedStep,
     Recipe,
@@ -32,17 +33,25 @@ from mosaic.core.pipeline.graph import (
     plan_pipeline,
     score_heldout,
 )
+from mosaic.core.pipeline.graph import run as run_module
 from mosaic.core.pipeline.graph import score as score_module
+from mosaic.core.pipeline.graph.driver_lease import LeaseLost
 from mosaic.core.pipeline.graph.score import (
     SCORES_JSON,
-    GroupScore,
     ModelScore,
     MovedRunId,
 )
+from mosaic.core.pipeline.job import Cancelled, CancelToken
+from mosaic.core.pipeline.refusal import StepRefused
+from mosaic.core.pipeline.run import AllEntriesFailed
+from mosaic.core.pipeline.tracks_index import tracks_rows
 from mosaic.core.scope import Scope
+from mosaic.runlog import RunLogSnapshot
 from mosaic.tracking import register_ops
 from tests.helpers import (
+    CONVERT_TRACKS_STEP,
     SCORED_FRAMES,
+    add_tracks_table,
     assert_tree_unchanged,
     scored_camera_recipe,
     scored_camera_study,
@@ -73,6 +82,8 @@ SINGLE_TEST: Final = {
     ("train", "s3"): ["x"],
     ("test", "t3"): ["x"],
 }
+ONE_TEST: Final = {("train", "s1"): ["a", "b"], ("test", "t1"): ["a", "b"]}
+BOTH_CAMERAS: Final = [("a", ["classify@a"]), ("b", ["classify@b"])]
 CLASSIFIED: Final = scored_camera_recipe("classify")
 CAUTION: Final = (
     "clf is scored once per camera, a and b. They film the same animals at the same "
@@ -90,17 +101,22 @@ def _score(
     *,
     protocol: ScoreProtocol = PROTOCOL,
     step_scopes: Mapping[str, Scope] | None = None,
+    heldout: HeldOutFiles | str = "test",
     dry_run: bool = False,
+    reuse: bool = False,
+    cancel_token: CancelToken | None = None,
 ) -> ScoreResult:
     return score_heldout(
         study,
         recipe,
         answers=ScoreAnswers(models=dict(models or {"clf": ["classify"]})),
-        heldout="test",
+        heldout=heldout,
         out=out,
         protocol=protocol,
         step_scopes={**SCOPES, **(step_scopes or {})},
         dry_run=dry_run,
+        reuse=reuse,
+        cancel_token=cancel_token,
     )
 
 
@@ -303,21 +319,41 @@ def test_the_table_heads_a_block_with_its_name_and_camera(
     ]
 
 
-def test_the_block_by_group_names_the_camera(
-    study: Dataset, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_held_out_files_of_two_groups_are_scored_per_camera_and_group(
+    tmp_path: Path,
 ) -> None:
-    run_group_scores = score_module.run_group_scores
+    held_out = tmp_path / "held-out"
+    study = scored_camera_study(
+        tmp_path / "study",
+        {
+            ("train", "s1"): ["a", "b"],
+            ("test1", "t1"): ["a", "b"],
+            ("test2", "t2"): ["a", "b"],
+        },
+        held_out=held_out,
+    )
+    _ = study.convert_all_tracks()
+    converted = {**CONVERT_TRACKS_STEP, "id": "converted"}
+    document = CLASSIFIED.model_dump(mode="json")
+    recipe = Recipe.model_validate(
+        {**document, "steps": [converted, *document["steps"]]}
+    )
 
-    def twice(
-        ds: Dataset, storage: str, run_id: str, report: EvaluationReport
-    ) -> dict[str, GroupScore]:
-        [score] = run_group_scores(ds, storage, run_id, report).values()
-        return {"test": score, "more": score}
+    result = _score(
+        study,
+        tmp_path / "out",
+        recipe,
+        heldout=HeldOutFiles(
+            tracks=held_out, multi_sequences_per_file=True, group_from="filename"
+        ),
+    )
 
-    monkeypatch.setattr(score_module, "run_group_scores", twice)
-
-    result = _score(study, tmp_path / "out")
-
+    assert _items(result, "clf") == BOTH_CAMERAS
+    for camera in ("a", "b"):
+        [member] = _item(result, "clf", camera).members
+        assert {
+            group: score.n_entries for group, score in member.per_group.items()
+        } == {"test1": 1, "test2": 1}
     assert [line for line in result.table.splitlines() if "by group" in line] == [
         "[clf] camera a by group",
         "[clf] camera b by group",
@@ -473,6 +509,264 @@ def test_a_camera_whose_evaluation_does_not_finish_has_no_item(
     assert [found for found in result.warnings if "did not finish" in found] == [
         "test__classify@b did not finish (partial); no score"
     ]
+
+
+# --- A step that fails ------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def one_test(tmp_path_factory: pytest.TempPathFactory) -> Dataset:
+    """One training and one test entry, each of the cameras ``a`` and ``b``."""
+    return scored_camera_study(tmp_path_factory.mktemp("one") / "study", ONE_TEST)
+
+
+def _run_ids(study: Dataset, out: Path, recipe: Recipe = CLASSIFIED) -> dict[str, str]:
+    """The planned run of each step of *recipe*."""
+    planned = _score(study, out, recipe, dry_run=True)
+    return {
+        step: record["run_id"] or "" for step, record in planned.steps_before.items()
+    }
+
+
+def _breaking[Computing: (EvaluateLabels, XgboostFeature)](
+    monkeypatch: pytest.MonkeyPatch,
+    feature: type[Computing],
+    *reading: str,
+    then: Callable[[], None] = lambda: None,
+) -> None:
+    """Make *feature* raise on the test entry where it reads a run of *reading*.
+
+    *then* is called before each raise.
+    """
+    computes = feature.apply
+
+    def apply(self: Computing, df: pd.DataFrame) -> pd.DataFrame:
+        [read] = self.inputs.feature_inputs
+        if read.run_id in reading and df["sequence"].iloc[0] == "t1":
+            then()
+            raise RuntimeError("no overlap")
+        return computes(self, df)
+
+    monkeypatch.setattr(feature, "apply", apply)
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        pytest.param("classify@b", id="evaluation"),
+        pytest.param("pairs@b", id="answer"),
+    ],
+)
+def test_a_camera_whose_only_test_entry_fails_leaves_the_other_scored(
+    one_test: Dataset,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    read: str,
+) -> None:
+    out = tmp_path / "out"
+    run_ids = _run_ids(one_test, out)
+    _breaking(monkeypatch, EvaluateLabels, run_ids[read])
+    _breaking(monkeypatch, XgboostFeature, run_ids[read])
+    first = _score(one_test, out)
+    again = _score(one_test, out, reuse=True)
+
+    for result in (first, again):
+        assert _items(result, "clf") == [("a", ["classify@a"])]
+        [unfinished] = [each for each in result.warnings if "did not finish" in each]
+        assert unfinished.startswith("test__classify@b did not finish (")
+        # The answer step is itself refused while its failed entry waits for a retry.
+        assert any("classify@b failed: " in each for each in result.warnings)
+
+
+def test_a_reused_copy_scores_a_camera_whose_evaluation_no_longer_fails(
+    one_test: Dataset, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = tmp_path / "out"
+    failing = _run_ids(one_test, out)["classify@b"]
+    with monkeypatch.context() as broken:
+        _breaking(broken, EvaluateLabels, failing)
+        first = _score(one_test, out)
+
+    repaired = _score(one_test, out, reuse=True)
+
+    assert _items(first, "clf") == [("a", ["classify@a"])]
+    assert _items(repaired, "clf") == BOTH_CAMERAS
+    assert not any("failed" in each for each in repaired.warnings)
+
+
+@pytest.mark.parametrize(
+    ("read", "why"),
+    [
+        pytest.param("classify@b", "failed", id="evaluation"),
+        pytest.param("pairs@b", "below a failed step", id="answer"),
+    ],
+)
+def test_a_camera_whose_step_fails_does_not_keep_its_earlier_score(
+    one_test: Dataset,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    read: str,
+    why: str,
+) -> None:
+    out = tmp_path / "out"
+    run_ids = _run_ids(one_test, out)
+    first = _score(one_test, out)
+    _change_test_tracks(
+        open_dataset(out / one_test.manifest_path.name),
+        lambda table: table.assign(poseX0=table["poseX0"] * -3),
+    )
+    _breaking(monkeypatch, EvaluateLabels, run_ids[read])
+    _breaking(monkeypatch, XgboostFeature, run_ids[read])
+
+    again = _score(one_test, out, reuse=True)
+
+    assert _items(first, "clf") == BOTH_CAMERAS
+    assert _items(again, "clf") == [("a", ["classify@a"])]
+    assert f"test__classify@b did not finish ({why}); no score" in again.warnings
+
+
+def _change_test_tracks(
+    ds: Dataset, change: Callable[[pd.DataFrame], pd.DataFrame]
+) -> None:
+    """Write the tracks of the test entry from ``b`` again as *change* gives them."""
+    rows = tracks_rows(ds)
+    [variant] = rows[(rows["group"] == "test") & (rows["camera"] == "b")]["run_id"]
+    add_tracks_table(
+        ds,
+        str(variant),
+        change(ds.load_tracks("test", "t1", run_id=str(variant))),
+        std_format="mosaic_v1",
+        carries_tracklets=True,
+        camera="b",
+    )
+
+
+def test_a_camera_that_saw_one_animal_leaves_the_other_scored(tmp_path: Path) -> None:
+    study = scored_camera_study(tmp_path / "study", ONE_TEST)
+    _change_test_tracks(study, lambda table: table.drop_duplicates("frame"))
+
+    result = _score(study, tmp_path / "out")
+
+    assert _items(result, "clf") == [("a", ["classify@a"])]
+    reasons = [each for each in result.warnings if "@b" in each]
+    assert any(each.startswith("test__classify@b did not finish") for each in reasons)
+    assert any("@b failed: " in each for each in reasons)
+    assert not any("allow_partial" in each for each in reasons)
+
+
+def test_a_scoring_with_no_finished_evaluation_names_each_one(
+    one_test: Dataset, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = tmp_path / "out"
+    run_ids = _run_ids(one_test, out)
+    _breaking(monkeypatch, EvaluateLabels, run_ids["classify@a"], run_ids["classify@b"])
+
+    with pytest.raises(ScoreRefused, match="no evaluation finished") as refused:
+        _ = _score(one_test, out)
+
+    for camera in ("a", "b"):
+        assert f"test__classify@{camera} did not finish (" in str(refused.value)
+    assert isinstance(refused.value.__cause__, AllEntriesFailed)
+    assert not (out / SCORES_JSON).exists()
+
+
+def test_a_fit_that_moved_in_the_run_is_reported_with_the_failed_steps(
+    one_test: Dataset, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = tmp_path / "out"
+    _breaking(monkeypatch, EvaluateLabels, _run_ids(one_test, out)["classify@b"])
+    alters = iter([_same, _same, _altering("labeled@a", run_id="0.1-moved")])
+
+    def planned(
+        ds: Dataset, recipe: Recipe, *, step_scopes: Mapping[str, Scope], refuse: bool
+    ) -> Plan:
+        plan = plan_pipeline(ds, recipe, step_scopes=step_scopes, refuse=refuse)
+        return next(alters)(plan)
+
+    monkeypatch.setattr(score_module, "plan_pipeline", planned)
+
+    result = _score(one_test, out)
+
+    assert [moved.step for moved in result.moved] == ["labeled@a"]
+    assert result.models == []
+    assert any(each.startswith("test__classify@b failed: ") for each in result.warnings)
+
+
+def test_a_failed_evaluation_of_a_recipe_that_names_its_camera_stops_the_scoring(
+    one_test: Dataset, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = tmp_path / "out"
+    recipe = scored_camera_recipe("classify", "classify_2", camera="a")
+    _breaking(monkeypatch, EvaluateLabels, _run_ids(one_test, out, recipe)["classify"])
+
+    with pytest.raises(AllEntriesFailed):
+        _ = _score(one_test, out, recipe, {"clf": ["classify", "classify_2"]})
+
+    assert not (out / SCORES_JSON).exists()
+
+
+def test_a_cancel_after_a_failed_step_stops_the_scoring(
+    one_test: Dataset, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = tmp_path / "out"
+    token = CancelToken()
+    failing = _run_ids(one_test, out)["classify@a"]
+    _breaking(monkeypatch, EvaluateLabels, failing, then=token.cancel)
+
+    with pytest.raises(Cancelled):
+        _ = _score(one_test, out, cancel_token=token)
+
+
+def test_a_lost_lease_after_a_failed_step_stops_the_scoring(
+    one_test: Dataset, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = tmp_path / "out"
+    failing = _run_ids(one_test, out)["classify@a"]
+
+    def lose_the_lease() -> None:
+        [lease] = (out / ".mosaic").rglob("*.lease.json")
+        lease.unlink()
+
+    _breaking(monkeypatch, EvaluateLabels, failing, then=lose_the_lease)
+
+    with pytest.raises(LeaseLost):
+        _ = _score(one_test, out)
+
+
+def test_a_failure_that_every_step_meets_stops_the_scoring(
+    one_test: Dataset, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = tmp_path / "out"
+    _breaking(monkeypatch, EvaluateLabels, _run_ids(one_test, out)["classify@b"])
+
+    def refuses(snapshot: RunLogSnapshot | None) -> bool:
+        return snapshot is not None
+
+    monkeypatch.setattr(run_module, "_refuses_every_step", refuses)
+
+    with pytest.raises(AllEntriesFailed):
+        _ = _score(one_test, out)
+
+
+def test_a_refusal_that_every_step_meets_stops_the_scoring_after_a_failed_step(
+    one_test: Dataset, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The evaluation of ``b`` fails, and the saved recipe is then gone."""
+    out = tmp_path / "out"
+    recipe = scored_camera_recipe("classify", "classify_2")
+
+    def lose_the_recipe() -> None:
+        [scoring] = (out / ".mosaic" / "pipelines").glob("*.json")
+        scoring.unlink()
+
+    failing = _run_ids(one_test, out, recipe)["classify@b"]
+    _breaking(monkeypatch, EvaluateLabels, failing, then=lose_the_recipe)
+
+    with pytest.raises(StepRefused) as refused:
+        _ = _score(one_test, out, recipe, {"clf": ["classify", "classify_2"]})
+
+    assert refused.value.reason == "recipe_missing"
+    assert not (out / SCORES_JSON).exists()
 
 
 # --- What moved -------------------------------------------------------------------

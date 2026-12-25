@@ -143,3 +143,20 @@ def test_an_entry_needs_a_finished_row_and_its_file(
 
     assert planned.coverage.missing == {S1}
     assert planned.coverage.covered == {S2}
+
+
+def test_a_run_holds_only_the_quarantined_entries_that_it_selected(
+    dataset: Dataset,
+) -> None:
+    add_tracks_variant(dataset, VARIANT, "s1", "s2", "s4")
+    _ = _selected(dataset, S1)
+
+    planned = plan_pipeline(
+        dataset,
+        RECIPE,
+        scope=Scope(entries=[S1, S2, S3, ("", "s4")]),
+        quarantined=[S1, S2, S3],
+    ).step(STEP)
+
+    assert planned.excluded_entries == (S1, S2, S3)
+    assert planned.held_exclusions == (S1,)

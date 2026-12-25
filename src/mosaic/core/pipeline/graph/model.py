@@ -51,6 +51,7 @@ from mosaic.core.pipeline.input_join import InputJoin
 from mosaic.core.pipeline.label_controls import LabelBehavior, LabelMask, LabelRemap
 from mosaic.core.pipeline.label_series import LabelRevisionRef, refuse_other_tag_key
 from mosaic.core.scope import Scope
+from mosaic.core.strict_model import is_none
 
 from .expand import expand_repeats
 from .step_ids import step_scope_of
@@ -210,10 +211,6 @@ class ParamsStepRef(StepRef):
     behavior: LabelBehavior = None
 
 
-def _is_none(value: object) -> bool:
-    return value is None
-
-
 class StepRun(GraphModel):
     """The run arguments that reach a feature's identity, and only those.
 
@@ -235,7 +232,7 @@ class StepRun(GraphModel):
     filter_start_time: float | None = None
     filter_end_time: float | None = None
     overlap_frames: int = 0
-    join: InputJoin | None = Field(default=None, exclude_if=_is_none)
+    join: InputJoin | None = Field(default=None, exclude_if=is_none)
     """How the later inputs of a step of several inputs merge onto input 0.
 
     Left out of a dump while unset, so a recipe without it keeps its digest.

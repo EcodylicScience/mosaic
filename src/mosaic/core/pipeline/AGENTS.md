@@ -164,6 +164,11 @@ are in `graph/AGENTS.md`.
   (`ops.py`, `CORE_OP_MODULES`), which every reader of `OPS` in `ops.py` and
   `mosaic.tracking.register_ops` call.
   `reconcilable_index` imports the modules that register the core indexes.
+- `register_op` refuses an op class that omits `scope_takes`, `scope_dependent` or
+  `scope_camera`, and `check_scope_takes` (`ops.py`) alone refuses an op's scope.
+  `scope_camera` (`mosaic.core.scope.ScopeCameraRule`) is `"narrows"` for
+  `export-store`, which reads `Scope.cameras`, and `"refuses"` for every other op
+  (`tests/core/pipeline/test_op_scope_declaration.py`).
 - `types/__init__.py` binds on access too, and `types/feature.py`, `_utils.py` and
   `preprocess_layout.py` load no pandas (`tests/meta/test_params_cheap_import.py`). A
   module that a params model's consumer reaches imports `JsonValue` from

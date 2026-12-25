@@ -902,21 +902,20 @@ def _unheld_exclusions(
 ) -> tuple[Entry, ...]:
     """The entries left out of *planned* whose result the step does not hold.
 
-    A step whose run holds an entry has lost nothing by the exclusion, with two
-    exceptions. An entry that this step itself excluded is lost although a file of it
-    exists: a step computes an entry it holds only when its output fails the feature's
-    own check or has drifted. So is a drifted entry of a step that would have computed
-    it again, which is a feature step or an op that names its stale tables. A step
-    with every entry left out is planned without a run, so it holds none.
+    A step whose run holds an entry (:attr:`~.plan.PlannedStep.held_exclusions`) has
+    lost nothing by the exclusion, unless it is a feature step that excluded the entry
+    itself. A feature step computes an entry it holds only when the output fails the
+    feature's own check or has drifted. An op is asked for its whole target, so its own
+    exclusion can name an entry whose current table it holds. A step with every entry
+    left out is planned without a run, so it holds none.
 
     An entry that another step excluded and whose output here fails the feature's own
     check is not found. Only the built feature can tell, and an attempt that settles a
     ``def:`` step must not import its definition.
     """
-    lost = set(exclusions.by_step.get(planned.step_id, ()))
-    if planned.kind == "feature" or planned.currency_checked:
-        lost.update(planned.drift)
-    held = planned.coverage.present - lost
+    held = set(planned.held_exclusions)
+    if planned.kind == "feature":
+        held.difference_update(exclusions.by_step.get(planned.step_id, ()))
     return tuple(entry for entry in planned.excluded_entries if entry not in held)
 
 

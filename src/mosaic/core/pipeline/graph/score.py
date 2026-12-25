@@ -31,7 +31,8 @@ nothing is added, and plans the study in place.
 5. Submit the scoring recipe and run it. Every step that is scope-free computes
    the held-out entries it is missing and nothing else.
 6. Read each evaluation's ``metrics.json`` and write ``test_scores.json`` and
-   ``test_scores.txt`` beside the copy's manifest.
+   ``test_scores.txt`` beside the copy's manifest. A step that fails ends the scoring,
+   unless the evaluations expand per camera.
 
 A group whose role in the manifest's ``splits`` is ``test`` or ``sealed`` can be
 named instead of a file. It is already in the dataset, so steps 2 and 4 have
@@ -41,7 +42,9 @@ nothing to add or compare, and the planner's held-out guard
 **A recipe whose steps expand per camera is scored one camera at a time.** The labels
 name no camera, so each camera's answer is scored against the one label file of its
 entry. The cameras of an entry film the same animals at the same time, so the report
-gives no figure over cameras.
+gives no figure over cameras. A step that fails takes the score of its own camera alone:
+the others are scored, and warnings name the step and each evaluation that did not
+finish.
 
 The module imports nothing from ``behavior`` or ``tracking``. An evaluation's
 report is read through :func:`~.inventory.params.read_linked_run_report` and
@@ -65,7 +68,7 @@ from mosaic.core.evaluation import SequenceBootstrap
 from mosaic.core.json_value import JsonValue
 from mosaic.core.scope import Scope
 from mosaic.core.splits import HELD_OUT_ROLES, role_of
-from mosaic.core.strict_model import StrictModel
+from mosaic.core.strict_model import StrictModel, is_none
 from mosaic.core.wording import and_listed
 from mosaic.user_paths import user_path
 
@@ -75,8 +78,10 @@ from ..index_lock import LOCK_SUFFIX
 from .digest import recipe_digest
 from .model import FeatureStepSpec, OpStepSpec, Recipe, StepRef, UnknownCameraWire
 from .plan import Plan, PlannedStep, plan_pipeline
+from .cameras import request_recipe
 from .request import PlanChanged, submit_request
-from .run import run_pipeline
+from .rollup import blocked_by
+from .run import CoverageShortfall, run_pipeline
 from .step_ids import expanded_step_id, split_step_id
 from ..tracks_index import unknown_camera_message
 from .serialize import plan_fingerprint, unknown_camera_wire
@@ -320,10 +325,6 @@ class MemberScore(StrictModel):
     per_group: dict[str, GroupScore] = {}
 
 
-def _is_none(value: object) -> bool:
-    return value is None
-
-
 class ModelScore(StrictModel):
     """One name of the answers for one camera: its members, their mean and spread.
 
@@ -337,7 +338,7 @@ class ModelScore(StrictModel):
     """
 
     name: str
-    camera: str | None = Field(default=None, exclude_if=_is_none)
+    camera: str | None = Field(default=None, exclude_if=is_none)
     members: list[MemberScore]
     macro_f1_mean: float | None
     macro_f1_sd: float | None
@@ -844,6 +845,14 @@ def _camera_warning(name: str, cameras: Collection[str]) -> str | None:
     )
 
 
+def _failure(error: Exception) -> str:
+    """Why a step failed, without the option of a run that a scoring does not have."""
+    if isinstance(error, CoverageShortfall):
+        found = f"{error.covered} of {error.target} entries"
+        return f"it would run over {found}: {error.detail['detail']}"
+    return str(error)
+
+
 def _finite(value: float) -> float | None:
     return value if math.isfinite(value) else None
 
@@ -1148,10 +1157,15 @@ def score_heldout(
 
     Raises:
         ScoreRefused: The inputs do not fit, the dataset refuses the plan, or the
-            held-out source cannot be added.
+            held-out source cannot be added. Or no evaluation finished, and the
+            message then names each one.
         RecipeInvalid: The recipe is malformed.
         PlanChanged: *expect_plan* differs from the scoring plan.
-        StepRefused: A step declined to run.
+        StepRefused: A step declined to run. This and any other error of a step are
+            raised as :func:`~.run.run_pipeline` raises them, unless the evaluations
+            expand per camera. The evaluations that finished are then scored, and
+            ``ScoreRefused`` is raised when none did.
+        Cancelled: *cancel_token* fired.
     """
     say: Callable[[str], None] = _silent if notify is None else notify
     protocol = protocol or ScoreProtocol()
@@ -1343,29 +1357,56 @@ def score_heldout(
     submitted = submit_request(
         ds, scoring, step_scopes=all_scopes, expect_plan=expect_plan
     ).request
-    _ = run_pipeline(
-        ds, scoring, request=submitted, cancel_token=cancel_token, parallel=parallel
-    )
+    failures: dict[str, Exception] = {}
+    unscored: dict[str, str] = {}
+    try:
+        _ = run_pipeline(
+            ds,
+            scoring,
+            request=submitted,
+            cancel_token=cancel_token,
+            parallel=parallel,
+            on_step_error=failures.__setitem__,
+        )
+    except Exception as error:
+        per_camera = any(each.camera is not None for each in evaluated)
+        if not per_camera or error not in failures.values():
+            raise
+        warnings.extend(
+            f"{step} failed: {_failure(failed)}" for step, failed in failures.items()
+        )
+        driven = request_recipe(scoring, submitted)
+        for step in failures:
+            below = blocked_by(driven, submitted, step)
+            unscored |= dict.fromkeys(below, "below a failed step")
+        unscored |= dict.fromkeys(failures, "failed")
 
     # 6. the scores
     final = _plan(ds, scoring, all_scopes)
     drifted, _ = _moved(before, final)
     if drifted:
         return result.model_copy(
-            update={"moved": drifted, "request_id": submitted.request_id}
+            update={
+                "moved": drifted,
+                "request_id": submitted.request_id,
+                "warnings": warnings,
+            }
         )
     members: dict[tuple[str, str | None], MemberScore] = {}
     for evaluation in _evaluations(final, scored):
         planned = evaluation.planned
+        # A run that an unscored step finished earlier may be of an answer that has
+        # changed since.
         report = (
             _read_report(ds, planned.storage_name, planned.run_id)
-            if planned.run_id and planned.has_complete_run
+            if planned.step_id not in unscored
+            and planned.run_id
+            and planned.has_complete_run
             else None
         )
         if report is None:
-            warnings.append(
-                f"{planned.step_id} did not finish ({planned.status}); no score"
-            )
+            status = unscored.get(planned.step_id, planned.status)
+            warnings.append(f"{planned.step_id} did not finish ({status}); no score")
             continue
         members[evaluation.answer, evaluation.camera] = _member(
             evaluation.answer_step,
@@ -1379,7 +1420,7 @@ def score_heldout(
         raise ScoreRefused(
             "no evaluation finished, so there is nothing to score: "
             + "; ".join(warnings)
-        )
+        ) from next(iter(failures.values()), None)
     table = _table(models)
     finished = result.model_copy(
         update={

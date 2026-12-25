@@ -111,7 +111,7 @@ from ..inventory.model import (
     TrainedModelRef,
     reclassify,
 )
-from ..artifact_kinds import LINKED_KIND
+from ..artifact_kinds import LINKED_KIND, ArtifactKind
 from ..fit_scope import fitted_by
 from ..index import FitDrift, feature_run_root, feature_run_roots
 from ..inventory.scan import (
@@ -159,6 +159,7 @@ from .cameras import (
     TracksReading,
     UnsettledVariant,
     camera_expansion,
+    cameras_as_text,
     camera_variants,
     entries_to_track_again,
     expansion_targets,
@@ -255,6 +256,7 @@ if TYPE_CHECKING:
 
     from .._utils import ResolvedScope
     from ..artifact_kinds import LinkedKind
+    from ..ops import Op
     from ..inventory.model import AnyRecord, DatasetInventory
     from .cleanup import CleanupPlan
     from .compatibility import Declaration, DeclarationCatalog, EntityLevel
@@ -538,6 +540,9 @@ class PlannedStep:
             quarantined, sorted: its intended set within its step scope, without the
             entries it is planned over. The plan decides nothing by it. Empty for a
             bound, a pinned and an unread step, and for an op that takes no entries.
+        held_exclusions: The *excluded_entries* whose output the step's run holds and
+            would not compute again (:func:`_held_exclusions`), sorted. No other
+            field counts them, and the plan decides nothing by them.
         data_parents: The steps whose output this one reads, through ``inputs``,
             ``tracks`` or a params reference. ``after`` is not among them. Empty
             for a bound step, which reads none.
@@ -577,6 +582,7 @@ class PlannedStep:
     has_intended_entries: bool = False
     emptied: bool = False
     excluded_entries: tuple[Entry, ...] = ()
+    held_exclusions: tuple[Entry, ...] = ()
     data_parents: tuple[str, ...] = ()
 
     @property
@@ -790,6 +796,14 @@ class Plan:
             *expansions* covers once they are converted. Read through
             :func:`expansion_awaited`. Not part of the wire, the fingerprint or plan
             equality.
+        joined: The cameras behind the rows of each step, read through
+            :meth:`row_cameras`. ``None`` for a plan that :func:`plan_pipeline` did
+            not make. Not part of the wire, the fingerprint or plan equality.
+        untracked_cameras: Each camera of an entry of several without tracker or
+            ``infer-*`` tracks (:attr:`~.DatasetInventory.untracked_cameras`), less
+            those that a step of the plan tracks, for a plan that covers the whole
+            dataset and reads the tracks. A caution counts their entries. Not part of
+            the wire, the fingerprint or plan equality.
     """
 
     recipe_digest: str
@@ -848,6 +862,17 @@ class Plan:
     expansion_awaited: Mapping[str, frozenset[Entry]] = field(
         default_factory=dict[str, frozenset[Entry]], compare=False, repr=False
     )
+    joined: JoinedCameras | None = field(default=None, compare=False, repr=False)
+    untracked_cameras: frozenset[CameraEntry] = field(
+        default=frozenset(), compare=False
+    )
+
+    def row_cameras(self, step_id: str, entry: Entry) -> frozenset[str]:
+        """The cameras of the tracks behind *step_id*'s rows of *entry*.
+
+        Empty when none is known. Reads the dataset, on first use.
+        """
+        return frozenset() if self.joined is None else self.joined.of(step_id, entry)
 
     def step_scope(self, step_id: str) -> Scope | None:
         """The scope of :attr:`step_scopes` that narrows *step_id*, ``None`` for none."""
@@ -1595,10 +1620,7 @@ def plan_pipeline(
         if revalidate:
             _ = held.revalidate()
         viewed = target.union(*expanded.left.values())
-        # The quarantined entries are viewed too, so that the coverage of a step's
-        # run names those that it holds.
-        seen = viewed.union(*expanded.intended.values())
-        inv = held.get(scope=Scope(entries=sorted(seen)) if viewed else None)
+        inv = held.get(scope=Scope(entries=sorted(viewed)) if viewed else None)
         # A pinned run was fit on entries of its own, which a view narrowed to this
         # plan's target would not measure it over. The held view cannot answer: it
         # keeps whatever scope it was first built with.
@@ -1861,7 +1883,7 @@ def plan_pipeline(
             tracks_run_id=tracks_run_id,
         )
         findings.problems += other_camera
-        findings.problems += JoinedCameras(
+        joined = JoinedCameras(
             ds,
             graph,
             candidates,
@@ -1884,7 +1906,10 @@ def plan_pipeline(
                 if step_id in {*bind, *pins} and found.run_id
             },
             targets=targets,
-        ).problems(skip=exempt.union(problem.step for problem in other_camera))
+        )
+        findings.problems += joined.problems(
+            skip=exempt.union(problem.step for problem in other_camera)
+        )
         reached = reach_findings(graph, steps, skip=exempt)
         problems = list(findings.problems)
         problems.extend(_pinned_input_problems(graph, pins))
@@ -1903,7 +1928,21 @@ def plan_pipeline(
                 expansions=expansions,
             )
         )
-        problems.extend(_bind_problems(ds, addressed, expansions, planned, bind))
+        problems.extend(
+            _bind_problems(
+                ds,
+                addressed,
+                expansions,
+                planned,
+                bind,
+                cameras={
+                    planned_id: camera
+                    for planned_id, (_, camera) in expansion.origins().items()
+                    if camera
+                },
+                joined=joined,
+            )
+        )
         problems.extend(
             _refit_problems(
                 addressed,
@@ -1975,7 +2014,7 @@ def plan_pipeline(
         plan = Plan(
             recipe_digest=recipe_digest(recipe),
             scope=target,
-            steps=tuple(steps),
+            steps=_with_held_exclusions(ds, steps, inv),
             problems=tuple(
                 sorted(problems, key=lambda found: order.get(found.step, -1))
             ),
@@ -2041,6 +2080,22 @@ def plan_pipeline(
                 in expansion.own_cameras
             },
             expansion_awaited=awaited,
+            joined=joined,
+            untracked_cameras=(
+                _untracked_cameras(
+                    graph,
+                    inv.untracked_cameras,
+                    named=joined.named,
+                    targets=targets,
+                    catalog=catalog,
+                )
+                if intended.selector.is_unset
+                and any(
+                    planned_step.kind == "feature" or _op_reads_unpinned(planned_step)
+                    for planned_step in steps
+                )
+                else frozenset()
+            ),
         )
         found_empty = _emptied_parent_problems(graph, plan, scoped_out)
         if found_empty:
@@ -3034,6 +3089,9 @@ def _bind_problems(
     expansions: Mapping[str, tuple[str, ...]],
     planned: Mapping[str, PlannedStep],
     bind: Mapping[str, BoundRef],
+    *,
+    cameras: Mapping[str, str],
+    joined: JoinedCameras,
 ) -> list[Problem]:
     """What is wrong with the binds of a plan, at ``bind.<id>``.
 
@@ -3042,10 +3100,11 @@ def _bind_problems(
     that step could have written: an op step cannot be bound, the bind's storage
     must be the step's own output storage, and the run must exist in this
     dataset or one it links. A run is of one camera, so the bind of a step of
-    *expansions* names one of its planned ids. A step that runs checks its own bind
-    through the plan it makes, so a request submitted before a check existed is
-    refused when it runs. *steps* are those that a key can name, the recipe's and the
-    planned ones.
+    *expansions* names one of its planned ids. Its tracks must be of the camera that
+    *cameras* gives the id, unless *joined* knows none of them. A step that runs checks
+    its own bind through the plan it makes, so a request submitted before a check
+    existed is refused when it runs. *steps* are those that a key can name, the
+    recipe's and the planned ones.
     """
     found: list[Problem] = []
     for step_id in sorted(bind):
@@ -3087,7 +3146,29 @@ def _bind_problems(
                 f"which this dataset does not hold"
             )
             found.append(Problem(step_id, where, message))
+            continue
+        camera = cameras.get(step_id, "")
+        others = _bound_cameras(joined, step_id) - {camera}
+        if camera and others:
+            message = (
+                f"binds this step, which is of camera {camera!r}, to run "
+                f"{bound.run_id!r} of {bound.feature!r}, whose tracks are of "
+                f"{cameras_as_text(others)}. Bind it to a run over the tracks of "
+                f"its own camera"
+            )
+            found.append(Problem(step_id, where, message))
     return found
+
+
+def _bound_cameras(joined: JoinedCameras, step_id: str) -> set[str]:
+    """The known cameras of the run that *step_id* is bound to.
+
+    Those of the entries that the step covers. A run that holds none of them, as a fit
+    over other entries, is judged by every camera that it names.
+    """
+    held = joined.of_served(step_id)
+    covered = [held[entry] for entry in joined.targets[step_id] if entry in held]
+    return set[str]().union(*(covered or held.values()))
 
 
 def _fits_again(
@@ -4633,13 +4714,7 @@ def _op_currency(
     base = replace(base, currency_checked=True)
     if view.status not in COMPLETE_STATUSES or not base.tracks_variant:
         return base, view
-    scope = resolve_op_scope(ds, op_cls, base.spec.entries)
-    stale = (
-        op_cls().stale_entries(
-            ds, build_step_op_params(base.spec), scope, base.tracks_variant
-        )
-        & view.coverage.target
-    )
+    stale = _stale_tables(ds, op_cls, base, base.spec.entries) & view.coverage.target
     if not stale:
         return base, view
     return base, replace(
@@ -4647,6 +4722,117 @@ def _op_currency(
         status="complete-but-drifted",
         drift=tuple(sorted(set(view.drift) | stale)),
     )
+
+
+def _stale_tables(
+    ds: Dataset, op_cls: type[Op[Params]], planned: PlannedStep, entries: Scope
+) -> frozenset[Entry]:
+    """The entries of *entries* whose table in the variant of *planned* is stale."""
+    return op_cls().stale_entries(
+        ds,
+        build_step_op_params(planned.spec),
+        resolve_op_scope(ds, op_cls, entries),
+        planned.tracks_variant,
+    )
+
+
+_ENTRY_SCOPED_KINDS: Final[Mapping[ArtifactKind, frozenset[ArtifactKind]]] = {
+    "media-variant": frozenset({"media-variant"}),
+    "frame-predictions": frozenset({"frame-predictions", "frame-run"}),
+    "frame-selection": frozenset({"frame-selection", "tracks-variant"}),
+}
+"""The kinds whose inventory record names only the entries of the scan's scope.
+
+Each maps to the kinds that :func:`coverage_against` reads to measure it. The record
+of a feature run or a tracks variant names every row of the run, whatever the scope.
+"""
+
+
+def _untracked_cameras(
+    graph: Recipe,
+    untracked: frozenset[CameraEntry],
+    *,
+    named: Mapping[str, str],
+    targets: Mapping[str, frozenset[Entry]],
+    catalog: DeclarationCatalog,
+) -> frozenset[CameraEntry]:
+    """Return those of *untracked* that no step of *graph* tracks.
+
+    Args:
+        graph: The planned steps.
+        untracked: The cameras without tracks.
+        named: The camera that each step reading media names.
+        targets: The entries of each step.
+        catalog: The declarations of the step types.
+    """
+    if not untracked:
+        return untracked
+    return untracked - {
+        (*entry, named[step.id])
+        for step in graph.steps
+        if isinstance(step, OpStepSpec)
+        and step.id in named
+        and catalog[step.kind].produces.writes_tracks
+        for entry in targets[step.id]
+    }
+
+
+def _with_held_exclusions(
+    ds: Dataset, steps: Sequence[PlannedStep], inv: DatasetInventory
+) -> tuple[PlannedStep, ...]:
+    """Fill :attr:`PlannedStep.held_exclusions` of each of *steps*.
+
+    *inv* is the view that the steps are planned over, which does not include the
+    quarantined entries. Including them there would count a file of one without an
+    index row as damage of the step's run. A kind of :data:`_ENTRY_SCOPED_KINDS` is
+    read from a scan of its own over the excluded entries.
+    """
+    excluded = {entry for step in steps for entry in step.excluded_entries}
+    kinds: set[ArtifactKind] = set()
+    for step in steps:
+        if step.excluded_entries and step.artifact is not None:
+            kinds |= _ENTRY_SCOPED_KINDS.get(step.artifact.kind, frozenset())
+    scoped = (
+        scan_inventory(ds, kinds=kinds, scope=Scope(entries=sorted(excluded)))
+        if kinds
+        else inv
+    )
+    return tuple(
+        replace(
+            step,
+            held_exclusions=_held_exclusions(
+                ds,
+                step,
+                step.artifact,
+                scoped if step.artifact.kind in _ENTRY_SCOPED_KINDS else inv,
+            ),
+        )
+        if step.excluded_entries and step.artifact is not None
+        else step
+        for step in steps
+    )
+
+
+def _held_exclusions(
+    ds: Dataset, step: PlannedStep, ref: ArtifactRef, inv: DatasetInventory
+) -> tuple[Entry, ...]:
+    """The excluded entries of *step* whose output its run holds, sorted.
+
+    The run holds an entry that has its file and its index row, unless the step would
+    compute the entry again: a drifted entry where drift is work, or a stale table of
+    an op that compares its tables with their sources. The op is asked here for the
+    excluded entries alone, so none of them becomes work of the step.
+    """
+    held = coverage_against(inv, ref, frozenset()).coverage.present
+    held &= frozenset(step.excluded_entries)
+    if isinstance(ref, FeatureRunRef | TracksVariantRef):
+        held &= inv.rows(ref)
+    if step.kind == "feature" or step.currency_checked:
+        held -= frozenset(step.drift)
+    op_cls = op_class_for_kind(step.runs) if step.currency_checked else None
+    if held and op_cls is not None:
+        held -= _stale_tables(ds, op_cls, step, Scope(entries=sorted(held)))
+    return tuple(sorted(held))
 
 
 def _places_labels_on_tracks(params: ConvertLabelsParams) -> bool:

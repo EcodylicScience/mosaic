@@ -14,16 +14,18 @@ import json
 import os
 from collections.abc import Callable
 from pathlib import Path
-from typing import Final
+from typing import ClassVar, Final
 
 import pandas as pd
 import pytest
 from typer.testing import CliRunner, Result
 
 from mosaic.behavior.feature_library.global_kmeans import GlobalKMeansClustering
+from mosaic.behavior.feature_library.speed_angvel import SpeedAngvel
 from mosaic.cli import app
 from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline.cancel import RequestCancel, cancel_request
+from mosaic.core.pipeline.error_kind import ClassifiedError, ErrorKind
 from mosaic.core.pipeline.graph import run as run_module
 from mosaic.core.pipeline.graph import validate as validate_module
 from mosaic.core.pipeline.graph import (
@@ -49,6 +51,7 @@ from mosaic.core.pipeline.graph import (
     submit_request,
     take_driver_lease,
 )
+from mosaic.core.pipeline.graph.recipe_store import recipe_path
 from mosaic.core.pipeline.index import feature_index, feature_index_path
 from mosaic.core.pipeline.job import Cancelled, CancelToken
 from mosaic.core.pipeline.refusal import REFUSED_EXIT_CODE
@@ -1261,6 +1264,96 @@ def test_a_refusal_that_every_step_meets_ends_an_in_process_run(
     assert not driver_lease_path(tracked.base_dir, submitted.request_id).exists()
 
 
+def _run_with_sibling(tracked: Dataset, tmp_path: Path) -> Result:
+    """``mosaic pipeline run --json`` of the chain recipe and its sibling step."""
+    recipe = _recipe_file(tmp_path, chain_with_sibling_recipe().model_dump(mode="json"))
+    manifest = str(tracked.manifest_path)
+    command = ["pipeline", "run", "--recipe", f"@{recipe}", "--manifest", manifest]
+    return runner.invoke(app, [*command, "--json"])
+
+
+def _delete(recipe: Path) -> None:
+    recipe.unlink()
+
+
+def _edit(recipe: Path) -> None:
+    text = recipe.read_text(encoding="utf-8")
+    edited = text.replace('"n_templates": 4', '"n_templates": 5')
+    assert edited != text
+    _ = recipe.write_text(edited, encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("spoil", "reason"),
+    [
+        pytest.param(_delete, "recipe_missing", id="missing"),
+        pytest.param(_edit, "digest_mismatch", id="edited"),
+    ],
+)
+def test_a_refusal_after_a_failed_step_names_the_step_that_met_it(
+    tracked: Dataset,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    spoil: Callable[[Path], None],
+    reason: str,
+) -> None:
+    """``speed`` fails, and ``sibling`` then finds the saved recipe spoiled."""
+    recipe = chain_with_sibling_recipe()
+    unspoiled = [recipe_path(tracked.base_dir, recipe_digest(recipe))]
+
+    def breaks(self: SpeedAngvel, df: pd.DataFrame) -> pd.DataFrame:
+        if unspoiled:
+            spoil(unspoiled.pop())
+        raise RuntimeError("speed broke")
+
+    monkeypatch.setattr(SpeedAngvel, "apply", breaks)
+    result = _run_with_sibling(tracked, tmp_path)
+
+    assert result.exit_code == REFUSED_EXIT_CODE
+    payload = json.loads(result.stdout)
+    assert payload["reason"] == reason
+    assert payload["step"] == json.loads(payload["error_json"])["step"] == "sibling"
+    attempt = read_run(run_log_dir(tracked.base_dir), payload["execution_id"])
+    assert attempt is not None
+    assert json.loads(attempt["error_json"])["reason"] == reason
+
+
+@pytest.mark.parametrize("message", ["speed broke", ""])
+def test_a_refusal_that_no_attempt_recorded_names_no_step(
+    tracked: Dataset, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, message: str
+) -> None:
+    refusal = StepRefused("recipe_missing", "", "the saved recipe is gone")
+    recorded = json.dumps({"type": "RuntimeError", "message": message})
+    execute = _speed_raising([], refusal, error_json=recorded)
+    monkeypatch.setattr(run_module, "execute_step", execute)
+
+    result = _run_with_sibling(tracked, tmp_path)
+
+    assert result.exit_code == REFUSED_EXIT_CODE
+    payload = json.loads(result.stdout)
+    assert (payload["step"], payload["execution_id"]) == ("", "")
+    assert json.loads(payload["error_json"])["step"] == ""
+
+
+class _LongError(ClassifiedError):
+    error_kind: ClassVar[ErrorKind] = "invalid"
+
+
+def test_an_error_whose_record_is_cut_names_its_step(
+    tracked: Dataset, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run-log keeps the start of a long message."""
+    error = _LongError("speed broke " * 400)
+    recorded = json.dumps({"type": "_LongError", "message": str(error)[:2000]})
+    execute = _speed_raising([], error, error_json=recorded)
+    monkeypatch.setattr(run_module, "execute_step", execute)
+
+    result = _run_with_sibling(tracked, tmp_path)
+
+    assert result.exit_code == 1
+    assert json.loads(result.stdout)["step"] == "speed"
+
+
 def test_an_in_process_raise_unrecorded_runs_the_sibling_and_keeps_the_lease(
     tracked: Dataset, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1329,10 +1422,18 @@ def test_an_in_process_stall_leaves_its_branch_unrecorded_and_runs_the_sibling(
     monkeypatch.setattr(run_module, "execute_step", speed_stalls)
     submitted = submit_request(tracked, chain_with_sibling_recipe()).request
 
+    reported: dict[str, Exception] = {}
+
     with pytest.raises(CoverageShortfall) as raised:
-        _ = run_pipeline(tracked, chain_with_sibling_recipe(), request=submitted)
+        _ = run_pipeline(
+            tracked,
+            chain_with_sibling_recipe(),
+            request=submitted,
+            on_step_error=reported.__setitem__,
+        )
 
     assert raised.value.step_id == "speed"
+    assert reported == {"speed": raised.value}
     assert ran == ["speed", "sibling"]
     statuses = {
         attempt.step_id: attempt.status

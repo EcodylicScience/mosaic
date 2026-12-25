@@ -17,6 +17,7 @@ import pandas as pd
 import pytest
 from typer.testing import CliRunner
 
+from mosaic.behavior.feature_library.evaluate_labels import EvaluateLabels
 from mosaic.behavior.feature_library.xgboost_feature import XgboostFeature
 from mosaic.cli import app
 from mosaic.core.dataset import Dataset, open_dataset
@@ -41,6 +42,7 @@ from mosaic.core.pipeline.dataset_lock import (
 )
 from mosaic.core.pipeline.index import feature_index_path
 from mosaic.core.pipeline.index_lock import index_lock
+from mosaic.core.pipeline.run import AllEntriesFailed
 from mosaic.core.scope import Scope
 from mosaic.core.selections import save_selection
 from tests.helpers import (
@@ -778,6 +780,57 @@ def test_a_recipe_with_a_step_per_camera_prints_a_score_per_camera(
     assert shown.exit_code == 0, shown.stderr
     assert "[final] camera a\n" in shown.stdout
     assert "[final] camera b\n" in shown.stdout
+
+
+def _no_evaluation_reading(monkeypatch: pytest.MonkeyPatch, run_id: str | None) -> None:
+    """Make each evaluation of the answer *run_id* raise."""
+    computes = EvaluateLabels.apply
+
+    def apply(self: EvaluateLabels, df: pd.DataFrame) -> pd.DataFrame:
+        [read] = self.inputs.feature_inputs
+        if read.run_id == run_id:
+            raise RuntimeError("no overlap")
+        return computes(self, df)
+
+    monkeypatch.setattr(EvaluateLabels, "apply", apply)
+
+
+def test_a_camera_whose_evaluation_is_lost_is_a_warning_of_the_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = scored_camera_study(
+        tmp_path / "study",
+        {("train", "s1"): ["a", "b"], ("test", "t1"): ["a", "b"]},
+    )
+    asked = ("--heldout", "test", "--out", str(tmp_path / "scored"))
+    recipe = scored_camera_recipe("clf_a")
+    models = {"final": ["clf_a"]}
+    planned = _score(ds, tmp_path, *asked, "--dry-run", recipe=recipe, models=models)
+    failing = json.loads(planned.stdout)["steps_before"]["clf_a@b"]["run_id"]
+    _no_evaluation_reading(monkeypatch, failing)
+
+    result = _score(ds, tmp_path, *asked, recipe=recipe, models=models)
+
+    assert result.exit_code == 0, result.stderr
+    assert [item["camera"] for item in json.loads(result.stdout)["models"]] == ["a"]
+    assert "warning: test__clf_a@b did not finish" in result.stderr
+
+
+def test_a_lost_evaluation_of_a_recipe_without_cameras_ends_the_command(
+    study: Dataset, heldout: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recipe = classifier_recipe("clf_a", "clf_b")
+    failing = plan_pipeline(study, recipe, step_scopes=SCOPES).step("clf_b").run_id
+    _no_evaluation_reading(monkeypatch, failing)
+    out = tmp_path / "scored"
+
+    result = _score(
+        study, tmp_path, "--heldout", str(heldout), *HELD, "--out", str(out)
+    )
+
+    assert result.exit_code == 1
+    assert isinstance(result.exception, AllEntriesFailed)
+    assert not (out / SCORES_JSON).exists()
 
 
 def test_a_fit_over_the_test_group_is_refused_by_the_planner_before_anything_is_added(

@@ -6,6 +6,7 @@ converted ones with noise of their own, so the answers of two cameras differ.
 
 from __future__ import annotations
 
+import shutil
 import zlib
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -34,7 +35,11 @@ SCORED_FRAMES: Final = 60
 
 
 def scored_camera_study(
-    base: Path, cameras: Mapping[Entry, Sequence[str]], *, test_group: str = "test"
+    base: Path,
+    cameras: Mapping[Entry, Sequence[str]],
+    *,
+    test_group: str = "test",
+    held_out: Path | None = None,
 ) -> Dataset:
     """A study tracked by the first step of :func:`scored_camera_recipe`.
 
@@ -44,6 +49,9 @@ def scored_camera_study(
         cameras: The cameras of each entry. An entry of one camera has tracks that name
             none.
         test_group: The group whose role is ``test``.
+        held_out: A directory that the file of each group other than ``train`` is
+            written to in place of the study, which then holds the tracks of the tracker
+            for these groups and no other data. No group then has a role.
     """
     files: dict[str, dict[str, dict[str, int]]] = {}
     for group, sequence in cameras:
@@ -52,8 +60,15 @@ def scored_camera_study(
         base.with_name(f"{base.name}-converted"), files, seed=11, n_classes=2
     )
     _ = source.convert_all_tracks()
-    ds = calms21_dataset(base, files, seed=11, n_classes=2)
-    ds.set_splits("test", [test_group])
+    if held_out is None:
+        ds = calms21_dataset(base, files, seed=11, n_classes=2)
+        ds.set_splits("test", [test_group])
+    else:
+        ds = calms21_dataset(base, {"train": files["train"]}, seed=11, n_classes=2)
+        held_out.mkdir()
+        for group in files.keys() - {"train"}:
+            name = f"{group}.npy"
+            _ = shutil.copy(source.base_dir / "raw" / name, held_out / name)
     write_cameras(ds, cameras)
     for entry, names in cameras.items():
         table = source.load_tracks(*entry)

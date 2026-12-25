@@ -152,34 +152,35 @@ class JoinedCameras:
                 brought.append(_Brought(where, "", self._tracks(step, entry)))
             # Of the runs that a step stacks, one holds the entry.
             elif entry in self.targets[item.step]:
-                brought.append(_Brought(where, item.step, self._of(item.step, entry)))
+                brought.append(_Brought(where, item.step, self.of(item.step, entry)))
         return brought
 
-    def _of(self, step_id: str, entry: Entry) -> frozenset[str]:
-        """The cameras behind the rows of *step_id* for *entry*."""
+    def of(self, step_id: str, entry: Entry) -> frozenset[str]:
+        """The cameras behind the rows of *step_id* for *entry*, empty when unknown."""
         key = (step_id, entry)
         if key not in self._found:
             step = self.graph.step(step_id)
             if step_id in self.served:
-                self._found[key] = frozenset(self._stored_run(step_id).get(entry, ()))
+                self._found[key] = frozenset(self.of_served(step_id).get(entry, ()))
             elif isinstance(step, FeatureStepSpec):
                 self._found[key] = _union(self._inputs(step, entry))
             else:
                 self._found[key] = self._written(step, entry)
         return self._found[key]
 
-    def _stored_run(self, step_id: str) -> dict[Entry, set[str]]:
-        """The cameras of the tracks behind the stored run of *step_id*, by entry."""
+    def of_served(self, step_id: str) -> Mapping[Entry, set[str]]:
+        """The known cameras of the tracks behind the run of a bound or pinned step.
+
+        By entry of the rows of each run in the chain that read the tracks.
+        """
         if step_id not in self._stored:
-            self._stored[step_id] = self._reads.supplied_cameras(
-                {}, [self.served[step_id]], one_per_input=True
-            ).named
+            self._stored[step_id] = self._reads.run_cameras(*self.served[step_id]).named
         return self._stored[step_id]
 
     def _tracks(self, step: FeatureStepSpec, entry: Entry) -> frozenset[str]:
         """The camera of the tracks that *step* reads of *entry*."""
         if step.tracks is not None:
-            return self._of(step.tracks.step, entry)
+            return self.of(step.tracks.step, entry)
         if step.id not in self.variants:
             return frozenset()
         return self._read(entry, self.variants[step.id])
@@ -193,7 +194,7 @@ class JoinedCameras:
             return frozenset({self.named[step.id]})
         source = params_step_refs(step.params).get(_SOURCE_FIELD)
         if source is not None:
-            return self._of(source.step, entry)
+            return self.of(source.step, entry)
         given = step.params.get(_SOURCE_FIELD)
         if isinstance(given, str):
             return self._read(entry, given)

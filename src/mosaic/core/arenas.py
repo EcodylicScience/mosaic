@@ -6,9 +6,9 @@ named regions of interest (:class:`~mosaic.core.regions.Roi`). A layout is
 declared once per recording, keyed by ``(RecordingKey, camera)``, and a lookup
 for one entry falls back from its own key to its recording's and from its camera
 to every camera (:func:`layout_lookup_order`). This module imports pydantic, the
-standard library, :mod:`mosaic.core.entry`, :mod:`mosaic.core.recording` and
-:mod:`mosaic.core.regions` only, as a pure model that the agent server imports
-lazily and whose schema the API routes publish.
+standard library, :mod:`mosaic.core.entry`, :mod:`mosaic.core.recording`,
+:mod:`mosaic.core.regions` and :mod:`mosaic.core.strict_model` only, as a pure model
+that the agent server imports lazily and whose schema the API routes publish.
 """
 
 from __future__ import annotations
@@ -34,6 +34,7 @@ from pydantic import (
 from .entry import validate_entry_name
 from .recording import RecordingKey
 from .regions import CircleShape, PolygonShape, RectShape, Roi, bounding_box
+from .strict_model import is_none
 
 __all__ = [
     "Arena",
@@ -112,10 +113,6 @@ def region_boundary(rect: Rect) -> RectShape:
     )
 
 
-def _is_none(value: object) -> bool:
-    return value is None
-
-
 def _is_empty(value: tuple[Roi, ...]) -> bool:
     return not value
 
@@ -182,7 +179,7 @@ class Arena(_FrozenModel):
     exclude: tuple[Rect, ...] = ()
     capacity: PositiveInt | None = None
     boundary: CircleShape | PolygonShape | None = Field(
-        default=None, discriminator="kind", exclude_if=_is_none
+        default=None, discriminator="kind", exclude_if=is_none
     )
     rois: tuple[Roi, ...] = Field(default=(), exclude_if=_is_empty)
 

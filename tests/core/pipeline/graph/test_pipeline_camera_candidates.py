@@ -27,14 +27,17 @@ from mosaic.core.json_value import JsonValue
 from mosaic.core.pipeline.graph import (
     BoundRef,
     Plan,
+    Recipe,
     RecipeRefused,
     Request,
     StepRefused,
     plan_pipeline,
+    plan_wire,
     run_pipeline,
 )
 from mosaic.core.pipeline.graph.step_preflight import refuse_mixed_schemas
 from mosaic.core.pipeline.index import DriftReads
+from mosaic.core.pipeline.inventory import inventory
 from mosaic.core.pipeline.run import run_feature
 from mosaic.core.pipeline.tracks_identity import tracks_variant_root
 from mosaic.core.pipeline.tracks_index import TracksCameras
@@ -44,6 +47,7 @@ from mosaic.tracking import register_ops
 from tests.helpers import (
     TEMPLATES_OF_SPEED_STEP,
     TREX_STEP,
+    TREX_STEP_PARAMS,
     add_recorded_variant,
     add_tracks_table,
     dataset_of_cameras,
@@ -1654,3 +1658,76 @@ def test_a_pinned_variant_of_two_families_is_refused(tmp_path: Path) -> None:
 
     assert raised.value.reason == "schema_family_mismatch"
     assert raised.value.step_id == "speed-angvel@a"
+
+
+# --- Cameras without tracks ------------------------------------------------------
+
+
+def _untracked_cautions(
+    ds: Dataset, recipe: Recipe = RECIPE, scope: Scope | None = None
+) -> list[str]:
+    plan = plan_pipeline(ds, recipe, scope=scope, refuse=False)
+    return [
+        caution.message
+        for caution in plan_wire(plan).cautions
+        if "untracked_cameras" in caution.message
+    ]
+
+
+def test_a_plan_of_the_dataset_counts_the_entries_with_an_untracked_camera(
+    tmp_path: Path,
+) -> None:
+    ds = dataset_of_cameras(
+        tmp_path / "ds",
+        {S1: ["a", "b"], S2: ["a", "b", "c"], S3: ["a", "b"]},
+    )
+    _ = _tracked(ds, S1, S2, S3)
+
+    assert _untracked_cautions(ds) == [
+        "1 entry has no tracker or inference tracks of one or more of its cameras. "
+        "`mosaic inventory --json` lists them in untracked_cameras"
+    ]
+    assert inventory(ds).untracked_cameras == {(*S2, "c")}
+    assert _untracked_cautions(ds, scope=Scope(entries=[S1, S2])) == []
+
+
+def test_several_entries_with_an_untracked_camera_are_counted_once_each(
+    tmp_path: Path,
+) -> None:
+    ds = dataset_of_cameras(
+        tmp_path / "ds", {S1: ["a", "b"], S2: ["a", "b", "c"], S3: ["a", "b"]}
+    )
+    _ = trex_step_variant(ds, S1, S2, S3, camera="a")
+    _ = trex_step_variant(ds, S1, camera="b")
+
+    [caution] = _untracked_cautions(ds)
+
+    assert caution.startswith("2 entries have no tracker or inference tracks of one")
+
+
+@pytest.mark.parametrize("listed", [["a", "b"], ["a"]], ids=["tracked", "one camera"])
+def test_a_plan_without_an_untracked_camera_has_no_such_caution(
+    tmp_path: Path, listed: list[str]
+) -> None:
+    ds = dataset_of_cameras(tmp_path / "ds", {S1: listed})
+    _ = _tracked(ds, S1, cameras="".join(listed))
+
+    assert _untracked_cautions(ds) == []
+
+
+def test_a_camera_that_the_plan_tracks_is_not_cautioned(tmp_path: Path) -> None:
+    ds = dataset_of_cameras(tmp_path / "ds", {S1: ["a", "b"]})
+    _ = _tracked(ds, S1, cameras="a")
+    speed: Mapping[str, JsonValue] = {**SPEED, "tracks": {"step": "trex"}}
+    of_a = {**TREX_STEP, "params": {**TREX_STEP_PARAMS, "camera": "a"}}
+
+    assert _untracked_cautions(ds, recipe_of(TREX_STEP, speed)) == []
+    assert len(_untracked_cautions(ds, recipe_of(of_a, speed))) == 1
+
+
+def test_a_plan_that_reads_no_tracks_has_no_such_caution(tmp_path: Path) -> None:
+    ds = dataset_of_cameras(tmp_path / "ds", {S1: ["a", "b"]})
+    _ = _tracked(ds, S1, cameras="a")
+    of_a = {**TREX_STEP, "params": {**TREX_STEP_PARAMS, "camera": "a"}}
+
+    assert _untracked_cautions(ds, recipe_of(of_a)) == []

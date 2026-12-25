@@ -151,7 +151,9 @@ identity moves and the recipe is not the one that was fitted. `assume_added` on 
 asks that before the data exists, and `mosaic pipeline score` checks it by comparing
 the run id of every step of the recipe before and after the data joins. Both name the
 steps that would fit again. A step whose scope is narrowed to the training groups does
-not move, which is why the protocol scopes every fit.
+not move, which is why the protocol scopes every fit. A recipe with
+[per-camera steps](tracks.md#cameras-in-a-recipe) is scored once per camera, and the
+scores are not averaged.
 
 ## A refusal names its reason
 
@@ -180,7 +182,8 @@ decides what happens to that entry next:
   scope holds it is refused with `coverage_shortfall`, naming the entry. With
   `allow_partial` the step proceeds without it, and that exclusion is recorded for that
   request only. For a fit this is a fit over fewer entries, named for the entries it
-  covered.
+  covered. The request then reads `partial`, and `mosaic pipeline status` names the
+  entry.
 
 A success clears an entry's record. To retry a quarantined entry once its input is
 fixed, delete its record: the files in

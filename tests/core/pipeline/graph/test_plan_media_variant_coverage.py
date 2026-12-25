@@ -29,6 +29,7 @@ from mosaic.core.pipeline.graph import (
 )
 from mosaic.core.pipeline.preprocess import PreprocessParams, VariantWriter
 from mosaic.core.pipeline.preprocess_index import media_variant_rows
+from mosaic.core.pipeline.preprocess_layout import media_variant_path
 from mosaic.core.scope import Scope
 from tests.helpers import (
     MediaClip,
@@ -144,17 +145,37 @@ def test_a_partly_written_entry_outside_the_scope_leaves_the_step_complete(
     assert whole.coverage.missing == frozenset({("", "t")})
 
 
-def test_a_variant_names_a_quarantined_entry_that_it_holds(indexed: Dataset) -> None:
+@pytest.mark.parametrize(
+    ("rows", "files", "held"),
+    [
+        (("left", "right"), (), True),
+        (("left",), (), False),
+        (("left",), ("right",), False),
+        ((), ("left", "right"), False),
+    ],
+    ids=["whole", "one-camera", "one-camera-without-its-row", "files-without-rows"],
+)
+def test_a_variant_holds_a_quarantined_entry_once_each_camera_has_its_row(
+    indexed: Dataset, rows: tuple[str, ...], files: tuple[str, ...], held: bool
+) -> None:
+    """Whatever the variant has of the entry, the step's status is that of the others."""
     both = Scope(entries=[("", "s"), ("", "t")])
     variant = _variant_of(plan_pipeline(indexed, _recipe(), scope=both), "pre")
-    _write(indexed, variant, ("t", "left"), ("t", "right"))
+    written = [("t", camera) for camera in rows]
+    _write(indexed, variant, ("s", "left"), ("s", "right"), *written)
+    for camera in files:
+        path = media_variant_path(indexed, variant, "", "t", camera)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _ = path.write_bytes(b"variant")
 
     plan = plan_pipeline(indexed, _recipe(), scope=both, quarantined=[("", "t")])
 
-    assert plan.step("pre").excluded_entries == (("", "t"),)
-    assert plan.step("pre").coverage.present == {("", "t")}
-    assert plan.step("pre").coverage.target == {("", "s")}
-    assert plan.step("below").coverage.present == frozenset()
+    left_out = (("", "t"),)
+    pre, below = plan.step("pre"), plan.step("below")
+    assert (pre.status, pre.coverage.target) == ("complete", {("", "s")})
+    assert pre.excluded_entries == left_out
+    assert pre.held_exclusions == (left_out if held else ())
+    assert (below.excluded_entries, below.held_exclusions) == (left_out, ())
 
 
 def test_a_chained_variant_owes_each_camera_too(indexed: Dataset) -> None:

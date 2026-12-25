@@ -177,6 +177,46 @@ table that it was made from.
 `mosaic inventory --json` lists, under `untracked_cameras`, the cameras of multi-camera
 entries that no tracker or inference op has tracked.
 
+### Cameras in a recipe
+
+A recipe needs no camera. Where a tracker or `infer-*` step leaves `camera` unset and
+the media index lists several cameras for an entry, the plan copies the step once per
+camera, as `<step>@<camera>`, over those entries. The plain `<step>` keeps the entries of
+one camera. Each step that reads such a step is copied the same way, and so is a feature
+step without a `tracks` reference whose entries hold one variant per camera of one
+tracking recipe. The recipe file does not change. Set `camera` in a step's `params` to
+read one camera alone.
+
+- `step_scopes` and `refit` take a step's id, which names every copy, or
+  `<step>@<camera>`. `bind` and `pins` take `<step>@<camera>` only, and a `bind` to a
+  run of another camera is refused. Step ids may not contain `@`.
+- A dataset that mixes entries of one camera and of several keeps the plain `<step>` for
+  the former. No key names that step alone.
+- A request that applies an earlier one (`applies_request_id`) reuses all its fits, the
+  plain step's included. A camera that was never fitted is refused by name.
+- The plan is refused when a step would join rows of two cameras of one entry, or when
+  one of two parents lacks a camera that the other has.
+- `prepare-embedding-data` gives every copy the same `train_entries` and `val_entries`.
+  On a dataset that mixes entries of one camera and of several, a copy then fails on an
+  entry that its `sleap` run lacks. Give the request a scope over entries that all have
+  the same cameras, which keeps every camera (`prepare@a`, `prepare@b`). To read one
+  camera, set `camera` in the `sleap` step and give the request a scope over the entries
+  that have it.
+
+A plan with per-camera steps is refused when a raw file that the recipe would convert
+belongs to an entry that no planned step covers. Convert the files first in a request of
+their own, or give the step and the steps that read it a step scope that leaves the entry
+out. A converted table names no camera. Where a feature step names no `tracks`
+reference, leave an entry of several cameras out of the conversion, or drop the
+conversion step if it converts nothing else. A raw file that names no sequence can hold
+such an entry too: then give the request a scope over the other entries, with a recipe
+without the conversion step.
+
+`mosaic pipeline score` scores such a recipe once per camera and does not average the
+scores, since the cameras film the same animals. Labels name no camera, and each camera
+is scored against its entry's labels: read the camera that the labels were made on, unless
+they hold for every camera.
+
 ### Tracks of unknown camera
 
 A release from before the `camera` parameter read one camera of an entry of several and

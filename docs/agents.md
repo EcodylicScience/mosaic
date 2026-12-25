@@ -573,7 +573,9 @@ one away, so you set them with `mosaic splits`. With roles set:
 
 To score data the agent has never seen, keep it outside the dataset and run
 `mosaic pipeline score` yourself, on a copy of the dataset
-([the protocol](guides/pipelines/chain-steps.md#score-on-held-out-data)).
+([the protocol](guides/pipelines/chain-steps.md#score-on-held-out-data)). A recipe with
+per-camera steps gives one score per camera, not averaged, and each is meaningful only
+where the labels hold for that camera.
 
 ### Unattended runs: approving conditions with a hook
 

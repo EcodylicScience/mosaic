@@ -1140,6 +1140,13 @@ class DriftReads:
                         supply(entry, self.variant_cameras(variants, entry))
         return SuppliedCameras(named, frozenset(unknown))
 
+    def run_cameras(self, storage: str, run_id: str) -> SuppliedCameras:
+        """The cameras of the tracks behind the rows of one stored run, by entry.
+
+        :meth:`supplied_cameras` with one camera per ``tracks`` input.
+        """
+        return self.supplied_cameras({}, [(storage, run_id)], one_per_input=True)
+
     def _of_one_camera(self, variants: Iterable[str]) -> bool:
         """Whether every row of *variants* is of one camera that is known.
 

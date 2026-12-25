@@ -4,7 +4,8 @@ Imports pydantic and the standard library only. :func:`terse` and :func:`located
 here because they render a pydantic validation failure, and this module declares
 the pydantic base mosaic's models share. Both mosaic's command line and
 mosaic-queue's submit commands print one. :func:`read_toml_model` reads a file into
-a model and renders its failures with :func:`located`.
+a model and renders its failures with :func:`located`. :func:`is_none` is the
+condition under which a model leaves a field out of its dump.
 """
 
 from __future__ import annotations
@@ -15,13 +16,22 @@ from typing import ClassVar
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-__all__ = ["StrictModel", "located", "read_toml_model", "terse"]
+__all__ = ["StrictModel", "is_none", "located", "read_toml_model", "terse"]
 
 
 class StrictModel(BaseModel):
     """BaseModel with extra="forbid" to reject unknown fields."""
 
     model_config: ClassVar[ConfigDict] = ConfigDict(extra="forbid")
+
+
+def is_none(value: object) -> bool:
+    """Whether *value* is ``None``, for a field left out of a dump when unset.
+
+    ``Field(default=None, exclude_if=is_none)`` keeps the dump of a model that does
+    not set the field as it was before the field was added.
+    """
+    return value is None
 
 
 def terse(exc: Exception) -> str:

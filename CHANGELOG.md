@@ -8,6 +8,31 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: a step with every entry left out computes nothing
+
+No run id, recipe hash, op version, feature version, entry name, index column or golden
+line moves.
+
+- Fixed: a recipe step whose entries are all left out, as under `--allow-partial` when
+  each entry of the request's scope is quarantined, computed every entry of the dataset.
+  An op such as `resample-tracks` then wrote a tracks variant that made later reads
+  ambiguous. Such a step now computes nothing, reads `cached` over no entry and records
+  no run id. If a request ran into this, look for runs and tracks variants that cover
+  more entries than its scope. With entries left out after repeated failures, the
+  attempt and its request read `partial`.
+- Fixed: a scope that holds an empty list, such as `run_pipeline(scope=Scope(entries=[]))`
+  or `"entries": []` given to the MCP `plan_recipe` and `submit_pipeline`, ran or planned
+  every entry. It is now refused before anything is recorded, as `run_feature` refuses it.
+- Fixed: a Python scope of `groups` or `sequences` that the dataset does not hold ran a
+  recipe's steps over every entry. `submit_request` and `run_pipeline` now refuse it
+  with `UnknownScopeNames` before anything is recorded. A recipe with a conversion step
+  is not refused this way, since its raw files can add entries.
+- Changed: a step that reads a step with every entry left out, through `inputs`, `tracks`
+  or a reference in `params`, is refused `upstream_empty`. A step that is only ordered
+  `after` it runs.
+- Changed: a step is refused `parent_unrecorded` while a step that it reads has no run,
+  in place of reading the latest run of that step's storage.
+
 ## Unreleased: the Fourier form of the motionmapper wavelet
 
 No run id, recipe hash, op version, feature version, entry name, index column or golden
@@ -468,8 +493,9 @@ No recipe hash, entry name or golden line moves. A tracker or `infer-*` run that
 camera has a run id of its own.
 
 **On a dataset with several cameras, run `mosaic reconcile --apply` after upgrading,
-before any feature.** Until then a feature that names no tracks variant finds no tracks
-on the entries of several cameras.
+before any feature or recipe.** Until then a feature that names no tracks variant finds
+no tracks on the entries of several cameras, and a recipe with a tracking step tracks
+those entries again, once per camera.
 
 ### Upgrade steps for a dataset with several cameras
 
@@ -492,8 +518,9 @@ report of reconcile lists each old and new id.
    again finishes an interrupted or partly failed pass. A server that manages the
    dataset can refuse its maintenance while reconcile reports such tracks, and its
    records of runs keep the old ids.
-4. Set `camera` in each tracker and `infer-*` step of a recipe. Without it, the step
-   fails its entries of several cameras.
+4. A recipe needs no `camera`: a plan copies a tracker or `infer-*` step without one
+   for each camera. Where a `bind` or `pins` names such a step, name
+   `<step>@<camera>`.
 5. Run again each `preprocess` recipe whose variant reads `partial`, which adds the
    missing cameras. Tracking a camera that the media variant lacks fails.
 6. Track again each variant that is reported as `identity_shift_recompute`, once for
@@ -561,6 +588,94 @@ report of reconcile lists each old and new id.
   it writes the tracks index. The camera of such a row is then read from its variant's
   `params.json`, and for a table made from another from the table it was made from, so
   no run needs to be repeated.
+
+### Recipes over several cameras
+
+- Added: a tracker or `infer-*` step with `camera` unset is planned once per camera,
+  `<step>@<camera>`, over the entries of several cameras, and as `<step>` over the
+  entries of one. The steps that read it are copied the same way, as is a feature step
+  without a `tracks` reference whose entries hold one variant per camera of one
+  tracking recipe. A dataset with no entry of several cameras plans as before, and the
+  recipe file does not change. A step with `camera` set reads that camera only, and the
+  `camera_required` message names `<step>@<camera>`. See
+  [cameras in a recipe](docs/concepts/tracks.md#cameras-in-a-recipe).
+- Added: `step_scopes` and `refit` take a step's id, for every copy, or
+  `<step>@<camera>`. `bind` and `pins` take `<step>@<camera>`, and the bare id is
+  refused. `locked_steps` lists planned ids, and a request records the entries of each
+  in `Request.camera_targets`.
+- On a dataset that mixes entries of one camera and of several, the plain `<step>`
+  keeps the former, and no key names it alone. Applying an earlier request
+  (`applies_request_id`) reuses all its fits, the plain step's included, and refuses by
+  name a camera that was never fitted.
+- Refused: a plan in which a step would join rows of two cameras of one entry, or one
+  of two parents lacks a camera that the other has.
+- Refused: a plan with per-camera steps when a raw track file that the recipe would
+  convert belongs to an entry that no planned step covers. Convert it in a request of
+  its own first, or give the step and its readers a step scope that leaves the entry
+  out. A converted table names no camera. Where a feature step names no `tracks`
+  reference, leave an entry of several cameras out of the conversion, or drop the
+  conversion step. A raw file that names no sequence can hold such an entry: give the
+  request a scope over the other entries, with a recipe without the conversion step.
+- On a dataset that mixes entries of one camera and of several, a copy of
+  `prepare-embedding-data` fails on a `train_entries` or `val_entries` entry that its
+  `sleap` run lacks. Give the request a scope over entries that all have the same cameras,
+  which keeps every camera (`prepare@a`, `prepare@b`). To read one camera, set `camera` in the
+  `sleap` step and give the request a scope over the entries that have it.
+- A cleanup and `mosaic pipeline retire` compare the runs of an entry of several cameras
+  by camera. A run stays, as `wider_coverage` or `other_fit_scope`, where its
+  replacement does not cover its camera, or where its camera is unknown.
+- Refused: a `bind` of `<step>@<camera>` to a run whose tracks are of another camera.
+- Added: a caution of a plan over the whole dataset that counts the entries with a camera
+  that has no tracks and that the plan does not track.
+- An earlier mosaic does not read a request file that records per-camera steps. On a
+  dataset that holds one, its `mosaic pipeline status` and `mosaic pipeline list` exit 1.
+
+### Scopes that name a camera
+
+- Changed: `plan_pipeline`, `submit_request` and `run_pipeline` take a
+  `(group, sequence, camera)` scope from Python, and it narrows the per-camera steps to
+  the named cameras. `export-store` steps receive the cameras. A camera that an entry
+  does not list is a problem of the plan. Before, the scope was reduced to its entry
+  and every step covered every camera. A step scope still may not name a camera. The
+  command line and the MCP tools cannot name a camera in a recipe's scope, and saved
+  selections name `(group, sequence)` pairs only.
+- Changed: `mosaic run --kind export-store` takes a `--scope` whose entry names one or
+  several of its cameras.
+- Refused: a camera-addressed scope in `run_feature`, in `run_op` for every op but
+  `export-store`, `extract-frames` included, and in `Dataset.convert_all_tracks`.
+  Before, `run_feature` and `run_op` reduced it to its entries. The command line
+  refused such a scope before, and still does, except for `export-store`.
+- Changed: a refused `export-store` prints a message, and under `--json` an envelope,
+  and its run-log `error_type` is `ExportRefused` or `CameraNotRecorded` where it was
+  `TranscodeError`.
+- Added: every op declares `scope_camera`, `"narrows"` or `"refuses"`, listed by
+  `list_ops`, `describe_op` and the step catalog.
+
+### Entries that a request left out
+
+- Changed: a request with `allow_partial` that left out an entry after repeated
+  failures reads `partial` where it read `finished`, and `mosaic wait` then exits 1.
+- Added: `entries_excluded`, `excluded_entries` and `excluded_entries_has_more` in the
+  status of a step and of a run, `entries_excluded` and `excluded_entries` in the
+  payload of `mosaic run --graph-request --step`, which lists them all, and in MCP
+  `RunSummary.entries_excluded` and `AttemptDiagnosis.excluded_entries`. One entry is
+  listed at every step computed without it: count distinct `key`s. An exclusion
+  names no camera. `speed@b` can list an entry that `speed@a` left out. A cleanup
+  keeps the earlier runs of a storage whose new run left an entry out.
+
+### Scoring a recipe over several cameras
+
+- Added: `mosaic pipeline score` scores each camera of a recipe with per-camera steps.
+  The report's `models` has one item for each name and camera, with the key `camera`,
+  and no figure over cameras. Held-out entries of one camera, of a step that is planned
+  per camera, get an item with `"camera": ""`. Each camera is scored against its entry's
+  labels. Read the camera that the labels were made on. The report of a recipe without
+  per-camera steps does not change.
+- A fit that was not planned before the held-out data joined now stops a scoring, and is
+  listed in `moved` with `before: null`. A camera whose evaluation does not finish, also
+  when it lost one entry, gets no score. A warning names it, the others are scored, and
+  the command exits 0. It fails when no evaluation finished, or when the request itself
+  is refused.
 
 ### Tracks made before a run named its camera
 
@@ -734,8 +849,19 @@ report of reconcile lists each old and new id.
   prerequisites plan. The other fails, also in a run scoped to it alone. The error says
   to rename it.
 
+### Breaking changes to recipes
+
+- Refused: a recipe step id that holds `@`, on every dataset. Rename the step and every
+  reference to it, which keeps its runs cached. An open request with such an id ends
+  `failed` with `recipe_invalid`, and `applies_request_id` cannot name a finished
+  request whose fit, or a step that the fit reads, has one.
+
 ### Breaking changes to the Python API
 
+- Changed: `register_op` refuses an op class without `scope_camera`. A plugin's op
+  declares it, and `check_scope_takes` takes `scope_camera`.
+- Deprecated: `camera_grain_refusal` has no caller in mosaic and is removed in the next
+  release. Use `camera_scope_refusal`.
 - Removed: `mosaic.core.pipeline.consumed_camera`, with `one_camera_per_entry`,
   `consumed_cameras`, `first_cameras` and `ConsumedMedia`. `resolve_entry_media` and
   `ResolvedEntryMedia` moved to `mosaic.core.pipeline.entry_cameras`, which also has
@@ -959,18 +1085,6 @@ No run id, recipe hash, entry name, index column or golden line moves.
 - Docs: the media guide and the agent guide say that `export-joined` labels a join at
   its first clip's frame rate, and that a step-less `h264` media variant with `fps`,
   named in a tracker's `media`, gives another label.
-
-## Unreleased: a recipe's scope that names a camera is refused
-
-No run id, entry name or golden line moves.
-
-- Fixed: `plan_pipeline`, `submit_request` and `run_pipeline` reduced a
-  `(group, sequence, camera)` scope to its pairs, and every step covered every camera of
-  the entry. They now raise `ScopeRefused` with the text of `camera_grain_refusal`, and
-  `submit_request` writes nothing. Name the entry without the camera. The CLI, the
-  MCP tools and saved selections name pairs only and are unaffected.
-- Refused: a request file saved with such a scope. Each of its steps raises
-  `ScopeRefused` when it plans and is left unrecorded rather than failed.
 
 ## 0.32.0: scanned entries in tags and selections, media sources of links, reused tracker tables published with their row, the two group_from values, converters that declare keypoints, and TRex exports with no frame rate
 

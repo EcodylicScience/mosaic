@@ -351,6 +351,15 @@ group lacks scores 0 in it.
   `--labels-path`) and the evaluation protocol (`--perspective`, `--average-over`) as the
   recipe's own convert and evaluate steps expect them. Without them the conversion
   or the evaluation fails. `mosaic pipeline score --help` lists them.
+- A recipe with [per-camera steps](../../concepts/tracks.md#cameras-in-a-recipe) gives
+  one score per name and camera. They are not averaged, because the cameras film the
+  same animals, and the labels have to hold for the camera that you read. Held-out
+  entries of one camera, of a step that is planned per camera, get an item with
+  `"camera": ""`. A camera whose evaluation does not finish, also when it lost one
+  entry, gets no score. A warning names it, the others are scored, and the command exits
+  0. It fails when no evaluation finished, or when the request itself is refused. A fit
+  that was not planned before, such as for a camera that only the held-out entries have,
+  stops the scoring as a moved run id does.
 - Give `--step-scope` as the recipe ran. A fit left unscoped covers the new group, so its
   run id moves and the command stops.
 - `--dry-run` stops after the comparison and prints the plan fingerprint. Pass it back as

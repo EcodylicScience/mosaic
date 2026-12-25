@@ -113,7 +113,7 @@ from .topo import ancestors_of, topological_order, unread_steps
 from .validate import RecipeInvalid, check_recipe
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
     from pathlib import Path
 
     from mosaic.core.dataset import Dataset
@@ -238,6 +238,7 @@ def run_pipeline(
     scoring_revisions: Mapping[str, int] | None = None,
     pins: Mapping[str, str] | None = None,
     applies_request_id: str | None = None,
+    on_step_error: Callable[[str, Exception], None] | None = None,
 ) -> PipelineRun:
     """Run every step of *recipe* against *ds*, in order, in this process.
 
@@ -252,7 +253,8 @@ def run_pipeline(
     an end, and a stall without ``allow_partial``, leave the steps below them
     unrecorded. Once every other step has run, the first error is raised. A
     ``version_moved``, ``recipe_missing``, ``digest_mismatch`` or ``recipe_invalid``
-    refusal, which every step meets, ends the run at once.
+    refusal, which every step meets, ends the run at once and is raised in place of an
+    earlier error.
 
     The run holds the request's driver lease, marked ``in_process``, and names in
     it the step that runs. It deletes the lease when the request has ended and
@@ -316,6 +318,10 @@ def run_pipeline(
         applies_request_id: The finished request whose fit the run applies,
             as for :func:`~.request.submit_request`. Ignored when *request* is
             given.
+        on_step_error: Called with the id and the error of each step that ends only
+            its own branch. A caller compares the error that this function raises
+            with these, since a cancel, a lost lease and a refusal that every step
+            meets are not among them.
 
     Returns:
         One :class:`~mosaic.core.pipeline.graph.step.StepOutcome` per step, in
@@ -380,6 +386,7 @@ def run_pipeline(
         below_failure: set[str] = set()
         unrecorded: set[str] = set()
         first_error: Exception | None = None
+        report_error = on_step_error or _unreported
         driving_ended = False
         try:
             for step_id in order:
@@ -422,10 +429,12 @@ def run_pipeline(
                     if after is None or after == before or after["status"] != "failed":
                         unrecorded |= blocked_by(driven, submitted, step_id)
                     elif _refuses_every_step(after):
+                        first_error = outcome
                         break
                     else:
                         _ = _record_blocked(ds, submitted, driven, step_id)
                         below_failure |= blocked_by(driven, submitted, step_id)
+                    report_error(step_id, outcome)
                     continue
                 outcomes.append(outcome)
                 if outcome.state == "stalled" and not submitted.allow_partial:
@@ -434,12 +443,14 @@ def run_pipeline(
                     # reads as complete and would be resubmitted forever; an attempt
                     # counter renders a *correct* pipeline red and invites a retry
                     # that cannot succeed.
-                    first_error = first_error or CoverageShortfall(
+                    stall = CoverageShortfall(
                         step_id,
                         outcome.covered,
                         outcome.target,
                         "the attempt exited clean and coverage did not move",
                     )
+                    first_error = first_error or stall
+                    report_error(step_id, stall)
                     unrecorded |= blocked_by(driven, submitted, step_id)
             if _cleanup_due(ds, submitted):
                 keeper.ensure_held()
@@ -1095,6 +1106,10 @@ def _record_blocked(
             error_json=error_json,
         )
     return unended
+
+
+def _unreported(step_id: str, error: Exception) -> None:
+    """Take the error of a step whose caller asked for none."""
 
 
 def _refuses_every_step(snapshot: RunLogSnapshot | None) -> bool:
