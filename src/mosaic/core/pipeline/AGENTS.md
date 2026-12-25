@@ -81,7 +81,9 @@ are in `graph/AGENTS.md`.
 - **`track_universe.current_run_id` is the one rule for an unpinned `Result`**
   (`tests/core/pipeline/test_unpinned_result_rule.py`). A `DefinitionModel` is the
   exception: an unpinned one is refused, naming the candidate fits
-  (`definitions/fit_run.py`), since an apply reads one fit.
+  (`definitions/fit_run.py`), since an apply reads one fit. A built-in's unpinned model
+  reference is pinned by the rule, and is refused first when the run the rule would
+  give applied a model and holds none (`applied_model.py`).
 - **A lock the filesystem refuses raises `IndexLockUnsupported`**
   (`core/pipeline/index_lock.py`) and is not degraded to an unlocked write
   (`tests/core/pipeline/test_index_lock_capability.py`). The lock is a POSIX record lock

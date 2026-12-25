@@ -366,6 +366,11 @@ A recipe fits in one step and names that step as `model` in another:
   feature or a fit over other inputs is refused with `other_feature`, since an apply
   reads the same inputs as its fit. A run that applies a model itself is refused with
   `is_apply`.
+- **Built-in features share these two codes.** A built-in's `model`, or the `init_from`
+  of `sequence-classifier`, that leads to a run holding no model is refused with
+  `definition_model_refused` (`is_apply`) or `definition_model_missing` (`unpinned`, or
+  `unfitted` for a run whose `params.json` is gone or unreadable). `detail.name` is then
+  the built-in's name.
 - **`load_state` reads only the files `save_state` wrote.** Mosaic records a digest of
   those files with the fit, and each step records the digest of every fit its params
   reference, such as `model`. A fit written again under the same run id recomputes the

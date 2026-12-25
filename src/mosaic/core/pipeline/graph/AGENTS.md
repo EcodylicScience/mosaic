@@ -194,6 +194,11 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   (`_definition_model_run_problems`, `plan.py`). The refusal texts are in
   `definitions/fit_run.py`, and a plan and a run word each case alike
   (`tests/core/pipeline/definitions/test_planning.py`).
+- A built-in's `model` or `init_from` that names a step which applies a model is a
+  validation problem (`_applied_model_problems`). A run id is the plan's question
+  (`find_unusable_model`, `core/pipeline/applied_model.py`), which the plan asks before
+  `resolve_references` pins, so that an unpinned reference is a problem and no
+  `AmbiguousTrackLeaf` escapes.
 - `Request.step_scopes` narrows single steps, and `save_request` leaves the key out
   when it is empty, so such a request file reads in an older mosaic. A step's target
   is the plan's entries narrowed by its scope (`step_target`), and its identity,

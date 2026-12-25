@@ -1701,6 +1701,13 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
   refuses inputs asked for the same entry. `extract-templates`,
   `extract-labeled-templates`, `fit-label-map` and a `pair-posedistance-pca` without a
   `model` still hash the entries they cover, so scope them to the training groups once.
+- A step that applies a model saves none, so never name it as another step's `model` or
+  `init_from`: name the step or run that fitted. Validation and the plan report a
+  problem at `params.model`, and a run is refused with `definition_model_refused`
+  (`is_apply`), which every built-in shares with definitions. The message names the fit.
+  A `model` without a `run_id` whose latest run is an apply is refused with
+  `definition_model_missing` (`unpinned`, fits in `detail.candidates`). For a `feral`
+  run that applied `model_dir`, pass the same `model_dir`.
 - `assign-identities` relabels a `sleap` embedding run's variant with named individuals,
   taken from reference tracks the user names (at least two identities). The new variant
   and its source both contain every entry. Every later step names the new variant

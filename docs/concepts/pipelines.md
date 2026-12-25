@@ -148,6 +148,13 @@ steps, `fit-label-map` and any of these without a `model` are still asked for th
 their scope, so scope them to the training groups once and apply what they fitted from a
 second step.
 
+A step that applies a model saves none, so its run cannot be the `model` of another
+step. Name the step or the run that fitted. Validation refuses a recipe step named as
+`model` that applies one itself. A plan and a run refuse such a run named by its id, and
+their message names the run it applied. A `model` that gives only the feature is refused
+when the run it would read applied a model, which the latest run of that feature often
+did. The warm start `init_from` of `sequence-classifier` is checked the same way.
+
 That asymmetry is also why a coverage shortfall is **refused** rather than proceeded
 through, and refused only for a scope-dependent step. A scope-free step over 89 of 90
 entries writes 89 correct outputs under the identifier they belong to, and the

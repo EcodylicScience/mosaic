@@ -197,7 +197,10 @@ own environments.
   without `fits` cleared the held-out guard would refuse it. Such a feature's
   `load_state` raises `FileNotFoundError` for a `model` that did not resolve
   (`named_model_file` in `feature_library/named_model.py`), because a step that fitted
-  in its place would store a fit of this scope under the missing model's id. A
+  in its place would store a fit of this scope under the missing model's id. A run that
+  applied a model is refused before that, for every feature whose reference is pinned
+  to itself (`core/pipeline/applied_model.py`), so a feature adds no check of its own.
+  A
   scope-free fitter given a `model` narrows `fits` alone (`global-kmeans`,
   `global-scaler`, `global-tsne`, `global-ward`, `xgboost`, `lightning-action`) and
   refuses an unresolved `model` the same way
