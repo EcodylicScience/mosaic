@@ -12,11 +12,13 @@ A leaf beside :mod:`mosaic.core.entry`, importing that module and
 line, the graph and an external consumer all need to name a scope, and none of
 them should pay for the loader and artifact machinery to do it.
 
-**The camera is part of the entry key, never a parallel narrowing.** One op
-reads a camera and sixteen do not, and nine of those discard a camera narrowing
-by design -- a working directory is keyed without one. The arity an op declares
-counts entries. A ``cameras`` list beside ``entries`` therefore changes what a
-single-entry op covers while the count it is checked against stays at one.
+**The camera is part of the entry key, never a parallel narrowing.** Each op
+declares ``scope_camera``, a :data:`ScopeCameraRule`. The ops that declare
+``"narrows"`` read the camera of a scope. Every other op, and every feature,
+refuses a camera-addressed scope. A recipe step reads one camera through its
+expansion into one step per camera. The arity an op declares counts entries. A
+``cameras`` list beside ``entries`` would therefore change what a single-entry
+op covers while the count it is checked against stays at one.
 :data:`~mosaic.core.entry.CameraEntry` states the rule this follows: the cameras
 of one recording share a ``(group, sequence)``, and the camera belongs in the
 key.
@@ -31,7 +33,7 @@ the camera the triple names.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from typing import ClassVar, Self, TypeIs
+from typing import ClassVar, Literal, Self, TypeIs
 
 from pydantic import ConfigDict, field_validator, model_validator
 
@@ -41,10 +43,22 @@ from mosaic.core.strict_model import StrictModel
 __all__ = [
     "SCOPE_PARAM_KEYS",
     "Scope",
+    "ScopeCameraRule",
     "camera_grain_refusal",
+    "camera_scope_refusal",
     "empty_selector_refusal",
     "scope_in_params_refusal",
 ]
+
+
+type ScopeCameraRule = Literal["narrows", "refuses"]
+"""What one op does with a scope that names cameras.
+
+- ``"narrows"``: the op reads :attr:`Scope.cameras` and covers only the named
+  cameras.
+- ``"refuses"``: the op does not read the camera of a scope and refuses a
+  camera-addressed one.
+"""
 
 
 def _is_camera_grain(
@@ -344,22 +358,14 @@ def empty_selector_refusal(scope: Scope) -> str:
 def camera_grain_refusal(scope: Scope | None) -> str:
     """Why *scope* may not narrow to a camera, or ``""`` where it does not.
 
-    The camera axis is modeled here. One op narrows on it (``export-store``,
-    through :attr:`Scope.cameras`) and one produces per-camera output without
-    narrowing (``extract-frames``). Every other op reduces a camera-addressed
-    entry to its ``(group, sequence)`` pair, so a grain accepted on a wire would
-    be ignored, and the run would not narrow to the camera that the selector
-    named.
+    mosaic-queue's ``RunSpec`` reads this sentence, as does a recipe planned,
+    submitted or run with a camera-addressed scope, because a graph's entries
+    are ``(group, sequence)`` pairs. An op or a feature run states the rule with
+    :func:`camera_scope_refusal`, from what it declares to do with a camera.
 
     The sentence is audience-neutral. A caller reaching it is a command line, a
     queue building an argv, or a control plane constructing a spec in Python,
     and it names the axis instead of a flag.
-
-    A recipe planned, submitted or run with a camera-addressed scope is refused
-    through this sentence as well, because a graph's entries are
-    ``(group, sequence)`` pairs. ``run_op`` with a camera-addressed scope still
-    exports one camera through ``export-store``. This refuses the wire and a
-    recipe's scope, not the capability.
 
     Args:
         scope: The selector a caller sent, or ``None`` where none was given.
@@ -377,4 +383,31 @@ def camera_grain_refusal(scope: Scope | None) -> str:
         f"cannot honor. Name the entry without a camera. Only export-store "
         f"reads the camera axis of a scope. A tracker or infer-* op takes its "
         f"camera as a parameter."
+    )
+
+
+def camera_scope_refusal(
+    name: str, scope: Scope | None, scope_camera: ScopeCameraRule
+) -> str:
+    """Why the step *name* may not take *scope*, or ``""`` where it may.
+
+    Args:
+        name: The op kind or feature name, or what the command line scopes.
+        scope: The selector a caller sent, or ``None`` where none was given.
+        scope_camera: What the step does with a scope that names cameras.
+
+    Returns:
+        The refusal, or ``""`` where the selector names no camera or the step
+        narrows to it.
+    """
+    if scope is None or not scope.addresses_cameras or scope_camera == "narrows":
+        return ""
+    named = sorted(scope.cameras)
+    noun = "camera" if len(named) == 1 else "cameras"
+    listed = ", ".join(named)
+    return (
+        f"This scope narrows to the {noun} {listed}, and {name} does not read "
+        f"the camera of a scope. Name the entry as (group, sequence). A tracker "
+        f"or infer-* op takes the camera in its `camera` param, and a feature "
+        f"reads one camera through the tracks variant that `tracks_run_id` names."
     )

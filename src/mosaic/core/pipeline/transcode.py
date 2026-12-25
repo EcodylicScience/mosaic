@@ -669,6 +669,7 @@ class TranscodeOp(Op[TranscodeParams]):
     # CPU-only ones included, to separate files from byte-identical output.
     version = "0.2"
     scope_takes = "at-least-one"
+    scope_camera = "refuses"
     scope_dependent = False
     Params = TranscodeParams
 

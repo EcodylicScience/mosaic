@@ -25,6 +25,7 @@ from typing import Any
 import pandas as pd
 import pytest
 
+from mosaic.core._scope_names import UnknownScopeNames
 from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline.graph import (
     QUARANTINE_AFTER,
@@ -32,7 +33,6 @@ from mosaic.core.pipeline.graph import (
     FileFailureStore,
     Plan,
     Recipe,
-    RecipeRefused,
     entry_errors_wire,
     execute_step,
     load_request,
@@ -1260,11 +1260,36 @@ def test_a_scope_selecting_no_entry_of_the_dataset_is_refused_at_submit(
 ) -> None:
     recipe = _left_out_recipe("frame-aggregate")
 
-    with pytest.raises(RecipeRefused, match="not in the dataset") as raised:
+    with pytest.raises(UnknownScopeNames, match="not in the dataset"):
         _ = submit_request(tracked, recipe, scope=scope)
+    with pytest.raises(UnknownScopeNames, match="not in the dataset"):
+        _ = run_pipeline(tracked, recipe, scope=scope)
 
-    assert [problem.where for problem in raised.value.plan.problems] == ["scope"]
     assert not (tracked.base_dir / ".mosaic" / "pipelines").exists()
+    assert not (tracked.base_dir / ".mosaic" / "runs").exists()
+
+
+def test_a_scope_selecting_some_entry_is_not_refused_for_a_name_it_lacks(
+    tracked: Dataset,
+) -> None:
+    submitted = submit_request(
+        tracked,
+        _left_out_recipe("frame-aggregate"),
+        scope=Scope(sequences=["seq_a", "later"]),
+    )
+
+    assert submitted.plan.scope == frozenset({("", "seq_a")})
+
+
+def test_a_plan_does_not_check_the_names_of_a_scope(tracked: Dataset) -> None:
+    """A plan can be asked about a group that has yet to be added."""
+    plan = plan_pipeline(
+        tracked,
+        _left_out_recipe("frame-aggregate"),
+        scope=Scope(groups=["later"]),
+    )
+
+    assert plan.problems == ()
 
 
 def test_a_plan_refuses_an_empty_scope_as_a_submission_does(tracked: Dataset) -> None:

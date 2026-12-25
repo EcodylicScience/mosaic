@@ -53,6 +53,7 @@ class SleapOp(Op[SleapParams]):
     # run_sleap cannot drift into naming the same run two ways.
     version = SLEAP_VERSION
     scope_takes = "any"
+    scope_camera = "refuses"
     scope_dependent = False
     per_entry = True
     model_reference = SLEAP_MODEL

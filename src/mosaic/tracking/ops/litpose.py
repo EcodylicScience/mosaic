@@ -49,6 +49,7 @@ class LitposeOp(Op[LitposeParams]):
     # run_litpose cannot drift into naming the same run two ways.
     version = LITPOSE_VERSION
     scope_takes = "any"
+    scope_camera = "refuses"
     scope_dependent = False
     per_entry = True
     model_reference = LITPOSE_MODEL

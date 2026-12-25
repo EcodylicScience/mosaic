@@ -113,18 +113,18 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   hit with no run id (outcome `cached` over no entry) under `overwrite` and refit too.
   `pinned_parents` pins nothing from such an attempt, and `step_input_size` reads it as
   nothing to compute. A step that reads an emptied step through `inputs`, `tracks` or a
-  params reference (`PlannedStep.data_parents`, not `after`) is refused
-  `upstream_empty` (`step_preflight.emptied_parents`), also after its own quarantine
-  narrows the plan, and `step_input_size` gives the same reason. No step runs while one
-  it reads has no run (`refuse_unresolved_parents`, `parent_unrecorded`), since a
-  reference to no run is read as the latest run of its storage. A pinned step serves its
-  run below an emptied one. A request scope over which the plan intends no entry, and
-  that names what the dataset lacks, is a `Problem` at `scope` with the words of
-  `refuse_unknown_names`, unless the
-  recipe holds a conversion step, whose raw files can add entries. An unset scope means every entry, so a step that has intended
-  entries is never run under one (`PlannedStep.has_intended_entries`, checked in
-  `step._run`). `planning_request`, and `plan_pipeline` given a scope, refuse an empty
-  list, as `run_feature` does (`test_pipeline_partial_failure.py`).
+  params reference (`PlannedStep.data_parents`, not `after`) is refused `upstream_empty`
+  (`step_preflight.emptied_parents`), also after its own quarantine narrows the plan,
+  and `step_input_size` gives the same reason. No step runs while one it reads has no
+  run (`refuse_unresolved_parents`, `parent_unrecorded`), since a reference to no run is
+  read as the latest run of its storage. A pinned step serves its run below an emptied
+  one. `submit_request` refuses a request scope that names what the dataset lacks and
+  over which the plan has no entry (`request._refuse_unheld_scope`), unless the recipe
+  holds a conversion step, whose raw files can add entries. A plan does not check names.
+  An unset scope means every entry, so a step that has intended entries is never run
+  under one (`PlannedStep.has_intended_entries`, checked in `step._run`).
+  `planning_request`, and `plan_pipeline` given a scope, refuse an empty list, as
+  `run_feature` does (`test_pipeline_partial_failure.py`).
 - A step's `params` are normalized at parse (`canonical_params`, the RFC 8785 number
   rule), and `save_recipe` writes `canonical_recipe`, so the bytes on disk are what the
   name digests. `load_recipe_for_request` also accepts the digest of the saved document

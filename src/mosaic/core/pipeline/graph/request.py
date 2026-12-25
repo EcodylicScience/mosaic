@@ -27,8 +27,10 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, ClassVar
 
 from mosaic.runlog import new_execution_id, now_iso
+from mosaic.core._scope_names import refuse_unknown_names
 from mosaic.core.scope import Scope, empty_selector_refusal
 
+from ..convert_ops import ConvertLabelsOp, ConvertTracksOp
 from ..definitions.scope import definition_scope
 from ..definitions.store import is_definition_slug, parse_definition_slug
 from ..error_kind import ClassifiedError, ErrorKind
@@ -45,6 +47,7 @@ from .model import (
     CleanupTarget,
     ComputedRun,
     FeatureStepSpec,
+    OpStepSpec,
     Recipe,
     Request,
     refuse_pins_beside_apply,
@@ -467,6 +470,9 @@ def submit_request(
         IdentityDeferred: *tag_revision* names a revision that is not indexed.
         LabelSeriesTamperedError: The revision *tag_revision* names, or a revision
             that a step reads of a scoring, changed after it was indexed.
+        UnknownScopeNames: *scope* names a group or a sequence that the dataset
+            lacks, and the plan is over no entry, in a recipe without a
+            conversion step. Raised before anything is written.
         CleanupNeedsPlan: *cleanup* is given without *expect_plan*.
         CleanupOnManagedDataset: *cleanup* is given and a service manages the
             dataset.
@@ -558,6 +564,7 @@ def submit_request(
                     retire=retired,
                 )
                 plan = replace(plan, cleanup=found_runs)
+        _refuse_unheld_scope(ds, recipe, narrowing, plan)
         found = plan_fingerprint(plan)
         if expect_plan is not None and not plan_matches_fingerprint(plan, expect_plan):
             raise PlanChanged(expected=expect_plan, found=found)
@@ -631,6 +638,34 @@ def submit_request(
                 request_path=save_request(ds.base_dir, request),
                 duplicates=duplicates,
             )
+
+
+def _refuse_unheld_scope(
+    ds: Dataset, recipe: Recipe, scope: Scope | None, plan: Plan
+) -> None:
+    """Refuse a request scope that names what the dataset lacks and selects nothing.
+
+    A plan over no entry hands each step an unset scope, which would cover every
+    entry. The names are checked as the command line and MCP check them
+    (:func:`~mosaic.core._scope_names.refuse_unknown_names`). A submission is
+    checked and a plan is not: a plan may name a group that has yet to be added.
+    A recipe with a conversion step is not checked, since its raw files can add
+    entries, and a ``convert-tracks`` step reports a scope that selects none of
+    its rows.
+
+    Raises:
+        UnknownScopeNames: *scope* names what the dataset lacks, and *plan* is
+            over no entry.
+    """
+    if scope is None or scope.is_unset or plan.scope:
+        return
+    conversions = (ConvertTracksOp.kind, ConvertLabelsOp.kind)
+    if any(
+        isinstance(step, OpStepSpec) and step.kind in conversions
+        for step in recipe.steps
+    ):
+        return
+    refuse_unknown_names(ds, scope)
 
 
 def _planned_definitions(recipe: Recipe, plan: Plan) -> dict[str, str]:

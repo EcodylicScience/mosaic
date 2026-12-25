@@ -15,6 +15,7 @@ from mosaic.core.entry import Entry
 from mosaic.core.manifest import MANAGED_BY_KEY
 from mosaic.core.selections import (
     Selection,
+    SelectionNotFound,
     list_selections,
     read_selection,
     save_selection,
@@ -142,6 +143,26 @@ class TestSave:
         _ = _selection(ds, "save", "firsts", "--from-scope", '{"sequences": ["s1"]}')
 
         assert _entries(ds, "firsts") == [("g1", "s1"), ("g2", "s1")]
+
+    def test_a_scope_that_names_a_camera_saves_nothing(self, ds: Dataset) -> None:
+        """A selection holds entries, each with every camera."""
+        result = CliRunner().invoke(
+            app,
+            [
+                "selection",
+                "save",
+                "one-camera",
+                "--from-scope",
+                '{"entries": [["g1", "s1", "cam0"]]}',
+                "--manifest",
+                str(ds.manifest_path),
+            ],
+        )
+
+        assert result.exit_code == 1
+        assert "a saved selection does not read the camera of a scope" in result.output
+        with pytest.raises(SelectionNotFound):
+            _ = read_selection(ds, "one-camera")
 
     def test_a_scope_file_is_read_as_a_scope(self, ds: Dataset, tmp_path: Path) -> None:
         scope = tmp_path / "scope.json"

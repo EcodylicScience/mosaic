@@ -956,6 +956,7 @@ class TrainPoseOp(Op[PoseTrainParams]):
     # ``names`` and ``radii``, so a label corrected in place trains a new model.
     version = "0.3"
     scope_takes = "none"
+    scope_camera = "refuses"
     scope_dependent = False
     Params = PoseTrainParams
 
@@ -1091,6 +1092,7 @@ class TrainPointsOp(Op[PointTrainParams]):
     domain = "tracking"
     version = "0.3"  # see TrainPoseOp.version
     scope_takes = "none"
+    scope_camera = "refuses"
     scope_dependent = False
     Params = PointTrainParams
 
@@ -1232,6 +1234,7 @@ class TrainLocalizerOp(Op[LocalizerTrainParams]):
     domain = "tracking"
     version = "0.1"
     scope_takes = "none"
+    scope_camera = "refuses"
     scope_dependent = False
     Params = LocalizerTrainParams
 

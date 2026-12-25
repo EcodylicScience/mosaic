@@ -14,19 +14,24 @@ import sys
 
 from mosaic.core.pipeline import ops as ops_module
 from mosaic.core.pipeline.ops import OPS, ScopeRefused, check_scope_takes, run_op
-from mosaic.core.scope import Scope
+from mosaic.core.scope import Scope, ScopeCameraRule, camera_scope_refusal
 from mosaic.tracking import register_ops
 from tests.helpers import names_called_by, resolved_scope
 
 
 class TestNone:
     def test_an_unset_selector_passes(self) -> None:
-        check_scope_takes("train-pose", "none", resolved_scope(Scope()))
+        check_scope_takes(
+            "train-pose", "none", resolved_scope(Scope()), scope_camera="refuses"
+        )
 
     def test_a_set_selector_is_refused(self) -> None:
         with pytest.raises(ScopeRefused) as caught:
             check_scope_takes(
-                "train-pose", "none", resolved_scope(Scope(groups=["A"]), ("A", "one"))
+                "train-pose",
+                "none",
+                resolved_scope(Scope(groups=["A"]), ("A", "one")),
+                scope_camera="refuses",
             )
         message = str(caught.value)
         assert "train-pose" in message
@@ -36,30 +41,46 @@ class TestNone:
         """Read from the selector, which is set here while the entries are not."""
         with pytest.raises(ScopeRefused):
             check_scope_takes(
-                "train-pose", "none", resolved_scope(Scope(groups=["absent"]))
+                "train-pose",
+                "none",
+                resolved_scope(Scope(groups=["absent"])),
+                scope_camera="refuses",
             )
 
 
 class TestAny:
     def test_an_unset_selector_passes(self) -> None:
-        check_scope_takes("trex", "any", resolved_scope(Scope()))
+        check_scope_takes(
+            "trex", "any", resolved_scope(Scope()), scope_camera="refuses"
+        )
 
     def test_a_resolution_of_zero_passes(self) -> None:
         """Naming a group that holds nothing runs nothing, which is not an error."""
-        check_scope_takes("trex", "any", resolved_scope(Scope(groups=["absent"])))
+        check_scope_takes(
+            "trex",
+            "any",
+            resolved_scope(Scope(groups=["absent"])),
+            scope_camera="refuses",
+        )
 
     def test_many_entries_pass(self) -> None:
         check_scope_takes(
             "trex",
             "any",
             resolved_scope(Scope(groups=["A"]), ("A", "one"), ("A", "two")),
+            scope_camera="refuses",
         )
 
 
 class TestAtLeastOne:
     def test_an_unset_selector_is_refused(self) -> None:
         with pytest.raises(ScopeRefused) as caught:
-            check_scope_takes("transcode", "at-least-one", resolved_scope(Scope()))
+            check_scope_takes(
+                "transcode",
+                "at-least-one",
+                resolved_scope(Scope()),
+                scope_camera="refuses",
+            )
         message = str(caught.value)
         assert "transcode" in message
         assert "every video" in message
@@ -78,18 +99,28 @@ class TestAtLeastOne:
             Scope(), ("A", "one"), ("A", "two"), ("B", "one")
         )
         with pytest.raises(ScopeRefused, match="every video"):
-            check_scope_takes("transcode", "at-least-one", covering_everything)
+            check_scope_takes(
+                "transcode", "at-least-one", covering_everything, scope_camera="refuses"
+            )
 
     def test_a_resolution_of_zero_is_refused_and_names_the_selector(self) -> None:
         scope = Scope(groups=["absent"])
         with pytest.raises(ScopeRefused) as caught:
-            check_scope_takes("transcode", "at-least-one", resolved_scope(scope))
+            check_scope_takes(
+                "transcode",
+                "at-least-one",
+                resolved_scope(scope),
+                scope_camera="refuses",
+            )
         assert "absent" in str(caught.value)
 
     def test_one_entry_passes(self) -> None:
         named = Scope(entries=[("A", "one")])
         check_scope_takes(
-            "transcode", "at-least-one", resolved_scope(named, ("A", "one"))
+            "transcode",
+            "at-least-one",
+            resolved_scope(named, ("A", "one")),
+            scope_camera="refuses",
         )
 
 
@@ -97,7 +128,10 @@ class TestExactlyOne:
     def test_one_entry_passes(self) -> None:
         named = Scope(entries=[("A", "one")])
         check_scope_takes(
-            "export-store", "exactly-one", resolved_scope(named, ("A", "one"))
+            "export-store",
+            "exactly-one",
+            resolved_scope(named, ("A", "one")),
+            scope_camera="narrows",
         )
 
     def test_more_than_one_is_refused_and_lists_them(self) -> None:
@@ -106,6 +140,7 @@ class TestExactlyOne:
                 "export-store",
                 "exactly-one",
                 resolved_scope(Scope(groups=["A"]), ("A", "one"), ("A", "two")),
+                scope_camera="narrows",
             )
         message = str(caught.value)
         assert "2" in message
@@ -113,24 +148,42 @@ class TestExactlyOne:
 
     def test_an_unset_selector_is_refused(self) -> None:
         with pytest.raises(ScopeRefused, match="every imgstore"):
-            check_scope_takes("export-store", "exactly-one", resolved_scope(Scope()))
+            check_scope_takes(
+                "export-store",
+                "exactly-one",
+                resolved_scope(Scope()),
+                scope_camera="narrows",
+            )
 
     def test_an_unset_selector_is_refused_even_covering_everything(self) -> None:
         """The companion to ``at-least-one``'s, for the same reason."""
         covering_everything = resolved_scope(Scope(), ("A", "one"), ("B", "one"))
         with pytest.raises(ScopeRefused, match="every imgstore"):
-            check_scope_takes("export-store", "exactly-one", covering_everything)
+            check_scope_takes(
+                "export-store",
+                "exactly-one",
+                covering_everything,
+                scope_camera="narrows",
+            )
 
     def test_the_unscoped_refusal_offers_only_the_single_entry_form(self) -> None:
         """A group selector resolves to several, which the count branch refuses."""
         with pytest.raises(ScopeRefused) as caught:
-            check_scope_takes("export-store", "exactly-one", resolved_scope(Scope()))
+            check_scope_takes(
+                "export-store",
+                "exactly-one",
+                resolved_scope(Scope()),
+                scope_camera="narrows",
+            )
         assert "Scope(groups=" not in str(caught.value)
 
     def test_a_resolution_of_zero_is_refused(self) -> None:
         with pytest.raises(ScopeRefused, match="matches no entry"):
             check_scope_takes(
-                "export-store", "exactly-one", resolved_scope(Scope(groups=["absent"]))
+                "export-store",
+                "exactly-one",
+                resolved_scope(Scope(groups=["absent"])),
+                scope_camera="narrows",
             )
 
 
@@ -141,13 +194,18 @@ class TestEachRefusalSaysItsOwnReason:
         """Read against a selector that resolved to entries, which bites."""
         covering_everything = resolved_scope(Scope(), ("A", "one"), ("B", "one"))
         with pytest.raises(ScopeRefused) as caught:
-            check_scope_takes("transcode", "at-least-one", covering_everything)
+            check_scope_takes(
+                "transcode", "at-least-one", covering_everything, scope_camera="refuses"
+            )
         assert "matches no entry" not in str(caught.value)
 
     def test_the_empty_refusal_does_not_report_an_unscoped_run(self) -> None:
         with pytest.raises(ScopeRefused) as caught:
             check_scope_takes(
-                "transcode", "at-least-one", resolved_scope(Scope(groups=["absent"]))
+                "transcode",
+                "at-least-one",
+                resolved_scope(Scope(groups=["absent"])),
+                scope_camera="refuses",
             )
         message = str(caught.value)
         assert "matches no entry" in message
@@ -157,7 +215,10 @@ class TestEachRefusalSaysItsOwnReason:
         """Naming zero entries read no index, and there are no names to check."""
         with pytest.raises(ScopeRefused) as caught:
             check_scope_takes(
-                "transcode", "at-least-one", resolved_scope(Scope(entries=[]))
+                "transcode",
+                "at-least-one",
+                resolved_scope(Scope(entries=[])),
+                scope_camera="refuses",
             )
         message = str(caught.value)
         assert "empty entry list" in message
@@ -170,6 +231,7 @@ class TestEachRefusalSaysItsOwnReason:
                 "export-store",
                 "exactly-one",
                 resolved_scope(Scope(groups=["A"]), ("A", "one"), ("A", "two")),
+                scope_camera="narrows",
             )
         message = str(caught.value)
         assert "resolves 2" in message
@@ -177,7 +239,12 @@ class TestEachRefusalSaysItsOwnReason:
 
     def test_the_scope_free_refusal_names_no_arity(self) -> None:
         with pytest.raises(ScopeRefused) as caught:
-            check_scope_takes("train-pose", "none", resolved_scope(Scope(groups=["A"])))
+            check_scope_takes(
+                "train-pose",
+                "none",
+                resolved_scope(Scope(groups=["A"])),
+                scope_camera="refuses",
+            )
         message = str(caught.value)
         assert "matches no entry" not in message
         assert "every video" not in message
@@ -216,6 +283,39 @@ class TestRunOpRefusesAScope:
             if "check_scope_takes" in names_called_by(sys.modules[op.__module__], "run")
         }
         assert checking == set()
+
+
+class TestCamera:
+    """A camera-addressed selector is refused unless the op narrows on it."""
+
+    SELECTOR = Scope(entries=[("A", "one", "cam0")])
+
+    def test_an_op_that_refuses_gets_the_shared_sentence(self) -> None:
+        resolved = resolved_scope(self.SELECTOR, ("A", "one"))
+        with pytest.raises(ScopeRefused) as caught:
+            check_scope_takes("preprocess", "any", resolved, scope_camera="refuses")
+        assert str(caught.value) == camera_scope_refusal(
+            "preprocess", self.SELECTOR, "refuses"
+        )
+
+    def test_an_op_that_takes_no_scope_says_so_first(self) -> None:
+        """Naming the entry without its camera would be refused as well."""
+        resolved = resolved_scope(self.SELECTOR, ("A", "one"))
+        with pytest.raises(ScopeRefused, match="takes no entry scope"):
+            check_scope_takes("train-pose", "none", resolved, scope_camera="refuses")
+
+    def test_an_op_that_narrows_takes_it(self) -> None:
+        resolved = resolved_scope(self.SELECTOR, ("A", "one"))
+        check_scope_takes(
+            "export-store", "exactly-one", resolved, scope_camera="narrows"
+        )
+
+    @pytest.mark.parametrize("scope_camera", ["refuses", "narrows"])
+    def test_a_pair_selector_passes(self, scope_camera: ScopeCameraRule) -> None:
+        resolved = resolved_scope(Scope(entries=[("A", "one")]), ("A", "one"))
+        check_scope_takes(
+            "export-store", "exactly-one", resolved, scope_camera=scope_camera
+        )
 
 
 class TestPerEntry:

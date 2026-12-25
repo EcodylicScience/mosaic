@@ -32,6 +32,7 @@ from mosaic.core.scope import (
     SCOPE_PARAM_KEYS,
     Scope,
     camera_grain_refusal,
+    camera_scope_refusal,
 )
 from tests.helpers import count_property_reads
 
@@ -161,6 +162,32 @@ class TestCameraGrainRefusal:
         refusal = camera_grain_refusal(Scope(entries=[("A", "one", "cam0")]))
         assert "--" not in refusal
         assert "command line" not in refusal
+
+
+class TestCameraScopeRefusal:
+    """The sentence of a step that does not narrow to the cameras of a scope."""
+
+    def test_an_absent_selector_is_not_refused(self) -> None:
+        assert camera_scope_refusal("preprocess", None, "refuses") == ""
+
+    def test_a_pair_selector_is_not_refused(self) -> None:
+        scope = Scope(entries=[("A", "one")])
+        assert camera_scope_refusal("preprocess", scope, "refuses") == ""
+
+    def test_a_step_that_narrows_is_not_refused(self) -> None:
+        scope = Scope(entries=[("A", "one", "cam0")])
+        assert camera_scope_refusal("export-store", scope, "narrows") == ""
+
+    def test_it_names_the_step_and_every_camera_in_order(self) -> None:
+        scope = Scope(entries=[("A", "one", "cam1"), ("A", "two", "cam0")])
+
+        refusal = camera_scope_refusal("preprocess", scope, "refuses")
+
+        assert "cam0, cam1" in refusal
+        assert "preprocess does not read the camera of a scope" in refusal
+        assert "(group, sequence)" in refusal
+        assert "`camera` param" in refusal
+        assert "--" not in refusal
 
 
 class TestDuplicates:

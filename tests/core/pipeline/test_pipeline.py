@@ -31,7 +31,8 @@ from mosaic.core.pipeline.input_join import InputJoin
 from mosaic.core.pipeline.run import run_feature
 from mosaic.core.pipeline.run_log import read_runs, run_log_dir
 from mosaic.core.pipeline.types import InputStream
-from mosaic.core.scope import Scope
+from mosaic.core.pipeline.ops import ScopeRefused
+from mosaic.core.scope import Scope, camera_scope_refusal
 from tests.helpers import (
     BinnedRows,
     EchoFeature,
@@ -546,3 +547,34 @@ def test_a_step_that_declares_a_join_runs_the_run_its_declaration_names(
     )
     assert declared.run_id == results["merged"].run_id
     assert declared.cache_hit
+
+
+@pytest.mark.parametrize("verb", ["run", "status", "load"])
+def test_a_cached_step_refuses_a_scope_that_names_a_camera(
+    tmp_path: Path, verb: str
+) -> None:
+    """A complete run of the pair does not answer for one camera of it."""
+    ds = _dataset_with_tracks(tmp_path)
+    camera = Scope(entries=[("g", "s1", "cam0")])
+
+    def speed(scope: Scope) -> Pipeline:
+        pipe = Pipeline()
+        pipe.add(
+            FeatureStep(
+                "speed", SpeedAngvel, {"step_size": 1}, run_kwargs={"scope": scope}
+            )
+        )
+        return pipe
+
+    speed(Scope(entries=[("g", "s1")])).run(ds)
+    pipe = speed(camera)
+
+    with pytest.raises(ScopeRefused) as caught:
+        if verb == "run":
+            pipe.run(ds)
+        elif verb == "status":
+            pipe.status(ds)
+        else:
+            pipe.load(ds)
+
+    assert str(caught.value) == camera_scope_refusal("speed-angvel", camera, "refuses")

@@ -1,8 +1,11 @@
-"""Every op says how much scope it takes and whether coverage names its output.
+"""Every op declares its scope: its arity, its dependence and its cameras.
 
-Both are declared on the class rather than inferred from its params model. The
-four ops that spell a scope four ways -- a required list, a singular field, a
-nullable default, an absence -- gave inference four answers to one question.
+``scope_takes`` says how much scope an op accepts, ``scope_dependent`` whether
+coverage names its output, and ``scope_camera`` whether a camera-addressed scope
+narrows it. They are declared on the class rather than inferred from its params
+model. The four ops that spell a scope four ways -- a required list, a singular
+field, a nullable default, an absence -- gave inference four answers to one
+question.
 """
 
 import inspect
@@ -19,6 +22,7 @@ from mosaic.core.pipeline.graph.compatibility import TRACKS_DECLARATION
 from mosaic.core.pipeline.graph.resolve import declaration_catalog
 from mosaic.core.pipeline.ops import (
     OPS,
+    SCOPE_CAMERA_VALUES,
     SCOPE_TAKES_VALUES,
     IdentityDeferred,
     Op,
@@ -43,6 +47,9 @@ class TestTheVocabulary:
     def test_the_declared_values_are_the_ones_ops_may_use(self) -> None:
         assert SCOPE_TAKES_VALUES == LEGAL_VALUES
 
+    def test_the_declared_camera_values_are_the_ones_ops_may_use(self) -> None:
+        assert SCOPE_CAMERA_VALUES == {"narrows", "refuses"}
+
 
 class TestEveryOpDeclares:
     @pytest.mark.parametrize("kind", sorted(OPS))
@@ -53,6 +60,10 @@ class TestEveryOpDeclares:
     def test_scope_dependent_is_declared(self, kind: str) -> None:
         assert isinstance(OPS[kind].scope_dependent, bool)
 
+    @pytest.mark.parametrize("kind", sorted(OPS))
+    def test_scope_camera_is_declared_and_legal(self, kind: str) -> None:
+        assert OPS[kind].scope_camera in SCOPE_CAMERA_VALUES
+
 
 class TestRegistrationRefuses:
     def test_an_op_without_scope_takes_is_refused(self) -> None:
@@ -61,6 +72,7 @@ class TestRegistrationRefuses:
             category = "convert"
             domain = "tracking"
             scope_dependent = False
+            scope_camera = "refuses"
             Params = Params
 
         with pytest.raises(TypeError, match="scope_takes"):
@@ -72,6 +84,7 @@ class TestRegistrationRefuses:
             category = "convert"
             domain = "tracking"
             scope_takes = "any"
+            scope_camera = "refuses"
             Params = Params
 
         with pytest.raises(TypeError, match="scope_dependent"):
@@ -85,6 +98,7 @@ class TestRegistrationRefuses:
             category = "convert"
             domain = "tracking"
             scope_dependent = False
+            scope_camera = "refuses"
             Params = Params
 
         # Set after the class body. Inside it the declared Literal narrows the
@@ -93,6 +107,33 @@ class TestRegistrationRefuses:
         setattr(Illegal, "scope_takes", "some")
         with pytest.raises(TypeError, match="some"):
             _ = register_op(Illegal)
+
+    def test_an_op_without_scope_camera_is_refused(self) -> None:
+        class Undeclared(Op[Params]):
+            kind = "undeclared-scope-camera"
+            category = "convert"
+            domain = "tracking"
+            scope_takes = "any"
+            scope_dependent = False
+            Params = Params
+
+        with pytest.raises(TypeError, match="scope_camera"):
+            _ = register_op(Undeclared)
+        assert "undeclared-scope-camera" not in OPS
+
+    def test_an_illegal_scope_camera_is_refused(self) -> None:
+        class Illegal(Op[Params]):
+            kind = "illegal-scope-camera"
+            category = "convert"
+            domain = "tracking"
+            scope_takes = "any"
+            scope_dependent = False
+            Params = Params
+
+        setattr(Illegal, "scope_camera", "some")
+        with pytest.raises(TypeError, match="some"):
+            _ = register_op(Illegal)
+        assert "illegal-scope-camera" not in OPS
 
     def test_a_refused_op_does_not_enter_the_registry(self) -> None:
         """A refusal leaves the registry as it was."""
@@ -134,6 +175,11 @@ class TestTheDeclarationsAreWhatWeIntend:
         assert OPS["transcode"].scope_takes == "at-least-one"
         assert OPS["export-store"].scope_takes == "exactly-one"
         assert OPS["export-joined"].scope_takes == "exactly-one"
+
+    def test_the_ops_a_camera_narrows(self) -> None:
+        narrowing = {kind for kind, op in OPS.items() if op.scope_camera == "narrows"}
+        assert narrowing == {"export-store"}
+        assert OPS["extract-frames"].scope_camera == "refuses"
 
     def test_the_ops_the_scope_gates_cover(self) -> None:
         """Pinned so the gates below cannot quietly cover more ops or fewer."""
@@ -454,6 +500,12 @@ class TestPublished:
         assert described["scope_takes"] == "exactly-one"
         assert described["scope_dependent"] is False
 
+    def test_list_ops_and_describe_op_carry_scope_camera(self) -> None:
+        rows = {row["kind"]: row for row in list_ops()}
+        assert rows["export-store"]["scope_camera"] == "narrows"
+        assert rows["extract-frames"]["scope_camera"] == "refuses"
+        assert describe_op("export-store")["scope_camera"] == "narrows"
+
     def test_list_ops_carries_the_model_reference(self) -> None:
         rows = {row["kind"]: row for row in list_ops()}
         assert rows["ultralytics"]["model_reference"] == {
@@ -537,15 +589,18 @@ class TestPublished:
         assert catalog.entries["transcode"].scope_takes == "at-least-one"
         assert catalog.entries["transcode"].scope_dependent is False
         assert catalog.entries["resample-tracks"].scope_dependent is True
+        assert catalog.entries["export-store"].scope_camera == "narrows"
 
     def test_a_feature_declaration_takes_neither(self) -> None:
         """No feature refuses a scope, and one legal value teaches nothing."""
         catalog = declaration_catalog()
         assert catalog.entries["speed-angvel"].scope_takes == ""
+        assert catalog.entries["speed-angvel"].scope_camera == ""
 
     def test_the_tracks_declaration_takes_neither(self) -> None:
         """The dataset's tracks are a producer rather than a step."""
         assert TRACKS_DECLARATION.scope_takes == ""
+        assert TRACKS_DECLARATION.scope_camera == ""
         assert TRACKS_DECLARATION.scope_dependent is False
 
 

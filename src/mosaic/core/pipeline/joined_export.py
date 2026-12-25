@@ -1192,6 +1192,7 @@ class JoinedExportOp(Op[JoinedExportParams]):
     # the same disk, which is what this class exists to serialize.
     resource_class = "heavy"
     scope_takes = "exactly-one"
+    scope_camera = "refuses"
     scope_dependent = False
     Params = JoinedExportParams
 

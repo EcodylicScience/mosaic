@@ -1018,6 +1018,7 @@ class SelectFramesOp(Op[SelectFramesParams]):
     version = "0.1"
     writes_tracks = False
     scope_takes = "any"
+    scope_camera = "refuses"
     scope_dependent = False
     Params = SelectFramesParams
 

@@ -1228,6 +1228,7 @@ class PreprocessOp(Op[PreprocessParams]):
     # several side by side contend for them.
     resource_class = "heavy"
     scope_takes = "at-least-one"
+    scope_camera = "refuses"
     scope_dependent = False
     Params = PreprocessParams
 

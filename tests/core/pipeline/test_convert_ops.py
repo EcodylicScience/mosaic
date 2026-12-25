@@ -63,6 +63,7 @@ from mosaic.core.pipeline.tracks_raw_index import (
 from mosaic.core.recording import OrderFacts
 from mosaic.core.scope import Scope
 from tests.helpers import (
+    trex_groups_dataset,
     rename_over_late,
     md5_of,
     tracks_raw_index_path,
@@ -1873,3 +1874,15 @@ def test_a_conversion_outside_an_attempt_loses_the_table_a_concurrent_sweep_remo
     assert rerun.ok
     assert rerun.current == 3
     assert sorted(read_tracks_index(ds)["sequence"]) == ["a", "b", "c", "d"]
+
+
+def test_a_direct_conversion_refuses_a_scope_that_names_a_camera(
+    tmp_path: Path,
+) -> None:
+    """A conversion writes every camera of an entry, so it takes none alone."""
+    ds = trex_groups_dataset(tmp_path / "ds", {"day1": ["s1"]})
+
+    with pytest.raises(ScopeRefused, match="does not read the camera of a scope"):
+        _ = ds.convert_all_tracks(scope=Scope(entries=[("day1", "s1", "cam0")]))
+
+    assert list(ds.get_root("tracks").rglob("*.parquet")) == []

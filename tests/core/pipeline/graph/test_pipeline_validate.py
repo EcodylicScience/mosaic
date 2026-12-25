@@ -1479,3 +1479,22 @@ def test_series_recording_without_overlap_has_no_overlap_problem(feature: str) -
     document = _series_reader(feature, "recording")
 
     assert [p for p in _problems(document) if p.where == "run.overlap_frames"] == []
+
+
+SEPARATOR_IN_AN_ID: Document = {"steps": [{**SPEED_STEP, "id": "a@b"}]}
+
+
+def test_a_step_id_holding_the_camera_separator_is_a_problem_at_the_id() -> None:
+    problem = _at(SEPARATOR_IN_AN_ID, "id")
+
+    assert _problems(SEPARATOR_IN_AN_ID) == (problem,)
+    assert problem.step == "a@b"
+    assert "'a@b'" in problem.message
+    assert "per camera" in problem.message
+
+
+def test_the_recipe_model_reads_a_step_id_holding_the_camera_separator() -> None:
+    """A saved recipe with such an id still loads for listing and status."""
+    recipe = Recipe.model_validate(SEPARATOR_IN_AN_ID)
+
+    assert [step.id for step in recipe.steps] == ["a@b"]

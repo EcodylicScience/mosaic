@@ -28,6 +28,7 @@ from mosaic.core.pipeline.expected_entries import read_expected_entries
 from mosaic.core.pipeline.index_commit import index_from_root
 from mosaic.core.pipeline.index_csv import index_records
 from mosaic.core.pipeline.job import CancelToken, Cancelled
+from mosaic.core.pipeline.ops import ScopeRefused, run_op
 from mosaic.core.pipeline.markers import InflightMarker
 from mosaic.core.pipeline.rows_file import Append, Finish
 from mosaic.core.pipeline.run import AllEntriesFailed
@@ -238,6 +239,21 @@ def test_extract_frames_list_lifecycle(tmp_path, monkeypatch):
         == run_id
     )
     assert len(read_runs(run_log_dir(ds.base_dir), kind="extract-frames")) == 2
+
+
+def test_extract_frames_refuses_a_scope_that_names_a_camera(tmp_path: Path) -> None:
+    """It writes every camera of an entry, so one camera cannot be asked for."""
+    ds = _rig_dataset(tmp_path / "rig")
+
+    with pytest.raises(ScopeRefused, match="does not read the camera of a scope"):
+        _ = run_op(
+            ds,
+            "extract-frames",
+            ExtractFramesParams(n_frames=3, method="uniform"),
+            scope=Scope(entries=[("", "rig", "left")]),
+        )
+
+    assert read_runs(run_log_dir(ds.base_dir), kind="extract-frames") == []
 
 
 def test_extract_frames_takes_the_params_model_and_no_field_of_it() -> None:

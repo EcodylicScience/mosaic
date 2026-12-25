@@ -28,6 +28,9 @@ from mosaic.core.pipeline.parallelism import (
 from mosaic.user_paths import user_path
 
 if TYPE_CHECKING:
+    from mosaic.core.params import Params
+    from mosaic.core.pipeline.ops import Op
+    from mosaic.core.scope import ScopeCameraRule
     from mosaic.core.pipeline.graph.model import Recipe
     from pathlib import Path
 
@@ -921,11 +924,25 @@ def _tag_choice(selector: Mapping[str, object], label: str) -> TagChoice:
     return TagChoice(where=where)
 
 
+def op_camera_rule(op_cls: type[Op[Params]] | None) -> ScopeCameraRule:
+    """Return what the scope flags do with a camera for the op *op_cls*.
+
+    A kind that names no op (``None``) and an op that takes no scope pass the
+    camera on, so that the run reports each in its own words.
+    """
+    if op_cls is None or op_cls.scope_takes == "none":
+        return "narrows"
+    return op_cls.scope_camera
+
+
 def command_line_scope(
     entries: list[str] | None,
     groups: list[str] | None,
     sequences: list[str] | None,
     scope_json: str | None,
+    *,
+    subject: str,
+    scope_camera: ScopeCameraRule,
 ) -> ScopeChoice:
     """Return the selector that the scope flags name, or fail with a message.
 
@@ -935,7 +952,8 @@ def command_line_scope(
     op against the media index. ``--scope`` names the whole model as JSON, for a
     caller that formats one instead of typing flags. Both sources meet one
     validation, and a bad selector reads the same however it arrived. A
-    selector that addresses cameras is refused after it is built.
+    selector that addresses cameras is refused after it is built, unless
+    *scope_camera* narrows to it.
 
     A saved selection is named by ``--entries @name`` alone or by ``--scope`` as
     ``{"selection": "name"}`` alone, and comes back as a :class:`SelectionName`.
@@ -949,6 +967,8 @@ def command_line_scope(
         groups: The ``--groups`` names.
         sequences: The ``--sequences`` names.
         scope_json: The ``--scope`` value: inline JSON, ``@file.json`` or ``@-``.
+        subject: What the flags scope, named in the refusal of a camera.
+        scope_camera: What *subject* does with a scope that names cameras.
 
     Returns:
         The selector, unset when every flag is absent, or the saved or tag
@@ -957,7 +977,7 @@ def command_line_scope(
     from pydantic import ValidationError
 
     from mosaic.core.narrowing import is_str_mapping
-    from mosaic.core.scope import Scope, camera_grain_refusal
+    from mosaic.core.scope import Scope, camera_scope_refusal
     from mosaic.core.strict_model import terse
 
     try:
@@ -985,7 +1005,7 @@ def command_line_scope(
             )
     except ValidationError as exc:
         fail(f"Invalid scope: {terse(exc)}")
-    if refusal := camera_grain_refusal(scope):
+    if refusal := camera_scope_refusal(subject, scope, scope_camera):
         fail(refusal)
     return scope
 

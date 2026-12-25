@@ -142,6 +142,7 @@ from .resolve import (
     pinned_feature_slug,
     resolve_step_spec,
 )
+from .step_ids import EXPANSION_SEPARATOR
 from .topo import RecipeCycle, descendants_of, topological_order
 from .wire import (
     AttachReport,
@@ -610,8 +611,24 @@ def _examine(
     )
     problems: list[Problem] = []
     for step in ordered:
+        problems.extend(_step_id_problems(step))
         problems.extend(_check_step(step, recipe, walk))
     return _Examined(tuple(problems), walk)
+
+
+def _step_id_problems(step: Step) -> list[Problem]:
+    """A recipe step's id may not hold :data:`~.step_ids.EXPANSION_SEPARATOR`.
+
+    The model admits such an id, so that a request whose saved recipe has one
+    still loads and so that a plan can hold expanded steps.
+    """
+    if EXPANSION_SEPARATOR not in step.id:
+        return []
+    message = (
+        f"step id {step.id!r} holds {EXPANSION_SEPARATOR!r}, which marks a step "
+        "that a plan expands per camera. Name the step without it"
+    )
+    return [Problem(step.id, "id", message)]
 
 
 def _walked(recipe: Recipe, catalog: DeclarationCatalog | None) -> _Walk:

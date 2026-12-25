@@ -131,7 +131,14 @@ def convert_tracks_command(
         parallelizable=ConvertTracksOp.parallelizable,
     )
     ds = load_dataset(manifest)
-    scope_choice = command_line_scope(entries, groups, sequences, None)
+    scope_choice = command_line_scope(
+        entries,
+        groups,
+        sequences,
+        None,
+        subject="convert-tracks",
+        scope_camera="refuses",
+    )
     chosen = resolve_choices(ds, scope_choice, None, as_json=as_json)
     scope = chosen.scope
     params_value = load_json_arg(params)

@@ -87,8 +87,10 @@ one entry for each `--entry` or `--entries`, so repeat the option. An entry that
 lists before its conversion is held. A scanned file that names no sequence lists its
 entries when it is converted, so a recipe with a `convert-tracks` step that has yet to
 convert the file, and a `convert-tracks` run, accept a name it may hold. A plan also
-accepts a group that `--assume-added` (`assume_added`) names. Python calls are not
-checked.
+accepts a group that `--assume-added` (`assume_added`) names. In Python,
+`submit_request` and `run_pipeline` refuse an empty list and, for a recipe without a
+conversion step, groups and sequences that select no entry of the dataset. Other
+Python calls check no names.
 
 A scope key inside `--params` is refused. `--params` names the settings a feature's
 or an op's model validates, and a selector is not one of them.

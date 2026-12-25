@@ -38,7 +38,7 @@ from mosaic.core.pipeline.tracks_identity import tracks_variant_root
 from mosaic.core.pipeline.tracks_index import read_tracks_index, write_tracks_row
 from mosaic.core.pipeline.types.feature import Feature
 from mosaic.core.pipeline.writers import write_parquet_atomic
-from mosaic.core.scope import Scope, camera_grain_refusal
+from mosaic.core.scope import Scope, camera_scope_refusal
 from mosaic.runlog import read_run, run_log_dir
 from mosaic.core.selections import save_selection
 from tests.helpers import (
@@ -902,34 +902,83 @@ def test_a_scope_that_is_not_a_json_object_is_refused_plainly(
     assert "--scope must be a JSON object" in result.output
 
 
+CAMERA_SCOPE = Scope(entries=[("A", "one", "cam0")])
+"""One camera of one entry of the fixture."""
+
+
+def _camera_flags() -> tuple[str, str]:
+    return "--scope", json.dumps({"entries": [["A", "one", "cam0"]]})
+
+
+def _run(dataset: Dataset, *flags: str) -> Result:
+    return runner.invoke(app, ["run", "--manifest", str(dataset.manifest_path), *flags])
+
+
 def test_a_camera_addressed_scope_is_refused_on_the_kind_arm(
     scoped: Dataset,
 ) -> None:
-    result = _regrid(scoped, "--scope", json.dumps({"entries": [["A", "one", "cam0"]]}))
+    result = _regrid(scoped, *_camera_flags())
 
     assert result.exit_code == 1
-    assert camera_grain_refusal(Scope(entries=[("A", "one", "cam0")])) in result.output
+    expected = camera_scope_refusal("resample-tracks", CAMERA_SCOPE, "refuses")
+    assert expected in result.output
 
 
 def test_a_camera_addressed_scope_is_refused_on_the_feature_arm(
     scoped: Dataset,
 ) -> None:
-    """Features are untouched. The refusal is at the command, not in run_feature."""
-    result = runner.invoke(
-        app,
-        [
-            "run",
-            "--manifest",
-            str(scoped.manifest_path),
-            "--feature",
-            "speed-angvel",
-            "--scope",
-            json.dumps({"entries": [["A", "one", "cam0"]]}),
-        ],
+    """A feature run refuses a camera, since its output is keyed without one."""
+    result = _run(scoped, "--feature", "speed-angvel", *_camera_flags())
+
+    assert result.exit_code == 1
+    expected = camera_scope_refusal("speed-angvel", CAMERA_SCOPE, "refuses")
+    assert expected in result.output
+
+
+def test_an_op_that_narrows_takes_a_camera_addressed_scope(scoped: Dataset) -> None:
+    """The flags pass it on, and the op answers for the camera."""
+    result = _run(scoped, "--kind", "export-store", *_camera_flags())
+
+    assert result.exit_code == 1
+    assert "does not read the camera of a scope" not in result.output
+    assert isinstance(result.exception, SystemExit), "a message, not a traceback"
+    assert "camera cam0: no imgstore rows to export" in result.output
+
+
+def test_an_export_with_nothing_to_export_reports_an_envelope(
+    scoped: Dataset,
+) -> None:
+    result = _run(scoped, "--kind", "export-store", "--json", *_camera_flags())
+
+    assert result.exit_code == 1
+    envelope = json.loads(result.stdout)
+    assert envelope["kind"] == "conflict"
+    assert "no imgstore rows to export" in envelope["message"]
+
+
+def test_an_op_that_takes_no_scope_says_so_ahead_of_the_camera(
+    scoped: Dataset,
+) -> None:
+    result = _run(
+        scoped,
+        "--kind",
+        "train-pose",
+        "--params",
+        '{"data": "data.yaml"}',
+        *_camera_flags(),
     )
 
     assert result.exit_code == 1
-    assert camera_grain_refusal(Scope(entries=[("A", "one", "cam0")])) in result.output
+    assert "takes no entry scope" in result.output
+    assert "does not read the camera of a scope" not in result.output
+
+
+def test_an_unknown_kind_is_reported_ahead_of_the_camera(scoped: Dataset) -> None:
+    result = _run(scoped, "--kind", "no-such-op", *_camera_flags())
+
+    assert result.exit_code == 1
+    assert "no-such-op" in result.output
+    assert "does not read the camera of a scope" not in result.output
 
 
 # --- how a refusal reads ---------------------------------------------------------

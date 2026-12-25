@@ -1173,6 +1173,7 @@ class ScorePredictionsOp(Op[ScorePredictionsParams]):
     version = "0.1"
     writes_tracks = False
     scope_takes = "none"
+    scope_camera = "refuses"
     scope_dependent = False
     Params = ScorePredictionsParams
 

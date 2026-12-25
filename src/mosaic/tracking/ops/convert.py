@@ -254,6 +254,7 @@ class ConvertPointsOp(Op[ConvertPointsParams]):
     # see TrainPoseOp.version.
     version = "0.3"
     scope_takes = "none"
+    scope_camera = "refuses"
     scope_dependent = False
     Params = ConvertPointsParams
 

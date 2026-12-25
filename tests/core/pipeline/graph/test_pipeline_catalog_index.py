@@ -26,7 +26,7 @@ from mosaic.core.pipeline.graph import (
     step_type_detail,
     step_type_lane,
 )
-from mosaic.core.pipeline.ops import OPS
+from mosaic.core.pipeline.ops import OPS, ScopeTakes
 from mosaic.tracking import register_ops
 
 
@@ -95,6 +95,28 @@ def test_a_described_step_type_round_trips_through_json() -> None:
     assert "step_size" in json.dumps(entry.params_schema)
     assert entry.requires is not None
     assert entry.provides is not None
+
+
+def test_the_declaration_carries_scope_camera() -> None:
+    entry = describe_step_type("export-store")
+    served = CatalogEntry.model_validate(entry.model_dump())
+
+    assert served == entry
+    assert served.declaration.scope_camera == "narrows"
+
+
+def test_a_subclass_rebuilds_with_the_scope_takes_name_alone() -> None:
+    """A consumer subclassing ``CatalogEntry`` resolves ``ScopeTakes`` and no more."""
+
+    class Served(CatalogEntry):
+        pass
+
+    _ = Served.model_rebuild(_types_namespace={"ScopeTakes": ScopeTakes})
+    entry = describe_step_type("export-store")
+
+    served = Served.model_validate(entry.model_dump())
+
+    assert served.declaration.scope_camera == "narrows"
 
 
 @pytest.mark.parametrize(

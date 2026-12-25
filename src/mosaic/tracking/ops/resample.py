@@ -191,6 +191,7 @@ class ResampleTracksOp(Op[ResampleTracksParams]):
     version = "0.4"
     writes_tracks = True
     scope_takes = "any"
+    scope_camera = "refuses"
     scope_dependent = True
     compares_written_tables = True
     parallelizable = True

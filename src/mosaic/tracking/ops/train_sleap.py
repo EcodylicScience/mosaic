@@ -1256,6 +1256,7 @@ class TrainSleapOp(Op[TrainSleapParams]):
     domain = "tracking"
     version = TRAIN_SLEAP_VERSION
     scope_takes = "none"
+    scope_camera = "refuses"
     scope_dependent = False
     Params = TrainSleapParams
     resource_class: ClassVar[str] = "gpu"

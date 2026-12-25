@@ -154,3 +154,13 @@ def test_a_group_already_in_the_plan_is_reported_and_left_out(
 
     assert result.exit_code == 0, result.output
     assert "already in this plan's scope" in result.stderr
+
+
+def test_a_plan_over_an_assumed_group_alone_exits_zero(
+    dataset: Dataset, recipe: str
+) -> None:
+    result = runner.invoke(
+        app, _plan(dataset, recipe, "--group", "later", "--assume-added", "later")
+    )
+
+    assert result.exit_code == 0, result.output

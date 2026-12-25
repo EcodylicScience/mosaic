@@ -1413,6 +1413,7 @@ class InferPoseOp(Op[PoseInferParams]):
     # under 0.4, and an upstream retune can no longer re-mean an identifier.
     version = "0.5"
     scope_takes = "any"
+    scope_camera = "refuses"
     scope_dependent = False
     per_entry = True
     model_reference = _POSE_MODEL
@@ -1546,6 +1547,7 @@ class InferPointsOp(Op[PointInferParams]):
     # without `iou`.
     version = "0.5"
     scope_takes = "any"
+    scope_camera = "refuses"
     scope_dependent = False
     per_entry = True
     model_reference = _POINTS_MODEL
@@ -1663,6 +1665,7 @@ class InferLocalizerOp(Op[LocalizerInferParams]):
     # 0.4 for the reason `infer-points` gives above: `id` changed.
     version = "0.4"
     scope_takes = "any"
+    scope_camera = "refuses"
     scope_dependent = False
     per_entry = True
     model_reference = _LOCALIZER_MODEL

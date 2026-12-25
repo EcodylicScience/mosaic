@@ -369,6 +369,7 @@ class _Probe(Op[_ProbeParams]):
     domain = "tracking"
     scope_takes = "none"
     scope_dependent = False
+    scope_camera = "refuses"
     Params = _ProbeParams
     seen: ClassVar[list[ParallelSettings]] = []
 

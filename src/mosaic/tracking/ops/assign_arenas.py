@@ -214,6 +214,7 @@ class AssignArenasOp(Op[AssignArenasParams]):
     version = "0.1"
     writes_tracks = True
     scope_takes = "any"
+    scope_camera = "refuses"
     scope_dependent = True
     compares_written_tables = True
     Params = AssignArenasParams

@@ -962,6 +962,7 @@ class PrepareTrainingDataOp(Op[PrepareTrainingDataParams]):
     # too.
     version = "0.4"
     scope_takes = "none"
+    scope_camera = "refuses"
     scope_dependent = False
     Params = PrepareTrainingDataParams
 

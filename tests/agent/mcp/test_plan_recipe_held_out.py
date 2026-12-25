@@ -158,3 +158,13 @@ def test_roles_set_after_the_server_started_are_seen(tmp_path: Path) -> None:
     assert [(problem.step, problem.where) for problem in plan.problems] == [
         ("templates", "scope")
     ]
+
+
+def test_a_plan_over_an_assumed_group_alone_is_answered(
+    backend: LocalBackend, dataset: Dataset
+) -> None:
+    plan = _plan(
+        backend, dataset, entries={"groups": ["later"]}, assume_added=["later"]
+    )
+
+    assert plan.problems == ()

@@ -147,7 +147,14 @@ def save_command(
         entries = _entries_from_file(entries_file)
     else:
         choice = (
-            command_line_scope(None, None, None, from_scope)
+            command_line_scope(
+                None,
+                None,
+                None,
+                from_scope,
+                subject="a saved selection",
+                scope_camera="refuses",
+            )
             if from_scope is not None
             else entries_scope(entry, group, tags=tag)
         )

@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Final, cast
 import pandas as pd
 
 from mosaic.core.filter_bounds import TimeWindow, check_one_filter_per_boundary
-from mosaic.core.scope import Scope
+from mosaic.core.scope import Scope, camera_scope_refusal
 
 from .dataset_lock import shared_dataset_lock
 from .definitions.scope import definition_scope
@@ -29,6 +29,7 @@ from .storage_names import derive_storage_name
 from .parquet_reader import ParquetFooterMemo
 from .inventory.scan import entry_universe, narrow_target, run_coverage
 from .input_join import InputJoin
+from .ops import ScopeRefused
 from .index import (
     DriftReads,
     drifted_entries,
@@ -161,7 +162,7 @@ cache hit and the call never happens.
 """
 
 
-def _step_scope(kwargs: Mapping[str, object]) -> Scope:
+def _step_scope(kwargs: Mapping[str, object], feature_name: str) -> Scope:
     """The selector *kwargs* names, as a :class:`~mosaic.core.scope.Scope`.
 
     An absent ``scope`` key and an explicit ``None`` are both the unset
@@ -171,6 +172,8 @@ def _step_scope(kwargs: Mapping[str, object]) -> Scope:
     Raises:
         TypeError: *kwargs* names a retired scope keyword, or its ``scope`` is
             neither a :class:`~mosaic.core.scope.Scope` nor ``None``.
+        ScopeRefused: the scope names a camera. A cached step is served without
+            ``run_feature``, which refuses it for the run of *feature_name*.
     """
     retired = [key for key in RETIRED_SCOPE_KWARGS if key in kwargs]
     if retired:
@@ -183,6 +186,8 @@ def _step_scope(kwargs: Mapping[str, object]) -> Scope:
     if value is None:
         return Scope()
     if isinstance(value, Scope):
+        if refusal := camera_scope_refusal(feature_name, value, "refuses"):
+            raise ScopeRefused(refusal)
         return value
     raise TypeError(
         f"a step's 'scope' run_kwarg must be a Scope or None, not "
@@ -433,7 +438,7 @@ class Pipeline:
                 # Target scope for this step: the intended sequence universe
                 # narrowed by the step's selector. Used both for the completeness
                 # check and (for scope_dependent features) the run_id hash.
-                selector = _step_scope(kwargs)
+                selector = _step_scope(kwargs, feature.name)
                 target = narrow_target(
                     track_universe_for(_as_run_id(kwargs.get("tracks_run_id"))),
                     selector,

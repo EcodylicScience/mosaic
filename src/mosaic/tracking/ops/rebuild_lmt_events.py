@@ -493,6 +493,7 @@ class RebuildLmtEventsOp(Op[RebuildLmtEventsParams]):
     domain = "tracking"
     version = REBUILD_OP_VERSION
     scope_takes = "any"
+    scope_camera = "refuses"
     scope_dependent = True
     writes_tracks = False
     parallelizable = False

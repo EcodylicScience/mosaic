@@ -29,6 +29,7 @@ from mosaic.core.media.facts_columns import media_row_uuid, row_mapping
 from mosaic.core.media.imgstore_io import is_imgstore
 from mosaic.core.media.video_io import FFmpegVideoWriter, open_frame_reader
 from mosaic.core.pipeline.entry_claim import EXPORT_CLAIMS_DIRECTORY
+from mosaic.core.pipeline.error_kind import ClassifiedError
 from mosaic.core.pipeline.markers import InflightMarker
 from mosaic.core.pipeline.media_index import write_media_index_rows
 from mosaic.core.pipeline.ops import OpIdentity, ScopeRefused, run_op
@@ -94,6 +95,12 @@ pytest.importorskip("imgstore")
 _LOSSLESS = 0
 
 ATTEMPT = execution_id(62)
+
+
+def _kind(error: BaseException) -> str:
+    """The kind that the command line reports for *error*."""
+    assert isinstance(error, ClassifiedError)
+    return error.error_kind
 
 
 def _store_dataset(
@@ -409,8 +416,11 @@ def test_a_camera_the_entry_does_not_have_is_named_as_such(
         tmp_path, make_media_dataset, make_imgstore, cameras=["CAMA", "CAMB"]
     )
 
-    with pytest.raises(TranscodeError, match="no imgstore is recorded under camera"):
+    with pytest.raises(
+        TranscodeError, match="no imgstore is recorded under camera"
+    ) as caught:
         _export(ds, group, sequence, camera="CAMZ")
+    assert _kind(caught.value) == "not_found"
 
 
 def test_an_entrys_stores_are_listed_by_camera_without_a_refusal(
@@ -606,8 +616,9 @@ def test_a_plan_refuses_an_entry_with_no_store(
     row = _originals(ds).iloc[0]
     scope = ds.resolve_scope(Scope(entries=[(str(row["group"]), str(row["sequence"]))]))
 
-    with pytest.raises(TranscodeError, match="no imgstore rows"):
+    with pytest.raises(TranscodeError, match="no imgstore rows") as caught:
         _ = StoreExportOp().plan_identity(ds, StoreExportParams(), scope)
+    assert _kind(caught.value) == "conflict"
     del requires_ffmpeg
 
 
@@ -623,8 +634,9 @@ def test_a_plan_refuses_a_store_without_a_video_uuid(
     write_media_index_rows(ds.get_root("media_raw") / "index.csv", originals)
     scope = ds.resolve_scope(Scope(entries=[(group, sequence)]))
 
-    with pytest.raises(TranscodeError, match="does not record a video_uuid"):
+    with pytest.raises(TranscodeError, match="does not record a video_uuid") as caught:
         _ = StoreExportOp().plan_identity(ds, StoreExportParams(), scope)
+    assert _kind(caught.value) == "conflict"
 
 
 def test_the_run_identity_carries_the_recipe_verbatim() -> None:
@@ -683,8 +695,9 @@ def test_a_plain_video_is_refused_rather_than_exported(
     ds.index_media([source.parent])
     row = _originals(ds).iloc[0]
 
-    with pytest.raises(TranscodeError, match="no imgstore rows"):
+    with pytest.raises(TranscodeError, match="no imgstore rows") as caught:
         _export(ds, str(row["group"]), str(row["sequence"]))
+    assert _kind(caught.value) == "conflict"
     del requires_ffmpeg
 
 

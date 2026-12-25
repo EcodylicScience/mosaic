@@ -28,6 +28,7 @@ from mosaic.cli._io import (
     RunSequencesOption,
     command_line_params,
     command_line_scope,
+    op_camera_rule,
     emit_json,
     fail,
     fail_classified,
@@ -137,6 +138,7 @@ def prerequisites_command(
     # Imported in the body, so --help and the other verbs stay import-light.
     from pydantic import ValidationError
 
+    from mosaic.core.pipeline.graph.resolve import op_class_for_kind
     from mosaic.core.pipeline.ops import (
         ScopeRefused,
         check_scope_takes,
@@ -148,13 +150,20 @@ def prerequisites_command(
 
     ds = load_dataset(manifest, read_only=True)
     params_dict = command_line_params(params)
-    scope_choice = command_line_scope(entries, groups, sequences, scope_json)
-    scope = resolve_choices(ds, scope_choice, None, as_json=as_json).scope
     register_ops()
+    scope_choice = command_line_scope(
+        entries,
+        groups,
+        sequences,
+        scope_json,
+        subject=kind,
+        scope_camera=op_camera_rule(op_class_for_kind(kind)),
+    )
+    scope = resolve_choices(ds, scope_choice, None, as_json=as_json).scope
     try:
         op = registered_op(kind)
         resolved = resolve_op_scope(ds, op, scope)
-        check_scope_takes(kind, op.scope_takes, resolved)
+        check_scope_takes(kind, op.scope_takes, resolved, scope_camera=op.scope_camera)
         with stdout_to_stderr():
             plan = plan_prerequisites(
                 ds, kind, params_dict, entries=resolved.op_entries

@@ -836,10 +836,11 @@ def _op_declaration(kind: str, op_cls: type[Op[Params]]) -> Declaration:
         emits="individual",
         category=str(getattr(op_cls, "category", "")),
         resource_class=op_resource_class(kind),
-        # ``register_op`` refuses by name a class that declares neither of
-        # these. Every member of ``OPS`` therefore defines both.
+        # ``register_op`` refuses by name a class that omits any of these.
+        # Every member of ``OPS`` therefore defines all three.
         scope_takes=op_cls.scope_takes,
         scope_dependent=op_cls.scope_dependent,
+        scope_camera=op_cls.scope_camera,
     )
 
 

@@ -391,6 +391,11 @@ if TYPE_CHECKING:
         recipe_reference as recipe_reference,
         resolve_saved_recipe as resolve_saved_recipe,
     )
+    from .step_ids import (
+        EXPANSION_SEPARATOR as EXPANSION_SEPARATOR,
+        expanded_step_id as expanded_step_id,
+        split_step_id as split_step_id,
+    )
     from .storage import storage_name_of as storage_name_of
     from .store import (
         DUPLICATE_STEP_SAMPLE as DUPLICATE_STEP_SAMPLE,
@@ -743,6 +748,9 @@ _MODULE_OF: Final[dict[str, str]] = {
     "save_request": ".store",
     "submission_lock": ".store",
     "requests_matching": ".store",
+    "EXPANSION_SEPARATOR": ".step_ids",
+    "expanded_step_id": ".step_ids",
+    "split_step_id": ".step_ids",
     "Edge": ".topo",
     "RecipeCycle": ".topo",
     "ancestors_of": ".topo",
@@ -870,6 +878,7 @@ __all__ = [
     "DRIVER_LEASE_UNREFRESHED_LIMIT_SECONDS",
     "DUPLICATE_STEP_SAMPLE",
     "EXCLUDED_KINDS",
+    "EXPANSION_SEPARATOR",
     "FAILED_ENTRY_SAMPLE",
     "GPU_INFER_LANE",
     "GPU_LANES",
@@ -1114,6 +1123,7 @@ __all__ = [
     "entry_errors_wire",
     "execute_step",
     "expand_repeats",
+    "expanded_step_id",
     "feature_class_for_slug",
     "find_saved_recipe",
     "fitting_steps",
@@ -1210,6 +1220,7 @@ __all__ = [
     "score_heldout",
     "search_catalog",
     "snapshot_liveness",
+    "split_step_id",
     "start_detached_driver",
     "step_argv",
     "step_facts",

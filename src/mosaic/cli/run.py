@@ -50,6 +50,7 @@ from mosaic.cli._io import (
     WorkersOption,
     command_line_params,
     command_line_scope,
+    op_camera_rule,
     parallel_settings,
     emit_json,
     exit_refused,
@@ -328,6 +329,7 @@ def run_command(
     from mosaic.core._scope_names import names_checked_after_conversion
     from mosaic.core.pipeline._utils import new_execution_id
     from mosaic.core.pipeline.error_kind import ClassifiedError
+    from mosaic.core.pipeline.graph.resolve import op_class_for_kind
     from mosaic.core.pipeline.ops import ScopeRefused
     from mosaic.core.pipeline.job import (
         CancelToken,
@@ -353,7 +355,21 @@ def run_command(
     params_dict = command_line_params(params)
     # The --feature arm and the --kind arm read one selector. A tag selection is
     # lowered against the revision that the feature run then reads.
-    scope_choice = command_line_scope(entries, groups, sequences, scope_json)
+    # An op declares what it does with a camera. A feature and a step refuse one.
+    subject, scope_camera = "--graph-request", "refuses"
+    if feature is not None:
+        subject = feature
+    elif kind is not None:
+        subject = kind
+        scope_camera = op_camera_rule(op_class_for_kind(kind))
+    scope_choice = command_line_scope(
+        entries,
+        groups,
+        sequences,
+        scope_json,
+        subject=subject,
+        scope_camera=scope_camera,
+    )
     # A run writes the dataset, so its waits for other batches and for the files
     # it reads may change the dataset's directories.
     with directory_changes_allowed(ds.base_dir):

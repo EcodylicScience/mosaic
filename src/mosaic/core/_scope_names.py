@@ -17,7 +17,9 @@ names again once the files are read (:func:`names_not_found`). The command that
 runs the conversion as an op asks the op for that check
 (:func:`names_checked_after_conversion`). A pipeline step does not ask.
 
-Python callers of :class:`~mosaic.core.scope.Scope` are not checked.
+Of the Python calls, ``submit_request``, and so ``run_pipeline``, checks a
+:class:`~mosaic.core.scope.Scope` this way when the recipe holds no conversion
+step and the scope selects no entry. No other call checks its names.
 """
 
 from __future__ import annotations

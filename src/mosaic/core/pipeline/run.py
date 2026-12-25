@@ -36,7 +36,7 @@ from mosaic.version import installed_version
 from mosaic.core.filter_bounds import TimeWindow, check_one_filter_per_boundary
 from mosaic.core.helpers import UNLABELED, make_entry_key
 from mosaic.core.params import Params
-from mosaic.core.scope import Scope, empty_selector_refusal
+from mosaic.core.scope import Scope, camera_scope_refusal, empty_selector_refusal
 from mosaic.core.stored_paths import stored_form
 
 from ._utils import (
@@ -232,7 +232,7 @@ from .tracks_index import (
     unknown_camera_message,
 )
 from .types.data_config import META_COLS
-from .ops import IdentityDeferred
+from .ops import IdentityDeferred, ScopeRefused
 from .types.feature import (
     BindsRunRoot,
     ReadsSeriesContext,
@@ -3488,9 +3488,8 @@ def run_feature(
             covers every entry the inputs resolve. ``Scope(entries=[...])`` names an
             arbitrary subset, unambiguous where sequence names repeat across groups.
             ``Scope(groups=[...], sequences=[...])`` narrows by name, combining as a
-            cross product. A camera-addressed selector narrows to the
-            ``(group, sequence)`` pairs it names, since a feature output is keyed
-            without a camera.
+            cross product. A camera-addressed selector is refused, since a
+            feature's output is keyed by ``(group, sequence)``.
         tracks_run_id: Which tracks *variant* the ``"tracks"`` input resolves to.
             ``None``, the default, lets each entry resolve to whichever variant it has
             -- which is every dataset except one holding two genuinely different recipes
@@ -3638,10 +3637,15 @@ def run_feature(
         Carries ``feature`` and ``run_id`` (the content id), plus ``execution_id``,
         ``cache_hit``, ``failed_entries`` and ``entries_written`` (excluded from
         serialization, so they never perturb a downstream feature's ``run_id``).
+
+    Raises:
+        ScopeRefused: *scope* names a camera. Raised before the attempt opens.
     """
     from mosaic.core.pipeline.definitions.loader import narrow_to_apply
     from mosaic.core.pipeline.definitions.scope import definition_scope
 
+    if refusal := camera_scope_refusal(feature.name, scope, "refuses"):
+        raise ScopeRefused(refusal)
     # An instance built by calling its class holds the fit flags its class
     # declares, and one given a model applies it and fits nothing.
     narrow_to_apply(feature)

@@ -200,7 +200,7 @@ from .manifest import (
     validate_root_inside,
     write_manifest,
 )
-from .scope import Scope
+from .scope import Scope, camera_scope_refusal
 from .typed_attribute import TypedAttributeType, TypedAttributeValue
 from .pipeline._utils import (
     ResolvedScope,
@@ -13975,6 +13975,7 @@ class Dataset:
                 sequences of it that the scope selects. None converts every entry,
                 and a scope that selects no entry of the raw sources raises
                 :class:`~mosaic.core.pipeline.ops.ScopeRefused`, a ``ValueError``.
+                A camera-addressed scope raises it too.
             progress: Called as ``progress(done, total)`` with the raw rows handled so
                 far.
             cancel_check: Called before each raw row or merged sequence. It stops the
@@ -14006,6 +14007,10 @@ class Dataset:
                 variant of each promoted correction to the sorted entries that
                 correction covers.
         """
+        from mosaic.core.pipeline.ops import ScopeRefused
+
+        if refusal := camera_scope_refusal("convert-tracks", scope, "refuses"):
+            raise ScopeRefused(refusal)
         raw_idx = self.get_root("tracks_raw") / "index.csv"
         if not raw_idx.exists():
             raise FileNotFoundError(
@@ -16411,7 +16416,9 @@ class Dataset:
                 ``Scope(entries=[...])`` names an arbitrary subset, unambiguous
                 where sequence names repeat across groups.
                 ``Scope(groups=[...], sequences=[...])`` narrows by name,
-                combining as a cross product.
+                combining as a cross product. A camera-addressed selector is
+                refused with
+                :class:`~mosaic.core.pipeline.ops.ScopeRefused`.
             tracks_run_id: Which tracks variant the ``"tracks"`` input
                 resolves to. ``None`` lets each entry resolve to whichever
                 variant it has; name one when a sequence carries two recipes and

@@ -1011,6 +1011,7 @@ class PrepareEmbeddingDataOp(Op[PrepareEmbeddingDataParams]):
     domain = "tracking"
     version = PREPARE_EMBEDDING_VERSION
     scope_takes = "none"
+    scope_camera = "refuses"
     scope_dependent = False
     Params = PrepareEmbeddingDataParams
 

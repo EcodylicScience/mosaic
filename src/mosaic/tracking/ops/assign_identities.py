@@ -740,6 +740,7 @@ class AssignIdentitiesOp(Op[AssignIdentitiesParams]):
     version = ASSIGN_IDENTITIES_VERSION
     writes_tracks = True
     scope_takes = "any"
+    scope_camera = "refuses"
     scope_dependent = False
     compares_written_tables = True
     Params = AssignIdentitiesParams

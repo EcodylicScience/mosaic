@@ -43,7 +43,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Final
+from typing import TYPE_CHECKING, Annotated, ClassVar, Final
 
 import pandas as pd
 from mosaic_media import (
@@ -72,6 +72,7 @@ from mosaic.core.media.store_division import StoreWindow
 from mosaic.core.media.store_rate import store_rate_mismatch
 from mosaic.core.pipeline._utils import ResolvedScope, hash_params, staging_path
 from mosaic.core.pipeline.entry_claim import EntryHold, held_export
+from mosaic.core.pipeline.error_kind import ClassifiedError, ErrorKind
 from mosaic.core.pipeline.ops import Op, OpIdentity, register_op
 from mosaic.core.pipeline.store_encode import encode_store
 from mosaic.core.pipeline.transcode import (
@@ -332,6 +333,18 @@ def entry_stores(
     return stores
 
 
+class ExportRefused(ClassifiedError, TranscodeError):
+    """An export that the entry's rows of the media index do not allow."""
+
+    error_kind: ClassVar[ErrorKind] = "conflict"
+
+
+class CameraNotRecorded(ExportRefused):
+    """A named camera under which the entry records no imgstore."""
+
+    error_kind: ClassVar[ErrorKind] = "not_found"
+
+
 def _stores_for(ds: "Dataset", scope: ResolvedScope) -> list[EntryStore]:
     """The imgstore recordings one export would read, in index order.
 
@@ -348,7 +361,8 @@ def _stores_for(ds: "Dataset", scope: ResolvedScope) -> list[EntryStore]:
             str(row_mapping(store.row).get("camera", ""))
             for store in entry_stores(ds, group, sequence)
         }
-        raise TranscodeError(_nothing_to_export(group, sequence, cameras, held))
+        refused = CameraNotRecorded if cameras and held else ExportRefused
+        raise refused(_nothing_to_export(group, sequence, cameras, held))
     return stores
 
 
@@ -414,7 +428,7 @@ def _store_uuids(ds: "Dataset", scope: ResolvedScope) -> list[str]:
     stores = _stores_for(ds, scope)
     unnamed = unnamed_stores(stores)
     if unnamed:
-        raise TranscodeError(
+        raise ExportRefused(
             f"{group}/{sequence}: the media index does not record a video_uuid "
             f"for {unnamed[0]}; run 'mosaic reprobe-media --apply' before exporting"
         )
@@ -441,6 +455,7 @@ class StoreExportOp(Op[StoreExportParams]):
     # nothing here touches a GPU: the writer runs a CPU AV1 encode.
     resource_class = "heavy"
     scope_takes = "exactly-one"
+    scope_camera = "narrows"
     scope_dependent = False
     Params = StoreExportParams
 

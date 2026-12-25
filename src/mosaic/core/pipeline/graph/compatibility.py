@@ -37,6 +37,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal, cast
 
 from mosaic.core.json_value import JsonValue
+from mosaic.core.scope import ScopeCameraRule
 from mosaic.core.spaces import TrackSpace
 
 from ..column_contract import Provides, Requirement
@@ -267,6 +268,13 @@ class Declaration:
 
     ``False`` for a step that is not an op. The feature-side twin lives on the
     feature class and is read from there.
+    """
+    scope_camera: ScopeCameraRule | Literal[""] = ""
+    """What an op does with a camera-addressed scope, or ``""`` for a step that
+    is not an op.
+
+    A feature declaration keeps the empty default, as it does for
+    ``scope_takes``.
     """
     requires: tuple[Requirement, ...] | None = None
     """The columns a feature reads from its merged input, ``None`` when undeclared."""

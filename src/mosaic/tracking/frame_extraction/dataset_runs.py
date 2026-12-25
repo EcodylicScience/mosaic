@@ -1591,6 +1591,7 @@ class ExtractFramesOp(Op[ExtractFramesParams]):
     domain = "tracking"
     version = "0.1"
     scope_takes = "any"
+    scope_camera = "refuses"
     scope_dependent = False
     per_entry = True
     Params = ExtractFramesParams

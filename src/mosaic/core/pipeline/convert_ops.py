@@ -186,6 +186,7 @@ class ConvertTracksOp(Op[ConvertTracksParams]):
     version = "0.1"
     writes_tracks = True
     scope_takes = "any"
+    scope_camera = "refuses"
     scope_dependent = False
     entries_from_sources = True
     parallelizable = True
@@ -351,6 +352,7 @@ class ConvertLabelsOp(Op[ConvertLabelsParams]):
     writes_tracks = False
     writes_labels = True
     scope_takes = "none"
+    scope_camera = "refuses"
     scope_dependent = False
     Params = ConvertLabelsParams
 

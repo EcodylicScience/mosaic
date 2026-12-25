@@ -46,6 +46,7 @@ from mosaic.core.pipeline.error_kind import ClassifiedError, ErrorKind
 from mosaic.core.pipeline.job import Cancelled, CancelToken, JobContext, job_context
 from mosaic.core.pipeline.parallelism import ParallelSettings, effective_parallel
 from mosaic.core.params import Params
+from mosaic.core.scope import ScopeCameraRule, camera_scope_refusal
 from mosaic.core.pipeline.subprocess_util import ProcessCancelled
 from mosaic.core.pipeline.visibility import directory_changes_allowed
 
@@ -141,6 +142,12 @@ the harmful one: a value the checker rejects and the registry accepts.
 """
 
 
+SCOPE_CAMERA_VALUES: Final[frozenset[str]] = frozenset(
+    get_args(ScopeCameraRule.__value__)
+)
+"""The legal values, read off :data:`~mosaic.core.scope.ScopeCameraRule`."""
+
+
 @dataclass(frozen=True, slots=True)
 class ModelReference:
     """Which params field names the trained model an op runs, and what fills it.
@@ -180,7 +187,10 @@ FROM_TRAINING: Final[FromTraining] = "auto"
 
 
 class ScopeRefused(ClassifiedError, ValueError):
-    """A scope an op's declaration does not accept, or a recipe scope that names a camera.
+    """A scope that an op or a feature run does not accept.
+
+    An op refuses what its ``scope_takes`` or ``scope_camera`` declaration does
+    not admit. A feature run and a recipe scope refuse a camera.
 
     A ``ValueError`` because that is what the command line already renders as a
     message. ``mosaic run`` and the three ``mosaic pipeline`` verbs catch it by
@@ -232,9 +242,13 @@ table falls back to a general phrasing rather than to silence.
 
 
 def check_scope_takes(
-    kind: str, scope_takes: ScopeTakes, resolved: "ResolvedScope"
+    kind: str,
+    scope_takes: ScopeTakes,
+    resolved: "ResolvedScope",
+    *,
+    scope_camera: ScopeCameraRule,
 ) -> None:
-    """Raise unless *resolved* is a scope an op declaring *scope_takes* accepts.
+    """Raise unless *resolved* is a scope that an op's declarations accept.
 
     **The only place an op's scope refusal is raised.** An op implements no scope
     validation and writes no scope message. ``intended_scope`` and ``Dataset``
@@ -252,9 +266,11 @@ def check_scope_takes(
         kind: The op's registered kind, named in every message.
         scope_takes: The op's declaration. See :data:`ScopeTakes`.
         resolved: What the caller's scope resolved to.
+        scope_camera: What the op does with a scope that names cameras. See
+            :data:`~mosaic.core.scope.ScopeCameraRule`.
 
     Raises:
-        ScopeRefused: The scope is one this declaration does not accept.
+        ScopeRefused: The scope is one these declarations do not accept.
     """
     selector = resolved.selector
     count = len(resolved.entries)
@@ -268,6 +284,10 @@ def check_scope_takes(
             )
             raise ScopeRefused(message)
         return
+
+    # After "none", whose op refuses the entry without its camera as well.
+    if refusal := camera_scope_refusal(kind, selector, scope_camera):
+        raise ScopeRefused(refusal)
 
     if scope_takes == "any":
         return
@@ -352,6 +372,12 @@ class Op(Generic[P]):
     default and an absence. One shared validator reads this and raises every
     refusal, and an op implements no scope checking of its own. A wrong value
     here either refuses a run the op can do or admits one it cannot.
+    """
+
+    scope_camera: ClassVar[ScopeCameraRule]
+    """What this op does with a scope that names cameras.
+
+    See :data:`~mosaic.core.scope.ScopeCameraRule`.
     """
 
     scope_dependent: ClassVar[bool]
@@ -576,8 +602,10 @@ def register_op(cls: type[Op[Any]]) -> type[Op[Any]]:
 
     Raises:
         ValueError: *cls* defines no non-empty ``kind``.
-        TypeError: *cls* omits ``scope_takes`` or ``scope_dependent``, or
-            declares a ``scope_takes`` outside :data:`SCOPE_TAKES_VALUES`.
+        TypeError: *cls* omits ``scope_takes``, ``scope_dependent`` or
+            ``scope_camera``, declares a ``scope_takes`` outside
+            :data:`SCOPE_TAKES_VALUES`, or declares a ``scope_camera`` outside
+            :data:`SCOPE_CAMERA_VALUES`.
     """
     if not getattr(cls, "kind", None):
         raise ValueError(f"{cls.__name__} must define a non-empty 'kind'")
@@ -593,6 +621,18 @@ def register_op(cls: type[Op[Any]]) -> type[Op[Any]]:
         raise TypeError(
             f"{cls.__name__}.scope_takes is {cls.scope_takes!r}, which is not "
             f"one of {sorted(SCOPE_TAKES_VALUES)}."
+        )
+    if not hasattr(cls, "scope_camera"):
+        raise TypeError(
+            f"{cls.__name__} declares no 'scope_camera'. Every op states what a "
+            f"camera-addressed scope does, and a missing declaration cannot be "
+            f"guessed from the params model. "
+            f"See mosaic.core.scope.ScopeCameraRule."
+        )
+    if cls.scope_camera not in SCOPE_CAMERA_VALUES:
+        raise TypeError(
+            f"{cls.__name__}.scope_camera is {cls.scope_camera!r}, which is not "
+            f"one of {sorted(SCOPE_CAMERA_VALUES)}."
         )
     OPS[cls.kind] = cls
     return cls
@@ -718,7 +758,8 @@ def run_op(
         progress_callback: Where per-entry progress is reported.
         cancel_token: How a caller asks the run to stop.
         scope: What to cover. Resolved through :func:`resolve_op_scope`, checked
-            against the op's ``scope_takes`` declaration, and handed to the op.
+            against the op's ``scope_takes`` and ``scope_camera``
+            declarations, and handed to the op.
         overwrite: Whether the op recomputes what is already there. Every op
             reads it from here. Two attempts differing only in it produce the
             same run identifier.
@@ -740,7 +781,7 @@ def run_op(
         ValueError: *republish* and *overwrite* were both asked for.
         RepublishUnsupported: *republish* was asked of an op without a
             republish path.
-        ScopeRefused: *scope* is one the op's declaration does not accept.
+        ScopeRefused: *scope* is one the op's declarations do not accept.
         FileNotFoundError: *scope* names groups or sequences, the op does not
             take its entries from its own raw sources
             (:attr:`Op.entries_from_sources`), and the originals index does not
@@ -765,7 +806,9 @@ def run_op(
     # keeps a run-log may change directories to end such a wait.
     with directory_changes_allowed(ds.base_dir) if track else nullcontext():
         resolved = resolve_op_scope(ds, op_cls, scope)
-        check_scope_takes(kind, op.scope_takes, resolved)
+        check_scope_takes(
+            kind, op.scope_takes, resolved, scope_camera=op_cls.scope_camera
+        )
         target = f"{kind}-republish" if republish else op.target(p, resolved)
     with job_context(
         ds,
@@ -807,6 +850,7 @@ def _published_declarations(op_cls: type[Op[Params]]) -> dict[str, object]:
     return {
         "scope_takes": op_cls.scope_takes,
         "scope_dependent": op_cls.scope_dependent,
+        "scope_camera": op_cls.scope_camera,
         "model_reference": None
         if declared is None
         else {
@@ -822,7 +866,7 @@ def list_ops(
 ) -> list[dict[str, object]]:
     """Enumerate registered ops as one dict each.
 
-    Each row contains ``kind``, ``domain``, ``category``, ``version``, the two
+    Each row contains ``kind``, ``domain``, ``category``, ``version``, the three
     scope declarations and ``model_reference``. A client reads how much scope
     an op takes, and which trained model it runs, without running it and
     without reading either out of the params model. The core ops are

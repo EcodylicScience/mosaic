@@ -281,6 +281,7 @@ class TrainLitposeOp(Op[TrainLitposeParams]):
     domain = "tracking"
     version = TRAIN_LITPOSE_VERSION
     scope_takes = "none"
+    scope_camera = "refuses"
     scope_dependent = False
     Params = TrainLitposeParams
     resource_class: ClassVar[str] = "gpu"

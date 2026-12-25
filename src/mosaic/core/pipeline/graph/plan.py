@@ -62,7 +62,6 @@ from mosaic.core.filter_bounds import TimeWindow
 from mosaic.core.json_object import JSON_OBJECT
 from mosaic.core.label_converter import TracksPlacementRefused
 from mosaic.core.media.facts_columns import AnalysisDerivativeMissingError
-from mosaic.core._scope_names import UnknownScopeNames, refuse_unknown_names
 from mosaic.core.pipeline.entry_cameras import route_cameras_read
 from mosaic.core.scope import Scope, empty_selector_refusal
 from mosaic.core.wording import and_listed
@@ -1310,15 +1309,14 @@ def plan_pipeline(
             nor of the ``"behavior"`` series.
         LabelSeriesTamperedError: A step reads a revision of the tag table or of a
             scoring whose bytes changed after it was indexed.
-        ScopeRefused: *scope* holds an empty list, which selects nothing.
-        ScopeRefused: An op step's scope is one that op's declaration does not
-            accept. Raised on the first such step rather than collected,
-            because it takes the dataset to enumerate the selector against and
-            so cannot be answered alongside the recipe problems above. Also
-            *scope*, or the *request*'s scope, when it names a camera, raised
-            before any step is resolved whatever *refuse* says. An applied-fit
-            refusal, and with *refuse* set a mixed-schema refusal, can come
-            first.
+        ScopeRefused: *scope* holds an empty list, which selects nothing. Or an
+            op step's scope is one that op's declaration does not accept, raised
+            on the first such step rather than collected, because it takes the
+            dataset to enumerate the selector against and so cannot be answered
+            alongside the recipe problems above. Or *scope*, or the *request*'s
+            scope, names a camera, raised before any step is resolved whatever
+            *refuse* says. An applied-fit refusal, and with *refuse* set a
+            mixed-schema refusal, can come first.
     """
     unread = sorted(
         pair
@@ -1636,11 +1634,6 @@ def plan_pipeline(
             findings.problems.append(Problem(step_id, "inputs", str(refusal)))
         reached = reach_findings(recipe, steps, skip=exempt)
         problems = list(findings.problems)
-        unselected = _unselected_scope_problem(
-            ds, recipe, narrowing, frozenset(intended.entries)
-        )
-        if unselected is not None:
-            problems.append(unselected)
         problems.extend(_pinned_input_problems(recipe, pins))
         problems.extend(reached.problems)
         problems.extend(
@@ -2383,36 +2376,6 @@ def _step_target(
 ) -> frozenset[Entry]:
     """The entries of *target* that *step_id*'s scope selects, all without one."""
     return narrow_to_step_scope(target, step_scopes.get(step_id))
-
-
-def _unselected_scope_problem(
-    ds: Dataset,
-    recipe: Recipe,
-    scope: Scope | None,
-    intended: frozenset[Entry],
-) -> Problem | None:
-    """The problem of a request scope that selects no entry of the dataset.
-
-    The check is the one that the command line and MCP make of the names a
-    caller wrote (:func:`~mosaic.core._scope_names.refuse_unknown_names`). It
-    is asked only of a scope over which the plan intends no entry, so a scope
-    that selects some is not refused for a name the dataset lacks. A recipe
-    with a conversion step is not asked: its raw files can add entries, and a
-    ``convert-tracks`` step reports a scope that selects none of its rows.
-    """
-    if scope is None or scope.is_unset or intended:
-        return None
-    conversions = (ConvertTracksOp.kind, ConvertLabelsOp.kind)
-    if any(
-        isinstance(step, OpStepSpec) and step.kind in conversions
-        for step in recipe.steps
-    ):
-        return None
-    try:
-        refuse_unknown_names(ds, scope)
-    except UnknownScopeNames as unknown:
-        return Problem("", "scope", str(unknown))
-    return None
 
 
 def _step_scope_problems(
@@ -3419,7 +3382,9 @@ def _resolve_op_step(
     # will run under, and the message comes from the same checker the runner
     # uses. A plan and a run refuse the same scope in the same words.
     scope = resolve_op_scope(ds, op_cls, spec.entries)
-    check_scope_takes(step.kind, op_cls.scope_takes, scope)
+    check_scope_takes(
+        step.kind, op_cls.scope_takes, scope, scope_camera=op_cls.scope_camera
+    )
     try:
         identity = op_cls().plan_identity(ds, params, scope)
     except IdentityDeferred as exc:

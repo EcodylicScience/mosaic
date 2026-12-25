@@ -280,6 +280,7 @@ class ExportSleapOp(Op[ExportSleapParams]):
     domain = "tracking"
     version = EXPORT_SLEAP_VERSION
     scope_takes = "none"
+    scope_camera = "refuses"
     scope_dependent = False
     Params = ExportSleapParams
     # The SLEAP environment exists only on the gpu images.

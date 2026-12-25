@@ -73,6 +73,7 @@ class RetireRecipesOp(Op[RetireRecipesParams]):
     category = "cleanup"
     version = "0.1"
     scope_takes = "none"
+    scope_camera = "refuses"
     scope_dependent = False
     Params = RetireRecipesParams
 

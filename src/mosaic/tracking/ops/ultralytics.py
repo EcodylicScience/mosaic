@@ -44,6 +44,7 @@ class UltralyticsOp(Op[UltralyticsParams]):
     resource_class: ClassVar[str] = "gpu"
     version = ULTRALYTICS_VERSION
     scope_takes = "any"
+    scope_camera = "refuses"
     scope_dependent = False
     per_entry = True
     model_reference = ULTRALYTICS_MODEL
