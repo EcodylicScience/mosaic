@@ -54,6 +54,8 @@ What lives where:
   ``multi_label_v1`` bouts and scored ranges, and their index rows, and holds the
   label converters that the conversion tests register. It also writes raw predictions
   tables and scans them as a labels source.
+- ``cameras`` contains calibrated cameras with invented intrinsics, one that looks
+  at a point and a ring of them.
 - ``cgroup_cpus`` -- fake cgroup v2 and v1 trees that limit CPU time, a host with a given
   processor count and affinity, and a pod limited to a quota of CPUs.
 - ``clocks`` -- a clock that reads one second every time, for a module's ``datetime``.
@@ -370,6 +372,11 @@ from tests.helpers.catalogs import (
     RESULT_READING_FEATURES,
     catalog_without_contract,
     registered_features,
+)
+from tests.helpers.cameras import (
+    RATIONAL_DISTORTION,
+    camera_looking_at,
+    ring_of_cameras,
 )
 from tests.helpers.cgroup_cpus import (
     PERIOD as CGROUP_PERIOD,
@@ -2026,6 +2033,9 @@ __all__ = [
     "entry_error_lines",
     "entry_error_reasons",
     "NoonClock",
+    "RATIONAL_DISTORTION",
+    "camera_looking_at",
+    "ring_of_cameras",
     "CGROUP_PERIOD",
     "limit_cpus_to_quota",
     "show_processors",
