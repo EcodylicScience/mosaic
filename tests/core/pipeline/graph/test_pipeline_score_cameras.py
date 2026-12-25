@@ -488,6 +488,25 @@ def test_the_caution_names_no_camera_whose_evaluation_covers_nothing(
     ]
 
 
+def test_a_name_whose_evaluations_cover_nothing_is_unscored(
+    study: Dataset, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recipe = with_fixed_camera(CLASSIFIED, "classify", "a")
+    _alter_plans(monkeypatch, after=_altering("test__classify_a", emptied=True))
+
+    result = _score(
+        study,
+        tmp_path / "out",
+        recipe,
+        {"clf": ["classify"], "fixed": ["classify_a"]},
+        step_scopes={"labeled_a": TRAIN},
+    )
+
+    assert _unscored(result) == [
+        ("fixed", None, "no evaluation of it covers a held-out entry")
+    ]
+
+
 def test_a_camera_whose_evaluation_does_not_finish_has_no_item(
     study: Dataset, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -508,6 +527,9 @@ def test_a_camera_whose_evaluation_does_not_finish_has_no_item(
     assert _items(result, "clf") == [("a", ["classify@a"])]
     assert [found for found in result.warnings if "did not finish" in found] == [
         "test__classify@b did not finish (partial); no score"
+    ]
+    assert _unscored(result) == [
+        ("clf", "b", "test__classify@b did not finish (partial)")
     ]
 
 
@@ -623,6 +645,15 @@ def test_a_camera_whose_step_fails_does_not_keep_its_earlier_score(
     assert _items(first, "clf") == BOTH_CAMERAS
     assert _items(again, "clf") == [("a", ["classify@a"])]
     assert f"test__classify@b did not finish ({why}); no score" in again.warnings
+    assert first.unscored == []
+    assert _unscored(again) == [
+        ("clf", "b", f"test__classify@b did not finish ({why})")
+    ]
+
+
+def _unscored(result: ScoreResult) -> list[tuple[str, str | None, str]]:
+    """The model, the camera and the reason of each model left without a score."""
+    return [(each.name, each.camera, each.reason) for each in result.unscored]
 
 
 def _change_test_tracks(

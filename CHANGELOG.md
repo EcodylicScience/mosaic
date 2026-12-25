@@ -57,6 +57,8 @@ moves. Some run ids move, as named below.
   submission when a tracker of the recipe will track an entry that an earlier request
   converted. It used to be refused after the tracker had run. With `allow_partial`, a
   recipe whose tracker gave the converted entry no table could finish before.
+- Added: the report of `mosaic pipeline score` lists under `unscored` each model name and
+  camera that got no score, with the reason. The list is empty when all were scored.
 - Changed: `mosaic pipeline score` covers the entries that have tracks and the held-out
   ones, and tracks no other video of the study.
 - Fixed: a tracker or `infer-*` step of a recipe passed over a video that the media index

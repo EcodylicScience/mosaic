@@ -113,6 +113,7 @@ __all__ = [
     "ScoreProtocol",
     "ScoreRefused",
     "ScoreResult",
+    "UnscoredModel",
     "md5_of_file",
     "pooled_group_scores",
     "run_group_scores",
@@ -352,6 +353,18 @@ class ModelScore(StrictModel):
     per_class_sd: dict[str, float | None]
 
 
+class UnscoredModel(StrictModel):
+    """A name of the answers for one camera that no evaluation gave a score.
+
+    ``name`` and ``camera`` are those a :class:`ModelScore` would have. ``reason``
+    names each of its evaluations that did not finish, with its status.
+    """
+
+    name: str
+    camera: str | None = Field(default=None, exclude_if=is_none)
+    reason: str
+
+
 class ScoreResult(StrictModel):
     """What :func:`score_heldout` found.
 
@@ -373,6 +386,8 @@ class ScoreResult(StrictModel):
         models: The scores, in the order of the answers: one item per name and
             camera. Within a name the steps without a camera come first, then the
             entries of one camera, then the cameras in sorted order.
+        unscored: The names and cameras without a score, in the same order. Empty
+            when each was scored, and when nothing was run.
         table: The scores as text, as written to ``test_scores.txt``.
         files: The report files written.
         unknown_camera: The entries whose tracks were made before per-camera
@@ -389,6 +404,7 @@ class ScoreResult(StrictModel):
     plan_fingerprint: str
     request_id: str = ""
     models: list[ModelScore] = []
+    unscored: list[UnscoredModel] = []
     table: str = ""
     files: list[str] = []
     unknown_camera: tuple[UnknownCameraWire, ...] = ()
@@ -1032,6 +1048,35 @@ def _models(
     return models
 
 
+def _unscored(
+    answers: ScoreAnswers,
+    evaluations: Sequence[_Evaluation],
+    members: Mapping[tuple[str, str | None], MemberScore],
+    unfinished: Mapping[str, str],
+) -> list[UnscoredModel]:
+    """One item per name and camera of *answers* with no score among *members*.
+
+    *unfinished* holds, by evaluation step, why each that gave no score gave none.
+    """
+    found: list[UnscoredModel] = []
+    for name, steps in answers.models.items():
+        of_name = [each for each in evaluations if each.answer in steps]
+        cameras = {each.camera for each in of_name}
+        for camera in sorted(cameras, key=lambda each: (each is not None, each or "")):
+            if any((step, camera) in members for step in steps):
+                continue
+            reason = "; ".join(
+                unfinished[each.planned.step_id]
+                for each in of_name
+                if each.camera == camera
+            )
+            found.append(UnscoredModel(name=name, camera=camera, reason=reason))
+        if not of_name:
+            reason = "no evaluation of it covers a held-out entry"
+            found.append(UnscoredModel(name=name, reason=reason))
+    return found
+
+
 def _heading(model: ModelScore) -> str:
     """What heads the blocks of *model* in the table: its name and its camera."""
     if model.camera is None:
@@ -1390,7 +1435,7 @@ def score_heldout(
         expect_plan=expect_plan,
     ).request
     failures: dict[str, Exception] = {}
-    unscored: dict[str, str] = {}
+    stopped: dict[str, str] = {}
     try:
         _ = run_pipeline(
             ds,
@@ -1410,8 +1455,8 @@ def score_heldout(
         driven = request_recipe(scoring, submitted)
         for step in failures:
             below = blocked_by(driven, submitted, step)
-            unscored |= dict.fromkeys(below, "below a failed step")
-        unscored |= dict.fromkeys(failures, "failed")
+            stopped |= dict.fromkeys(below, "below a failed step")
+        stopped |= dict.fromkeys(failures, "failed")
 
     # 6. the scores
     final, _ = _plan(ds, scoring, all_scopes, scope)
@@ -1425,20 +1470,24 @@ def score_heldout(
             }
         )
     members: dict[tuple[str, str | None], MemberScore] = {}
-    for evaluation in _evaluations(final, scored):
+    finals = _evaluations(final, scored)
+    unfinished_evaluations: dict[str, str] = {}
+    for evaluation in finals:
         planned = evaluation.planned
         # A run that an unscored step finished earlier may be of an answer that has
         # changed since.
         report = (
             _read_report(ds, planned.storage_name, planned.run_id)
-            if planned.step_id not in unscored
+            if planned.step_id not in stopped
             and planned.run_id
             and planned.has_complete_run
             else None
         )
         if report is None:
-            status = unscored.get(planned.step_id, planned.status)
-            warnings.append(f"{planned.step_id} did not finish ({status}); no score")
+            status = stopped.get(planned.step_id, planned.status)
+            why = f"{planned.step_id} did not finish ({status})"
+            unfinished_evaluations[planned.step_id] = why
+            warnings.append(f"{why}; no score")
             continue
         members[evaluation.answer, evaluation.camera] = _member(
             evaluation.answer_step,
@@ -1458,6 +1507,7 @@ def score_heldout(
         update={
             "request_id": submitted.request_id,
             "models": models,
+            "unscored": _unscored(answers, finals, members, unfinished_evaluations),
             "table": table,
             "warnings": warnings,
             "files": [str(ds.base_dir / SCORES_JSON), str(ds.base_dir / SCORES_TXT)],

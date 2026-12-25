@@ -812,7 +812,11 @@ def test_a_camera_whose_evaluation_is_lost_is_a_warning_of_the_command(
     result = _score(ds, tmp_path, *asked, recipe=recipe, models=models)
 
     assert result.exit_code == 0, result.stderr
-    assert [item["camera"] for item in json.loads(result.stdout)["models"]] == ["a"]
+    report = json.loads(result.stdout)
+    assert [item["camera"] for item in report["models"]] == ["a"]
+    [unscored] = report["unscored"]
+    assert (unscored["name"], unscored["camera"]) == ("final", "b")
+    assert unscored["reason"].startswith("test__clf_a@b did not finish (")
     assert "warning: test__clf_a@b did not finish" in result.stderr
 
 

@@ -1768,7 +1768,8 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
 - A `sealed` group is scored once, by the user, and its labels stay outside the dataset.
   Data added after your fits is scored with `mosaic pipeline score --manifest <manifest>
   --recipe <recipe> --heldout <file> --answers <answers.json> --out <dir>`, which works
-  on a copy of the dataset and exits 1 with `RUN IDS CHANGED` when adding the data would
+  on a copy of the dataset, lists the models it could not score under `unscored` in its
+  `--json` report, and exits 1 with `RUN IDS CHANGED` when adding the data would
   fit a step of your recipe again. Propose it, and run it only when the user asks. Give
   `--step-scope` as you ran the recipe, the raw format's source options (`--src-format`,
   `--multi-sequences-per-file`, `--group-from`, `--patterns`, `--labels-path`) and the
