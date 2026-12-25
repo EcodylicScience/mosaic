@@ -16,7 +16,7 @@ from mosaic.core.pipeline.definitions.store import (
     DefinitionModelMissing,
     DefinitionModelRefused,
 )
-from mosaic.core.pipeline.graph import Recipe, plan_pipeline
+from mosaic.core.pipeline.graph import Recipe, check_recipe, plan_pipeline
 from mosaic.core.pipeline.graph.resolve import build_feature
 from mosaic.core.pipeline.index import feature_run_root
 from mosaic.core.pipeline.resolve import resolve_references
@@ -364,6 +364,119 @@ def _recipe(*steps: tuple[str, Mapping[str, object]]) -> Recipe:
             ],
         }
     )
+
+
+@pytest.mark.parametrize(
+    ("fit", "named"),
+    [
+        ({"model": {"step": "fit"}}, 'Name the step that fits: {"step": "fit"}'),
+        ({"model": {"run_id": FIT}}, f"Name the run that fitted it: run {FIT}"),
+    ],
+    ids=["a_fit_step", "a_fit_step_with_a_literal_model"],
+)
+def test_a_recipe_that_names_an_apply_step_is_refused(
+    fit: Mapping[str, object], named: str
+) -> None:
+    steps: list[tuple[str, Mapping[str, object]]] = [
+        ("fit", {}),
+        ("applied", fit),
+        ("again", {"model": {"step": "applied"}}),
+    ]
+
+    problems = [p for p in check_recipe(_recipe(*steps)) if p.step == "again"]
+
+    assert [p.where for p in problems] == ["params.model"]
+    assert "step 'applied', which applies a model" in problems[0].message
+    assert named in problems[0].message
+
+
+def test_a_recipe_apply_of_an_apply_of_an_apply_names_no_step() -> None:
+    recipe = _recipe(
+        ("fit", {}),
+        ("first", {"model": {"step": "fit"}}),
+        ("second", {"model": {"step": "first"}}),
+        ("third", {"model": {"step": "second"}}),
+    )
+
+    problems = [p for p in check_recipe(recipe) if p.step == "third"]
+
+    assert "Name the step that fits" not in problems[0].message
+    assert "applies one too" in problems[0].message
+
+
+def test_a_recipe_that_names_an_apply_of_a_model_folder_is_refused() -> None:
+    recipe = Recipe.model_validate(
+        {
+            "schema_version": 1,
+            "name": "folder",
+            "steps": [
+                {
+                    "id": step_id,
+                    "type": "feature",
+                    "feature": "feral",
+                    "inputs": ["tracks"],
+                    "params": params,
+                }
+                for step_id, params in (
+                    ("imported", {"model_dir": "models/external"}),
+                    ("again", {"model": {"step": "imported"}}),
+                )
+            ],
+        }
+    )
+
+    problems = [p for p in check_recipe(recipe) if p.step == "again"]
+
+    assert any("Pass the same model_dir" in p.message for p in problems)
+
+
+def test_a_recipe_that_warm_starts_from_an_apply_step_is_refused() -> None:
+    fit: dict[str, object] = {
+        "default_class": 0,
+        "labels": {"kind": "behavior"},
+        "templates": {"feature": "extract-labeled-templates", "run_id": FIT},
+    }
+    recipe = Recipe.model_validate(
+        {
+            "schema_version": 1,
+            "name": "warm",
+            "steps": [
+                {
+                    "id": "pairs",
+                    "type": "feature",
+                    "feature": "pair-position",
+                    "inputs": ["tracks"],
+                },
+                *(
+                    {
+                        "id": step_id,
+                        "type": "feature",
+                        "feature": "sequence-classifier",
+                        "inputs": [{"step": "pairs"}],
+                        "params": params,
+                    }
+                    for step_id, params in (
+                        ("fit", fit),
+                        ("applied", {"default_class": 0, "model": {"step": "fit"}}),
+                        ("warm", {**fit, "init_from": {"step": "applied"}}),
+                    )
+                ),
+            ],
+        }
+    )
+
+    problems = [p for p in check_recipe(recipe) if p.step == "warm"]
+
+    assert any(
+        p.where == "params.init_from" and '{"step": "fit"}' in p.message
+        for p in problems
+    )
+
+
+def test_a_recipe_that_names_the_fit_step_is_accepted() -> None:
+    recipe = _recipe(("fit", {}), ("applied", {"model": {"step": "fit"}}))
+
+    assert not check_recipe(recipe)
 
 
 @pytest.mark.parametrize("reference", ["named", "unpinned"])

@@ -58,7 +58,7 @@ from __future__ import annotations
 import json
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, ClassVar, Final
+from typing import TYPE_CHECKING, ClassVar, Final, cast
 
 from pydantic import TypeAdapter, ValidationError
 
@@ -67,6 +67,7 @@ from mosaic.core.json_value import JsonValue
 from mosaic.core.narrowing import is_object_list, is_str_mapping
 
 from .._utils import ResolvedScope, hash_params
+from ..applied_model import MODEL_FOLDER_FIELD, model_folder_text
 from ..column_contract import (
     PAIR_RULE_FIELD,
     NamedColumns,
@@ -113,6 +114,7 @@ from .compatibility import (
     Declaration,
     EntityLevel,
     ProducerDecl,
+    applies_fitted_model,
     can_connect,
     can_join,
     join_verdicts,
@@ -816,6 +818,7 @@ def _check_step(step: Step, recipe: Recipe, walk: _Walk) -> list[Problem]:
     problems.extend(_artifact_feature_problems(step, name, built, walk))
     if isinstance(step, FeatureStepSpec):
         problems.extend(_definition_model_problems(step, name, built, spec, recipe))
+        problems.extend(_applied_model_problems(step, name, declared, built, recipe))
         # An edge refusal or an empty input already says why these inputs
         # cannot feed this step. The columns they lack would restate it.
         checked = edge is None and not empty_inputs
@@ -1433,6 +1436,71 @@ def _definition_model_problems(
             other_version_text(definition, subject, fit_digest, digest),
         )
     ]
+
+
+def _applied_model_problems(
+    step: FeatureStepSpec,
+    name: str,
+    declared: Declaration,
+    built: Params,
+    recipe: Recipe,
+) -> list[Problem]:
+    """A built-in's model reference must name a step that fits, not one that applies.
+
+    A step given a model applies it and saves none. The problem names what the
+    applying step reads: the step that fits, the run it wrote literally or its
+    model folder. A literal run id is a plan's question, which reads the run.
+    """
+    found: list[Problem] = []
+    for field_name, reference in params_step_refs(step.params).items():
+        value: object = getattr(built, field_name, None)
+        if not isinstance(value, ArtifactSpec) or value.pinned_feature() != name:
+            continue
+        named = recipe.step(reference.step)
+        if (
+            not isinstance(named, FeatureStepSpec)
+            or named.feature != name
+            or not applies_fitted_model(declared, named.params)
+        ):
+            continue
+        subject = (
+            f"{name}'s {field_name!r} names step {reference.step!r}, which applies "
+            "a model and holds none"
+        )
+        advice = _fitting_advice(field_name, name, declared, named, recipe)
+        found.append(Problem(step.id, f"params.{field_name}", f"{subject}. {advice}"))
+    return found
+
+
+def _fitting_advice(
+    field_name: str,
+    name: str,
+    declared: Declaration,
+    applying: FeatureStepSpec,
+    recipe: Recipe,
+) -> str:
+    """What to name in place of the step *applying*, as far as the recipe says."""
+    folder = applying.params.get(MODEL_FOLDER_FIELD)
+    if folder is not None and field_name == MODEL_FIELD:
+        return model_folder_text(folder)
+    reference = params_step_refs(applying.params).get(MODEL_FIELD)
+    if reference is not None:
+        source = recipe.step(reference.step)
+        if isinstance(source, FeatureStepSpec) and applies_fitted_model(
+            declared, source.params
+        ):
+            return (
+                f"The step it reads, {reference.step!r}, applies one too. Name a "
+                "step that fits"
+            )
+        return f"Name the step that fits: {json.dumps({'step': reference.step})}"
+    literal = applying.params.get(MODEL_FIELD)
+    if isinstance(literal, Mapping):
+        run = cast("Mapping[str, object]", literal)
+        if run.get("run_id") is not None:
+            storage = run.get("feature") or name
+            return f"Name the run that fitted it: run {run['run_id']} of {storage}"
+    return "Name a step that fits"
 
 
 def _artifact_feature_problems(
