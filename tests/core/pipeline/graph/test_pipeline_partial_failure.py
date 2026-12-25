@@ -32,7 +32,9 @@ from mosaic.core.pipeline.graph import (
     CoverageShortfall,
     FileFailureStore,
     Plan,
+    ProbeSubset,
     Recipe,
+    RequestStatusWire,
     entry_errors_wire,
     execute_step,
     load_request,
@@ -45,6 +47,7 @@ from mosaic.core.pipeline.graph import step as step_module
 from mosaic.core.pipeline.graph.input_size import step_input_size
 from mosaic.core.pipeline.graph.settle import settle_step
 from mosaic.core.pipeline.graph.step_preflight import refuse_shortfall
+from mosaic.core.pipeline.index import feature_run_root
 from mosaic.core.pipeline.ops import ScopeRefused
 from mosaic.core.pipeline.refusal import StepRefused
 from mosaic.core.pipeline.types import (
@@ -55,15 +58,19 @@ from mosaic.core.pipeline.types import (
 )
 from mosaic.core.params import Params
 from mosaic.core.scope import Scope
-from mosaic.runlog import read_run, run_log_dir
+from mosaic.runlog import new_execution_id, read_run, run_log_dir
 from tests.helpers import (
     SPEED_OF_CONVERTED_STEP,
+    SidecarFeature,
     add_tracks_variant,
+    all_logged_events,
     CONVERT_TRACKS_STEP,
     calms21_dataset,
+    convert_tracks_from_raw,
     fail_calms21_sequence,
     make_dataset,
     registered_features,
+    sidecar_recipe,
     write_trex_npz,
 )
 
@@ -878,16 +885,21 @@ def _left_out_recipe(second: str) -> Recipe:
 
 
 def _quarantine(
-    dataset: Dataset, recipe: Recipe, entries: list[tuple[str, str]]
+    dataset: Dataset,
+    recipe: Recipe,
+    entries: list[tuple[str, str]],
+    *,
+    step: str = "first",
 ) -> None:
-    """Hold *entries* back from the first step of *recipe*."""
-    run_id = plan_pipeline(dataset, recipe).step("first").run_id
-    assert run_id is not None
+    """Hold *entries* back from *step* of *recipe*."""
+    planned = plan_pipeline(dataset, recipe).step(step)
+    assert planned.run_id is not None
     store = FileFailureStore(dataset.base_dir)
     for group, sequence in entries:
         for _ in range(QUARANTINE_AFTER):
             _ = store.note_entry_failure(
-                (STORAGE, run_id, group, sequence), error="apply failed on purpose"
+                (planned.storage_name, planned.run_id, group, sequence),
+                error="apply failed on purpose",
             )
 
 
@@ -1297,3 +1309,272 @@ def test_a_plan_refuses_an_empty_scope_as_a_submission_does(tracked: Dataset) ->
         _ = plan_pipeline(
             tracked, _left_out_recipe("frame-aggregate"), scope=Scope(entries=[])
         )
+
+
+# --- the entries that a request leaves out ------------------------------------------
+
+SEQ_A, SEQ_C = QUARANTINED
+BOTH = Scope(entries=QUARANTINED)
+
+
+def _tracking(step: str = "track", *, doomed: str = "") -> Document:
+    """A per-entry step over the tracks, whose *doomed* names its run."""
+    return {
+        "id": step,
+        "type": "feature",
+        "feature": "test-partial-one",
+        "inputs": ["tracks"],
+        "params": {"doomed": doomed},
+    }
+
+
+def _speed(*after: str) -> Document:
+    return {
+        "id": "speed",
+        "type": "feature",
+        "feature": "speed-angvel",
+        "inputs": ["tracks"],
+        "after": list(after),
+    }
+
+
+def _steps(*steps: Document) -> Recipe:
+    return Recipe.model_validate({"schema_version": 1, "steps": list(steps)})
+
+
+def _report(dataset: Dataset, request_id: str) -> RequestStatusWire:
+    return request_status_wire(
+        dataset.base_dir, load_request(dataset.base_dir, request_id)
+    )
+
+
+def _excluded(report: RequestStatusWire) -> dict[str, list[tuple[str, str]]]:
+    """The entries that each step lists as left out, with the step that lost them."""
+    return {
+        step.step: [(entry.key, entry.step) for entry in step.excluded_entries]
+        for step in report.steps
+    }
+
+
+TRACK_THEN_SPEED = _steps(_tracking(), _speed("track"))
+
+
+def test_an_entry_left_out_is_listed_at_every_step_computed_without_it(
+    tracked: Dataset,
+) -> None:
+    _quarantine(tracked, TRACK_THEN_SPEED, [SEQ_A], step="track")
+
+    done = run_pipeline(tracked, TRACK_THEN_SPEED, scope=BOTH, allow_partial=True)
+
+    report = _report(tracked, done.request_id)
+    assert [outcome.state for outcome in done.outcomes] == ["ran", "ran"]
+    assert (report.status, report.verdict) == ("finished", "partial")
+    assert _excluded(report) == {
+        "track": [("seq_a", "track")],
+        "speed": [("seq_a", "track")],
+    }
+    assert [
+        (step.status, step.outcome, step.entries_failed, step.entries_excluded)
+        for step in report.steps
+    ] == [("finished", "partial", 0, 1)] * 2
+    assert all(step.excluded_entries[0].recorded_at for step in report.steps)
+
+
+def test_a_step_with_every_entry_left_out_lists_them_all(tracked: Dataset) -> None:
+    _quarantine(tracked, TRACK_THEN_SPEED, QUARANTINED, step="track")
+
+    done = run_pipeline(tracked, TRACK_THEN_SPEED, scope=BOTH, allow_partial=True)
+
+    report = _report(tracked, done.request_id)
+    both = [("seq_a", "track"), ("seq_c", "track")]
+    assert report.verdict == "partial"
+    assert _excluded(report) == {"track": both, "speed": both}
+    assert [
+        (step.status, step.run_id, step.cache_hit, step.entries_written)
+        for step in report.steps
+    ] == [("finished", "", True, 0)] * 2
+
+
+@pytest.mark.parametrize("held", [True, False], ids=["held", "not held"])
+@pytest.mark.parametrize("before", [True, False], ids=["before", "after"])
+def test_a_sibling_lists_only_an_entry_that_its_run_lacks(
+    tracked: Dataset, held: bool, before: bool
+) -> None:
+    """A step planned before the exclusion computes the entry, and one after does not."""
+    if held:
+        _ = run_pipeline(tracked, _steps(_speed()), scope=BOTH)
+    recipe = _steps(_speed(), _tracking()) if before else _steps(_tracking(), _speed())
+    _quarantine(tracked, recipe, [SEQ_A], step="track")
+
+    done = run_pipeline(tracked, recipe, scope=BOTH, allow_partial=True)
+
+    listed = _excluded(_report(tracked, done.request_id))
+    assert listed["track"] == [("seq_a", "track")]
+    assert listed["speed"] == ([] if held or before else [("seq_a", "track")])
+
+
+def test_a_step_lists_an_entry_it_left_out_whose_output_fails_its_check(
+    tracked: Dataset,
+) -> None:
+    with registered_features(SidecarFeature):
+        recipe = sidecar_recipe()
+        first = run_pipeline(tracked, recipe, scope=BOTH).outcomes[0]
+        storage = plan_pipeline(tracked, recipe).step("sidecar").storage_name
+        (feature_run_root(tracked, storage, first.run_id) / "seq_a.flag").unlink()
+        _quarantine(tracked, recipe, [SEQ_A], step="sidecar")
+
+        done = run_pipeline(tracked, recipe, scope=BOTH, allow_partial=True)
+
+    assert done.outcomes[0].state == "cached"
+    report = _report(tracked, done.request_id)
+    assert _excluded(report) == {"sidecar": [("seq_a", "sidecar")]}
+
+
+def test_a_feature_step_lists_a_drifted_entry_that_another_step_left_out(
+    tmp_path: Path,
+) -> None:
+    dataset = make_dataset(tmp_path / "converted")
+    convert_tracks_from_raw(dataset, VARIANT, "seq_a", "seq_c", std_format="mosaic_v1")
+    _ = run_pipeline(dataset, _steps(_speed()))
+    convert_tracks_from_raw(dataset, VARIANT, "seq_a", n=9, std_format="mosaic_v1")
+    _quarantine(dataset, TRACK_THEN_SPEED, [SEQ_A], step="track")
+
+    done = run_pipeline(dataset, TRACK_THEN_SPEED, allow_partial=True)
+
+    assert _excluded(_report(dataset, done.request_id)) == {
+        "track": [("seq_a", "track")],
+        "speed": [("seq_a", "track")],
+    }
+
+
+def test_a_step_complete_without_the_entry_left_out_lists_it(tracked: Dataset) -> None:
+    _ = run_pipeline(tracked, TRACK_THEN_SPEED, scope=Scope(entries=[SEQ_C]))
+    _quarantine(tracked, TRACK_THEN_SPEED, [SEQ_A], step="track")
+
+    done = run_pipeline(tracked, TRACK_THEN_SPEED, scope=BOTH, allow_partial=True)
+
+    report = _report(tracked, done.request_id)
+    assert [outcome.state for outcome in done.outcomes] == ["cached", "cached"]
+    assert report.verdict == "partial"
+    assert _excluded(report) == {
+        "track": [("seq_a", "track")],
+        "speed": [("seq_a", "track")],
+    }
+
+
+def test_a_stalled_step_lists_the_entry_left_out(tracked: Dataset) -> None:
+    """The entry that is left failed once and is not due yet."""
+    _quarantine(tracked, TRACK_THEN_SPEED, [SEQ_A], step="track")
+    planned = plan_pipeline(tracked, TRACK_THEN_SPEED).step("track")
+    _ = FileFailureStore(tracked.base_dir).note_entry_failure(
+        (planned.storage_name, planned.run_id or "", *SEQ_C), error="x"
+    )
+    request = submit_request(
+        tracked, TRACK_THEN_SPEED, scope=BOTH, allow_partial=True
+    ).request
+
+    outcome = execute_step(tracked, request, "track")
+
+    assert outcome.state == "stalled"
+    report = request_status_wire(tracked.base_dir, request)
+    assert _excluded(report)["track"] == [("seq_a", "track")]
+
+
+def test_a_second_attempt_counts_the_entries_left_out_once(tracked: Dataset) -> None:
+    _quarantine(tracked, TRACK_THEN_SPEED, [SEQ_A], step="track")
+    request = submit_request(
+        tracked, TRACK_THEN_SPEED, scope=BOTH, allow_partial=True
+    ).request
+
+    states = [execute_step(tracked, request, "track").state for _ in range(2)]
+
+    track = request_status_wire(tracked.base_dir, request).steps[0]
+    assert states == ["ran", "cached"]
+    assert (track.entries_excluded, len(track.excluded_entries)) == (1, 1)
+
+
+def test_a_resubmit_leaves_the_entry_out_until_its_record_is_removed(
+    tracked: Dataset,
+) -> None:
+    _quarantine(tracked, TRACK_THEN_SPEED, [SEQ_A], step="track")
+    _ = run_pipeline(tracked, TRACK_THEN_SPEED, scope=BOTH, allow_partial=True)
+
+    again = run_pipeline(tracked, TRACK_THEN_SPEED, scope=BOTH, allow_partial=True)
+    with pytest.raises(CoverageShortfall) as refused:
+        _ = run_pipeline(tracked, TRACK_THEN_SPEED, scope=BOTH)
+    planned = plan_pipeline(tracked, TRACK_THEN_SPEED).step("track")
+    FileFailureStore(tracked.base_dir).clear_entry(
+        (planned.storage_name, planned.run_id or "", *SEQ_A)
+    )
+    last = run_pipeline(tracked, TRACK_THEN_SPEED, scope=BOTH, allow_partial=True)
+
+    assert _report(tracked, again.request_id).verdict == "partial"
+    assert refused.value.reason == "coverage_shortfall"
+    whole = _report(tracked, last.request_id)
+    assert whole.verdict == "finished"
+    assert [step.entries_excluded for step in whole.steps] == [0, 0]
+
+
+@pytest.mark.parametrize("left_out", [[SEQ_A], QUARANTINED], ids=["some", "all"])
+def test_a_probe_records_no_entry_left_out(
+    tracked: Dataset, left_out: list[tuple[str, str]]
+) -> None:
+    _quarantine(tracked, TRACK_THEN_SPEED, left_out, step="track")
+    request = submit_request(
+        tracked, TRACK_THEN_SPEED, scope=BOTH, allow_partial=True
+    ).request
+
+    probe = execute_step(
+        tracked,
+        request,
+        "track",
+        subset=ProbeSubset(count=1),
+        execution_id=new_execution_id(),
+    )
+
+    recorded = [
+        event["ev"] for event in all_logged_events(tracked.base_dir, probe.execution_id)
+    ]
+    assert "finished" in recorded
+    assert "entries_excluded" not in recorded
+
+
+def test_a_step_lists_no_entry_outside_its_scope(tracked: Dataset) -> None:
+    _quarantine(tracked, TRACK_THEN_SPEED, [SEQ_A], step="track")
+
+    done = run_pipeline(
+        tracked,
+        TRACK_THEN_SPEED,
+        scope=BOTH,
+        step_scopes={"speed": Scope(entries=[SEQ_C])},
+        allow_partial=True,
+    )
+
+    report = _report(tracked, done.request_id)
+    assert _excluded(report) == {"track": [("seq_a", "track")], "speed": []}
+    assert report.steps[1].outcome == "finished"
+
+
+def test_an_entry_two_steps_left_out_names_the_first_in_plan_order(
+    tracked: Dataset,
+) -> None:
+    """The later step recorded its exclusion first, as two workers can."""
+    recipe = _steps(
+        _tracking("left"),
+        _tracking("right", doomed="absent"),
+        _speed("left", "right"),
+    )
+    _quarantine(tracked, recipe, [SEQ_A], step="right")
+    request = submit_request(tracked, recipe, scope=BOTH, allow_partial=True).request
+    store = FileFailureStore(tracked.base_dir)
+
+    _ = execute_step(tracked, request, "right")
+    store.exclude(request.request_id, "left", [SEQ_A], execution_id="")
+    for step_id in ("left", "speed"):
+        _ = execute_step(tracked, request, step_id)
+
+    assert _excluded(request_status_wire(tracked.base_dir, request)) == {
+        "left": [("seq_a", "left")],
+        "right": [("seq_a", "right")],
+        "speed": [("seq_a", "left")],
+    }

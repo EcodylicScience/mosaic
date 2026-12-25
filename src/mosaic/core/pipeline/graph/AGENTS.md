@@ -769,6 +769,16 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   failed attempts (`failures.py`) is quarantined and keeps the step back until
   `allow_partial` excludes it. Waiting does not exclude an entry
   (`test_pipeline_partial_failure.py`).
+- An exclusion holds for the whole request and names no camera. Each step's own attempt
+  records the entries that it is computed without in an `entries_excluded` event, right
+  after `started`, whether it runs, is cached, is emptied or stalls. A subset records
+  none. `_unheld_exclusions` in `step.py` alone decides which: the entries that the
+  quarantine took from the step's target (`PlannedStep.excluded_entries`), without those
+  that its run holds. An entry that the step excluded itself, or that has drifted where
+  drift is work, stays listed. The run-log counts the last process's event in
+  `entries_excluded`, without the entries that `entries_failed` counts. A `finished`
+  attempt with either count reads `partial`, and so does its request. An `entry_error`
+  of an earlier process hides no exclusion (`tests/core/test_runlog_readers.py`).
 - Failure attempts per `(storage_name, run_id, group, sequence)` accumulate across
   resubmits, and exclusions belong to one request (`test_pipeline_failure_record.py`).
   Each failure and each exclusion is a file created once with an exclusive create and

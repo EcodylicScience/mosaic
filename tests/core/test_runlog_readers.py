@@ -64,6 +64,145 @@ def test_the_outcome_names_a_finished_attempt_that_lost_entries_partial(
     assert attempt_outcome(status, entries_failed) == outcome
 
 
+@pytest.mark.parametrize(
+    ("status", "entries_failed", "entries_excluded", "outcome"),
+    [
+        ("finished", 0, 1, "partial"),
+        ("finished", 1, 1, "partial"),
+        ("finished", 1, 0, "partial"),
+        ("finished", 0, 0, "finished"),
+        ("failed", 0, 1, "failed"),
+        ("cancelled", 0, 1, "cancelled"),
+        ("running", 0, 1, "running"),
+        ("", 0, 1, "pending"),
+    ],
+)
+def test_the_outcome_names_a_finished_attempt_that_left_entries_out_partial(
+    status: str, entries_failed: int, entries_excluded: int, outcome: str
+) -> None:
+    assert attempt_outcome(status, entries_failed, entries_excluded) == outcome
+
+
+def _excluded(*sequences: str, step: str = "track") -> list[runlog.ExcludedEntry]:
+    return [runlog.ExcludedEntry(("g", sequence), step) for sequence in sequences]
+
+
+def _read_excluded(base: Path) -> tuple[int, int, list[str]]:
+    """The failed count of ``E1``, and what the fold and the reader say it excluded."""
+    snapshot = read_run(run_log_dir(base), "E1")
+    assert snapshot is not None
+    page = runlog.read_entries_excluded(run_log_dir(base), "E1")
+    assert snapshot["entries_excluded"] == page["total"] == len(page["items"])
+    return (
+        snapshot["entries_failed"],
+        snapshot["entries_excluded"],
+        [item["key"] for item in page["items"]],
+    )
+
+
+def test_the_entries_left_out_are_read_up_to_the_limit_and_counted(
+    tmp_path: Path,
+) -> None:
+    with _log(tmp_path, "E1") as log:
+        log.started(kind="feature", target="speed")
+        log.entries_excluded(_excluded("s1", "s2") + _excluded("s3", step="right"))
+        log.finished()
+
+    logs = run_log_dir(tmp_path)
+    whole = runlog.read_entries_excluded(logs, "E1")
+    first = runlog.read_entries_excluded(logs, "E1", limit=1)
+
+    assert [(item["key"], item["step"]) for item in whole["items"]] == [
+        ("g__s1", "track"),
+        ("g__s2", "track"),
+        ("g__s3", "right"),
+    ]
+    assert all(item["recorded_at"] for item in whole["items"])
+    assert (whole["total"], whole["has_more"]) == (3, False)
+    assert (len(first["items"]), first["total"], first["has_more"]) == (1, 3, True)
+    with pytest.raises(ValueError, match="at least 1"):
+        _ = runlog.read_entries_excluded(logs, "E1", limit=0)
+    assert runlog.read_entries_excluded(logs, "absent")["total"] == 0
+
+
+def test_the_entries_left_out_are_those_of_the_last_process(tmp_path: Path) -> None:
+    with _log(tmp_path, "E1") as log:
+        log.started(kind="feature", target="speed")
+        log.entries_excluded(_excluded("s1", "s2"))
+    with _log(tmp_path, "E1") as log:
+        log.started(kind="feature", target="speed")
+        log.entries_excluded(_excluded("s2"))
+        log.finished()
+    assert _read_excluded(tmp_path) == (0, 1, ["g__s2"])
+
+    with _log(tmp_path, "E1") as log:
+        log.started(kind="feature", target="speed")
+        log.finished()
+    assert _read_excluded(tmp_path) == (0, 0, [])
+
+
+def test_an_entry_that_an_earlier_process_failed_is_read_as_left_out(
+    tmp_path: Path,
+) -> None:
+    """Its last failure reached the bound, and the next process left it out."""
+    with _log(tmp_path, "E1") as log:
+        log.started(kind="feature", target="speed")
+        log.entry_failed("g__s1", '{"type": "ValueError"}')
+    with _log(tmp_path, "E1") as log:
+        log.started(kind="feature", target="speed")
+        log.entries_excluded(_excluded("s1"))
+        log.finished()
+
+    assert _read_excluded(tmp_path) == (0, 1, ["g__s1"])
+
+
+@pytest.mark.parametrize("resumed", [False, True], ids=["one process", "resumed"])
+def test_an_entry_dropped_by_a_parent_and_left_out_counts_as_failed_alone(
+    tmp_path: Path, resumed: bool
+) -> None:
+    dropped = [
+        DroppedEntry("a/index.csv", "r", ("g", "s1")),
+        DroppedEntry("a/index.csv", "r", ("g", "s2", "front")),
+    ]
+    with _log(tmp_path, "E1") as log:
+        log.started(kind="feature", target="speed")
+        log.parents_dropped(dropped)
+        if resumed:
+            log.started(kind="feature", target="speed")
+        log.entries_excluded(_excluded("s1", "s2", "s3"))
+        log.finished()
+
+    assert _read_excluded(tmp_path) == (2, 1, ["g__s3"])
+
+
+def test_an_entry_the_same_process_failed_and_left_out_counts_as_failed_alone(
+    tmp_path: Path,
+) -> None:
+    with _log(tmp_path, "E1") as log:
+        log.started(kind="feature", target="speed")
+        log.entries_excluded(_excluded("s1", "s2"))
+        log.entry_failed("g__s1", '{"type": "ValueError"}')
+        log.finished()
+
+    assert _read_excluded(tmp_path) == (1, 1, ["g__s2"])
+
+
+def test_a_malformed_entry_left_out_is_not_read(tmp_path: Path) -> None:
+    path = run_log_path(tmp_path, "E1")
+    with _log(tmp_path, "E1") as log:
+        log.started(kind="feature", target="speed")
+    items = [{"entry": ["g", "s1"], "step": "track"}, {"entry": "s2"}, 3]
+    records = [
+        {"ev": "entries_excluded", "t": "2026-12-24T09:00:00+00:00", "entries": items},
+        {"ev": "entries_unheard_of", "entries": items},
+        {"ev": "entries_excluded", "entries": "s3"},
+    ]
+    with path.open("a", encoding="utf-8") as stream:
+        stream.writelines(json.dumps(record) + "\n" for record in records)
+
+    assert _read_excluded(tmp_path) == (0, 1, ["g__s1"])
+
+
 def test_entry_errors_are_read_in_order_up_to_the_limit_and_counted(
     tmp_path: Path,
 ) -> None:

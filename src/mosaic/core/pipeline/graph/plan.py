@@ -534,6 +534,10 @@ class PlannedStep:
             leaves entries out as a quarantine does, and an op that takes no entry
             is emptied with a step that it reads. ``False`` while
             :attr:`Plan.deferred_by` is set, for such an id.
+        excluded_entries: The entries that the step would cover were they not
+            quarantined, sorted: its intended set within its step scope, without the
+            entries it is planned over. The plan decides nothing by it. Empty for a
+            bound, a pinned and an unread step, and for an op that takes no entries.
         data_parents: The steps whose output this one reads, through ``inputs``,
             ``tracks`` or a params reference. ``after`` is not among them. Empty
             for a bound step, which reads none.
@@ -572,6 +576,7 @@ class PlannedStep:
     selected_entries: tuple[Entry, ...] = ()
     has_intended_entries: bool = False
     emptied: bool = False
+    excluded_entries: tuple[Entry, ...] = ()
     data_parents: tuple[str, ...] = ()
 
     @property
@@ -1590,7 +1595,10 @@ def plan_pipeline(
         if revalidate:
             _ = held.revalidate()
         viewed = target.union(*expanded.left.values())
-        inv = held.get(scope=Scope(entries=sorted(viewed)) if viewed else None)
+        # The quarantined entries are viewed too, so that the coverage of a step's
+        # run names those that it holds.
+        seen = viewed.union(*expanded.intended.values())
+        inv = held.get(scope=Scope(entries=sorted(seen)) if viewed else None)
         # A pinned run was fit on entries of its own, which a view narrowed to this
         # plan's target would not measure it over. The held view cannot answer: it
         # keeps whatever scope it was first built with.
@@ -1704,6 +1712,11 @@ def plan_pipeline(
                     or step_scope_of(narrowed, step.id) is not None
                 ),
                 emptied=emptied,
+                excluded_entries=(
+                    tuple(sorted(intended_entries - step_entries))
+                    if takes_entries and step.id not in exempt
+                    else ()
+                ),
             )
             if (
                 isinstance(step, FeatureStepSpec)

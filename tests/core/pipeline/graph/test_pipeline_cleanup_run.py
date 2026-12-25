@@ -22,8 +22,10 @@ from mosaic.core.pipeline import feature_run_removal
 from mosaic.core.pipeline.cancel import cancel_request
 from mosaic.core.pipeline.dataset_lock import exclusive_dataset_lock
 from mosaic.core.pipeline.graph import (
+    QUARANTINE_AFTER,
     BoundRef,
     CleanupOutcome,
+    FileFailureStore,
     Recipe,
     Request,
     execute_step,
@@ -55,6 +57,7 @@ from tests.helpers import (
     kept_reasons,
     make_dataset,
     observe_removals,
+    planned_run_ids,
     record_open_attempt,
     run_id_of,
     run_speed,
@@ -78,13 +81,24 @@ def dataset(tmp_path: Path) -> Dataset:
     return ds
 
 
-def _submit(ds: Dataset, recipe: Recipe, *, retire: tuple[str, ...] = ()) -> Request:
+def _submit(
+    ds: Dataset,
+    recipe: Recipe,
+    *,
+    retire: tuple[str, ...] = (),
+    allow_partial: bool = False,
+) -> Request:
     """Submit *recipe* with a cleanup, under the fingerprint of its plan now."""
     fingerprint = plan_fingerprint(
         plan_with_cleanup(ds, recipe, cleanup=LOOSE, retire=retire)
     )
     return submit_request(
-        ds, recipe, cleanup=LOOSE, expect_plan=fingerprint, retire=retire
+        ds,
+        recipe,
+        cleanup=LOOSE,
+        expect_plan=fingerprint,
+        retire=retire,
+        allow_partial=allow_partial,
     ).request
 
 
@@ -118,6 +132,28 @@ def test_the_driver_removes_the_approved_runs_after_the_steps_finish(
     assert (status.cleanup.status, status.cleanup.removed_runs) == ("finished", 1)
     assert status.cleanup.removed[0].run_id == old
     assert status.cleanup.removed_bytes > 0
+
+
+def test_a_run_holding_an_entry_that_the_request_left_out_is_kept(
+    dataset: Dataset,
+) -> None:
+    old = run_speed(dataset, 1)
+    request = _submit(dataset, speed_recipe_stepping(2), allow_partial=True)
+    run_id = planned_run_ids(dataset, speed_recipe_stepping(2))["speed"]
+    for _ in range(QUARANTINE_AFTER):
+        _ = FileFailureStore(dataset.base_dir).note_entry_failure(
+            (STORAGE, run_id, "", "seq_b"), error="x"
+        )
+
+    run = run_pipeline(dataset, speed_recipe_stepping(2), request=request)
+
+    assert run.cleanup_status == "finished"
+    assert _exists(dataset, old)
+    status = request_status_wire(dataset.base_dir, request)
+    assert status.cleanup is not None
+    assert [(kept.run_id, kept.reason) for kept in status.cleanup.kept] == [
+        (old, "wider_coverage")
+    ]
 
 
 def test_cleanup_never_extends_beyond_the_approved_set(dataset: Dataset) -> None:

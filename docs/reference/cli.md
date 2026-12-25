@@ -132,8 +132,9 @@ $ mosaic prerequisites [OPTIONS]
 Show the status of one run attempt by execution_id.
 
 Besides the run-log snapshot, the report gives the outcome, which is
-``partial`` for a finished attempt that lost entries, the recorded error
-parsed, and the first 20 failed entries.
+``partial`` for a finished attempt that lost entries or was computed without
+them, the recorded error parsed, the first 20 failed entries and the first 20
+entries left out after repeated failures.
 
 **Usage**:
 

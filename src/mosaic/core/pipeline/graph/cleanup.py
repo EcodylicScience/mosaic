@@ -386,8 +386,9 @@ def plan_cleanup(
         recorded: The run id each step's attempt recorded, which replaces the
             plan's prediction for that step.
         now: The instant ages are judged at. ``None`` reads the clock.
-        short_storages: Storages whose run in this request lost entries. Each
-            of their candidates is kept as ``wider_coverage``.
+        short_storages: Storages whose run in this request lost entries or was
+            computed without them. Each of their candidates is kept as
+            ``wider_coverage``.
         retire: The recipes retired, as their current digests
             (:func:`~.retirement.validate_retirement` returns them). The runs
             their requests wrote are candidates too, wherever they sit. Nothing
@@ -464,8 +465,9 @@ def judge_runs(
         recorded: The run id each step's attempt recorded, which replaces the
             plan's prediction for that step. It names the steps of one plan.
         now: The instant ages are judged at. ``None`` reads the clock.
-        short_storages: Storages whose run in this request lost entries. Each
-            of their candidates is kept as ``wider_coverage``.
+        short_storages: Storages whose run in this request lost entries or was
+            computed without them. Each of their candidates is kept as
+            ``wider_coverage``.
         retire: The recipes retired, as their current digests. The runs their
             requests wrote are candidates, wherever they sit. Nothing is
             validated here, because a judging that runs again must keep a run,
@@ -801,7 +803,8 @@ def _remove_approved(
     short = {
         plan.step(attempt.step_id).storage_name
         for attempt in rollup.steps
-        if attempt.entries_failed > 0 and attempt.step_id in plan.run_ids
+        if (attempt.entries_failed > 0 or attempt.entries_excluded > 0)
+        and attempt.step_id in plan.run_ids
     }
     found = plan_cleanup(
         ds,
@@ -1617,7 +1620,10 @@ def _coverage_reason(
 ) -> tuple[str, str] | None:
     """Keep a run that holds entries, or a fit, its replacement does not."""
     if short:
-        return ("wider_coverage", "its replacement lost entries in this request")
+        return (
+            "wider_coverage",
+            "its replacement lost or left out entries in this request",
+        )
     params = record.params
     dependent = (fit is not None and fit.scope_dependent) or (
         params is not None and params.scope.scope_dependent

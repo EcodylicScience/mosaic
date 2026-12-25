@@ -14,6 +14,11 @@ from typer.testing import CliRunner
 from mosaic.behavior.feature_library.speed_angvel import SpeedAngvel
 from mosaic.cli import app
 from mosaic.core.dataset import Dataset
+from mosaic.core.pipeline.graph import (
+    QUARANTINE_AFTER,
+    FileFailureStore,
+    plan_pipeline,
+)
 from tests.helpers import (
     add_tracks_variant,
     invoke_json,
@@ -31,6 +36,12 @@ class FailedEntryPayload(BaseModel):
     error: dict[str, object] | None
 
 
+class ExcludedEntryPayload(BaseModel):
+    key: str
+    step: str
+    recorded_at: str
+
+
 class PartialStepPayload(BaseModel):
     step: str
     execution_id: str
@@ -38,6 +49,9 @@ class PartialStepPayload(BaseModel):
     entries_failed: int
     failed_entries: list[FailedEntryPayload]
     failed_entries_has_more: bool
+    entries_excluded: int
+    excluded_entries: list[ExcludedEntryPayload]
+    excluded_entries_has_more: bool
 
 
 @pytest.fixture
@@ -111,6 +125,9 @@ def _assert_names_the_lost_entry(partial: object, message: str) -> None:
     assert step.run_id
     assert step.entries_failed == 1
     assert step.failed_entries_has_more is False
+    assert step.entries_excluded == 0
+    assert step.excluded_entries == []
+    assert step.excluded_entries_has_more is False
     (entry,) = step.failed_entries
     assert entry.key.endswith(("seq_a", "seq_b"))
     assert entry.error is not None
@@ -153,3 +170,21 @@ def test_a_request_run_with_one_failing_entry_names_the_step_and_the_entry(
     assert payload["status"] == "finished"
     assert payload["ran"] == ["speed"]
     _assert_names_the_lost_entry(payload["partial"], "lacks")
+
+
+def test_a_recipe_run_that_leaves_an_entry_out_names_the_step_and_the_entry(
+    dataset: Dataset, recipe: str
+) -> None:
+    planned = plan_pipeline(dataset, speed_recipe_stepping(2)).step("speed")
+    for _ in range(QUARANTINE_AFTER):
+        _ = FileFailureStore(dataset.base_dir).note_entry_failure(
+            (planned.storage_name, planned.run_id or "", "", "seq_a"), error="x"
+        )
+
+    payload = invoke_json([*_run_recipe(dataset, recipe), "--allow-partial"])
+
+    (step,) = _PARTIAL.validate_python(payload["partial"])
+    assert (step.step, step.entries_failed, step.entries_excluded) == ("speed", 0, 1)
+    assert [(entry.key, entry.step) for entry in step.excluded_entries] == [
+        ("seq_a", "speed")
+    ]

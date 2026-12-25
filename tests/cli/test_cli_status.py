@@ -11,11 +11,14 @@ import pytest
 from pydantic import TypeAdapter
 from typer.testing import CliRunner
 
+from mosaic import runlog
 from mosaic.cli import app
 from mosaic.core.dataset import Dataset
+from mosaic.core.entry import entry_label
 from mosaic.core.pipeline.graph import (
     FAILED_ENTRY_SAMPLE,
     MAX_WAIT_SECONDS,
+    QUARANTINE_AFTER,
     EntryErrorsWire,
     FileFailureStore,
     Recipe,
@@ -699,3 +702,96 @@ def test_status_counts_the_labels_left_out_that_it_does_not_list(
     report = RunStatusWire.model_validate(payload)
     assert report.labels_left_out_has_more
     assert report.entries_labels_left_out == FAILED_ENTRY_SAMPLE + 3
+
+
+def _exclude(log: JsonlRunLog, count: int) -> None:
+    log.entries_excluded(
+        [runlog.ExcludedEntry(("g", f"s{index}"), "track") for index in range(count)]
+    )
+
+
+def test_status_prints_the_entries_left_out(dataset: tuple[Path, Dataset]) -> None:
+    manifest, ds = dataset
+    with JsonlRunLog(run_log_path(ds.base_dir, "E1"), "E1") as log:
+        log.started(kind="feature", target="speed")
+        _exclude(log, FAILED_ENTRY_SAMPLE + 3)
+        log.finished()
+    command = ["status", "-m", str(manifest), "--execution-id", "E1"]
+
+    lines = invoke_ok(command).stdout.splitlines()
+    report = RunStatusWire.model_validate(invoke_json([*command, "--json"]))
+
+    assert "outcome: partial" in lines
+    assert f"entries_excluded: {FAILED_ENTRY_SAMPLE + 3}" in lines
+    assert (
+        "excluded entry g__s0: left out after repeated failures at step track" in lines
+    )
+    assert sum(line.startswith("excluded entry g__") for line in lines) == (
+        FAILED_ENTRY_SAMPLE
+    )
+    assert "excluded entries not listed: 3" in lines
+    assert not any(line.startswith("excluded_entries") for line in lines)
+    assert report.entries_excluded == FAILED_ENTRY_SAMPLE + 3
+    assert report.excluded_entries_has_more
+
+
+def _pipeline_status(manifest: Path, request_id: str) -> list[str]:
+    command = ["pipeline", "status", "-m", str(manifest), "--request", request_id]
+    return invoke_ok(command).stdout.splitlines()
+
+
+def test_pipeline_status_prints_the_entries_that_each_step_left_out(
+    dataset: tuple[Path, Dataset],
+) -> None:
+    manifest, ds = dataset
+    request = submit_request(ds, Recipe.model_validate(RECIPE)).request
+    execution_id = request.execution_of("speed")
+
+    before = _pipeline_status(manifest, request.request_id)
+    with JsonlRunLog(run_log_path(ds.base_dir, execution_id), execution_id) as log:
+        log.started(kind="feature", target="speed")
+        _exclude(log, FAILED_ENTRY_SAMPLE + 2)
+        log.finished()
+    after = _pipeline_status(manifest, request.request_id)
+
+    assert not any("excluded" in line for line in before)
+    assert f"request {request.request_id}: partial" in after
+    assert any("entries_excluded" in line for line in after)
+    left_out = "left out after repeated failures at step track"
+    assert f"speed: excluded entry g__s0: {left_out}" in after
+    assert "speed: excluded entries not listed: 2" in after
+
+
+def test_run_prints_the_entries_that_a_step_left_out(
+    dataset: tuple[Path, Dataset],
+) -> None:
+    manifest, ds = dataset
+    submitted = submit_request(ds, Recipe.model_validate(RECIPE), allow_partial=True)
+    planned = submitted.plan.step("speed")
+    group, sequence = min(planned.coverage.target)
+    for _ in range(QUARANTINE_AFTER):
+        _ = FileFailureStore(ds.base_dir).note_entry_failure(
+            (planned.storage_name, planned.run_id or "", group, sequence), error="x"
+        )
+
+    payload = invoke_json(
+        [
+            "run",
+            "-m",
+            str(manifest),
+            "--graph-request",
+            submitted.request.request_id,
+            "--step",
+            "speed",
+            "--execution-id",
+            submitted.request.execution_of("speed"),
+            "--json",
+        ]
+    )
+
+    assert (payload["status"], payload["failed_entries"]) == ("partial", [])
+    assert payload["entries_excluded"] == 1
+    report = request_status_wire(ds.base_dir, submitted.request)
+    (listed,) = report.steps[0].excluded_entries
+    assert payload["excluded_entries"] == [listed.model_dump(mode="json")]
+    assert (listed.key, listed.step) == (entry_label((group, sequence)), "speed")

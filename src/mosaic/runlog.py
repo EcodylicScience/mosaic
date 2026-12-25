@@ -110,6 +110,9 @@ __all__ = [
     "BatchCommitState",
     "CommitStatus",
     "DroppedEntry",
+    "ExcludedEntry",
+    "ExcludedEntryPage",
+    "ExcludedEntryRecord",
     "Expected",
     "NoRowReason",
     "InlineCommit",
@@ -162,6 +165,7 @@ __all__ = [
     "parse_run_records",
     "pid_namespaces_agree",
     "probe_batch",
+    "read_entries_excluded",
     "read_entry_error_keys",
     "read_entry_errors",
     "read_labels_left_out",
@@ -245,6 +249,13 @@ class RunLogSnapshot(TypedDict):
     does. It accumulates like ``entries_frame_axis_mismatch`` and is kept apart
     from it, because frames missing at the end of a file leave every frame of the
     table on the video.
+
+    ``entries_excluded`` counts the entries that a step was computed without because
+    they had failed too often and the request goes on without them. They come from
+    the last process's ``entries_excluded`` event, so a resumed attempt does not sum
+    them. An entry that ``entries_failed`` counts is not counted here. A ``finished``
+    run that left one out is partial, as one that lost an entry is. A reader that
+    predates the event folds the log as before.
 
     ``entries_columns_dropped`` counts the entries whose table was published
     without some of its columns: columns that the mapping from a media variant
@@ -351,6 +362,7 @@ class RunLogSnapshot(TypedDict):
     progress_done: int
     progress_total: int
     entries_failed: int
+    entries_excluded: int
     entries_written: int
     entries_frame_axis_mismatch: int
     entries_frame_tail_short: int
@@ -850,6 +862,34 @@ class TimeIrregularPage(TypedDict):
     has_more: bool
 
 
+class ExcludedEntryRecord(TypedDict):
+    """An entry that an attempt was computed without, read by ``read_entries_excluded``.
+
+    Attributes:
+        key: The entry, in the form of an ``entry_error``'s key.
+        step: The step whose failures led to the exclusion.
+        recorded_at: When the attempt recorded it.
+    """
+
+    key: str
+    step: str
+    recorded_at: str
+
+
+class ExcludedEntryPage(TypedDict):
+    """The first entries an attempt left out, read by ``read_entries_excluded``.
+
+    Attributes:
+        items: The records, in the order the attempt wrote them.
+        total: How many entries the attempt left out.
+        has_more: Whether *total* exceeds the records listed.
+    """
+
+    items: list[ExcludedEntryRecord]
+    total: int
+    has_more: bool
+
+
 class LabelsLeftOutRecord(TypedDict):
     """The labels one entry loses from a behavior revision, read by ``read_labels_left_out``.
 
@@ -938,26 +978,31 @@ type AttemptOutcome = Literal[
 """How an attempt stands, as a report names it.
 
 ``pending`` is an attempt with no run-log yet. ``partial`` is a ``finished``
-attempt that lost entries. ``bound`` is a step of a request that binds it to a
-run, which is never executed. All three are reporting words and none is a run-log
-status, so none joins :data:`TERMINAL_STATUSES`, which mosaic-api's sweeper reaps.
+attempt that lost entries or was computed without them. ``bound`` is a step of a
+request that binds it to a run, which is never executed. All three are reporting
+words and none is a run-log status, so none joins :data:`TERMINAL_STATUSES`, which
+mosaic-api's sweeper reaps.
 """
 
 
-def attempt_outcome(status: str, entries_failed: int) -> AttemptOutcome:
-    """Return the outcome that a run-log *status* and its failed-entry count report.
+def attempt_outcome(
+    status: str, entries_failed: int, entries_excluded: int = 0
+) -> AttemptOutcome:
+    """Return the outcome that a run-log *status* and its counts of entries report.
 
     Args:
         status: The run-log status, or ``""`` for an attempt that has written none.
         entries_failed: How many entries the attempt lost while it continued.
+        entries_excluded: How many entries the attempt was computed without because
+            they had failed too often.
 
     Returns:
-        ``partial`` for a finished attempt that lost entries, ``pending`` for one
+        ``partial`` for a finished attempt with either count, ``pending`` for one
         with no status, and the status otherwise. A status outside the run-log's
         vocabulary reads ``running``, as ``reduce_run_log`` folds one.
     """
     if status == "finished":
-        return "partial" if entries_failed else "finished"
+        return "partial" if entries_failed or entries_excluded else "finished"
     if status == "failed" or status == "cancelled" or status == "running":
         return status
     return "pending" if not status else "running"
@@ -1780,6 +1825,24 @@ class JsonlRunLog:
             "parents_dropped", entries_dropped=dropped_entry_fields(entries_dropped)
         )
 
+    def entries_excluded(self, entries: Sequence[ExcludedEntry]) -> None:
+        """Record the entries that this step is computed without.
+
+        They failed too often, and the request goes on without them. A reader counts
+        those of the last process alone, so each process records the whole list. An
+        ordinary event kind, for the reason :meth:`entry_failed` gives, and never a
+        status.
+
+        Args:
+            entries: The entries, each with the step whose failures excluded it.
+        """
+        self._emit(
+            "entries_excluded",
+            entries=[
+                {"entry": list(item.entry), "step": item.step} for item in entries
+            ],
+        )
+
     def entries_written(self, count: int) -> None:
         """How many entries this attempt leaves holding a valid output row.
 
@@ -2322,6 +2385,7 @@ def fold_run_records(
         "progress_done": 0,
         "progress_total": 0,
         "entries_failed": 0,
+        "entries_excluded": 0,
         "entries_written": 0,
         "entries_frame_axis_mismatch": 0,
         "entries_frame_tail_short": 0,
@@ -2437,6 +2501,7 @@ def fold_run_records(
                 snap["error_json"] = record_text(rec, "error")
                 snap["tool_log"] = record_text(rec, "tool_log")
     snap["entries_failed"] += len(_parents_dropped_unfailed(records))
+    snap["entries_excluded"] = len(_excluded_unfailed(records))
     return snap
 
 
@@ -2508,6 +2573,19 @@ and is to be placed again, and ``given_up`` one that the gate will place no more
 
 OUTPUT_REPLACED: Final = "output_replaced"
 """The reason of a fenced entry whose output matches the digest of none of its rows."""
+
+
+@dataclass(frozen=True, slots=True)
+class ExcludedEntry:
+    """An entry that a step is computed without because it failed too often.
+
+    Attributes:
+        entry: The entry as ``(group, sequence)``.
+        step: The step whose failures led to the exclusion.
+    """
+
+    entry: tuple[str, str]
+    step: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -2699,6 +2777,55 @@ def _parents_dropped_unfailed(
     }
 
 
+def _excluded_unfailed(
+    records: Sequence[Mapping[str, object]],
+) -> list[ExcludedEntryRecord]:
+    """The entries the last process left out that ``entries_failed`` does not count.
+
+    Each comes once, as its first naming gives it. ``entries_failed`` counts an entry
+    that a ``parents_dropped`` event of any process names, and one with an
+    ``entry_error`` of the last process. An ``entry_error`` of an earlier process hides
+    no exclusion: that failure can be the one that led to it.
+    """
+    latest = last_attempt_records(records)
+    failed = {
+        record_text(rec, "key") for rec in latest if rec.get("ev") == "entry_error"
+    } | {
+        entry_label(item.entry[:2])
+        for rec in records
+        if rec.get("ev") == "parents_dropped"
+        for item in _dropped_entries(rec)
+    }
+    found: dict[str, ExcludedEntryRecord] = {}
+    for rec in latest:
+        if rec.get("ev") != "entries_excluded":
+            continue
+        named = rec.get("entries")
+        for value in named if _is_list(named) else ():
+            item = _excluded_entry(value)
+            if item is None:
+                continue
+            key = entry_label(item.entry)
+            if key not in failed:
+                record: ExcludedEntryRecord = {
+                    "key": key,
+                    "step": item.step,
+                    "recorded_at": record_text(rec, "t"),
+                }
+                _ = found.setdefault(key, record)
+    return list(found.values())
+
+
+def _excluded_entry(value: object) -> ExcludedEntry | None:
+    """The entry that one element of an ``entries_excluded`` event names."""
+    if not is_record(value):
+        return None
+    entry = _entry_names(value.get("entry"))
+    if entry is None or len(entry) != 2:
+        return None
+    return ExcludedEntry((entry[0], entry[1]), record_text(value, "step"))
+
+
 def _dropped_entries(record: Mapping[str, object]) -> list[DroppedEntry]:
     """The entries that the ``entries_dropped`` field of *record* names."""
     lost = record.get("entries_dropped")
@@ -2714,18 +2841,18 @@ def _dropped_entry(value: object) -> DroppedEntry | None:
         return None
     index = value.get("index")
     run_id = value.get("run_id")
-    entry = value.get("entry")
-    if not (isinstance(index, str) and isinstance(run_id, str)):
+    entry = _entry_names(value.get("entry"))
+    if entry is None or not (isinstance(index, str) and isinstance(run_id, str)):
         return None
-    if not _is_list(entry):
+    return DroppedEntry(index, run_id, entry, record_text(value, "reason"))
+
+
+def _entry_names(value: object) -> tuple[str, ...] | None:
+    """The names of an ``entry`` field, ``None`` unless it is a list of text."""
+    if not _is_list(value):
         return None
-    names = [name for name in entry if isinstance(name, str)]
-    if len(names) != len(entry):
-        return None
-    reason = value.get("reason")
-    return DroppedEntry(
-        index, run_id, tuple(names), reason if isinstance(reason, str) else ""
-    )
+    names = tuple(name for name in value if isinstance(name, str))
+    return names if len(names) == len(value) else None
 
 
 def attempt_commit_state(
@@ -3060,6 +3187,34 @@ def read_parents_dropped(
         for an absent run-log.
     """
     return _parents_dropped_unfailed(read_run_records(run_dir, execution_id))
+
+
+def read_entries_excluded(
+    run_dir: Path | str, execution_id: str, *, limit: int | None = None
+) -> ExcludedEntryPage:
+    """Return the entries that one attempt was computed without, in file order.
+
+    They failed too often, and the request goes on without them. These are the entries
+    that :func:`reduce_run_log` counts in ``entries_excluded``: those that the last
+    process recorded, without the ones that ``entries_failed`` counts.
+
+    Args:
+        run_dir: The run-log directory.
+        execution_id: The attempt.
+        limit: The most records to list, at least 1. ``None`` lists every one.
+
+    Returns:
+        One record per entry, up to *limit*, with the count of all of them. An
+        absent run-log lists none.
+
+    Raises:
+        ValueError: *limit* is below 1.
+    """
+    if limit is not None and limit < 1:
+        raise ValueError(f"limit must be at least 1, got {limit}")
+    found = _excluded_unfailed(read_run_records(run_dir, execution_id))
+    items = found if limit is None else found[:limit]
+    return {"items": items, "total": len(found), "has_more": len(found) > len(items)}
 
 
 def read_time_irregular(

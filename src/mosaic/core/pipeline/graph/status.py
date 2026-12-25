@@ -35,12 +35,14 @@ from mosaic.runlog import (
     AttemptOutcome,
     EntryErrorRecord,
     ErrorSummary,
+    ExcludedEntryRecord,
     LabelsLeftOutRecord,
     ProgressEventRecord,
     TimeIrregularRecord,
     attempt_outcome,
     error_summary,
     parse_instant,
+    read_entries_excluded,
     read_entry_errors,
     read_parents_dropped,
     read_labels_left_out,
@@ -76,6 +78,7 @@ __all__ = [
     "WAIT_POLL_SECONDS",
     "CleanupRunWire",
     "CleanupStatusWire",
+    "ExcludedEntryWire",
     "FailedEntryWire",
     "LabelsLeftOutWire",
     "RecordedErrorWire",
@@ -88,6 +91,7 @@ __all__ = [
     "StepStatusWire",
     "TimeIrregularWire",
     "cleanup_status_wire",
+    "excluded_entry_wire",
     "poll_after_seconds",
     "recorded_error",
     "request_status_wire",
@@ -129,11 +133,11 @@ type RequestVerdict = Literal[
 ]
 """How a request stands, as a report names it.
 
-The rollup's status, with two derived words. ``partial`` is a finished request
-with lost entries. ``orphaned`` is a running request that nothing drives any more:
-its driving process let its lease go stale (:mod:`~.driver_lease`) and none of its
-step processes may still run, or it has no lease and every step that started and
-has not ended is provably dead (:mod:`~.liveness`). Neither is a run-log status.
+The rollup's status, with two derived words. ``partial`` is a finished request with
+entries lost or left out. ``orphaned`` is a running request that nothing drives any
+more: its driving process let its lease go stale (:mod:`~.driver_lease`) and none of its
+step processes may still run, or it has no lease and every step that started and has not
+ended is provably dead (:mod:`~.liveness`). Neither is a run-log status.
 """
 
 _REFUSAL_REASONS: Final[frozenset[str]] = frozenset(get_args(RefusalReason.__value__))
@@ -237,6 +241,24 @@ class FailedEntryWire(GraphModel):
     reason: LostReason = "entry_error"
 
 
+class ExcludedEntryWire(GraphModel):
+    """One entry that a step was computed without because it had failed too often.
+
+    A request submitted with ``allow_partial`` goes on without such an entry, so each
+    step that reads fewer entries for it lists it.
+
+    Attributes:
+        key: The entry, in the form of :attr:`FailedEntryWire.key`.
+        step: The step whose failures led to the exclusion, the first in plan order
+            when several left the entry out.
+        recorded_at: When this attempt recorded that it goes on without the entry.
+    """
+
+    key: str
+    step: str
+    recorded_at: str
+
+
 class RunStatusWire(GraphModel):
     """One attempt, as its run-log reports it.
 
@@ -246,7 +268,7 @@ class RunStatusWire(GraphModel):
 
     Attributes:
         outcome: ``status`` with ``partial`` for a finished attempt that lost
-            entries.
+            entries or was computed without them.
         terminal: Whether the attempt is over.
         progress_fraction: ``progress_done`` over ``progress_total``, ``None``
             until a total is declared.
@@ -256,6 +278,11 @@ class RunStatusWire(GraphModel):
             then the ones that raised in the order it recorded them.
         failed_entries_has_more: Whether it lost more than ``failed_entries``
             lists. ``entries_failed`` counts them all.
+        excluded_entries: The first of the entries it was computed without because
+            they had failed too often, at most :data:`FAILED_ENTRY_SAMPLE`. None
+            of them is among ``failed_entries``.
+        excluded_entries_has_more: Whether it left out more than
+            ``excluded_entries`` lists. ``entries_excluded`` counts them all.
         time_irregular: The first of its uneven-time events, at most
             :data:`FAILED_ENTRY_SAMPLE`: entries whose method read an uneven time
             axis as an even one, which ``resample-tracks`` remedies. The entries
@@ -290,6 +317,7 @@ class RunStatusWire(GraphModel):
     progress_done: int
     progress_total: int
     entries_failed: int
+    entries_excluded: int = 0
     entries_written: int
     entries_frame_axis_mismatch: int
     entries_frame_tail_short: int
@@ -319,6 +347,8 @@ class RunStatusWire(GraphModel):
     error: RecordedErrorWire | None
     failed_entries: tuple[FailedEntryWire, ...]
     failed_entries_has_more: bool
+    excluded_entries: tuple[ExcludedEntryWire, ...] = ()
+    excluded_entries_has_more: bool = False
     time_irregular: tuple[TimeIrregularWire, ...] = ()
     time_irregular_has_more: bool = False
     labels_left_out: tuple[LabelsLeftOutWire, ...] = ()
@@ -340,9 +370,9 @@ class StepStatusWire(GraphModel):
         entries_written: How many entries it left with an output row.
         cache_hit: Whether it found the whole of its work already done.
         outcome: ``status`` with ``pending`` before a run-log, ``partial`` for
-            a finished attempt that lost entries, and ``bound`` for a step the
-            request binds to a run, which reads ``finished`` with that run and
-            is never executed.
+            a finished attempt that lost entries or was computed without them,
+            and ``bound`` for a step the request binds to a run, which reads
+            ``finished`` with that run and is never executed.
         progress_done: How many entries or epochs it has completed.
         progress_total: How many it declared it would run, 0 until declared.
         progress_fraction: ``progress_done`` over ``progress_total``, ``None``
@@ -352,6 +382,12 @@ class StepStatusWire(GraphModel):
             :data:`FAILED_ENTRY_SAMPLE`.
         failed_entries_has_more: Whether it lost more than ``failed_entries``
             lists.
+        entries_excluded: How many entries it was computed without because they had
+            failed too often in this step or in another one of the request. An entry
+            that its run holds from earlier is not counted.
+        excluded_entries: The first of them, at most :data:`FAILED_ENTRY_SAMPLE`.
+        excluded_entries_has_more: Whether it left out more than
+            ``excluded_entries`` lists.
         entries_time_irregular: How many uneven-time events it recorded.
         time_irregular: The first of them, at most :data:`FAILED_ENTRY_SAMPLE`.
         time_irregular_has_more: Whether it recorded more than ``time_irregular``
@@ -402,6 +438,9 @@ class StepStatusWire(GraphModel):
     error: RecordedErrorWire | None
     failed_entries: tuple[FailedEntryWire, ...]
     failed_entries_has_more: bool
+    entries_excluded: int = 0
+    excluded_entries: tuple[ExcludedEntryWire, ...] = ()
+    excluded_entries_has_more: bool = False
     entries_time_irregular: int = 0
     time_irregular: tuple[TimeIrregularWire, ...] = ()
     time_irregular_has_more: bool = False
@@ -629,6 +668,9 @@ def run_status_wire(
     if snapshot is None:
         return None
     failed, has_more = _failed_entries(logs, execution_id, snapshot["entries_failed"])
+    excluded, excluded_more = _excluded_entries(
+        logs, execution_id, snapshot["entries_excluded"]
+    )
     irregular, irregular_more = _time_irregular(
         logs, execution_id, snapshot["entries_time_irregular"]
     )
@@ -638,7 +680,11 @@ def run_status_wire(
     events = tuple(read_run_progress(logs, execution_id)) if progress else None
     return RunStatusWire(
         **snapshot,
-        outcome=attempt_outcome(snapshot["status"], snapshot["entries_failed"]),
+        outcome=attempt_outcome(
+            snapshot["status"],
+            snapshot["entries_failed"],
+            snapshot["entries_excluded"],
+        ),
         terminal=snapshot["status"] in TERMINAL_STATUSES,
         progress_fraction=_fraction(
             snapshot["progress_done"], snapshot["progress_total"]
@@ -646,6 +692,8 @@ def run_status_wire(
         error=recorded_error(snapshot["error_json"], snapshot["tool_log"]),
         failed_entries=failed,
         failed_entries_has_more=has_more,
+        excluded_entries=excluded,
+        excluded_entries_has_more=excluded_more,
         time_irregular=irregular,
         time_irregular_has_more=irregular_more,
         labels_left_out=left_out,
@@ -793,8 +841,8 @@ def _brief_attempts(
     """The steps of *rollup* a brief report lists, and the counts it leaves out.
 
     A step is listed when it is running, failed, cancelled or finished having
-    lost entries, or is in *ended*, or is the step *waiting* for a GPU card. A
-    step that finished cleanly, or has not started, is counted.
+    lost entries or left them out, or is in *ended*, or is the step *waiting* for a
+    GPU card. A step that finished cleanly, or has not started, is counted.
 
     Returns:
         The listed steps in the request's order, how many steps finished
@@ -803,7 +851,9 @@ def _brief_attempts(
     listed: list[StepAttempt] = []
     finished = pending = 0
     for attempt in rollup.steps:
-        outcome = attempt_outcome(attempt.status, attempt.entries_failed)
+        outcome = attempt_outcome(
+            attempt.status, attempt.entries_failed, attempt.entries_excluded
+        )
         if (
             attempt.step_id in ended
             or attempt.step_id == waiting
@@ -1092,7 +1142,7 @@ def rollup_verdict(
     if rollup.status == "running" and driver_alive is False:
         return "orphaned"
     if rollup.status == "finished" and any(
-        attempt.entries_failed for attempt in rollup.steps
+        attempt.entries_failed or attempt.entries_excluded for attempt in rollup.steps
     ):
         return "partial"
     return rollup.status
@@ -1109,6 +1159,9 @@ def _step_status(
     failed, has_more = _failed_entries(
         logs, attempt.execution_id, attempt.entries_failed
     )
+    excluded, excluded_more = _excluded_entries(
+        logs, attempt.execution_id, attempt.entries_excluded
+    )
     irregular, irregular_more = _time_irregular(
         logs, attempt.execution_id, attempt.entries_time_irregular
     )
@@ -1121,18 +1174,23 @@ def _step_status(
         status=attempt.status,
         run_id=attempt.run_id,
         entries_failed=attempt.entries_failed,
+        entries_excluded=attempt.entries_excluded,
         error_json=attempt.error_json,
         entries_written=attempt.entries_written,
         cache_hit=attempt.cache_hit,
         outcome="bound"
         if attempt.bound
-        else attempt_outcome(attempt.status, attempt.entries_failed),
+        else attempt_outcome(
+            attempt.status, attempt.entries_failed, attempt.entries_excluded
+        ),
         progress_done=attempt.progress_done,
         progress_total=attempt.progress_total,
         progress_fraction=_fraction(attempt.progress_done, attempt.progress_total),
         error=recorded_error(attempt.error_json, attempt.tool_log),
         failed_entries=failed,
         failed_entries_has_more=has_more,
+        excluded_entries=excluded,
+        excluded_entries_has_more=excluded_more,
         entries_time_irregular=attempt.entries_time_irregular,
         time_irregular=irregular,
         time_irregular_has_more=irregular_more,
@@ -1203,6 +1261,23 @@ def _sampled[Record, Wire](
         return (), False
     records, has_more = read()
     return tuple(wire(record) for record in records), has_more
+
+
+def _excluded_entries(
+    logs: Path, execution_id: str, count: int
+) -> tuple[tuple[ExcludedEntryWire, ...], bool]:
+    """The first entries one attempt left out, and whether it left out more."""
+
+    def read() -> tuple[list[ExcludedEntryRecord], bool]:
+        page = read_entries_excluded(logs, execution_id, limit=FAILED_ENTRY_SAMPLE)
+        return page["items"], page["has_more"]
+
+    return _sampled(count, read, excluded_entry_wire)
+
+
+def excluded_entry_wire(record: ExcludedEntryRecord) -> ExcludedEntryWire:
+    """Return one left-out entry of a run-log as a wire model."""
+    return ExcludedEntryWire(**record)
 
 
 def _time_irregular(

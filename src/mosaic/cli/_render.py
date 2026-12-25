@@ -12,6 +12,8 @@ if TYPE_CHECKING:
     from mosaic.core.pipeline.graph import (
         ConditionalProvide,
         RecordedErrorWire,
+        RunStatusWire,
+        StepStatusWire,
         StepTypeDetail,
     )
 
@@ -42,6 +44,19 @@ def recorded_error_text(error: RecordedErrorWire) -> str:
     if error.refusal is not None:
         return f"refused ({error.refusal.reason}): {error.message}"
     return f"{error.type}: {error.message}" if error.type else error.message
+
+
+def excluded_entry_lines(report: RunStatusWire | StepStatusWire) -> list[str]:
+    """One line for each entry *report* lists as left out, and one for the others."""
+    lines = [
+        f"excluded entry {entry.key}: left out after repeated failures at step "
+        f"{entry.step}"
+        for entry in report.excluded_entries
+    ]
+    if report.excluded_entries_has_more:
+        hidden = report.entries_excluded - len(report.excluded_entries)
+        lines.append(f"excluded entries not listed: {hidden}")
+    return lines
 
 
 _STEP_TYPE_HEADER = (

@@ -144,6 +144,19 @@ def test_a_partly_written_entry_outside_the_scope_leaves_the_step_complete(
     assert whole.coverage.missing == frozenset({("", "t")})
 
 
+def test_a_variant_names_a_quarantined_entry_that_it_holds(indexed: Dataset) -> None:
+    both = Scope(entries=[("", "s"), ("", "t")])
+    variant = _variant_of(plan_pipeline(indexed, _recipe(), scope=both), "pre")
+    _write(indexed, variant, ("t", "left"), ("t", "right"))
+
+    plan = plan_pipeline(indexed, _recipe(), scope=both, quarantined=[("", "t")])
+
+    assert plan.step("pre").excluded_entries == (("", "t"),)
+    assert plan.step("pre").coverage.present == {("", "t")}
+    assert plan.step("pre").coverage.target == {("", "s")}
+    assert plan.step("below").coverage.present == frozenset()
+
+
 def test_a_chained_variant_owes_each_camera_too(indexed: Dataset) -> None:
     plan = plan_pipeline(indexed, _recipe(), scope=_S)
     _write(indexed, _variant_of(plan, "pre"), ("s", "left"), ("s", "right"))

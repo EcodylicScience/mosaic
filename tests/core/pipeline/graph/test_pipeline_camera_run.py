@@ -26,6 +26,7 @@ from mosaic.core.pipeline.graph import (
     Recipe,
     RecipeRefused,
     Request,
+    RequestStatusWire,
     StepRefused,
     execute_step,
     load_recipe_for_request,
@@ -33,6 +34,7 @@ from mosaic.core.pipeline.graph import (
     plan_pipeline,
     request_path,
     request_rollup,
+    request_status_wire,
     run_pipeline,
     run_request,
     submit_request,
@@ -67,6 +69,7 @@ from tests.helpers import (
     CenteringFeature,
     MakeStore,
     MediaClip,
+    PreCameraEntry,
     store_dataset,
     write_driver_lease,
     SPEED_OF_TREX_STEP,
@@ -85,6 +88,7 @@ from tests.helpers import (
     trex_step_variant,
     write_cameras,
     write_media_index,
+    write_pre_camera_variant,
 )
 
 register_ops()
@@ -675,6 +679,52 @@ def test_a_quarantine_that_empties_one_camera_leaves_the_others(
     assert other.run_id is not None
     assert _covered(ds, SPEED_STORAGE, other.run_id) == {S3}
     assert _run_roots(ds, SPEED_STORAGE) == {other.run_id}
+    _ = execute_step(ds, request, "speed-angvel@c")
+    report = request_status_wire(ds.base_dir, request)
+    assert report.verdict == "partial"
+    assert _left_out(report) == {
+        "speed-angvel@a": [("g__s1", "speed-angvel@a")],
+        "speed-angvel@b": [("g__s1", "speed-angvel@a")],
+        "speed-angvel@c": [],
+    }
+
+
+def _left_out(report: RequestStatusWire) -> dict[str, list[tuple[str, str]]]:
+    """The entries that each step lists as left out, with the step that lost them."""
+    return {
+        step.step: [(entry.key, entry.step) for entry in step.excluded_entries]
+        for step in report.steps
+    }
+
+
+def test_a_camera_emptied_by_a_step_scope_alone_has_no_entry_left_out(
+    mixed: Dataset,
+) -> None:
+    done = run_pipeline(mixed, CHAIN, step_scopes=BARE_SCOPED_OUT, allow_partial=True)
+
+    report = request_status_wire(mixed.base_dir, _request_of(mixed, done))
+    assert _states(done)["speed-angvel"] == "cached"
+    assert report.verdict == "finished"
+    assert {step.entries_excluded for step in report.steps} == {0}
+
+
+def test_an_entry_to_track_again_that_is_left_out_is_listed_by_its_camera(
+    tmp_path: Path,
+) -> None:
+    """The tracks of ``s1`` are of unknown camera, so no step reads them."""
+    ds = dataset_of_cameras(tmp_path / "ds", {S1: ["a", "b"], S2: ["c"]})
+    _ = write_pre_camera_variant(ds, "trex", [PreCameraEntry("s1", "g")])
+    _ = trex_step_variant(ds, S2)
+    submitted = submit_request(ds, recipe_of(TREX_STEP), allow_partial=True)
+    request = submitted.request
+    planned = submitted.plan.step("trex@a")
+    _quarantine(ds, planned.storage_name, planned.run_id, S1)
+
+    settled = execute_step(ds, request, "trex@a")
+
+    assert (settled.state, settled.run_id) == ("cached", "")
+    track = _left_out(request_status_wire(ds.base_dir, request))["trex@a"]
+    assert track == [("g__s1", "trex@a")]
 
 
 KMEANS: Final[_Document] = {

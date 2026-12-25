@@ -67,7 +67,12 @@ from mosaic.cli._render import render_kv
 from mosaic.core.pipeline.definitions.scope import definition_scope
 from mosaic.core.pipeline.definitions.store import is_definition_slug
 from mosaic.core.strict_model import terse
-from mosaic.runlog import attempt_outcome, dropped_entry_fields, read_run
+from mosaic.runlog import (
+    attempt_outcome,
+    dropped_entry_fields,
+    read_entries_excluded,
+    read_run,
+)
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
@@ -431,17 +436,22 @@ def run_command(
                         parallel=parallel,
                         subset=subset,
                     )
+                excluded = _excluded_entries(ds, exec_id)
                 payload = {
                     "execution_id": exec_id,
                     "request_id": request.request_id,
                     "step": outcome.step_id,
                     "run_id": outcome.run_id,
-                    "status": attempt_outcome("finished", len(outcome.failed_entries)),
+                    "status": attempt_outcome(
+                        "finished", len(outcome.failed_entries), len(excluded)
+                    ),
                     "state": outcome.state,
                     "cache_hit": outcome.state in ("cached", "bound", "unread"),
                     "covered": outcome.covered,
                     "target": outcome.target,
                     "failed_entries": list(outcome.failed_entries),
+                    "entries_excluded": len(excluded),
+                    "excluded_entries": excluded,
                     "subset": outcome.subset,
                     "entries_asked": [
                         entry_token(group, sequence)
@@ -740,6 +750,14 @@ def _parents_dropped_fields(dropped: Sequence[DroppedEntry]) -> dict[str, object
         dropped: The entries of the run's scope that the parents' commits dropped.
     """
     return {"parents_dropped": dropped_entry_fields(dropped)}
+
+
+def _excluded_entries(ds: Dataset, execution_id: str) -> list[dict[str, object]]:
+    """The entries that a step's attempt was computed without, from its run-log."""
+    from mosaic.core.pipeline.graph import excluded_entry_wire
+
+    page = read_entries_excluded(run_log_dir_for(ds), execution_id)
+    return [excluded_entry_wire(item).model_dump(mode="json") for item in page["items"]]
 
 
 def _unmatched_counts(ds: Dataset, execution_id: str) -> dict[str, int]:

@@ -13,7 +13,12 @@ import typer
 
 from mosaic.cli._context import load_dataset, run_log_dir_for
 from mosaic.cli._io import emit_json, fail
-from mosaic.cli._render import recorded_error_text, render_json_block, render_kv
+from mosaic.cli._render import (
+    excluded_entry_lines,
+    recorded_error_text,
+    render_json_block,
+    render_kv,
+)
 
 if TYPE_CHECKING:
     from mosaic.core.pipeline.graph import RunStatusWire
@@ -23,6 +28,8 @@ _STRUCTURED_FIELDS: Final = frozenset(
         "error",
         "failed_entries",
         "failed_entries_has_more",
+        "excluded_entries",
+        "excluded_entries_has_more",
         "time_irregular",
         "time_irregular_has_more",
         "labels_left_out",
@@ -53,8 +60,9 @@ def status_command(
     """Show the status of one run attempt by execution_id.
 
     Besides the run-log snapshot, the report gives the outcome, which is
-    ``partial`` for a finished attempt that lost entries, the recorded error
-    parsed, and the first 20 failed entries.
+    ``partial`` for a finished attempt that lost entries or was computed without
+    them, the recorded error parsed, the first 20 failed entries and the first 20
+    entries left out after repeated failures.
     """
     from mosaic.core.pipeline.graph import run_status_wire
 
@@ -71,7 +79,7 @@ def status_command(
 
 
 def _render_run_status(report: RunStatusWire) -> None:
-    """Print *report* as ``key: value`` lines, its error and failed entries as text."""
+    """Print *report* as ``key: value`` lines, its error and entries as text."""
     payload = report.model_dump(mode="json")
     render_kv({k: v for k, v in payload.items() if k not in _STRUCTURED_FIELDS})
     if report.error is not None:
@@ -85,6 +93,8 @@ def _render_run_status(report: RunStatusWire) -> None:
     if report.failed_entries_has_more:
         hidden = report.entries_failed - len(report.failed_entries)
         typer.echo(f"failed entries not listed: {hidden}")
+    for line in excluded_entry_lines(report):
+        typer.echo(line)
     for notice in report.time_irregular:
         typer.echo(f"uneven time {notice.key}: {notice.message}")
     if report.time_irregular_has_more:

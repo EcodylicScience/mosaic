@@ -94,7 +94,7 @@ class EntryErrorsWire(GraphModel):
         run_id: The run it recorded producing, or ``""``.
         status: Its run-log status.
         outcome: ``status`` with ``partial`` for a finished attempt that lost
-            entries.
+            entries or was computed without them.
         total: How many entities it lost: the ones that raised and the ones its
             parents' commits dropped from its scope.
         has_more: Whether *total* exceeds the entities listed.
@@ -196,7 +196,11 @@ def entry_errors_wire(
         target=target,
         run_id=run_id,
         status=snapshot["status"],
-        outcome=attempt_outcome(snapshot["status"], snapshot["entries_failed"]),
+        outcome=attempt_outcome(
+            snapshot["status"],
+            snapshot["entries_failed"],
+            snapshot["entries_excluded"],
+        ),
         total=total,
         has_more=total > len(entries),
         entries=tuple(entries),

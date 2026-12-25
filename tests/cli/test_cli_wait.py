@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from mosaic import runlog
 from mosaic.cli import app
 from mosaic.cli.wait import WAIT_TIMED_OUT_EXIT_CODE
 from mosaic.core.dataset import Dataset
@@ -86,6 +87,18 @@ def test_a_failed_request_exits_one(dataset: Dataset) -> None:
     assert code == 1
     assert f"request {FINISHED}: finished" in stdout
     assert f"request {FAILED}: failed" in stdout
+
+
+def test_a_request_that_left_an_entry_out_exits_one(dataset: Dataset) -> None:
+    execution_id = f"E{RUNNING}"
+    with JsonlRunLog(run_log_path(dataset.base_dir, execution_id), execution_id) as log:
+        log.entries_excluded([runlog.ExcludedEntry(("g", "s1"), "speed")])
+        log.finished()
+
+    code, stdout = _wait(dataset, RUNNING)
+
+    assert code == 1
+    assert f"request {RUNNING}: partial" in stdout
 
 
 def test_a_failed_request_whose_driver_can_start_no_step_exits_one_at_once(

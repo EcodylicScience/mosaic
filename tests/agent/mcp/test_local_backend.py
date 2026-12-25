@@ -18,6 +18,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from mosaic import runlog
 from mosaic.agent.mcp.local import POLL_AFTER_MIN_SECONDS, LocalBackend
 from mosaic.agent.mcp.outputs import PlanPage, StepSuggestions, StepTypes
 from mosaic.agent.mcp.summaries import summarize
@@ -2249,6 +2250,51 @@ def test_a_diagnosis_says_where_allow_partial_answers_a_failure(
     assert refused.error is not None
     assert refused.error.refusal is not None
     assert one.attempts == (lost.model_copy(update={"step": ""}),)
+
+
+def test_a_diagnosis_and_an_activity_page_report_the_entries_left_out(
+    backend: LocalBackend, dataset: Dataset
+) -> None:
+    request = submit_request(dataset, chain_recipe()).request
+    speed, templates = (
+        request.execution_of("speed"),
+        request.execution_of("templates"),
+    )
+    for execution_id in (speed, templates):
+        path = run_log_path(dataset.base_dir, execution_id)
+        with JsonlRunLog(path, execution_id) as log:
+            log.started(kind="feature", target=STORAGE)
+            if execution_id == speed:
+                log.entries_excluded([runlog.ExcludedEntry(("g", "s1"), "speed")])
+            log.finished()
+
+    diagnosis = _call(
+        backend,
+        "diagnose_failures",
+        FailureDiagnosis,
+        dataset=_uuid(dataset),
+        request_id=request.request_id,
+    )
+    one = _call(
+        backend,
+        "diagnose_failures",
+        FailureDiagnosis,
+        dataset=_uuid(dataset),
+        execution_id=speed,
+    )
+    page = _call(
+        backend, "list_activity", ActivityPage, dataset=_uuid(dataset), view="runs"
+    )
+
+    assert diagnosis.verdict == "partial"
+    for (attempt,) in (diagnosis.attempts, one.attempts):
+        assert attempt.outcome == "partial"
+        assert [(entry.key, entry.step) for entry in attempt.excluded_entries] == [
+            ("g__s1", "speed")
+        ]
+    assert {
+        run.execution_id: (run.outcome, run.entries_excluded) for run in page.runs
+    } == {speed: ("partial", 1), templates: ("finished", 0)}
 
 
 def _dead_step(dataset: Dataset, execution_id: str) -> None:

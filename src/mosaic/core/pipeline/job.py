@@ -1227,6 +1227,33 @@ def parents_dropped_for_job(
         _parents_dropped.reset(token)
 
 
+_entries_excluded: ContextVar[list[runlog.ExcludedEntry] | None] = ContextVar(
+    "entries_excluded_for_job", default=None
+)
+"""The entries that the :func:`entries_excluded_for_job` block of this context holds."""
+
+
+@contextmanager
+def entries_excluded_for_job(
+    entries: Sequence[runlog.ExcludedEntry],
+) -> Generator[None]:
+    """Hand the entries that a step is computed without to the attempt it opens.
+
+    As with :func:`parents_dropped_for_job`, the first attempt that
+    :func:`job_context` opens inside the block records *entries*, in an
+    ``entries_excluded`` event right after ``started``, and later attempts record
+    nothing.
+
+    Args:
+        entries: The entries to record. None records nothing.
+    """
+    token = _entries_excluded.set(list(entries))
+    try:
+        yield
+    finally:
+        _entries_excluded.reset(token)
+
+
 @contextmanager
 def job_context(
     ds: "Dataset",
@@ -1835,6 +1862,10 @@ def _tracked_attempt(
         if handed:
             run_log.parents_dropped(tuple(handed))
             handed.clear()
+        excluded = _entries_excluded.get()
+        if excluded:
+            run_log.entries_excluded(tuple(excluded))
+            excluded.clear()
         run_log.start_liveness(interval)
 
     if recorder is not None:

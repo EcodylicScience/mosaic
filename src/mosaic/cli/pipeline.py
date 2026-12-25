@@ -89,7 +89,11 @@ from mosaic.core.pipeline.graph.status import MAX_WAIT_SECONDS
 from mosaic.core.pipeline.ops import ScopeRefused
 from mosaic.core.pipeline.refusal import Refusal
 from mosaic.core.pipeline.tracks_index import unknown_camera_message
-from mosaic.cli._render import render_step_type_detail, render_table
+from mosaic.cli._render import (
+    excluded_entry_lines,
+    render_step_type_detail,
+    render_table,
+)
 from mosaic.cli.features.describe import DetailOption
 from mosaic.cli.tags import DefinitionsManifestOption
 from mosaic.core.pipeline.definitions.scope import definition_scope
@@ -2080,11 +2084,14 @@ def _covariate_cell(value: int | None, *, bound: bool = False) -> str:
 
 
 def _partial_steps(report: RequestStatusWire) -> list[dict[str, object]]:
-    """The steps of *report* that finished and lost entries, with the entries.
+    """The steps of *report* that finished with entries lost or left out.
 
     Each item holds the step, its attempt and run, how many entries it lost, and
     the first of them with their errors (``failed_entries``, whose
     ``failed_entries_has_more`` says that more were lost than it lists).
+    ``entries_excluded``, ``excluded_entries`` and ``excluded_entries_has_more`` say
+    the same of the entries that the step was computed without because they had
+    failed too often, each with the step whose failures led to it.
     """
     return [
         {
@@ -2096,6 +2103,11 @@ def _partial_steps(report: RequestStatusWire) -> list[dict[str, object]]:
                 entry.model_dump(mode="json") for entry in step.failed_entries
             ],
             "failed_entries_has_more": step.failed_entries_has_more,
+            "entries_excluded": step.entries_excluded,
+            "excluded_entries": [
+                entry.model_dump(mode="json") for entry in step.excluded_entries
+            ],
+            "excluded_entries_has_more": step.excluded_entries_has_more,
         }
         for step in report.steps
         if step.outcome == "partial"
@@ -2103,9 +2115,11 @@ def _partial_steps(report: RequestStatusWire) -> list[dict[str, object]]:
 
 
 def _render_request_status(report: RequestStatusWire) -> None:
-    """Print a request's verdict and a table of its steps."""
+    """Print a request's verdict, a table of its steps and the entries they left out."""
     typer.echo(f"request {report.request_id}: {report.verdict}")
     columns = ["step", "execution_id", "status", "run_id", "entries_failed"]
+    if any(step.entries_excluded for step in report.steps):
+        columns.append("entries_excluded")
     if any(step.gpu_card for step in report.steps):
         columns.append("gpu_card")
     render_table(
@@ -2116,6 +2130,7 @@ def _render_request_status(report: RequestStatusWire) -> None:
                 "status": "waiting for a GPU" if step.waiting_for_gpu else step.outcome,
                 "run_id": step.run_id or "-",
                 "entries_failed": step.entries_failed,
+                "entries_excluded": step.entries_excluded,
                 "gpu_card": step.gpu_card or "-",
                 "phase": step.phase or "-",
                 "liveness": step.liveness or "-",
@@ -2124,6 +2139,9 @@ def _render_request_status(report: RequestStatusWire) -> None:
         ],
         [*columns, "phase", "liveness"],
     )
+    for step in report.steps:
+        for line in excluded_entry_lines(step):
+            typer.echo(f"{step.step}: {line}")
     if report.omitted_finished or report.omitted_pending:
         log(
             f"note: {report.omitted_finished} finished and {report.omitted_pending} "

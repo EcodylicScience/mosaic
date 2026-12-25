@@ -82,6 +82,8 @@ class StepAttempt:
         tool_log: The file beside its run-log that keeps a failed tool's whole
             output, or ``""``.
         entries_failed: How many entities it lost while carrying on.
+        entries_excluded: How many entries it was computed without because they
+            had failed too often.
         entries_written: How many entries it left holding an output row.
         entries_time_irregular: How many uneven-time events it recorded.
         entries_labels_left_out: How many entries read a behavior revision without
@@ -128,6 +130,7 @@ class StepAttempt:
     error_json: str = ""
     tool_log: str = ""
     entries_failed: int = 0
+    entries_excluded: int = 0
     entries_written: int = 0
     entries_time_irregular: int = 0
     entries_labels_left_out: int = 0
@@ -323,6 +326,7 @@ def _attempt(logs: Path, step_id: str, execution_id: str) -> StepAttempt:
         error_json=snapshot["error_json"],
         tool_log=snapshot["tool_log"],
         entries_failed=snapshot["entries_failed"],
+        entries_excluded=snapshot["entries_excluded"],
         entries_written=snapshot["entries_written"],
         entries_time_irregular=snapshot["entries_time_irregular"],
         entries_labels_left_out=snapshot["entries_labels_left_out"],

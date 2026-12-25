@@ -55,6 +55,7 @@ from mosaic.core.pipeline.graph import (
     BoundRef,
     CleanupMode,
     EntryErrorsWire,
+    ExcludedEntryWire,
     RecordedErrorWire,
     RequestStatusWire,
     RequestSummaryWire,
@@ -1780,12 +1781,14 @@ class RunSummary(StrictModel):
         run_id: The run it recorded producing, ``""`` before it named one.
         status: Its run-log status.
         outcome: ``status``, with ``partial`` for a finished attempt that lost
-            entries.
+            entries or was computed without them.
         owner: Who started it, ``""`` when unrecorded.
         created_at: When it was created.
         started_at: When its process started, ``""`` before.
         finished_at: When it ended, ``""`` before.
         entries_failed: How many entities it lost.
+        entries_excluded: How many entries it was computed without because they
+            had failed too often.
         entries_written: How many entries hold its output.
         cache_hit: Whether it found its work already done.
         error: The failure it recorded, ``None`` when none.
@@ -1808,6 +1811,7 @@ class RunSummary(StrictModel):
     started_at: str
     finished_at: str
     entries_failed: int
+    entries_excluded: int = 0
     entries_written: int
     cache_hit: bool
     error: RecordedErrorWire | None
@@ -1846,6 +1850,10 @@ class AttemptDiagnosis(StrictModel):
         error: The failure it recorded, ``None`` when none.
         entry_errors: The entities it lost with their failure records, ``None``
             when it lost none.
+        excluded_entries: The first 20 entries it was computed without because they
+            had failed too often, each with the step whose failures led to it. A
+            request with ``allow_partial`` leaves them out. ``get_request_status``
+            counts them all.
         allow_partial_applies: Whether resubmitting with ``allow_partial``
             answers the failure: a coverage shortfall, or a quarantined entity.
     """
@@ -1855,6 +1863,7 @@ class AttemptDiagnosis(StrictModel):
     outcome: AttemptOutcome
     error: RecordedErrorWire | None
     entry_errors: EntryErrorsWire | None
+    excluded_entries: tuple[ExcludedEntryWire, ...] = ()
     allow_partial_applies: bool
 
 
@@ -1864,7 +1873,8 @@ class FailureDiagnosis(StrictModel):
     Attributes:
         request_id: The request diagnosed, ``None`` for one attempt.
         verdict: The request's verdict, ``None`` for one attempt.
-        attempts: Each attempt that failed or lost entries, in step order.
+        attempts: Each attempt that failed, lost entries or was computed without
+            them, in step order.
     """
 
     request_id: str | None

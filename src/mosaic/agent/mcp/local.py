@@ -116,7 +116,8 @@ if TYPE_CHECKING:
         PlannedStep,
         PlanWire,
         Recipe,
-        RecordedErrorWire,
+        RunStatusWire,
+        StepStatusWire,
         Request,
         RequestStatusWire,
         ValidationReport,
@@ -129,7 +130,7 @@ if TYPE_CHECKING:
     from mosaic.core.pipeline.tag_reads import ResolvedTagTable
     from mosaic.core.scope import Scope
     from mosaic.core.selections import SelectionSummary
-    from mosaic.runlog import AttemptOutcome, RunLogSnapshot
+    from mosaic.runlog import RunLogSnapshot
 
     from .config import CleanupClass
     from .outputs import (
@@ -1567,9 +1568,7 @@ class LocalBackend:
             attempt = run_status_wire(base, args.execution_id)
             if attempt is None:
                 raise AttemptNotFound(args.execution_id)
-            diagnosed = _diagnosis(
-                base, "", attempt.execution_id, attempt.outcome, attempt.error
-            )
+            diagnosed = _diagnosis(base, "", attempt)
             return FailureDiagnosis(
                 request_id=None,
                 verdict=None,
@@ -1577,10 +1576,7 @@ class LocalBackend:
             )
         request = read_request(base, args.request_id or "")
         status = request_status_wire(base, request)
-        diagnosed = (
-            _diagnosis(base, step.step, step.execution_id, step.outcome, step.error)
-            for step in status.steps
-        )
+        diagnosed = (_diagnosis(base, step.step, step) for step in status.steps)
         attempts = tuple(attempt for attempt in diagnosed if attempt is not None)
         return FailureDiagnosis(
             request_id=status.request_id, verdict=status.verdict, attempts=attempts
@@ -2714,28 +2710,26 @@ def _approved_bytes(plan: Plan, request: Request) -> int:
 
 
 def _diagnosis(
-    base_dir: Path,
-    step: str,
-    execution_id: str,
-    outcome: AttemptOutcome,
-    error: RecordedErrorWire | None,
+    base_dir: Path, step: str, attempt: RunStatusWire | StepStatusWire
 ) -> AttemptDiagnosis | None:
-    """Diagnose one attempt, ``None`` when it neither failed nor lost an entry."""
+    """Diagnose one attempt, ``None`` when it neither failed nor ran short of entries."""
     from mosaic.core.pipeline.graph import entry_errors_wire
 
+    outcome, error = attempt.outcome, attempt.error
     if outcome not in ("failed", "partial"):
         return None
-    lost = entry_errors_wire(base_dir, execution_id)
+    lost = entry_errors_wire(base_dir, attempt.execution_id)
     entry_errors = lost if lost is not None and lost.total else None
     refusal = error.refusal if error is not None else None
     shortfall = refusal is not None and refusal.reason == "coverage_shortfall"
     quarantined = entry_errors is not None and entry_errors.held_back_by_quarantine
     return AttemptDiagnosis(
         step=step,
-        execution_id=execution_id,
+        execution_id=attempt.execution_id,
         outcome=outcome,
         error=error,
         entry_errors=entry_errors,
+        excluded_entries=attempt.excluded_entries,
         allow_partial_applies=shortfall or quarantined,
     )
 
@@ -2751,12 +2745,17 @@ def _run_summary(snapshot: RunLogSnapshot) -> RunSummary:
         target=snapshot["target"],
         run_id=snapshot["run_id"],
         status=snapshot["status"],
-        outcome=attempt_outcome(snapshot["status"], snapshot["entries_failed"]),
+        outcome=attempt_outcome(
+            snapshot["status"],
+            snapshot["entries_failed"],
+            snapshot["entries_excluded"],
+        ),
         owner=snapshot["owner"],
         created_at=snapshot["created_at"],
         started_at=snapshot["started_at"],
         finished_at=snapshot["finished_at"],
         entries_failed=snapshot["entries_failed"],
+        entries_excluded=snapshot["entries_excluded"],
         entries_written=snapshot["entries_written"],
         cache_hit=snapshot["cache_hit"],
         error=recorded_error(snapshot["error_json"], snapshot["tool_log"]),

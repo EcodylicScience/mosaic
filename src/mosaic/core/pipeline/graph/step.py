@@ -40,6 +40,7 @@ from mosaic.core.helpers import make_entry_key
 from mosaic.core.scope import Scope
 from mosaic.runlog import (
     DroppedEntry,
+    ExcludedEntry,
     JsonlRunLog,
     ProbeRecord,
     is_probe_batch_of,
@@ -61,7 +62,7 @@ from ..inventory.model import (
     FeatureRunRef,
     MediaVariantRef,
 )
-from ..job import Cancelled, parents_dropped_for_job
+from ..job import Cancelled, entries_excluded_for_job, parents_dropped_for_job
 from ..ops import ScopeRefused, run_op
 from ..parent_commits import after_batches_from_environment, await_parent_batches
 from ..parallelism import (
@@ -135,7 +136,7 @@ if TYPE_CHECKING:
     from ..label_series import LabelRevisionRef
     from ..types.feature import Feature
     from .compatibility import DeclarationCatalog
-    from .failures import FailureStore
+    from .failures import Exclusions, FailureStore
     from .model import Recipe, Request, Step
     from .subset import StepSubset
 
@@ -537,6 +538,7 @@ def _execute(
             is_probe and ready.process_capable and len(ready.asked) == MAX_PROBE_ENTRIES
         ),
         parents_dropped=ready.parents_dropped,
+        entries_excluded=ready.entries_excluded,
     )
     outcome = replace(
         outcome,
@@ -579,6 +581,8 @@ class _Ready:
         parents_dropped: The entries of the step's target that its parents' commits
             report as dropped and that the request lets the step run without. The
             attempt records them.
+        entries_excluded: The entries that the step's own attempt records that it is
+            computed without (:func:`_entries_excluded`). Empty for a subset.
         cameras_held: The cameras of the step's target that its media variant held
             before the attempt, 0 for any other step.
     """
@@ -590,6 +594,7 @@ class _Ready:
     probe: ProbeRecord | None = None
     process_capable: bool = False
     parents_dropped: tuple[DroppedEntry, ...] = ()
+    entries_excluded: tuple[ExcludedEntry, ...] = ()
     cameras_held: int = 0
 
 
@@ -703,6 +708,12 @@ def _before_run(
             ds, document, recipe, request, step_id, recorded, excluded, held, catalog
         )
 
+    def left_out(plan: Plan) -> tuple[ExcludedEntry, ...]:
+        # A subset records none: the step's own attempt reports what it is without.
+        if subset is not None:
+            return ()
+        return _entries_excluded(plan, step_id, store.exclusions(request.request_id))
+
     plan = planned_now()
     planned = plan.step(step_id)
     marker: ProbeRecord | None = None
@@ -728,7 +739,14 @@ def _before_run(
         # or refit either.
         if settle_only and cancel_token is not None:
             cancel_token.raise_if_cancelled()
-        return _emptied(ds, planned, attempt=attempt, owner=owner, probe=marker)
+        return _emptied(
+            ds,
+            planned,
+            attempt=attempt,
+            owner=owner,
+            probe=marker,
+            entries_excluded=left_out(plan),
+        )
     # A pinned step serves its run and computes nothing, under overwrite or
     # refit too: recomputing it would fit over this request's entries under the
     # pin's name. A feature step with drift work runs, and ``run_feature``
@@ -747,7 +765,14 @@ def _before_run(
     ):
         if settle_only and cancel_token is not None:
             cancel_token.raise_if_cancelled()
-        return _cached(ds, planned, attempt=attempt, owner=owner, probe=marker)
+        return _cached(
+            ds,
+            planned,
+            attempt=attempt,
+            owner=owner,
+            probe=marker,
+            entries_excluded=left_out(plan),
+        )
     if settle_only:
         raise SettleDeclined(step_id, "would_compute")
 
@@ -781,7 +806,14 @@ def _before_run(
             raise narrowed.shortfall()
         plan, planned = narrowed.plan, narrowed.planned
         if planned.emptied:
-            return _emptied(ds, planned, attempt=attempt, owner=owner, probe=marker)
+            return _emptied(
+                ds,
+                planned,
+                attempt=attempt,
+                owner=owner,
+                probe=marker,
+                entries_excluded=left_out(plan),
+            )
         # The exclusion narrows every step, so it can empty one that this step
         # reads.
         refuse_emptied_parent(plan, planned)
@@ -789,7 +821,14 @@ def _before_run(
             ds, request, planned, excluded, subset, load=not settle_only
         )
         if planned.is_complete and not failing:
-            return _cached(ds, planned, attempt=attempt, owner=owner, probe=marker)
+            return _cached(
+                ds,
+                planned,
+                attempt=attempt,
+                owner=owner,
+                probe=marker,
+                entries_excluded=left_out(plan),
+            )
     refuse_unresolved_parents(plan, planned)
     asked = asked_with_failing(planned, plan, failing)
     if isinstance(subset, NamedSubset):
@@ -810,7 +849,14 @@ def _before_run(
             # Nothing to attempt *yet*, which is not the same as nothing to do:
             # an empty ``asked`` otherwise means "the whole scope", and a step
             # over an empty scope is a legitimate no-op rather than a stall.
-            return _stalled(ds, planned, attempt=attempt, owner=owner, probe=marker)
+            return _stalled(
+                ds,
+                planned,
+                attempt=attempt,
+                owner=owner,
+                probe=marker,
+                entries_excluded=left_out(plan),
+            )
 
     if subset is None:
         return _Ready(
@@ -819,6 +865,7 @@ def _before_run(
             asked,
             held,
             parents_dropped=lost,
+            entries_excluded=left_out(plan),
             cameras_held=_cameras_held(
                 held.get(), planned.artifact, step_target(planned, plan)
             ),
@@ -847,6 +894,46 @@ def _before_run(
         _probe_record(request, step_id, subset, asked),
         capable,
         lost,
+    )
+
+
+def _unheld_exclusions(
+    planned: PlannedStep, exclusions: Exclusions
+) -> tuple[Entry, ...]:
+    """The entries left out of *planned* whose result the step does not hold.
+
+    A step whose run holds an entry has lost nothing by the exclusion, with two
+    exceptions. An entry that this step itself excluded is lost although a file of it
+    exists: a step computes an entry it holds only when its output fails the feature's
+    own check or has drifted. So is a drifted entry of a step that would have computed
+    it again, which is a feature step or an op that names its stale tables. A step
+    with every entry left out is planned without a run, so it holds none.
+
+    An entry that another step excluded and whose output here fails the feature's own
+    check is not found. Only the built feature can tell, and an attempt that settles a
+    ``def:`` step must not import its definition.
+    """
+    lost = set(exclusions.by_step.get(planned.step_id, ()))
+    if planned.kind == "feature" or planned.currency_checked:
+        lost.update(planned.drift)
+    held = planned.coverage.present - lost
+    return tuple(entry for entry in planned.excluded_entries if entry not in held)
+
+
+def _entries_excluded(
+    plan: Plan, step_id: str, exclusions: Exclusions
+) -> tuple[ExcludedEntry, ...]:
+    """What the attempt of *step_id* records of the entries it is computed without.
+
+    Each names the first step in plan order that has excluded it.
+    """
+    excluded_by: dict[Entry, str] = {}
+    for step in plan.steps:
+        for entry in exclusions.by_step.get(step.step_id, ()):
+            _ = excluded_by.setdefault(entry, step.step_id)
+    return tuple(
+        ExcludedEntry(entry, excluded_by.get(entry, ""))
+        for entry in _unheld_exclusions(plan.step(step_id), exclusions)
     )
 
 
@@ -1225,6 +1312,7 @@ def _run(
     probe: ProbeRecord | None = None,
     process_pair: bool = False,
     parents_dropped: Sequence[DroppedEntry] = (),
+    entries_excluded: Sequence[ExcludedEntry] = (),
 ) -> StepOutcome:
     """Do the work, and record what it lost.
 
@@ -1257,7 +1345,10 @@ def _run(
             f"without one would cover every entry"
         )
     if planned.kind == "op":
-        with parents_dropped_for_job(parents_dropped):
+        with (
+            parents_dropped_for_job(parents_dropped),
+            entries_excluded_for_job(entries_excluded),
+        ):
             run_id = run_op(
                 ds,
                 planned.spec.op_kind,
@@ -1299,7 +1390,10 @@ def _run(
             if process_pair
             else None
         )
-        with parents_dropped_for_job(parents_dropped):
+        with (
+            parents_dropped_for_job(parents_dropped),
+            entries_excluded_for_job(entries_excluded),
+        ):
             result = run_feature(
                 ds,
                 feature,
@@ -1480,6 +1574,7 @@ def _cached(
     attempt: str,
     owner: str,
     probe: ProbeRecord | None = None,
+    entries_excluded: Sequence[ExcludedEntry] = (),
 ) -> StepOutcome:
     """The record for a step whose artifact already answered for its whole scope.
 
@@ -1511,6 +1606,7 @@ def _cached(
         progress_total=covered,
         gpu_card=leased_card(),
         probe=probe,
+        entries_excluded=entries_excluded,
     )
     return StepOutcome(
         step_id=planned.step_id,
@@ -1576,13 +1672,20 @@ def _emptied(
     attempt: str,
     owner: str,
     probe: ProbeRecord | None = None,
+    entries_excluded: Sequence[ExcludedEntry] = (),
 ) -> StepOutcome:
     """The record of a step whose every entry is left out.
 
     It reads as cached over no entry: nothing is computed and no run is named.
     """
     return _settled_without_a_run(
-        ds, planned, state="cached", attempt=attempt, owner=owner, probe=probe
+        ds,
+        planned,
+        state="cached",
+        attempt=attempt,
+        owner=owner,
+        probe=probe,
+        entries_excluded=entries_excluded,
     )
 
 
@@ -1594,6 +1697,7 @@ def _settled_without_a_run(
     attempt: str,
     owner: str,
     probe: ProbeRecord | None = None,
+    entries_excluded: Sequence[ExcludedEntry] = (),
 ) -> StepOutcome:
     """Record a finished cache hit with no run id, which releases what waits on it."""
     _record_terminal(
@@ -1605,6 +1709,7 @@ def _settled_without_a_run(
         cache_hit=True,
         gpu_card=leased_card(),
         probe=probe,
+        entries_excluded=entries_excluded,
     )
     return StepOutcome(
         step_id=planned.step_id,
@@ -1623,6 +1728,7 @@ def _stalled(
     attempt: str,
     owner: str,
     probe: ProbeRecord | None = None,
+    entries_excluded: Sequence[ExcludedEntry] = (),
 ) -> StepOutcome:
     """The record for a step with nothing left it is allowed to attempt.
 
@@ -1644,6 +1750,7 @@ def _stalled(
         entries_written=len(planned.coverage.covered),
         gpu_card=leased_card(),
         probe=probe,
+        entries_excluded=entries_excluded,
     )
     return StepOutcome(
         step_id=planned.step_id,
@@ -1673,6 +1780,7 @@ def _record_terminal(
     cancelled: bool = False,
     gpu_card: str = "",
     probe: ProbeRecord | None = None,
+    entries_excluded: Sequence[ExcludedEntry] = (),
 ) -> None:
     """Write a whole attempt record for a step that runs nothing itself.
 
@@ -1683,7 +1791,8 @@ def _record_terminal(
     brackets an attempt that *does* work, and a second writer on one file is what
     the run-log format rules out.
 
-    *probe* marks a subset attempt, and is written right after ``started``.
+    *probe* marks a subset attempt, and is written right after ``started``, as are
+    *entries_excluded*, the entries that the step goes on without.
 
     *progress_total* is the count of a step that found all its work done: the
     record declares it as the total and reports all of it complete. Zero writes
@@ -1708,6 +1817,8 @@ def _record_terminal(
         )
         if probe is not None:
             probe.write(log)
+        if entries_excluded:
+            log.entries_excluded(entries_excluded)
         if run_id:
             log.set_run_id(run_id)
         if cache_hit:

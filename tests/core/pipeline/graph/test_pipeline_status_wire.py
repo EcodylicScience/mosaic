@@ -9,6 +9,7 @@ import socket
 from collections.abc import Mapping
 from pathlib import Path
 
+from mosaic import runlog
 from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline.graph import (
     FAILED_ENTRY_SAMPLE,
@@ -466,6 +467,78 @@ def test_a_finished_request_with_labels_left_out_is_not_partial(
         "finished",
         True,
     )
+
+
+def _exclude(log: JsonlRunLog, count: int) -> None:
+    log.entries_excluded(
+        [runlog.ExcludedEntry(("g", f"s{index}"), "track") for index in range(count)]
+    )
+
+
+def test_the_run_and_step_wires_carry_the_entries_left_out(tmp_path: Path) -> None:
+    lost = FAILED_ENTRY_SAMPLE + 1
+    with _log(tmp_path, "E1") as log:
+        log.started(kind="feature", target="speed")
+        _exclude(log, lost)
+        log.finished()
+
+    run = run_status_wire(tmp_path, "E1")
+    report = request_status_wire(tmp_path, _request(speed="E1", templates="E2"))
+
+    assert run is not None
+    speed, templates = report.steps
+    for wire in (run, speed):
+        assert (wire.status, wire.outcome, wire.entries_failed) == (
+            "finished",
+            "partial",
+            0,
+        )
+        assert wire.entries_excluded == lost
+        assert len(wire.excluded_entries) == FAILED_ENTRY_SAMPLE
+        assert wire.excluded_entries_has_more
+        first = wire.excluded_entries[0]
+        assert (first.key, first.step) == ("g__s0", "track")
+        assert first.recorded_at
+    assert (
+        templates.entries_excluded,
+        templates.excluded_entries,
+        templates.excluded_entries_has_more,
+    ) == (0, (), False)
+
+
+def test_a_finished_request_with_an_entry_left_out_is_partial(tmp_path: Path) -> None:
+    with _log(tmp_path, "E1") as log:
+        log.started(kind="feature", target="speed")
+        _exclude(log, 1)
+        log.finished()
+
+    request = _request(speed="E1")
+    report = request_status_wire(tmp_path, request)
+    brief = request_status_wire(tmp_path, request, brief=True)
+
+    assert (report.status, report.verdict, report.terminal) == (
+        "finished",
+        "partial",
+        True,
+    )
+    assert [step.step for step in brief.steps] == ["speed"]
+    assert not report.steps[0].excluded_entries_has_more
+
+
+def test_a_run_that_left_no_entry_out_reports_none(tmp_path: Path) -> None:
+    with _log(tmp_path, "E1") as log:
+        log.started(kind="feature", target="speed")
+        log.finished()
+
+    report = run_status_wire(tmp_path, "E1")
+
+    assert report is not None
+    assert (
+        report.outcome,
+        report.entries_excluded,
+        report.excluded_entries,
+        report.excluded_entries_has_more,
+    ) == ("finished", 0, (), False)
 
 
 def test_a_finished_request_with_lost_entries_is_partial(tmp_path: Path) -> None:
