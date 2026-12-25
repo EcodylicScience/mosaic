@@ -56,6 +56,8 @@ from .plan import (
     Plan,
     PlannedStep,
     RecipeRefused,
+    expansion_awaited,
+    in_expansion,
     narrow_to_step_scope,
     step_target,
 )
@@ -73,6 +75,7 @@ if TYPE_CHECKING:
     from mosaic.runlog import DroppedEntry
 
     from ..labels_index import AmbiguousLabelsVariant
+    from .cameras import UnsettledVariant
     from .compatibility import DeclarationCatalog
     from .conversion_remainder import UnnamedFiles
     from .wire import Problem
@@ -210,6 +213,8 @@ def refuse_mixed_schemas(
     scope: Scope | None = None,
     only: str | None = None,
     bound: Collection[str] = (),
+    pinned_variants: Mapping[str, str] | None = None,
+    unsettled: Mapping[str, UnsettledVariant] | None = None,
 ) -> None:
     """Refuse tracks tables a recipe would read that it cannot read as one.
 
@@ -250,12 +255,30 @@ def refuse_mixed_schemas(
         only: Ask about this step's reading alone, as a step does at its start.
         bound: The steps a request binds or pins to a run. Neither is
             executed, so neither reads tracks.
+        pinned_variants: The variant of each step that the plan pinned to one
+            (:attr:`CameraExpansion.pinned_variants`). :func:`refuse_mixed_reads`
+            checks these steps.
+        unsettled: The steps of the plan's expansion that have no one variant to read.
 
     Raises:
         StepRefused: ``schema_family_mismatch`` or ``variant_ambiguous``.
     """
+    unsettled = unsettled or {}
+    for name, unread in unsettled.items():
+        if unread.refused and name not in bound and only in (None, name):
+            raise StepRefused(
+                "variant_ambiguous",
+                step_id or name,
+                f"step {name!r} has no one tracks variant to read: {unread.because}.",
+                {
+                    "entry": list(unread.entry or ()),
+                    "variants": list(unread.variants),
+                    "steps": [name],
+                },
+            )
+    settled = {*bound, *(pinned_variants or {}), *unsettled}
     readers = (
-        unpinned_readers(recipe, only, bound)
+        unpinned_readers(recipe, only, settled)
         if recipe is not None and tracks_run_id is None
         else ()
     )
@@ -308,11 +331,11 @@ def refuse_mixed_reads(
     """Refuse a step whose own variant holds tables of incompatible schemas.
 
     The check :func:`refuse_mixed_schemas` leaves for the steps that name their
-    variant with a ``tracks`` reference. The plan has resolved the variant each
-    reads, so each is asked about that variant over its own target and nothing
-    else: a dataset holding another family beside it, in other entries or in the
-    same ones, is no business of the step. A reference to a producer whose
-    identity is unresolved names no variant and no rows, so it asks nothing, and
+    variant with a ``tracks`` reference, or that the plan pinned to one. The plan has
+    resolved the variant each reads, so each is asked about that variant over its own
+    target and nothing else: a dataset holding another family beside it, in other
+    entries or in the same ones, is no business of the step. A reference to a producer
+    whose identity is unresolved names no variant and no rows, so it asks nothing, and
     the step's own plan at its start asks again.
 
     Args:
@@ -332,7 +355,6 @@ def refuse_mixed_reads(
         if (
             not isinstance(step, FeatureStepSpec)
             or TRACKS_INPUT not in step.inputs
-            or step.tracks is None
             or step.id in exempt
             or step.id not in targets
         ):
@@ -697,7 +719,9 @@ def _awaiting_conversion(plan: Plan, planned: PlannedStep) -> frozenset[Entry]:
     raw rows name and no table answers for, and the stand-in of each pending
     file that names no sequence, when the step's scope could select an entry of
     it: only reading such a file lists its entries, so the step is measured
-    over the file. The plan measured each conversion once
+    over the file. An id of an expanded step awaits the entries that the expansion
+    gives it (:func:`~.plan.expansion_awaited`), and each such file, whose cameras
+    nothing names. The plan measured each conversion once
     (:attr:`~.plan.Plan.conversion_lost` and :attr:`~.plan.Plan.conversion_unnamed`),
     so this reads no raw row.
     """
@@ -717,7 +741,9 @@ def _awaiting_conversion(plan: Plan, planned: PlannedStep) -> frozenset[Entry]:
             if parent in plan.conversion_unnamed:
                 files.append(plan.conversion_unnamed[parent])
             pending.append(plan.step(parent))
-    narrowed = plan.step_scopes.get(planned.step_id)
+    if in_expansion(plan, planned.step_id):
+        awaiting &= expansion_awaited(plan, planned.step_id)
+    narrowed = plan.step_scope(planned.step_id)
     found = narrow_to_step_scope(frozenset(awaiting), narrowed)
     return found.union(*(unnamed.selected(narrowed) for unnamed in files))
 
@@ -847,7 +873,8 @@ def _lacking(
     must also have been planned over the whole of *target*, which a step scope
     can make wider than the parent's own target; the entries it lacks are then
     those of *target* it does not hold. A parent read otherwise lacks only what
-    its own coverage misses. A parent bound to a run computes nothing, so read
+    its own coverage misses. One whose entries are all left out computes none
+    and lacks nothing. A parent bound to a run computes nothing, so read
     entry by entry it is complete only where that run holds its target.
     """
     try:
@@ -861,7 +888,7 @@ def _lacking(
             return None
         outside = target - held
         return outside or None
-    if complete or not (target - held):
+    if complete or parent.emptied or not (target - held):
         return None
     return parent.coverage.missing or (target - held)
 

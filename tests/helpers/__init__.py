@@ -21,6 +21,8 @@ What lives where:
 - ``cleanup``: the policy a cleanup is planned under, the retired recipe's runs and
   retirement, the reasons a judging gave, and the observers of a judging and of a
   removal.
+- ``camera_plans``: the steps of a recipe that tracks with TREx, a dataset of entries
+  of several cameras, and what a plan says of each of its steps.
 - ``catalogs``: the declaration catalogs a graph test validates or plans against,
   eight of the steps that read only results and so compute in every track space, and
   the registration of stand-in features for a block.
@@ -341,6 +343,20 @@ from tests.helpers.behavior_events import (
     write_converted,
     with_edited_modifier,
     write_revision,
+)
+from tests.helpers.camera_plans import (
+    SPEED_OF_TREX_STEP,
+    TEMPLATES_OF_SPEED_STEP,
+    TREX_STEP,
+    TREX_STEP_PARAMS,
+    completed_plan,
+    dataset_of_cameras,
+    emptied_steps,
+    problem_places,
+    recipe_of,
+    run_chain_of_camera,
+    step_targets,
+    trex_step_variant,
 )
 from tests.helpers.catalogs import (
     RESULT_READING_FEATURES,
@@ -1440,6 +1456,18 @@ from tests.helpers.variants import (
 __all__ = [
     "PRE_CAMERA_TRACKER_HEADERS",
     "PRE_CAMERA_TRACKS_HEADER",
+    "SPEED_OF_TREX_STEP",
+    "TEMPLATES_OF_SPEED_STEP",
+    "TREX_STEP",
+    "TREX_STEP_PARAMS",
+    "completed_plan",
+    "dataset_of_cameras",
+    "emptied_steps",
+    "problem_places",
+    "recipe_of",
+    "run_chain_of_camera",
+    "step_targets",
+    "trex_step_variant",
     "PreCameraEntry",
     "write_pre_camera_variant",
     "ATTEMPT_MODE_VARIABLES",

@@ -1497,7 +1497,7 @@ $ mosaic pipeline verify [OPTIONS]
 * `--atol <float range>`: How far a tolerant feature's new fit may sit from the stored one, per value. Only a feature that trains a network is tolerant (it has an n_threads param, or a device other than cpu). Every other feature must match exactly.  [default: 1e-05; x>=0]
 * `--scratch <path>`: Where the new fits go, outside the dataset. It must be absent or empty, and is kept afterwards. Without it a temporary directory is used and removed.
 * `--n-threads <int range>`: The thread count a feature with an n_threads param is fitted with, and the most threads any BLAS or OpenMP library uses while a step is fitted. It is outside the run id.  [default: 1; x>=1]
-* `--step <str>`: A step id to verify (repeatable). Every other step is skipped. Unset verifies every step that can be.
+* `--step <str>`: A step id to verify (repeatable). The id of a step planned once per camera verifies every camera, and `<step>@<camera>` one. Every other step is skipped. Unset verifies every step that can be.
 * `--json`: Emit as a JSON object.
 * `--help`: Show this message and exit.
 

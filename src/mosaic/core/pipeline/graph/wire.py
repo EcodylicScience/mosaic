@@ -857,7 +857,8 @@ class PlannedStepFields(GraphModel):
     that carries one line per refit declares its own field.
 
     Attributes:
-        step: The step's id in the recipe.
+        step: The step's id in the recipe, or ``<step>@<camera>`` for one camera
+            of a step that the plan expands per camera.
         type: Whether it runs a feature or an op.
         runs: The feature slug or op kind.
         run_id: What its run will be called, ``None`` when that cannot be said
@@ -968,7 +969,8 @@ class PlanFields[StepT: PlannedStepFields](GraphModel):
             ``expect_plan`` raises ``PlanChanged`` unless ``plan_matches_fingerprint``
             accepts the plan resolved then: the digest is unchanged and each
             reused step is still complete.
-        scope_size: How many entries the graph is planned over.
+        scope_size: How many entries the graph is planned over, those that an
+            expanded step tracks again included.
         complete: Whether every step is already computed over its scope.
         steps: Every step, in topological order.
         problems: Why this dataset refuses the recipe, in topological order of
@@ -999,7 +1001,8 @@ class PlanFields[StepT: PlannedStepFields](GraphModel):
             out.
         locked_steps: The steps an apply keeps as the request it names ran
             them: every step that fits and every step one reads, in
-            topological order. An editor locks them. Empty for a plan that
+            topological order. Each is the ``step`` of a planned step. An
+            editor locks them. Empty for a plan that
             applies no fit.
     """
 

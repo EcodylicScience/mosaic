@@ -195,6 +195,7 @@ __all__ = [
     "OVERWRITE_PARAM",
     "RecipeInvalid",
     "attach_candidates",
+    "check_planned_steps",
     "check_recipe",
     "input_candidates",
     "insert_candidates",
@@ -503,6 +504,28 @@ def check_recipe(
     return _examine(recipe, catalog, tracks, ignore_unavailable).problems
 
 
+def check_planned_steps(
+    recipe: Recipe,
+    catalog: DeclarationCatalog,
+    *,
+    tracks: Mapping[str, ColumnSet],
+    ignore_unavailable: bool = False,
+) -> tuple[Problem, ...]:
+    """Every reason the planned steps of *recipe* cannot be run.
+
+    :func:`check_recipe` for the steps that a plan walks, whose ids name a camera
+    where the plan expands a step per camera. The recipe as written is checked
+    first, by :func:`reject_unless_valid`, which refuses such an id.
+
+    Args:
+        recipe: The planned steps. Read only.
+        catalog: The declarations to check against.
+        tracks: As :func:`check_recipe` takes it.
+        ignore_unavailable: As :func:`check_recipe` takes it.
+    """
+    return _examine(recipe, catalog, tracks, ignore_unavailable, planned=True).problems
+
+
 def missing_column_cautions(
     recipe: Recipe,
     catalog: DeclarationCatalog,
@@ -591,6 +614,8 @@ def _examine(
     catalog: DeclarationCatalog | None,
     tracks: Mapping[str, ColumnSet] | None = None,
     ignore_unavailable: bool = False,
+    *,
+    planned: bool = False,
 ) -> _Examined:
     """Walk *recipe* in topological order, checking every step."""
     known = declaration_catalog() if catalog is None else catalog
@@ -611,7 +636,8 @@ def _examine(
     )
     problems: list[Problem] = []
     for step in ordered:
-        problems.extend(_step_id_problems(step))
+        if not planned:
+            problems.extend(_step_id_problems(step))
         problems.extend(_check_step(step, recipe, walk))
     return _Examined(tuple(problems), walk)
 

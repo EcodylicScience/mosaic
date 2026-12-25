@@ -74,6 +74,7 @@ def held_out_fit_problem(
     splits: Mapping[str, SplitRole],
     *,
     narrowed: bool,
+    scope_key: str | None = None,
 ) -> Problem | None:
     """The problem of a fitting step whose *target* holds a held-out group.
 
@@ -84,6 +85,7 @@ def held_out_fit_problem(
         splits: The role of each group the manifest names.
         narrowed: Whether the step has a step scope of its own, which decides
             where the problem points.
+        scope_key: The key of that step scope, ``None`` for the step's id.
 
     Returns:
         ``None`` unless the step is ``scope_dependent`` and ``fits`` and its
@@ -97,7 +99,7 @@ def held_out_fit_problem(
     if not inside:
         return None
     step = planned.step_id
-    where = f"step_scopes.{step}" if narrowed else "scope"
+    where = f"step_scopes.{scope_key or step}" if narrowed else "scope"
     return Problem(step, where, _leak_message(planned, inside, splits))
 
 
@@ -107,6 +109,7 @@ def deferred_scope_problem(
     *,
     request_scope: Scope | None,
     step_scope: Scope | None,
+    scope_key: str | None,
 ) -> Problem | None:
     """The problem of a fitting step whose scope names a held-out group outright.
 
@@ -121,6 +124,7 @@ def deferred_scope_problem(
         splits: The role of each group the manifest names.
         request_scope: The selector the plan was asked for, ``None`` for none.
         step_scope: The step's own scope, ``None`` when it has none.
+        scope_key: The key of the step scope, ``None`` when the step has none.
 
     Returns:
         ``None`` unless the step is ``scope_dependent`` and ``fits`` and a scope
@@ -131,7 +135,7 @@ def deferred_scope_problem(
         return None
     step = planned.step_id
     for selector, where in (
-        (step_scope, f"step_scopes.{step}"),
+        (step_scope, f"step_scopes.{scope_key}"),
         (request_scope, "scope"),
     ):
         inside = sorted(_named_held_out(selector, splits))
@@ -211,7 +215,7 @@ def deferred_fit_cautions(plan: Plan) -> tuple[Problem, ...]:
         for planned in plan.steps
         if planned.scope_dependent
         and planned.fits
-        and planned.step_id not in plan.step_scopes
+        and plan.step_scope(planned.step_id) is None
         and planned.step_id not in plan.bound
         and planned.step_id not in plan.pinned
     )
@@ -344,15 +348,28 @@ def refit_set(
 
 
 def step_facts(plan: Plan) -> dict[str, StepFacts]:
-    """The :class:`StepFacts` of every step of *plan*, keyed by step id."""
+    """The :class:`StepFacts` of every step of *plan*, keyed by step id.
+
+    A step that the plan expands per camera has the facts of each planned id, and
+    those of the recipe's step, which :func:`refit_set` reads off the document. The
+    recipe's step fits when any of its ids does, since a bound one fits nothing. Its
+    facts leave out a scope on one camera alone, so such a scope makes the answer
+    name a step too many and never one too few.
+    """
+    steps = {planned.step_id: planned for planned in plan.steps}
+    planned_as = {step_id: (step_id,) for step_id in steps} | {
+        step_id: planned_ids
+        for step_id, planned_ids in plan.expansions.items()
+        if planned_ids
+    }
     return {
-        planned.step_id: StepFacts(
-            step_id=planned.step_id,
-            scope_dependent=planned.scope_dependent,
-            fits=planned.fits,
-            scope=plan.step_scopes.get(planned.step_id),
+        step_id: StepFacts(
+            step_id=step_id,
+            scope_dependent=any(steps[name].scope_dependent for name in planned_ids),
+            fits=any(steps[name].fits for name in planned_ids),
+            scope=plan.step_scope(step_id),
         )
-        for planned in plan.steps
+        for step_id, planned_ids in planned_as.items()
     }
 
 
@@ -393,7 +410,10 @@ def assume_added_cautions(
         Cautions at ``assume_added``, in the order the groups were given. None
         refuses a plan.
     """
-    present = {group for group, _ in plan.scope}
+    # Imported here, because plan imports this module.
+    from .plan import covered_entries
+
+    present = {group for group, _ in covered_entries(plan)}
     named = tuple(dict.fromkeys(groups))
     found: list[Problem] = [
         Problem(

@@ -42,7 +42,14 @@ from mosaic.core.pipeline.verify import (
 )
 from mosaic.core.pipeline.verify import _Found, _walk  # pyright: ignore[reportPrivateUsage]
 from mosaic.core.scope import Scope
+from mosaic.tracking import register_ops
 from tests.helpers import (
+    SPEED_OF_TREX_STEP,
+    TEMPLATES_OF_SPEED_STEP,
+    TREX_STEP,
+    dataset_of_cameras,
+    recipe_of,
+    run_chain_of_camera,
     FIRST_VARIANT,
     FittingRevisionReader,
     add_tracks_table,
@@ -332,6 +339,34 @@ def test_a_named_step_the_recipe_lacks_is_refused_by_name(study: Dataset) -> Non
         _ = verify_plan(study, _plan(study), steps=["nope", "nada"])
 
     assert raised.value.steps == ("nada", "nope")
+
+
+@pytest.mark.parametrize(
+    ("cameras", "named", "verified"),
+    [
+        ({"s1": ["a", "b"], "s2": ["c"]}, "extract-templates", ["", "@a", "@b"]),
+        ({"s1": ["a", "b"]}, "extract-templates", ["@a", "@b"]),
+        ({"s1": ["a", "b"], "s2": ["c"]}, "extract-templates@a", ["@a"]),
+    ],
+)
+def test_a_named_recipe_step_is_verified_for_each_camera(
+    tmp_path: Path, cameras: dict[str, list[str]], named: str, verified: list[str]
+) -> None:
+    register_ops()
+    entries = {("g", sequence): names for sequence, names in cameras.items()}
+    ds = dataset_of_cameras(tmp_path / "ds", entries)
+    for entry, names in entries.items():
+        for camera in names if len(names) > 1 else [""]:
+            _ = run_chain_of_camera(ds, entry, camera=camera)
+    recipe = recipe_of(TREX_STEP, SPEED_OF_TREX_STEP, TEMPLATES_OF_SPEED_STEP)
+    plan = plan_pipeline(ds, recipe, scope=Scope(entries=list(entries)))
+
+    report = verify_plan(ds, plan, steps=[named])
+
+    assert report.ok
+    assert [found.step for found in report.steps if found.status == "ok"] == [
+        f"extract-templates{camera}" for camera in verified
+    ]
 
 
 def test_a_step_that_fits_nothing_is_skipped_with_the_reason(study: Dataset) -> None:

@@ -44,6 +44,7 @@ from pydantic import (
     model_validator,
 )
 
+from mosaic.core.entry import Entry
 from mosaic.core.filter_bounds import check_one_filter_per_boundary
 from mosaic.core.json_value import JsonValue
 from mosaic.core.pipeline.input_join import InputJoin
@@ -52,6 +53,7 @@ from mosaic.core.pipeline.label_series import LabelRevisionRef, refuse_other_tag
 from mosaic.core.scope import Scope
 
 from .expand import expand_repeats
+from .step_ids import step_scope_of
 
 __all__ = [
     "UnknownCameraWire",
@@ -729,8 +731,23 @@ class Request(GraphModel):
     """Which attempt each step is, assigned before anything runs."""
     step_versions: dict[str, str] = Field(default_factory=dict)
     """The version each step's producer declared when this request was made."""
+    camera_targets: dict[str, list[Entry]] = Field(default_factory=dict)
+    """The entries of each per-camera step at submission, by planned id, sorted.
+
+    A step that expands over the cameras of its own entries has a key for each of its
+    planned ids, its recipe id included when that is planned. So has a step that is
+    not expanded and reads one tracks variant that the plan chose. The entries are those
+    before ``step_scopes`` narrow the step, and an empty list names no entry. A later
+    plan of the request keeps each entry under the id that covered it, whatever
+    cameras the media index lists by then. Left out of the request file when empty,
+    so a request without a per-camera step reads in an older mosaic.
+    """
     step_scopes: dict[str, Scope] = Field(default_factory=dict)
     """Narrow one step, keyed by step id; intersected with ``scope``.
+
+    A key is a step of the recipe, for each camera that a plan expands it over and
+    that no bind holds to a run, or ``<step>@<camera>``
+    (:func:`~.step_ids.step_scope_of`).
 
     A train/test split is two step scopes over one request: the fitting steps
     narrowed to the training groups and the scoring step to the test groups.
@@ -798,7 +815,9 @@ class Request(GraphModel):
     """
 
     refit: list[str] = Field(default_factory=list)
-    """The steps to fit again under their run ids, by step id.
+    """The steps to fit again under their run ids, by step id, or by
+    ``<step>@<camera>`` for one camera of a step that a plan expands. The step's id
+    names each camera that no bind or pin holds to a run.
 
     A refit is the intent of one submission, and the recipe holds no such key. Each
     named step is a feature step that fits, neither bound nor pinned, and fits once
@@ -919,8 +938,12 @@ class Request(GraphModel):
         return self
 
     def step_scope(self, step_id: str) -> Scope | None:
-        """The scope narrowing *step_id*, or ``None`` when only ``scope`` does."""
-        return self.step_scopes.get(step_id)
+        """The scope narrowing *step_id*, or ``None`` when only ``scope`` does.
+
+        A per-camera step is narrowed by the scope of its recipe step too, unless it
+        is bound.
+        """
+        return step_scope_of(self.step_scopes, step_id, held=self.bind)
 
     @property
     def stand_ins(self) -> frozenset[str]:

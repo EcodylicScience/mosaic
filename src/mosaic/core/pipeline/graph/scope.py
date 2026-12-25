@@ -25,20 +25,21 @@ when that is empty *because the graph itself produces the tracks*, the media
 universe, since a tracker turns videos into tracks one entry at a time and those
 videos are on disk before anything is planned.
 
-A selector that names a camera is refused. A graph's entries are
-``(group, sequence)``, so every step would cover every camera of the entry under
-a selector that named one.
+**A selector that names cameras narrows the per-camera steps.** A graph's entries
+are ``(group, sequence)``, so such a selector resolves to its pairs, and the
+cameras it names of each are kept beside them. A step that reads media is planned
+for those cameras alone (``cameras.py``), an op that reads the camera of a scope is
+handed them, and every other step covers the entry.
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from mosaic.core.scope import Scope, camera_grain_refusal
+from mosaic.core.scope import Scope
 
 from .._utils import ResolvedScope
 from ..inventory.scan import narrow_target, reportable_universe
-from ..ops import ScopeRefused
 from .model import Recipe
 from .topo import topological_order
 
@@ -46,6 +47,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
 
     from mosaic.core.dataset import Dataset
+    from mosaic.core.entry import Entry
 
 
 __all__ = ["graph_writes_tracks", "intended_scope", "media_universe"]
@@ -92,6 +94,15 @@ def graph_writes_tracks(recipe: Recipe, produces_tracks: Iterable[str]) -> bool:
     )
 
 
+def _cameras_named(selector: Scope) -> dict[Entry, frozenset[str]]:
+    """The cameras that *selector* names of each entry, empty where it names pairs."""
+    named: dict[Entry, set[str]] = {}
+    for entry in selector.entries or ():
+        if len(entry) == 3:
+            named.setdefault((entry[0], entry[1]), set()).add(entry[2])
+    return {entry: frozenset(cameras) for entry, cameras in named.items()}
+
+
 def intended_scope(
     ds: Dataset,
     recipe: Recipe,
@@ -116,19 +127,15 @@ def intended_scope(
 
     Returns:
         A :class:`~mosaic.core.pipeline._utils.ResolvedScope` whose ``entries``
-        every ``scope_dependent`` step in this graph will hash, and whose
-        ``selector`` is what was asked. An empty resolution is a real answer --
-        a dataset with neither tracks nor media has nothing to plan over -- and
-        the step that cares reports the shortfall.
-
-    Raises:
-        ScopeRefused: *scope* names a camera. Raised before the dataset is read.
+        every ``scope_dependent`` step in this graph will hash, whose
+        ``selector`` is what was asked and whose ``cameras_named`` are the
+        cameras that a camera-addressed selector names of each entry. An empty
+        resolution is a real answer -- a dataset with neither tracks nor media
+        has nothing to plan over -- and the step that cares reports the
+        shortfall.
     """
     selector = scope if scope is not None else Scope()
     if not selector.is_unset:
-        refusal = camera_grain_refusal(selector)
-        if refusal:
-            raise ScopeRefused(refusal)
         # An explicit narrowing is the submission speaking, and it is not
         # widened back out by anything found on disk. A selector naming groups
         # or sequences enumerates against the tracks universe, the one every
@@ -140,7 +147,11 @@ def intended_scope(
         entries = (
             frozenset(named) if named is not None else narrow_target(universe, selector)
         )
-        return ResolvedScope(entries=set(entries), selector=selector)
+        return ResolvedScope(
+            entries=set(entries),
+            selector=selector,
+            cameras_named=_cameras_named(selector),
+        )
 
     # ``reportable_universe`` rather than ``entry_universe``: an entry carrying
     # two genuine tracks recipes makes the strict resolver raise, correctly,

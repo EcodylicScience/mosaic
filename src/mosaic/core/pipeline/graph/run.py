@@ -329,8 +329,6 @@ def run_pipeline(
             that do not descend from it have run, as is any other error of a
             step.
         RecipeInvalid: The recipe is malformed.
-        ScopeRefused: *scope*, or the given request's scope, names a camera.
-            With no request, nothing is written.
         UnknownScopeNames: With no request, *scope* names what the dataset lacks
             (:func:`~.request.submit_request`). Nothing is written.
         DriverRunning: A live driver holds the request's lease.

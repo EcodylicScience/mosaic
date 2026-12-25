@@ -136,7 +136,8 @@ class CameraRequired(_CameraRefused):
         super().__init__(
             f"{make_entry_key(group, sequence)} has {len(names)} cameras "
             f"({_listed(names)}), so the camera parameter must name one "
-            f"({camera_run_clause()}). mosaic prerequisites takes it in --params too",
+            f"({camera_run_clause()}). A recipe plans this step once per camera as "
+            f"`<step>@<camera>`, and a direct run sets `camera`. mosaic prerequisites takes it in --params too",
             reason="camera_required",
             group=group,
             sequence=sequence,

@@ -29,6 +29,7 @@ from .plan import (
     Stalled,
     WaitingOnResource,
     asked_of,
+    covered_entries,
 )
 from ..inventory.wire import MISSING_SAMPLE_WIRE, coverage_wire
 from ..memory_limit import usable_memory_bytes
@@ -148,7 +149,7 @@ def plan_wire(
     return PlanWire(
         recipe_digest=plan.recipe_digest,
         fingerprint=plan_fingerprint(plan),
-        scope_size=len(plan.scope),
+        scope_size=len(covered_entries(plan)),
         complete=plan.is_complete,
         steps=steps,
         problems=plan.problems,
@@ -296,7 +297,7 @@ def _plan_cautions(
                 + _roles_named(plan),
             )
         )
-    elif plan.covers_dataset and not plan.scope and not plan.unknown_camera:
+    elif plan.covers_dataset and not covered_entries(plan) and not plan.unknown_camera:
         scanned = _scanned_clause(plan, " (", ")")
         cautions.append(
             Problem(
@@ -308,7 +309,7 @@ def _plan_cautions(
                 "describe_dataset list the next steps",
             )
         )
-    elif plan.covers_dataset and plan.scope:
+    elif plan.covers_dataset and covered_entries(plan):
         cautions.append(
             Problem(
                 "",
@@ -407,11 +408,12 @@ def _covered_sentence(plan: Plan) -> str:
     converting step adds, an entry two steps add counted once in the total.
     """
     adds = dict(sorted(plan.conversion_adds.items()))
+    count = len(covered_entries(plan))
     if not adds and plan.unknown_camera:
-        return f"the plan covers {_entries(len(plan.scope))} of the dataset"
+        return f"the plan covers {_entries(count)} of the dataset"
     if not adds:
-        return f"the plan covers all {len(plan.scope)} entries of the dataset"
-    covered = f"the plan covers the {len(plan.scope)} converted entries of the dataset"
+        return f"the plan covers all {count} entries of the dataset"
+    covered = f"the plan covers the {count} converted entries of the dataset"
     if len(adds) == 1:
         [(step_id, added)] = adds.items()
         parts: list[str] = []
@@ -462,14 +464,14 @@ def _roles_named(plan: Plan) -> str:
 
 
 def _roles_covered(plan: Plan) -> str:
-    """The groups of *plan*'s scope that hold a role, with their roles.
+    """The groups that *plan* covers that hold a role, with their roles.
 
     Empty for a dataset that gives no group a role, which leaves the caution as
     it was. Groups with no role are counted and not named.
     """
     if not plan.splits:
         return ""
-    covered = sorted({group for group, _ in plan.scope})
+    covered = sorted({group for group, _ in covered_entries(plan)})
     held = [(group, plan.splits[group]) for group in covered if group in plan.splits]
     unassigned = len(covered) - len(held)
     named = listed([f"{group!r} ({role})" for group, role in held])
@@ -507,7 +509,8 @@ def plan_fingerprint(plan: Plan) -> str:
     what changed under it. A plan reviewed before its fit drifted then reads
     stale, and a plan without a refit keeps the fingerprint it had. The steps
     the request asks to fit again enter it as sorted ids when there are any, and
-    a plan reviewed without them reads stale.
+    a plan reviewed without them reads stale. A step whose op is handed cameras
+    of its entries adds them, since the entries it is asked for name none.
 
     A plan asked for a cleanup (:func:`~.cleanup.plan_with_cleanup`) adds the
     policy and the runs it may remove, so a submission removes only the runs
@@ -680,6 +683,10 @@ def _step_fingerprint(planned: PlannedStep, plan: Plan) -> dict[str, JsonValue]:
         "drift": len(planned.drift),
         "asked": [[group, sequence] for group, sequence in asked_of(planned, plan)],
     }
+    scope = planned.spec.entries
+    if scope.addresses_cameras:
+        # The asked entries leave out the cameras that the op is handed.
+        document["cameras"] = [[*entry] for entry in sorted(scope.entries or ())]
     refit = planned.refit
     if refit is not None:
         document["refit"] = {
@@ -718,7 +725,7 @@ def _step_wire(
         model_run_id=planned.model_run_id,
         reason=_reason_wire(planned.reason),
         labels_variant=planned.labels_variant,
-        step_scope=plan.step_scopes.get(planned.step_id),
+        step_scope=plan.step_scope(planned.step_id),
         superseded=tuple(
             _superseded_wire(run) for run in superseded[:superseded_sample]
         ),

@@ -22,6 +22,7 @@ from mosaic.core.pipeline.graph import (
     RecipeRefused,
     StepFacts,
     assume_added_cautions,
+    held_out_fit_problem,
     plan_pipeline,
     plan_wire,
     run_pipeline,
@@ -29,13 +30,23 @@ from mosaic.core.pipeline.graph import (
     step_facts,
     submit_request,
 )
+from mosaic.core.pipeline.graph.heldout import deferred_fit_cautions
 from mosaic.core.scope import Scope
+from mosaic.tracking import register_ops
 from tests.helpers import (
     CONVERT_LABELS_STEP,
     CONVERT_TRACKS_STEP,
+    SPEED_OF_TREX_STEP,
+    TEMPLATES_OF_SPEED_STEP,
+    TREX_STEP,
     calms21_dataset,
+    dataset_of_cameras,
+    recipe_of,
     without_column_cautions,
+    write_cameras,
 )
+
+register_ops()
 
 TRAIN = Scope(groups=["train"])
 TEST = Scope(groups=["test"])
@@ -714,6 +725,181 @@ def test_the_facts_of_a_plan_read_its_flags_and_step_scopes(roled: Dataset) -> N
     assert facts["templates"] == StepFacts("templates", True, True, TRAIN)
     assert facts["kmeans"] == StepFacts("kmeans", False, True, None)
     assert facts["speed"] == StepFacts("speed")
+
+
+# --- a fit that is planned once per camera ----------------------------------------
+
+CAMERA_CHAIN = recipe_of(TREX_STEP, SPEED_OF_TREX_STEP, TEMPLATES_OF_SPEED_STEP)
+CAMERA_FITS = ("extract-templates@a", "extract-templates@b")
+
+
+@pytest.fixture
+def filmed(tmp_path: Path) -> Dataset:
+    """A train group and a test group, each of one entry of the cameras a and b."""
+    ds = dataset_of_cameras(
+        tmp_path / "filmed", {("train", "s1"): ["a", "b"], ("test", "s1"): ["a", "b"]}
+    )
+    ds.set_splits("train", ["train"])
+    ds.set_splits("test", ["test"])
+    return ds
+
+
+def test_a_fit_over_a_test_group_is_a_problem_of_each_camera(filmed: Dataset) -> None:
+    plan = plan_pipeline(filmed, CAMERA_CHAIN, refuse=False)
+    scoped = plan_pipeline(
+        filmed, CAMERA_CHAIN, step_scopes={"extract-templates": TRAIN}
+    )
+
+    assert _problems(plan) == [(step_id, "scope") for step_id in CAMERA_FITS]
+    assert scoped.problems == ()
+
+
+@pytest.mark.parametrize(
+    ("scopes", "places"),
+    [
+        (
+            {"extract-templates": BOTH},
+            [(step_id, "step_scopes.extract-templates") for step_id in CAMERA_FITS],
+        ),
+        (
+            {"extract-templates": BOTH, "extract-templates@a": TEST},
+            [
+                ("extract-templates@a", "step_scopes.extract-templates@a"),
+                ("extract-templates@b", "step_scopes.extract-templates"),
+            ],
+        ),
+        (
+            {"extract-templates": BOTH, "extract-templates@a": TRAIN},
+            [("extract-templates@b", "step_scopes.extract-templates")],
+        ),
+    ],
+)
+def test_a_scope_that_takes_the_test_group_is_named_as_it_was_written(
+    filmed: Dataset, scopes: dict[str, Scope], places: list[tuple[str, str]]
+) -> None:
+    plan = plan_pipeline(filmed, CAMERA_CHAIN, step_scopes=scopes, refuse=False)
+
+    assert _problems(plan) == places
+
+
+@pytest.mark.parametrize(
+    ("scopes", "refused", "cautioned"),
+    [
+        ({}, [], ["extract-templates", *CAMERA_FITS]),
+        ({"extract-templates": TRAIN}, [], []),
+        (
+            {"extract-templates": TEST},
+            [
+                (step_id, "step_scopes.extract-templates")
+                for step_id in ("extract-templates", *CAMERA_FITS)
+            ],
+            [],
+        ),
+    ],
+)
+def test_the_guard_reads_the_scope_of_the_recipe_step_before_a_conversion(
+    tmp_path: Path,
+    scopes: dict[str, Scope],
+    refused: list[tuple[str, str]],
+    cautioned: list[str],
+) -> None:
+    ds = _converting(tmp_path)
+    write_cameras(ds, {("train", "s1"): ["a", "b"], ("train", "s2"): ["x"]})
+    recipe = recipe_of(
+        CONVERT_TRACKS_STEP, TREX_STEP, SPEED_OF_TREX_STEP, TEMPLATES_OF_SPEED_STEP
+    )
+
+    plan = plan_pipeline(ds, recipe, step_scopes=scopes, refuse=False)
+
+    assert plan.deferred_by == "tracks"
+    assert _problems(plan) == refused
+    assert [found.step for found in deferred_fit_cautions(plan)] == cautioned
+
+
+def test_a_joining_group_refits_the_recipe_step_of_each_camera(
+    filmed: Dataset,
+) -> None:
+    def refits(scopes: dict[str, Scope]) -> str:
+        plan = plan_pipeline(filmed, CAMERA_CHAIN, step_scopes=scopes, refuse=False)
+        (caution,) = assume_added_cautions(CAMERA_CHAIN, plan, ["new"])
+        return caution.message
+
+    everywhere = refits({})
+
+    assert everywhere == (
+        "if group 'new' joined, these steps would refit: extract-templates"
+    )
+    assert refits({"extract-templates@a": TRAIN}) == everywhere
+    assert "no step's run would change" in refits({"extract-templates": TRAIN})
+
+
+@pytest.mark.parametrize("bound", CAMERA_FITS)
+def test_a_joining_group_refits_the_cameras_that_are_not_bound(
+    filmed: Dataset, bound: str
+) -> None:
+    storage = "extract-templates__from__speed-angvel__from__tracks"
+    plan = plan_pipeline(
+        filmed,
+        CAMERA_CHAIN,
+        bind={bound: BoundRef(feature=storage, run_id="1")},
+        refuse=False,
+    )
+
+    (caution,) = assume_added_cautions(CAMERA_CHAIN, plan, ["new"])
+
+    assert caution.message == (
+        "if group 'new' joined, these steps would refit: extract-templates"
+    )
+
+
+def test_the_guard_points_at_the_step_or_at_the_key_that_narrows_it(
+    roled: Dataset,
+) -> None:
+    planned = plan_pipeline(roled, _recipe(SPEED, TEMPLATES), refuse=False).step(
+        "templates"
+    )
+
+    def place(narrowed: bool, scope_key: str | None = None) -> str:
+        found = held_out_fit_problem(
+            planned,
+            planned.coverage.target,
+            {"test": "test"},
+            narrowed=narrowed,
+            scope_key=scope_key,
+        )
+        assert found is not None
+        return found.where
+
+    assert place(False) == "scope"
+    assert place(True) == "step_scopes.templates"
+    assert place(True, "fit") == "step_scopes.fit"
+
+
+def test_a_scope_clears_the_guard_of_each_camera_beside_a_bound_one(
+    tmp_path: Path,
+) -> None:
+    ds = dataset_of_cameras(
+        tmp_path / "ds",
+        {
+            (group, sequence): cameras
+            for group in ("train", "test")
+            for sequence, cameras in (("s1", ["a", "b"]), ("s2", ["c"]))
+        },
+    )
+    ds.set_splits("test", ["test"])
+    storage = "extract-templates__from__speed-angvel__from__tracks"
+    bind = {"extract-templates@a": BoundRef(feature=storage, run_id="1")}
+
+    plan = plan_pipeline(
+        ds,
+        CAMERA_CHAIN,
+        bind=bind,
+        step_scopes={"extract-templates": TRAIN},
+        refuse=False,
+    )
+
+    # The dataset holds no such run, which is the bind's own problem.
+    assert _problems(plan) == [("extract-templates@a", "bind.extract-templates@a")]
 
 
 # --- assume_added -----------------------------------------------------------------

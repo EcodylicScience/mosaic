@@ -144,6 +144,12 @@ class ResolvedScope:
         default_factory=dict
     )
     selector: scope_module.Scope = field(default_factory=scope_module.Scope)
+    cameras_named: Mapping[Entry, frozenset[str]] = field(
+        default_factory=dict[Entry, frozenset[str]]
+    )
+    """The cameras that a camera-addressed ``selector`` names of each entry, empty
+    for any other. Read by a plan, which narrows its per-camera steps to them.
+    Never hashed."""
     tracks_schemas: Mapping[tuple[str, str], str] = field(
         default_factory=dict[tuple[str, str], str]
     )

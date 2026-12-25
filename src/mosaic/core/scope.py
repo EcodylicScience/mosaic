@@ -16,7 +16,8 @@ them should pay for the loader and artifact machinery to do it.
 declares ``scope_camera``, a :data:`ScopeCameraRule`. The ops that declare
 ``"narrows"`` read the camera of a scope. Every other op, and every feature,
 refuses a camera-addressed scope. A recipe step reads one camera through its
-expansion into one step per camera. The arity an op declares counts entries. A
+expansion into one step per camera, which a recipe scope that names cameras
+narrows. The arity an op declares counts entries. A
 ``cameras`` list beside ``entries`` would therefore change what a single-entry
 op covers while the count it is checked against stays at one.
 :data:`~mosaic.core.entry.CameraEntry` states the rule this follows: the cameras
@@ -358,10 +359,9 @@ def empty_selector_refusal(scope: Scope) -> str:
 def camera_grain_refusal(scope: Scope | None) -> str:
     """Why *scope* may not narrow to a camera, or ``""`` where it does not.
 
-    mosaic-queue's ``RunSpec`` reads this sentence, as does a recipe planned,
-    submitted or run with a camera-addressed scope, because a graph's entries
-    are ``(group, sequence)`` pairs. An op or a feature run states the rule with
-    :func:`camera_scope_refusal`, from what it declares to do with a camera.
+    mosaic-queue's ``RunSpec`` reads this sentence. An op or a feature run states
+    the rule with :func:`camera_scope_refusal`, from what it declares to do with
+    a camera, and a recipe scope that names cameras narrows its per-camera steps.
 
     The sentence is audience-neutral. A caller reaching it is a command line, a
     queue building an argv, or a control plane constructing a spec in Python,

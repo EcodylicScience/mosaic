@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 from ..index import feature_run_rows
 from ..inventory.model import FeatureRunRef
 from .model import COMPLETE_STATUSES, FeatureStepSpec
+from .step_ids import bare_id_message, unknown_camera_hint
 from ..refusal import StepRefused
 
 if TYPE_CHECKING:
@@ -54,28 +55,36 @@ def refuse_unusable_pins(
 
     Args:
         ds: The planned dataset.
-        recipe: The recipe the pins name steps of.
+        recipe: The recipe as written, which the pins name steps of.
         plan: The plan resolved with the pins.
         pins: The run id of each pinned step, keyed by step id.
         inventory: An unscoped inventory of the feature runs.
 
     Raises:
         StepRefused: Named for the pin's step: ``pin_unknown_step`` for a key
-            naming no feature step of *recipe*, ``pin_not_fitted`` for a step
+            naming no feature step of *recipe*, or one that *plan* expands per
+            camera, whose pin names one camera, ``pin_not_fitted`` for a step
             that does not fit over its scope, ``pin_run_missing`` for a run the
             step storage's index lacks, and ``pin_run_unfinished`` for a run
             that has not finished.
     """
+    features = {step.id for step in recipe.steps if isinstance(step, FeatureStepSpec)}
+    planned_features = {step.step_id for step in plan.steps if step.kind == "feature"}
     for step_id, run_id in sorted(pins.items()):
-        if not any(
-            isinstance(step, FeatureStepSpec) and step.id == step_id
-            for step in recipe.steps
-        ):
+        if step_id in features and step_id in plan.expansions:
+            raise StepRefused(
+                "pin_unknown_step",
+                step_id,
+                bare_id_message("pins", "pin", step_id, plan.expansions[step_id]),
+                {"run_id": run_id},
+            )
+        if step_id not in planned_features:
             raise StepRefused(
                 "pin_unknown_step",
                 step_id,
                 f"pins names step {step_id!r}, which is not a feature step of "
-                f"this recipe. Pin a feature step by its id.",
+                f"this recipe{unknown_camera_hint(step_id, plan.expansions)}. Pin a "
+                f"feature step by its id.",
                 {"run_id": run_id},
             )
         planned = plan.step(step_id)

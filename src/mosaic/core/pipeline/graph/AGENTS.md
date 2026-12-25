@@ -199,6 +199,18 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   is the plan's entries narrowed by its scope (`step_target`), and its identity,
   coverage, asked entries, stall and shortfall are measured over it. The fingerprint
   includes the step scopes only when there are any (`test_pipeline_step_scopes.py`).
+- A request names a step that the plan expands per camera by the recipe's id or by
+  `<step>@<camera>`. In `step_scopes` the recipe's id names every planned id of the step
+  that is not bound, and in `refit` every one that is neither bound nor pinned.
+  `<step>@<camera>` names one. With a scope under both, an id takes the entries that both
+  select. A pinned camera takes a scope as any pinned step does. A key that names no
+  camera left to narrow or to fit is a `Problem`. In `bind` and `pins` a key names one
+  run, so the recipe's id is a `Problem` at `bind.<id>` and a `pin_unknown_step` refusal.
+  The request and `Plan.step_scopes` keep the keys as written, so read the scope of a
+  step through `Plan.step_scope`, `Request.step_scope` or `step_scope_of`, and a refit
+  through `id_is_named` (`step_ids.py`), never by its id. A scope that selects nothing is
+  a `Problem` when it leaves every id it names without an entry, counted before a
+  quarantine (`test_pipeline_camera_addressing.py`).
 - `Request.selections` names the saved selection each scope came from (`""` for the
   request's scope, a step id for a step scope), for display. `scope` and `step_scopes`
   hold the resolved entries, and `plan_fingerprint` leaves the names out, so a selection
@@ -333,9 +345,54 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
 
 - `plan_pipeline` (`plan.py`) resolves every step in one topological walk and submits
   nothing. A `scope_dependent` step's entries come from `intended_scope` (`scope.py`).
-  `intended_scope` raises `ScopeRefused` with the sentence of `camera_grain_refusal` for
-  a selector that names a camera, whatever `refuse` says. A step scope that names a
-  camera is refused through the `Request` validator and a plan problem.
+  A selector that names cameras resolves to its pairs, and `ResolvedScope.cameras_named`
+  narrows the expansion to those cameras. `_op_scope` hands the named cameras to an op
+  that declares `scope_camera = "narrows"` and pairs to every other. A camera that an
+  entry does not list is a problem at `scope`. A step scope that names a camera is
+  refused through the `Request` validator and a plan problem.
+- `plan_pipeline` walks `CameraExpansion.recipe` (`cameras.py`) and reads the document
+  only for its digest, its applied fit and `intended_scope`. An op step whose params are
+  `MediaInputParams` with no `camera` is planned as `<step>@<camera>` for the entries of
+  several cameras, and as the step itself for the entries of one. The steps that read it
+  follow. `expansion_targets` gives the entries of each id, among them an entry whose
+  tracks are all of unknown camera, which `Plan.scope` leaves out. Read a step's entries
+  through `step_target` and the plan's through `covered_entries`. `Plan.expansions` lists
+  the planned ids of each expanded step. A request with `step_executions` is planned over
+  the ids and the `camera_targets` that it recorded (`recorded_expansion`), and a camera
+  indexed after the submission adds no step. A step scope that leaves an id without an
+  entry sets `emptied`, and a read of that id through a params field or a stacked input is
+  a `Problem` (`test_pipeline_camera_fan_out.py`).
+- A feature step reading `tracks` with no `tracks` reference, bind, pin or request
+  variant expands likewise when an entry of several cameras holds two or more variants
+  and those of all such entries are one per camera of one recipe (`camera_variants`,
+  read through `unpinned_candidates`). `CameraExpansion.pinned_variants` gives the
+  variant of each id, the bare one included, and `_plan_step` passes it as the step's
+  `tracks_run_id`. An id with no one variant is in `CameraExpansion.unsettled`: its
+  identity is unresolved, and the plan is refused `variant_ambiguous` or has a problem at
+  `tracks`. The bare step's variant is that of the entries it covers after a quarantine
+  and its step scope. A plan whose own entries hold no choice is judged over the whole
+  index, which an unpinned read hashes, so a scope gives the run ids of the full plan. Any
+  other choice between variants leaves the step unexpanded and refused.
+- `recorded_variants` derives the same pins for a submitted request, which records no
+  variant. `Plan.camera_targets` holds the entries that the request records for it. A
+  quarantine keeps the pin, and an id whose recorded entries no longer share a variant is
+  refused.
+- `JoinedCameras` (`joined_cameras.py`) refuses a feature step that joins rows of two
+  cameras of one entry, as a `Problem` at the first input that brings a second one. A
+  row's camera is that of the tracks variant or the op step it comes from, of the inputs
+  of the step it comes from, or, for a bound or pinned step, of the tracks that its stored
+  run and the runs behind it recorded (`DriftReads.supplied_cameras`). A recipe that names
+  both cameras itself is refused too. A params reference, an `after` and tracks of no
+  known camera bring none. A step that reads such a step has the problem too.
+- A `<step>@<camera>` that joins an expanded step has a `Problem` at `tracks` for each
+  entry which that step covers and which holds no tracks of the camera.
+- Tables that an op derives per camera, such as those of `resample-tracks`, are not camera
+  variants, and a step reads them through a `tracks` reference.
+- `tracks_camera_problems` reports a step, or an op that `_op_reads_unpinned` names, that
+  would read the table of another camera than its own or than the scope names, and a
+  camera that the scope names of an entry with tracks of other cameras alone. A table of
+  no known camera is read under any scope. A bound, pinned or unread step is exempt
+  (`test_pipeline_camera_candidates.py`).
 - `resolve_feature_identity` (`core/pipeline/run.py`) decides a step's `run_id` for the
   planner and the live `Pipeline` alike (`test_the_live_pipeline_and_the_planner_agree`).
 - `Request.tracks_run_id` is the variant a feature step reading `tracks` without a
@@ -370,7 +427,8 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   when `refuse` is set, and in `execute_step` for the starting step alone (`only`). A
   step answers for the variant it reads and no other. With no variant, a feature step
   reading `tracks` with no `tracks` reference, no bind and no pin hashes every entry's
-  variant, so over such a step both checks read the whole dataset whatever the scope:
+  variant, so over such a step both checks read the whole dataset whatever the scope,
+  except for a step that its expansion pins to a variant, which `refuse_mixed_reads` asks:
   mixed families raise `schema_family_mismatch`, naming `tracks_run_id`
   (`--tracks-run-id`) and a `tracks` reference as the ways out, and an entry of two
   variants `variant_ambiguous`. Given a request variant, the family check reads it over
@@ -501,7 +559,8 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   entries to check (`Plan.deferred_by`), so `deferred_fit_cautions` cautions each unscoped
   fitting step instead, and the step is refused when it runs. `refit_set` answers which
   steps a joining group would refit or only re-score, and `assume_added` reports it
-  through cautions alone, since `PlanWire` has no room for a field
+  through cautions alone, since `PlanWire` has no room for a field. `refit_set` walks the
+  document, so `step_facts` answers for the recipe step of an expansion too
   (`test_pipeline_held_out.py`, `tests/agent/mcp/test_plan_recipe_held_out.py`).
 - `reach_findings` (`reach.py`) checks each `fits` step planned with `cv_unit="block"`
   that is not bound to a run: the `temporal_reach` of the steps above it, summed along a
@@ -626,7 +685,9 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   measures a `scope_dependent` step over its target, those entries and the stand-in of
   each such file that the step's scope could select (`unnamed_file_selected`), for the
   conversions it reads through its `inputs` and `tracks` parents
-  (`_awaiting_conversion`), so the refusal names the file and `allow_partial`.
+  (`_awaiting_conversion`), so the refusal names the file and `allow_partial`. An id of
+  an expanded step awaits the entries whose indexed cameras give them to it
+  (`expansion_awaited`), and the stand-in of every such file.
   `step_target` is unchanged, so a scope-free reader computes the entries that converted
   and its output arrives under the same run id once a later attempt converts the rest. A
   file that holds several sequences and loses only some of them keeps its table, so the

@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
 
 from mosaic.core.dataset import Dataset, ResolvedMedia, ResolvedScopeEntry
 from mosaic.core.pipeline.entry_cameras import (
@@ -25,9 +26,18 @@ from mosaic.core.pipeline.entry_cameras import (
 )
 from mosaic.core.pipeline._utils import new_execution_id
 from mosaic.core.pipeline.job import job_context
+from mosaic.core.pipeline.ops import run_op
+from mosaic.core.pipeline.run import AllEntriesFailed
 from mosaic.core.pipeline.run_commands import camera_run_clause
 from mosaic.core.pipeline.refusal import Refusal, RefusalReason
-from tests.helpers import MediaClip, logged_events, make_dataset, write_media_index
+from mosaic.tracking import register_ops
+from tests.helpers import (
+    MediaClip,
+    logged_events,
+    make_dataset,
+    write_cameras,
+    write_media_index,
+)
 
 
 def _entry(group: str, sequence: str, camera: str) -> ResolvedScopeEntry:
@@ -59,6 +69,8 @@ class TestCameraRead:
         assert "the camera parameter must name one" in message
         assert camera_run_clause() in message
         assert "mosaic prerequisites" in message
+        assert "`<step>@<camera>`" in message
+        assert "a direct run sets `camera`" in message
 
     def test_the_only_camera_is_read_whatever_its_value(self) -> None:
         only = _entry("A", "one", "23739656")
@@ -227,6 +239,28 @@ class TestTheRefusalsTravel:
         assert (recorded["group"], recorded["sequence"]) == ("A", "one")
         assert recorded["cameras"] == ["a", "b"]
         assert json.loads(str(second["error"]))["reason"] == "camera_absent"
+
+    def test_a_direct_tracker_run_that_names_no_camera_fails_the_entry(
+        self, tmp_path: Path
+    ) -> None:
+        register_ops()
+        ds = make_dataset(tmp_path / "ds")
+        write_cameras(ds, {("A", "one"): ["a", "b"]})
+        execution_id = new_execution_id()
+
+        with pytest.raises(AllEntriesFailed):
+            _ = run_op(
+                ds,
+                "trex",
+                {"detect_type": "background_subtraction"},
+                execution_id=execution_id,
+            )
+
+        (event,) = logged_events(ds.base_dir, execution_id, "entry_error")
+        recorded = json.loads(str(event["error"]))
+        assert recorded["reason"] == "camera_required"
+        assert "`<step>@<camera>`" in recorded["message"]
+        assert "`camera`" in recorded["message"]
 
     def test_every_camera_reason_is_a_refusal_reason(self) -> None:
         members = RefusalReason.__value__.__args__

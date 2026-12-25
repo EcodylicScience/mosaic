@@ -1474,7 +1474,8 @@ def verify_plan(
             nothing the stored run is named by.
         scratch: Where the new fits go. ``None`` takes a temporary directory that
             is removed afterwards.
-        steps: The ids of the steps to verify. Every other step is skipped. An
+        steps: The ids of the steps to verify. The id of a step planned once per
+            camera names each of them. Every other step is skipped. An
             evaluation named without the fit it scores reads the stored
             predictions. ``None`` verifies every step that can be.
 
@@ -1492,9 +1493,12 @@ def verify_plan(
     """
     from threadpoolctl import threadpool_limits
 
+    from .graph.step_ids import id_is_named
+
     named = None if steps is None else set(steps)
     if named is not None:
-        unknown = sorted(named - {planned.step_id for planned in plan.steps})
+        known = {planned.step_id for planned in plan.steps} | set(plan.expansions)
+        unknown = sorted(named - known)
         if unknown:
             raise UnknownStepsNamed(unknown)
     verdicts: list[StepVerdict] = []
@@ -1512,7 +1516,7 @@ def verify_plan(
                     )
                 )
                 continue
-            if named is not None and planned.step_id not in named:
+            if named is not None and not id_is_named(named, planned.step_id):
                 verdicts.append(
                     skipped.model_copy(
                         update={"reason": "it is not among the steps named"}
@@ -1592,9 +1596,7 @@ def _naming_left_out(verdict: StepVerdict, plan: Plan) -> StepVerdict:
     if verdict.status == "skipped":
         return verdict
     compared = {(found.group, found.sequence) for found in verdict.entries}
-    asked = narrow_target(
-        frozenset(plan.unknown_camera), plan.step_scopes.get(verdict.step)
-    )
+    asked = narrow_target(frozenset(plan.unknown_camera), plan.step_scope(verdict.step))
     missed = sorted(make_entry_key(*entry) for entry in asked - compared)
     if not missed:
         return verdict

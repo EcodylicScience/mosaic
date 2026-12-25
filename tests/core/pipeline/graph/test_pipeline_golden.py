@@ -20,11 +20,13 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Final
 
 import pytest
 
 from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline.graph import Plan, Recipe, plan_pipeline, recipe_digest
+from mosaic.core.scope import Scope
 from tests.helpers import (
     UPDATE_GOLDEN_ENV,
     WORKED_RECIPE,
@@ -34,6 +36,7 @@ from tests.helpers import (
     read_string_golden,
     regenerate_command,
     updating_golden,
+    write_cameras,
     write_golden,
     write_media_index,
 )
@@ -62,7 +65,11 @@ part of what a model was trained on.
 @pytest.fixture
 def worked_dataset(tmp_path: Path) -> Dataset:
     """Two tracked sequences and the media they came from, all pinned."""
-    dataset = make_dataset(tmp_path / "worked")
+    return _worked(tmp_path / "worked")
+
+
+def _worked(base: Path) -> Dataset:
+    dataset = make_dataset(base)
     add_tracks_variant(dataset, VARIANT, "seq_a", "seq_b", std_format="mosaic_v1")
     write_media_index(
         dataset, ["seq_a", "seq_b"], uids={"seq_a": "uuid-a", "seq_b": "uuid-b"}
@@ -70,6 +77,36 @@ def worked_dataset(tmp_path: Path) -> Dataset:
     training = dataset.base_dir / "training"
     training.mkdir(parents=True, exist_ok=True)
     _ = (training / "data.yaml").write_text(TRAINING_DATA_YAML)
+    return dataset
+
+
+CAMERA_RECIPE: Final[dict[str, object]] = {
+    "steps": [
+        {
+            "id": "trex",
+            "type": "op",
+            "kind": "trex",
+            "params": {"detect_type": "background_subtraction"},
+        },
+        {
+            "id": "speed-angvel",
+            "type": "feature",
+            "feature": "speed-angvel",
+            "inputs": ["tracks"],
+            "tracks": {"step": "trex"},
+        },
+    ],
+}
+"""A tracker and a feature over its tracks, planned once per camera."""
+
+CAMERA_STEPS: Final = ("trex@a", "trex@b", "speed-angvel@a", "speed-angvel@b")
+
+
+@pytest.fixture
+def two_camera_dataset(tmp_path: Path) -> Dataset:
+    """The worked dataset, with the media of ``seq_a`` from two cameras."""
+    dataset = _worked(tmp_path / "two-cameras")
+    write_cameras(dataset, {("", "seq_a"): ["a", "b"]})
     return dataset
 
 
@@ -93,6 +130,16 @@ def _resolved(dataset: Dataset) -> dict[str, str]:
     return _case_values(plan_pipeline(dataset, recipe), recipe)
 
 
+def _camera_run_ids(dataset: Dataset) -> dict[str, str]:
+    """The run of each planned step of :data:`CAMERA_RECIPE`, over ``seq_a``."""
+    plan = plan_pipeline(
+        dataset,
+        Recipe.model_validate(CAMERA_RECIPE),
+        scope=Scope(entries=[("", "seq_a")]),
+    )
+    return {planned.step_id: planned.run_id or "" for planned in plan.steps}
+
+
 def _load_golden() -> dict[str, str]:
     if not golden_path(GOLDEN).exists():
         pytest.fail(
@@ -102,19 +149,26 @@ def _load_golden() -> dict[str, str]:
     return read_string_golden(GOLDEN)
 
 
-def test_the_worked_plan_matches_golden(worked_dataset: Dataset) -> None:
+def test_the_worked_plan_matches_golden(
+    worked_dataset: Dataset, two_camera_dataset: Dataset
+) -> None:
     """Every field of every step, byte for byte."""
     if updating_golden():
         pytest.skip(f"{UPDATE_GOLDEN_ENV}=1: regenerating, see test_regenerate_golden")
 
-    assert _resolved(worked_dataset) == _load_golden()
+    golden = _load_golden()
+    cameras = _camera_run_ids(two_camera_dataset)
+    assert cameras == {step_id: golden[step_id] for step_id in CAMERA_STEPS}
+    assert {**_resolved(worked_dataset), **cameras} == golden
 
 
-def test_regenerate_golden(worked_dataset: Dataset) -> None:
+def test_regenerate_golden(
+    worked_dataset: Dataset, two_camera_dataset: Dataset
+) -> None:
     """Rewrite the golden file. Runs only under the update environment variable."""
     if not updating_golden():
         pytest.skip(f"set {UPDATE_GOLDEN_ENV}=1 to regenerate")
-    fresh = _resolved(worked_dataset)
+    fresh = {**_resolved(worked_dataset), **_camera_run_ids(two_camera_dataset)}
     write_golden(GOLDEN, fresh)
     assert fresh
 

@@ -104,9 +104,11 @@ from mosaic.core.pipeline.tracks_axis import (
     recorded_tail_loss,
 )
 from mosaic.core.pipeline.tracks_identity import (
+    TracksRecipe,
     converted_format,
     names_model_by_path,
     read_tracks_variant,
+    recipe_without_camera,
     recorded_camera,
     recorded_model_id,
     recorded_op_params,
@@ -3811,6 +3813,14 @@ class TracksCameras:
                 "" if sidecar is None else recorded_camera(sidecar)
             )
         return self._recorded[variant]
+
+    def recipe(self, variant: str) -> TracksRecipe | None:
+        """What *variant* was made with, apart from the camera, by its record.
+
+        ``None`` for a variant with no readable record, or whose id names no version.
+        """
+        sidecar = self._record(variant) if variant else None
+        return None if sidecar is None else recipe_without_camera(variant, sidecar)
 
     def of(self, row: CellRow) -> str:
         """The camera of the tracks *row*, or ``""`` when it is unknown."""

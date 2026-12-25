@@ -242,7 +242,11 @@ def test_a_prerequisites_plan_answers_as_the_run_does(
 def test_a_pipeline_plan_names_the_cameras_that_the_run_cannot_route(
     ds: Dataset, op: tuple[str, dict[str, JsonValue]], case: _Case
 ) -> None:
-    """An op step is always scoped to named entries."""
+    """An op step is always scoped to named entries.
+
+    A step with no camera set is planned per camera, and the entry of two cameras
+    is named at the step of the camera that awaits its transcode.
+    """
     kind, params = op
     step: dict[str, JsonValue] = {
         "id": "op",
@@ -257,17 +261,21 @@ def test_a_pipeline_plan_names_the_cameras_that_the_run_cannot_route(
     awaiting = [
         entry for entry, cause in sorted(case.refused.items()) if cause == _TRANSCODE
     ]
-    if not awaiting:
-        assert plan.problems == ()
-        return
-    # ``raw`` holds one camera, which the message does not name.
-    named = ", ".join(
-        str(entry) if entry != _HALF else f"{entry} camera cam1" for entry in awaiting
+    of_step = {"op": awaiting} if awaiting else {}
+    if not case.camera:
+        of_step["op@cam1"] = [_HALF]
+    assert sorted((found.step, found.where) for found in plan.problems) == sorted(
+        (step_id, "after") for step_id in of_step
     )
-    (problem,) = plan.problems
-    assert (problem.step, problem.where) == ("op", "after")
-    assert f": {named}. " in problem.message
-    assert problem.message.startswith(f"{len(awaiting)} entr")
+    for problem in plan.problems:
+        entries = of_step[problem.step]
+        # ``raw`` holds one camera, which the message does not name.
+        named = ", ".join(
+            str(entry) if entry != _HALF else f"{entry} camera cam1"
+            for entry in entries
+        )
+        assert f": {named}. " in problem.message
+        assert problem.message.startswith(f"{len(entries)} entr")
 
 
 def test_an_entry_that_loses_its_key_asks_for_no_transcode(tmp_path: Path) -> None:

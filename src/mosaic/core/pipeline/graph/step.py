@@ -85,10 +85,12 @@ from .plan import (
     PlannedStep,
     conversion_view,
     coverage_against,
+    in_expansion,
     is_stalled,
     step_target,
     plan_pipeline,
 )
+from .step_ids import id_is_named
 from .step_preflight import (
     refuse_emptied_parent,
     refuse_unresolved_parents,
@@ -367,7 +369,7 @@ def execute_step(
             )
         # After the settle check, which refuses only a refit its caller asked
         # for. A settle of a step the request names is declined by its plan.
-        refit = refit or step_id in request.refit
+        refit = refit or id_is_named(request.refit, step_id)
         if subset is not None and attempt == request.execution_of(step_id):
             # Refused before anything is written: that run-log is the step's status,
             # and a subset recorded there would read as the step having ended.
@@ -516,7 +518,7 @@ def _execute(
         ready.asked,
         # A subset asks for some entries, whatever the plan narrowed.
         asks_every_entry=(
-            subset is None and _asks_every_entry(ready.planned, ready.plan)
+            subset is None and asks_every_entry(ready.planned, ready.plan)
         ),
         tag_revision=ready.plan.tags_read,
         scoring_revisions=ready.plan.scorings_read,
@@ -885,7 +887,7 @@ def _refuse_subset(
             f"Step {step_id!r} is read by no step that runs, because every step "
             f"below it is bound by request {request.request_id!r}, and computes nothing"
         )
-    elif step_id in request.refit:
+    elif id_is_named(request.refit, step_id):
         cause = "refit"
         message = (
             f"Step {step_id!r} is fitted again by request {request.request_id!r}, "
@@ -1168,14 +1170,19 @@ def _refuse_moved_versions(recipe: Recipe, request: Request, step_id: str) -> No
             )
 
 
-def _asks_every_entry(planned: PlannedStep, plan: Plan) -> bool:
+def asks_every_entry(planned: PlannedStep, plan: Plan) -> bool:
     """Whether *planned* is asked for every entry of the dataset.
 
-    True when neither the request nor a step scope narrows the step. The entry
+    True when neither the request nor a step scope narrows the step, and the step
+    does not expand per camera: each of its ids covers some entries. The entry
     tuple a step runs over can be the remainder of a resumed run or the entries
     left after a quarantine, and it does not answer this.
     """
-    return plan.covers_dataset and planned.step_id not in plan.step_scopes
+    return (
+        plan.covers_dataset
+        and plan.step_scope(planned.step_id) is None
+        and not in_expansion(plan, planned.step_id)
+    )
 
 
 def _run(

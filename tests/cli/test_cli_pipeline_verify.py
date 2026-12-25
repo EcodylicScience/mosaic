@@ -30,13 +30,20 @@ from mosaic.core.pipeline.types import (
     TrackInput,
 )
 from mosaic.core.scope import Scope
+from mosaic.tracking import register_ops
 from tests.helpers import (
+    SPEED_OF_TREX_STEP,
+    TEMPLATES_OF_SPEED_STEP,
+    TREX_STEP,
     add_tracks_variant,
     assert_tree_unchanged,
     calms21_dataset,
     classifier_recipe,
+    dataset_of_cameras,
     make_dataset,
+    recipe_of,
     registered_features,
+    run_chain_of_camera,
     tree_snapshot,
 )
 
@@ -137,6 +144,29 @@ def test_a_step_the_recipe_lacks_exits_one_and_names_it(
 
     assert result.exit_code == 1
     assert "nope" in result.stderr
+
+
+def test_a_step_named_by_its_recipe_id_is_verified_for_each_camera(
+    tmp_path: Path,
+) -> None:
+    register_ops()
+    entry = ("g", "s1")
+    ds = dataset_of_cameras(tmp_path / "ds", {entry: ["a", "b"]})
+    for camera in ("a", "b"):
+        _ = run_chain_of_camera(ds, entry, camera=camera)
+    recipe = recipe_of(TREX_STEP, SPEED_OF_TREX_STEP, TEMPLATES_OF_SPEED_STEP)
+    path = tmp_path / "recipe.json"
+    _ = path.write_text(recipe.model_dump_json())
+
+    result = runner.invoke(
+        app,
+        ["pipeline", "verify", "--manifest", str(ds.manifest_path)]
+        + ["--recipe", f"@{path}", "--step", "extract-templates", "--json"],
+    )
+
+    assert result.exit_code == 0, result.stderr
+    report = json.loads(result.stdout)
+    assert report["verified"] == 2
 
 
 def test_a_changed_output_exits_one_and_the_text_report_names_the_entry(

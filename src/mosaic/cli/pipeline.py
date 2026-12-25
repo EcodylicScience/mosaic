@@ -670,8 +670,9 @@ VerifyStepOption = Annotated[
     typer.Option(
         "--step",
         help=(
-            "A step id to verify (repeatable). Every other step is skipped. Unset "
-            "verifies every step that can be."
+            "A step id to verify (repeatable). The id of a step planned once per "
+            "camera verifies every camera, and `<step>@<camera>` one. Every other "
+            "step is skipped. Unset verifies every step that can be."
         ),
     ),
 ]
@@ -2254,7 +2255,7 @@ def _emit_plan(
     for caution in wire.cautions:
         log(f"caution: {caution}")
     for planned in plan.steps:
-        narrowed = plan.step_scopes.get(planned.step_id)
+        narrowed = plan.step_scope(planned.step_id)
         if narrowed is not None:
             selector = json.dumps(narrowed.model_dump(mode="json", exclude_none=True))
             log(

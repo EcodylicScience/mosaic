@@ -49,6 +49,7 @@ from .recipe_store import (
     read_json,
     recipe_path,
 )
+from .step_ids import step_scope_of
 from .status import (
     RequestPageWire,
     RequestSummaryWire,
@@ -208,18 +209,20 @@ def save_recipe(base_dir: Path | str, recipe: Recipe) -> Path:
 def save_request(base_dir: Path | str, request: Request) -> Path:
     """Write one submission's request file, and return its path.
 
-    A request without step scopes, selections, a tracks variant, labels variants,
-    a tag revision, scoring revisions, pins, refits, feature definitions, an
-    applied request, locked steps, a cleanup, or a cleanup that retires no recipe
-    is written without those keys. Its file is then what an older mosaic wrote,
-    and reads there. An older mosaic refuses a request file that records a
-    selection, as it refuses one with a cleanup.
+    A request without camera targets, step scopes, selections, a tracks variant,
+    labels variants, a tag revision, scoring revisions, pins, refits, feature
+    definitions, an applied request, locked steps, a cleanup, or a cleanup that
+    retires no recipe is written without those keys. Its file is then what an older
+    mosaic wrote, and reads there. An older mosaic refuses a request file that
+    records camera targets or a selection, as it refuses one with a cleanup.
 
     Raises:
         RequestIdMalformed: The request's id is not a ULID.
     """
     path = request_path(base_dir, request.request_id)
     exclude: dict[str, bool | dict[str, bool]] = {}
+    if not request.camera_targets:
+        exclude["camera_targets"] = True
     if not request.step_scopes:
         exclude["step_scopes"] = True
     if not request.selections:
@@ -653,7 +656,7 @@ def _shared_steps(
     for run in computes:
         if run.step in shared:
             continue
-        mine = _selectors(scope, step_scopes.get(run.step))
+        mine = _selectors(scope, step_scope_of(step_scopes, run.step))
         if any(
             run.whole
             or other.whole

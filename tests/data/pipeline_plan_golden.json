@@ -1,5 +1,7 @@
 {
   "recipe/digest": "0f1610f2b5087ef1",
+  "speed-angvel@a": "0.3-e2e8ec11fc",
+  "speed-angvel@b": "0.3-e69d8c6328",
   "speed/entries": ":seq_a;:seq_b",
   "speed/lane": "feature-compute",
   "speed/run_id": "0.3-d872af73ba",
@@ -25,6 +27,8 @@
   "trex/run_id": "trex.0.3-aa8a69f353",
   "trex/storage_name": "",
   "trex/tracks_variant": "trex.0.3-aa8a69f353",
+  "trex@a": "trex.0.3-290fde2840",
+  "trex@b": "trex.0.3-bce85fb1b3",
   "tsne/entries": ":seq_a;:seq_b",
   "tsne/lane": "feature-compute",
   "tsne/run_id": "0.6-807e248cdd",

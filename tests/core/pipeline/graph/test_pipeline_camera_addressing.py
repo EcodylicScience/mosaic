@@ -1,0 +1,765 @@
+"""How a request addresses a step that its plan expands per camera.
+
+A step scope and a refit take the recipe's step id, for every camera, or
+``<step>@<camera>``. A bind and a pin name one run, and take ``<step>@<camera>`` alone.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Final
+
+import pytest
+
+from mosaic.core.dataset import Dataset
+from mosaic.core.entry import Entry
+from mosaic.core.json_value import JsonValue
+from mosaic.core.pipeline.graph import (
+    BoundRef,
+    ComputedRun,
+    CoverageShortfall,
+    Plan,
+    Recipe,
+    RecipeRefused,
+    Request,
+    StepRefused,
+    plan_pipeline,
+    plan_wire,
+)
+from mosaic.core.pipeline.graph.plan import asked_of
+from mosaic.core.pipeline.graph.request import computed_runs
+from mosaic.core.pipeline.graph.step_preflight import refuse_shortfall
+from mosaic.core.pipeline.graph.store import (
+    open_duplicates,
+    save_computes,
+    save_request,
+)
+from mosaic.core.scope import Scope
+from mosaic.tracking import register_ops
+from tests.helpers import (
+    SPEED_OF_TREX_STEP,
+    TEMPLATES_OF_SPEED_STEP,
+    TREX_STEP,
+    TREX_STEP_PARAMS,
+    add_raw_track_files,
+    add_trex_groups,
+    completed_plan,
+    dataset_of_cameras,
+    emptied_steps,
+    problem_places,
+    recipe_of,
+    run_chain_of_camera,
+    step_targets,
+)
+
+register_ops()
+
+S1: Final = ("g", "s1")
+S2: Final = ("g", "s2")
+S3: Final = ("g", "s3")
+S4: Final = ("g", "s4")
+S5: Final = ("g", "s5")
+ON_S1: Final = Scope(entries=[S1])
+ON_S3: Final = Scope(entries=[S3])
+EVERYWHERE: Final = Scope(entries=[S1, S2, S3])
+NOWHERE: Final = Scope(entries=[("g", "zz")])
+TRACKED_SPEED: Final = recipe_of(TREX_STEP, SPEED_OF_TREX_STEP)
+CHAIN: Final = recipe_of(TREX_STEP, SPEED_OF_TREX_STEP, TEMPLATES_OF_SPEED_STEP)
+REQUEST_ID: Final = "01HZZZZZZZZZZZZZZZZZZZZZZZ"
+
+
+@pytest.fixture
+def mixed(tmp_path: Path) -> Dataset:
+    """``s1`` of the cameras ``a`` and ``b``, and ``s2`` of one."""
+    return dataset_of_cameras(tmp_path / "ds", {S1: ["a", "b"], S2: ["c"]})
+
+
+@pytest.fixture
+def two(tmp_path: Path) -> Dataset:
+    """``s1`` and ``s3`` of the cameras ``a`` and ``b``, and ``s2`` of one."""
+    return dataset_of_cameras(
+        tmp_path / "ds", {S1: ["a", "b"], S2: ["c"], S3: ["a", "b"]}
+    )
+
+
+def _run_of(ds: Dataset, step_id: str) -> BoundRef:
+    """The run of the chain's *step_id* over ``s1``, read from its camera ``a``."""
+    ran = run_chain_of_camera(ds, S1, camera="a").step(step_id)
+    assert ran.run_id
+    return BoundRef(feature=ran.storage_name, run_id=ran.run_id)
+
+
+# --- Step scopes -----------------------------------------------------------------
+
+
+def test_a_scope_on_a_recipe_step_narrows_each_camera(two: Dataset) -> None:
+    scopes = {"speed-angvel": ON_S1, "extract-templates": ON_S1}
+
+    plan = plan_pipeline(two, CHAIN, step_scopes=scopes)
+
+    targets = step_targets(plan)
+    assert plan.problems == ()
+    assert targets["trex@a"] == {S1, S3}
+    assert targets["speed-angvel@a"] == targets["speed-angvel@b"] == {S1}
+    assert targets["speed-angvel"] == frozenset()
+    assert emptied_steps(plan) == {"speed-angvel", "extract-templates"}
+    assert "speed-angvel" not in {step.step_id for step in plan.pending}
+    assert "speed-angvel" not in {run.step for run in computed_runs(plan)}
+    assert asked_of(plan.step("speed-angvel@a"), plan) == (S1,)
+    wire = {step.step: step.step_scope for step in plan_wire(plan).steps}
+    assert wire["speed-angvel@a"] == wire["speed-angvel"] == ON_S1
+    assert wire["trex@a"] is None
+
+
+def test_a_scope_on_one_camera_narrows_that_camera_alone(two: Dataset) -> None:
+    plan = plan_pipeline(two, recipe_of(TREX_STEP), step_scopes={"trex@a": ON_S1})
+
+    assert step_targets(plan) == {"trex": {S2}, "trex@a": {S1}, "trex@b": {S1, S3}}
+
+
+def test_a_scope_on_a_step_and_one_on_a_camera_both_narrow_the_camera(
+    two: Dataset,
+) -> None:
+    plan = plan_pipeline(
+        two,
+        recipe_of(TREX_STEP),
+        step_scopes={
+            "trex": Scope(entries=[S1, S2]),
+            "trex@a": Scope(groups=["g"]),
+        },
+    )
+
+    assert step_targets(plan) == {"trex": {S2}, "trex@a": {S1}, "trex@b": {S1}}
+
+
+def test_a_scope_that_selects_no_entry_of_any_camera_is_one_problem(
+    mixed: Dataset,
+) -> None:
+    plan = plan_pipeline(
+        mixed, TRACKED_SPEED, step_scopes={"speed-angvel": NOWHERE}, refuse=False
+    )
+
+    assert problem_places(plan) == [("speed-angvel", "step_scopes.speed-angvel")]
+    assert "selects no entry of what the submission covers" in plan.problems[0].message
+
+
+def test_a_scope_of_one_camera_is_judged_over_the_entries_of_that_camera(
+    mixed: Dataset,
+) -> None:
+    plan = plan_pipeline(
+        mixed,
+        recipe_of(TREX_STEP),
+        step_scopes={"trex@a": Scope(entries=[S2])},
+        refuse=False,
+    )
+
+    (problem,) = plan.problems
+    assert (problem.step, problem.where) == ("trex@a", "step_scopes.trex@a")
+    assert "selects no entry of camera 'a'" in problem.message
+
+
+def test_a_scope_key_that_names_no_step_lists_the_planned_ones(
+    mixed: Dataset,
+) -> None:
+    plan = plan_pipeline(
+        mixed,
+        TRACKED_SPEED,
+        step_scopes={"trex@z": ON_S1, "gone": ON_S1},
+        refuse=False,
+    )
+
+    messages = {found.where: found.message for found in plan.problems}
+    assert set(messages) == {"step_scopes.trex@z", "step_scopes.gone"}
+    assert "no step 'trex@z' in this recipe" in messages["step_scopes.trex@z"]
+    assert "'trex@a', 'trex@b'" in messages["step_scopes.trex@z"]
+    assert "speed-angvel" not in messages["step_scopes.trex@z"]
+    assert "'speed-angvel@a'" in messages["step_scopes.gone"]
+
+
+@pytest.mark.parametrize(
+    ("key", "narrowed"),
+    [
+        ("speed-angvel", {"speed-angvel", "speed-angvel@a", "speed-angvel@b"}),
+        ("speed-angvel@a", {"speed-angvel@a"}),
+    ],
+)
+def test_a_quarantine_of_the_entries_that_a_scope_names_is_no_problem(
+    two: Dataset, key: str, narrowed: set[str]
+) -> None:
+    plan = plan_pipeline(two, TRACKED_SPEED, step_scopes={key: ON_S1}, quarantined=[S1])
+
+    assert plan.problems == ()
+    assert emptied_steps(plan) == narrowed
+
+
+def test_a_reader_of_a_narrowed_camera_is_told_what_to_narrow(tmp_path: Path) -> None:
+    groups = ("g", "h", "i")
+    ds = dataset_of_cameras(
+        tmp_path / "ds", {(group, "s"): ["a", "b"] for group in groups}
+    )
+
+    plan = plan_pipeline(
+        ds,
+        CHAIN,
+        step_scopes={
+            "speed-angvel": Scope(groups=["g"]),
+            "extract-templates": Scope(groups=["g", "h"]),
+        },
+        refuse=False,
+    )
+
+    messages = {found.step: found.message for found in plan.problems}
+    assert set(messages) == {"extract-templates@a", "extract-templates@b"}
+    message = messages["extract-templates@a"]
+    assert 'its step scope is {"groups":["g"]}' in message
+    assert '"extract-templates@a":{"groups":["g"]}' in message
+
+
+@pytest.mark.parametrize(
+    ("held", "target"), [("bind", {S1, S3}), ("pins", {S1})], ids=["bind", "pins"]
+)
+def test_a_scope_on_a_recipe_step_narrows_the_cameras_that_are_not_bound(
+    two: Dataset, held: str, target: set[Entry]
+) -> None:
+    """A bound step takes no scope, and a pinned one does."""
+    run = _run_of(two, "extract-templates")
+    camera = "extract-templates@a"
+    scope = Scope(entries=[S1, S2])
+
+    plan = plan_pipeline(
+        two,
+        CHAIN,
+        scope=EVERYWHERE,
+        bind={camera: run} if held == "bind" else {},
+        pins={camera: run.run_id} if held == "pins" else {},
+        step_scopes={"extract-templates": scope},
+    )
+
+    targets = step_targets(plan)
+    assert targets[camera] == target
+    assert targets["extract-templates@b"] == {S1}
+    assert targets["extract-templates"] == {S2}
+    assert plan.step(camera).run_id == run.run_id
+    wire = {step.step: step.step_scope for step in plan_wire(plan).steps}
+    assert wire[camera] == (None if held == "bind" else scope)
+    assert wire["extract-templates@b"] == scope
+
+
+def test_a_scope_that_names_only_bound_cameras_is_a_problem_of_its_key(
+    tmp_path: Path,
+) -> None:
+    ds = dataset_of_cameras(tmp_path / "ds", {S1: ["a", "b"]})
+    run = _run_of(ds, "extract-templates")
+    cameras = ("extract-templates@a", "extract-templates@b")
+
+    def problems(key: str, *bound: str) -> list[tuple[str, str, str]]:
+        plan = plan_pipeline(
+            ds,
+            CHAIN,
+            scope=ON_S1,
+            bind=dict.fromkeys(bound, run),
+            step_scopes={key: ON_S1},
+            refuse=False,
+        )
+        return [(found.step, found.where, found.message) for found in plan.problems]
+
+    for key, bound in (
+        ("extract-templates@a", cameras[:1]),
+        ("extract-templates", cameras),
+    ):
+        ((step, where, message),) = problems(key, *bound)
+        assert (step, where) == (key, f"step_scopes.{key}")
+        assert repr(key) in message
+        assert "takes no scope" in message
+    assert problems("extract-templates@b", *cameras[:1]) == []
+
+
+def test_a_pinned_camera_under_a_narrowed_parent_is_narrowed_to_match(
+    two: Dataset,
+) -> None:
+    pin = _run_of(two, "extract-templates").run_id
+
+    def plan(**scopes: Scope) -> Plan:
+        return plan_pipeline(
+            two,
+            CHAIN,
+            scope=EVERYWHERE,
+            pins={"extract-templates@a": pin},
+            step_scopes={f"{key.replace('_', '-')}@a": scopes[key] for key in scopes},
+            refuse=False,
+        )
+
+    assert problem_places(plan(speed_angvel=ON_S1)) == [
+        ("extract-templates@a", "inputs[0]")
+    ]
+    matched = plan(speed_angvel=ON_S1, extract_templates=ON_S1)
+    assert matched.problems == ()
+    assert matched.step("extract-templates@a").is_complete
+
+
+@pytest.mark.parametrize(
+    ("scopes", "advice"),
+    [
+        (
+            {"speed-angvel": ON_S1, "extract-templates": ON_S1},
+            "so widen the scope of 'speed-angvel' or drop the bind. Scoping "
+            "'speed-angvel@b' by its own id in place of 'speed-angvel' also works",
+        ),
+        (
+            {"speed-angvel@a": ON_S1, "extract-templates": ON_S1},
+            "so widen 'speed-angvel@a' or drop the bind",
+        ),
+        (
+            {
+                "speed-angvel": ON_S1,
+                "speed-angvel@a": ON_S1,
+                "extract-templates": ON_S1,
+            },
+            "so widen the scopes of 'speed-angvel@a' and 'speed-angvel' or drop the "
+            "bind",
+        ),
+    ],
+    ids=["recipe-step", "camera", "both"],
+)
+def test_a_bound_reader_of_a_narrowed_camera_names_the_scope_as_it_was_written(
+    two: Dataset, scopes: dict[str, Scope], advice: str
+) -> None:
+    run = _run_of(two, "extract-templates")
+
+    plan = plan_pipeline(
+        two,
+        CHAIN,
+        scope=EVERYWHERE,
+        bind={"extract-templates@a": run},
+        step_scopes=scopes,
+        refuse=False,
+    )
+
+    (message,) = [
+        found.message for found in plan.problems if found.step == "extract-templates@a"
+    ]
+    assert message.endswith(advice)
+
+
+def test_the_other_cameras_of_a_bound_reader_are_scoped_by_their_own_ids(
+    two: Dataset,
+) -> None:
+    plan = plan_pipeline(
+        two,
+        CHAIN,
+        scope=EVERYWHERE,
+        bind={"extract-templates@a": _run_of(two, "extract-templates")},
+        step_scopes={"speed-angvel@b": ON_S1, "extract-templates": ON_S1},
+        refuse=False,
+    )
+
+    assert plan.problems == ()
+
+
+def test_a_bound_reader_is_offered_no_other_camera_when_the_others_are_bound(
+    two: Dataset,
+) -> None:
+    speed = _run_of(two, "speed-angvel")
+
+    plan = plan_pipeline(
+        two,
+        CHAIN,
+        scope=EVERYWHERE,
+        bind={
+            "speed-angvel@b": speed,
+            "extract-templates@a": _run_of(two, "extract-templates"),
+        },
+        step_scopes={"speed-angvel": Scope(entries=[S1, S2])},
+        refuse=False,
+    )
+
+    (message,) = [
+        found.message for found in plan.problems if found.step == "extract-templates@a"
+    ]
+    assert message.endswith("so widen the scope of 'speed-angvel' or drop the bind")
+
+
+def test_a_scope_of_entries_that_only_bound_cameras_hold_names_those_cameras(
+    mixed: Dataset,
+) -> None:
+    run = _run_of(mixed, "extract-templates")
+
+    def message(scope: Scope) -> str:
+        plan = plan_pipeline(
+            mixed,
+            CHAIN,
+            scope=Scope(entries=[S1, S2]),
+            bind={"extract-templates@a": run, "extract-templates@b": run},
+            step_scopes={"extract-templates": scope},
+            refuse=False,
+        )
+        (problem,) = plan.problems
+        assert problem.where == "step_scopes.extract-templates"
+        return problem.message
+
+    held = message(ON_S1)
+    assert "'extract-templates@a' and 'extract-templates@b'" in held
+    assert "what the submission covers" not in held
+    assert "selects no entry of what the submission covers" in message(NOWHERE)
+
+
+def test_scopes_of_a_step_and_a_camera_with_nothing_in_common_are_both_named(
+    two: Dataset,
+) -> None:
+    plan = plan_pipeline(
+        two,
+        recipe_of(TREX_STEP),
+        step_scopes={"trex": ON_S1, "trex@a": ON_S3},
+        refuse=False,
+    )
+
+    (problem,) = plan.problems
+    assert (problem.step, problem.where) == ("trex@a", "step_scopes.trex@a")
+    assert "'trex@a' and 'trex'" in problem.message
+    assert "in common" in problem.message
+
+
+def test_a_step_that_no_camera_is_left_to_is_not_told_to_name_one(
+    tmp_path: Path,
+) -> None:
+    """The two trackers have no camera in common, so their reader has no planned id."""
+    ds = dataset_of_cameras(tmp_path / "ds", {S1: ["a", "b"]})
+    recipe = recipe_of(
+        TREX_STEP,
+        {
+            **TREX_STEP,
+            "id": "other",
+            "params": {**TREX_STEP_PARAMS, "track_max_individuals": 4},
+        },
+        SPEED_OF_TREX_STEP,
+        {**SPEED_OF_TREX_STEP, "id": "second", "tracks": {"step": "other"}},
+        {
+            "id": "merged",
+            "type": "feature",
+            "feature": "temporal-stack",
+            "inputs": [{"step": "speed-angvel"}, {"step": "second"}],
+        },
+    )
+    ids = ("trex@a", "speed-angvel@a", "other@b", "second@b")
+    request = Request(
+        request_id=REQUEST_ID,
+        recipe_digest="0" * 16,
+        step_executions={
+            name: f"01HZZZZZZZZZZZZZZZZZZZZZ{index:02d}"
+            for index, name in enumerate(ids)
+        },
+        camera_targets={"trex@a": [S1], "other@b": [S1]},
+    )
+
+    plan = plan_pipeline(
+        ds,
+        recipe,
+        request=request,
+        step_scopes={"merged": ON_S1},
+        refit=["merged"],
+        bind={"merged": BoundRef(feature="f", run_id="r")},
+        refuse=False,
+    )
+
+    assert plan.expansions["merged"] == ()
+    (problem,) = [found for found in plan.problems if found.where != "inputs"]
+    assert (problem.step, problem.where) == ("merged", "bind.merged")
+    assert "have no camera in common" in problem.message
+    assert "one of" not in problem.message
+
+
+# --- Open requests ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("key", ["speed-angvel", "speed-angvel@a"])
+def test_a_request_scoped_by_either_key_is_compared_over_its_scope(
+    two: Dataset, key: str
+) -> None:
+    run = ComputedRun(step="speed-angvel@a", storage="speed", run_id="1-a")
+    request = Request(
+        request_id=REQUEST_ID,
+        recipe_digest="0" * 16,
+        step_executions={"speed-angvel@a": "01HZZZZZZZZZZZZZZZZZZZZZ00"},
+        step_scopes={key: ON_S1},
+    )
+    _ = save_computes(two.base_dir, request.request_id, [run])
+    _ = save_request(two.base_dir, request)
+
+    def shared(scopes: Mapping[str, Scope]) -> list[tuple[str, ...]]:
+        found = open_duplicates(
+            two.base_dir, "1" * 16, Scope(), [run], step_scopes=scopes
+        )
+        return [duplicate.steps for duplicate in found]
+
+    assert request.step_scope("speed-angvel@a") == ON_S1
+    assert shared({key: ON_S1}) == [("speed-angvel@a",)]
+    assert shared({key: ON_S3}) == []
+
+
+# --- Refit -----------------------------------------------------------------------
+
+FITS: Final = ("extract-templates", "extract-templates@a", "extract-templates@b")
+
+
+@pytest.mark.parametrize(
+    ("refit", "asked"),
+    [
+        ("extract-templates", set(FITS)),
+        ("extract-templates@a", {"extract-templates@a"}),
+    ],
+)
+def test_a_refit_names_every_camera_or_one(
+    mixed: Dataset, refit: str, asked: set[str]
+) -> None:
+    plan = plan_pipeline(mixed, CHAIN, refit=[refit])
+
+    assert {step.step_id for step in plan.steps if step.refit_asked} == asked
+    assert plan.refit == {refit}
+
+
+def test_a_refit_of_a_step_that_cannot_fit_is_one_problem(mixed: Dataset) -> None:
+    plan = plan_pipeline(
+        mixed, CHAIN, refit=["speed-angvel", "trex", "trex@z"], refuse=False
+    )
+
+    assert problem_places(plan) == [
+        ("", "refit"),
+        ("trex", "refit"),
+        ("speed-angvel", "refit"),
+    ]
+
+
+def test_a_refit_of_a_recipe_step_leaves_out_a_camera_with_a_run(
+    mixed: Dataset,
+) -> None:
+    run = _run_of(mixed, "extract-templates")
+
+    plan = plan_pipeline(
+        mixed,
+        CHAIN,
+        scope=Scope(entries=[S1, S2]),
+        pins={"extract-templates@a": run.run_id},
+        refit=["extract-templates"],
+    )
+
+    assert {step.step_id for step in plan.steps if step.refit_asked} == {
+        "extract-templates",
+        "extract-templates@b",
+    }
+
+
+def test_a_refit_that_names_only_cameras_with_a_run_is_a_problem_of_its_key(
+    tmp_path: Path,
+) -> None:
+    ds = dataset_of_cameras(tmp_path / "ds", {S1: ["a", "b"]})
+    run = _run_of(ds, "extract-templates")
+
+    def problem(key: str, bind: list[str], pins: list[str]) -> tuple[str, str, str]:
+        plan = plan_pipeline(
+            ds,
+            CHAIN,
+            scope=ON_S1,
+            bind=dict.fromkeys(bind, run),
+            pins=dict.fromkeys(pins, run.run_id),
+            refit=[key],
+            refuse=False,
+        )
+        (found,) = plan.problems
+        return found.step, found.where, found.message
+
+    one, other = "extract-templates@a", "extract-templates@b"
+    step, where, message = problem(one, [], [one])
+    assert (step, where) == (one, "refit")
+    assert "pins this step to a run" in message
+    step, where, message = problem("extract-templates", [one], [other])
+    assert (step, where) == ("extract-templates", "refit")
+    assert "every camera of 'extract-templates'" in message
+
+
+# --- Binds and pins --------------------------------------------------------------
+
+
+def test_a_bind_of_the_recipe_step_names_the_steps_to_bind(mixed: Dataset) -> None:
+    bind = {"speed-angvel": BoundRef(feature="speed-angvel__from__tracks", run_id="1")}
+
+    plan = plan_pipeline(mixed, TRACKED_SPEED, bind=bind, refuse=False)
+
+    (problem,) = plan.problems
+    assert (problem.step, problem.where) == ("speed-angvel", "bind.speed-angvel")
+    assert problem.message == (
+        "bind 'speed-angvel' names a step this plan expands per camera; bind one of "
+        "speed-angvel@a, speed-angvel@b"
+    )
+    with pytest.raises(RecipeRefused):
+        _ = plan_pipeline(mixed, TRACKED_SPEED, bind=bind)
+
+
+def test_a_bind_of_a_recipe_step_that_has_no_step_of_its_own_is_refused(
+    tmp_path: Path,
+) -> None:
+    ds = dataset_of_cameras(tmp_path / "ds", {S1: ["a", "b"]})
+    run = BoundRef(feature="speed-angvel__from__tracks", run_id="1")
+
+    plan = plan_pipeline(
+        ds, TRACKED_SPEED, bind={"speed-angvel": run, "trex": run}, refuse=False
+    )
+
+    messages = {found.where: found.message for found in plan.problems}
+    assert set(messages) == {"bind.speed-angvel", "bind.trex"}
+    assert "bind one of speed-angvel@a" in messages["bind.speed-angvel"]
+    assert "is an op step" in messages["bind.trex"]
+
+
+def test_a_bind_of_one_camera_serves_its_run(mixed: Dataset) -> None:
+    run = _run_of(mixed, "speed-angvel")
+
+    plan = plan_pipeline(
+        mixed, TRACKED_SPEED, scope=ON_S1, bind={"speed-angvel@a": run}
+    )
+
+    statuses = {step.step_id: step.status for step in plan.steps}
+    assert statuses["speed-angvel@a"] == "bound"
+    assert statuses["speed-angvel@b"] != "bound"
+    assert plan.step("speed-angvel@a").run_id == run.run_id
+
+
+def test_a_bind_a_refit_or_a_pin_of_an_unknown_camera_lists_the_planned_ones(
+    tmp_path: Path,
+) -> None:
+    ds = dataset_of_cameras(tmp_path / "ds", {S1: ["a", "b"]})
+    key = "extract-templates@z"
+    listed = "The plan has 'extract-templates@a', 'extract-templates@b'"
+
+    plan = plan_pipeline(
+        ds,
+        CHAIN,
+        bind={key: BoundRef(feature="f", run_id="r")},
+        refit=[key],
+        refuse=False,
+    )
+    with pytest.raises(StepRefused, match="pin_unknown_step|pins names") as refused:
+        _ = plan_pipeline(ds, CHAIN, pins={key: "1"}, refuse=False)
+
+    assert [found.where for found in plan.problems] == ["bind", "refit"]
+    assert all(listed in found.message for found in plan.problems)
+    assert listed in str(refused.value)
+
+
+@pytest.mark.parametrize("key", ["extract-templates", "trex"])
+def test_a_pin_of_the_recipe_step_names_the_steps_to_pin(
+    tmp_path: Path, key: str
+) -> None:
+    ds = dataset_of_cameras(tmp_path / "ds", {S1: ["a", "b"]})
+
+    with pytest.raises(StepRefused) as refused:
+        _ = plan_pipeline(ds, CHAIN, pins={key: "1"}, refuse=False)
+
+    assert refused.value.reason == "pin_unknown_step"
+    named = "pin one of extract-templates@a, extract-templates@b" in str(refused.value)
+    assert named is (key == "extract-templates")
+
+
+def test_a_pin_of_one_camera_serves_its_run(mixed: Dataset) -> None:
+    pin = _run_of(mixed, "extract-templates").run_id
+
+    plan = plan_pipeline(mixed, CHAIN, scope=ON_S1, pins={"extract-templates@a": pin})
+
+    assert plan.pinned == {"extract-templates@a"}
+    assert plan.step("extract-templates@a").is_complete
+    assert plan.step("extract-templates@a").run_id == pin
+    assert not plan.step("extract-templates@b").is_complete
+
+
+# --- The entries that a conversion has yet to write ------------------------------
+
+
+def _fit_on_both(source_format: str) -> Recipe:
+    """A fit on the tracks of a camera and on converted tracks."""
+    converted: Mapping[str, JsonValue] = {
+        **SPEED_OF_TREX_STEP,
+        "id": "converted",
+        "tracks": {"step": "convert"},
+    }
+    return recipe_of(
+        {
+            "id": "convert",
+            "type": "op",
+            "kind": "convert-tracks",
+            "params": {"source_format": source_format},
+        },
+        TREX_STEP,
+        SPEED_OF_TREX_STEP,
+        converted,
+        {
+            **TEMPLATES_OF_SPEED_STEP,
+            "inputs": [{"step": "speed-angvel"}, {"step": "converted"}],
+        },
+    )
+
+
+@pytest.fixture
+def unconverted(tmp_path: Path) -> Dataset:
+    """Converted ``s1`` and ``s2``, and raw rows alone of ``s4`` and ``s5``.
+
+    ``s1`` has the cameras ``a`` and ``b``, and ``s4`` has ``a`` and ``c``.
+    """
+    ds = dataset_of_cameras(
+        tmp_path / "ds", {S1: ["a", "b"], S2: ["x"], S4: ["a", "c"], S5: ["x"]}
+    )
+    add_trex_groups(ds, {"g": ["s1", "s2"]})
+    _ = ds.convert_all_tracks()
+    add_trex_groups(ds, {"g": ["s4", "s5"]})
+    return ds
+
+
+def _shortfalls(
+    ds: Dataset, recipe: Recipe, scopes: Mapping[str, Scope] | None = None
+) -> dict[str, str]:
+    """The refusal of each fit whose parents are complete, ``""`` for none."""
+    plan = plan_pipeline(ds, recipe, step_scopes=scopes, refuse=False)
+    assert plan.scope == {S1, S2}
+    ready = completed_plan(plan, set(plan.run_ids))
+    found: dict[str, str] = dict.fromkeys(FITS, "")
+    for step_id in FITS:
+        try:
+            refuse_shortfall(ready, ready.step(step_id))
+        except CoverageShortfall as refused:
+            found[step_id] = str(refused)
+    return found
+
+
+def test_a_fit_awaits_the_unconverted_entries_of_its_camera(
+    unconverted: Dataset,
+) -> None:
+    messages = _shortfalls(unconverted, _fit_on_both("trex_npz"))
+
+    named: dict[str, list[Entry]] = {
+        step_id: [entry for entry in (S1, S2, S4, S5) if str(entry) in message]
+        for step_id, message in messages.items()
+    }
+    assert named == {
+        "extract-templates": [S5],
+        "extract-templates@a": [S4],
+        "extract-templates@b": [],
+    }
+
+
+def test_a_scope_that_leaves_an_unconverted_entry_out_awaits_nothing(
+    unconverted: Dataset,
+) -> None:
+    scopes = {"extract-templates": Scope(entries=[S1, S2])}
+
+    messages = _shortfalls(unconverted, _fit_on_both("trex_npz"), scopes)
+
+    assert set(messages.values()) == {""}
+
+
+def test_each_camera_awaits_a_raw_file_that_names_no_sequence(
+    unconverted: Dataset,
+) -> None:
+    add_raw_track_files(unconverted, unnamed=["several"])
+
+    messages = _shortfalls(unconverted, _fit_on_both("calms21_npy"))
+
+    assert all("several" in message for message in messages.values())

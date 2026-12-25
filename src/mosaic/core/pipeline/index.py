@@ -820,6 +820,19 @@ class SeriesNow:
 
 
 @dataclass(frozen=True, slots=True)
+class SuppliedCameras:
+    """The cameras that the paths of a run's inputs name of each entry.
+
+    Attributes:
+        named: Per entry, each camera that a path names.
+        unknown: The entries that a path of unknown camera supplies.
+    """
+
+    named: dict[Entry, set[str]]
+    unknown: frozenset[Entry]
+
+
+@dataclass(frozen=True, slots=True)
 class InputCameras:
     """What the inputs of a run say of the camera behind each entry.
 
@@ -1055,16 +1068,15 @@ class DriftReads:
         """:attr:`InputCameras.read` of :meth:`input_camera_reads`."""
         return self.input_camera_reads(direct, feature_inputs).read
 
-    def input_camera_reads(
+    def supplied_cameras(
         self,
         direct: Mapping[Entry, AbstractSet[str]],
         feature_inputs: Iterable[tuple[str, str]],
-    ) -> InputCameras:
-        """The camera of the tracks that each entry of a run's inputs was made from.
+    ) -> SuppliedCameras:
+        """Every camera of the tracks that each entry of a run's inputs was made from.
 
-        What ``run_feature`` and the drift scan read a media scale by. A feature
-        input is followed back through the inputs of its run, whatever its output
-        holds. Every path that supplies an entry's data counts: the run's
+        A feature input is followed back through the inputs of its run, whatever its
+        output holds. Every path that supplies an entry's data counts: the run's
         ``tracks`` input, the ``tracks`` input of each run behind a feature input
         (:meth:`variant_cameras`), each input of a run that had several, and an
         input of unknown origin. The origin is unknown for a run without a
@@ -1073,18 +1085,8 @@ class DriftReads:
         index rows hold.
 
         Args:
-            direct: Per entry that the run's ``tracks`` input supplies, the
-                cameras of its rows, empty when the camera is unknown.
+            direct: As for :meth:`input_camera_reads`.
             feature_inputs: The ``(storage, run_id)`` of each feature input.
-
-        Returns:
-            Per entry one camera. A camera that a path names and that the media
-            index does not list for the entry is kept, whatever the other paths
-            name, so that the run refuses it instead of reading another camera's
-            scale. Of two such cameras the first in sorted order is kept.
-            Otherwise the one camera that the paths name is kept. The entry is
-            left out, and every camera of it is read, when they name two or none,
-            or when one path names a camera and another is of unknown origin.
         """
         from .inventory.params import RunParams, linked_run_params, upstream_runs
 
@@ -1123,15 +1125,42 @@ class DriftReads:
                     supply(entry, set())
                 if reads_tracks:
                     supply(entry, self.variant_cameras(variants, entry))
+        return SuppliedCameras(named, frozenset(unknown))
+
+    def input_camera_reads(
+        self,
+        direct: Mapping[Entry, AbstractSet[str]],
+        feature_inputs: Iterable[tuple[str, str]],
+    ) -> InputCameras:
+        """The camera of the tracks that each entry of a run's inputs was made from.
+
+        What ``run_feature`` and the drift scan read a media scale by, chosen from
+        the cameras of :meth:`supplied_cameras`.
+
+        Args:
+            direct: Per entry that the run's ``tracks`` input supplies, the
+                cameras of its rows, empty when the camera is unknown.
+            feature_inputs: The ``(storage, run_id)`` of each feature input.
+
+        Returns:
+            Per entry one camera. A camera that a path names and that the media
+            index does not list for the entry is kept, whatever the other paths
+            name, so that the run refuses it instead of reading another camera's
+            scale. Of two such cameras the first in sorted order is kept.
+            Otherwise the one camera that the paths name is kept. The entry is
+            left out, and every camera of it is read, when they name two or none,
+            or when one path names a camera and another is of unknown origin.
+        """
+        supplied = self.supplied_cameras(direct, feature_inputs)
         read: dict[Entry, str] = {}
         mixed: dict[Entry, tuple[str, ...]] = {}
-        for entry, cameras in named.items():
+        for entry, cameras in supplied.named.items():
             unlisted = sorted(cameras - self._listed_cameras(entry))
             if unlisted:
                 read[entry] = unlisted[0]
             elif len(cameras) > 1:
                 mixed[entry] = tuple(sorted(cameras))
-            elif entry not in unknown:
+            elif entry not in supplied.unknown:
                 (read[entry],) = cameras
         return InputCameras(read=read, mixed=mixed)
 

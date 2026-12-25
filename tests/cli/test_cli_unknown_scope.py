@@ -15,11 +15,13 @@ import pytest
 from typer.testing import CliRunner, Result
 
 from mosaic.cli import app
+from mosaic.core._scope_names import UnknownScopeNames, refuse_unknown_names
 from mosaic.core.dataset import Dataset
 from mosaic.core.manifest import DatasetLink
 from mosaic.core.pipeline.error_envelope import ErrorEnvelope
 from mosaic.core.pipeline.promotion import promote_correction
 from mosaic.core.pipeline.tracks_index import tracks_rows
+from mosaic.core.scope import Scope
 from mosaic.core.selections import save_selection
 from tests.helpers import (
     MediaClip,
@@ -290,6 +292,13 @@ def test_a_nameless_entry_is_held_under_its_indexed_key(tmp_path: Path) -> None:
     result = _pipeline(ds, "plan", "--entry", ":")
 
     assert "not in the dataset" not in result.stderr
+
+
+def test_a_camera_of_an_entry_the_dataset_lacks_is_an_unknown_entry(
+    held: Dataset,
+) -> None:
+    with pytest.raises(UnknownScopeNames, match="A:typo"):
+        refuse_unknown_names(held, Scope(entries=[("A", "typo", "a")]))
 
 
 def test_a_plan_accepts_a_group_it_is_asked_to_assume(held: Dataset) -> None:
