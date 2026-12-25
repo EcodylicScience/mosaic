@@ -640,3 +640,35 @@ importing `mosaic.tracking` registers none.
   clips takes `windows` as a required keyword. A window whose chunk is absent or
   unindexed is refused, and other windows read on
   (`tests/core/media/test_store_window_reads.py`).
+
+## Cameras
+
+- `_camera_geometry.py` contains arithmetic on arrays: distortion, limit radius, inverse,
+  linear solve and Rodrigues' formula. `_calibration_files.py` reads an `anipose` or
+  `esk` file into plain arrays per camera and does not build a `Camera`. `cameras.py`
+  imports both, and `triangulation.py` imports `cameras.py` and `_camera_geometry.py`. No
+  module imports one named after it here. `check_calibration` therefore solves with
+  `linear_points` and not with `triangulate_points`.
+- Conventions are OpenCV's. The `cameras.py` docstring states them.
+- Importing `cameras.py` or `triangulation.py` loads numpy and the standard library.
+  It does not load pandas, h5py, scipy, cv2 or pydantic (`tests/core/test_cameras.py`,
+  `tests/core/test_triangulation.py`). The one deferred import is in
+  `WorldTransform.from_axes`, because importing `core.track_library` loads pandas and
+  pydantic. Annotations name pandas under `TYPE_CHECKING`.
+- A strong distortion folds the image, and a second ray then projects to a pixel.
+  `Camera.limit_radius` is where the radial distortion stops increasing. `project`
+  gives NaN at and beyond it. `undistort` returns a ray only when it projects back
+  within 1e-6 px, lies below the limit radius and has a positive Jacobian determinant.
+  Keep all three: the determinant is positive again on the far side of the fold
+  (`tests/core/test_undistortion.py`).
+- A `triangulate_points` result is equal bit for bit in any order of rows and cameras
+  and for any chunk size (`tests/core/test_triangulation_order.py`). Arithmetic per
+  point, `project` and `undistort` included, is elementwise, without BLAS or LAPACK,
+  whose rounding can depend on a row's place in a block. The Newton iteration takes a
+  fixed number of steps, because a stop that depended on other points would change a
+  point's last bits. A sum over cameras is an explicit loop in name order. A numpy
+  reduction or `einsum` can add in another order.
+- Tests: `tests/core/test_cameras.py`, `test_undistortion.py`,
+  `test_world_transform.py`, `test_triangulation.py`, `test_triangulation_order.py`,
+  `test_calibration_files.py` and `test_calibration_check.py`, with rigs of invented
+  numbers in `tests/helpers/cameras.py`.

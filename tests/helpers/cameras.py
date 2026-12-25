@@ -7,6 +7,7 @@ from dataclasses import fields
 
 import numpy as np
 import numpy.typing as npt
+import pandas as pd
 
 from mosaic.core.cameras import Camera, project
 from mosaic.core.triangulation import TriangulatedPoints
@@ -15,6 +16,7 @@ __all__ = [
     "RATIONAL_DISTORTION",
     "assert_same_triangulation",
     "camera_looking_at",
+    "image_point_table",
     "projected_pixels",
     "random_points",
     "ring_of_cameras",
@@ -141,6 +143,35 @@ def projected_pixels(
         projected = project(points, camera)
         pixels[name] = projected + rng.normal(0.0, noise_px, size=projected.shape)
     return pixels
+
+
+def image_point_table(
+    pixels: Mapping[str, npt.NDArray[np.float64]],
+    positions: npt.NDArray[np.float64] | None = None,
+) -> pd.DataFrame:
+    """Return the image points of a calibration check, one row per point and camera.
+
+    Args:
+        pixels: ``(N, 2)`` per camera. Row ``i`` of each is point ``i``.
+        positions: ``(N, 3)``, the position of each point, written as ``X``,
+            ``Y`` and ``Z``. ``None`` leaves those columns out.
+    """
+    tables: list[pd.DataFrame] = []
+    for name, observed in pixels.items():
+        columns: dict[str, object] = {
+            "point": np.arange(len(observed)),
+            "camera": name,
+            "x": observed[:, 0],
+            "y": observed[:, 1],
+        }
+        if positions is not None:
+            columns |= {
+                "X": positions[:, 0],
+                "Y": positions[:, 1],
+                "Z": positions[:, 2],
+            }
+        tables.append(pd.DataFrame(columns))
+    return pd.concat(tables, ignore_index=True)
 
 
 def assert_same_triangulation(

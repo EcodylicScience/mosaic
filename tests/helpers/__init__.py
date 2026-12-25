@@ -56,7 +56,8 @@ What lives where:
   tables and scans them as a labels source.
 - ``cameras`` contains calibrated cameras with invented intrinsics, one that looks
   at a point and a ring of them. It also makes seeded points and their pixels, and
-  compares two triangulations bit for bit.
+  compares two triangulations bit for bit. It builds the image-point table of a
+  calibration check.
 - ``cgroup_cpus`` -- fake cgroup v2 and v1 trees that limit CPU time, a host with a given
   processor count and affinity, and a pod limited to a quota of CPUs.
 - ``clocks`` -- a clock that reads one second every time, for a module's ``datetime``.
@@ -378,6 +379,7 @@ from tests.helpers.cameras import (
     RATIONAL_DISTORTION,
     assert_same_triangulation,
     camera_looking_at,
+    image_point_table,
     projected_pixels,
     random_points,
     ring_of_cameras,
@@ -2040,6 +2042,7 @@ __all__ = [
     "RATIONAL_DISTORTION",
     "assert_same_triangulation",
     "camera_looking_at",
+    "image_point_table",
     "projected_pixels",
     "random_points",
     "ring_of_cameras",

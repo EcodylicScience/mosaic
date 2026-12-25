@@ -16,7 +16,14 @@ import numpy.typing as npt
 import pytest
 
 from mosaic.core._camera_geometry import linear_points
-from mosaic.core.cameras import Camera, CameraSystem, project, undistort
+from mosaic.core.cameras import (
+    Camera,
+    CameraSystem,
+    WorldTransform,
+    project,
+    to_world,
+    undistort,
+)
 from mosaic.core.triangulation import TriangulatedPoints, triangulate_points
 from tests.helpers import (
     assert_same_triangulation,
@@ -767,6 +774,74 @@ def test_a_moving_camera_that_is_not_read_is_no_fault() -> None:
 
     assert result.cameras == ("cam0", "cam2")
     assert result.n_cameras.tolist() == [2]
+
+
+def _millimeter_rig() -> dict[str, Camera]:
+    """Six distorted cameras 2 m out, and a twin half a degree from ``cam0``."""
+    cameras = ring_of_cameras(6, radius=2000, height=1000, distortion=_DISTORTION)
+    azimuth = math.radians(0.5)
+    twin = camera_looking_at(
+        "twin",
+        (2000 * math.cos(azimuth), 2000 * math.sin(azimuth), 1000.0),
+        (0.0, 0.0, 0.0),
+        distortion=_DISTORTION,
+    )
+    return cameras | _named([twin])
+
+
+def _observations(cameras: Mapping[str, Camera]) -> dict[str, FloatArray]:
+    """Noisy pixels with missing views, wrong detections and every cause."""
+    points = random_points(400, extent=300.0)
+    pixels = projected_pixels(points, cameras, noise_px=1.0)
+    rng = np.random.default_rng(7)
+    for name in sorted(cameras):
+        wrong = rng.random(len(points)) < 0.1
+        pixels[name][wrong] += rng.uniform(40.0, 120.0, size=(wrong.sum(), 2))
+        pixels[name][rng.random(len(points)) < 0.25] = np.nan
+    # Point 0 has one view, point 1 two views on nearly one ray, and point 2
+    # three views that are far from each other's rays.
+    exact = projected_pixels(points[:3], cameras)
+    offsets = {"cam0": (0.0, 90.0), "cam2": (0.0, -90.0), "cam4": (0.0, 0.0)}
+    for name in cameras:
+        pixels[name][:3] = np.nan
+        if name == "cam0":
+            pixels[name][:2] = exact[name][:2]
+        if name == "twin":
+            pixels[name][1] = exact[name][1]
+        if name in offsets:
+            pixels[name][2] = exact[name][2] + offsets[name]
+    return pixels
+
+
+def test_a_system_moved_to_the_world_solves_the_same_points() -> None:
+    cameras = _millimeter_rig()
+    pixels = _observations(cameras)
+    transform = WorldTransform.from_up(
+        (0.3, -0.5, 0.8), meters_per_unit=0.001, origin=(1.5, -2.0, 0.7)
+    )
+    original = _solve(pixels, cameras)
+    # The decisions hold with both limits moved by far more than rounding differs
+    # between the two frames.
+    for max_error_px, min_ray_angle_deg in ((14.99, 1.99), (15.01, 2.01)):
+        near = _solve(
+            pixels,
+            cameras,
+            max_error_px=max_error_px,
+            min_ray_angle_deg=min_ray_angle_deg,
+        )
+        np.testing.assert_array_equal(near.cause, original.cause)
+        np.testing.assert_array_equal(near.used, original.used)
+    assert original.cause[:3].tolist() == [_TOO_FEW, _SMALL_ANGLE, _NO_AGREEMENT]
+    solved = original.cause == 0
+    assert solved.sum() > 300
+    assert (original.usable & ~original.used)[solved].any()
+
+    moved = triangulate_points(pixels, to_world(CameraSystem(cameras), transform))
+
+    np.testing.assert_array_equal(moved.cause, original.cause)
+    np.testing.assert_array_equal(moved.used, original.used)
+    expected = 0.001 * original.points @ transform.rotation.T + transform.origin
+    np.testing.assert_allclose(moved.points, expected, rtol=0, atol=1e-9)
 
 
 def test_importing_the_module_loads_numpy_alone() -> None:

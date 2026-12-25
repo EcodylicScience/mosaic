@@ -9,6 +9,7 @@ result does not depend on its neighbors.
 
 from __future__ import annotations
 
+import math
 from typing import NamedTuple, TypeAlias
 
 import numpy as np
@@ -21,6 +22,7 @@ __all__ = [
     "distortion_and_jacobian",
     "limit_radius",
     "linear_points",
+    "rotation_about",
     "undistort_normalized",
 ]
 
@@ -180,6 +182,18 @@ def limit_radius(distortion: FloatArray) -> float:
             if root.real > 0 and abs(root.imag) <= _REAL_ROOT_TOLERANCE * abs(root):
                 largest = max(largest, float(root.real))
     return float(1 / np.sqrt(largest)) if largest > 0 else float("inf")
+
+
+def rotation_about(axis: tuple[float, float, float], angle: float) -> FloatArray:
+    """Return the 3x3 rotation by *angle* about *axis*, by Rodrigues' formula.
+
+    Args:
+        axis: A direction of length 1.
+        angle: Radians, counterclockwise when the axis points at the viewer.
+    """
+    x, y, z = axis
+    cross = np.array([[0.0, -z, y], [z, 0.0, -x], [-y, x, 0.0]])
+    return np.eye(3) + math.sin(angle) * cross + (1 - math.cos(angle)) * (cross @ cross)
 
 
 def linear_points(

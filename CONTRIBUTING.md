@@ -273,6 +273,8 @@ src/mosaic/
                                 prototypes, tracklets and assignment (numpy)
   core/media/                   frame read/decode/encode; preprocess media steps
   core/track_quality.py         the criteria that flag track rows and frames
+  core/cameras.py               calibrated cameras, calibration files, world frame
+  core/triangulation.py         points from the pixels of several cameras (numpy)
   behavior/feature_library/     registered features; sandboxed kpms and VAME runners
   behavior/label_library/       label converters (BORIS, CalMS21)
   behavior/model_library/       identity networks

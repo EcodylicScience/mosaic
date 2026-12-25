@@ -1,4 +1,4 @@
-"""Calibrated cameras, their images and rays, and their move into the world frame.
+"""Calibrated cameras: reading, checking, projection, rays and the world frame.
 
 The conventions are OpenCV's. ``K`` is the 3x3 intrinsic matrix, and the
 distortion is ``k1, k2, p1, p2, k3, k4, k5, k6``, of which a camera has 0, 4, 5
@@ -13,25 +13,41 @@ A ``CameraSystem`` contains the cameras of one calibration by name, in the frame
 its file or in ``mosaic_world_v1``. ``to_world`` moves it from the first to the
 second by a ``WorldTransform``, ``X_world = s Q X_file + o``.
 
+``read_calibration`` makes a system from the file of another tool, and
+``check_calibration`` compares it with image points. A file that was misread can
+pass every test on its matrices.
+
 Importing this module loads numpy and the standard library only.
 """
 
 from __future__ import annotations
 
+import hashlib
 import math
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import Literal, NamedTuple, Self, TypeAlias
+from pathlib import Path
+from typing import TYPE_CHECKING, Literal, NamedTuple, Self, TypeAlias
 
 import numpy as np
 import numpy.typing as npt
 
+from mosaic.core._calibration_files import (
+    CalibrationContent,
+    read_anipose,
+    read_esk,
+)
 from mosaic.core._camera_geometry import (
     FloatArray,
     distortion_and_jacobian,
     limit_radius,
+    linear_points,
+    rotation_about,
     undistort_normalized,
 )
+
+if TYPE_CHECKING:
+    import pandas as pd
 
 __all__ = [
     "CalibrationFormat",
@@ -40,7 +56,9 @@ __all__ = [
     "CameraSystem",
     "WorldFrame",
     "WorldTransform",
+    "check_calibration",
     "project",
+    "read_calibration",
     "to_world",
     "undistort",
 ]
@@ -60,6 +78,16 @@ _USUAL_UNITS: dict[CalibrationFormat, str] = {
     "esk": "meters",
 }
 """The unit that the files of a format usually have. No file states it."""
+_READERS: dict[CalibrationFormat, Callable[[bytes, str], CalibrationContent]] = {
+    "anipose": read_anipose,
+    "esk": read_esk,
+}
+_CHECK_LIMIT_PX = 5.0
+"""The largest median error of a camera that a check accepts."""
+_CHECK_MIN_POINTS = 4
+"""The points below which a check leaves a camera unchecked."""
+_CHECK_MIN_CAMERAS = 3
+"""The cameras that a point without a position needs to be solved and compared."""
 _SCALE_TOLERANCE = 1e-9
 """How far, relatively, a declared scale may be from the scale of its system."""
 _LINE_RATIO = 1e-2
@@ -274,7 +302,7 @@ class WorldTransform:
             ValueError: *axes* are not three, name an unknown axis, use an axis
                 twice or form a reflection, or the scale or origin is unusable.
         """
-        # Imported here: the package of this module loads pandas and h5py.
+        # Imported here: the package of this module loads pandas and pydantic.
         from mosaic.core.track_library.world_frame import (
             check_world_axes,
             to_world as permute_axes,
@@ -337,14 +365,7 @@ class WorldTransform:
         # from an angle keeps it of length 1 however close up is to +Z or -Z.
         heading = math.atan2(-x, y)
         axis_x, axis_y = math.cos(heading), math.sin(heading)
-        cross = np.array(
-            [[0.0, 0.0, axis_y], [0.0, 0.0, -axis_x], [-axis_y, axis_x, 0.0]]
-        )
-        rotation = (
-            np.eye(3)
-            + math.sin(angle) * cross
-            + (1 - math.cos(angle)) * (cross @ cross)
-        )
+        rotation = rotation_about((axis_x, axis_y, 0.0), angle)
         given, source = _declared_origin(origin)
         return cls(
             method="up",
@@ -634,8 +655,7 @@ def to_world(system: CameraSystem, transform: WorldTransform) -> CameraSystem:
             *system*.
     """
     record = CalibrationRecord() if system.record is None else system.record
-    names = ", ".join(name for name, _ in record.files)
-    subject = f"The calibration of {names}" if names else "The camera system"
+    subject = _subject(record)
     if system.world_frame == "mosaic_world_v1":
         message = f"{subject} is already in mosaic_world_v1"
         raise ValueError(message)
@@ -655,6 +675,279 @@ def to_world(system: CameraSystem, transform: WorldTransform) -> CameraSystem:
         meters_per_unit=1.0,
         record=replace(record, transform=replace(transform, meters_per_unit=scale)),
     )
+
+
+def read_calibration(
+    paths: str | Path | Sequence[str | Path], format: CalibrationFormat
+) -> CameraSystem:
+    """Read the camera system of a calibration file.
+
+    Args:
+        paths: The file, as a ``str`` or ``Path``, or a sequence of one. Each
+            file of either format has a separate world frame, and two files are
+            refused.
+        format: The format of the file.
+
+    Returns:
+        The cameras in the frame of the file, with an unknown unit. The record
+        names the format, the file with its SHA-256, the error that the file
+        states and the cameras that were skipped.
+
+    Raises:
+        ValueError: The format is unknown, there is not one path, the file cannot
+            be read or parsed, contains no camera or names one twice, or a camera has
+            a value that is missing or unusable. The message names the file.
+    """
+    reader = _READERS.get(format)
+    if reader is None:
+        known = ", ".join(repr(name) for name in _READERS)
+        message = f"Unknown calibration format {format!r}: the formats are {known}"
+        raise ValueError(message)
+    if isinstance(paths, (str, Path)):
+        files = [Path(paths)]
+    else:
+        files = [Path(path) for path in paths]
+    if not files:
+        message = "No calibration file to read"
+        raise ValueError(message)
+    if len(files) > 1:
+        names = ", ".join(str(path) for path in files)
+        message = (
+            f"{names}: give one file. Each {format} file is a calibration in a "
+            "separate world frame"
+        )
+        raise ValueError(message)
+    path = files[0]
+    try:
+        data = path.read_bytes()
+    except OSError as error:
+        message = f"{path} cannot be read: {error}"
+        raise ValueError(message) from error
+    content = reader(data, str(path))
+    cameras: dict[str, Camera] = {}
+    for fields in content.cameras:
+        if fields.name in cameras:
+            message = f"{path}: the camera name {fields.name!r} occurs twice"
+            raise ValueError(message)
+        try:
+            cameras[fields.name] = Camera(
+                name=fields.name,
+                K=fields.K,
+                distortion=fields.distortion,
+                world_to_camera=fields.world_to_camera,
+                image_size=fields.image_size,
+            )
+        except ValueError as error:
+            message = f"{path}: {error}"
+            raise ValueError(message) from error
+    if not cameras:
+        skipped = "".join(
+            f"; {name!r} is skipped: {reason}"
+            for name, reason in content.skipped.items()
+        )
+        message = f"{path} has no camera{skipped}"
+        raise ValueError(message)
+    record = CalibrationRecord(
+        format=format,
+        files=((path.name, hashlib.sha256(data).hexdigest()),),
+        stated_error_px=content.stated_error_px,
+        skipped=content.skipped,
+    )
+    return CameraSystem(cameras, record=record)
+
+
+def check_calibration(system: CameraSystem, points: pd.DataFrame) -> CameraSystem:
+    """Compare *system* with image points and refuse a camera that misses them.
+
+    A point with a position is projected into each of its cameras. A point
+    without one counts when it is given in at least three cameras: it is solved
+    from the rays of all of them, unweighted, and projected back. A pixel without
+    a ray, beyond the fold of the distortion, is left out of the solve. A point
+    with rays in fewer than three cameras is not solved. An observation whose
+    point does not project, or is not solved, has an infinite error.
+
+    Args:
+        system: Static cameras, in the frame of their file or in the world.
+        points: One row per point and camera, with the columns ``point``,
+            ``camera``, ``x`` and ``y``, the pixel. ``X``, ``Y`` and ``Z`` are the
+            position of a point in the frame of the calibration file, all NaN or
+            absent when unknown. Camera names are compared as text.
+
+    Returns:
+        *system*, with the points counted and the median error of each camera in
+        its record. The median of a camera with fewer than four points is ``None``.
+
+    Raises:
+        ValueError: A median error is above 5 px, a camera moves, the record's
+            transform is without a scale, or *points* lacks a column or a row, names
+            another camera or one point and camera twice, has a pixel that is
+            not finite or a position in part, or gives one point two positions.
+    """
+    record = CalibrationRecord() if system.record is None else system.record
+    subject = _subject(record)
+    names = sorted(system.cameras)
+    for name in names:
+        if system.cameras[name].is_moving:
+            message = (
+                f"{subject}: camera {name!r} moves, and a check takes static cameras"
+            )
+            raise ValueError(message)
+    observed, given, positions = _image_points(points, names, subject)
+    positioned = np.isfinite(positions[:, 0])
+    targets = np.full_like(positions, np.nan)
+    if positioned.any():
+        targets[positioned] = _in_system_frame(positions[positioned], record, subject)
+
+    shared = ~positioned & (given.sum(axis=0) >= _CHECK_MIN_CAMERAS)
+    if shared.any():
+        cameras = [system.cameras[name] for name in names]
+        rays = np.stack(
+            [undistort(pixels, camera) for pixels, camera in zip(observed, cameras)]
+        )
+        has_ray = np.isfinite(rays).all(axis=-1)
+        solvable = shared & (has_ray.sum(axis=0) >= _CHECK_MIN_CAMERAS)
+        targets[solvable] = linear_points(
+            rays[:, solvable, 0],
+            rays[:, solvable, 1],
+            has_ray[:, solvable].astype(np.float64),
+            np.stack([camera.world_to_camera[:3, :3] for camera in cameras]),
+            np.stack([camera.world_to_camera[:3, 3] for camera in cameras]),
+        )
+
+    counted = given & (positioned | shared)
+    check_points: dict[str, int] = {}
+    medians: dict[str, float | None] = {}
+    for index, name in enumerate(names):
+        difference = project(targets, system.cameras[name]) - observed[index]
+        distances = np.hypot(difference[:, 0], difference[:, 1])
+        errors = np.where(np.isfinite(distances), distances, np.inf)[counted[index]]
+        check_points[name] = errors.size
+        medians[name] = (
+            float(np.median(errors)) if errors.size >= _CHECK_MIN_POINTS else None
+        )
+
+    if any(m is not None and m > _CHECK_LIMIT_PX for m in medians.values()):
+        report = ", ".join(
+            f"{name}: unchecked with {check_points[name]} points"
+            if median is None
+            else f"{name}: median {median:.2f} px over {check_points[name]} points"
+            for name, median in medians.items()
+        )
+        message = (
+            f"{subject} does not fit the image points. A camera's median error must "
+            f"be at most {_CHECK_LIMIT_PX:g} px. {report}"
+        )
+        raise ValueError(message)
+    return replace(
+        system,
+        record=replace(record, check_points=check_points, check_median_px=medians),
+    )
+
+
+def _subject(record: CalibrationRecord) -> str:
+    """Name the calibration of *record* at the start of a message."""
+    names = ", ".join(name for name, _ in record.files)
+    return f"The calibration of {names}" if names else "The camera system"
+
+
+def _in_system_frame(
+    positions: FloatArray, record: CalibrationRecord, subject: str
+) -> FloatArray:
+    """Move ``(N, 3)`` positions from the file's frame to that of the cameras."""
+    transform = record.transform
+    if transform is None:
+        return positions
+    if transform.meters_per_unit is None:
+        message = f"{subject}: the transform of its record has no meters_per_unit"
+        raise ValueError(message)
+    return transform.meters_per_unit * positions @ transform.rotation.T + (
+        transform.origin
+    )
+
+
+class _ImagePoints(NamedTuple):
+    """The image points of a check, C cameras and N points."""
+
+    observed: FloatArray  # (C, N, 2), NaN without a pixel
+    given: npt.NDArray[np.bool_]  # (C, N)
+    positions: FloatArray  # (N, 3), NaN for a point without one
+
+
+def _image_points(
+    points: pd.DataFrame, cameras: Sequence[str], subject: str
+) -> _ImagePoints:
+    """Return the table *points* as arrays, the camera axis in the order of *cameras*."""
+    columns = [str(column) for column in points.columns]
+    missing = [name for name in ("point", "camera", "x", "y") if name not in columns]
+    if missing:
+        message = (
+            f"{subject}: the table of image points lacks the columns {missing}; it "
+            f"has {columns}"
+        )
+        raise ValueError(message)
+    position_columns = [name for name in ("X", "Y", "Z") if name in columns]
+    if position_columns and len(position_columns) != 3:
+        message = (
+            f"{subject}: the image points give a position in part, with only "
+            f"{position_columns} of X, Y and Z"
+        )
+        raise ValueError(message)
+    if not len(points):
+        message = f"{subject}: the image points have no rows"
+        raise ValueError(message)
+
+    def numbers(column: str) -> FloatArray:
+        try:
+            return points[column].to_numpy(dtype=np.float64, na_value=np.nan)
+        except (TypeError, ValueError) as error:
+            message = f"{subject}: the column {column!r} must be a number: {error}"
+            raise ValueError(message) from error
+
+    row_cameras = [str(value) for value in points["camera"].to_numpy()]
+    unknown = sorted(set(row_cameras) - set(cameras))
+    if unknown:
+        message = (
+            f"{subject}: the image points name {', '.join(map(repr, unknown))}, and "
+            f"the cameras are {', '.join(map(repr, cameras))}"
+        )
+        raise ValueError(message)
+    codes, labels = points["point"].factorize()
+    if (codes < 0).any():
+        message = f"{subject}: a row of the image points is without a point"
+        raise ValueError(message)
+    pixels = np.stack([numbers("x"), numbers("y")], axis=-1)
+    rows = np.full((len(points), 3), np.nan)
+    if position_columns:
+        rows = np.stack([numbers("X"), numbers("Y"), numbers("Z")], axis=-1)
+
+    observed = np.full((len(cameras), len(labels), 2), np.nan)
+    given = np.zeros((len(cameras), len(labels)), dtype=np.bool_)
+    positions = np.full((len(labels), 3), np.nan)
+    index_of = {name: index for index, name in enumerate(cameras)}
+    for code, name, pixel, position in zip(codes.tolist(), row_cameras, pixels, rows):
+        place = f"{subject}: point {labels[code]}, camera {name!r}"
+        camera = index_of[name]
+        if given[camera, code]:
+            message = f"{place}: the point is given twice"
+            raise ValueError(message)
+        if not np.isfinite(pixel).all():
+            message = f"{place}: the pixel is not finite: {pixel.tolist()}"
+            raise ValueError(message)
+        unknown_coordinates = np.isnan(position)
+        if unknown_coordinates.any() and not unknown_coordinates.all():
+            message = f"{place}: the position is given in part: {position.tolist()}"
+            raise ValueError(message)
+        if np.isinf(position).any():
+            message = f"{place}: the position is not finite: {position.tolist()}"
+            raise ValueError(message)
+        if not given[:, code].any():
+            positions[code] = position
+        elif not np.array_equal(positions[code], position, equal_nan=True):
+            message = f"{subject}: point {labels[code]} has two different positions"
+            raise ValueError(message)
+        given[camera, code] = True
+        observed[camera, code] = pixel
+    return _ImagePoints(observed, given, positions)
 
 
 def _coordinates(values: npt.ArrayLike, name: str, size: int) -> FloatArray:

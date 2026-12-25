@@ -11,6 +11,16 @@ The points are solved in chunks of 65,536, which bounds the working memory. A
 result is equal bit for bit in any order of rows and cameras and for any chunk
 size.
 
+A point and its error have these limits:
+
+- With two cameras the error says little. A detection that is wrong along the other
+  camera's epipolar line moves the point and does not raise the error in either
+  image.
+- With three cameras a wrong detection is sometimes kept. Use four or more.
+- Two cameras that face each other pass the ray angle limit, but a point near the
+  line between them is poorly determined along that line. The pixel error does not
+  show it. A third camera off the line helps.
+
 Importing this module loads numpy and the standard library only.
 """
 
@@ -49,7 +59,9 @@ class TriangulatedPoints:
     Attributes:
         cameras: The camera names, sorted. They give the order of the camera
             axis.
-        points: ``(..., 3)`` world coordinates, NaN without a point.
+        points: ``(..., 3)`` positions in the frame and unit of the system that
+            was solved, NaN without a point. They are in meters, with +Z up,
+            when the system's ``world_frame`` is ``mosaic_world_v1``.
         error_px: ``(...)``, the mean distance in pixels of the distorted image
             between observation and projection over the cameras used, NaN
             without a point.
@@ -111,14 +123,12 @@ def triangulate_points(
     grows with the number of cameras and not with the number of points. A pixel
     or weight argument that is not a numpy array is converted to one whole.
 
-    Two cameras that face each other pass the ray angle limit, but a point near
-    the line between them is poorly determined along that line. The pixel error
-    does not show it. A third camera off the line helps.
-
     Args:
         pixels: Pixel coordinates by camera name, each ``(..., 2)`` of one shape.
             A pixel that is not finite is a missing observation.
         system: The cameras. Those that *pixels* does not name play no part.
+            The frame and unit of the system are those of
+            ``TriangulatedPoints.points``.
         weights: By camera name, ``(...)``, the weight of a camera's squared
             residuals in the solves. Only the ratios of the weights of one point
             matter. An observation whose weight is not finite or not above 0 is
@@ -129,9 +139,8 @@ def triangulate_points(
         min_cameras: The number of cameras that must agree, at least 2.
         min_ray_angle_deg: The angle between the two ray directions that a pair
             of cameras needs, between 0 and 180. Two cameras that face each
-            other pass it. A point near the line between them is poorly
-            determined along that line, the pixel error does not show it, and a
-            third camera off the line helps.
+            other pass it, but fix a point near the line between them poorly
+            (see the module docstring).
 
     Returns:
         The points and how each camera took part, with the camera names sorted.

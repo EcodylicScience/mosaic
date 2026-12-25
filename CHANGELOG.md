@@ -8,6 +8,27 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: calibrated cameras and triangulation
+
+No run id, recipe hash, op version, feature version, entry name, index column, schema or
+golden line moves. No op or command reads a camera system, and a dataset does not store
+one.
+
+- Added: `mosaic.core.cameras` with `Camera`, `CameraSystem`, `CalibrationRecord`,
+  `WorldTransform`, `project`, `undistort`, `read_calibration`, `to_world` and
+  `check_calibration`.
+- Added: `mosaic.core.triangulation` with `triangulate_points` and `TriangulatedPoints`.
+  It solves each point from the cameras that agree on it, and gives a point without
+  enough of them a cause.
+- `read_calibration` takes the formats `anipose` and `esk`. An `esk` camera without
+  one pose (no `word2cam`, null, empty or a list of poses) is skipped and recorded.
+- `to_world` requires `meters_per_unit` from the transform or the system, and does not
+  assume a default.
+- `check_calibration` refuses a system in which a camera's median error is above 5 px.
+  It leaves a camera with fewer than four points unchecked.
+- Limit: two cameras that face each other fix a point near the line between them
+  poorly, and the pixel error does not show it.
+
 ## Unreleased: an offline share no longer stops a labels plan or the raw report
 
 No run id, recipe hash, op version, feature version, entry name, index column or golden
