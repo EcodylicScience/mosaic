@@ -7,6 +7,7 @@ the tests also pin what it never opens and what it never creates.
 from __future__ import annotations
 
 import builtins
+import hashlib
 import json
 from collections.abc import Callable, Iterable
 from pathlib import Path
@@ -36,6 +37,8 @@ from tests.helpers import (
     copy_of,
     make_dataset,
     modules_loaded_by,
+    needs_refusal,
+    refused_directory,
     track_table,
 )
 
@@ -895,3 +898,46 @@ def test_a_copy_reports_the_frame_axis_of_its_sources_tables(tmp_path: Path) -> 
 
     assert report.frame_axis == raw_report(source).frame_axis
     assert report.frame_axis_tables == 1
+
+
+@needs_refusal
+@pytest.mark.parametrize("mapped", [False, True], ids=["no-map", "path-map"])
+def test_a_refused_share_is_reported_beside_the_reachable_files(
+    root: Path, mapped: bool
+) -> None:
+    """The sources lie below the refused directory, so their paths are refused too."""
+    ds = _dataset(root)
+    share, near = root / "share", root / "near"
+    for path in (share / "ann" / "a.csv", near / "a.csv"):
+        _ = _write(path, b"copy")
+    for name in ("b.csv", "c.csv"):
+        _ = _write(near / name, b"near copy")
+    _ = _write(share / "raw" / "u.csv", b"unhashed")
+    _labels_source(ds, "near", near)
+    _labels_source(ds, "off", share / "ann")
+    _labels_source(ds, "plain", share / "raw", md5=False)
+    _ = ds.scan_labels()
+    if mapped:
+        ds.remap_roots({"/recorded": "/here"})
+
+    with refused_directory(share):
+        report = raw_report(ds)
+
+    assert report.duplicate_sets == 2
+    assert [(found.sources, found.paths) for found in report.duplicates] == sorted(
+        [
+            (["labels:near"], [str(near / "b.csv"), str(near / "c.csv")]),
+            (["labels:near"], [str(near / "a.csv"), str(share / "ann" / "a.csv")]),
+        ],
+        key=lambda item: hashlib.md5(
+            b"near copy" if item[1][0].endswith("b.csv") else b"copy"
+        ).hexdigest(),
+    )
+    assert report.unhashed == [
+        UnhashedRaw(kind="labels", count=1, paths=[str(share / "raw" / "u.csv")])
+    ]
+    assert report.missing_sources == [
+        MissingSource(kind="labels", source="off", path=str(share / "ann")),
+        MissingSource(kind="labels", source="plain", path=str(share / "raw")),
+    ]
+    assert report.missing_source_paths == 2

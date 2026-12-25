@@ -10635,8 +10635,10 @@ class Dataset:
 
         The sources are those of :meth:`raw_index_sources`, in declared order, and
         each one's :meth:`source_claim` is built on the first lookup that needs it
-        and kept, so a caller that never asks builds none. The path is compared as
-        given: resolve it first to follow links.
+        and kept, so a caller that never asks builds none. A source whose claim
+        cannot be built because its storage refuses the examination of a path, as
+        an offline share does, claims nothing, and the other sources are still
+        named. The path is compared as given: resolve it first to follow links.
         """
         sources = self.raw_index_sources(kind)
         claims: dict[str, ScanClaim] = {}
@@ -10645,7 +10647,10 @@ class Dataset:
             found: list[str] = []
             for source in sources:
                 if source.id not in claims:
-                    claims[source.id] = self.source_claim(source)
+                    try:
+                        claims[source.id] = self.source_claim(source)
+                    except OSError:
+                        claims[source.id] = ScanClaim()
                 if claims[source.id].claims(path):
                     found.append(source.id)
             return found

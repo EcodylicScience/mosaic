@@ -8,6 +8,18 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: an offline share no longer stops a labels plan or the raw report
+
+No run id, recipe hash, op version, feature version, entry name, index column or golden
+line moves.
+
+- Fixed: when a share refused the examination of a path (`PermissionError`, "Host is
+  down"), a plan with a `convert-labels` step on a dataset with a path map, and
+  `mosaic describe --raw`, with or without one, raised. The plan now reads as it did
+  before the refusal. The report names its files, lists a source whose path is refused in
+  `missing_sources` and does not walk it, and that source is named as claiming no
+  duplicate. A conversion that must read a refused file still raises.
+
 ## Unreleased: a changed entry that a step cannot compute stops the step
 
 No run id, recipe hash, op version, feature version, entry name, index column or golden

@@ -69,6 +69,7 @@ from mosaic.core.pipeline.linked_rows import LINK_ID_COLUMN, merge_linked_rows
 from mosaic.core.pipeline.tracks_index import (
     consumed_compositions_for,
     encode_source_roots,
+    resolve_raw_files,
 )
 from mosaic.core.pipeline.variant_rows import (
     check_variant_sidecar,
@@ -363,7 +364,7 @@ def recorded_label_sources(
         was converted from and that source's checksum.
     """
     named = [str(cell) for cell in rows["source_abs_path"] if cell]
-    resolved = iter(ds.resolve_paths(named))
+    resolved = iter(resolve_raw_files(ds, named))
     return {
         (group, sequence): (next(resolved).resolve() if source else None, md5)
         for group, sequence, source, md5 in zip(
@@ -400,7 +401,7 @@ def recorded_empty_label_sources(
         stored = read_empty_label_sources(
             labels_variant_root(linked.dataset.get_root("labels") / label_kind, variant)
         )
-        files = linked.dataset.resolve_paths(stored)
+        files = resolve_raw_files(linked.dataset, list(stored))
         for file, md5 in zip(files, stored.values(), strict=True):
             held.setdefault(file.resolve(), md5)
     return held

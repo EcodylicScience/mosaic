@@ -253,6 +253,8 @@ What lives where:
 - ``pyproject_requirements``: the requirements a ``pyproject.toml`` declares,
   the distributions they name, and what an extra installs through its
   self-references.
+- ``refused_paths``: a directory that the filesystem refuses to examine, as an
+  offline share does, and the mark that skips a test where none can be refused.
 - ``media_payloads``: the parameters of each tracker and ``infer-*`` op, and the
   payload that a run of them records.
 - ``params_models`` -- every shipped ``Params`` model, found by walking the subclasses
@@ -883,6 +885,7 @@ from tests.helpers.paths import (
     VAME_RUNNER,
 )
 from tests.helpers.path_map import count_stats, map_prefix
+from tests.helpers.refused_paths import needs_refusal, refused_directory
 from tests.helpers.modes import RunMode, RunModeKwargs, assert_ran_in_mode, run_modes
 from tests.helpers.batch_attempts import (
     LONG_AGO,
@@ -2487,6 +2490,8 @@ __all__ = [
     "option_values",
     "printed_commands",
     "refuse_raw_files",
+    "needs_refusal",
+    "refused_directory",
     "add_counted_row",
     "write_engine_files",
     "ModelSizes",

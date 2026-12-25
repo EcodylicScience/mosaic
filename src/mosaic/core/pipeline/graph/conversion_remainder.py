@@ -236,8 +236,8 @@ def label_conversion_remainder(
             by_source.setdefault(row[0], []).append(row)
     empty = recorded_empty_label_sources(ds, params.kind, variant)
     pending: list[Path] = []
-    for _, raw_row in rows.iterrows():
-        file = ds.resolve_path(raw_row["abs_path"])
+    files = resolve_raw_files(ds, [str(cell) for cell in rows["abs_path"]])
+    for file, (_, raw_row) in zip(files, rows.iterrows(), strict=True):
         resolved = file.resolve()
         md5 = str(raw_row.get("md5", "") or "")
         recorded_rows = list(by_source.get(resolved, ()))

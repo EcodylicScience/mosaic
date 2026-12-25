@@ -17,7 +17,7 @@ import pandas as pd
 import pytest
 
 from mosaic.core.dataset import Dataset
-from mosaic.core.manifest import TracksScanSource
+from mosaic.core.manifest import LabelsScanSource, TracksScanSource
 from mosaic.core.pipeline.graph import (
     CoverageShort,
     Recipe,
@@ -51,7 +51,9 @@ from tests.helpers import (
     calms21_dataset,
     exited_pid,
     make_dataset,
+    needs_refusal,
     refuse_raw_files,
+    refused_directory,
     reprobe_media,
     scanned_trex_dataset,
     set_tracks_cell,
@@ -874,3 +876,41 @@ def test_an_unnamed_raw_file_that_cannot_be_examined_is_still_listed(
     refuse_raw_files(ds, monkeypatch)
 
     assert ds.unnamed_raw_track_files() == before
+
+
+@needs_refusal
+def test_label_files_on_a_refused_share_leave_the_plan_as_it_was(
+    tmp_path: Path,
+) -> None:
+    """A path map makes every absolute cell examined, and an offline share refuses it."""
+    ds = make_dataset(tmp_path / "ds")
+    shares = {name: tmp_path / name for name in ("offline", "online")}
+    write_calms21_npy(shares["offline"] / "held.npy", {"a": {"s1": 4}})
+    write_calms21_npy(shares["offline"] / "empty.npy", {"a": {}})
+    write_calms21_npy(shares["online"] / "near.npy", {"a": {"s2": 5}})
+    for name, share in shares.items():
+        ds.add_scan_source(
+            LabelsScanSource(
+                id=name,
+                path=str(share),
+                patterns=("*.npy",),
+                src_format="calms21_npy",
+                multi_sequences_per_file=True,
+                group_from="filename",
+            )
+        )
+    _ = ds.scan_labels()
+    recipe = _labels_recipe()
+    _ = run_pipeline(ds, recipe)
+    write_calms21_npy(shares["offline"] / "new.npy", {"a": {"s3": 6}})
+    write_calms21_npy(shares["online"] / "added.npy", {"a": {"s4": 6}})
+    _ = ds.scan_labels()
+    ds.remap_roots({"/recorded": "/here"})
+    before = plan_pipeline(ds, recipe).step("labels")
+    assert before.coverage.missing == {("", "added.npy"), ("", "new.npy")}
+
+    with refused_directory(shares["offline"]):
+        after = plan_pipeline(ds, recipe).step("labels")
+
+    assert after.status == before.status
+    assert after.coverage == before.coverage

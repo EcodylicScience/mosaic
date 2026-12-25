@@ -14,7 +14,7 @@ import pytest
 
 from mosaic.core.dataset import Dataset
 from mosaic.core.dataset_summary import SUMMARY_KINDS, DatasetSummary, dataset_summary
-from mosaic.core.manifest import TracksScanSource
+from mosaic.core.manifest import LabelsScanSource, TracksScanSource
 from mosaic.core.raw_report import raw_report
 from mosaic.core.selections import save_selection
 from mosaic.tracking import dataset_inventory
@@ -27,6 +27,8 @@ from tests.helpers import (
     defined_dataset,
     invoke_ok,
     make_dataset,
+    needs_refusal,
+    refused_directory,
     store_dataset,
     video_store_maker,
     write_division_rows,
@@ -266,6 +268,30 @@ def test_the_plain_output_with_raw_names_a_missing_source(
     assert "missing_source_paths: 1" in result.stdout
     assert "tracks\tgone\t" in result.stdout
     assert not (tmp_path / "unmounted").exists()
+
+
+@needs_refusal
+def test_raw_json_over_a_refused_share_names_the_source(
+    dataset: Dataset, tmp_path: Path
+) -> None:
+    share = tmp_path / "share"
+    (share / "ann").mkdir(parents=True)
+    _ = (share / "ann" / "a.csv").write_bytes(b"labels")
+    dataset.add_scan_source(
+        LabelsScanSource.model_validate(
+            {"id": "off", "path": str(share / "ann"), "patterns": ["*.csv"]}
+        )
+    )
+    _ = dataset.scan_labels()
+
+    with refused_directory(share):
+        result = invoke_ok(
+            ["describe", "--manifest", str(dataset.manifest_path), "--raw", "--json"]
+        )
+
+    printed = DatasetSummary.model_validate_json(result.stdout)
+    assert printed.raw_report is not None
+    assert [gone.source for gone in printed.raw_report.missing_sources] == ["off"]
 
 
 def _params_table(tmp_path: Path, source: str) -> list[list[str]]:

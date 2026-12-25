@@ -10,7 +10,8 @@ steps.
 It is a read. It opens the raw indexes, the tracks index and the run-logs, and
 lists the directories of the declared tracks and labels sources by file name.
 It opens no tracks table and no raw file, writes nothing and creates nothing: a
-source whose path is missing is reported and not walked.
+source whose path is missing, or refuses to be examined as an offline share
+does, is reported and not walked.
 
 The module loads no pandas on import. The index readers and the manifest, which
 load it, are imported inside the functions that read them.
@@ -120,7 +121,9 @@ class PatternMiss(StrictModel):
 
 
 class MissingSource(StrictModel):
-    """A declared source whose path does not exist, such as an unmounted share.
+    """A declared source whose path cannot be reached, such as an unmounted share.
+
+    The path does not exist, or its examination is refused.
 
     Attributes:
         kind: The kind of the source.
@@ -217,8 +220,9 @@ class RawReport(StrictModel):
         span_outlier_tables: How many tables are outliers.
         time_irregular: The entries that a method read with uneven time steps.
         time_irregular_entries: How many entries there are.
-        missing_sources: The declared tracks and labels sources with no path.
-        missing_source_paths: How many sources have none.
+        missing_sources: The declared tracks and labels sources whose path
+            does not exist or refuses to be examined.
+        missing_source_paths: How many such sources there are.
     """
 
     duplicates: list[DuplicateSet] = Field(default_factory=list)
@@ -283,6 +287,7 @@ def raw_report(ds: Dataset) -> RawReport:
 
 def _raw_files(ds: Dataset, kind: RawKind) -> list[_RawFile]:
     """The rows of the *kind* raw index, with each stored path resolved."""
+    from mosaic.core.pipeline.tracks_index import resolve_raw_files
     from mosaic.core.pipeline.tracks_raw_index import read_tracks_raw_index
 
     root = f"{kind}_raw"
@@ -290,7 +295,7 @@ def _raw_files(ds: Dataset, kind: RawKind) -> list[_RawFile]:
         return []
     rows = read_tracks_raw_index(ds.get_root(root) / "index.csv")
     rows = [row for row in rows if (row.get("abs_path") or "").strip()]
-    paths = ds.resolve_paths([row["abs_path"].strip() for row in rows])
+    paths = resolve_raw_files(ds, [row["abs_path"].strip() for row in rows])
     return [
         _RawFile(kind=kind, path=path, md5=(row.get("md5") or "").strip())
         for row, path in zip(rows, paths, strict=True)
@@ -370,16 +375,17 @@ def _sequence_rule(kind: RawKind, src_format: str) -> Callable[[str], str] | Non
 
 
 def _source_findings(ds: Dataset) -> tuple[list[PatternMiss], list[MissingSource]]:
-    """The files each pattern misses and the sources with no path.
+    """The files each pattern misses and the sources whose path cannot be reached.
 
     Each source is judged by the rules a scan applies (``sequence_rule`` and
     ``group_for_path``) to the files a scan would walk. A file whose sequence
     path pattern names no sequence is a miss of that pattern, and so is one
     whose capture names nothing, which a scan refuses. The report raises
-    neither. A source whose path is missing is reported and not walked, and
-    so is a source whose format has no registered converter, which cannot say
-    how its files name a sequence.
+    neither. A source whose path does not exist, or refuses to be examined, is
+    reported and not walked, and so is a source whose format has no registered
+    converter, which cannot say how its files name a sequence.
     """
+    from mosaic.core.pipeline.tracks_index import resolve_raw_files
     from mosaic.core.pipeline.tracks_raw_index import (
         SequenceCaptureError,
         group_for_path,
@@ -391,9 +397,13 @@ def _source_findings(ds: Dataset) -> tuple[list[PatternMiss], list[MissingSource
     missing: list[MissingSource] = []
     for kind in _KINDS:
         for source in ds.raw_index_sources(kind):
-            base = ds.resolve_source_path(source)
-            absent = missing_path_finding(kind, source.id, base)
-            if absent is not None:
+            try:
+                base = ds.resolve_source_path(source)
+                absent = missing_path_finding(kind, source.id, base) is not None
+            except OSError:
+                (base,) = resolve_raw_files(ds, [source.path])
+                absent = True
+            if absent:
                 missing.append(
                     MissingSource(kind=kind, source=source.id, path=str(base))
                 )
