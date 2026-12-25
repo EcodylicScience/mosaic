@@ -90,7 +90,7 @@ from .writers import (
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
 
-    from .stored_table import StoredTable
+    from .table_reference import TableReference
     from .types import Feature, NNResult
 
 __all__ = [
@@ -164,7 +164,7 @@ class NeighborLoad:
             member the merge then refuses. Empty for a neighbor under overlap.
     """
 
-    file_specs: tuple[tuple[StoredTable, LoadSpec], ...]
+    file_specs: tuple[tuple[TableReference, LoadSpec], ...]
     pair_filter: PairFilter | None
     entry_key: str = ""
     missing_inputs: tuple[int, ...] = ()
@@ -222,7 +222,7 @@ class EntryLoad:
     """
 
     entry_key: str
-    file_specs: tuple[tuple[StoredTable, LoadSpec], ...]
+    file_specs: tuple[tuple[TableReference, LoadSpec], ...]
     projection: ColumnProjection | None
     expands_individuals: bool
     pair_filter: PairFilter | None

@@ -91,9 +91,15 @@ from mosaic.core.pipeline.index_csv import (
 )
 from mosaic.core.pipeline.row_families import register_row_family
 from mosaic.core.pipeline.index_stamp import FileStamp, IndexStamp, file_stamp
-from mosaic.core.pipeline.linked_rows import merge_linked_rows
-from mosaic.core.pipeline.source_cells import STORAGE_COLUMN, read_storage
+from mosaic.core.pipeline.linked_rows import LINK_ID_COLUMN, merge_linked_rows
+from mosaic.core.pipeline.converted_table import ConvertedOnRead
+from mosaic.core.pipeline.source_cells import (
+    STORAGE_COLUMN,
+    TrackStorage,
+    read_storage,
+)
 from mosaic.core.pipeline.stored_table import StoredTable
+from mosaic.core.pipeline.table_reference import TableReference
 from mosaic.core.pipeline.op_identity import parse_op_run_id
 from mosaic.core.pipeline.tracking_roots import TRACKING_ROOTS, reads_media
 from mosaic.core.pipeline.tracks_axis import (
@@ -167,6 +173,7 @@ __all__ = [
     "backfill_pair_frames",
     "backfill_table_digests",
     "consumed_composition_for",
+    "conversion_is_done",
     "consumed_compositions_for",
     "consumed_roots_for",
     "count_cell",
@@ -203,6 +210,7 @@ __all__ = [
     "located_row_table",
     "located_tracks_table",
     "read_tracks_index",
+    "resolve_raw_files",
     "row_in_scope",
     "RecordedRow",
     "recorded_rows",
@@ -210,6 +218,8 @@ __all__ = [
     "row_table",
     "row_tables",
     "rows_in_scope",
+    "rows_with_tables",
+    "storage_to_write",
     "select_variant_rows",
     "tail_allowance",
     "variant_candidate_rows",
@@ -1639,46 +1649,147 @@ def tracks_rows(ds: Dataset) -> pd.DataFrame:
 
 
 def located_tracks_table(ds: Dataset, variant: str, entry: Entry) -> Path | None:
-    """The path of the table that the merged row of *variant* and *entry* names.
+    """The path of the stored table that the merged row of *variant* and *entry* names.
 
-    The ``path`` of :func:`located_row_table`. Writes nothing.
+    Answers for stored tables alone, for a reader that takes a path. Writes
+    nothing.
 
     Returns:
         The table's path, or ``None`` when no dataset of the lookup has a row
-        of the entry in the variant or the row's table is absent.
+        of the entry in the variant, the row's table is absent, or the table is
+        converted when it is read (:func:`located_row_table` gives that one).
     """
     table = located_row_table(ds, variant, entry)
-    return None if table is None else table.path
+    match table:
+        case StoredTable():
+            return table.path
+        case ConvertedOnRead() | None:
+            return None
 
 
-ROW_TABLE_COLUMNS: Final = ("abs_path",)
-"""The cells of a tracks row that name its table.
+ROW_TABLE_COLUMNS: Final = (
+    "abs_path",
+    STORAGE_COLUMN,
+    "run_id",
+    "group",
+    "sequence",
+    "source_abs_path",
+    "source_md5",
+    "source_companions",
+    "converter_params",
+    "table_columns",
+    "n_rows",
+    "table_digest",
+    "consumed_media_composition",
+    "first_frame",
+)
+"""The cells of a tracks row that the reference to its table is made from.
 
-A caller that selects columns of the index before it asks for a row's table
-selects these beside its own.
+A caller that narrows the columns of the index before it asks for a row's table
+narrows it with :func:`rows_with_tables`.
 """
 
 
-def row_tables(ds: Dataset, rows: Iterable[Mapping[str, str]]) -> list[StoredTable]:
+def rows_with_tables(frame: pd.DataFrame, *columns: str) -> pd.DataFrame:
+    """*frame* narrowed to *columns* and the cells that :func:`row_tables` reads.
+
+    Args:
+        frame: A frame of :func:`tracks_rows` or of :func:`read_tracks_index`.
+        columns: The columns that the caller reads beside the tables.
+
+    Returns:
+        The rows of *frame*, each column once. The link of a row is kept where
+        *frame* has one, so a linked row still names its link.
+
+    Raises:
+        KeyError: If *frame* lacks a column of *columns* or of
+            :data:`ROW_TABLE_COLUMNS`.
+    """
+    wanted = dict.fromkeys((*columns, *ROW_TABLE_COLUMNS))
+    if LINK_ID_COLUMN in frame.columns:
+        wanted[LINK_ID_COLUMN] = None
+    return frame.loc[:, list(wanted)]
+
+
+def row_tables(ds: Dataset, rows: Iterable[Mapping[str, str]]) -> list[TableReference]:
     """The reference to the table of each of *rows*, in their order.
 
     A row is a record of :func:`tracks_rows`, as
     :func:`~mosaic.core.pipeline.index_csv.index_records` returns it, and *ds*
-    is the dataset whose merged rows hold it. The paths are resolved together.
-    No file is tested. Writes nothing.
+    is the dataset whose merged rows hold it. A row of :func:`read_tracks_index`
+    reads alike, as a row of the dataset's own. The paths are resolved together.
+    No file is read, no converter is needed and no file is tested. Writes
+    nothing.
+
+    A row of storage ``source`` gives a
+    :class:`~mosaic.core.pipeline.converted_table.ConvertedOnRead` without a
+    plan, which answers from the row and cannot be opened yet.
 
     Raises:
         KeyError: If a row lacks a column of :data:`ROW_TABLE_COLUMNS`.
+        ValueError: If a ``storage`` cell does not parse.
     """
-    cells = [{column: row[column] for column in ROW_TABLE_COLUMNS} for row in rows]
+    records = list(rows)
+    cells = [{column: row[column] for column in ROW_TABLE_COLUMNS} for row in records]
     paths = ds.resolve_paths(cell["abs_path"] for cell in cells)
-    return [StoredTable(path) for path in paths]
+    on_read = [is_source_row(cell) for cell in cells]
+    sources = iter(
+        resolve_raw_files(
+            ds,
+            [
+                cell["source_abs_path"]
+                for cell, converted in zip(cells, on_read, strict=True)
+                if converted
+            ],
+        )
+    )
+    return [
+        ConvertedOnRead(
+            path=path,
+            entry=(cell["group"], cell["sequence"]),
+            variant=cell["run_id"],
+            source=next(sources),
+            n_rows=count_cell(cell["n_rows"]) or 0,
+            table_columns=cell["table_columns"],
+            table_digest=cell["table_digest"],
+            link=row.get(LINK_ID_COLUMN, ""),
+        )
+        if converted
+        else StoredTable(path)
+        for row, cell, path, converted in zip(
+            records, cells, paths, on_read, strict=True
+        )
+    ]
 
 
-def row_table(ds: Dataset, row: Mapping[str, str]) -> StoredTable | None:
+def resolve_raw_files(ds: Dataset, cells: Sequence[str]) -> list[Path]:
+    """The raw files that *cells* name, one for each cell and in its order.
+
+    A share that is offline can refuse the examination of a path. The file is
+    named all the same, and whoever reads it reports it. A refused absolute cell
+    is taken under the dataset's path map where a pair matches it, and a relative
+    one is placed under the dataset. Two sets of raw files that are compared are
+    both resolved here, so that one file has one spelling.
+    """
+    try:
+        return ds.resolve_paths(cells)
+    except OSError:
+        return [_raw_path(ds, cell) for cell in cells]
+
+
+def _raw_path(ds: Dataset, cell: str) -> Path:
+    try:
+        return ds.resolve_path(cell)
+    except OSError:
+        # Lexical, so it examines no file and cannot be refused again.
+        return ds.base_dir / ds.remap_path(cell)
+
+
+def row_table(ds: Dataset, row: Mapping[str, str]) -> TableReference | None:
     """The reference to the table of *row*, ``None`` when it is absent.
 
-    As :func:`row_tables` for one row, and ``None`` unless the table is a file.
+    As :func:`row_tables` for one row, and ``None`` for a stored table that is
+    not a file. A table that is converted when it is read is never absent.
 
     Raises:
         KeyError: If the row lacks a column of :data:`ROW_TABLE_COLUMNS`.
@@ -1687,7 +1798,7 @@ def row_table(ds: Dataset, row: Mapping[str, str]) -> StoredTable | None:
     return table if table.is_file() else None
 
 
-def located_row_table(ds: Dataset, variant: str, entry: Entry) -> StoredTable | None:
+def located_row_table(ds: Dataset, variant: str, entry: Entry) -> TableReference | None:
     """The table that the merged row of *variant* and *entry* names.
 
     The row is the one :func:`tracks_rows` keeps, an own row before a linked
@@ -1695,7 +1806,7 @@ def located_row_table(ds: Dataset, variant: str, entry: Entry) -> StoredTable | 
 
     Returns:
         The reference, or ``None`` when no dataset of the lookup has a row of
-        the entry in the variant or the row's table is absent.
+        the entry in the variant or the row's stored table is absent.
     """
     rows = tracks_rows(ds)
     group, sequence = entry
@@ -1707,6 +1818,50 @@ def located_row_table(ds: Dataset, variant: str, entry: Entry) -> StoredTable | 
     if matched.empty:
         return None
     return row_table(ds, index_records(matched)[-1])
+
+
+def conversion_is_done(
+    table: TableReference | None, store: TrackStorage | None, *, current: bool
+) -> bool:
+    """Whether a conversion has nothing to do for an entry.
+
+    A current entry is done when its stored table is a file, whatever storage
+    is asked for. A current entry whose table is converted when it is read is
+    done unless a stored table is asked for.
+
+    Args:
+        table: The table of the entry's row in the variant, ``None`` for no row.
+        store: The storage asked for, ``None`` to keep the row's own.
+        current: Whether the row was made from what its source holds now.
+    """
+    if table is None or not current:
+        return False
+    match table:
+        case StoredTable():
+            return table.is_file()
+        case ConvertedOnRead():
+            return store != "table"
+
+
+def storage_to_write(
+    table: TableReference | None, store: TrackStorage | None
+) -> TrackStorage:
+    """The storage that a conversion of an entry writes.
+
+    Args:
+        table: The table of the entry's row in the variant, ``None`` for no row.
+        store: The storage asked for, ``None`` to keep the row's own.
+
+    Returns:
+        *store*, else the storage of the row, else ``"table"``.
+    """
+    if store is not None:
+        return store
+    match table:
+        case ConvertedOnRead():
+            return "source"
+        case StoredTable() | None:
+            return "table"
 
 
 def tracks_row_table(ds: Dataset, stored_path: str | Path) -> Path | None:

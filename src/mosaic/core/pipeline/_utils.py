@@ -227,12 +227,13 @@ class ResolvedScope:
     each member's case per input and the parts they make
     (:func:`~mosaic.core.pipeline.series_layout.series_layout`). ``None`` for every
     other run. Never hashed."""
-    series_files: Mapping[Entry, SeriesMemberFiles] = field(
-        default_factory=dict[Entry, SeriesMemberFiles]
+    series_files: Mapping[Entry, SeriesMemberFiles[object]] = field(
+        default_factory=dict[Entry, SeriesMemberFiles[object]]
     )
     """The files of each member of ``series_layout``, and under a declared merge the
     later inputs that hold none. Empty where ``series_layout`` is ``None``. Never
-    hashed."""
+    hashed. The type of a file is open: this module lies on an import path of
+    modules that lie on no cycle, and a table reference reaches the converters."""
 
     def composition_of(self, entry: tuple[str, str], root: str) -> str:
         """*root*'s recorded composition for *entry*, or ``""`` when none is.

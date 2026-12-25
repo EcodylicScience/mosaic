@@ -43,11 +43,11 @@ from mosaic.core.pipeline.index_csv import index_records
 from mosaic.core.pipeline.parquet_reader import ParquetFooterMemo
 from mosaic.core.pipeline.verified_view import ReadNotYetVerified
 from mosaic.core.pipeline.tracks_index import (
-    ROW_TABLE_COLUMNS,
     frame_axis_findings,
     media_drift,
     read_tracks_index,
     row_tables,
+    rows_with_tables,
     select_variant_rows,
     unpinned_candidates,
     tracks_index_path,
@@ -166,11 +166,13 @@ def _resolved_universe(
 
 
 def existing_tracks_records(ds: Dataset, frame: pd.DataFrame) -> list[dict[str, str]]:
-    """Return the rows of the tracks index *frame* whose table exists on disk.
+    """Return the rows of the tracks index *frame* whose table exists.
 
-    The one rule for which rows of an index have a table: a row names a stored
-    path, and the file it resolves to is there. The paths are resolved together
-    (:meth:`~mosaic.core.dataset.Dataset.resolve_paths`).
+    The one rule for which rows of an index have a table: a row names a path,
+    and its reference
+    (:func:`~mosaic.core.pipeline.tracks_index.row_tables`) says that the table
+    is there. A stored table is there when the file is, and a table that is
+    converted when it is read always is.
     """
     records = [record for record in index_records(frame) if record["abs_path"]]
     tables = row_tables(ds, records)
@@ -181,7 +183,7 @@ def existing_tracks_records(ds: Dataset, frame: pd.DataFrame) -> list[dict[str, 
 
 def _entry_columns(frame: pd.DataFrame) -> pd.DataFrame:
     """The columns of a tracks index that name an entry and its table."""
-    return frame.loc[:, ["group", "sequence", *ROW_TABLE_COLUMNS]]
+    return rows_with_tables(frame, "group", "sequence")
 
 
 def _entries_of(records: Iterable[dict[str, str]]) -> frozenset[Entry]:
@@ -684,7 +686,7 @@ def _tables_on_disk(ds: Dataset, frame: pd.DataFrame) -> dict[str, frozenset[Ent
 
     One pass over the rows of *frame*, which holds every run of one index.
     """
-    named = frame.loc[:, ["run_id", "group", "sequence", *ROW_TABLE_COLUMNS]]
+    named = rows_with_tables(frame, "run_id", "group", "sequence")
     return _entries_by_run(existing_tracks_records(ds, named))
 
 

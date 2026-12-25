@@ -34,6 +34,7 @@ from .run_matrix import (
 )
 from .storage_names import feature_slug_of
 from .stored_table import StoredTable
+from .table_reference import TableReference
 from .tracks_index import (
     AmbiguousTracksVariant,
     row_tables,
@@ -142,7 +143,7 @@ class ValuesEntry:
     """An entry and the references to its tables in join order."""
 
     entry: Entry
-    paths: tuple[StoredTable, ...]
+    paths: tuple[TableReference, ...]
     input_columns: tuple[tuple[FooterColumn, ...], ...]
 
 
@@ -202,7 +203,7 @@ class ValuesPlan:
     def _read_entry(
         self, item: ValuesEntry, spec: ParquetLoadSpec
     ) -> pd.DataFrame | None:
-        def read(position: int, table: StoredTable) -> pd.DataFrame:
+        def read(position: int, table: TableReference) -> pd.DataFrame:
             source = self._selection.inputs.root[position]
             kind = "tracks" if isinstance(source, str) else "feature_result"
             try:
@@ -249,7 +250,9 @@ def iter_values(
     ).iter_values()
 
 
-def _tracks(ds: Dataset, scope: Scope, variant: str | None) -> dict[Entry, StoredTable]:
+def _tracks(
+    ds: Dataset, scope: Scope, variant: str | None
+) -> dict[Entry, TableReference]:
     scoped = filter_index_rows(tracks_rows(ds), scope=scope)
     if scoped.empty:
         return {}
@@ -332,7 +335,7 @@ def _pinned(ds: Dataset, sources: Iterable[ValueSource]) -> tuple[ColumnSource, 
 
 
 def _schema(
-    table: StoredTable, entry: Entry, kind: MediaKind
+    table: TableReference, entry: Entry, kind: MediaKind
 ) -> dict[str, FooterColumn]:
     try:
         return {column.name: column for column in table.footer().columns}

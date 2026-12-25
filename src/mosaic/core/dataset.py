@@ -341,10 +341,10 @@ from .pipeline.tracking_roots import (
     is_under_tracking_root,
 )
 from .pipeline.stored_table import StoredTable
+from .pipeline.table_reference import TableReference
 from .pipeline.tracks_index import (
     TRACKS_INDEX_PATH_COLUMNS,
     AmbiguousTracksVariant,
-    ROW_TABLE_COLUMNS,
     CellBackfill,
     adopt_legacy_columns,
     backfill_frame_extents,
@@ -360,6 +360,7 @@ from .pipeline.tracks_index import (
     variant_candidate_rows,
     frame_axis_mismatches,
     frame_tail_shortfalls,
+    resolve_raw_files,
     consumed_composition_for,
     consumed_compositions_for,
     legacy_view,
@@ -368,6 +369,7 @@ from .pipeline.tracks_index import (
     read_frame_extent,
     read_tracks_index,
     row_tables,
+    rows_with_tables,
     rows_in_scope,
     select_variant_rows,
     tracks_index_path,
@@ -2664,14 +2666,14 @@ class ConversionFacts:
     variants: frozenset[str]
     recorded: Mapping[tuple[str, str], Mapping[str, str]]
     current: Mapping[tuple[str, str], str]
-    tables: Mapping[tuple[str, str], Mapping[str, StoredTable | None]]
+    tables: Mapping[tuple[str, str], Mapping[str, TableReference | None]]
     extents: Mapping[tuple[str, str], _MediaExtent]
     media: Mapping[tuple[str, str], str]
     drifted: Mapping[tuple[str, str], frozenset[str]]
 
     def located_table(
         self, variant: str, group: str, sequence: str
-    ) -> StoredTable | None:
+    ) -> TableReference | None:
         """The table of an entry in *variant*, ``None`` without a row or a file.
 
         Answers as :func:`~mosaic.core.pipeline.tracks_index.located_row_table`
@@ -6293,7 +6295,7 @@ class Dataset:
 
     def _located_table(
         self, run_id: str, entry: Entry, facts: ConversionFacts | None = None
-    ) -> StoredTable | None:
+    ) -> TableReference | None:
         """The table that variant *run_id* holds for *entry*, here or through a link.
 
         A table a linked dataset holds counts as this dataset's, so a conversion
@@ -14275,11 +14277,14 @@ class Dataset:
         """
         index = tracks_rows(self)
         recorded: dict[tuple[str, str], dict[str, str]] = {}
-        tables: dict[tuple[str, str], dict[str, StoredTable | None]] = {}
-        columns = ["run_id", "group", "sequence", "consumed_composition"]
-        held = index.loc[
-            index["run_id"].isin(variant_ids), [*columns, *ROW_TABLE_COLUMNS]
-        ]
+        tables: dict[tuple[str, str], dict[str, TableReference | None]] = {}
+        held = rows_with_tables(
+            index.loc[index["run_id"].isin(variant_ids)],
+            "run_id",
+            "group",
+            "sequence",
+            "consumed_composition",
+        )
         records = index_records(held)
         for record, table in zip(records, row_tables(self, records), strict=True):
             entry = (record["group"], record["sequence"])
@@ -14412,8 +14417,8 @@ class Dataset:
         if df is None:
             return TrackConversionSources(frozenset(), ())
         entries: set[tuple[str, str]] = set()
-        files: list[Path] = []
-        file_groups: dict[Path, str] = {}
+        cells: list[str] = []
+        groups: list[str] = []
         for _, row in df.iterrows():
             if text_cell(row["src_format"]) != source_format:
                 continue
@@ -14423,9 +14428,10 @@ class Dataset:
             if sequence:
                 entries.add((group, sequence))
             else:
-                file = self.resolve_path(row["abs_path"])
-                files.append(file)
-                file_groups[file] = group
+                cells.append(str(row["abs_path"]))
+                groups.append(group)
+        files = resolve_raw_files(self, cells)
+        file_groups = dict(zip(files, groups, strict=True))
         return TrackConversionSources(frozenset(entries), tuple(files), file_groups)
 
     def nameable_entries(self) -> set[Entry]:
@@ -14463,14 +14469,13 @@ class Dataset:
         rows = self._raw_track_rows()
         if rows is None:
             return ()
-        return tuple(
-            sorted(
-                self.resolve_path(row["abs_path"])
-                for _, row in rows.iterrows()
-                if not correction_revision(str(row["abs_path"]))
-                and not raw_row_cells(row)[1]
-            )
-        )
+        cells = [
+            str(row["abs_path"])
+            for _, row in rows.iterrows()
+            if not correction_revision(str(row["abs_path"]))
+            and not raw_row_cells(row)[1]
+        ]
+        return tuple(sorted(resolve_raw_files(self, cells)))
 
     def unnamed_raw_files_note(self, shown: int = 3) -> str:
         """Say that scanned files name no sequence yet and must be converted first.

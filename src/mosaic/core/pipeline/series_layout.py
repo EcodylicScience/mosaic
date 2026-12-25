@@ -18,7 +18,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import pairwise
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Generic, Literal, TypeVar
 
 from mosaic.core.entry import Entry, make_entry_key
 from mosaic.core.pipeline.series_cell import SeriesEnd
@@ -33,7 +33,6 @@ from mosaic.core.recording import (
 if TYPE_CHECKING:
     from mosaic.core.pipeline._loaders import LoadSpec
     from mosaic.core.pipeline.inventory.params import RunParams
-    from mosaic.core.pipeline.stored_table import StoredTable
 
 __all__ = [
     "MemberCase",
@@ -175,9 +174,16 @@ class SeriesRecording:
     parts: tuple[SeriesPart, ...]
 
 
+# Declared, because the inferred variance of a dataclass is invariant.
+Table_co = TypeVar("Table_co", covariant=True)
+
+
 @dataclass(frozen=True, slots=True)
-class SeriesMemberFiles:
+class SeriesMemberFiles(Generic[Table_co]):
     """The files of one member, as :class:`~.manifest.ManifestEntry` holds an entry's.
+
+    The type of a file is open. This module lies on no import cycle, and a table
+    reference reaches the converters.
 
     Attributes:
         file_specs: The file of each input that holds the member, in input
@@ -186,7 +192,7 @@ class SeriesMemberFiles:
             inputs that hold no file for the member. Empty without one.
     """
 
-    file_specs: tuple[tuple[StoredTable, LoadSpec], ...]
+    file_specs: tuple[tuple[Table_co, LoadSpec], ...]
     missing_inputs: tuple[int, ...] = ()
 
 

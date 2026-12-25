@@ -16,7 +16,7 @@ from mosaic.core.scope import Scope
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
-    from mosaic.core.pipeline.stored_table import StoredTable
+    from mosaic.core.pipeline.table_reference import TableReference
 
 
 # --- Helpers ---
@@ -47,7 +47,7 @@ def _filter_index(df_idx: pd.DataFrame, scope: Scope | None = None) -> pd.DataFr
 # --- Sequence iteration ---
 
 
-def _table_rows(table: StoredTable) -> pd.DataFrame:
+def _table_rows(table: TableReference) -> pd.DataFrame:
     """The rows of *table*."""
     with table.opened() as path:
         return pd.read_parquet(path)

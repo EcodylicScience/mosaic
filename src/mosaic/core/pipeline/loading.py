@@ -81,7 +81,7 @@ from .types.data_config import (
 
 if TYPE_CHECKING:
     from ..dataset import Dataset
-    from .stored_table import StoredTable
+    from .table_reference import TableReference
     from .types import Feature
 
 _ALIGN_COLS = ALIGN_COLS
@@ -821,7 +821,7 @@ def summary_join_cell(
 
 
 def entry_summary_join(
-    file_specs: Sequence[tuple[StoredTable, LoadSpec]],
+    file_specs: Sequence[tuple[TableReference, LoadSpec]],
     *,
     cross_join: bool,
     expands_individuals: bool,
@@ -829,14 +829,13 @@ def entry_summary_join(
 ) -> str:
     """The summary keys the shared-key join joins for one entry, read from footers.
 
-    Each input's column names and row count come from one
-    :meth:`~.stored_table.StoredTable.footer`, which a footer memo answers
-    without a second parse. The cell leaves out an input that holds no rows, a
-    spec that is not a parquet and a file whose footer cannot be read. The load
-    of an undeclared merge fails on the first, so its cell is never written, and
-    leaves out the other two. Under *join* an input whose footer records no rows
-    is kept, because the declared merge reads it as a zero-row frame of its
-    footer's columns.
+    Each input's column names and row count come from one ``footer()``, which a
+    footer memo answers without a second parse for a stored table. The cell
+    leaves out an input that holds no rows, a spec that is not a parquet and a
+    file whose footer cannot be read. The load of an undeclared merge fails on
+    the first, so its cell is never written, and leaves out the other two. Under
+    *join* an input whose footer records no rows is kept, because the declared
+    merge reads it as a zero-row frame of its footer's columns.
 
     Args:
         file_specs: The entry's input files, in declared order.
@@ -982,7 +981,7 @@ def input_projection(feature: Feature) -> ColumnProjection | None:
 
 
 def _projected_columns(
-    table: StoredTable, projection: ColumnProjection
+    table: TableReference, projection: ColumnProjection
 ) -> list[str] | None:
     """The columns of *table* to read, ``None`` for every column.
 
@@ -999,7 +998,7 @@ def _projected_columns(
 
 
 def _read_parquet_table(
-    table: StoredTable, load_spec: LoadSpec, projection: ColumnProjection | None
+    table: TableReference, load_spec: LoadSpec, projection: ColumnProjection | None
 ) -> pd.DataFrame | None:
     """The rows of *table* with the columns of *projection*, ``None`` for a non-parquet spec.
 
@@ -1018,7 +1017,7 @@ def _read_parquet_table(
 
 
 def load_parquet_dataframe(
-    table: StoredTable,
+    table: TableReference,
     load_spec: LoadSpec,
     df_filter: Callable[[pd.DataFrame], pd.DataFrame] | None = None,
     projection: ColumnProjection | None = None,
@@ -1763,7 +1762,7 @@ def _unwidened_empty_input(
 
 
 def load_entry_data(
-    file_specs: list[tuple[StoredTable, LoadSpec]],
+    file_specs: list[tuple[TableReference, LoadSpec]],
     filters: Iterable[Callable[[pd.DataFrame], pd.DataFrame]] = (),
     *,
     cross_join: bool = False,
@@ -1773,7 +1772,7 @@ def load_entry_data(
     unmatched: list[UnmatchedRows] | None = None,
     missing_inputs: Sequence[int] = (),
     source_columns: dict[tuple[int, str], str] | None = None,
-    read_frame: Callable[[int, StoredTable], pd.DataFrame] | None = None,
+    read_frame: Callable[[int, TableReference], pd.DataFrame] | None = None,
 ) -> pd.DataFrame | None:
     """Load and merge data for a single manifest entry.
 
@@ -1955,7 +1954,7 @@ def core_selector(df: pd.DataFrame, entry_key: str) -> CoreSelector:
 
 
 def load_neighbor(
-    file_specs: Sequence[tuple[StoredTable, LoadSpec]],
+    file_specs: Sequence[tuple[TableReference, LoadSpec]],
     filters: Iterable[Callable[[pd.DataFrame], pd.DataFrame]],
     *,
     expands_individuals: bool,

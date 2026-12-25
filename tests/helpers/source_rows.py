@@ -6,8 +6,10 @@ of what a ``source`` row does then needs no code that writes one.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from pathlib import Path
+
+import pytest
 
 from mosaic.core.dataset import Dataset
 from mosaic.core.entry import Entry
@@ -32,6 +34,30 @@ from mosaic.core.track_converter import (
     TRACK_CONVERTERS,
     ensure_track_converters_registered,
 )
+
+
+def refuse_raw_files(ds: Dataset, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Refuse every resolution of a raw file that a row of *ds* names.
+
+    As a share that is offline refuses the examination of a path.
+    """
+    raw = set(read_tracks_index(ds)["source_abs_path"])
+    resolve_paths = Dataset.resolve_paths
+    resolve_path = Dataset.resolve_path
+
+    def refused_paths(ds: Dataset, stored_paths: Iterable[str | Path]) -> list[Path]:
+        cells = list(stored_paths)
+        if raw.intersection(cells):
+            raise OSError("the share is offline")
+        return resolve_paths(ds, cells)
+
+    def refused_path(ds: Dataset, stored_path: str | Path) -> Path:
+        if stored_path in raw:
+            raise OSError("the share is offline")
+        return resolve_path(ds, stored_path)
+
+    monkeypatch.setattr(Dataset, "resolve_paths", refused_paths)
+    monkeypatch.setattr(Dataset, "resolve_path", refused_path)
 
 
 def as_source_rows(ds: Dataset, entries: Collection[Entry] | None = None) -> None:

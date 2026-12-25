@@ -51,7 +51,12 @@ from mosaic.core.pipeline.labels_index import (
     recorded_empty_label_sources,
     recorded_label_sources,
 )
-from mosaic.core.pipeline.tracks_index import ROW_TABLE_COLUMNS, tracks_rows
+from mosaic.core.pipeline.tracks_index import (
+    conversion_is_done,
+    resolve_raw_files,
+    rows_with_tables,
+    tracks_rows,
+)
 from mosaic.core.scope import Scope
 
 if TYPE_CHECKING:
@@ -144,19 +149,21 @@ def conversion_remainder(
         selects = scope.selecting()
         entries = frozenset(entry for entry in entries if selects(entry))
     frame = tracks_rows(ds)
-    frame = frame.loc[
-        frame["run_id"] == variant,
-        ["group", "sequence", "source_abs_path", *ROW_TABLE_COLUMNS],
-    ]
-    records = existing_tracks_records(ds, frame)
-    held_entries = {
-        (record.get("group", ""), record.get("sequence", "")) for record in records
-    }
-    held_sources = {
-        ds.resolve_path(record["source_abs_path"])
-        for record in records
-        if record.get("source_abs_path")
-    }
+    frame = rows_with_tables(
+        frame.loc[frame["run_id"] == variant],
+        "group",
+        "sequence",
+        "source_abs_path",
+    )
+    # Only a file that names no sequence is looked up among the held sources.
+    held_sources: set[Path] = set()
+    if sources.files:
+        cells = [
+            record["source_abs_path"]
+            for record in existing_tracks_records(ds, frame)
+            if record.get("source_abs_path")
+        ]
+        held_sources = set(resolve_raw_files(ds, cells))
     pending = [
         file
         for file in sources.files
@@ -168,14 +175,18 @@ def conversion_remainder(
     pending_entries = _stand_in_by_file(ds, pending)
     unconverted = frozenset(pending_entries.values())
     facts = ds.conversion_facts({variant}, bounded_listed=False)
-    stale = frozenset(
+    undone = frozenset(
         entry
-        for entry in held_entries & entries
-        if not facts.is_current(variant, *entry)
+        for entry in entries
+        if not conversion_is_done(
+            facts.located_table(variant, *entry),
+            None,
+            current=facts.is_current(variant, *entry),
+        )
     )
     return ConversionRemainder(
-        target=entries | unconverted | stale,
-        missing=(entries - held_entries) | unconverted | stale,
+        target=entries | unconverted,
+        missing=undone | unconverted,
         unnamed=unconverted,
         files=UnnamedFiles(
             source_format=params.source_format,

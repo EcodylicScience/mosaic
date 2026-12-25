@@ -39,16 +39,19 @@ from mosaic.core.pipeline.tracks_index import (
     consumed_composition_for,
     read_tracks_index,
     tracks_index_path,
+    tracks_rows,
 )
 from mosaic.runlog import JsonlRunLog, run_log_path
 from tests.helpers import (
     CONVERTED_ENTRIES,
     TRACKTOR_STEM,
+    as_source_rows,
     converted_source,
     copy_of,
     calms21_dataset,
     exited_pid,
     make_dataset,
+    refuse_raw_files,
     reprobe_media,
     scanned_trex_dataset,
     set_tracks_cell,
@@ -783,3 +786,91 @@ def test_a_request_over_a_linked_row_after_a_reprobe_converts_it_into_this_datas
     assert set(read_tracks_index(copy)["sequence"]) == {"s1"}
     assert plan_pipeline(copy, recipe).step("convert").is_complete
     assert_tree_unchanged(source.base_dir, before)
+
+
+def _rescan_changed(ds: Dataset, sequence: str) -> None:
+    """Write the raw file of *sequence* of :func:`converted_source` again."""
+    raw = ds.base_dir / "raw"
+    write_trex_npz(raw / f"{sequence}_fish0.npz", n=12)
+    _ = ds.index_tracks_raw(
+        [raw],
+        patterns=["*.npz"],
+        src_format="trex_npz",
+        group_from_path=lambda _path: "g",
+    )
+
+
+@pytest.mark.parametrize("storage", ["table", "source"])
+def test_a_converted_dataset_plans_complete_until_a_raw_file_changes(
+    tmp_path: Path, storage: str
+) -> None:
+    ds = converted_source(tmp_path / "ds")
+    if storage == "source":
+        as_source_rows(ds)
+    recipe = _convert_recipe("trex_npz")
+
+    assert plan_pipeline(ds, recipe).step("convert").is_complete
+
+    _rescan_changed(ds, CONVERTED_ENTRIES[0][1])
+
+    step = plan_pipeline(ds, recipe).step("convert")
+    assert step.coverage.missing == {CONVERTED_ENTRIES[0]}
+
+
+def test_a_linked_source_row_leaves_a_conversion_nothing_to_do(tmp_path: Path) -> None:
+    source = converted_source(tmp_path / "source")
+    converted = source.convert_all_tracks()
+    as_source_rows(source)
+    copy = copy_of(source, tmp_path / "copy")
+    variant = str(tracks_rows(copy)["run_id"].iloc[0])
+
+    remainder = conversion_remainder(
+        copy, ConvertTracksParams(source_format="trex_npz"), variant
+    )
+    again = copy.convert_all_tracks()
+
+    assert remainder.target == frozenset(CONVERTED_ENTRIES)
+    assert remainder.missing == frozenset()
+    assert (again.converted, again.current, again.failed) == (
+        converted.converted,
+        converted.current,
+        0,
+    )
+    assert read_tracks_index(copy).empty
+    assert list(copy.get_root("tracks").rglob("*.parquet")) == []
+
+
+@pytest.mark.parametrize("switched", [False, True], ids=["stored", "source"])
+def test_a_held_file_that_cannot_be_examined_still_counts_as_held(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, switched: bool
+) -> None:
+    # The file names no sequence, so only its resolved path says that it is held,
+    # and a held one is no part of the remainder.
+    ds = calms21_dataset(tmp_path / "ds", {"train": {"a": {"s1": 4, "s2": 3}}})
+    _ = ds.convert_all_tracks()
+    variant = str(tracks_rows(ds)["run_id"].iloc[0])
+    params = ConvertTracksParams(source_format="calms21_npy")
+    assert len(ds.track_conversion_sources("calms21_npy").files) == 1
+    before = conversion_remainder(ds, params, variant)
+    assert (before.target, before.unnamed) == (frozenset(), frozenset())
+    if switched:
+        as_source_rows(ds)
+
+    refuse_raw_files(ds, monkeypatch)
+    after = conversion_remainder(ds, params, variant)
+
+    assert after == before
+
+
+def test_an_unnamed_raw_file_that_cannot_be_examined_is_still_listed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A refusal of an entry name appends this list to its message.
+    ds = calms21_dataset(tmp_path / "ds", {"train": {"a": {"s1": 4, "s2": 3}}})
+    _ = ds.convert_all_tracks()
+    before = ds.unnamed_raw_track_files()
+    assert len(before) == 1
+
+    refuse_raw_files(ds, monkeypatch)
+
+    assert ds.unnamed_raw_track_files() == before

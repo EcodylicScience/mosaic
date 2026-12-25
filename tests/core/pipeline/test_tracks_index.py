@@ -16,6 +16,7 @@ import dataclasses
 import inspect
 from collections.abc import Callable, Iterable
 from pathlib import Path
+from typing import Final
 
 import pandas as pd
 import pytest
@@ -24,14 +25,20 @@ from mosaic.core.dataset import Dataset
 from mosaic.core.entry import EntryKeyCollisionError, entry_token, make_entry_key
 from mosaic.core.helpers import text_cell
 from mosaic.core.manifest import DatasetLink
+from mosaic.core.pipeline.converted_table import ConvertedOnRead
 from mosaic.core.pipeline.file_digest import file_digest
-from mosaic.core.pipeline.index_csv import IndexCSV
+from mosaic.core.pipeline.index_csv import IndexCSV, index_records
 from mosaic.core.scope import Scope
+from mosaic.core.track_converter import (
+    TRACK_CONVERTERS,
+    ensure_track_converters_registered,
+)
 from mosaic.entry_points import InstalledOrigin
 from mosaic.core.pipeline.parquet_reader import FooterColumn, values_digest
 from mosaic.core.pipeline.tracking_roots import TRACKING_ROOTS
 from mosaic.core.pipeline.source_cells import (
     SourceCompanion,
+    TrackStorage,
     converter_params_cell,
     read_converter_params,
     read_source_companions,
@@ -41,11 +48,17 @@ from mosaic.core.pipeline.source_cells import (
     storage_cell,
     table_columns_cell,
 )
+from mosaic.core.pipeline.stored_table import StoredTable
+from mosaic.core.pipeline.table_reference import TableReference
 from mosaic.core.pipeline.tracks_index import (
     AmbiguousTracksVariant,
     DROPPED_LEGACY_COLUMNS,
     backfill_frame_extents,
     backfill_media_frames,
+    conversion_is_done,
+    row_tables,
+    rows_with_tables,
+    storage_to_write,
     frame_axis_mismatches,
     frame_axis_verdict,
     frame_extent,
@@ -86,11 +99,13 @@ from mosaic.core.pipeline.tracks_index import (
     write_tracks_row,
     write_tracks_rows,
 )
+from tests.helpers import REPO_ROOT
 from tests.helpers import (
     CONVERTED_ENTRIES,
     add_track_sequences,
     add_tracks_variant,
     as_source_rows,
+    refuse_raw_files,
     converted_sleap_entries,
     converted_source,
     copy_of,
@@ -2975,3 +2990,181 @@ def test_indexing_a_variant_with_source_rows_is_refused_and_writes_nothing(
         )
 
     assert tracks_index_path(ds).read_bytes() == index_before
+
+
+_STORED: Final = StoredTable(REPO_ROOT / "pyproject.toml")
+"""A stored table whose file exists."""
+_ON_READ: Final = ConvertedOnRead(
+    path=Path("absent.parquet"),
+    entry=("g", "a"),
+    variant="convert-trex_npz.0.2-aaaaaaaaaa",
+    source=Path("absent.npz"),
+    n_rows=1,
+    table_columns="",
+    table_digest="",
+)
+
+
+@pytest.mark.parametrize(
+    ("table", "store", "done"),
+    [
+        pytest.param(_STORED, "table", True, id="stored-table"),
+        pytest.param(_STORED, "source", True, id="stored-source"),
+        pytest.param(_STORED, None, True, id="stored-unset"),
+        pytest.param(_ON_READ, "table", False, id="source-table"),
+        pytest.param(_ON_READ, "source", True, id="source-source"),
+        pytest.param(_ON_READ, None, True, id="source-unset"),
+    ],
+)
+def test_a_current_entry_is_done_by_the_storage_asked_for(
+    table: TableReference, store: TrackStorage | None, done: bool
+) -> None:
+    assert conversion_is_done(table, store, current=True) is done
+    assert conversion_is_done(table, store, current=False) is False
+
+
+@pytest.mark.parametrize("store", ["table", "source", None])
+def test_an_entry_without_a_table_is_not_done(store: TrackStorage | None) -> None:
+    absent = StoredTable(Path("absent.parquet"))
+
+    assert not conversion_is_done(None, store, current=True)
+    assert not conversion_is_done(absent, store, current=True)
+
+
+@pytest.mark.parametrize(
+    ("table", "store", "written"),
+    [
+        pytest.param(None, None, "table", id="no-row"),
+        pytest.param(None, "source", "source", id="no-row-source"),
+        pytest.param(_STORED, None, "table", id="stored"),
+        pytest.param(_STORED, "source", "source", id="stored-source"),
+        pytest.param(_ON_READ, None, "source", id="source"),
+        pytest.param(_ON_READ, "table", "table", id="source-table"),
+    ],
+)
+def test_a_conversion_writes_the_storage_asked_for_or_that_of_the_row(
+    table: TableReference | None,
+    store: TrackStorage | None,
+    written: TrackStorage,
+) -> None:
+    assert storage_to_write(table, store) == written
+
+
+def test_a_source_row_gives_its_reference_from_its_cells_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = converted_source(tmp_path / "ds")
+    as_source_rows(ds)
+    rows = index_records(tracks_rows(ds))
+    for row in rows:
+        ds.resolve_path(row["source_abs_path"]).unlink()
+    ensure_track_converters_registered()
+    monkeypatch.delitem(TRACK_CONVERTERS, "trex_npz")
+
+    assert row_tables(ds, rows) == [
+        ConvertedOnRead(
+            path=ds.resolve_path(row["abs_path"]),
+            entry=(row["group"], row["sequence"]),
+            variant=row["run_id"],
+            source=ds.resolve_path(row["source_abs_path"]),
+            n_rows=int(row["n_rows"]),
+            table_columns=row["table_columns"],
+            table_digest=row["table_digest"],
+        )
+        for row in rows
+    ]
+
+
+def test_a_raw_file_that_cannot_be_examined_still_gives_its_reference(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = converted_source(tmp_path / "ds")
+    as_source_rows(ds)
+    rows = index_records(tracks_rows(ds))
+    refuse_raw_files(ds, monkeypatch)
+    tables = row_tables(ds, rows)
+
+    # The recorded cell under the dataset, whatever the working directory is.
+    assert [table.source for table in tables if isinstance(table, ConvertedOnRead)] == [
+        ds.base_dir / row["source_abs_path"] for row in rows
+    ]
+
+
+def test_a_refused_raw_file_is_named_through_the_path_map(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = converted_source(tmp_path / "ds")
+    as_source_rows(ds)
+    offline, mounted, unmapped = (
+        tmp_path / name for name in ("offline", "mounted", "unmapped")
+    )
+    rows = index_records(tracks_rows(ds))
+    rows[0]["source_abs_path"] = str(offline / "a.npz")
+    rows[1]["source_abs_path"] = str(unmapped / "b.npz")
+    ds.remap_roots({str(offline): str(mounted)})
+    exists = Path.exists
+
+    def refused(path: Path, *, follow_symlinks: bool = True) -> bool:
+        if path.is_relative_to(offline) or path.is_relative_to(unmapped):
+            raise OSError("the share is offline")
+        return exists(path, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(Path, "exists", refused)
+    tables = row_tables(ds, rows)
+
+    assert [table.source for table in tables if isinstance(table, ConvertedOnRead)] == [
+        mounted / "a.npz",
+        unmapped / "b.npz",
+    ]
+
+
+NARROWED: Final = [
+    pytest.param(("group", "sequence"), id="entries"),
+    pytest.param(("run_id", "group", "sequence"), id="runs"),
+    pytest.param(("group", "sequence", "source_abs_path"), id="sources"),
+    pytest.param(("run_id", "group", "sequence", "consumed_composition"), id="facts"),
+]
+"""The columns that the callers that narrow a tracks frame select."""
+
+
+@pytest.mark.parametrize("columns", NARROWED)
+def test_a_narrowed_frame_names_the_tables_of_the_whole_one(
+    tmp_path: Path, columns: tuple[str, ...]
+) -> None:
+    ds = converted_source(tmp_path / "ds")
+    as_source_rows(ds, entries=CONVERTED_ENTRIES[:1])
+    expected = row_tables(ds, index_records(tracks_rows(ds)))
+
+    for frame in (tracks_rows(ds), read_tracks_index(ds)):
+        narrowed = rows_with_tables(frame, *columns)
+
+        assert narrowed.columns.is_unique
+        assert set(columns) <= set(narrowed.columns)
+        assert row_tables(ds, index_records(narrowed)) == expected
+
+
+def test_a_narrowed_frame_keeps_the_link_of_a_linked_source_row(
+    tmp_path: Path,
+) -> None:
+    source = converted_source(tmp_path / "source")
+    as_source_rows(source)
+    copy = copy_of(source, tmp_path / "copy")
+
+    narrowed = rows_with_tables(tracks_rows(copy), "group", "sequence")
+    tables = row_tables(copy, index_records(narrowed))
+
+    assert [
+        (type(table), table.link)
+        for table in tables
+        if isinstance(table, ConvertedOnRead)
+    ] == [(ConvertedOnRead, f"source-{source.uuid}")] * len(CONVERTED_ENTRIES)
+
+
+@pytest.mark.parametrize("column", ["storage", "table_columns", "abs_path"])
+def test_a_frame_without_a_needed_column_is_not_narrowed(
+    tmp_path: Path, column: str
+) -> None:
+    ds = converted_source(tmp_path / "ds")
+
+    with pytest.raises(KeyError, match=column):
+        _ = rows_with_tables(tracks_rows(ds).drop(columns=column), "group")

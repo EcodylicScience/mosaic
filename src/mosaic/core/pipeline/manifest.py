@@ -46,6 +46,7 @@ from .index import (
 )
 from .index_csv import filter_index_rows, index_records
 from .stored_table import StoredTable
+from .table_reference import TableReference
 from .series_layout import (
     SeriesInput,
     SeriesLayout,
@@ -95,7 +96,7 @@ if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
 
 
-FileSpecs = list[tuple[StoredTable, LoadSpec]]
+FileSpecs = list[tuple[TableReference, LoadSpec]]
 
 # What to do about a pinned upstream run the index does not hold. "raise" is
 # for resolving inputs a run will read; "empty" is for predicting an identifier,
@@ -178,9 +179,9 @@ class ResolvedInput:
     """
 
     entries: set[tuple[str, str]]
-    path_map: dict[tuple[str, str], tuple[StoredTable, LoadSpec]]
+    path_map: dict[tuple[str, str], tuple[TableReference, LoadSpec]]
     full_order: list[tuple[str, str]]
-    path_map_all: dict[tuple[str, str], tuple[StoredTable, LoadSpec]]
+    path_map_all: dict[tuple[str, str], tuple[TableReference, LoadSpec]]
     tracks_variants: tuple[str, ...] = ()
     tracks_schemas: dict[tuple[str, str], TableSchema] = field(
         default_factory=dict[tuple[str, str], TableSchema]
@@ -242,7 +243,7 @@ def unrun_feature_input(ds: Dataset, name: str) -> UnrunFeatureInput:
 
 def _ensure_track_shaped(
     feature_name: str,
-    path_map_all: dict[tuple[str, str], tuple[StoredTable, LoadSpec]],
+    path_map_all: dict[tuple[str, str], tuple[TableReference, LoadSpec]],
 ) -> None:
     """Enforce the track-input contract for a ``Result`` feeding a track feature.
 
@@ -279,7 +280,7 @@ def _ensure_track_shaped(
 
 
 def _track_result_is_world(
-    path_map_all: dict[tuple[str, str], tuple[StoredTable, LoadSpec]],
+    path_map_all: dict[tuple[str, str], tuple[TableReference, LoadSpec]],
 ) -> bool:
     """Whether a track-shaped ``Result`` input is a world-frame table.
 
@@ -413,8 +414,10 @@ def build_manifest(
     if stack:
         join = None
     per_input_entries: list[set[tuple[str, str]]] = []
-    per_input_paths: list[dict[tuple[str, str], tuple[StoredTable, LoadSpec]]] = []
-    per_input_paths_all: list[dict[tuple[str, str], tuple[StoredTable, LoadSpec]]] = []
+    per_input_paths: list[dict[tuple[str, str], tuple[TableReference, LoadSpec]]] = []
+    per_input_paths_all: list[
+        dict[tuple[str, str], tuple[TableReference, LoadSpec]]
+    ] = []
     first_full_order: list[tuple[str, str]] = []
     stacked_full_order: set[tuple[str, str]] = set()
 
@@ -926,12 +929,12 @@ def _series_resolution(
     ds: Dataset,
     continuous: pd.DataFrame | None,
     sources: Sequence[tuple[str, str] | None],
-    paths_all: Sequence[Mapping[Entry, tuple[StoredTable, LoadSpec]]],
+    paths_all: Sequence[Mapping[Entry, tuple[TableReference, LoadSpec]]],
     universe: Iterable[Entry],
     run_entries: Collection[Entry],
     *,
     join_declared: bool,
-) -> tuple[SeriesLayout, dict[Entry, SeriesMemberFiles]]:
+) -> tuple[SeriesLayout, dict[Entry, SeriesMemberFiles[TableReference]]]:
     """Lay out the recordings that a run's inputs read, with each member's files.
 
     The members of a divided recording are the entries that the tracks index
@@ -981,7 +984,7 @@ def _series_resolution(
         inputs.append(SeriesInput.of_run(path_map_all, params))
     layout = series_layout_over(ds, continuous, universe, inputs)
     _refuse_unrecorded_upstreams(ds, layout, run_entries, unrecorded)
-    files: dict[Entry, SeriesMemberFiles] = {}
+    files: dict[Entry, SeriesMemberFiles[TableReference]] = {}
     for recording in layout.recordings:
         for member in recording.members:
             held = [entry_map.get(member.entry) for entry_map in paths_all]
@@ -1042,7 +1045,7 @@ def upstream_tracks_variants(
 
 def _neighbor_specs(
     neighbor: tuple[str, str] | None,
-    per_input_paths_all: list[dict[tuple[str, str], tuple[StoredTable, LoadSpec]]],
+    per_input_paths_all: list[dict[tuple[str, str], tuple[TableReference, LoadSpec]]],
     *,
     every_input: bool,
 ) -> tuple[str | None, FileSpecs | None]:
@@ -1162,7 +1165,7 @@ class _TracksTable:
     """One tracks-index row whose table exists."""
 
     entry: tuple[str, str]
-    table: StoredTable
+    table: TableReference
     schema: TableSchema
     variant: str
     camera: str
@@ -1276,7 +1279,7 @@ def _resolve_tracks(
     # is where the choice between two variants of one entry is made -- or
     # refused. This loop therefore still cannot see two rows for one entry, and
     # the resolver keeps its single-answer shape whatever the index holds.
-    path_map_all: dict[tuple[str, str], tuple[StoredTable, LoadSpec]] = {}
+    path_map_all: dict[tuple[str, str], tuple[TableReference, LoadSpec]] = {}
     all_entries: list[tuple[str, str]] = []
     resolved_variants: set[str] = set()
     schema_by_entry: dict[tuple[str, str], TableSchema] = {}
@@ -1305,7 +1308,7 @@ def _resolve_tracks(
 
     # Filter for scoped subset.
     scoped: set[tuple[str, str]] = set()
-    path_map: dict[tuple[str, str], tuple[StoredTable, LoadSpec]] = {}
+    path_map: dict[tuple[str, str], tuple[TableReference, LoadSpec]] = {}
     selected = _entry_selected(selector)
     for entry, spec in path_map_all.items():
         if selected(entry):
@@ -1338,9 +1341,9 @@ def tracks_variants_for(
 
     It goes through the resolver rather than reading the index itself, because
     which rows count is a rule with two halves that must not drift -- a variant
-    is collected before the scope narrowing, and only from rows whose table is
-    actually on disk. A second reader would eventually disagree with the first,
-    and the way it would show is a hash that moved without the data moving.
+    is collected before the scope narrowing, and only from rows whose table
+    exists. A second reader would eventually disagree with the first, and the way
+    it would show is a hash that moved without the data moving.
     """
     return _resolve_tracks(ds, tracks_run_id, None, "empty").tracks_variants
 
@@ -1573,7 +1576,7 @@ def _resolve_feature(
         # The scoped read below filters on the same run_id, so it would fail
         # identically; there is nothing left to resolve.
         return ResolvedInput(set(), {}, [], {})
-    path_map_all: dict[tuple[str, str], tuple[StoredTable, LoadSpec]] = {}
+    path_map_all: dict[tuple[str, str], tuple[TableReference, LoadSpec]] = {}
     all_entries: list[tuple[str, str]] = []
     missing_all: list[Path] = []
     tracks_read: dict[tuple[str, str], str] = {}
@@ -1615,7 +1618,7 @@ def _resolve_feature(
     df = filter_index_rows(df_all, scope=selector)
 
     scoped: set[tuple[str, str]] = set()
-    path_map: dict[tuple[str, str], tuple[StoredTable, LoadSpec]] = {}
+    path_map: dict[tuple[str, str], tuple[TableReference, LoadSpec]] = {}
     for _, row in df.iterrows():
         entry = (row["group"], row["sequence"])
         table = _result_table(ds, row)

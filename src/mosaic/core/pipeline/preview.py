@@ -32,6 +32,7 @@ import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
+from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar, Final, Literal, cast
 from zipfile import BadZipFile, is_zipfile
 
@@ -56,14 +57,13 @@ from mosaic.core.pipeline.parquet_reader import (
 )
 from mosaic.core.pipeline.run_tables import run_table_path
 from mosaic.core.pipeline.stored_table import StoredTable
+from mosaic.core.pipeline.table_reference import TableReference
 from mosaic.core.pipeline.tracks_index import row_tables, tracks_rows
 from mosaic.core.pipeline.types.data_config import BOOKKEEPING_COLS, META_COLS
 from mosaic.core.scope import Scope
 from mosaic.core.strict_model import StrictModel
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from mosaic.core.dataset import Dataset
     from mosaic.core.entry import Entry
     import numpy as np
@@ -522,7 +522,7 @@ def _artifact_preview(table: TablePreview, entry: Entry) -> ArtifactPreview:
 
 
 def _table_preview(
-    table: StoredTable,
+    table: TableReference,
     address: str,
     request: _ColumnRequest,
     limit: int,
@@ -586,7 +586,7 @@ def _table_preview(
 
 def _table_path(
     ds: Dataset, ref: FeatureRunRef | TracksVariantRef, entry: Entry, address: str
-) -> StoredTable:
+) -> TableReference:
     """Return the reference to the table that the index records for *entry* under *ref*.
 
     Raises:
@@ -594,7 +594,7 @@ def _table_path(
             absent.
     """
     group, sequence = entry
-    tables: list[StoredTable]
+    tables: list[TableReference]
     match ref:
         case FeatureRunRef():
             try:
@@ -621,7 +621,7 @@ def _table_path(
     return _indexed_file(tables, entry, address)
 
 
-def _indexed_file[File: (StoredTable, Path)](
+def _indexed_file[File: (TableReference, Path)](
     files: Sequence[File], entry: Entry, address: str
 ) -> File:
     """Return the first of the files that the index records for *entry*.
@@ -638,7 +638,7 @@ def _indexed_file[File: (StoredTable, Path)](
         )
     first = files[0]
     if not first.is_file():
-        path = first.path if isinstance(first, StoredTable) else first
+        path = first if isinstance(first, Path) else first.path
         raise PreviewNotFound(
             f"{address} records {path} for {group}:{sequence}, which is absent",
             ref=address,

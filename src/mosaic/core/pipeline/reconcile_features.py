@@ -99,7 +99,7 @@ from mosaic.core.pipeline.run import (
     input_manifest,
 )
 from mosaic.core.pipeline.rows_file import FeatureParams, IndexMutation
-from mosaic.core.pipeline.stored_table import StoredTable
+from mosaic.core.pipeline.table_reference import TableReference
 from mosaic.core.pipeline.tracks_identity import read_tracks_variant, tracks_run_id
 from mosaic.core.pipeline.types import Result
 from mosaic.core.scope import Scope
@@ -1209,7 +1209,7 @@ class FeatureReconciler:
         )
 
 
-def _has_footers(file_specs: Sequence[tuple[StoredTable, LoadSpec]]) -> bool:
+def _has_footers(file_specs: Sequence[tuple[TableReference, LoadSpec]]) -> bool:
     """Whether the footer of every parquet of *file_specs* can be read."""
     try:
         for table, spec in file_specs:

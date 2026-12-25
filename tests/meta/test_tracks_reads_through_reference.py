@@ -1,4 +1,4 @@
-"""A tracks table is read and tested through its ``StoredTable`` alone.
+"""A tracks table is read and tested through its ``TableReference`` alone.
 
 A surface that opens or tests the path of a tracks table itself answers from the
 stored file, whatever its reference would answer. The check reads the syntax tree
@@ -106,7 +106,7 @@ REFERENCE_SOURCES: Final = frozenset(
         "located_table",
     }
 )
-"""The functions that give a ``StoredTable`` of a tracks table."""
+"""The functions that give the reference to a tracks table."""
 
 
 @dataclass(frozen=True, slots=True, order=True)
@@ -844,3 +844,22 @@ def test_no_group_lists_a_site_twice() -> None:
 
 def test_every_hit_is_listed_and_every_entry_is_a_hit() -> None:
     assert compare(sites_in_tree(), ALLOWED) == []
+
+
+def test_the_columns_of_a_reference_are_named_in_the_tracks_index_alone() -> None:
+    """A caller narrows a frame with ``rows_with_tables`` and never lists them."""
+    naming = {
+        path.relative_to(SOURCE_ROOT).as_posix()
+        for path in sorted(SOURCE_ROOT.rglob("*.py"))
+        if not is_third_party_source(path, SOURCE_ROOT)
+        and any(
+            (isinstance(node, ast.alias) and node.name == "ROW_TABLE_COLUMNS")
+            or (
+                isinstance(node, (ast.Name, ast.Attribute))
+                and name_of(node) == "ROW_TABLE_COLUMNS"
+            )
+            for node in ast.walk(source_tree(path))
+        )
+    }
+
+    assert naming == {"core/pipeline/tracks_index.py"}

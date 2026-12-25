@@ -17,6 +17,13 @@ No run id, recipe hash, op version, feature version, entry name or golden line m
   file, and an index without them reads as blank. A row of storage `source` records a
   conversion whose table is not stored: `mosaic reindex` and `mosaic reconcile` keep it,
   and `mosaic measure-tracks` leaves its cells. No command writes such a row yet.
+- New: a row of storage `source` counts as a table that exists, whether or not its raw
+  file is reachable, so the entries of a dataset, its coverage and summary, a manifest,
+  the run ids of features and the remainder of a conversion answer as for a stored
+  table.
+- Fixed: a raw tracks file that cannot be examined, on a share that is offline, no
+  longer fails the remainder of a `convert-tracks` step, nor a plan or a preview that
+  holds one.
 - Fixed: `Dataset.convert_one_track` leaves `source_md5` blank in `tracks/index.csv` for
   a raw row whose `md5` cell is NaN. It recorded `nan`.
 
@@ -211,13 +218,17 @@ line moves.
   `exists`, `is_file`, `footer`, `column_names` and `opened`. Its `path` is the file.
 - Added: `row_tables`, `row_table` and `located_row_table` in
   `mosaic.core.pipeline.tracks_index`, which give the reference of a tracks row, and
-  `ROW_TABLE_COLUMNS`, the columns that a row needs for it. `tracks_row_table` and
-  `located_tracks_table` do not change.
+  `ROW_TABLE_COLUMNS`, the columns that a row needs for it, with `rows_with_tables`,
+  which narrows a frame and keeps them. `tracks_row_table` does not change, and
+  `located_tracks_table` gives `None` for a row of storage `source`, which has no file.
+- Added: `conversion_is_done` and `storage_to_write` beside them.
 
 ### Breaking changes to the Python API
 
-Each of these takes or gives a `StoredTable` where it had a `Path`, and `table.path`
-gives the path.
+Each of these takes or gives a `TableReference` of
+`mosaic.core.pipeline.table_reference` where it had a `Path`: a `StoredTable`, or a
+`ConvertedOnRead` for a row of storage `source`. `table.path` gives the path, which
+names no file for the second.
 
 - Changed: the pairs of `mosaic.core.pipeline.FileSpecs`, and with them of
   `ManifestEntry.file_specs`, `prev_file_specs` and `next_file_specs`.

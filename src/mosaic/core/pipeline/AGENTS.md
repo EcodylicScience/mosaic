@@ -949,14 +949,19 @@ are in `graph/AGENTS.md`.
 - `row_in_scope` is the one filter of resolved rows to a run's entries, and
   `rows_in_scope` applies it to a frame. `None` covers every row, and an empty list
   covers none.
-- A tracks table is tested and read through its `StoredTable` (`stored_table.py`), which
-  `row_tables`, `row_table` or `located_row_table` makes from a row. A caller that
-  selects columns of the index first also selects `ROW_TABLE_COLUMNS`. A site asks the
-  reference whether the table exists and for its footer or column names, and opens a
-  file only at the path that `opened()` yields. The sites that still open or test the
-  file of a tracks table directly, such as the ops that digest its bytes, are listed with
-  their reasons in `tests/meta/test_tracks_reads_through_reference.py`, which fails on a
-  site it does not list.
+- A tracks table is tested and read through its `TableReference`
+  (`table_reference.py`), which `row_tables`, `row_table` or `located_row_table` makes
+  from a row: a `StoredTable` (`stored_table.py`), or a `ConvertedOnRead`
+  (`converted_table.py`) for a row of storage `source`, which exists whether or not its
+  raw file is reachable, answers its footer from the row and has no path for an outside
+  program. A caller that selects columns of the index first narrows the frame with
+  `rows_with_tables`. A site asks the reference whether the table exists and for its
+  footer or column names, and opens a file only at the path that `opened()` yields.
+  The remainder of a conversion step asks `conversion_is_done` whether an entry has
+  nothing left to do. The sites that still open or test the file of a tracks table
+  directly, such as the ops that digest its bytes, are listed with their reasons in
+  `tests/meta/test_tracks_reads_through_reference.py`, which fails on a site it does not
+  list.
 - The writer measures `n_keypoints`, `frame_min`/`frame_max`, `pair_frames` and
   `ids_per_frame` from the parquet (`frame_measures`, one read of the `frame` and `id`
   columns). The producer passes `media_frames`, `frames_read` and `known_tail_loss`, and

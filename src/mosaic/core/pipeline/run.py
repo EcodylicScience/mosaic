@@ -219,6 +219,8 @@ from .tag_reads import (
     feature_tag_read,
     tag_compositions,
 )
+from .converted_table import ConvertedOnRead
+from .stored_table import StoredTable
 from .tracks_identity import converted_format
 from .media_scale import (
     MEDIA_SCALE_UNRECORDED,
@@ -307,7 +309,7 @@ if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
 
     from .plan_reads import PlanReads
-    from .stored_table import StoredTable
+    from .table_reference import TableReference
 
 
 def build_output_path(group: str, sequence: str, run_root: Path) -> Path:
@@ -2975,6 +2977,19 @@ class _StreamPlan:
     preloaded: Mapping[str, MemberRows]
 
 
+def _footer_path(table: TableReference) -> Path | None:
+    """The file whose footer a memo holds for *table*, ``None`` for none.
+
+    The footer of a table that is converted when it is read comes from its row,
+    and a file at its path is not its table.
+    """
+    match table:
+        case StoredTable():
+            return table.path
+        case ConvertedOnRead():
+            return None
+
+
 @dataclass(frozen=True, slots=True)
 class EntryLoader:
     """Builds the loads of a run's entries, their neighbors and their series members.
@@ -3062,7 +3077,7 @@ class EntryLoader:
         footer cannot be read is left to the task's load, which fails with the
         error of the read.
         """
-        paths = [table.path for table, _ in entry.file_specs]
+        paths = [_footer_path(table) for table, _ in entry.file_specs]
         if overlap is not None and (
             entry.projection is not None or self.widens_individuals
         ):
@@ -3070,10 +3085,12 @@ class EntryLoader:
                 if neighbor is None:
                     continue
                 for table, _ in neighbor.file_specs:
+                    if (path := _footer_path(table)) is None:
+                        continue
                     with suppress(ParquetUnreadable):
                         _ = table.footer()
-                    paths.append(table.path)
-        return self.footers.records(paths)
+                    paths.append(path)
+        return self.footers.records(path for path in paths if path is not None)
 
     def entry_load(
         self, entry_key: str, series: SeriesLoad[NeighborLoad] | None = None
@@ -3099,10 +3116,25 @@ class EntryLoader:
         )
 
     def member_load(self, member: Entry) -> NeighborLoad:
-        """The load of *member* of a recording, read around an entry."""
+        """The load of *member* of a recording, read around an entry.
+
+        Raises:
+            TypeError: If a file of *member* is no table reference.
+        """
         files = self.resolved.series_files[member]
+        file_specs: FileSpecs = []
+        for table, spec in files.file_specs:
+            match table:
+                case StoredTable() | ConvertedOnRead():
+                    file_specs.append((table, spec))
+                case _:
+                    msg = (
+                        f"a file of member {member!r} is a {type(table).__name__} "
+                        "and no table reference"
+                    )
+                    raise TypeError(msg)
         return NeighborLoad(
-            file_specs=files.file_specs,
+            file_specs=tuple(file_specs),
             pair_filter=self.pair_filter(*member),
             entry_key=make_entry_key(*member),
             missing_inputs=files.missing_inputs,
@@ -5982,7 +6014,7 @@ class ValueSelection:
         *,
         filters: Iterable[Callable[[pd.DataFrame], pd.DataFrame]] = (),
         labels: Mapping[int, DependencyLookup] | None = None,
-        read_frame: Callable[[int, StoredTable], pd.DataFrame] | None = None,
+        read_frame: Callable[[int, TableReference], pd.DataFrame] | None = None,
     ) -> pd.DataFrame | None:
         """Join one entry and project the selected columns from their owning inputs.
 

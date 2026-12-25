@@ -53,6 +53,7 @@ from mosaic.core.pipeline.ops import IdentityDeferred, run_op
 from mosaic.core.pipeline.manifest import (
     build_manifest,
     refuse_mixed_track_schemas,
+    tracks_variants_for,
 )
 from mosaic.core.pipeline.run import load_values, run_feature
 from mosaic.core.pipeline.run_commands import camera_run_clause
@@ -101,6 +102,7 @@ from tests.helpers import (
     make_dataset,
     observed,
     run_speed,
+    set_tracks_cell,
     speed_recipe,
     wait_for,
     track_table,
@@ -1513,3 +1515,19 @@ def test_the_inventory_lists_a_derived_table_of_unknown_camera(
 
     assert found.variants == tuple(sorted((blank, derived)))
     assert found.resolved is both_cameras
+
+
+def test_a_source_row_of_unknown_camera_is_left_out_as_a_stored_one(
+    tmp_path: Path,
+) -> None:
+    ds = _dataset(tmp_path)
+    _ = _blank_and_left(ds)
+    rows, unread = unpinned_read(ds, tracks_rows(ds))
+    variants = tracks_variants_for(ds)
+
+    set_tracks_cell(ds, "storage", "source")
+    switched, switched_unread = unpinned_read(ds, tracks_rows(ds))
+
+    assert switched_unread == unread
+    assert list(switched["run_id"]) == list(rows["run_id"])
+    assert tracks_variants_for(ds) == variants
