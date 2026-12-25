@@ -16,7 +16,6 @@ from pathlib import Path
 
 import pytest
 
-import mosaic
 from mosaic.core.pipeline import atomic_temps
 from mosaic.core.pipeline._utils import atomic_write
 from mosaic.core.pipeline.atomic_temps import (
@@ -33,6 +32,7 @@ from mosaic.core.pipeline.markers import is_atomic_temp
 from mosaic.core.pipeline.parallelism import ParallelMode
 from mosaic.runlog import now_iso
 from tests.helpers import (
+    child_environment,
     CHILD_TIMEOUT_SECONDS,
     LONG_AGO,
     calms21_dataset,
@@ -59,14 +59,6 @@ atomic_write(Path(sys.argv[1]) / "g__s1.parquet", fill)
 """
 _KILLED = _WRITES_THEN.format(action="os.kill(os.getpid(), signal.SIGKILL)")
 _HELD = _WRITES_THEN.format(action='print("writing", flush=True); sys.stdin.readline()')
-
-
-def _environment() -> dict[str, str]:
-    """This process's environment, importing this process's ``mosaic``."""
-    source = str(Path(mosaic.__file__).parent.parent)
-    inherited = os.environ.get("PYTHONPATH")
-    path = source if not inherited else os.pathsep.join([source, inherited])
-    return {**os.environ, "PYTHONPATH": path}
 
 
 def _temps(directory: Path) -> list[Path]:
@@ -183,7 +175,7 @@ def test_the_next_run_removes_the_temporary_file_of_a_killed_worker_and_keeps_a_
     killed_root.mkdir()
     killed = subprocess.run(
         [sys.executable, "-c", _KILLED, str(killed_root)],
-        env=_environment(),
+        env=child_environment({}),
         check=False,
         timeout=CHILD_TIMEOUT_SECONDS,
     )
@@ -192,7 +184,7 @@ def test_the_next_run_removes_the_temporary_file_of_a_killed_worker_and_keeps_a_
     # The concurrent writer shares the run root with the orphan.
     with subprocess.Popen(
         [sys.executable, "-c", _HELD, str(killed_root)],
-        env=_environment(),
+        env=child_environment({}),
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         text=True,

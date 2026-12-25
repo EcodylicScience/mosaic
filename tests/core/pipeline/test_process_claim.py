@@ -32,7 +32,6 @@ from typing import Final
 import pytest
 from typer.testing import CliRunner
 
-import mosaic
 import mosaic.cli.run as cli_run
 import mosaic.core.pipeline.job as job_module
 from mosaic.cli import app
@@ -63,6 +62,7 @@ from mosaic.runlog import (
     run_log_path,
 )
 from tests.helpers import (
+    child_environment,
     CHILD_TIMEOUT_SECONDS,
     FitControl,
     FittingFeature,
@@ -124,13 +124,6 @@ def _job(ds: Dataset, *, track: bool = True) -> AbstractContextManager[JobContex
     return job_context(ds, kind="feature", target="t", execution_id=ID, track=track)
 
 
-def _child_environment() -> dict[str, str]:
-    source = str(Path(mosaic.__file__).parent.parent)
-    inherited = os.environ.get("PYTHONPATH")
-    path = source if not inherited else os.pathsep.join([source, inherited])
-    return {**os.environ, "PYTHONPATH": path}
-
-
 _PROGRAM: Final = """
 import sys
 import time
@@ -169,7 +162,7 @@ class _Process:
                 str(self.outcome),
                 str(self.go),
             ],
-            env=_child_environment(),
+            env=child_environment({}),
         )
 
     def result(self) -> str:

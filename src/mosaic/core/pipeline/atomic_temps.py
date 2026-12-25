@@ -19,6 +19,12 @@ directory (:meth:`~mosaic.core.pipeline.visibility.OsView.change_directory`). It
 writer is unknown, so the file goes only once it is older than
 :data:`UNNAMED_TEMP_MIN_AGE_SECONDS`.
 
+The process tag also names the scratch directories of converted tables
+(:mod:`~mosaic.core.pipeline.track_scratch`). One of those lives for a whole read,
+in which the wall clock can step, so its sweep asks
+:func:`process_is_dead_without_clocks`. The sweep of temporary files also compares
+when a file was written with when its process started.
+
 The prefix and the suffix are those of :func:`~mosaic.core.pipeline.markers.is_atomic_temp`,
 so every filter that skips a temporary file skips these.
 
@@ -34,7 +40,7 @@ import os
 import re
 import socket
 import time
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -48,6 +54,7 @@ from .markers import (
     current_boot_id,
     current_pid_namespace,
     is_atomic_temp,
+    process_running,
     process_running_since,
 )
 from .process_liveness import attempt_is_over
@@ -60,6 +67,8 @@ __all__ = [
     "atomic_temp_prefix",
     "current_attempt",
     "parse_atomic_temp",
+    "parse_process_writer",
+    "process_is_dead_without_clocks",
     "process_writer",
     "sweep_atomic_temps",
     "writing_attempt",
@@ -72,6 +81,9 @@ No write of a run takes a day, so a file this old is no write's. The age is read
 the file's last modification, which a write in flight keeps moving.
 """
 
+_PROCESS_KIND: Final = "p~"
+"""The start of the tag of a writer that is a process (:func:`process_writer`)."""
+
 _STEM_LIMIT: Final = 64
 """How many characters of the target's stem a temporary name keeps, so that the name fits."""
 
@@ -79,7 +91,7 @@ _ATTEMPT_ID = re.compile(r"[A-Za-z0-9_.-]+")
 """The execution ids a temporary name can carry. Another is named by its process."""
 
 _NAME = re.compile(
-    rf"^{re.escape(ATOMIC_TEMP_PREFIX)}(?P<stem>.*)-(?P<kind>[ap])~(?P<writer>[^~]+)"
+    rf"^{re.escape(ATOMIC_TEMP_PREFIX)}(?P<stem>.*)-(?P<tag>(?P<kind>[ap])~(?P<writer>[^~]+))"
     rf"-[a-z0-9_]{{8}}{re.escape(ATOMIC_TEMP_SUFFIX)}$"
 )
 """A temporary name that names its writer. The token is what ``mkstemp`` appends."""
@@ -161,7 +173,19 @@ def process_writer(pid: int | None = None) -> str:
             are those of this host and pid namespace.
     """
     boot = current_boot_id().replace(":", "_")
-    return f"p~{os.getpid() if pid is None else pid}.{boot}.{_locality()}"
+    return f"{_PROCESS_KIND}{os.getpid() if pid is None else pid}.{boot}.{_locality()}"
+
+
+def parse_process_writer(tag: str) -> ProcessWriter | None:
+    """The process that *tag* of :func:`process_writer` names, ``None`` when it names none."""
+    if not tag.startswith(_PROCESS_KIND):
+        return None
+    named = tag.removeprefix(_PROCESS_KIND)
+    pid, boot, locality = (named.split(".", 2) + ["", ""])[:3]
+    try:
+        return ProcessWriter(int(pid), boot.replace("_", ":"), locality)
+    except ValueError:
+        return None
 
 
 def atomic_temp_prefix(stem: str) -> str:
@@ -185,25 +209,48 @@ def parse_atomic_temp(name: str) -> AttemptWriter | ProcessWriter | None:
         return None
     if matched["kind"] == "a":
         return AttemptWriter(matched["writer"])
-    pid, boot, locality = (matched["writer"].split(".", 2) + ["", ""])[:3]
-    try:
-        return ProcessWriter(int(pid), boot.replace("_", ":"), locality)
-    except ValueError:
-        return None
+    return parse_process_writer(matched["tag"])
 
 
-def _process_is_dead(writer: ProcessWriter, modified: float) -> bool:
-    """Whether the process of *writer* is known to be gone.
+def _is_dead_here(
+    writer: ProcessWriter, boot: str, running: Callable[[int], bool]
+) -> bool:
+    """Whether the process of *writer* is gone, judged in this pid namespace.
 
-    A pid on another host or in another namespace says nothing here. A process that
-    began after the file was last written reuses the pid of one that is gone.
+    A pid on another host or in another namespace says nothing here. Else the
+    process is gone when its boot differs from *boot*, where an empty *boot* proves
+    nothing, or when *running* says that its pid is not its own any more.
     """
     if writer.locality != _locality():
         return False
-    if boots_differ(writer.boot, current_boot_id()):
-        return True
-    since = datetime.datetime.fromtimestamp(modified, datetime.UTC).isoformat()
-    return not process_running_since(writer.pid, since)
+    return boots_differ(writer.boot, boot) or not running(writer.pid)
+
+
+def process_is_dead_without_clocks(writer: ProcessWriter) -> bool:
+    """Whether the process of *writer* is gone, on evidence that no clock can move.
+
+    Only two boot ids of the Linux kernel prove a reboot, because a boot named by
+    its start time moves with the wall clock. Else the pid alone decides, so a
+    later process that reuses it counts as the writer until it ends. That is the
+    safe direction: what a dead process left stays longer, and what a running one
+    uses is never taken for left behind.
+    """
+    boot = current_boot_id() if writer.boot.startswith("linux:") else ""
+    return _is_dead_here(writer, boot, process_running)
+
+
+def _process_is_dead(writer: ProcessWriter, modified: float) -> bool:
+    """Whether the process of *writer*, which wrote a file at *modified*, is gone.
+
+    A process that began after the file was last written reuses the pid of one that
+    is gone.
+    """
+
+    def running(pid: int) -> bool:
+        since = datetime.datetime.fromtimestamp(modified, datetime.UTC).isoformat()
+        return process_running_since(pid, since)
+
+    return _is_dead_here(writer, current_boot_id(), running)
 
 
 def sweep_atomic_temps(

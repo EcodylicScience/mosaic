@@ -1733,6 +1733,13 @@ are in `graph/AGENTS.md`.
   `process_liveness.attempt_is_over`. A file of a writer that runs or is not known to be
   gone stays, and one of no named writer goes after a day
   (`tests/core/pipeline/test_atomic_temp_sweep.py`).
+  A converted table that the dataset does not keep lies in a scratch directory of
+  `TMPDIR`, used as given, or else of `tempfile.gettempdir()` (`track_scratch.py`),
+  named by the same process tag. The first use in a process removes the directories of
+  processes that `process_is_dead_without_clocks` knows to be gone. It compares no
+  start time and no boot named by a start time, because a directory lives for a whole
+  read and the wall clock can step in it
+  (`tests/core/pipeline/test_track_scratch.py`).
 - For an entry whose task loads it, the parent checks for a cancel, waits for a free
   worker (`EntryPool.wait_for_worker`), runs the gate (`admission_margin` above 0) and
   then the floor when there are several workers, enters the entry in flight and

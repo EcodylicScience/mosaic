@@ -131,7 +131,7 @@ def run_child(
         raise AssertionError(message) from expired
 
 
-def _child_environment(extra_env: Mapping[str, str]) -> dict[str, str]:
+def child_environment(extra_env: Mapping[str, str]) -> dict[str, str]:
     """This process's environment and *extra_env*, importing this process's ``mosaic``.
 
     The directory that holds the imported ``mosaic`` goes first on ``PYTHONPATH``,
@@ -168,7 +168,7 @@ def run_child_to_files(
     with errors.open("wb") as stream:
         child = subprocess.Popen(
             list(argv),
-            env=_child_environment({}),
+            env=child_environment({}),
             cwd=REPO_ROOT,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
@@ -445,7 +445,7 @@ def signal_group_when(
     with errors.open("w") as stream:
         child = subprocess.Popen(
             list(argv),
-            env=_child_environment(extra_env),
+            env=child_environment(extra_env),
             cwd=REPO_ROOT,
             stderr=stream,
             start_new_session=True,
