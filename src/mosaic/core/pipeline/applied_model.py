@@ -9,6 +9,9 @@ definition's ``model`` is not a reference of this kind, and
 
 A run that holds a file matching the reference's pattern is never refused: it has
 a model to load. A run that no dataset holds is left to the run itself.
+A plan or a pipeline that names the run of a fit it is still to run does not
+check that reference. The run holds no model until the fit has run, and a
+refusal would stop the fit that writes it.
 
 A reference without a run id is checked before it is pinned, since fit and apply
 runs share one storage and the latest run is then often an apply. Which run is
@@ -17,7 +20,7 @@ pinned does not change.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, cast
 
@@ -82,13 +85,16 @@ def model_folder_text(folder: object) -> str:
     return f"Pass the same {MODEL_FOLDER_FIELD}: {str(folder)!r}"
 
 
-def refuse_applied_model(ds: Dataset, feature: Feature) -> None:
+def refuse_applied_model(
+    ds: Dataset, feature: Feature, *, unchecked: Collection[str] = ()
+) -> None:
     """Refuse a model reference of *feature* that leads to a run holding no model.
 
     Args:
         ds: The dataset reading, whose ``features`` lookup order decides.
         feature: The feature about to be resolved, with its references as the
             caller wrote them.
+        unchecked: The params fields whose reference is not checked.
 
     Raises:
         DefinitionModelRefused: The run named applied a model itself
@@ -98,12 +104,14 @@ def refuse_applied_model(ds: Dataset, feature: Feature) -> None:
             reference names no run and the run it would read is one of these
             (``unpinned``), with the fits of the storage as its candidates.
     """
-    unusable = find_unusable_model(ds, feature)
+    unusable = find_unusable_model(ds, feature, unchecked=unchecked)
     if unusable is not None:
         raise unusable.refusal
 
 
-def find_unusable_model(ds: Dataset, feature: Feature) -> UnusableModel | None:
+def find_unusable_model(
+    ds: Dataset, feature: Feature, *, unchecked: Collection[str] = ()
+) -> UnusableModel | None:
     """The first model reference of *feature* that leads to a run holding no model.
 
     Reads only, and returns without a read for a feature that references no
@@ -112,11 +120,14 @@ def find_unusable_model(ds: Dataset, feature: Feature) -> UnusableModel | None:
     Args:
         ds: The dataset reading, whose ``features`` lookup order decides.
         feature: The feature about to be resolved.
+        unchecked: The params fields whose reference is not checked.
 
     Returns:
         The field and its refusal, or ``None``.
     """
     for reference in _own_references(feature):
+        if reference.field in unchecked:
+            continue
         refusal = (
             _unpinned_refusal(ds, feature, reference)
             if reference.run_id is None

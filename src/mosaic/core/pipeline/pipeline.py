@@ -127,6 +127,18 @@ def _input_items(
     return ("tracks",)
 
 
+def _fields_naming(feature: Feature, runs: Iterable[Result]) -> list[str]:
+    """The params fields of *feature* that name one of *runs*."""
+    named = {(run.feature, run.run_id) for run in runs}
+    params = feature.params
+    return [
+        field_name
+        for field_name in type(params).model_fields
+        if isinstance(value := getattr(params, field_name), Result)
+        and (value.feature, value.run_id) in named
+    ]
+
+
 def _newest_mtime(run_root: "Path") -> str | None:
     """Return the newest parquet mtime in a run directory as a short timestamp."""
     from datetime import datetime, timezone
@@ -460,7 +472,13 @@ class Pipeline:
                 # The entries handed over are this step's `target`, the sequences
                 # the run will see. A manifest gives an uncomputed upstream an empty
                 # scope. That suits reading and misleads predicting.
-                _ = resolve_references(dataset, feature)
+                # A model that names the run of an earlier step is that step's to
+                # write, so it is not checked before the pipeline has run it.
+                _ = resolve_references(
+                    dataset,
+                    feature,
+                    unchecked_models=_fields_naming(feature, mock_results.values()),
+                )
                 expected_run_id, _ = resolve_feature_identity(
                     dataset,
                     feature,

@@ -1725,6 +1725,7 @@ def plan_pipeline(
                 labels_run_ids=labels_run_ids,
                 ambiguous_labels=findings.ambiguous_labels,
                 pinned_inv=pinned_inv if step.id in pins else None,
+                pinned_ids=pins,
                 pair_read=pair_reads.get(step.id),
                 tags=tags,
                 scorings=scorings,
@@ -3003,6 +3004,7 @@ def _plan_step(
     emptied: bool = False,
     unread: bool = False,
     unsettled: UnsettledVariant | None = None,
+    pinned_ids: Collection[str] = (),
     cameras_named: Mapping[Entry, frozenset[str]],
 ) -> PlannedStep:
     """Resolve one step against everything the walk has already established.
@@ -3042,6 +3044,7 @@ def _plan_step(
     step reads it.
     *cameras_named* are the cameras that the scope names of each entry
     (:func:`_op_scope`).
+    *pinned_ids* are the steps the request pins, this one or another.
     """
     pairs: Literal["once"] | None = "once" if pair_read == "once" else None
     declared = catalog[step.feature if isinstance(step, FeatureStepSpec) else step.kind]
@@ -3137,6 +3140,7 @@ def _plan_step(
             tracks_run_id=tracks_run_id,
             labels_run_ids=labels_run_ids or {},
             pinned=pinned_inv is not None,
+            unchecked_models=_models_to_fit(step, bind=bind, pins=pinned_ids),
             unread=unread,
             pairs=pairs,
             tags=tags,
@@ -4353,6 +4357,22 @@ def _data_parents(step: Step) -> tuple[str, ...]:
     return tuple(found)
 
 
+def _models_to_fit(
+    step: FeatureStepSpec, *, bind: Collection[str], pins: Collection[str]
+) -> frozenset[str]:
+    """The params fields of *step* that name a step neither bound nor pinned.
+
+    Such a reference names the run of a fit that the request has yet to run, or
+    has run already, so whether that run holds a model is not asked of the plan.
+    Validation refuses a step that applies.
+    """
+    return frozenset(
+        field
+        for field, reference in params_step_refs(step.params).items()
+        if reference.step not in bind and reference.step not in pins
+    )
+
+
 def _resolve_feature_step(
     ds: Dataset,
     recipe: Recipe,
@@ -4364,6 +4384,7 @@ def _resolve_feature_step(
     tracks_run_id: str | None = None,
     labels_run_ids: Mapping[str, str],
     pinned: bool = False,
+    unchecked_models: Collection[str] = (),
     unread: bool = False,
     pairs: Literal["once"] | None = None,
     tags: _TagSource,
@@ -4378,6 +4399,8 @@ def _resolve_feature_step(
     reference reads. An entry of two variants raises no problem of a *pinned* step,
     which takes its identity from its pin, or of an *unread* one, which does not run.
     It leaves both unnamed here.
+    *unchecked_models* are the params fields that name the fit of a step this
+    request runs (:func:`_models_to_fit`).
     *labels_run_ids* names the variant of a label kind that the step reads when
     no labels reference gives it one. A step reading two kinds beside such a
     name is a problem at ``labels``, since one run reads one labels variant. An
@@ -4411,9 +4434,9 @@ def _resolve_feature_step(
     # hashed it as None would predict one identifier and execute another.
     # A run refuses a model reference that leads to no model before pinning it,
     # and the pinning below would refuse it here.
-    unusable = find_unusable_model(ds, feature)
+    unusable = find_unusable_model(ds, feature, unchecked=unchecked_models)
     if unusable is None:
-        _ = resolve_references(ds, feature)
+        _ = resolve_references(ds, feature, unchecked_models=unchecked_models)
     scope_dependent = bool(getattr(feature, "scope_dependent", False))
     # Read off the instance as ``scope_dependent`` is: several features narrow
     # both in ``__init__``, as a model they are given is applied and not fitted.

@@ -432,7 +432,11 @@ def step_entry_sizes(
         return _unmeasured(f"step {planned.step_id!r} reads no inputs")
     if not target:
         return _unmeasured(f"step {planned.step_id!r} covers no entries yet")
-    _ = resolve_references(ds, feature)
+    # The inputs alone are read here, so no model is asked for. The fit that a
+    # params reference names need not have run.
+    _ = resolve_references(
+        ds, feature, unchecked_models=type(feature.params).model_fields
+    )
     try:
         manifest, resolved = build_manifest(
             ds,

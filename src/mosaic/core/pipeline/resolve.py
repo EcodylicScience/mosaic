@@ -66,6 +66,7 @@ reference is found below the top level.
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, TypeGuard
 
@@ -99,7 +100,9 @@ class Resolution:
     run_id: str | None
 
 
-def resolve_references(ds: Dataset, feature: Feature) -> tuple[Resolution, ...]:
+def resolve_references(
+    ds: Dataset, feature: Feature, *, unchecked_models: Collection[str] = ()
+) -> tuple[Resolution, ...]:
     """Pin every unpinned reference on *feature*, and report what was pinned.
 
     Mutates ``run_id`` on each ``Result``-shaped reference reachable from
@@ -124,6 +127,9 @@ def resolve_references(ds: Dataset, feature: Feature) -> tuple[Resolution, ...]:
     Args:
         ds: Dataset whose feature indexes name the available runs.
         feature: The feature about to be run. Modified in place.
+        unchecked_models: The params fields whose model reference is not checked
+            for a model, because it names a fit that is still to run or because
+            the caller loads no model. A run of the step checks every field.
 
     Returns:
         One :class:`Resolution` per reference examined, in the order examined:
@@ -142,7 +148,7 @@ def resolve_references(ds: Dataset, feature: Feature) -> tuple[Resolution, ...]:
             unreachable.
     """
     refuse_unpinned_model(ds, feature)
-    refuse_applied_model(ds, feature)
+    refuse_applied_model(ds, feature, unchecked=unchecked_models)
     resolutions: list[Resolution] = []
 
     for position, item in enumerate(feature.inputs.root):

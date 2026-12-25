@@ -16,9 +16,17 @@ from mosaic.core.pipeline.definitions.store import (
     DefinitionModelMissing,
     DefinitionModelRefused,
 )
-from mosaic.core.pipeline.graph import Recipe, check_recipe, plan_pipeline
+from mosaic.core.pipeline.graph import (
+    Recipe,
+    check_recipe,
+    plan_pipeline,
+    run_pipeline,
+    submit_request,
+)
+from mosaic.core.pipeline.graph.input_size import step_input_size
 from mosaic.core.pipeline.graph.resolve import build_feature
 from mosaic.core.pipeline.index import feature_run_root
+from mosaic.core.pipeline.pipeline import FeatureStep, Pipeline
 from mosaic.core.pipeline.resolve import resolve_references
 from mosaic.core.pipeline.run import run_feature
 from mosaic.core.pipeline.types import ArtifactSpec, ParquetArtifact, Result
@@ -492,3 +500,73 @@ def test_a_plan_reports_an_apply_named_as_a_model(ds: Dataset, reference: str) -
     assert [p.where for p in problems] == ["params.model"]
     assert str(fit.run_id) in problems[0].message
     assert plan.step("applied").run_id is None
+
+
+# --- A fit that the same plan or pipeline is still to run ---
+
+
+def _fit_then_apply() -> Recipe:
+    return _recipe(("fit", {}), ("applied", {"model": {"step": "fit"}}))
+
+
+def _leave_an_empty_fit_root(ds: Dataset) -> tuple[str, str]:
+    """Make the fit's run root and write nothing in it, as a died attempt does.
+
+    Returns the storage and the run id that the fit of ``_fit_then_apply`` writes.
+    """
+    fit = plan_pipeline(ds, _fit_then_apply()).step("fit")
+    assert fit.run_id is not None
+    feature_run_root(ds, fit.storage_name, fit.run_id).mkdir(parents=True)
+    return fit.storage_name, fit.run_id
+
+
+def test_a_fit_step_left_without_a_model_is_run_again(ds: Dataset) -> None:
+    storage, run_id = _leave_an_empty_fit_root(ds)
+
+    assert not plan_pipeline(ds, _fit_then_apply(), refuse=False).problems
+    _ = run_pipeline(ds, _fit_then_apply())
+
+    assert (feature_run_root(ds, storage, run_id) / "params.json").exists()
+    assert plan_pipeline(ds, _fit_then_apply()).step("applied").is_complete
+
+
+def test_an_apply_step_is_sized_before_its_fit_has_run(ds: Dataset) -> None:
+    _ = _leave_an_empty_fit_root(ds)
+    request = submit_request(ds, _fit_then_apply()).request
+
+    report = step_input_size(ds, request, "applied")
+
+    assert report.inputs_ready
+    assert report.entries == 2
+
+
+def test_a_pinned_fit_step_that_applied_a_model_is_refused(ds: Dataset) -> None:
+    fit = _pca(ds, None)
+    applied = _pca(ds, model_reference(fit))
+
+    plan = plan_pipeline(
+        ds, _fit_then_apply(), pins={"fit": str(applied.run_id)}, refuse=False
+    )
+
+    assert any(
+        p.step == "applied"
+        and p.where == "params.model"
+        and str(fit.run_id) in p.message
+        for p in plan.problems
+    )
+
+
+def test_a_pipeline_runs_a_fit_it_names_that_was_left_without_a_model(
+    ds: Dataset,
+) -> None:
+    storage, run_id = _leave_an_empty_fit_root(ds)
+    pipeline = Pipeline()
+    cls = FEATURES["PairPoseDistancePCA"]
+    _ = pipeline.add(FeatureStep("fit", cls, {"n_components": 2}))
+    model = {"feature": storage, "run_id": run_id}
+    _ = pipeline.add(FeatureStep("applied", cls, {"n_components": 2, "model": model}))
+
+    results = pipeline.run(ds)
+
+    assert results["fit"].run_id == run_id
+    assert (feature_run_root(ds, storage, run_id) / "params.json").exists()

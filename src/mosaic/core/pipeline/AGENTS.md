@@ -83,7 +83,8 @@ are in `graph/AGENTS.md`.
   exception: an unpinned one is refused, naming the candidate fits
   (`definitions/fit_run.py`), since an apply reads one fit. A built-in's unpinned model
   reference is pinned by the rule, and is refused first when the run the rule would
-  give applied a model and holds none (`applied_model.py`).
+  give applied a model and holds none (`applied_model.py`). A plan and a `Pipeline` do
+  not check a reference that names the run of a fit they are still to run.
 - **A lock the filesystem refuses raises `IndexLockUnsupported`**
   (`core/pipeline/index_lock.py`) and is not degraded to an unlocked write
   (`tests/core/pipeline/test_index_lock_capability.py`). The lock is a POSIX record lock
