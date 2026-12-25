@@ -28,6 +28,7 @@ from mosaic.core.pipeline.loading import UNMATCHED_SAMPLE
 from mosaic.core.pipeline.ops import IdentityDeferred
 from mosaic.core.pipeline.tracks_index import (
     read_first_frame,
+    refuse_source_rows,
     rows_in_scope,
     select_variant_rows,
     tracks_rows,
@@ -139,6 +140,9 @@ def chained_source_rows(
     The entries that an unpinned read leaves out are returned beside them, and
     the caller reports them.
 
+    A row of storage ``source`` among them is refused with
+    :class:`~mosaic.core.pipeline.converted_table.SourceTableRefused`.
+
     Rows that *producer* wrote are excluded before the variant is resolved,
     unless the caller names a variant. A chained op does not read its own
     output: once a run has written its variant, an unpinned re-run would see
@@ -165,6 +169,9 @@ def chained_source_rows(
     resolved = select_variant_rows(index, source_tracks_run_id)
     if not resolved.empty:
         resolved = rows_in_scope(resolved, entries)
+        # A chained op reads and digests the stored file. It refuses here, before
+        # it names its run, writes or digests.
+        refuse_source_rows(ds, (row for _, row in resolved.iterrows()), producer)
     return ChainedSources(resolved, left_out)
 
 

@@ -61,6 +61,7 @@ __all__ = [
     "variant_params_record",
     "tracks_run_id",
     "tracks_variant_media",
+    "tracks_variant_record",
     "tracks_variant_root",
     "write_tracks_variant",
 ]
@@ -371,9 +372,12 @@ def read_tracks_variant(tracks_root: Path, run_id: str) -> VariantSidecar | None
 
     ``None`` when the record is absent or unreadable.
     """
-    return read_variant_sidecar(
-        tracks_variant_root(tracks_root, run_id) / "params.json"
-    )
+    return read_variant_sidecar(tracks_variant_record(tracks_root, run_id))
+
+
+def tracks_variant_record(tracks_root: Path, run_id: str) -> Path:
+    """The ``params.json`` of tracks variant *run_id*."""
+    return tracks_variant_root(tracks_root, run_id) / "params.json"
 
 
 def recorded_op_params(sidecar: VariantSidecar) -> Mapping[str, object]:

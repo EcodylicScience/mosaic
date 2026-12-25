@@ -46,6 +46,7 @@ from mosaic.core.pipeline.track_space import require_pixel_positions
 from mosaic.core.pipeline.tracks_index import (
     TracksCameras,
     recorded_schema,
+    refuse_source_rows,
     tracks_rows,
 )
 from mosaic.tracking.frame_extraction import get_frame_manifests
@@ -1188,6 +1189,8 @@ def tracks_to_yolo_pose(
 
     Raises:
         ValueError: If a matched table's schema is not in image pixels.
+        SourceTableRefused: If a matched row records a conversion whose table is
+            not stored. No video is read then.
         RuntimeError: If no video can be matched to a tracks row.
     """
     output_dir = Path(output_dir)
@@ -1292,6 +1295,7 @@ def tracks_to_yolo_pose(
 
     pairs: list[tuple[dict[str, object], Path]] = []
     videos: list[tuple[str, str]] = []
+    chosen: list[dict[str, str]] = []
     for video in found:
         entry = _row_entry(video.rows[0])
         row_datasets = {row["link_id"] for row in video.rows}
@@ -1316,7 +1320,12 @@ def tracks_to_yolo_pose(
             schema=recorded_schema(row),
         )
         pairs.append((video.manifest, ds.resolve_path(row["abs_path"])))
+        chosen.append(row)
         videos.append((video.stem, video.camera))
+
+    # Every table is read below, so one without a stored file refuses the call
+    # before a video is read.
+    refuse_source_rows(ds, chosen, "tracks_to_yolo_pose")
 
     print(f"[tracks_to_yolo_pose] Matched: {len(pairs)} video-track pairs")
     if unmatched:

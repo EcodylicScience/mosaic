@@ -11,6 +11,10 @@ measured: the raw file or a companion, the converter or its version, or the valu
 of the table.
 
 The reference is frozen and holds values alone, so it pickles to a worker process.
+:class:`SourceTableRefused` is the refusal of a reader that needs the stored file
+and cannot convert. It and a linked row share one remedy,
+:func:`stored_table_remedy`.
+
 This module imports no pandas and no converter at module scope.
 """
 
@@ -21,17 +25,18 @@ import json
 import shlex
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, override
+from typing import TYPE_CHECKING, ClassVar, Final, override
 
 from mosaic.core.entry import Entry, entry_token
 
+from .error_kind import ClassifiedError, ErrorKind
 from .file_digest import md5_digest
 from .parquet_reader import ParquetFooter
 from .source_cells import SourceCompanion, read_table_columns
 from .track_scratch import ScratchUnavailable, scratch_table, scratch_unavailable
 
 if TYPE_CHECKING:
-    from collections.abc import Generator, Mapping
+    from collections.abc import Collection, Generator, Mapping, Sequence
     from pathlib import Path
 
     import pandas as pd
@@ -50,10 +55,17 @@ __all__ = [
     "ConvertedOnRead",
     "RecordRefused",
     "SourceReadFailed",
+    "SourceRow",
+    "SourceTableRefused",
     "read_hints",
     "recorded_params",
+    "source_refusal",
     "source_state",
+    "stored_table_remedy",
 ]
+
+_NAMED_ENTRIES: Final = 10
+"""The most entries that a refusal names one by one."""
 
 
 class SourceReadFailed(RuntimeError):
@@ -81,19 +93,199 @@ class SourceReadFailed(RuntimeError):
         return f"cannot read the tracks of entry {token!r}: {self.cause}. {self.remedy}"
 
 
+@dataclass(frozen=True, slots=True)
+class SourceRow:
+    """A ``source`` row that something cannot read, as a remedy has to name it.
+
+    Attributes:
+        entry: The entry of the row.
+        variant: The tracks variant of the row.
+        src_format: The converter of the raw file, ``""`` when the row names none.
+        manifest: The manifest of the dataset that reads the row.
+        params_json: Every param of the recorded conversion, ``""`` when the
+            record does not give them.
+        record: The ``params.json`` of the variant, ``None`` when the linked
+            dataset that holds it cannot be reached.
+        unresolved: Why no command repeats the conversion, ``""`` when one does.
+        recorded_version: The converter version that the variant records, when
+            that version is not the installed one.
+        installed_version: The installed version, ``""`` when the converter is
+            not installed.
+        link: The link id of a linked row, ``""`` for an own one.
+        link_manifest: The manifest of that linked dataset.
+    """
+
+    entry: Entry
+    variant: str
+    src_format: str
+    manifest: Path
+    params_json: str = ""
+    record: Path | None = None
+    unresolved: str = ""
+    link: str = ""
+    link_manifest: Path | None = None
+    recorded_version: str = ""
+    installed_version: str = ""
+
+
+def _store_command(
+    row: SourceRow, entries: Sequence[Entry] | None, manifest: Path
+) -> str:
+    """The command that stores the tables of *row*'s variant, in backquotes."""
+    params: dict[str, object] = json.loads(row.params_json)
+    return _convert_command(
+        entries, row.src_format, params, "--store", "table", manifest=manifest
+    )
+
+
+def _linked_from(row: SourceRow) -> str:
+    return f"the linked dataset {row.link!r}"
+
+
+def _unstated(row: SourceRow) -> str:
+    """What a remedy says where no complete command can be stated."""
+    if row.record is None:
+        return (
+            f"No complete command can be stated for variant {row.variant}, which "
+            f"{_linked_from(row)} holds and which cannot be reached. Reach it, or "
+            "convert the entries there with `--store table`."
+        )
+    manifest = row.link_manifest or row.manifest
+    held = f", which {_linked_from(row)} holds," if row.link else ""
+    if row.recorded_version:
+        return _unstated_version(row, manifest, held)
+    converter = f" of format {row.src_format}" if row.src_format else ""
+    return (
+        f"No complete command can be stated for variant {row.variant}{held} because "
+        f"{row.unresolved.rstrip('.')}. Its record is {row.record}. Convert the "
+        f"entries{converter} with `convert-tracks` on {manifest}, with `--store "
+        "table` and the params that the record holds."
+    )
+
+
+def _unstated_version(row: SourceRow, manifest: Path, held: str) -> str:
+    """What a remedy says where the recorded converter version is not installed."""
+    measured = (
+        f"Variant {row.variant}{held} was measured with version "
+        f"{row.recorded_version} of the converter {row.src_format!r}"
+    )
+    if row.installed_version:
+        missing = (
+            f"{measured}, and version {row.installed_version} is installed, which "
+            f"writes another variant. Install version {row.recorded_version}, which "
+            "stores this one:"
+        )
+    else:
+        missing = (
+            f"{measured}, and {row.unresolved.rstrip('.')}. Install or repair the "
+            f"package that declares it, at version {row.recorded_version}, and then"
+        )
+    return (
+        f"{missing} convert the entries with `convert-tracks` on {manifest}, with "
+        f"`--store table` and the params that {row.record} records."
+    )
+
+
+def _variant_remedy(row: SourceRow, entries: Sequence[Entry]) -> str:
+    """The remedy for the *entries* whose rows are otherwise alike *row*."""
+    if row.unresolved:
+        return _unstated(row)
+    scoped: Sequence[Entry] | None = entries
+    scoping = ""
+    if len(entries) > _NAMED_ENTRIES:
+        scoped = None
+        scoping = (
+            " Give one `--entries` for each entry needed. Without `--entries` the "
+            f"command converts every raw file of {row.src_format} and stores a "
+            "table for every `source` entry among them."
+        )
+    if row.link_manifest is None:
+        return (
+            f"To store the tables of variant {row.variant}, run "
+            f"{_store_command(row, scoped, row.manifest)}.{scoping}"
+        )
+    return (
+        f"To store the tables of variant {row.variant} in {_linked_from(row)}, "
+        f"run {_store_command(row, scoped, row.link_manifest)}. In a "
+        "dataset that holds the rows of the raw files (`adopt_raw_rows`, "
+        "`adopt_tracks_raw_rows`), "
+        f"{_store_command(row, scoped, row.manifest)} stores them here instead."
+        f"{scoping}"
+    )
+
+
+def stored_table_remedy(rows: Collection[SourceRow]) -> str:
+    """How to store the tables of the ``source`` *rows*.
+
+    Each variant, format and link has its own command, which names the manifest,
+    the entries, the format and the params that the conversion changed, and stores
+    the table. Above :data:`_NAMED_ENTRIES` entries a command leaves the entries to
+    be filled in. Where the recorded params cannot be resolved, the text names the
+    variant's ``params.json`` and states no command.
+    """
+    alike: dict[SourceRow, set[Entry]] = {}
+    for row in rows:
+        alike.setdefault(dataclasses.replace(row, entry=("", "")), set()).add(row.entry)
+    ordered = sorted(alike.items(), key=lambda item: (sorted(item[1]), item[0].variant))
+    return " ".join(_variant_remedy(row, sorted(entries)) for row, entries in ordered)
+
+
+def source_refusal(rows: Collection[SourceRow], reader: str) -> str:
+    """Why *reader* cannot take the ``source`` *rows*, and the remedy.
+
+    Args:
+        rows: The rows that record a conversion with no stored table.
+        reader: What needs the stored tables.
+    """
+    ordered = sorted({row.entry for row in rows})
+    named = ", ".join(repr(entry_token(*entry)) for entry in ordered[:_NAMED_ENTRIES])
+    if len(ordered) > _NAMED_ENTRIES:
+        named += f" and {len(ordered) - _NAMED_ENTRIES} more"
+    noun = "entry" if len(ordered) == 1 else "entries"
+    return (
+        f"{reader} needs the stored tracks table of {noun} {named}, and the tracks "
+        "index records a conversion whose table is not stored. "
+        f"{stored_table_remedy(rows)}"
+    )
+
+
+class SourceTableRefused(ClassifiedError, ValueError):
+    """A reader that cannot convert was handed rows that have no stored table.
+
+    It is deliberately no :class:`OSError`, which a caller can take for a table
+    that is not there yet.
+
+    Attributes:
+        entries: The entries refused, sorted.
+    """
+
+    error_kind: ClassVar[ErrorKind] = "conflict"
+
+    def __init__(self, rows: Collection[SourceRow], reader: str) -> None:
+        super().__init__(source_refusal(rows, reader))
+        self.entries: tuple[Entry, ...] = tuple(sorted({row.entry for row in rows}))
+
+
 class RecordRefused(ValueError):
     """Why the installed converter cannot repeat a recorded conversion.
 
     Attributes:
         cause: What refuses it.
         remedy: What to do about it, as one or more sentences.
+        recorded_version: The version that the variant records.
+        installed_version: The installed version, ``""`` when the converter is
+            not installed.
     """
 
-    def __init__(self, cause: str, remedy: str) -> None:
-        # Both are the arguments, so that the error pickles from a worker.
-        super().__init__(cause, remedy)
+    def __init__(
+        self, cause: str, remedy: str, recorded_version: str, installed_version: str
+    ) -> None:
+        # All are the arguments, so that the error pickles from a worker.
+        super().__init__(cause, remedy, recorded_version, installed_version)
         self.cause: str = cause
         self.remedy: str = remedy
+        self.recorded_version: str = recorded_version
+        self.installed_version: str = installed_version
 
     @override
     def __str__(self) -> str:
@@ -121,6 +313,8 @@ class ConversionPlan:
         problem: Why the entry cannot be read, when that is known already.
         remedy: What to do about *problem*, ``""`` for measuring the entry again
             once its cause is fixed.
+        record_unusable: Whether *problem* is the record of the variant, whose
+            params the command then cannot name.
     """
 
     src_format: str
@@ -134,6 +328,7 @@ class ConversionPlan:
     recorded_source: str = ""
     problem: str = ""
     remedy: str = ""
+    record_unusable: bool = False
 
 
 def read_hints(
@@ -210,17 +405,29 @@ def _changed_params(
 
 
 def _convert_command(
-    entry: Entry, src_format: str, params: Mapping[str, object], *flags: str
+    entries: Sequence[Entry] | None,
+    src_format: str,
+    params: Mapping[str, object],
+    *flags: str,
+    manifest: Path | None = None,
 ) -> str:
-    """The command that converts *entry* with *params*, in backquotes."""
-    group, sequence = entry
-    words = [
-        "mosaic convert-tracks --entries",
-        shlex.quote(f"{group}:{sequence}"),
-        "--source-format",
-        shlex.quote(src_format),
-    ]
-    if changed := _changed_params(src_format, params):
+    """The command that converts *entries* with *params*, in backquotes.
+
+    Every ``--entries`` token holds the ``:``, so a sequence of the empty group
+    that itself holds one is read back as it is. ``None`` for *entries* leaves a
+    placeholder that has to be filled in.
+    """
+    words = ["mosaic convert-tracks"]
+    if manifest is not None:
+        words += ["-m", shlex.quote(str(manifest))]
+    if entries is None:
+        words += ["--entries", "<group:sequence>"]
+    else:
+        for group, sequence in entries:
+            words += ["--entries", shlex.quote(f"{group}:{sequence}")]
+    words += ["--source-format", shlex.quote(src_format) if src_format else "<format>"]
+    # No params are recorded params that are unknown, so none is filled in.
+    if params and (changed := _changed_params(src_format, params)):
         words += ["--params", shlex.quote(json.dumps(changed, sort_keys=True))]
     return f"`{' '.join([*words, *flags])}`"
 
@@ -249,9 +456,9 @@ def _converter_of_version(
         converter = get_track_converter(src_format)
     except ValueError as error:
         cause = f"the converter {src_format!r} is not installed: {error}"
-        command = _convert_command(entry, src_format, params, "--overwrite")
+        command = _convert_command([entry], src_format, params, "--overwrite")
         remedy = f"Install the package that declares it. {_measure_again(command)}"
-        raise RecordRefused(cause.rstrip("."), remedy) from error
+        raise RecordRefused(cause.rstrip("."), remedy, recorded, "") from error
     installed = type(converter).version
     if installed != recorded:
         cause = (
@@ -260,10 +467,10 @@ def _converter_of_version(
             "survives a converter upgrade and a `source` row does not"
         )
         remedy = (
-            f"Run {_convert_command(entry, src_format, params)}, which writes a "
+            f"Run {_convert_command([entry], src_format, params)}, which writes a "
             f"variant of version {installed}, or install version {recorded}."
         )
-        raise RecordRefused(cause, remedy)
+        raise RecordRefused(cause, remedy, recorded, installed)
     return converter
 
 
@@ -443,7 +650,7 @@ class ConvertedOnRead:
             msg = "a reference that was not prepared names no command"
             raise RuntimeError(msg)
         return _convert_command(
-            self.entry, self.plan.src_format, self._recorded(), *flags
+            [self.entry], self.plan.src_format, self._recorded(), *flags
         )
 
     def _again(self) -> str:
@@ -453,14 +660,25 @@ class ConvertedOnRead:
         """The remedy of a problem whose plan states none."""
         if plan.params_json:
             return self._again()
-        return (
-            f"{self._again()} The command needs the params that the params.json of "
-            f"variant {self.variant} records."
+        if not plan.src_format:
+            return (
+                f"Convert the entry again with {self._command('--overwrite')}, "
+                "where `--source-format` names the format of its raw file."
+            )
+        needs = (
+            "The command needs the params that the params.json of variant "
+            f"{self.variant} records."
         )
+        if plan.record_unusable:
+            return (
+                "Repair the record of the variant, or run "
+                f"{self._command('--overwrite')} to measure the entry again. {needs}"
+            )
+        return f"{self._again()} {needs}"
 
-    def _after_a_scan(self) -> str:
+    def _after_a_scan(self, run: str = "Run") -> str:
         return (
-            "Run `mosaic scan --kind tracks` and then "
+            f"{run} `mosaic scan --kind tracks` and then "
             f"{self._command('--overwrite')} to measure it again."
         )
 
@@ -507,8 +725,8 @@ class ConvertedOnRead:
             raise
         except Exception as error:
             remedy = (
-                "Make the file readable again. If it moved or changed, run "
-                f"`mosaic scan --kind tracks` and then {self._command()}."
+                "Make the file readable again. If it moved or changed, "
+                f"{self._after_a_scan('run')}"
             )
             named = str(self.source)
             if plan.recorded_source not in ("", named):

@@ -123,8 +123,9 @@ class TracksPlacementRefused(ValueError):
     """The tracks a conversion of timed events places its labels on are not one variant.
 
     Raised for entries that resolve to different tracks variants without a
-    ``tracks_run_id``, and for an entry that has no tracks in the variant the
-    labels are placed on.
+    ``tracks_run_id``, for an entry that has no tracks in the variant the
+    labels are placed on, and for an entry whose row there records a conversion
+    whose table is not stored.
     """
 
 

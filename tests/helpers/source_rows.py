@@ -6,9 +6,13 @@ of what a ``source`` row does then needs no code that writes one.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Mapping
+import re
+import shlex
+from collections.abc import Collection, Hashable, Iterable, Mapping
 from pathlib import Path
+from typing import Final
 
+import pandas as pd
 import pytest
 
 from mosaic.core.dataset import Dataset
@@ -36,6 +40,19 @@ from mosaic.core.track_converter import (
 )
 
 
+def printed_commands(message: str) -> list[list[str]]:
+    """The words of each ``convert-tracks`` command that *message* quotes, in order."""
+    quoted: list[str] = re.findall(r"`([^`]*)`", message)
+    return [
+        shlex.split(text) for text in quoted if text.startswith("mosaic convert-tracks")
+    ]
+
+
+def option_values(command: list[str], name: str) -> list[str]:
+    """The word after each *name* among the words of *command*."""
+    return [command[at + 1] for at, word in enumerate(command) if word == name]
+
+
 def refuse_raw_files(ds: Dataset, monkeypatch: pytest.MonkeyPatch) -> None:
     """Refuse every resolution of a raw file that a row of *ds* names.
 
@@ -58,6 +75,84 @@ def refuse_raw_files(ds: Dataset, monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(Dataset, "resolve_paths", refused_paths)
     monkeypatch.setattr(Dataset, "resolve_path", refused_path)
+
+
+REFUSING_OPENERS: Final = (
+    ("core/dataset.py", "_EntryTracks.__call__", "read_parquet_table_columns"),
+    ("core/pipeline/upgrade_tracks.py", "upgrade_trex_tables", "exists"),
+    ("core/pipeline/upgrade_tracks.py", "upgrade_trex_tables", "read_parquet_table"),
+    ("core/track_library/window.py", "read_window_table", "read_parquet"),
+    (
+        "tracking/ops/assign_arenas.py",
+        "AssignArenasOp.run",
+        "value of read_parquet_table",
+    ),
+    (
+        "tracking/ops/assign_identities.py",
+        "AssignIdentitiesOp._write_entry",
+        "value of read_parquet_table",
+    ),
+    (
+        "tracking/ops/assign_identities.py",
+        "_reference_prototypes",
+        "read_parquet_table_columns",
+    ),
+    ("tracking/ops/resample.py", "resample_one_entry", "value of read_parquet_table"),
+    ("tracking/pose_training/prep.py", "tracks_to_yolo_pose", "exists"),
+    ("tracking/pose_training/prep.py", "tracks_to_yolo_pose", "read_parquet"),
+)
+"""The sites that open the file of a tracks table and refuse a ``source`` row.
+
+Each is ``(module, function, callee)``, as the check of tracks reads names a hit.
+That check lists them as one group, and the tests of the refusals run one case
+for each.
+"""
+
+
+def mark_as_source(ds: Dataset, entries: Collection[Entry]) -> None:
+    """Turn the rows of *entries* into ``source`` rows and remove their tables.
+
+    Unlike :func:`as_source_rows` it takes a row however it was written, and
+    records no companions and no converter params, so the rows cannot be read.
+    It serves a test of what refuses such a row before reading it.
+
+    Args:
+        ds: The dataset.
+        entries: The entries whose rows change, each in every variant.
+
+    Raises:
+        ValueError: If an entry of *entries* has no row.
+    """
+    rows = read_tracks_index(ds)
+    tables: list[Path] = []
+    changed: set[Entry] = set()
+    for position in range(len(rows)):
+        row = rows.iloc[position]
+        entry = (text_cell(row["group"]), text_cell(row["sequence"]))
+        if entry not in entries:
+            continue
+        table = ds.resolve_path(text_cell(row["abs_path"]))
+        label = rows.index[position]
+        _mark(rows, label, table)
+        tables.append(table)
+        changed.add(entry)
+    if set(entries) - changed:
+        raise ValueError(f"No row for {sorted(set(entries) - changed)}.")
+    _replace_index(ds, rows, tables)
+
+
+def _mark(rows: pd.DataFrame, label: Hashable, table: Path) -> None:
+    """Set the cells of a ``source`` row whose table has the columns of *table*."""
+    rows.loc[label, "storage"] = storage_cell("source")
+    rows.loc[label, "table_columns"] = table_columns_cell(read_footer(table).columns)
+    rows.loc[label, "output_digest"] = ""
+
+
+def _replace_index(ds: Dataset, rows: pd.DataFrame, tables: list[Path]) -> None:
+    """Write *rows* as the tracks index of *ds* and remove *tables*."""
+    rows.to_csv(tracks_index_path(ds), index=False)
+    for table in tables:
+        table.unlink()
 
 
 def as_source_rows(ds: Dataset, entries: Collection[Entry] | None = None) -> None:
@@ -107,20 +202,14 @@ def as_source_rows(ds: Dataset, entries: Collection[Entry] | None = None) -> Non
             )
         }
         label = rows.index[position]
-        rows.loc[label, "storage"] = storage_cell("source")
-        rows.loc[label, "table_columns"] = table_columns_cell(
-            read_footer(table).columns
-        )
+        _mark(rows, label, table)
         rows.loc[label, "source_companions"] = source_companions_cell(
             SourceCompanion(name=record.name, md5=record.md5)
             for record in companions_of(raw_row)
         )
         rows.loc[label, "converter_params"] = converter_params_cell(unhashed)
-        rows.loc[label, "output_digest"] = ""
         tables.append(table)
         changed.add(entry)
     if entries is not None and set(entries) - changed:
         raise ValueError(f"No converted row for {sorted(set(entries) - changed)}.")
-    rows.to_csv(tracks_index_path(ds), index=False)
-    for table in tables:
-        table.unlink()
+    _replace_index(ds, rows, tables)

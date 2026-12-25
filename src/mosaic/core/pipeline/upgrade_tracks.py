@@ -47,6 +47,7 @@ from mosaic.core.track_library.trex import (
     unscale_to_pixels,
 )
 
+from .converted_table import source_refusal
 from .tracks_identity import (
     convert_variant_payload,
     converter_op,
@@ -56,9 +57,11 @@ from .tracks_identity import (
 )
 from .tracks_index import (
     TracksCameras,
+    is_source_row,
     read_carries_tracklets,
     read_tracks_index,
     recorded_schema,
+    source_row,
     write_tracks_row,
 )
 from .writers import read_parquet_table, write_parquet_digested
@@ -140,10 +143,13 @@ def upgrade_trex_tables(ds: Dataset, *, apply: bool = False) -> UpgradeReport:
         One outcome per table considered.
     """
     converter = get_track_converter(_TREX_SOURCE_FORMAT)
-    target = _target_variant(ds, apply=apply)
+    index = read_tracks_index(ds)
+    # The variant is recorded with the first table written, so that an upgrade
+    # that writes no table records none.
+    recorded_variant = False
+    target = _target_variant(ds, apply=False)
     report = UpgradeReport(target_variant=target)
 
-    index = read_tracks_index(ds)
     cameras = TracksCameras(ds)
     for _, series in index.iterrows():
         row: dict[str, object] = {str(k): v for k, v in series.items()}
@@ -170,6 +176,9 @@ def upgrade_trex_tables(ds: Dataset, *, apply: bool = False) -> UpgradeReport:
             continue
         if family != "trex_v1":
             outcome("skipped", f"already {recorded!r}")
+            continue
+        if is_source_row(row):
+            outcome("refused", source_refusal([source_row(ds, row)], "upgrade-tracks"))
             continue
 
         path = ds.resolve_path(str(row.get("abs_path", "")))
@@ -223,6 +232,9 @@ def upgrade_trex_tables(ds: Dataset, *, apply: bool = False) -> UpgradeReport:
             outcome("refused", str(exc))
             continue
 
+        if not recorded_variant:
+            _ = _target_variant(ds, apply=True)
+            recorded_variant = True
         written_digest = write_parquet_digested(converted, out_path)
         write_tracks_row(
             ds,

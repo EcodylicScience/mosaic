@@ -72,6 +72,7 @@ from mosaic.core.pipeline.tracks_index import (
     read_known_tail_loss,
     read_media_frames,
     recorded_schema,
+    refuse_source_rows,
     rows_in_scope,
     select_variant_rows,
     tracks_index_path,
@@ -680,6 +681,7 @@ def _read_sources(
             reference names an entry that is absent.
         AssignIdentitiesConflict: An entry records no appearance table, or the
             tables differ in dimension.
+        SourceTableRefused: A row that the run reads has no stored table.
     """
     source = params.source_tracks_run_id
     variant_rows = select_variant_rows(tracks_rows(ds), source)
@@ -695,7 +697,6 @@ def _read_sources(
         (text_cell(row.get("group")), text_cell(row.get("sequence"))): row
         for _, row in variant_rows.iterrows()
     }
-    scoped = [_source_entry(ds, row, source) for _, row in rows.iterrows()]
     referenced = sorted({ref.entry.entry for ref in params.references})
     absent = [entry for entry in referenced if entry not in by_entry]
     if absent:
@@ -704,6 +705,14 @@ def _read_sources(
             f"row of {source}"
         )
         raise AssignIdentitiesNotFound(msg)
+    # Ahead of the appearance tables, which a row that is converted when it is
+    # read never records.
+    refuse_source_rows(
+        ds,
+        [row for _, row in rows.iterrows()] + [by_entry[each] for each in referenced],
+        ASSIGN_IDENTITIES_KIND,
+    )
+    scoped = [_source_entry(ds, row, source) for _, row in rows.iterrows()]
     sources = {each.entry: each for each in scoped}
     for entry in referenced:
         if entry not in sources:

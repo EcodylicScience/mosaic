@@ -35,6 +35,7 @@ silently rewritten by someone merely looking at it.
 
 from __future__ import annotations
 
+import dataclasses
 import math
 import threading
 import warnings
@@ -92,10 +93,18 @@ from mosaic.core.pipeline.index_csv import (
 from mosaic.core.pipeline.row_families import register_row_family
 from mosaic.core.pipeline.index_stamp import FileStamp, IndexStamp, file_stamp
 from mosaic.core.pipeline.linked_rows import LINK_ID_COLUMN, merge_linked_rows
-from mosaic.core.pipeline.converted_table import ConvertedOnRead
+from mosaic.core.pipeline.converted_table import (
+    ConvertedOnRead,
+    RecordRefused,
+    SourceRow,
+    SourceTableRefused,
+    recorded_params,
+)
 from mosaic.core.pipeline.source_cells import (
+    CONVERTER_PARAMS_COLUMN,
     STORAGE_COLUMN,
     TrackStorage,
+    read_converter_params,
     read_storage,
 )
 from mosaic.core.pipeline.stored_table import StoredTable
@@ -119,6 +128,7 @@ from mosaic.core.pipeline.tracks_identity import (
     recorded_camera,
     recorded_model_id,
     recorded_op_params,
+    tracks_variant_record,
     tracks_variant_root,
 )
 from mosaic.core.pipeline.variant_sidecar import VariantSidecar, recorded_models
@@ -163,6 +173,8 @@ __all__ = [
     "FrameMeasures",
     "TracksIndexRow",
     "is_source_row",
+    "refuse_source_rows",
+    "source_row",
     "TracksMadeWith",
     "TracksMadeWithEntry",
     "TracksRowDraft",
@@ -631,6 +643,85 @@ def is_source_row(row: CellRow) -> bool:
         ValueError: If the ``storage`` cell does not parse.
     """
     return read_storage(row.get(STORAGE_COLUMN)) == "source"
+
+
+def source_row(ds: Dataset, row: CellRow) -> SourceRow:
+    """The ``source`` row *row* as a remedy names it.
+
+    The params are read from the variant's ``params.json``, in the linked dataset
+    for a linked row, and from the row's ``converter_params``. Writes nothing.
+
+    Args:
+        ds: The dataset that reads the row.
+        row: A row of :func:`tracks_rows` or of :func:`read_tracks_index`.
+
+    Returns:
+        The row, with ``unresolved`` set where no command repeats its conversion.
+    """
+    entry = (text_cell(row.get("group")), text_cell(row.get("sequence")))
+    variant = text_cell(row.get("run_id"))
+    producer = text_cell(row.get("producer"))
+    link = text_cell(row.get(LINK_ID_COLUMN))
+    src_format = converted_format(producer) or ""
+    holder: Dataset | None = ds
+    if link:
+        holder = next(
+            (
+                linked.dataset
+                for linked in ds.lookup_order("tracks")
+                if linked.link_id == link
+            ),
+            None,
+        )
+    found = SourceRow(entry, variant, src_format, ds.manifest_path, link=link)
+    # A linked dataset can leave after it was opened, and resolving a root of one
+    # without its manifest makes a directory in the manifest's place.
+    if holder is None or (link and not holder.manifest_path.is_file()):
+        return dataclasses.replace(found, unresolved="the link cannot be reached")
+    tracks_root = holder.get_root("tracks")
+    found = dataclasses.replace(
+        found,
+        record=tracks_variant_record(tracks_root, variant),
+        link_manifest=holder.manifest_path if link else None,
+    )
+    if not src_format:
+        cause = f"the row records no converter: {producer!r}"
+        return dataclasses.replace(found, unresolved=cause)
+    try:
+        _, params = recorded_params(
+            variant,
+            src_format,
+            read_tracks_variant(tracks_root, variant),
+            read_converter_params(row.get(CONVERTER_PARAMS_COLUMN)),
+            entry=entry,
+        )
+    except RecordRefused as error:
+        return dataclasses.replace(
+            found,
+            unresolved=error.cause,
+            recorded_version=error.recorded_version,
+            installed_version=error.installed_version,
+        )
+    except ValueError as error:
+        return dataclasses.replace(found, unresolved=str(error))
+    return dataclasses.replace(found, params_json=params.model_dump_json())
+
+
+def refuse_source_rows(ds: Dataset, rows: Iterable[CellRow], reader: str) -> None:
+    """Refuse the ``source`` rows of *rows*, for a reader that opens stored files.
+
+    Args:
+        ds: The dataset that reads the rows.
+        rows: The rows whose tables *reader* is about to read.
+        reader: What needs the stored tables.
+
+    Raises:
+        SourceTableRefused: Naming every entry of a ``source`` row.
+        ValueError: If a ``storage`` cell does not parse.
+    """
+    refused = [source_row(ds, row) for row in rows if is_source_row(row)]
+    if refused:
+        raise SourceTableRefused(refused, reader)
 
 
 DROPPED_LEGACY_COLUMNS: Final[tuple[str, ...]] = (
@@ -1676,7 +1767,7 @@ ROW_TABLE_COLUMNS: Final = (
     "source_abs_path",
     "source_md5",
     "source_companions",
-    "converter_params",
+    CONVERTER_PARAMS_COLUMN,
     "table_columns",
     "n_rows",
     "table_digest",

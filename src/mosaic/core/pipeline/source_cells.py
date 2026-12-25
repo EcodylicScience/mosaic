@@ -16,6 +16,7 @@ from mosaic.core.narrowing import is_object_list, is_str_mapping
 from .parquet_reader import ArrowKind, FooterColumn
 
 __all__ = [
+    "CONVERTER_PARAMS_COLUMN",
     "STORAGE_COLUMN",
     "SourceCompanion",
     "TrackStorage",
@@ -35,7 +36,7 @@ type TrackStorage = Literal["table", "source"]
 STORAGE_COLUMN: Final = "storage"
 _TABLE_COLUMNS: Final = "table_columns"
 _SOURCE_COMPANIONS: Final = "source_companions"
-_CONVERTER_PARAMS: Final = "converter_params"
+CONVERTER_PARAMS_COLUMN: Final = "converter_params"
 """The four cells of a ``source`` row, named once so reader and writer cannot drift."""
 
 _ARROW_KINDS: Final[Mapping[str, ArrowKind]] = {
@@ -211,7 +212,7 @@ def read_converter_params(cell: object) -> dict[str, object]:
     text = _cell_text(cell)
     if not text:
         return {}
-    value = _json_cell(_CONVERTER_PARAMS, text)
+    value = _json_cell(CONVERTER_PARAMS_COLUMN, text)
     if not is_str_mapping(value):
-        raise _unparsed(_CONVERTER_PARAMS, text)
+        raise _unparsed(CONVERTER_PARAMS_COLUMN, text)
     return dict(value)

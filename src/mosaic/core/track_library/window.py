@@ -250,10 +250,12 @@ def read_window_table(
         ValueError: The source entry has no row in the variant, its row records
             another schema or another tracklets answer, or no row falls in the
             window. The message names the source entry.
+        SourceTableRefused: The source row has no stored table.
     """
     from mosaic.core.dataset import open_dataset
     from mosaic.core.pipeline.tracks_index import (
         read_carries_tracklets,
+        refuse_source_rows,
         variant_entry_rows,
     )
 
@@ -290,6 +292,8 @@ def read_window_table(
             f"{_spelled(answer)}."
         )
         raise ValueError(msg)
+    reader = f"a window conversion of the source dataset {spec.source}"
+    refuse_source_rows(source, [row], reader)
     filters: list[tuple[str, str, int]] = []
     if window.start is not None:
         filters.append(("frame", ">=", window.start))

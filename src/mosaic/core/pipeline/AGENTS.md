@@ -968,6 +968,12 @@ are in `graph/AGENTS.md`.
   directly, such as the ops that digest its bytes, are listed with their reasons in
   `tests/meta/test_tracks_reads_through_reference.py`, which fails on a site it does not
   list.
+  A site among them that needs the stored file refuses a `source` row before it writes,
+  digests or reads anything, through `refuse_source_rows` or, for one row,
+  `source_refusal` over `source_row`. The commands they print come from
+  `stored_table_remedy`, which names each variant, its changed params and the
+  dataset that holds it. It joins `REFUSING_OPENERS` (`tests/helpers/source_rows.py`), and
+  `tests/core/pipeline/test_source_row_refusals.py` needs a case for it.
 - The writer measures `n_keypoints`, `frame_min`/`frame_max`, `pair_frames` and
   `ids_per_frame` from the parquet (`frame_measures`, one read of the `frame` and `id`
   columns). The producer passes `media_frames`, `frames_read` and `known_tail_loss`, and

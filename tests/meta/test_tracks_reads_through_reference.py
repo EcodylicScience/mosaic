@@ -49,6 +49,7 @@ import pytest
 
 from mosaic.core.pipeline import parquet_reader
 from tests.helpers import (
+    REFUSING_OPENERS,
     SOURCE_ROOT,
     is_third_party_source,
     name_of,
@@ -389,42 +390,8 @@ ALLOWED: Final[tuple[Group, ...]] = (
         ),
     ),
     Group(
-        "Opens or tests the stored file of a tracks table itself, and takes no "
-        "reference to it yet.",
-        (
-            *_in(
-                "core/dataset.py", "_EntryTracks.__call__: read_parquet_table_columns"
-            ),
-            *_in(
-                "core/pipeline/upgrade_tracks.py",
-                "upgrade_trex_tables: exists",
-                "upgrade_trex_tables: read_parquet_table",
-            ),
-            *_in("core/track_library/window.py", "read_window_table: read_parquet"),
-            *_in(
-                "tracking/pose_training/prep.py",
-                "tracks_to_yolo_pose: exists",
-                "tracks_to_yolo_pose: read_parquet",
-            ),
-        ),
-    ),
-    Group(
-        "Needs the digest of the bytes of the file that it reads.",
-        (
-            *_in(
-                "tracking/ops/assign_arenas.py",
-                "AssignArenasOp.run: value of read_parquet_table",
-            ),
-            *_in(
-                "tracking/ops/assign_identities.py",
-                "AssignIdentitiesOp._write_entry: value of read_parquet_table",
-                "_reference_prototypes: read_parquet_table_columns",
-            ),
-            *_in(
-                "tracking/ops/resample.py",
-                "resample_one_entry: value of read_parquet_table",
-            ),
-        ),
+        "Refuses a row that is converted when it is read.",
+        tuple(Site(*opener) for opener in REFUSING_OPENERS),
     ),
     Group(
         "A writer or a repair that measures, publishes, moves or deletes a stored file.",

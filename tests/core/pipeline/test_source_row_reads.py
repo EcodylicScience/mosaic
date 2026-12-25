@@ -55,8 +55,11 @@ from tests.helpers import (
     conversion_processes,
     converted_read_dataset,
     install_read_converters,
+    invoke_ok,
     latest_events,
+    option_values,
     output_bytes,
+    printed_commands,
     read_raw_file,
     registered_read_converters,
     result_outputs,
@@ -327,6 +330,54 @@ def test_a_cross_join_entry_without_its_raw_file_fails_alone(
     assert sorted(result_outputs(ds, result)) == [_entry("s1"), _entry("s3")]
 
 
+def test_a_moved_raw_file_is_measured_again_by_the_printed_command(
+    tmp_path: Path,
+) -> None:
+    ds = _source(tmp_path / "ds", ("s1",))
+    raw = read_raw_file(ds, "s1")
+    moved = raw.parent / "moved" / raw.name
+    moved.parent.mkdir()
+    _ = raw.rename(moved)
+    _ = ds.index_tracks_raw(
+        [raw.parent],
+        patterns=["*.rt"],
+        src_format="read__companion",
+        group_from_path=lambda _path: "g",
+    )
+
+    # A move leaves the row current, so a conversion without a flag writes nothing.
+    assert ds.convert_all_tracks().ok
+    message = _refusal(_prepared(ds))
+    (command,) = printed_commands(message)
+    assert "--overwrite" in command
+    _ = invoke_ok([*command[1:], "--manifest", str(ds.manifest_path)])
+
+    (table,) = _rows_tables(ds)
+    assert isinstance(table, StoredTable)
+    assert table.exists()
+
+
+def _without_converter_name(ds: Dataset) -> None:
+    rows = read_tracks_index(ds)
+    rows["producer"] = "unnamed"
+    rows.to_csv(tracks_index_path(ds), index=False)
+
+
+def test_a_row_without_a_converter_names_its_entry_in_the_command(
+    tmp_path: Path,
+) -> None:
+    ds = _source(tmp_path / "ds", ("s1",))
+    _without_converter_name(ds)
+
+    message = _refusal(_prepared(ds))
+
+    (command,) = printed_commands(message)
+    assert option_values(command, "--entries") == ["g:s1"]
+    assert option_values(command, "--source-format") == ["<format>"]
+    assert "--overwrite" in command
+    assert "where `--source-format` names the format" in message
+
+
 # --- what reads no raw file ---
 
 
@@ -444,7 +495,14 @@ def test_an_unreadable_params_record_is_refused_and_not_raised(tmp_path: Path) -
         "torn", encoding="utf-8"
     )
 
-    assert "params.json" in _refusal(_prepared(ds))
+    message = _refusal(_prepared(ds))
+
+    assert "Repair the record of the variant" in message
+    assert f"params.json of variant {variant}" in message
+    (command,) = printed_commands(message)
+    assert option_values(command, "--entries") == ["g:s1"]
+    assert option_values(command, "--source-format") == ["read__companion"]
+    assert "--overwrite" in command
 
 
 def _two_variants(root: Path) -> tuple[Dataset, str]:

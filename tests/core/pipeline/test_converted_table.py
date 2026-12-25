@@ -5,8 +5,6 @@ from __future__ import annotations
 import errno
 import json
 import pickle
-import re
-import shlex
 import weakref
 from collections.abc import Callable, Generator, Mapping
 from concurrent.futures import ProcessPoolExecutor
@@ -60,6 +58,7 @@ from tests.helpers import (
     make_dataset,
     md5_of,
     modules_loaded_by,
+    printed_commands,
     read_x,
     registered_read_converters,
     write_read_file,
@@ -191,9 +190,8 @@ def _refusal(ref: ConvertedOnRead) -> str:
 
 def _command(message: str) -> list[str]:
     """The words of the ``convert-tracks`` command that *message* names."""
-    quoted: list[str] = re.findall(r"`([^`]*)`", message)
-    (command,) = [text for text in quoted if text.startswith("mosaic convert-tracks")]
-    return shlex.split(command)
+    (command,) = printed_commands(message)
+    return command
 
 
 def _option(command: list[str], name: str) -> str:
@@ -841,6 +839,14 @@ def test_the_default_remedy_of_a_plan_without_params_points_to_them(
 
     assert "--params" not in _command(message)
     assert f"params.json of variant {measured.ref.variant}" in message
+
+
+def test_a_command_without_recorded_params_fills_in_none(tmp_path: Path) -> None:
+    _ = write_read_file(_raw_file(tmp_path))
+    measured = _convert(tmp_path, "read__timed")
+    plan = ConversionPlan("read__timed", "0.1", problem="the record is torn")
+
+    assert "--params" not in _command(_refusal(replace(measured.ref, plan=plan)))
 
 
 @pytest.mark.parametrize("reason", ["version", "not-installed", "no-command"])

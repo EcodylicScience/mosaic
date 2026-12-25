@@ -1264,7 +1264,14 @@ from tests.helpers.trees import (
     file_digests,
     tree_snapshot,
 )
-from tests.helpers.source_rows import as_source_rows, refuse_raw_files
+from tests.helpers.source_rows import (
+    REFUSING_OPENERS,
+    as_source_rows,
+    mark_as_source,
+    option_values,
+    printed_commands,
+    refuse_raw_files,
+)
 from tests.helpers.tracks import (
     KEYPOINT_CONVERTER_FORMATS,
     add_raw_track_files,
@@ -2471,6 +2478,10 @@ __all__ = [
     "converted_sleap_dataset",
     "converted_sleap_entries",
     "as_source_rows",
+    "REFUSING_OPENERS",
+    "mark_as_source",
+    "option_values",
+    "printed_commands",
     "refuse_raw_files",
     "add_counted_row",
     "write_engine_files",

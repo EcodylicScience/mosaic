@@ -277,7 +277,6 @@ from .pipeline.tracks_identity import (
 )
 from .pipeline.labels_identity import (
     clocked_label_identity_params,
-    discard_empty_labels_variant,
     label_convert_variant_payload,
     label_converter_op,
     labels_run_id,
@@ -347,6 +346,8 @@ from .pipeline.converted_table import (
     ConvertedOnRead,
     RecordRefused,
     recorded_params,
+    source_refusal,
+    stored_table_remedy,
 )
 from .pipeline.source_cells import read_converter_params, read_source_companions
 from .pipeline.stored_table import StoredTable
@@ -362,6 +363,7 @@ from .pipeline.tracks_index import (
     backfill_frames_read,
     backfill_known_tail_loss,
     is_source_row,
+    source_row,
     backfill_media_frames,
     FrameAxisMismatch,
     FrameTailShortfall,
@@ -934,7 +936,9 @@ class _EntryTracks:
 
     Raises:
         TracksPlacementRefused: From :attr:`variant`, when the entries the labels
-            name resolve to different variants or to none of several.
+            name resolve to different variants or to none of several. From a call,
+            when the entry's row is of storage ``source``, which has no stored
+            table to read.
     """
 
     def __init__(
@@ -947,6 +951,7 @@ class _EntryTracks:
         self._tracks_run_id = tracks_run_id
         self._entries = entries
         self._paths: dict[Entry, str] | None = None
+        self._converted_on_read: dict[Entry, pd.Series] = {}
         self._variant: str | None = tracks_run_id
         self._facts: dict[Entry, OrderFacts] = {}
         self._left_out: dict[Entry, tuple[str, ...]] = {}
@@ -995,6 +1000,11 @@ class _EntryTracks:
             for group, sequence, path in zip(
                 rows["group"], rows["sequence"], rows["abs_path"], strict=True
             )
+        }
+        self._converted_on_read = {
+            (str(row["group"]), str(row["sequence"])): row
+            for _, row in rows.iterrows()
+            if is_source_row(row)
         }
         self._facts = self._dataset.division_facts(self._paths)
         return self._paths
@@ -1050,6 +1060,13 @@ class _EntryTracks:
         path = self._read().get((group, sequence))
         if path is None:
             return None
+        refused = self._converted_on_read.get((group, sequence))
+        if refused is not None:
+            msg = source_refusal(
+                [source_row(self._dataset, refused)],
+                "placing labels on the tracks' clock",
+            )
+            raise TracksPlacementRefused(msg)
         from .pipeline.writers import read_parquet_table_columns
 
         table = read_parquet_table_columns(
@@ -14879,7 +14896,8 @@ class Dataset:
                 that refuses shared entry keys, two converted entries share an entry
                 key.
             TracksPlacementRefused: If a converter of second-based events has no one
-                tracks variant to place its labels on.
+                tracks variant to place its labels on, or an entry's row of that
+                variant records a conversion whose table is not stored.
             FileNotFoundError: If labels_raw/index.csv is missing
             IndexLockUnsupported: If the dataset is on a mount whose client
                 caches, before any file is converted. The conversion ends by
@@ -14940,20 +14958,16 @@ class Dataset:
             if isinstance(converter, ClockedLabelConverter)
             else None
         )
-        variant = self._labels_variant(
-            converter,
-            conv_params,
-            label_kind=kind,
-            tracks_variant=None if tracks is None else tracks.variant,
-        )
+        tracks_variant = None if tracks is None else tracks.variant
+        variant = _label_variant_id(converter, conv_params, kind, tracks_variant)
         kind_root = self.get_root("labels") / kind
         variant_root = labels_variant_root(kind_root, variant)
-        variant_root.mkdir(parents=True, exist_ok=True)
         producer = label_converter_op(src_format)
         payload_format = converter.payload_format(conv_params)
 
-        # Every entry is converted and placed before the first file is written,
-        # so a refused entry leaves no part of the variant on disk.
+        # Every entry is converted and placed before the variant is recorded and
+        # the first file is written, so a refused entry leaves no part of the
+        # variant on disk.
         converted: list[tuple[LabelEntry, Path, Path, str]] = []
         sources: dict[str, Path] = {}
         skipped = 0
@@ -15058,7 +15072,6 @@ class Dataset:
             # The files name kinds of their own and none is this one. A variant
             # that already holds rows keeps the file as one that converts to
             # nothing, like any other file without an entry.
-            discard_empty_labels_variant(kind_root, variant)
             held = ", ".join(sorted(converter.found_kinds))
             msg = (
                 f"No sequence of the {total} {src_format} files converts to the "
@@ -15099,6 +15112,13 @@ class Dataset:
             )
             pending.append((entry, payload, out_path, src_path, source_md5))
 
+        _ = self._labels_variant(
+            converter,
+            conv_params,
+            label_kind=kind,
+            tracks_variant=tracks_variant,
+        )
+        variant_root.mkdir(parents=True, exist_ok=True)
         if on_expected is not None:
             on_expected(sorted(produced))
         for entry, payload, out_path, src_path, source_md5 in pending:
@@ -16317,7 +16337,6 @@ class Dataset:
                 "",
                 "",
                 problem=f"the row records no converter: {record['producer']!r}",
-                remedy="Convert the entry again with `mosaic convert-tracks`.",
             )
         if table.link:
             return ConversionPlan(
@@ -16327,11 +16346,7 @@ class Dataset:
                     f"the row is of the linked dataset {table.link!r}, and a table "
                     "that is converted when it is read is not read through a link"
                 ),
-                remedy=(
-                    "Convert the entry in this dataset with `mosaic convert-tracks "
-                    f"--source-format {src_format} --store table`, which gives it a "
-                    "row and a table of this dataset."
-                ),
+                remedy=stored_table_remedy([source_row(self, record)]),
             )
         sidecar = sidecar_of(table.variant)
         version = "" if sidecar is None else sidecar.version
@@ -16349,13 +16364,7 @@ class Dataset:
             )
         except ValueError as error:
             return ConversionPlan(
-                src_format,
-                version,
-                problem=str(error),
-                remedy=(
-                    "Repair the record of the variant, or convert the entry again "
-                    "with `mosaic convert-tracks --overwrite`."
-                ),
+                src_format, version, problem=str(error), record_unusable=True
             )
         plan = ConversionPlan(
             src_format,
