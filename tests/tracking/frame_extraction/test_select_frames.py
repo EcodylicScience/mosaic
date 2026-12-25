@@ -45,7 +45,11 @@ from mosaic.core.pipeline.row_families import row_family
 from mosaic.core.pipeline.visibility import VISIBILITY_LIMIT_VARIABLE
 from mosaic.core.pipeline.rows_file import Append, DropEntries, Finish
 from mosaic.core.pipeline.run import AllEntriesFailed
-from mosaic.core.pipeline.tracks_index import CellRow, read_tracks_index
+from mosaic.core.pipeline.tracks_index import (
+    CellRow,
+    read_tracks_index,
+    tracks_index_path,
+)
 from mosaic.core.scope import Scope
 from mosaic.core.track_quality import select
 from mosaic.runlog import (
@@ -1042,6 +1046,22 @@ def test_an_entry_without_a_frame_axis_is_lost_alone(ds: Dataset) -> None:
     assert (snapshot["entries_written"], snapshot["entries_failed"]) == (1, 1)
     assert [row["sequence"] for row in _rows(ds, run_id)] == ["s1"]
     assert _claims(ds) == []
+
+
+def test_an_entry_whose_row_names_no_storage_is_lost_alone(ds: Dataset) -> None:
+    _publish(ds, S3, onset=50)
+    rows = read_tracks_index(ds)
+    rows.loc[rows["sequence"] == "s2", "storage"] = "bogus"
+    rows.to_csv(tracks_index_path(ds), index=False)
+
+    run_id = _run(ds, execution_id="exec-storage")
+
+    (line,) = entry_error_lines(ds, "exec-storage")
+    assert _JSON_OBJECT.validate_json(line)["key"] == "g__s2"
+    assert "bogus" in line
+    snapshot = _snapshot(ds, "exec-storage")
+    assert (snapshot["entries_written"], snapshot["entries_failed"]) == (2, 1)
+    assert [row["sequence"] for row in _rows(ds, run_id)] == ["s1", "s3"]
 
 
 def test_a_converted_variant_fails_every_entry_naming_its_producer(

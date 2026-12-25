@@ -14,17 +14,20 @@ from __future__ import annotations
 
 import importlib
 import json
+import os
 import sys
-from collections.abc import Generator, Sequence
+from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar, Final, override
 
 import pandas as pd
 import pytest
 
+from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline.converted_table import ConvertedOnRead
-from mosaic.core.narrowing import is_object_list
+from mosaic.core.narrowing import is_object_list, is_str_mapping
 from mosaic.core.track_converter import (
     TRACK_CONVERTERS,
     EntryHints,
@@ -33,6 +36,7 @@ from mosaic.core.track_converter import (
     TrackConvertParams,
     register_track_converter,
 )
+from tests.helpers.datasets import make_dataset
 
 COMPANION_SUFFIX: Final = ".scale"
 """What the companion of a :class:`CompanionReadConverter` file adds to its name."""
@@ -45,6 +49,8 @@ def write_read_file(
     frames: int = 3,
     group: str = "",
     sequences: Sequence[str] = (),
+    start: int = 0,
+    columns: Mapping[str, float | str] | None = None,
 ) -> Path:
     """Write a raw file of the converters here and return its path.
 
@@ -54,6 +60,8 @@ def write_read_file(
         frames: The rows of the converted table.
         group: The group that the file records, which an enumerable format lists.
         sequences: The sequences that the file records, the file's stem when empty.
+        start: The first frame of the converted table.
+        columns: Further columns of the converted table, each of one value.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
@@ -61,6 +69,8 @@ def write_read_file(
         "frames": frames,
         "group": group,
         "sequences": list(sequences) or [path.stem],
+        "start": start,
+        "columns": dict(columns or {}),
     }
     _ = path.write_text(json.dumps(payload), encoding="utf-8")
     return path
@@ -79,41 +89,72 @@ def _count_call(path: Path, kind: str) -> int:
     """Record one call for *path* and return how many there are now."""
     counter = _counter(path, kind)
     with counter.open("a", encoding="utf-8") as handle:
-        _ = handle.write("call\n")
+        _ = handle.write(f"{os.getpid()}\n")
     return len(counter.read_text(encoding="utf-8").splitlines())
 
 
 def conversion_count(path: Path) -> int:
     """How many times a converter here has converted the file at *path*."""
+    return len(conversion_processes(path))
+
+
+def conversion_processes(path: Path) -> list[int]:
+    """The process of each conversion of the file at *path*, in their order."""
     counter = _counter(path, "calls")
     if not counter.exists():
-        return 0
-    return len(counter.read_text(encoding="utf-8").splitlines())
+        return []
+    return [int(line) for line in counter.read_text(encoding="utf-8").splitlines()]
 
 
-def _read(path: Path) -> tuple[float, int, str, list[str]]:
+@dataclass(frozen=True, slots=True)
+class _RawFile:
+    value: float
+    frames: int
+    group: str
+    sequences: list[str]
+    start: int
+    columns: dict[str, float | str]
+
+
+def _read(path: Path) -> _RawFile:
     payload: dict[str, object] = json.loads(path.read_text(encoding="utf-8"))
     value, frames = payload["value"], payload["frames"]
     group, sequences = payload["group"], payload["sequences"]
+    start, columns = payload["start"], payload["columns"]
     assert isinstance(value, float)
     assert isinstance(frames, int)
     assert isinstance(group, str)
     assert is_object_list(sequences)
-    return value, frames, group, [str(sequence) for sequence in sequences]
-
-
-def _table(start: float, frames: int, hints: EntryHints) -> pd.DataFrame:
-    return pd.DataFrame(
+    assert isinstance(start, int)
+    assert is_str_mapping(columns)
+    return _RawFile(
+        value,
+        frames,
+        group,
+        [str(sequence) for sequence in sequences],
+        start,
         {
-            "frame": list(range(frames)),
-            "time": [frame / 10 for frame in range(frames)],
-            "id": [0] * frames,
-            "group": [hints.group] * frames,
-            "sequence": [hints.sequence] * frames,
-            "X": [start + frame for frame in range(frames)],
-            "Y": [start - frame for frame in range(frames)],
+            name: cell if isinstance(cell, str) else float(str(cell))
+            for name, cell in columns.items()
+        },
+    )
+
+
+def _table(raw: _RawFile, value: float, hints: EntryHints) -> pd.DataFrame:
+    """The table of *raw* with ``X`` and ``Y`` starting from *value*."""
+    frames = range(raw.frames)
+    table = pd.DataFrame(
+        {
+            "frame": [raw.start + frame for frame in frames],
+            "time": [(raw.start + frame) / 10 for frame in frames],
+            "id": [0] * raw.frames,
+            "group": [hints.group] * raw.frames,
+            "sequence": [hints.sequence] * raw.frames,
+            "X": [value + frame for frame in frames],
+            "Y": [value - frame for frame in frames],
         }
     )
+    return table.assign(**raw.columns)
 
 
 class CompanionReadConverter(TrackConverter[TrackConvertParams]):
@@ -132,11 +173,12 @@ class CompanionReadConverter(TrackConverter[TrackConvertParams]):
         self, path: Path, params: TrackConvertParams, hints: EntryHints
     ) -> pd.DataFrame:
         _ = _count_call(path, "calls")
-        value, frames, _group, _sequences = _read(path)
+        raw = _read(path)
+        value = raw.value
         companion = companion_of(path)
         if companion.exists():
             value *= float(companion.read_text(encoding="utf-8"))
-        return _table(value, frames, hints)
+        return _table(raw, value, hints)
 
 
 class SideFileParams(TrackConvertParams):
@@ -157,10 +199,11 @@ class SideFileConverter(TrackConverter[SideFileParams]):
         self, path: Path, params: SideFileParams, hints: EntryHints
     ) -> pd.DataFrame:
         _ = _count_call(path, "calls")
-        value, frames, _group, _sequences = _read(path)
+        raw = _read(path)
+        value = raw.value
         if params.side:
             value += float(Path(params.side).read_text(encoding="utf-8"))
-        return _table(value, frames, hints)
+        return _table(raw, value, hints)
 
 
 class ObjectColumnsConverter(TrackConverter[TrackConvertParams]):
@@ -174,13 +217,13 @@ class ObjectColumnsConverter(TrackConverter[TrackConvertParams]):
         self, path: Path, params: TrackConvertParams, hints: EntryHints
     ) -> pd.DataFrame:
         _ = _count_call(path, "calls")
-        value, frames, _group, _sequences = _read(path)
-        table = _table(value, frames, hints)
+        raw = _read(path)
+        table = _table(raw, raw.value, hints)
         table["X"] = table["X"].astype(object)
         table["note"] = pd.Series(
-            [None if frame % 2 else "seen" for frame in range(frames)], dtype=object
+            [None if frame % 2 else "seen" for frame in range(raw.frames)], dtype=object
         )
-        table.index = pd.Index(range(frames, 0, -1))
+        table.index = pd.Index(range(raw.frames, 0, -1))
         return table
 
 
@@ -195,8 +238,8 @@ class UnsteadyConverter(TrackConverter[TrackConvertParams]):
         self, path: Path, params: TrackConvertParams, hints: EntryHints
     ) -> pd.DataFrame:
         calls = _count_call(path, "calls")
-        value, frames, _group, _sequences = _read(path)
-        return _table(value + calls, frames, hints)
+        raw = _read(path)
+        return _table(raw, raw.value + calls, hints)
 
 
 class PrintingConverter(TrackConverter[TrackConvertParams]):
@@ -210,9 +253,9 @@ class PrintingConverter(TrackConverter[TrackConvertParams]):
         self, path: Path, params: TrackConvertParams, hints: EntryHints
     ) -> pd.DataFrame:
         _ = _count_call(path, "calls")
-        value, frames, _group, _sequences = _read(path)
+        raw = _read(path)
         print(f"reading {path.name}")
-        return _table(value, frames, hints)
+        return _table(raw, raw.value, hints)
 
 
 class ListedConverter(TrackConverter[TrackConvertParams]):
@@ -225,16 +268,16 @@ class ListedConverter(TrackConverter[TrackConvertParams]):
     @override
     def enumerate_sequences(self, path: Path) -> list[tuple[str, str]]:
         _ = _count_call(path, "listings")
-        _value, _frames, group, sequences = _read(path)
-        return [(group, sequence) for sequence in sequences]
+        raw = _read(path)
+        return [(raw.group, sequence) for sequence in raw.sequences]
 
     @override
     def convert(
         self, path: Path, params: TrackConvertParams, hints: EntryHints
     ) -> pd.DataFrame:
         _ = _count_call(path, "calls")
-        value, frames, _group, _sequences = _read(path)
-        return _table(value, frames, hints)
+        raw = _read(path)
+        return _table(raw, raw.value, hints)
 
 
 class GroupValuedConverter(ListedConverter):
@@ -274,10 +317,10 @@ class TimedReadConverter(TrackConverter[TimedTrackConvertParams]):
         self, path: Path, params: TimedTrackConvertParams, hints: EntryHints
     ) -> pd.DataFrame:
         _ = _count_call(path, "calls")
-        value, frames, _group, _sequences = _read(path)
-        table = _table(value, frames, hints)
+        raw = _read(path)
+        table = _table(raw, raw.value, hints)
         rate = params.fps or params.fallback_fps or 10.0
-        table["time"] = [frame / rate for frame in range(frames)]
+        table["time"] = [frame / rate for frame in range(raw.frames)]
         return table
 
 
@@ -329,6 +372,54 @@ def install_read_converters(monkeypatch: pytest.MonkeyPatch, directory: Path) ->
     )
     monkeypatch.setattr(sys, "path", [str(directory), *sys.path])
     importlib.invalidate_caches()
+
+
+def converted_read_dataset(
+    root: Path,
+    files: Mapping[str, Mapping[str, object]] | Sequence[str],
+    *,
+    src_format: str = "read__companion",
+    group: str = "g",
+    frames: int = 12,
+    columns: Mapping[str, float | str] | None = None,
+) -> Dataset:
+    """A dataset with one raw file and one converted table per sequence of *files*.
+
+    Each sequence starts where the one before ends, so the sequences of a
+    continuous group share one frame axis. The raw file of a sequence is
+    :func:`read_raw_file`. A converter here has to be registered.
+
+    Args:
+        root: The dataset's directory.
+        files: The sequences, in the order of their frames.
+        src_format: The converter of the raw files.
+        group: The group of every sequence.
+        frames: The frames of each sequence.
+        columns: Further columns of every table, each of one value.
+    """
+    ds = make_dataset(root.resolve())
+    for position, sequence in enumerate(files):
+        _ = write_read_file(
+            read_raw_file(ds, sequence),
+            value=float(position + 1),
+            frames=frames,
+            start=position * frames,
+            columns=columns,
+        )
+    _ = ds.index_tracks_raw(
+        [ds.base_dir / "raw"],
+        patterns=["*.rt"],
+        src_format=src_format,
+        group_from_path=lambda _path: group,
+    )
+    outcome = ds.convert_all_tracks()
+    assert outcome.ok, outcome.failures
+    return ds
+
+
+def read_raw_file(ds: Dataset, sequence: str) -> Path:
+    """The raw file of *sequence* in a dataset of :func:`converted_read_dataset`."""
+    return ds.base_dir / "raw" / f"{sequence}.rt"
 
 
 def read_x(reference: ConvertedOnRead) -> list[float]:

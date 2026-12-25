@@ -179,11 +179,13 @@ def labelled_source(base: Path) -> Dataset:
     return source
 
 
-def converted_source(base: Path) -> Dataset:
+def converted_source(base: Path, *, merge_per_sequence: bool | None = None) -> Dataset:
     """A saved dataset at *base* whose raw TREx files are converted to tracks.
 
     Each entry of :data:`CONVERTED_ENTRIES` has one TREx export under ``raw/``,
     indexed in group ``g`` and converted into one tracks variant.
+    *merge_per_sequence* is passed to the conversion. The merge sorts a table's
+    columns, so a test that converts a row again when it is read turns it off.
     """
     source = make_dataset(base, name="source")
     raw = source.base_dir / "raw"
@@ -195,7 +197,7 @@ def converted_source(base: Path) -> Dataset:
         src_format="trex_npz",
         group_from_path=lambda _path: "g",
     )
-    _ = source.convert_all_tracks()
+    _ = source.convert_all_tracks(merge_per_sequence=merge_per_sequence)
     return source
 
 

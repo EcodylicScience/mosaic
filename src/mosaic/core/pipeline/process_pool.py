@@ -1,5 +1,8 @@
 """The process pool whose workers end with the process that built it, or with its break.
 
+A worker's standard output is its standard error, so nothing that a worker prints
+reaches the caller's standard output, which can hold a command's JSON.
+
 A caller killed by SIGKILL runs no cleanup. Each spawned worker holds both ends of
 the executor's queue pipes, so a worker never reads end of file on its call queue
 and stays alive, holding its memory, after the caller is gone.
@@ -34,6 +37,7 @@ import time
 import weakref
 from collections.abc import Callable, Mapping
 from concurrent.futures import Future, ProcessPoolExecutor
+from contextlib import suppress
 from multiprocessing import connection
 from multiprocessing.context import BaseContext
 from multiprocessing.process import BaseProcess
@@ -74,11 +78,27 @@ def _exit_when_caller_ends() -> None:
     threading.Thread(target=watch, name="caller-guard", daemon=True).start()
 
 
+def _print_to_standard_error() -> None:
+    """Make this worker's standard output its standard error.
+
+    The descriptor is moved, so that the write of a C library and the output of a
+    child process follow. ``sys.stdout`` is replaced too, so that a print is not
+    held in a buffer that a killed worker drops.
+    """
+    with suppress(OSError):
+        _ = os.dup2(2, 1)
+    sys.stdout = sys.stderr
+
+
 def _guard_then_initialize(
     initializer: Callable[..., object] | None, initargs: tuple[object, ...]
 ) -> None:
-    """The executor's initializer in each worker: the guard first, then *initializer*."""
+    """The executor's initializer in each worker: the guard first, then *initializer*.
+
+    The worker's standard output is moved between the two.
+    """
     _exit_when_caller_ends()
+    _print_to_standard_error()
     if initializer is not None:
         _ = initializer(*initargs)
 
@@ -239,7 +259,8 @@ def caller_guarded_process_pool(
 ) -> CallerGuardedPool:
     """Return a process pool whose workers exit when the caller's process ends.
 
-    Each worker starts the caller guard, then calls ``initializer(*initargs)``, so
+    Each worker starts the caller guard, points its standard output at its
+    standard error, then calls ``initializer(*initargs)``, so
     an initializer that hangs or raises still leaves a worker that ends with the
     caller. The start method is the caller's choice: *mp_context*, else the
     interpreter default.

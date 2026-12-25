@@ -13,7 +13,7 @@ import sys
 from collections.abc import Callable, Collection
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import ClassVar, Final
+from typing import Final
 
 import pandas as pd
 import pytest
@@ -23,9 +23,11 @@ from mosaic.core.dataset import Dataset
 from mosaic.core.dataset_summary import dataset_next_steps, dataset_summary
 from mosaic.core.pipeline import tracks_index
 from mosaic.core.pipeline.index import feature_index, feature_index_path
-from mosaic.core.pipeline.column_contract import Column, Provides, Requirement
 from mosaic.core.pipeline.convert_ops import ConvertTracksParams
-from mosaic.core.pipeline.converted_table import ConvertedOnRead
+from mosaic.core.pipeline.converted_table import (
+    ConvertedOnRead,
+    SourceReadFailed,
+)
 from mosaic.core.pipeline.graph import plan_pipeline, plan_wire, read_recipe
 from mosaic.core.pipeline.graph.conversion_remainder import conversion_remainder
 from mosaic.core.pipeline.index_csv import index_records
@@ -51,7 +53,7 @@ from mosaic.core.pipeline.parquet_reader import (
     memoized_footers,
     read_footer,
 )
-from mosaic.core.pipeline.preview import preview_artifact
+from mosaic.core.pipeline.preview import PreviewUnreadable, preview_artifact
 from mosaic.core.pipeline.run import EntryLoader, load_values, run_feature
 from mosaic.core.pipeline.stored_table import StoredTable
 from mosaic.core.pipeline.table_reference import TableReference
@@ -70,10 +72,10 @@ from mosaic.core.pipeline.types import Feature, Inputs, Result, TracksColumn
 from tests.helpers import (
     CONVERTED_ENTRIES,
     CenteringFeature,
+    ReceivedRowsFeature,
     JoinAlpha,
     JoinConsumer,
     RunMode,
-    TracksFeature,
     WidthReader,
     add_track_sequences,
     add_tracks_table,
@@ -202,7 +204,7 @@ SURFACES: dict[str, Callable[[Dataset], object]] = {
 
 def _source(tmp_path: Path) -> Dataset:
     """A converted dataset that also holds one feature run over its tracks."""
-    ds = converted_source(tmp_path / "ds")
+    ds = converted_source(tmp_path / "ds", merge_per_sequence=False)
     _ = run_feature(ds, SpeedAngvel())
     return ds
 
@@ -417,29 +419,6 @@ ROWS: Final = 12
 ``_shared_summary_key`` build."""
 
 
-class _Window(TracksFeature):
-    """A tracks stub that declares its reads and writes what its ``apply`` received."""
-
-    name = "test-stored-table-window"
-    accepts_overlap = True
-    declares_every_read: ClassVar[bool] = True
-    requires: ClassVar[tuple[Requirement, ...]] = (Column("id"), Column("X"))
-    provides: ClassVar[Provides] = Provides(
-        adds=(
-            Column("frame"),
-            Column("id"),
-            Column("first_frame"),
-            Column("columns"),
-        )
-    )
-
-    def apply(self, df: pd.DataFrame) -> pd.DataFrame:
-        table = df[["frame", "id"]].copy()
-        table["first_frame"] = int(df["frame"].min())
-        table["columns"] = ",".join(sorted(df.columns))
-        return table
-
-
 @dataclass(frozen=True)
 class _FeatureCase:
     """A feature run over inputs of one kind.
@@ -482,7 +461,7 @@ def _fit(
 def _window(
     root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[Dataset, Callable[[], Feature]]:
-    return _sequences(root), _Window
+    return _sequences(root), ReceivedRowsFeature
 
 
 def _recording(
@@ -689,10 +668,10 @@ def test_a_feature_run_keeps_its_id_and_entries_when_no_raw_file_can_be_examined
     as_source_rows(ds)
 
     refuse_raw_files(ds, monkeypatch)
-    # An entry that the run computed again would open an unprepared reference.
     second = run_feature(ds, SpeedAngvel())
 
     assert (second.run_id, second.failed_entries) == (first.run_id, ())
+    assert second.cache_hit
     assert sorted(index.read(run_id=first.run_id)["sequence"]) == sorted(
         rows["sequence"]
     )
@@ -730,22 +709,46 @@ def test_the_located_row_table_of_a_source_row_is_converted_when_read(
     assert [table.path for table in tables if table is not None] == paths
 
 
+def _previewed_values(ds: Dataset) -> object:
+    """The preview of the first entry without what names the storage of its row."""
+    ref = TracksVariantRef(run_id=_variant(ds))
+    preview = preview_artifact(ds, ref, CONVERTED_ENTRIES[0])
+    return preview.model_dump(exclude={"path", "storage"})
+
+
+READS: Final[dict[str, Callable[[Dataset], object]]] = {
+    **{name: call for name, call in SURFACES.items() if name in _JOIN_WITH_THE_READS},
+    "preview_artifact": _previewed_values,
+}
+"""The surfaces that read rows, each without what names the storage."""
+
+
+@pytest.mark.parametrize("read", [pytest.param(c, id=n) for n, c in READS.items()])
 @pytest.mark.parametrize(
-    "read",
-    [
-        pytest.param(call, id=name)
-        for name, call in SURFACES.items()
-        if name in _JOIN_WITH_THE_READS
-    ],
+    "switch",
+    [pytest.param(SWITCHES[name], id=name) for name in ("every-row", "one-row")],
 )
-def test_a_read_of_a_source_row_does_not_take_its_table_for_absent(
+def test_a_read_of_a_source_row_answers_as_of_the_stored_table(
+    tmp_path: Path, switch: _Switch, read: Callable[[Dataset], object]
+) -> None:
+    ds = _source(tmp_path)
+    before = read(ds)
+
+    as_source_rows(ds, entries=switch.rows)
+
+    assert read(ds) == before
+
+
+@pytest.mark.parametrize("read", [pytest.param(c, id=n) for n, c in READS.items()])
+def test_a_read_of_a_source_row_without_its_raw_file_is_a_failed_read(
     tmp_path: Path, read: Callable[[Dataset], object]
 ) -> None:
-    ds = converted_source(tmp_path / "ds")
+    ds = _source(tmp_path)
     as_source_rows(ds)
+    _remove_raw_files(ds, CONVERTED_ENTRIES)
 
-    # The reference is not prepared, which is found where it is opened.
-    with pytest.raises(RuntimeError, match="prepared_tables"):
+    # Not a missing file, which a reader could take for an entry without rows.
+    with pytest.raises((SourceReadFailed, PreviewUnreadable), match="cannot be read"):
         _ = read(ds)
 
 
@@ -823,10 +826,10 @@ def test_a_summary_key_join_is_current_after_a_switch_of_storage(
     if gone:
         _remove_raw_files(ds, CONVERTED_ENTRIES)
     as_source_rows(ds)
-    # An entry that the run computed again would open an unprepared reference.
     second = run_feature(ds, JoinConsumer(inputs))
 
     assert second.run_id == first.run_id
+    assert second.cache_hit
     assert summary_cells(ds, second) == joined
 
 

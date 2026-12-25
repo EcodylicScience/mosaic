@@ -2139,7 +2139,8 @@ project directory, or `mosaic agent install --desktop` for Claude Desktop
   arguments that narrow the call. Narrow an entry preview with `columns` patterns
   (`W_*_f0`) and `max_columns`, and a summary with `where`, `columns` and `by`.
   `preview_output` also previews a labels variant (`labels-variant/<kind>/<run_id>`)
-  with its events per class.
+  with its events per class. An entry preview's `storage` is `source` for a tracks row
+  that is converted each time it is read, and its `path` is then the raw file.
 - This guide is also an MCP resource. `mosaic://guide` lists its parts. Read the list,
   then the one part you need, `mosaic://guide/{section}`.
 - Set `confirm` only after the user agrees in the conversation to the conditions

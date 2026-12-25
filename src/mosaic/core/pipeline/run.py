@@ -61,6 +61,7 @@ from .storage_names import derive_storage_name, feature_slug_of
 from .cache_disposition import cached_entry_disposition
 from .composition import blank_tracks_parts
 from .column_contract import check_input_columns, declared_provides
+from .converted_table import SourceReadFailed
 from .definitions.fit_run import refuse_unpinned_model, refuse_unusable_fit_run
 from .definitions.loader import applied_definition, definition_ref_of
 from .definitions.store import (
@@ -5545,6 +5546,15 @@ def _run_feature_impl(
                 group, sequence = resolve_sequence_identity(entry_key, entry_map)
                 _entry_failed(group, sequence, exc)
 
+            def _source_failed(entry_key: str, exc: SourceReadFailed) -> None:
+                """Record an entry whose table cannot be converted as an entry error.
+
+                Only an entry that the run loads itself, the cross join's, reaches
+                here, as for :func:`_rows_missing`.
+                """
+                group, sequence = resolve_sequence_identity(entry_key, entry_map)
+                _entry_failed(group, sequence, exc)
+
             def _rows_unmatched(
                 entry_key: str, records: tuple[UnmatchedRows, ...]
             ) -> None:
@@ -5745,6 +5755,7 @@ def _run_feature_impl(
                         progress_label=storage_feature_name,
                         cross_join=cross_join,
                         on_rows_missing=_rows_missing,
+                        on_source_failed=_source_failed,
                         on_unmatched=_rows_unmatched,
                         before_load=_before_load,
                     ):

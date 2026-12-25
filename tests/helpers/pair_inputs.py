@@ -9,7 +9,8 @@ nearest-neighbor run's pairs, and ``FilteredEchoWithOverlap`` also accepts
 overlap and counts the table it receives. This module also holds the checks that the
 runs of these stubs share: the entry that holds no pair rows, an input that is
 not parquet, and a run that ends without an ``entry_error``. It imports no
-feature library.
+feature library. ``ReceivedRowsFeature`` writes what its ``apply`` received of
+the tracks.
 """
 
 from __future__ import annotations
@@ -17,13 +18,14 @@ from __future__ import annotations
 import json
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Final
+from typing import ClassVar, Final
 
 import pandas as pd
 
 from mosaic.core.dataset import Dataset
 from mosaic.core.helpers import make_entry_key
 from mosaic.core.params import Params
+from mosaic.core.pipeline.column_contract import Column, Provides, Requirement
 from mosaic.core.pipeline.feature_levels import EmitsLevel
 from mosaic.core.pipeline.run import run_feature
 from mosaic.core.pipeline.tracks_index import backfill_frame_extents
@@ -122,6 +124,29 @@ class TracksFeature(StubFeature):
         self.inputs: TracksFeature.Inputs = (
             self.Inputs(("tracks",)) if inputs is None else inputs
         )
+
+
+class ReceivedRowsFeature(TracksFeature):
+    """A tracks stub that declares its reads and writes what its ``apply`` received."""
+
+    name = "test-received-rows"
+    accepts_overlap = True
+    declares_every_read: ClassVar[bool] = True
+    requires: ClassVar[tuple[Requirement, ...]] = (Column("id"), Column("X"))
+    provides: ClassVar[Provides] = Provides(
+        adds=(
+            Column("frame"),
+            Column("id"),
+            Column("first_frame"),
+            Column("columns"),
+        )
+    )
+
+    def apply(self, df: pd.DataFrame) -> pd.DataFrame:
+        table = df[["frame", "id"]].copy()
+        table["first_frame"] = int(df["frame"].min())
+        table["columns"] = ",".join(sorted(df.columns))
+        return table
 
 
 class PairRowsFeature(TracksFeature):

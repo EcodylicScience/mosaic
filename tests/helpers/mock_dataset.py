@@ -20,6 +20,7 @@ from mosaic.core.arenas import ArenaKey
 from mosaic.core.entry import Entry
 from mosaic.core.pipeline.arena_index import DeclaredLayout
 from mosaic.core.pipeline.entry_keys import index_entries
+from mosaic.core.pipeline.table_reference import TableReference
 from mosaic.core.recording import (
     OrderFacts,
     Recording,
@@ -76,6 +77,10 @@ class MockDataset:
             for entry in entries
             if entry in self._division_facts
         }
+
+    def prepared_tables(self, tables: Iterable[TableReference]) -> list[TableReference]:
+        """Return *tables* as they are, since a mock's index holds stored tables only."""
+        return list(tables)
 
     def recordings(
         self,

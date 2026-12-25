@@ -104,6 +104,7 @@ REFERENCE_SOURCES: Final = frozenset(
         "located_row_table",
         "_located_table",
         "located_table",
+        "_scoped_tables",
     }
 )
 """The functions that give the reference to a tracks table."""
@@ -370,6 +371,13 @@ ALLOWED: Final[tuple[Group, ...]] = (
             "core/pipeline/index_csv.py",
             "finished_row_file: is_file",
             "row_file_exists: is_file",
+        ),
+    ),
+    Group(
+        "Tests the selections index file, never a tracks table.",
+        _in(
+            "tracking/frame_extraction/selection.py",
+            "SelectFramesOp.run: path.exists",
         ),
     ),
     Group(

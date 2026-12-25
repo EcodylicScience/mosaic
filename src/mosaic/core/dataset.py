@@ -265,10 +265,12 @@ from .pipeline.media_index import (
     refuse_merged_store_recordings,
     unnamed_cameras_error,
 )
+from .pipeline.variant_sidecar import VariantSidecar
 from .pipeline.tracks_identity import (
     convert_variant_payload,
     converted_format,
     converter_op,
+    read_tracks_variant,
     tracks_run_id,
     tracks_variant_root,
     write_tracks_variant,
@@ -340,6 +342,13 @@ from .pipeline.tracking_roots import (
     TRACKING_ROOTS,
     is_under_tracking_root,
 )
+from .pipeline.converted_table import (
+    ConversionPlan,
+    ConvertedOnRead,
+    RecordRefused,
+    recorded_params,
+)
+from .pipeline.source_cells import read_converter_params, read_source_companions
 from .pipeline.stored_table import StoredTable
 from .pipeline.table_reference import TableReference
 from .pipeline.tracks_index import (
@@ -14378,6 +14387,16 @@ class Dataset:
             if facts is None
             else facts.extents.get(entry)
         )
+        return self._bounds_of(entry, division, schema, extent)
+
+    def _bounds_of(
+        self,
+        entry: tuple[str, str],
+        division: OrderFacts | None,
+        schema: str,
+        extent: _MediaExtent | None,
+    ) -> ConversionBounds:
+        """The bounds of :meth:`_conversion_bounds` over the *extent* of the media."""
         if division is not None:
             frames = (
                 None
@@ -16162,6 +16181,230 @@ class Dataset:
         return result
 
     # ----------------------------
+    # Tables that are converted when they are read
+    # ----------------------------
+    def prepared_tables(self, tables: Iterable[TableReference]) -> list[TableReference]:
+        """Return *tables*, each one that is converted when read able to be opened.
+
+        A :class:`~mosaic.core.pipeline.converted_table.ConvertedOnRead` gets the
+        plan of its conversion: what its row and the variant's ``params.json``
+        record, the input file of its raw file, and the media that the table is
+        timed and bounded against. The media facts are read once for all of them.
+        Call it for the entries that are read, their neighbors and their series
+        members, before they are opened.
+
+        Nothing is raised. Why an entry cannot be read is kept in its plan, and
+        ``opened()`` raises it. A stored table is returned as it is, and without a
+        table to prepare no file is read. No raw file is converted and nothing is
+        written.
+
+        Args:
+            tables: The references, as
+                :func:`~mosaic.core.pipeline.tracks_index.row_tables` of the rows
+                of this dataset gives them.
+
+        Returns:
+            The references in the order of *tables*.
+        """
+        references = list(tables)
+        on_read = [table for table in references if isinstance(table, ConvertedOnRead)]
+        if not on_read:
+            return references
+        plans = iter(self._conversion_plans(on_read))
+        return [
+            dataclasses.replace(table, plan=next(plans))
+            if isinstance(table, ConvertedOnRead)
+            else table
+            for table in references
+        ]
+
+    def _conversion_plans(
+        self, tables: Sequence[ConvertedOnRead]
+    ) -> list[ConversionPlan]:
+        """The plan of each of *tables*, a failure to make one as its ``problem``."""
+        unmade = "the tracks index or the dataset's media facts cannot be read"
+        try:
+            rows = tracks_rows(self)
+            rows = rows[rows["run_id"].isin({table.variant for table in tables})]
+            records = {
+                (record["run_id"], record["group"], record["sequence"]): record
+                for record in index_records(rows)
+            }
+            wanted = {(table.variant, table.entry) for table in tables}
+            read = [
+                (
+                    str(run_id),
+                    (str(group), str(sequence)),
+                )
+                in wanted
+                for run_id, group, sequence in zip(
+                    rows["run_id"], rows["group"], rows["sequence"], strict=True
+                )
+            ]
+            entries = sorted({table.entry for table in tables})
+            divisions = self.division_facts(entries)
+            extents = self._media_extents(entries)
+            tracks_root = self.get_root("tracks")
+            drifted = {
+                (str(variant), entry)
+                for variant, of_variant in rows[read].groupby("run_id")
+                for entry in media_drift(self, of_variant)
+            }
+        except MemoryError:
+            raise
+        except Exception as error:
+            cause = f"{unmade}: {type(error).__name__}: {error}"
+            return [
+                ConversionPlan(
+                    "", "", problem=cause, remedy="Repair it and read again."
+                )
+                for _ in tables
+            ]
+        # Once per variant. A read that raises is not kept, so it fails the plans
+        # of its own variant alone.
+        sidecar_of = functools.cache(
+            lambda variant: read_tracks_variant(tracks_root, variant)
+        )
+        plans: list[ConversionPlan] = []
+        for table in tables:
+            record = records.get((table.variant, *table.entry))
+            try:
+                plan = self._conversion_plan(
+                    table,
+                    record,
+                    sidecar_of,
+                    divisions.get(table.entry),
+                    extents.get(table.entry),
+                    drifted=(table.variant, table.entry) in drifted,
+                )
+            except MemoryError:
+                raise
+            except Exception as error:
+                plan = ConversionPlan(
+                    "",
+                    "",
+                    problem=f"{type(error).__name__}: {error}",
+                    remedy="Repair the cause and read again.",
+                )
+            plans.append(plan)
+        return plans
+
+    def _conversion_plan(
+        self,
+        table: ConvertedOnRead,
+        record: Mapping[str, str] | None,
+        sidecar_of: Callable[[str], VariantSidecar | None],
+        division: OrderFacts | None,
+        extent: _MediaExtent | None,
+        *,
+        drifted: bool,
+    ) -> ConversionPlan:
+        """The plan of *table* from its row *record* and the media of its entry.
+
+        A problem that is known after the variant's params were read is kept
+        beside them, because the command that a refusal names holds them.
+        """
+        if record is None or record["table_digest"] != table.table_digest:
+            return ConversionPlan(
+                "",
+                "",
+                problem="the row changed in the tracks index since it was found",
+                remedy="Read the entry again.",
+            )
+        src_format = converted_format(record["producer"])
+        if src_format is None:
+            return ConversionPlan(
+                "",
+                "",
+                problem=f"the row records no converter: {record['producer']!r}",
+                remedy="Convert the entry again with `mosaic convert-tracks`.",
+            )
+        if table.link:
+            return ConversionPlan(
+                src_format,
+                "",
+                problem=(
+                    f"the row is of the linked dataset {table.link!r}, and a table "
+                    "that is converted when it is read is not read through a link"
+                ),
+                remedy=(
+                    "Convert the entry in this dataset with `mosaic convert-tracks "
+                    f"--source-format {src_format} --store table`, which gives it a "
+                    "row and a table of this dataset."
+                ),
+            )
+        sidecar = sidecar_of(table.variant)
+        version = "" if sidecar is None else sidecar.version
+        try:
+            converter, params = recorded_params(
+                table.variant,
+                src_format,
+                sidecar,
+                read_converter_params(record["converter_params"]),
+                entry=table.entry,
+            )
+        except RecordRefused as error:
+            return ConversionPlan(
+                src_format, version, problem=error.cause, remedy=error.remedy
+            )
+        except ValueError as error:
+            return ConversionPlan(
+                src_format,
+                version,
+                problem=str(error),
+                remedy=(
+                    "Repair the record of the variant, or convert the entry again "
+                    "with `mosaic convert-tracks --overwrite`."
+                ),
+            )
+        plan = ConversionPlan(
+            src_format,
+            version,
+            params_json=params.model_dump_json(),
+            source_md5=record["source_md5"],
+            recorded_source=record["source_abs_path"],
+        )
+        if drifted:
+            return dataclasses.replace(
+                plan,
+                problem=(
+                    "the media of the entry changed since the table was measured, "
+                    "which times and bounds it"
+                ),
+            )
+        try:
+            entry = table.entry
+            hints = placed_hints(
+                EntryHints(
+                    group=entry[0],
+                    sequence=entry[1],
+                    fps=self._conversion_fps(converter, entry),
+                ),
+                division,
+            )
+            return dataclasses.replace(
+                plan,
+                companions=read_source_companions(record["source_companions"]),
+                input_file=converter.input_file(
+                    table.source, params, plan.source_md5, self._root_lookup()
+                ),
+                hints=hints,
+                bounds=self._bounds_of(
+                    entry, division, converter.output_schema, extent
+                ),
+            )
+        except MemoryError:
+            raise
+        except Exception as error:
+            return dataclasses.replace(
+                plan,
+                problem=(
+                    f"the conversion of {table.source} cannot be prepared: "
+                    f"{type(error).__name__}: {error}"
+                ),
+            )
+
+    # ----------------------------
     # Load tracks (by group/sequence)
     # ----------------------------
     def load_tracks(
@@ -16174,6 +16417,9 @@ class Dataset:
         run_id: Optional[str] = None,
     ) -> pd.DataFrame:
         """Load an entry's tracks table, converting its raw file when it has none.
+
+        A row whose table is converted when it is read is converted into a scratch
+        file, which is removed again. Nothing in the dataset is written.
 
         Args:
             group: The entry's group.
@@ -16194,6 +16440,8 @@ class Dataset:
                 in the variant *run_id*, the entry has no tracks and cannot be
                 converted, or *run_id* is ``None`` and the camera of every table of
                 the entry is unknown.
+            SourceReadFailed: The entry's table is converted when it is read, and
+                the conversion is refused or fails.
         """
         # Try standardized index first. Through the typed reader and the shared
         # variant selector, not a bare read_csv: the old spelling matched on
@@ -16201,7 +16449,7 @@ class Dataset:
         # fell through to *re-converting* rather than reading the table it had.
         hit = variant_entry_rows(self, run_id, (group, sequence))
         if len(hit) == 1:
-            (table,) = row_tables(self, index_records(hit))
+            (table,) = self.prepared_tables(row_tables(self, index_records(hit)))
             with table.opened() as path:
                 return pd.read_parquet(path)
 

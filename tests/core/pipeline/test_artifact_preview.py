@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 from pathlib import Path
 
 import numpy as np
@@ -38,6 +38,7 @@ from mosaic.core.pipeline.preview import (
     preview_ref,
     preview_run_table,
 )
+from mosaic.core.pipeline.tracks_index import tracks_rows
 from mosaic.core.pipeline.run_matrix import (
     RunIncomplete,
     RunNotFound,
@@ -52,8 +53,13 @@ from tests.helpers import (
     add_segments_only_labels,
     add_track_sequences,
     add_tracks_table,
+    as_source_rows,
     assert_tree_unchanged,
+    converted_read_dataset,
     make_dataset,
+    read_raw_file,
+    registered_read_converters,
+    write_read_file,
     track_table,
     tree_snapshot,
 )
@@ -711,6 +717,7 @@ TABLE_FIELDS = {
     "n_columns",
     "columns_omitted",
     "columns_omitted_has_more",
+    "storage",
 }
 STORED = pd.DataFrame(
     {
@@ -924,3 +931,65 @@ def test_an_artifact_preview_dumps_the_same_keys_and_values(dataset: Dataset) ->
     assert dumped["columns_omitted"] == []
     assert dumped["columns_omitted_has_more"] is False
     assert list(dumped)[:2] == ["ref", "path"]
+
+
+# --- a row whose table is converted when it is read ------------------------------
+
+
+@pytest.fixture
+def scratch_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    root = tmp_path / "scratch"
+    root.mkdir()
+    monkeypatch.setenv("TMPDIR", str(root))
+    return root
+
+
+@pytest.fixture
+def read_converters() -> Generator[None]:
+    with registered_read_converters():
+        yield
+
+
+def _read_variant(ds: Dataset) -> TracksVariantRef:
+    (variant,) = set(tracks_rows(ds)["run_id"])
+    return TracksVariantRef(variant)
+
+
+def test_the_preview_of_a_source_row_names_the_raw_file(
+    tmp_path: Path, read_converters: None, scratch_root: Path
+) -> None:
+    ds = converted_read_dataset(tmp_path / "ds", ["s1"])
+    stored = preview_artifact(ds, _read_variant(ds), ("g", "s1"))
+    as_source_rows(ds)
+    raw = read_raw_file(ds, "s1")
+    before = tree_snapshot(ds.base_dir)
+
+    preview = preview_artifact(ds, _read_variant(ds), ("g", "s1"))
+
+    assert (stored.storage, preview.storage) == ("table", "source")
+    assert preview.path == str(raw)
+    exclude = {"path", "storage"}
+    assert preview.model_dump(exclude=exclude) == stored.model_dump(exclude=exclude)
+    # The converter counts its calls beside the raw file.
+    after = tree_snapshot(ds.base_dir)
+    assert {k: v for k, v in after.items() if not k.endswith(".calls")} == {
+        k: v for k, v in before.items() if not k.endswith(".calls")
+    }
+    assert list(scratch_root.iterdir()) == []
+
+
+def test_a_preview_of_a_changed_raw_file_is_a_conflict(
+    tmp_path: Path, read_converters: None, scratch_root: Path
+) -> None:
+    ds = converted_read_dataset(tmp_path / "ds", ["s1"])
+    as_source_rows(ds)
+    raw = write_read_file(read_raw_file(ds, "s1"), value=7.0)
+
+    with pytest.raises(PreviewUnreadable) as raised:
+        _ = preview_artifact(ds, _read_variant(ds), ("g", "s1"))
+
+    envelope = error_envelope(raised.value)
+    assert envelope.kind == "conflict"
+    for part in ("'g:s1'", str(raw), "mosaic scan --kind tracks"):
+        assert part in envelope.message
+    assert list(scratch_root.iterdir()) == []

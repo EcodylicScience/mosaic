@@ -37,8 +37,13 @@ from mosaic.agent.mcp.spec import MAX_WAIT_SECONDS, TOOLS
 from mosaic.core.dataset import Dataset
 from mosaic.core.json_value import JsonValue
 from mosaic.core.pipeline.graph import submit_request
+from mosaic.core.pipeline.tracks_index import tracks_rows
 from mosaic.runlog import JsonlRunLog, run_log_path
 from tests.helpers import (
+    as_source_rows,
+    converted_read_dataset,
+    install_read_converters,
+    registered_read_converters,
     CHAIN_RECIPE,
     CHILD_TIMEOUT_SECONDS,
     add_tracks_variant,
@@ -299,8 +304,16 @@ def dataset(tmp_path: Path) -> Dataset:
 
 
 @contextmanager
-def _served(program: str, dataset: Dataset, errors: Path) -> Generator[StdioSession]:
-    """Run *program* over *dataset*, its standard error written to *errors*."""
+def _served(
+    program: str,
+    dataset: Dataset,
+    errors: Path,
+    env: dict[str, str] | None = None,
+) -> Generator[StdioSession]:
+    """Run *program* over *dataset*, its standard error written to *errors*.
+
+    *env* replaces the environment that the process inherits.
+    """
     with errors.open("w") as written:
         process = subprocess.Popen(
             [sys.executable, "-c", program, str(dataset.base_dir)],
@@ -309,6 +322,7 @@ def _served(program: str, dataset: Dataset, errors: Path) -> Generator[StdioSess
             stderr=written,
             text=True,
             encoding="utf-8",
+            env=env,
         )
         served = StdioSession(process)
         try:
@@ -567,3 +581,40 @@ def test_the_sdk_client_accepts_an_entry_preview_and_a_summary_over_stdio(
     assert summarized["by"] == ["strain"]
     pairs = summarized["mann_whitney"]
     assert isinstance(pairs, list) and len(pairs) == 1
+
+
+def test_the_preview_of_a_row_whose_converter_prints_answers_over_clean_stdout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with registered_read_converters():
+        ds = converted_read_dataset(
+            tmp_path / "rows", ["s1"], src_format="read__printing"
+        )
+        as_source_rows(ds)
+        (variant,) = set(tracks_rows(ds)["run_id"])
+    # The server is another process, which loads the converter as a plugin.
+    install_read_converters(monkeypatch, tmp_path / "plugins")
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}
+    errors = tmp_path / "server.stderr"
+    uuid = ds.manifest.uuid
+    assert uuid is not None
+
+    with _served(SERVE, ds, errors, env) as served:
+        _ = served.request("initialize", INITIALIZE)
+        served.notify("notifications/initialized")
+        preview = _structured(
+            served.call(
+                "preview_output",
+                dataset=uuid,
+                ref=f"tracks-variant/{variant}",
+                group="g",
+                sequence="s1",
+            )
+        )
+        code = served.close()
+
+    assert preview["storage"] == "source"
+    assert code == 0
+    for line in served.lines:
+        _ = types.jsonrpc_message_adapter.validate_json(line)
+    assert "reading s1.rt" in errors.read_text(encoding="utf-8")

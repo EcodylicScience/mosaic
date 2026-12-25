@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Generator
 from pathlib import Path
 
 import numpy as np
@@ -17,6 +18,7 @@ from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline.error_envelope import ErrorEnvelope
 from mosaic.core.pipeline.inventory import FeatureRunRef, TracksVariantRef
 from mosaic.core.pipeline.labels_index import write_labels_row
+from mosaic.core.pipeline.tracks_index import tracks_rows
 from mosaic.core.pipeline.preview import (
     ArtifactPreview,
     RunTablePreview,
@@ -25,9 +27,15 @@ from mosaic.core.pipeline.preview import (
 )
 from tests.helpers import (
     add_tracks_variant,
+    as_source_rows,
+    converted_read_dataset,
     invoke_ok,
     make_dataset,
+    read_raw_file,
+    registered_read_converters,
     scored_study,
+    tree_snapshot,
+    write_read_file,
 )
 
 VARIANT = "convert-trex.0.2-1111111111"
@@ -327,3 +335,65 @@ def test_an_undeclared_table_reports_the_run_read_refusal(
     assert envelope.kind == "invalid"
     assert envelope.detail == {"feature": ref.name, "run_id": ref.run_id}
     assert "nope.parquet" in envelope.message
+
+
+# --- a row whose table is converted when it is read ------------------------------
+
+
+@pytest.fixture
+def printing_rows(tmp_path: Path) -> Generator[tuple[Dataset, list[str]]]:
+    """A dataset whose one ``source`` row has a converter that prints.
+
+    Yields the dataset and the command that previews the row.
+    """
+    with registered_read_converters():
+        ds = converted_read_dataset(
+            tmp_path / "rows", ["s1"], src_format="read__printing"
+        )
+        as_source_rows(ds)
+        (variant,) = set(tracks_rows(ds)["run_id"])
+        yield (
+            ds,
+            [
+                "preview",
+                f"tracks-variant/{variant}",
+                "--manifest",
+                str(ds.manifest_path),
+                "--entry",
+                "g:s1",
+                "--json",
+            ],
+        )
+
+
+def test_the_json_of_a_source_row_is_not_mixed_with_what_a_converter_prints(
+    printing_rows: tuple[Dataset, list[str]],
+) -> None:
+    ds, command = printing_rows
+    before = tree_snapshot(ds.base_dir)
+
+    result = invoke_ok(command)
+
+    printed = ArtifactPreview.model_validate_json(result.stdout)
+    assert printed.storage == "source"
+    assert printed.path == str(read_raw_file(ds, "s1"))
+    assert "reading s1.rt" in result.stderr
+    after = tree_snapshot(ds.base_dir)
+    assert {k: v for k, v in after.items() if not k.endswith(".calls")} == {
+        k: v for k, v in before.items() if not k.endswith(".calls")
+    }
+
+
+def test_a_changed_raw_file_is_a_conflict_envelope(
+    printing_rows: tuple[Dataset, list[str]],
+) -> None:
+    ds, command = printing_rows
+    raw = write_read_file(read_raw_file(ds, "s1"), value=7.0)
+
+    result = runner.invoke(app, command)
+
+    assert result.exit_code == 1
+    envelope = ErrorEnvelope.model_validate_json(result.stdout)
+    assert envelope.kind == "conflict"
+    for part in ("'g:s1'", str(raw), "mosaic scan --kind tracks"):
+        assert part in envelope.message

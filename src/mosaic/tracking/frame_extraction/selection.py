@@ -16,7 +16,7 @@ claim.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, ClassVar, Final, Self
@@ -110,6 +110,7 @@ if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
     from mosaic.core.pipeline._utils import ResolvedScope
     from mosaic.core.pipeline.job import JobContext
+    from mosaic.core.pipeline.table_reference import TableReference
 
 __all__ = [
     "PER_FRAME_ID_PRODUCERS",
@@ -918,12 +919,37 @@ def rebuild_extract_params_of_committed_run(
 register_post_commit(FrameSelectionRow, rebuild_extract_params_of_committed_run)
 
 
+def _scoped_tables(
+    ds: Dataset, rows: Sequence[Mapping[str, str]]
+) -> list[TableReference | None]:
+    """The prepared table of each of *rows*, ``None`` for a row that gives none.
+
+    The references are made together, and one row can refuse them all, with a
+    ``storage`` cell that does not parse or a table on a share that does not
+    answer. They are then made row by row, so that the row costs its own entry
+    alone. :func:`_write_entry` makes a missing one again and raises its error.
+    """
+    built: list[TableReference | None]
+    try:
+        built = list(row_tables(ds, rows))
+    except (OSError, ValueError):
+        built = []
+        for row in rows:
+            try:
+                built.extend(row_tables(ds, [row]))
+            except (OSError, ValueError):
+                built.append(None)
+    prepared = iter(ds.prepared_tables(table for table in built if table is not None))
+    return [None if table is None else next(prepared) for table in built]
+
+
 def _write_entry(
     ds: Dataset,
     params: SelectFramesParams,
     facts: RunFacts,
     index: IndexCSV[FrameSelectionRow],
     row: Mapping[str, str],
+    stored: TableReference | None,
     seq_dir: Path,
     hold: EntryHold,
 ) -> EntrySelection:
@@ -942,9 +968,11 @@ def _write_entry(
         ValueError: The entry fails, for a reason that
             :func:`select_entry_frames` names.
         OSError: The table cannot be read, or a file cannot be written.
+        SourceReadFailed: The table is converted when it is read, and cannot be.
         ClaimLost: Another process holds the entry.
     """
-    (stored,) = row_tables(ds, [row])
+    if stored is None:
+        (stored,) = ds.prepared_tables(row_tables(ds, [row]))
     with stored.opened() as table_path:
         table = read_parquet_table(table_path)
     chosen = select_entry_frames(table, row, params)
@@ -1091,8 +1119,11 @@ class SelectFramesOp(Op[SelectFramesParams]):
         lost: set[str] = set()
         reused: set[str] = set()
         written: set[str] = set()
+        tables = _scoped_tables(ds, scoped.rows)
         try:
-            for done, row in enumerate(scoped.rows, start=1):
+            for done, (row, stored) in enumerate(
+                zip(scoped.rows, tables, strict=True), start=1
+            ):
                 ctx.check_cancel()
                 entry = (row.get("group", ""), row.get("sequence", ""))
                 key = make_entry_key(*entry)
@@ -1114,7 +1145,14 @@ class SelectFramesOp(Op[SelectFramesParams]):
                                     reused.add(key)
                                 else:
                                     chosen = _write_entry(
-                                        ds, params, facts, index, row, seq_dir, hold
+                                        ds,
+                                        params,
+                                        facts,
+                                        index,
+                                        row,
+                                        stored,
+                                        seq_dir,
+                                        hold,
                                     )
                                     written.add(key)
                                     for criterion in chosen.skipped_criteria:

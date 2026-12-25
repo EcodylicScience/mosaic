@@ -12,7 +12,7 @@ from collections.abc import (
     Sequence,
     Set,
 )
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, overload
 
@@ -45,6 +45,7 @@ from .index import (
     readable_feature_storages,
 )
 from .index_csv import filter_index_rows, index_records
+from .converted_table import ConvertedOnRead, SourceReadFailed
 from .stored_table import StoredTable
 from .table_reference import TableReference
 from .series_layout import (
@@ -409,6 +410,11 @@ def build_manifest(
     *projection* selects the columns each entry's tables are read for
     (:func:`~mosaic.core.pipeline.loading.input_projection`), and ``None``
     reads every column.
+
+    A table that is converted when it is read is prepared for each file of the
+    manifest and of the series members
+    (:meth:`~mosaic.core.dataset.Dataset.prepared_tables`). One that cannot be
+    read fails when it is loaded, not here.
     """
     selector = scope if scope is not None else Scope()
     if stack:
@@ -651,7 +657,56 @@ def build_manifest(
             join_declared=join is not None,
         )
 
+    _prepare_tables(ds, manifest, resolved)
     return manifest, resolved
+
+
+def _prepare_tables(ds: Dataset, manifest: Manifest, resolved: ResolvedScope) -> None:
+    """Prepare the tables of *manifest* and *resolved* that are converted when read.
+
+    The entries, their neighbors and the series members share one read of the
+    media facts, and a manifest of stored tables reads nothing.
+    """
+    tables: list[object] = [
+        table
+        for entry in manifest.values()
+        for specs in (entry.file_specs, entry.prev_file_specs, entry.next_file_specs)
+        if specs is not None
+        for table, _ in specs
+    ]
+    tables.extend(
+        table
+        for member in resolved.series_files.values()
+        for table, _ in member.file_specs
+    )
+    on_read = list(
+        dict.fromkeys(table for table in tables if isinstance(table, ConvertedOnRead))
+    )
+    if not on_read:
+        return
+    prepared: dict[object, TableReference] = dict(
+        zip(on_read, ds.prepared_tables(on_read), strict=True)
+    )
+
+    def with_plans(specs: FileSpecs) -> FileSpecs:
+        return [(prepared.get(table, table), load_spec) for table, load_spec in specs]
+
+    for entry in manifest.values():
+        entry.file_specs = with_plans(entry.file_specs)
+        if entry.prev_file_specs is not None:
+            entry.prev_file_specs = with_plans(entry.prev_file_specs)
+        if entry.next_file_specs is not None:
+            entry.next_file_specs = with_plans(entry.next_file_specs)
+    resolved.series_files = {
+        key: replace(
+            member,
+            file_specs=tuple(
+                (prepared.get(table, table), load_spec)
+                for table, load_spec in member.file_specs
+            ),
+        )
+        for key, member in resolved.series_files.items()
+    }
 
 
 def _left_out_of(
@@ -1699,6 +1754,7 @@ def iter_manifest(
     on_unmatched: Callable[[str, tuple[UnmatchedRows, ...]], None] | None = None,
     before_load: Callable[[str], None] | None = None,
     join: InputJoin | None = None,
+    on_source_failed: Callable[[str, SourceReadFailed], None] | None = None,
 ) -> Iterator[tuple[str, pd.DataFrame]]: ...
 
 
@@ -1716,6 +1772,7 @@ def iter_manifest(
     on_unmatched: Callable[[str, tuple[UnmatchedRows, ...]], None] | None = None,
     before_load: Callable[[str], None] | None = None,
     join: InputJoin | None = None,
+    on_source_failed: Callable[[str, SourceReadFailed], None] | None = None,
 ) -> Iterator[tuple[str, pd.DataFrame, CoreSelector]]: ...
 
 
@@ -1732,6 +1789,7 @@ def iter_manifest(
     on_unmatched: Callable[[str, tuple[UnmatchedRows, ...]], None] | None = None,
     before_load: Callable[[str], None] | None = None,
     join: InputJoin | None = None,
+    on_source_failed: Callable[[str, SourceReadFailed], None] | None = None,
 ) -> Iterator[tuple[str, pd.DataFrame] | tuple[str, pd.DataFrame, CoreSelector]]:
     """Iterate manifest entries, yielding data per sequence.
 
@@ -1764,6 +1822,11 @@ def iter_manifest(
     the records of the drops, once the entry's load returns, whether or not it
     gives rows. A load that raises reports none. A neighbor's load reports none.
     Without it the merge counts nothing.
+
+    A table of the entry that is converted when it is read and cannot be
+    (:class:`~mosaic.core.pipeline.converted_table.SourceReadFailed`) is handed
+    to *on_source_failed* and the entry is skipped, and raises without it. A
+    neighbor's raises.
     """
     n_entries = len(manifest)
     collector = PacedCollector()
@@ -1792,6 +1855,11 @@ def iter_manifest(
             if on_rows_missing is None:
                 raise
             on_rows_missing(entry_key, exc)
+            continue
+        except SourceReadFailed as exc:
+            if on_source_failed is None:
+                raise
+            on_source_failed(entry_key, exc)
             continue
         if on_unmatched is not None and unmatched:
             on_unmatched(entry_key, tuple(unmatched))

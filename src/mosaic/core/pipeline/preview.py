@@ -18,11 +18,12 @@ The shapes follow the table reads of mosaic-api. A column is typed ``int``,
 are positional in the order of :attr:`TablePreview.read_columns`. Every
 non-finite float is ``null``. The model therefore dumps as strict JSON.
 
-A preview reads the indexes and the one parquet file and writes nothing. It
-does not convert raw tracks, does not take ``index_lock`` and does not create a
-root. It reads only the columns asked for, plus ``frame`` for the extent,
-through :mod:`~mosaic.core.pipeline.parquet_reader`, and does not build a pandas
-frame of the table. A labels file is loaded without unpickling.
+A preview reads the indexes and the one table and writes nothing to the dataset. A
+tracks row of storage ``source`` is converted into a scratch file outside the dataset,
+and that file is removed again. A preview converts no other raw file, does not take
+``index_lock`` and does not create a root. It reads only the columns asked for, plus
+``frame`` for the extent, through :mod:`~mosaic.core.pipeline.parquet_reader`, and does
+not build a pandas frame of the table. A labels file is loaded without unpickling.
 """
 
 from __future__ import annotations
@@ -36,6 +37,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar, Final, Literal, cast
 from zipfile import BadZipFile, is_zipfile
 
+from mosaic.core.pipeline.converted_table import ConvertedOnRead, SourceReadFailed
 from mosaic.core.pipeline.error_kind import ClassifiedError, ErrorKind
 from mosaic.core.pipeline.index import feature_run_rows
 from mosaic.core.pipeline.index_csv import index_records
@@ -56,6 +58,7 @@ from mosaic.core.pipeline.parquet_reader import (
     summarize_numeric_columns,
 )
 from mosaic.core.pipeline.run_tables import run_table_path
+from mosaic.core.pipeline.source_cells import TrackStorage
 from mosaic.core.pipeline.stored_table import StoredTable
 from mosaic.core.pipeline.table_reference import TableReference
 from mosaic.core.pipeline.tracks_index import row_tables, tracks_rows
@@ -171,7 +174,10 @@ class PreviewNotFound(ClassifiedError, LookupError):
 
 
 class PreviewUnreadable(ClassifiedError):
-    """An indexed table whose file is not a readable parquet, as an interrupted write leaves it.
+    """An indexed table that cannot be read.
+
+    Its file is not a readable parquet, as an interrupted write leaves it, or the
+    conversion of a row of storage ``source`` is refused or fails.
 
     Attributes:
         ref: The artifact's address.
@@ -300,8 +306,11 @@ class TablePreview(StrictModel):
 
     Attributes:
         ref: The artifact's address, as ``mosaic inventory`` prints it.
-        path: The absolute path of the whole file: a parquet table, or the
-            ``.npz`` file of a labels variant.
+        path: The absolute path of the whole file: a parquet table, the raw file
+            of a tracks row of storage ``source``, or the ``.npz`` file of a
+            labels variant.
+        storage: ``source`` for a tracks row whose table is converted when it is
+            read, and ``table`` for a file that holds its table.
         columns: Every column of the table in table order, or under
             ``listed="read"`` only the columns read. A labels table's columns
             are those of its events: ``frame``, ``label``, ``id1`` and ``id2``.
@@ -323,6 +332,7 @@ class TablePreview(StrictModel):
 
     ref: str
     path: str
+    storage: TrackStorage = "table"
     columns: tuple[PreviewColumn, ...]
     n_rows: int
     frame_min: int | None
@@ -428,7 +438,8 @@ def preview_artifact(
         PreviewNotFound: The index lacks a table for *entry* under *ref*, or
             its file is absent.
         PreviewUnreadable: The indexed file is not a readable parquet, or not a
-            labels file that loads without unpickling.
+            labels file that loads without unpickling, or the entry's table is
+            converted when it is read and cannot be.
     """
     _check_bounds(limit, max_columns)
     address = ref_address(ref)
@@ -534,8 +545,9 @@ def _table_preview(
     Raises:
         PreviewInvalid: *request* names a column, or holds a pattern, that the
             table lacks.
-        PreviewUnreadable: The file is not a readable parquet. *unreadable*
-            builds the error from the reader's message.
+        PreviewUnreadable: The file is not a readable parquet, or the table is
+            converted when it is read and cannot be. *unreadable* builds the
+            error from the reader's message.
     """
     try:
         with table.opened() as path:
@@ -556,8 +568,13 @@ def _table_preview(
                 tuple(_cell(value) for value in row)
                 for row in read_head(path, list(read_columns), limit)
             )
-    except ParquetUnreadable as error:
+    except (ParquetUnreadable, SourceReadFailed) as error:
         raise unreadable(str(error)) from error
+    match table:
+        case ConvertedOnRead():
+            path, storage = table.source, "source"
+        case StoredTable():
+            path, storage = table.path, "table"
     statistics = {name: _statistics(summaries[name], footer.n_rows) for name in numeric}
     frame = summaries.get(FRAME_COLUMN)
     frame_min, frame_max = (
@@ -566,7 +583,8 @@ def _table_preview(
     read = frozenset(read_columns)
     return TablePreview(
         ref=address,
-        path=str(table.path),
+        path=str(path),
+        storage=storage,
         columns=tuple(
             _column(column, statistics)
             for column in footer.columns
@@ -617,7 +635,7 @@ def _table_path(
                 & (rows["group"] == group)
                 & (rows["sequence"] == sequence)
             )
-            tables = row_tables(ds, index_records(rows.loc[mask]))
+            tables = ds.prepared_tables(row_tables(ds, index_records(rows.loc[mask])))
     return _indexed_file(tables, entry, address)
 
 

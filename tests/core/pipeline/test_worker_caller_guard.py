@@ -42,6 +42,7 @@ from tests.helpers import (
     listed_pids,
     pool_call,
     process_alive,
+    run_child,
     run_child_to_files,
     wait_for,
 )
@@ -356,6 +357,51 @@ def _held_workers(pool: CallerGuardedPool, directory: Path) -> list[int]:
         "the workers never began their calls",
     )
     return list(listed_pids(directory).values())
+
+
+OUTPUT_PROGRAM = textwrap.dedent(
+    """
+    import multiprocessing as mp
+    import os
+    import subprocess
+    import sys
+
+    from mosaic.core.pipeline.process_pool import caller_guarded_process_pool
+
+    if __name__ == "__main__":
+        print("from the caller", flush=True)
+        context = mp.get_context(sys.argv[1])
+        with caller_guarded_process_pool(
+            1, context, initializer=print, initargs=("from the initializer",)
+        ) as pool:
+            pool.submit(print, "from a print").result()
+            pool.submit(os.write, 1, b"from the descriptor\\n").result()
+            child = [sys.executable, "-c", "print('from a child')"]
+            pool.submit(subprocess.check_call, child).result()
+            # A print that the worker still buffered would be lost with it.
+            pool.kill_workers()
+    """
+)
+
+
+@pytest.mark.parametrize("method", ["spawn", "fork"])
+def test_a_workers_standard_output_goes_to_standard_error(
+    method: str, tmp_path: Path
+) -> None:
+    program = tmp_path / "caller.py"
+    _ = program.write_text(OUTPUT_PROGRAM, encoding="utf-8")
+
+    completed = run_child([sys.executable, str(program), method])
+
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout == "from the caller\n"
+    for printed in (
+        "from the initializer",
+        "from a print",
+        "from the descriptor",
+        "from a child",
+    ):
+        assert printed in completed.stderr
 
 
 @pytest.mark.parametrize("shut_down", [False, True], ids=["running", "shut-down"])

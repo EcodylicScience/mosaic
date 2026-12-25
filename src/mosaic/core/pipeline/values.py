@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, ClassVar, Final, Literal, override
 
 from mosaic.core.dataset import Dataset
@@ -182,7 +182,9 @@ class ValuesPlan:
 
         The schema and entry order come from this plan. A replaced file is read
         at iteration time. A missing file, changed selected column or ambiguous
-        join raises ValuesPlanRefused at the affected entry.
+        join raises ValuesPlanRefused at the affected entry. A table that is
+        converted when it is read and cannot be raises
+        :class:`~mosaic.core.pipeline.converted_table.SourceReadFailed`.
         """
         names = [col.name for col in self.columns]
         order = [
@@ -533,6 +535,13 @@ def plan_values(
         ValuesColumn(name, output.types[name][0], source)
         for name, source in zip(selection.names, pinned, strict=True)
     ]
+    prepared = iter(
+        ds.prepared_tables(table for item in complete for table in item.paths)
+    )
+    entries = tuple(
+        replace(item, paths=tuple(next(prepared) for _ in item.paths))
+        for item in complete
+    )
     return ValuesPlan(
-        output.level, tuple(keys + columns), tuple(complete), tuple(missing), selection
+        output.level, tuple(keys + columns), entries, tuple(missing), selection
     )

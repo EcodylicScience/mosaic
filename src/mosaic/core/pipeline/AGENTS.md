@@ -954,7 +954,13 @@ are in `graph/AGENTS.md`.
   from a row: a `StoredTable` (`stored_table.py`), or a `ConvertedOnRead`
   (`converted_table.py`) for a row of storage `source`, which exists whether or not its
   raw file is reachable, answers its footer from the row and has no path for an outside
-  program. A caller that selects columns of the index first narrows the frame with
+  program. A site that reads rows passes its references through
+  `Dataset.prepared_tables` first, once for every entry, neighbor and series member it
+  reads, or `opened()` raises `RuntimeError`. Neither step raises for an entry that
+  cannot be read, and `opened()` raises `SourceReadFailed`, which a handler for a
+  missing file, an unreadable parquet or missing rows does not catch. In a feature run
+  it ends the entry alone (`entry_task.py`, and `run.py` for the entries the run loads
+  itself). A caller that selects columns of the index first narrows the frame with
   `rows_with_tables`. A site asks the reference whether the table exists and for its
   footer or column names, and opens a file only at the path that `opened()` yields.
   The remainder of a conversion step asks `conversion_is_done` whether an entry has
@@ -1609,14 +1615,19 @@ are in `graph/AGENTS.md`.
   caller holds under every start method, whereas the worker's own parent is the
   forkserver under `forkserver`. The guard reads no process id and no clock, sets no
   `PR_SET_PDEATHSIG`, which fires on the death of the thread that spawned the worker,
-  and leaves signals and process groups alone. The caller's own initializer runs after
-  the guard, so an initializer that hangs or raises leaves a worker that ends with the
-  caller. The pool is a `CallerGuardedPool`: a watcher thread, started after its first
-  `submit`, polls the executor's broken flag and kills the live workers
-  (`CallerGuardedPool.kill_workers`) once it is set, because a worker that ignores
-  SIGTERM keeps the manager thread's join waiting under the executor's shutdown lock,
-  and a kill from any thread that waits for that lock never runs. `EntryPool.drain_one`
-  and both settles also call `kill_workers()` before they hand back, raise or return.
+  and leaves signals and process groups alone. A worker's standard output is its
+  standard error, by the descriptor and by `sys.stdout`, because the caller's standard
+  output can hold a command's JSON. A worker returns its result through the pool and
+  prints nothing that the caller reads. `redirect_stdout` in the caller reaches no
+  spawned worker, and around a conversion it swaps an object that every thread shares.
+  The caller's own initializer runs after the guard, so an initializer that hangs or
+  raises leaves a worker that ends with the caller. The pool is a `CallerGuardedPool`: a
+  watcher thread, started after its first `submit`, polls the executor's broken flag and
+  kills the live workers (`CallerGuardedPool.kill_workers`) once it is set, because a
+  worker that ignores SIGTERM keeps the manager thread's join waiting under the
+  executor's shutdown lock, and a kill from any thread that waits for that lock never
+  runs. `EntryPool.drain_one` and both settles also call `kill_workers()` before they
+  hand back, raise or return.
   The watcher holds the pool weakly, so that a pool dropped without a shutdown is
   collected, and a pool shut down stays alive until the watcher returns, because a break
   during a shutdown needs the kill. It also wakes the executor's manager thread when a

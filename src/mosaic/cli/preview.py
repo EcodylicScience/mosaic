@@ -10,9 +10,10 @@ each class with its events. ``--json`` prints the
 :func:`~mosaic.core.pipeline.preview.preview_artifact` returns for an entry, and
 the :class:`~mosaic.core.pipeline.preview.RunTablePreview` that
 :func:`~mosaic.core.pipeline.preview.preview_run_table` returns for a run table.
-The run table is read through
-:func:`~mosaic.core.pipeline.run_tables.run_table_path`, from the declaration of
-the version that wrote the run. The verb writes nothing to the dataset.
+The run table is read through :func:`~mosaic.core.pipeline.run_tables.run_table_path`,
+from the declaration of the version that wrote the run. The verb writes nothing to the
+dataset. A tracks row of storage ``source`` is converted for the preview, and what its
+converter prints goes to standard error.
 """
 
 from __future__ import annotations
@@ -23,7 +24,7 @@ from typing import TYPE_CHECKING, Annotated, Literal
 import typer
 
 from mosaic.cli._context import displayed_reads, load_dataset
-from mosaic.cli._io import emit_json, fail_classified
+from mosaic.cli._io import emit_json, fail_classified, stdout_to_stderr
 from mosaic.cli._render import render_kv, render_table
 
 if TYPE_CHECKING:
@@ -130,15 +131,17 @@ def preview_command(
             address = preview_ref(ref)
             rows = DEFAULT_PREVIEW_ROWS if limit is None else limit
             if entry is not None and table is None:
-                preview = preview_artifact(
-                    load_dataset(manifest, read_only=True),
-                    address,
-                    parse_entry_tokens([entry])[0],
-                    columns=column,
-                    limit=rows,
-                    max_columns=max_columns,
-                    listed=listed,
-                )
+                dataset = load_dataset(manifest, read_only=True)
+                with stdout_to_stderr():
+                    preview = preview_artifact(
+                        dataset,
+                        address,
+                        parse_entry_tokens([entry])[0],
+                        columns=column,
+                        limit=rows,
+                        max_columns=max_columns,
+                        listed=listed,
+                    )
             elif table is not None and entry is None:
                 if not isinstance(address, FeatureRunRef):
                     msg = f"--table reads a feature run's table, and {ref!r} is not a feature run"

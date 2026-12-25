@@ -2556,6 +2556,7 @@ def test_an_entry_preview_returns_the_json_it_returned_before_summaries(
         "n_columns": 4,
         "columns_omitted": [],
         "columns_omitted_has_more": False,
+        "storage": "table",
         "labels": None,
     }
 

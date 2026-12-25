@@ -21,6 +21,22 @@ No run id, recipe hash, op version, feature version, entry name or golden line m
   file is reachable, so the entries of a dataset, its coverage and summary, a manifest,
   the run ids of features and the remainder of a conversion answer as for a stored
   table.
+- New: every read of the rows of a `source` row converts its raw file into a scratch
+  file outside the dataset and removes it again: a feature run, `load_tracks`,
+  `yield_sequences`, a read of values, `select-frames` and `mosaic preview`. A
+  conversion that is refused or fails raises `SourceReadFailed`, which names the entry,
+  the cause and a remedy. In a feature run it fails the entry, and the entry whose
+  overlap neighbor it is, and the others are computed. A fit that needs the entry fails
+  the run.
+- New: `mosaic preview` and the MCP's `preview_output` report `storage`, `table` or
+  `source`, and `path` names the raw file of a `source` row. Such a preview that
+  cannot convert is a `conflict`. What a converter prints goes to standard error.
+- Fixed: what a library prints during a call of `mosaic agent serve` could reach
+  standard output when the server ended. It goes to standard error.
+- Fixed: what a process worker prints no longer reaches standard output, so
+  `--parallel-mode process` with `--json` prints one JSON value. The standard output of
+  every process worker is its standard error, so a script that collects the prints of a
+  run in process mode reads them there.
 - Fixed: a raw tracks file that cannot be examined, on a share that is offline, no
   longer fails the remainder of a `convert-tracks` step, nor a plan or a preview that
   holds one.

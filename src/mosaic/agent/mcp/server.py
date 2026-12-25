@@ -20,7 +20,9 @@ error.
 from __future__ import annotations
 
 import logging
+import sys
 from collections.abc import Sequence
+from contextlib import redirect_stdout
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -142,26 +144,29 @@ async def _serve(
     from mcp.server.stdio import stdio_server
 
     async with stdio_server() as (read_stream, write_stream):
-        from ._binding import bind_server
-        from .local import LocalBackend
+        # The transport moves descriptor 1, but a print that ``sys.stdout`` still
+        # buffers would reach the wire once the descriptor is restored.
+        with redirect_stdout(sys.stderr):
+            from ._binding import bind_server
+            from .local import LocalBackend
 
-        backend = LocalBackend(
-            manifests,
-            allow_managed=allow_managed,
-            allow_cleanup=allow_cleanup,
-            cleanup_policy=cleanup_policy,
-            parallel_limits=parallel_limits,
-            gpu_cards=gpu_cards,
-            dataset_roots=dataset_roots,
-            source_roots=source_roots,
-            recipe_roots=recipe_roots,
-            allow_feature_definitions=allow_feature_definitions,
-        )
-        server = bind_server(backend)
-        _LOG.info("serving %d dataset manifest(s) over stdio", len(manifests))
-        await server.run(
-            read_stream, write_stream, server.create_initialization_options()
-        )
+            backend = LocalBackend(
+                manifests,
+                allow_managed=allow_managed,
+                allow_cleanup=allow_cleanup,
+                cleanup_policy=cleanup_policy,
+                parallel_limits=parallel_limits,
+                gpu_cards=gpu_cards,
+                dataset_roots=dataset_roots,
+                source_roots=source_roots,
+                recipe_roots=recipe_roots,
+                allow_feature_definitions=allow_feature_definitions,
+            )
+            server = bind_server(backend)
+            _LOG.info("serving %d dataset manifest(s) over stdio", len(manifests))
+            await server.run(
+                read_stream, write_stream, server.create_initialization_options()
+            )
 
 
 def serve_http(

@@ -116,6 +116,8 @@ class ConversionPlan:
         hints: The entry to produce, with its group and sequence, placed at its
             division.
         bounds: What the table may hold.
+        recorded_source: The ``source_abs_path`` cell of the row, which a path map
+            can spell otherwise than the raw file that is read.
         problem: Why the entry cannot be read, when that is known already.
         remedy: What to do about *problem*, ``""`` for measuring the entry again
             once its cause is fixed.
@@ -129,6 +131,7 @@ class ConversionPlan:
     companions: tuple[SourceCompanion, ...] = ()
     hints: EntryHints | None = None
     bounds: ConversionBounds | None = None
+    recorded_source: str = ""
     problem: str = ""
     remedy: str = ""
 
@@ -507,7 +510,10 @@ class ConvertedOnRead:
                 "Make the file readable again. If it moved or changed, run "
                 f"`mosaic scan --kind tracks` and then {self._command()}."
             )
-            cause = f"the raw file {self.source} cannot be read: {_described(error)}"
+            named = str(self.source)
+            if plan.recorded_source not in ("", named):
+                named += f" (recorded as {plan.recorded_source})"
+            cause = f"the raw file {named} cannot be read: {_described(error)}"
             raise self._failed(cause, remedy) from error
         if digest != plan.source_md5:
             cause = f"the raw file {self.source} has changed since it was measured"

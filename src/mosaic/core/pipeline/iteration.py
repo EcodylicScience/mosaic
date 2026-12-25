@@ -66,15 +66,20 @@ def yield_sequences(
     ``run_id`` names one tracks variant. This walks *rows*, and without the
     shared variant selector an entry answering to two of them would be yielded
     twice under one name.
+
+    A table that is converted when it is read is converted for its own yield, and
+    raises :class:`~mosaic.core.pipeline.converted_table.SourceReadFailed` when
+    it cannot be.
     """
     rows = tracks_rows(ds)
     if run_id is None:
         rows = unpinned_candidates(ds, rows)
     df_idx = _filter_index(select_variant_rows(rows, run_id), scope)
 
-    for row in index_records(df_idx):
+    records = index_records(df_idx)
+    tables = ds.prepared_tables(row_tables(ds, records))
+    for row, table in zip(records, tables, strict=True):
         g, s = row["group"], row["sequence"]
-        (table,) = row_tables(ds, [row])
         if not table.exists():
             raise FileNotFoundError(f"Stale tracks index: ({g},{s}) -> {table.path}")
         # No local holds the rows, so the generator keeps none while suspended.

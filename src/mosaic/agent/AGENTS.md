@@ -194,7 +194,10 @@ the MCP server behind `mosaic agent serve`. The user documentation is
 Standard output is reserved for JSON-RPC. `serve` enters the SDK's `stdio_server`
 before it imports the binding and the library. A submitted request runs in a detached
 driver whose streams go to a log file. `tests/agent/mcp/test_mcp_stdio.py` plans,
-submits, polls and previews over a real stdio pipe and checks the stream.
+submits, polls and previews over a real stdio pipe and checks the stream. `_serve` also
+redirects `sys.stdout` to standard error for the session: the SDK moves descriptor 1
+only while it serves, so a print that `sys.stdout` still buffers would reach the wire
+when the descriptor is restored.
 
 ## Tests
 

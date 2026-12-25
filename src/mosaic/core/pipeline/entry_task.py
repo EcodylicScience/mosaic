@@ -8,15 +8,16 @@ neighboring entries' inputs. The task reads the entry's inputs and writes the en
 output, and nothing else. The run's process alone writes the index and the run-log,
 from the report the task returns.
 
-An entry error (missing pair rows, the column check, the arena refusal, ``apply``, a
-trim or an Arrow conversion that refuses the entry's data) raises, and the run records
-it as the entry's loss. A feature that reads its series across a recording has its
-members read and its window applied after the entry's own load, so an error of a
-member, an unreadable file included, is such an entry error too. An input failure
-(any other error of the load) and an output failure (any other error of the trim or
-the write, an ``OSError`` above all) are returned as an
-:class:`~mosaic.core.pipeline.entry_pool.EntryFailure`, and the run raises it as its
-own failure.
+An entry error (missing pair rows, a table that cannot be converted when it is read, of
+the entry or of a neighbor, the column check, the arena refusal, ``apply``, a trim or an
+Arrow conversion that refuses the entry's data) raises, and the run records it as the
+entry's loss. A feature that reads its series across a recording has its members read
+and its window applied after the entry's own load, so an error of a member, an
+unreadable file included, is such an entry error too. An input failure (any other error
+of the load) and an output failure (any other error of the trim or the write, an
+``OSError`` above all) are returned as an
+:class:`~mosaic.core.pipeline.entry_pool.EntryFailure`, and the run raises it as its own
+failure.
 """
 
 from __future__ import annotations
@@ -39,6 +40,7 @@ from ._utils import FeatureMeta
 from .admission import WorkerMeasure
 from .arena_guard import refuse_arena_blind
 from .column_contract import check_input_columns
+from .converted_table import SourceReadFailed
 from .entry_pool import EntryFailure, worker_dataset
 from .input_join import InputJoin
 from .loading import (
@@ -756,15 +758,17 @@ def run_entry(
     Returns:
         The report of the output written or of a load of no rows, or the
         failure of the load, the trim or the write, with its error as raised,
-        which ends the run. A load's failure is any error of the load other
-        than missing entry rows: an unreadable or corrupt input, a neighboring
-        entry's input or a neighbor table, or a time window over rows without
-        ``time``. A trim's or a write's failure is any ``OSError``.
+        which ends the run. A load's failure is any error of the load other than missing
+        entry rows and a table that cannot be converted: an unreadable or corrupt input,
+        a neighboring entry's input or a neighbor table, or a time window over rows
+        without ``time``. A trim's or a write's failure is any ``OSError``.
 
     Raises:
         EntryRowsMissing: An input holds no rows for the entry while the merge needs
             them, as a widening load that finds no pair rows in input 0
             (:class:`~mosaic.core.pipeline.loading.PairRowsMissing`).
+        SourceReadFailed: A table of the entry or of a neighbor is converted when
+            it is read, and cannot be.
         MissingInputColumns: The input lacks a column the feature requires.
         ArenaBlindFeature: The feature is arena-blind and the input spans arenas.
         Exception: Whatever ``apply`` raises, or the error of a notice that does
@@ -780,7 +784,7 @@ def run_entry(
     if isinstance(task.source, EntryLoad):
         try:
             loaded = load_entry_table(task.source, unmatched)
-        except EntryRowsMissing:
+        except (EntryRowsMissing, SourceReadFailed):
             raise
         except Exception as error:
             return EntryFailure.capture(task.key, error, portable=False)

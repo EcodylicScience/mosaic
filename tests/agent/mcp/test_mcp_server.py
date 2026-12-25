@@ -50,8 +50,14 @@ from mosaic.core.pipeline.inventory import FeatureRunRef
 from mosaic.core.pipeline.parquet_reader import ParquetFooter, read_footer
 from mosaic.core.pipeline.preview import RunTablePreview, preview_run_table
 from mosaic.core.pipeline.run_matrix import RunNotFound
+from mosaic.core.pipeline.tracks_index import tracks_rows
 from mosaic.runlog import JsonlRunLog, run_log_path
 from tests.helpers import (
+    as_source_rows,
+    converted_read_dataset,
+    read_raw_file,
+    registered_read_converters,
+    write_read_file,
     invoke_json,
     SPEED_RECIPE,
     RecordingStarter,
@@ -1561,3 +1567,32 @@ def test_the_prompts_are_listed_and_filled_in(
     assert "r-0001" in explained and uuid in explained
     # Explaining a request reads every step.
     assert "get_request_status with brief false" in explained
+
+
+def test_a_preview_of_a_changed_raw_file_is_a_conflict(tmp_path: Path) -> None:
+    with registered_read_converters():
+        ds = converted_read_dataset(tmp_path / "rows", ["s1"])
+        as_source_rows(ds)
+        (variant,) = set(tracks_rows(ds)["run_id"])
+        raw = write_read_file(read_raw_file(ds, "s1"), value=7.0)
+        served = LocalBackend([ds.manifest_path], warm=False)
+
+        async def body(client: Client) -> types.CallToolResult:
+            return await client.call_tool(
+                "preview_output",
+                {
+                    "dataset": _uuid(ds),
+                    "ref": f"tracks-variant/{variant}",
+                    "group": "g",
+                    "sequence": "s1",
+                },
+            )
+
+        result = _session(served, body)
+
+    envelope = _error(result)
+    assert envelope["kind"] == "conflict"
+    message = envelope["message"]
+    assert isinstance(message, str)
+    for part in ("'g:s1'", str(raw), "mosaic scan --kind tracks"):
+        assert part in message
