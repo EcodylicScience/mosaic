@@ -44,6 +44,7 @@ from .helpers import (
     entry_identity,
     farthest_first,
     feature_columns,
+    proportional_shares,
 )
 from .registry import register_feature
 from .types import PAYLOAD_COLUMNS_DESCRIPTION, PayloadColumnNames, PoolConfig
@@ -191,35 +192,6 @@ def _check_draw_memory(rows: int, n_features: int) -> None:
         "Lower n_per_class or n_total, give a large class a count instead of "
         "null, or name fewer columns with `columns`.",
     )
-
-
-def _proportional_shares(counts: Mapping[int, int], quota: int) -> dict[int, int]:
-    """Split *quota* across entries in proportion to the rows each holds.
-
-    The largest-remainder method on integers: each entry takes the floor of its
-    exact share, and the rows still owed go one each to the entries with the
-    largest remainders, the earlier entry first on a tie. The shares add to
-    *quota* exactly and no entry's share exceeds its rows, because *quota* is at
-    most the total.
-
-    Args:
-        counts: The rows each entry holds, keyed by entry index.
-        quota: The rows to draw, at most ``sum(counts.values())``.
-
-    Returns:
-        The rows each entry draws, keyed as *counts* is.
-    """
-    total = sum(counts.values())
-    if quota >= total:
-        return dict(counts)
-    shares = {entry: quota * rows // total for entry, rows in counts.items()}
-    owed = quota - sum(shares.values())
-    by_remainder = sorted(
-        counts, key=lambda entry: (-(quota * counts[entry] % total), entry)
-    )
-    for entry in by_remainder[:owed]:
-        shares[entry] += 1
-    return shares
 
 
 class LabeledTemplatesArtifact(LabeledTemplatesRef):
@@ -880,7 +852,7 @@ class ExtractLabeledTemplates:
         for key, counts in entry_rows.items():
             target = self._collection_target_for_class(key[1], n_classes)
             total = sum(counts.values())
-            shares[key] = _proportional_shares(
+            shares[key] = proportional_shares(
                 counts, total if target is None else min(total, target)
             )
         assert self._feature_columns is not None

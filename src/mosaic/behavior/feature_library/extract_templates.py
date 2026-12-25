@@ -39,6 +39,7 @@ from .helpers import (
     entry_identity,
     farthest_first,
     finite_rows,
+    proportional_shares,
 )
 from ._pair_filter_descriptions import PAIR_FILTER_DESCRIPTION
 from .registry import register_feature
@@ -416,7 +417,12 @@ class ExtractTemplates:
         entry_counts: dict[str, int],
         pool_size: int,
     ) -> dict[str, int]:
-        """Compute exact per-entry quotas proportional to row count, with cap."""
+        """Compute exact per-entry quotas proportional to row count, with cap.
+
+        A share is rounded down. In a pool with no more rows than there are
+        entries, every share can round to 0. The entries with the most rows then
+        give one row each until the pool is full.
+        """
         total_rows = sum(entry_counts.values())
         n_entries = len(entry_counts)
         max_frac = self.params.pool.max_entry_fraction
@@ -445,6 +451,9 @@ class ExtractTemplates:
                     extra = int(count / uncapped_rows * remainder)
                     quotas[entry_key] = min(quotas[entry_key] + extra, effective_cap)
 
+        if not any(quotas.values()):
+            # Each share is at most one row, and the cap is at least one.
+            return proportional_shares(entry_counts, pool_size)
         return quotas
 
     def _build_provenance(self) -> pd.DataFrame:

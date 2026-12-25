@@ -155,7 +155,7 @@ class TestExactAllocation:
 
     def test_exact_tiny_entry_gets_zero_quota(self, tmp_path: Path) -> None:
         """An entry too small for a proportional share gets 0 templates
-        but still appears in provenance."""
+        but still appears in provenance. The pool stays one row short."""
         # 5/505 * 50 = 0.49 -> int truncates to 0
         df_tiny = _make_df(5, sequence="seq_tiny")
         df_big = _make_df(500, sequence="seq_big")
@@ -175,6 +175,67 @@ class TestExactAllocation:
         prov = provenance.set_index("sequence")
         assert prov.loc["seq_tiny", "count"] == 0
         assert prov.loc["seq_tiny", "proportion"] == 0.0
+        assert prov.loc["seq_big", "count"] == 49
+
+    @pytest.mark.parametrize("strategy", ["random", "farthest_first"])
+    def test_exact_pool_smaller_than_the_entries_is_filled(
+        self, tmp_path: Path, strategy: Strategy
+    ) -> None:
+        """Where every share rounds down to 0, the longest entries give one row each."""
+        rows = {"seq_a": 20, "seq_b": 40, "seq_c": 30, "seq_d": 40, "seq_e": 10}
+        feat = _make_feature(
+            params={
+                "n_templates": 2,
+                "strategy": strategy,
+                "pool": {"allocation": "exact", "size": 3},
+            }
+        )
+        templates, provenance = _fit_and_save(
+            feat,
+            _make_factory(
+                [(name, _make_df(count, sequence=name)) for name, count in rows.items()]
+            ),
+            tmp_path,
+        )
+
+        counts = provenance.set_index("sequence")["count"].to_dict()
+        longest = {"seq_b", "seq_c", "seq_d"}
+        assert {name for name, count in counts.items() if count} <= longest
+        assert set(counts.values()) <= {0, 1}
+        assert len(templates) == (3 if strategy == "random" else 2)
+
+    @pytest.mark.parametrize("max_entry_fraction", [None, 0.01])
+    def test_exact_pool_of_one_row_per_entry(
+        self, tmp_path: Path, max_entry_fraction: float | None
+    ) -> None:
+        """Equal entries give one row each, though 1/49 * 49 is below 1 in floats."""
+        entries = [
+            (f"e{index}", _make_df(10, sequence=f"seq_{index}")) for index in range(49)
+        ]
+        feat = _make_feature(
+            params={
+                "n_templates": 49,
+                "pool": {
+                    "allocation": "exact",
+                    "max_entry_fraction": max_entry_fraction,
+                },
+            }
+        )
+        _, provenance = _fit_and_save(feat, _make_factory(entries), tmp_path)
+
+        assert provenance["count"].tolist() == [1] * 49
+
+    def test_exact_skips_an_entry_without_rows(self, tmp_path: Path) -> None:
+        """An entry with no finite row gives none to a pool smaller than the entries."""
+        empty = _make_df(50, sequence="seq_empty")
+        empty["feat_0"] = np.nan
+        entries = [("empty", empty)] + [
+            (name, _make_df(10, sequence=name)) for name in ("seq_a", "seq_b", "seq_c")
+        ]
+        feat = _make_feature(params={"n_templates": 2, "pool": {"allocation": "exact"}})
+        _, provenance = _fit_and_save(feat, _make_factory(entries), tmp_path)
+
+        assert provenance["count"].tolist() == [0, 1, 1, 0]
 
     def test_exact_preserves_feature_columns(self, tmp_path: Path) -> None:
         df = _make_df(100, n_features=5, sequence="seq_a")
@@ -577,6 +638,7 @@ class TestSaveLoad:
 
 
 type Allocation = Literal["reservoir", "exact"]
+type Strategy = Literal["random", "farthest_first"]
 
 
 def _with_edges(df: pd.DataFrame, n_edge: int) -> pd.DataFrame:

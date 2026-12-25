@@ -90,6 +90,7 @@ __all__ = [
     "out_of_fold_choice",
     "pair_sample_times",
     "pairwise_median_distance",
+    "proportional_shares",
     "refuse_dimension_mismatch",
     "refuse_repeated_series_rows",
     "report_pair_frames",
@@ -262,6 +263,36 @@ def farthest_first(
         distances[farthest] = -np.inf
     indices = np.array(selected)
     return pool[indices], indices
+
+
+def proportional_shares[Key: Hashable](
+    counts: Mapping[Key, int], quota: int
+) -> dict[Key, int]:
+    """Split *quota* across entries in proportion to the rows each has.
+
+    The largest-remainder method on integers: each entry takes the floor of its
+    exact share, and the rows still owed go one each to the entries with the
+    largest remainders, the earlier entry in *counts* first on a tie. The shares
+    add to *quota*, or to the total where *quota* exceeds it. No entry's
+    share exceeds its rows.
+
+    Args:
+        counts: The rows each entry has, keyed by entry.
+        quota: The rows to draw. At or above ``sum(counts.values())`` each entry
+            gives every row.
+
+    Returns:
+        The rows each entry draws, keyed as *counts* is.
+    """
+    total = sum(counts.values())
+    if quota >= total:
+        return dict(counts)
+    shares = {entry: quota * rows // total for entry, rows in counts.items()}
+    owed = quota - sum(shares.values())
+    by_remainder = sorted(counts, key=lambda entry: -(quota * counts[entry] % total))
+    for entry in by_remainder[:owed]:
+        shares[entry] += 1
+    return shares
 
 
 def label_individuals(

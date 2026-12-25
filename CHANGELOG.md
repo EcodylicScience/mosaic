@@ -8,6 +8,17 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: an exact template pool with no more rows than there are entries
+
+No run id, recipe hash, op version, feature version, entry name, index column or golden
+line moves. Only runs that failed before give a result now.
+
+- Fixed: `extract-templates` with `pool.allocation="exact"` raised "need at least one
+  array to concatenate" when each entry's share of the pool rounded down to 0. That
+  happens when the pool has fewer rows than there are entries of similar length, and
+  for some counts when it has as many. The entries with the most rows now give one row
+  each until the pool is full, the earlier entry first on a tie.
+
 ## Unreleased: an empty `.mat` file is refused by name
 
 No run id, recipe hash, op version, feature version, entry name, index column or golden
