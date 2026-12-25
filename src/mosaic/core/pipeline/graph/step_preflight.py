@@ -615,8 +615,9 @@ def refuse_shortfall(
 
     Measured against the step's own target (:func:`~.plan.step_target`) and the
     entries that a conversion it reads has yet to convert
-    (:func:`_awaiting_conversion`), since the plan's scope holds only the
-    entries that have a table. A parent read through ``inputs`` or ``tracks``
+    (:func:`_awaiting_conversion`), since the plan's scope can lack them: it holds
+    the entries that have a table, and those of videos without one only where the
+    recipe tracks. A parent read through ``inputs`` or ``tracks``
     must hold every entry of it. A parent read otherwise -- through a params
     reference such as templates or a label map, or by ``after`` alone
     (:attr:`~.plan.PlannedStep.status_parents`) -- answers for the whole of

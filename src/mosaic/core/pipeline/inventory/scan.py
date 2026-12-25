@@ -42,10 +42,12 @@ from mosaic.core.pipeline.labels_index import labels_index_path, read_labels_ind
 from mosaic.core.pipeline.index_csv import index_records
 from mosaic.core.pipeline.parquet_reader import ParquetFooterMemo
 from mosaic.core.pipeline.verified_view import ReadNotYetVerified
+from mosaic.core.pipeline.tracks_identity import converted_format
 from mosaic.core.pipeline.tracks_index import (
     frame_axis_findings,
     media_drift,
     read_tracks_index,
+    resolve_raw_files,
     row_tables,
     rows_with_tables,
     select_variant_rows,
@@ -87,7 +89,7 @@ from .model import (
 )
 from .params import RunParams, linked_run_root, read_run_params
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -101,6 +103,7 @@ __all__ = [
     "GLOBAL_ENTRY",
     "GLOBAL_MARKER",
     "CORE_KINDS",
+    "converted_entries",
     "entry_universe",
     "existing_tracks_records",
     "feature_run_target",
@@ -111,6 +114,7 @@ __all__ = [
     "run_covered_entries",
     "run_coverage",
     "run_covers",
+    "tracked_entries",
     "without_mismatched_links",
 ]
 
@@ -163,6 +167,36 @@ def _resolved_universe(
         rows = unpinned_candidates(ds, rows, warn=warn)
     frame = select_variant_rows(rows, tracks_run_id)
     return _entries_of(existing_tracks_records(ds, _entry_columns(frame)))
+
+
+def tracked_entries(ds: Dataset) -> frozenset[Entry]:
+    """Every entry that has a tracks table, of any variant and any camera.
+
+    :func:`entry_universe` leaves out an entry whose tracks an unpinned read cannot
+    use. This one lists it, because the entry has tracks.
+    """
+    return _entries_of(existing_tracks_records(ds, _entry_columns(tracks_rows(ds))))
+
+
+def converted_entries(
+    ds: Dataset, files: Collection[Path] | None = None
+) -> frozenset[Entry]:
+    """The entries that have a table converted from a source file.
+
+    Args:
+        ds: The dataset whose tracks index is read.
+        files: The source files that count, as
+            :func:`~mosaic.core.pipeline.tracks_index.resolve_raw_files` spells
+            them, ``None`` for any.
+    """
+    rows = tracks_rows(ds)
+    rows = rows.loc[
+        [converted_format(str(name)) is not None for name in rows["producer"]]
+    ]
+    if files is not None:
+        sources = resolve_raw_files(ds, [str(cell) for cell in rows["source_abs_path"]])
+        rows = rows.loc[[source in files for source in sources]]
+    return _entries_of(existing_tracks_records(ds, _entry_columns(rows)))
 
 
 def existing_tracks_records(ds: Dataset, frame: pd.DataFrame) -> list[dict[str, str]]:

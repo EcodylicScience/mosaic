@@ -209,6 +209,9 @@ def save_recipe(base_dir: Path | str, recipe: Recipe) -> Path:
 def save_request(base_dir: Path | str, request: Request) -> Path:
     """Write one submission's request file, and return its path.
 
+    The submitted entries are written whenever they are recorded, empty or not
+    (:attr:`~.model.Request.submitted_entries`).
+
     A request without camera targets, step scopes, selections, a tracks variant,
     labels variants, a tag revision, scoring revisions, pins, refits, feature
     definitions, an applied request, locked steps, a cleanup, or a cleanup that
@@ -223,6 +226,8 @@ def save_request(base_dir: Path | str, request: Request) -> Path:
     exclude: dict[str, bool | dict[str, bool]] = {}
     if not request.camera_targets:
         exclude["camera_targets"] = True
+    if request.submitted_entries is None:
+        exclude["submitted_entries"] = True
     if not request.step_scopes:
         exclude["step_scopes"] = True
     if not request.selections:

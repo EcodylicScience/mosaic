@@ -739,6 +739,20 @@ class Request(GraphModel):
     cameras the media index lists by then. Left out of the request file when empty,
     so a request without a per-camera step reads in an older mosaic.
     """
+    submitted_entries: list[Entry] | None = None
+    """The entries of the submission, before any step scope.
+
+    Those that the plan covered, and those that a conversion step of the recipe had
+    yet to convert. Sorted. A later plan of the request covers these entries, one
+    that is still to be converted once it is. A video or an export added since stays
+    out, whether or not a tracker or a conversion has run over it. An entry of a raw
+    file that names no sequence is not known before it is converted, so every such
+    entry that the recipe's formats give is covered too.
+    Recorded for a recipe with a step that runs and writes tracks from videos. Such
+    a request file is refused by an older mosaic. ``None`` for any other recipe, and
+    left out of the request file then; a plan of a request without it reads the
+    tracks index and the media index.
+    """
     step_scopes: dict[str, Scope] = Field(default_factory=dict)
     """Narrow one step, keyed by step id; intersected with ``scope``.
 

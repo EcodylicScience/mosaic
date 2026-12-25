@@ -257,7 +257,14 @@ than that without asking the user.
   refuse an entry, group or sequence that the dataset does not hold, and name it. Each
   `--entries` or `--entry` takes one entry: repeat the option.
 - A run, plan or read with no scope covers the entries the dataset holds when it runs,
-  so more entries change what an earlier command computes. **Before a dataset grows,
+  so more entries change what an earlier command computes. A recipe covers the entries
+  that have tracks. One with a tracker or `infer-*` step also covers the videos without
+  tracks, with no scope or under `groups`, and so tracks them, also beside imported
+  tracks. A global fit then gets a new run id. To leave videos out, narrow the request,
+  not the tracking step alone, which refuses the steps below it. In a recipe that also
+  converts raw files, or that tracks an entry converted earlier, give each step that
+  reads the tracks a `tracks` reference. A video added while such a request runs is not
+  in it: submit again. **Before a dataset grows,
   save the entries an analysis used as a selection**:
   `mosaic selection save NAME --group G` (or `--tag NAME=VALUE`, `--entry`,
   `--entries-file`, `--from-scope`, with `--note`), and in the MCP `manage_dataset` with

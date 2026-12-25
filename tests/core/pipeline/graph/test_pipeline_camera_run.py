@@ -65,6 +65,8 @@ from mosaic.core.scope import Scope
 from mosaic.runlog import new_execution_id, read_run, run_log_dir
 from mosaic.tracking import register_ops
 from tests.helpers import (
+    SPEED_OF_TRACKS_STEP,
+    CONVERT_TREX_STEP,
     MakeStore,
     MediaClip,
     PreCameraEntry,
@@ -73,6 +75,7 @@ from tests.helpers import (
     SPEED_OF_TREX_STEP,
     TEMPLATES_OF_SPEED_STEP,
     TREX_STEP,
+    TREX_STEP_PARAMS,
     TracksFit,
     add_raw_track_files,
     add_recorded_variant,
@@ -82,6 +85,7 @@ from tests.helpers import (
     entry_error_reasons,
     install_fake_trex,
     recipe_of,
+    step_targets,
     registered_features,
     track_table,
     trex_step_variant,
@@ -100,13 +104,7 @@ S3: Final = ("g", "s3")
 S4: Final = ("g", "s4")
 ON_S1: Final = Scope(entries=[S1])
 ON_S2: Final = Scope(entries=[S2])
-SPEED: Final[_Document] = {
-    "id": "speed-angvel",
-    "type": "feature",
-    "feature": "speed-angvel",
-    "inputs": ["tracks"],
-}
-CHAIN: Final = recipe_of(SPEED, TEMPLATES_OF_SPEED_STEP)
+CHAIN: Final = recipe_of(SPEED_OF_TRACKS_STEP, TEMPLATES_OF_SPEED_STEP)
 TRACKED_CHAIN: Final = recipe_of(TREX_STEP, SPEED_OF_TREX_STEP)
 FITS: Final = ("extract-templates", "extract-templates@a", "extract-templates@b")
 BARE_SCOPED_OUT: Final = {"speed-angvel": ON_S1, "extract-templates": ON_S1}
@@ -275,7 +273,7 @@ def test_a_request_of_one_camera_is_written_as_it_was(
 def test_each_camera_has_a_run_over_its_own_tracks(two_cameras: Dataset) -> None:
     variants = _tracked(two_cameras, S1)
 
-    done = run_pipeline(two_cameras, recipe_of(SPEED))
+    done = run_pipeline(two_cameras, recipe_of(SPEED_OF_TRACKS_STEP))
 
     request = _request_of(two_cameras, done)
     runs = _run_ids(two_cameras, request)
@@ -325,7 +323,7 @@ def test_a_failed_camera_ends_a_request_whose_unstarted_steps_are_all_below_it(
     two_cameras: Dataset,
 ) -> None:
     """A lease left by a killed driver does not keep such a request running."""
-    recipe = recipe_of(SPEED, TEMPLATES_OF_SPEED_STEP)
+    recipe = recipe_of(SPEED_OF_TRACKS_STEP, TEMPLATES_OF_SPEED_STEP)
     request = submit_request(two_cameras, recipe).request
     for step_id in ("speed-angvel@b", "extract-templates@b"):
         _ = execute_step(two_cameras, request, step_id)
@@ -408,14 +406,18 @@ def test_a_scope_of_the_recipe_step_narrows_the_runs_of_each_camera(
 
 
 def test_a_run_of_a_camera_was_asked_for_its_entries(mixed: Dataset) -> None:
-    done = run_pipeline(mixed, recipe_of(SPEED))
+    done = run_pipeline(mixed, recipe_of(SPEED_OF_TRACKS_STEP))
     run_id = _run_ids(mixed, _request_of(mixed, done))["speed-angvel@a"]
 
     assert _params(mixed, run_id).asked_scope() == {S1}
 
     write_cameras(mixed, {S1: ["a", "b"], S2: ["x"], S3: ["x"]})
     _ = trex_step_variant(mixed, S3)
-    assert plan_pipeline(mixed, recipe_of(SPEED)).step("speed-angvel@a").is_complete
+    assert (
+        plan_pipeline(mixed, recipe_of(SPEED_OF_TRACKS_STEP))
+        .step("speed-angvel@a")
+        .is_complete
+    )
 
 
 # --- A dataset that changes after the submission ----------------------------------
@@ -660,7 +662,9 @@ def test_a_quarantine_that_empties_one_camera_leaves_the_others(
     _ = trex_step_variant(ds, S1, camera="a")
     _ = trex_step_variant(ds, S1, S3, camera="b")
     _ = trex_step_variant(ds, S3, camera="c")
-    submitted = submit_request(ds, recipe_of(SPEED), allow_partial=allow_partial)
+    submitted = submit_request(
+        ds, recipe_of(SPEED_OF_TRACKS_STEP), allow_partial=allow_partial
+    )
     request = submitted.request
     run_of_a = submitted.plan.step("speed-angvel@a").run_id
     _quarantine(ds, SPEED_STORAGE, run_of_a, S1)
@@ -733,7 +737,7 @@ KMEANS: Final[_Document] = {
     "inputs": [{"step": "speed-angvel"}],
     "params": {"templates": {"step": "extract-templates"}, "k": 1, "n_init": 1},
 }
-APPLYING: Final = recipe_of(SPEED, TEMPLATES_OF_SPEED_STEP, KMEANS)
+APPLYING: Final = recipe_of(SPEED_OF_TRACKS_STEP, TEMPLATES_OF_SPEED_STEP, KMEANS)
 
 
 def test_a_step_that_applies_an_emptied_fit_of_its_camera_is_refused(
@@ -792,7 +796,7 @@ def test_a_step_with_no_entry_is_never_run_over_every_entry(
 ) -> None:
     """The run itself refuses an unset scope, whatever the plan answers."""
     scoped = submit_request(
-        mixed, recipe_of(SPEED), step_scopes={"speed-angvel": ON_S1}
+        mixed, recipe_of(SPEED_OF_TRACKS_STEP), step_scopes={"speed-angvel": ON_S1}
     )
     op = submit_request(mixed, prepared, step_scopes={"prepare": ON_S2})
     monkeypatch.setattr(plan_module, "_nothing_left", _something_left)
@@ -813,7 +817,7 @@ def test_a_step_ordered_after_one_with_no_entry_left_runs(mixed: Dataset) -> Non
         "params": {"n_templates": 4},
         "after": ["extract-templates"],
     }
-    recipe = recipe_of(SPEED, TEMPLATES_OF_SPEED_STEP, ordered)
+    recipe = recipe_of(SPEED_OF_TRACKS_STEP, TEMPLATES_OF_SPEED_STEP, ordered)
     scopes = {**BARE_SCOPED_OUT, "ordered": ON_S1}
 
     done = run_pipeline(mixed, recipe, step_scopes=scopes)
@@ -928,7 +932,7 @@ def test_an_apply_of_a_fit_that_reads_the_tracks_serves_each_camera(
     mixed: Dataset,
 ) -> None:
     """The pin of the bare step does not keep it from having one step per camera."""
-    recipe = recipe_of({**SPEED, "id": "fit", "feature": TracksFit.name})
+    recipe = recipe_of({**SPEED_OF_TRACKS_STEP, "id": "fit", "feature": TracksFit.name})
     with registered_features(TracksFit):
         fit = _fit_request(mixed, recipe)
 
@@ -1022,13 +1026,13 @@ def test_an_export_under_a_scope_of_one_camera_exports_that_camera(
 # --- An entry that the request itself converts ------------------------------------
 
 
-CONVERT: Final[_Document] = {
-    "id": "convert",
-    "type": "op",
-    "kind": "convert-tracks",
-    "params": {"source_format": "trex_npz"},
+CONVERTING: Final = recipe_of(CONVERT_TREX_STEP, TREX_STEP, SPEED_OF_TREX_STEP)
+SILENT_TREX: Final[_Document] = {
+    **TREX_STEP,
+    "params": {**TREX_STEP_PARAMS, "convert_to_tracks": False},
 }
-CONVERTING: Final = recipe_of(CONVERT, TREX_STEP, SPEED_OF_TREX_STEP)
+"""A tracker that writes no table, and so adds no video to what a recipe covers."""
+CONVERTING_SILENTLY: Final = recipe_of(CONVERT_TREX_STEP, SILENT_TREX)
 
 
 @pytest.fixture
@@ -1048,7 +1052,7 @@ def test_an_entry_that_the_request_converts_is_recorded_and_computed(
     unconverted: Dataset,
 ) -> None:
     submitted = submit_request(unconverted, CONVERTING)
-    assert submitted.plan.scope == {S1, S2}
+    assert submitted.plan.scope == {S1, S2, S3, S4}
 
     done = run_pipeline(unconverted, CONVERTING, request=submitted.request)
 
@@ -1072,10 +1076,10 @@ def test_an_entry_that_the_request_converts_is_recorded_and_computed(
     }
 
 
-def test_an_entry_awaited_by_an_id_alone_is_not_settled_as_nothing(
+def test_the_bare_id_tracks_an_unconverted_entry_of_one_camera(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """No converted entry has several cameras but one, so the bare id waits alone."""
+    """The other entry in scope has two cameras, so the bare id has this video alone."""
     _ = install_fake_trex(monkeypatch)
     ds = dataset_of_cameras(tmp_path / "ds", {S1: ["a", "b"], S2: ["x"], S4: ["x"]})
     add_trex_groups(ds, {"g": ["s1", "s2"]})
@@ -1102,16 +1106,17 @@ def test_an_unconverted_entry_of_a_camera_without_a_step_is_refused(
     add_trex_groups(ds, {"g": ["s3"]})
 
     with pytest.raises(RecipeRefused) as refused:
-        _ = submit_request(ds, CONVERTING)
+        _ = submit_request(ds, CONVERTING_SILENTLY)
 
     [problem] = refused.value.problems
     assert (problem.step, problem.where) == ("trex@a", "scope")
     assert "g:s3 of camera 'c'" in problem.message
     assert "of camera 'a'" not in problem.message
-    planned = submit_request(
-        ds, CONVERTING, step_scopes=dict.fromkeys(("trex", "speed-angvel"), ON_S1)
-    )
+    planned = submit_request(ds, CONVERTING_SILENTLY, step_scopes={"trex": ON_S1})
     assert "trex@c" not in planned.request.step_executions
+    # A tracker that writes tables covers the video of the entry, with its camera.
+    tracking = submit_request(ds, CONVERTING)
+    assert tracking.request.camera_targets["trex@c"] == [S3]
 
 
 def _refusal(ds: Dataset, recipe: Recipe) -> tuple[str, str, str]:
@@ -1132,7 +1137,7 @@ def test_an_unconverted_entry_that_no_camera_of_a_feature_step_covers_is_refused
     _ = _tracked(ds, S1)
     add_trex_groups(ds, {"g": ["s2"]})
     after: _Document = {"after": ["convert"]} if ordered else {}
-    recipe = recipe_of(CONVERT, {**SPEED, **after})
+    recipe = recipe_of(CONVERT_TREX_STEP, {**SPEED_OF_TRACKS_STEP, **after})
 
     step, where, message = _refusal(ds, recipe)
 
@@ -1161,7 +1166,7 @@ def test_a_feature_step_of_one_camera_computes_what_the_request_converts(
     _ = ds.convert_all_tracks()
     add_trex_groups(ds, {"g": ["s2"]})
 
-    done = run_pipeline(ds, recipe_of(CONVERT, SPEED))
+    done = run_pipeline(ds, recipe_of(CONVERT_TREX_STEP, SPEED_OF_TRACKS_STEP))
 
     runs = {outcome.step_id: outcome.run_id or "" for outcome in done.outcomes}
     assert _covered(ds, SPEED_STORAGE, runs["speed-angvel"]) == {S1, S2}
@@ -1178,7 +1183,7 @@ def test_the_feature_step_of_one_camera_awaits_an_entry_beside_the_others(
     add_trex_groups(ds, {"g": ["s2"]})
     _ = ds.convert_all_tracks()
     add_trex_groups(ds, {"g": ["s4"]})
-    recipe = recipe_of(CONVERT, SPEED)
+    recipe = recipe_of(CONVERT_TREX_STEP, SPEED_OF_TRACKS_STEP)
 
     request = submit_request(ds, recipe).request
 
@@ -1212,16 +1217,19 @@ def test_unconverted_media_without_a_name_counts_as_one_camera(
     _ = ds.convert_all_tracks()
     add_raw_track_files(ds, trex=["solo"])
 
-    step, where, message = _refusal(ds, CONVERTING)
+    step, where, message = _refusal(ds, CONVERTING_SILENTLY)
 
     assert (step, where) == ("trex@a", "scope")
     assert "solo" in message
+    tracking = plan_pipeline(ds, CONVERTING, refuse=False)
+    assert tracking.problems == ()
+    assert step_targets(tracking)["trex"] == {("", "solo")}
 
 
-def test_a_raw_file_that_never_converts_can_be_scoped_out(
+def test_a_raw_file_that_never_converts_keeps_no_video_from_being_tracked(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The refusal names the scope that lets the other entries be tracked."""
+    """The tracker covers the videos of the entries that the conversion would add."""
     _ = install_fake_trex(monkeypatch)
     ds = dataset_of_cameras(
         tmp_path / "ds", {S1: ["a", "b"], S2: ["a", "b"], S3: ["x"]}
@@ -1231,21 +1239,12 @@ def test_a_raw_file_that_never_converts_can_be_scoped_out(
     add_trex_groups(ds, {"g": ["s2", "s3"]})
     _ = (ds.base_dir / "raw" / "g" / "s3_fish0.npz").write_bytes(b"no archive")
 
-    step, _, message = _refusal(ds, CONVERTING)
+    _ = run_pipeline(ds, CONVERTING, allow_partial=True)
 
-    assert step == "trex@a"
-    assert "a request of their own" in message
-    assert "a step scope on 'trex' and on each step that reads it" in message
-    without = Scope(entries=[S1, S2])
-    _ = run_pipeline(
-        ds,
-        CONVERTING,
-        step_scopes=dict.fromkeys(("trex", "speed-angvel"), without),
-        allow_partial=True,
-    )
     assert {found for found in _tracked_entries(ds) if found[0]} == {
         (camera, entry) for camera in "ab" for entry in (S1, S2)
     }
+    assert ("", S3) in _tracked_entries(ds)
 
 
 @pytest.mark.parametrize("group_from", ["filename", "infile"])
@@ -1255,7 +1254,7 @@ def test_a_raw_file_that_names_no_sequence_is_refused_beside_steps_per_camera(
     """Its entries are known once it is read, after the request recorded its own."""
     add_raw_track_files(two_cameras, unnamed=["several"])
     params: _Document = {"source_format": "calms21_npy", "group_from": group_from}
-    recipe = recipe_of({**CONVERT, "params": params}, SPEED)
+    recipe = recipe_of({**CONVERT_TREX_STEP, "params": params}, SPEED_OF_TRACKS_STEP)
 
     step, where, message = _refusal(two_cameras, recipe)
 
@@ -1278,7 +1277,7 @@ def test_a_raw_file_that_names_no_sequence_is_refused_where_media_is_not_tracked
     """A tracking step planned for all media gains no entry from the file."""
     add_raw_track_files(two_cameras, unnamed=["several"])
     params: _Document = {"source_format": "calms21_npy", "group_from": "infile"}
-    recipe = recipe_of({**CONVERT, "params": params}, TREX_STEP)
+    recipe = recipe_of({**CONVERT_TREX_STEP, "params": params}, SILENT_TREX)
     assert plan_pipeline(two_cameras, recipe, refuse=False).problems == ()
     write_cameras(two_cameras, {S1: ["a", "b"], S2: ["x"]})
 
@@ -1324,7 +1323,9 @@ def beside_several(tmp_path: Path) -> Dataset:
 def test_the_message_parts_the_entries_to_convert_from_those_to_leave_out(
     beside_several: Dataset,
 ) -> None:
-    _, _, message = _refusal(beside_several, recipe_of(CONVERT, SPEED))
+    _, _, message = _refusal(
+        beside_several, recipe_of(CONVERT_TREX_STEP, SPEED_OF_TRACKS_STEP)
+    )
 
     assert "no step for g:s2, g:s3, which" in message
     assert "Convert the raw files of g:s2 alone in a request of their own" in message
@@ -1340,9 +1341,11 @@ def test_the_message_parts_the_files_without_a_sequence_name_likewise(
     add_trex_groups(ds, {"g": ["s3"]})
     add_raw_track_files(ds, unnamed=["several"])
     params: _Document = {"source_format": "calms21_npy", "group_from": "infile"}
-    other: _Document = {**CONVERT, "id": "other", "params": params}
+    other: _Document = {**CONVERT_TREX_STEP, "id": "other", "params": params}
 
-    _, _, message = _refusal(ds, recipe_of(CONVERT, other, SPEED))
+    _, _, message = _refusal(
+        ds, recipe_of(CONVERT_TREX_STEP, other, SPEED_OF_TRACKS_STEP)
+    )
 
     assert "'convert' and 'other' have yet to convert" in message
     assert "Convert the raw files without a sequence name alone" in message
@@ -1352,9 +1355,13 @@ def test_the_message_parts_the_files_without_a_sequence_name_likewise(
 def test_the_entries_of_one_camera_are_converted_first_without_the_others(
     beside_several: Dataset,
 ) -> None:
-    _ = run_pipeline(beside_several, recipe_of(CONVERT), scope=ON_S2)
+    _ = run_pipeline(beside_several, recipe_of(CONVERT_TREX_STEP), scope=ON_S2)
 
-    covered = _runs_twice(beside_several, recipe_of(CONVERT, SPEED), {"convert": ON_S2})
+    covered = _runs_twice(
+        beside_several,
+        recipe_of(CONVERT_TREX_STEP, SPEED_OF_TRACKS_STEP),
+        {"convert": ON_S2},
+    )
 
     assert covered == {
         "speed-angvel": {S2},
@@ -1368,7 +1375,7 @@ def test_the_entries_of_one_camera_are_left_out_beside_the_others(
 ) -> None:
     covered = _runs_twice(
         beside_several,
-        recipe_of(CONVERT, SPEED),
+        recipe_of(CONVERT_TREX_STEP, SPEED_OF_TRACKS_STEP),
         {"convert": ON_S2, "speed-angvel": ON_S1},
     )
 
@@ -1382,10 +1389,10 @@ def test_a_conversion_of_entries_of_several_cameras_alone_is_dropped(
     _ = _tracked(ds, S1)
     add_trex_groups(ds, {"g": ["s2"]})
 
-    _, _, message = _refusal(ds, recipe_of(CONVERT, SPEED))
+    _, _, message = _refusal(ds, recipe_of(CONVERT_TREX_STEP, SPEED_OF_TRACKS_STEP))
 
     assert "or drop that step if it converts nothing else" in message
-    assert _runs_twice(ds, recipe_of(SPEED)) == {
+    assert _runs_twice(ds, recipe_of(SPEED_OF_TRACKS_STEP)) == {
         "speed-angvel@a": {S1},
         "speed-angvel@b": {S1},
     }
@@ -1402,13 +1409,9 @@ def camera_without_a_step(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Da
     return ds
 
 
-def test_a_tracking_step_has_every_camera_after_a_conversion_of_its_own(
+def test_a_tracking_step_has_every_camera_of_an_entry_that_it_has_yet_to_convert(
     camera_without_a_step: Dataset,
 ) -> None:
-    _, _, message = _refusal(camera_without_a_step, CONVERTING)
-    assert "Convert the raw files in a request of their own" in message
-    _ = run_pipeline(camera_without_a_step, recipe_of(CONVERT))
-
     assert _runs_twice(camera_without_a_step, CONVERTING) == {
         "speed-angvel@a": {S1, S3},
         "speed-angvel@b": {S1},
@@ -1434,7 +1437,7 @@ def test_a_tracking_step_beside_a_step_reading_all_tracks_leaves_the_entry_out(
     ds = dataset_of_cameras(tmp_path / "ds", {S1: ["a", "b"], S3: ["a", "c"]})
     _ = _tracked(ds, S1)
     add_trex_groups(ds, {"g": ["s3"]})
-    recipe = recipe_of(CONVERT, TREX_STEP, SPEED)
+    recipe = recipe_of(CONVERT_TREX_STEP, SILENT_TREX, SPEED_OF_TRACKS_STEP)
 
     with pytest.raises(RecipeRefused) as refused:
         _ = submit_request(ds, recipe)
@@ -1458,12 +1461,12 @@ def test_the_media_is_read_only_where_it_decides(
 
     monkeypatch.setattr(plan_module, "media_universe", counted)
 
-    refused = plan_pipeline(camera_without_a_step, CONVERTING, refuse=False)
+    refused = plan_pipeline(camera_without_a_step, CONVERTING_SILENTLY, refuse=False)
     assert [found.step for found in refused.problems] == ["trex@a"]
     assert read == []
 
     add_trex_groups(camera_without_a_step, {"g": ["s9"]})
-    _ = plan_pipeline(camera_without_a_step, CONVERTING, refuse=False)
+    _ = plan_pipeline(camera_without_a_step, CONVERTING_SILENTLY, refuse=False)
     assert len(read) == 1
 
 
@@ -1474,7 +1477,7 @@ def test_media_that_a_group_scope_leaves_out_needs_no_step(
     add_raw_track_files(two_cameras, unnamed=["several"])
     write_cameras(two_cameras, {S1: ["a", "b"], ("h", "s1"): ["x"]})
     params: _Document = {"source_format": "calms21_npy", "group_from": "infile"}
-    recipe = recipe_of({**CONVERT, "params": params}, TREX_STEP)
+    recipe = recipe_of({**CONVERT_TREX_STEP, "params": params}, SILENT_TREX)
     scopes = {"trex": Scope(groups=["g"])}
 
     assert plan_pipeline(two_cameras, recipe, refuse=False).problems != ()
@@ -1486,7 +1489,7 @@ def test_a_raw_file_added_after_the_submission_is_no_problem_of_the_request(
     two_cameras: Dataset,
 ) -> None:
     add_trex_groups(two_cameras, {"g": ["s1"]})
-    recipe = recipe_of(CONVERT, SPEED)
+    recipe = recipe_of(CONVERT_TREX_STEP, SPEED_OF_TRACKS_STEP)
     request = submit_request(two_cameras, recipe).request
     add_trex_groups(two_cameras, {"g": ["s2"]})
 

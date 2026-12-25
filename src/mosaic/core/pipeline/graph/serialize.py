@@ -418,8 +418,9 @@ def _covered_sentence(plan: Plan) -> str:
     """How many entries the plan covers, and which the converters add to them.
 
     A plan whose converters add nothing says it covers all of the dataset's
-    entries. Otherwise the converted entries are counted apart from what each
-    converting step adds, an entry two steps add counted once in the total.
+    entries. Otherwise the entries that the plan holds, converted or not, are
+    counted apart from what each converting step adds, an entry two steps add
+    counted once in the total.
     """
     adds = dict(sorted(plan.conversion_adds.items()))
     count = len(covered_entries(plan))
@@ -427,7 +428,7 @@ def _covered_sentence(plan: Plan) -> str:
         return f"the plan covers {_entries(count)} of the dataset"
     if not adds:
         return f"the plan covers all {count} entries of the dataset"
-    covered = f"the plan covers the {count} converted entries of the dataset"
+    covered = f"the plan covers {_entries(count)} of the dataset"
     if len(adds) == 1:
         [(step_id, added)] = adds.items()
         parts: list[str] = []

@@ -8,6 +8,67 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: a recipe that tracks covers the videos without tracks
+
+No recipe hash, op version, feature version, entry name, index column or golden line
+moves. Some run ids move, as named below.
+
+- Changed: a recipe with a step that turns videos into tracks (a tracker or an
+  `infer-*` step) covers the entries that have tracks and the videos that have none,
+  with no scope and under a group or sequence selector. Before, once one entry had
+  tracks, it passed over every other video and reported success. A recipe submitted
+  again after a partly finished per-camera run now covers every entry.
+- Moves: in such a recipe, over a dataset with untracked videos beside tracked ones, the
+  run id of a step whose identity covers its entries, such as a global fit, and of the
+  steps below it, moves. This applies with no scope and under a group or sequence
+  selector. A dataset whose every video has tracks, and a recipe without such a step,
+  keep their plans and run ids.
+- Changed: such a recipe over imported tracks also tracks the videos that have none. One
+  that also converts raw files tracks the videos of the entries still to be converted,
+  where it used to leave them to the conversion or refuse the submission.
+- Changed: a recipe that converts raw files and tracks videos gives an entry of both two
+  tracks variants. A feature step that reads the tracks with no `tracks` reference is now
+  refused when the recipe is planned, wherever it stands among the two steps and whatever
+  its step scope. Such a recipe was mostly refused after the tracker had run. Some
+  one-camera recipes finished, because the tracker passed over the converted entry. The
+  refusal names the entries and the remedy: give the step a `tracks` reference, or leave
+  the entries out of the conversion with a step scope. A raw file that fails to convert
+  counts too, because a plan cannot know that it will.
+- Changed: a recipe whose scope names some cameras of a recording without a group and
+  sequence name, but not all, is refused by a tracker or `infer-*` step, which reads them
+  together. Before, the step failed with a coverage shortfall.
+- Changed: a submitted request of such a recipe keeps to the entries that it was
+  submitted with: those that its plan covered and those that its conversion steps had
+  yet to convert. A video or a raw file added while it runs waits for the next
+  submission, also when another run tracks or converts it, and an entry whose video or
+  tracks are removed stays in the request. One with no video whose converted table is
+  removed is left out until the conversion step converts it again. Raw files that name
+  no sequence are the exception: their entries are known only once converted, so those
+  that the recipe's conversions give are covered whenever the file was added. A video
+  that arrives for an entry submitted with tracks or a raw file to convert is still
+  tracked. Adding a camera to a recording without a group and sequence name refuses a
+  request that has yet to track it. The request file records the entries under
+  `submitted_entries`, so an older mosaic cannot read the request file of such a recipe.
+  A request file written before reads as before.
+- Changed: such a recipe without a `convert-tracks` step is refused at submission when it
+  covers no entry, as when the dataset has no indexed media. `mosaic pipeline submit`
+  exits 1 with the refusal, and `mosaic pipeline run` exits 65.
+- Changed: a feature step that reads the tracks with no `tracks` reference is refused at
+  submission when a tracker of the recipe will track an entry that an earlier request
+  converted. It used to be refused after the tracker had run. With `allow_partial`, a
+  recipe whose tracker gave the converted entry no table could finish before.
+- Changed: `mosaic pipeline score` covers the entries that have tracks and the held-out
+  ones, and tracks no other video of the study.
+- Fixed: a tracker or `infer-*` step of a recipe passed over a video that the media index
+  holds with no group and no sequence, and failed with a coverage shortfall. The `asked`
+  list of such a step in a plan names it with a blank group and sequence. Its tracks keep
+  the name of its file's stem.
+- If you do not want those videos tracked, scope the request: name the entries
+  (`--entry`, `--tag`, a saved selection) or groups that hold no such video. A step scope
+  that leaves them out of the tracking step alone refuses the steps that read it.
+- A tracking step with `convert_to_tracks` off, or one that a bind leaves unread, adds
+  no video.
+
 ## Unreleased: every reader understands a tracks row of storage `source`
 
 No run id, recipe hash, op version, feature version, entry name or golden line moves.

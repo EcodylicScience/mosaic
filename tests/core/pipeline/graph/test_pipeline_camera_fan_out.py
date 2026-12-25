@@ -252,7 +252,7 @@ def test_a_request_submitted_before_a_second_camera_plans_its_own_steps(
 def test_a_request_keeps_its_entries_once_one_step_has_written_tracks(
     tmp_path: Path,
 ) -> None:
-    """The first tracks shrink the plan's scope to the entries that hold some."""
+    """The first tracks leave the plan over every entry, and the request its ids."""
     ds = dataset_of_cameras(tmp_path, {S1: ["a", "b"], S2: ["c"], S3: ["a", "b"]})
     request = _request(
         ["trex", "trex@a", "trex@b"], {"trex": [S2], "trex@a": [S1, S3], "trex@b": [S3]}
@@ -261,7 +261,7 @@ def test_a_request_keeps_its_entries_once_one_step_has_written_tracks(
 
     plan = plan_pipeline(ds, recipe_of(TREX_STEP), request=request)
 
-    assert plan.scope == {S1}
+    assert plan.scope == {S1, S2, S3}
     assert step_targets(plan) == {"trex": {S2}, "trex@a": {S1, S3}, "trex@b": {S3}}
 
     narrowed = plan_pipeline(ds, recipe_of(TREX_STEP), request=request, scope=ON_S1)

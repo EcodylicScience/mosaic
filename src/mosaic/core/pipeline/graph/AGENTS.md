@@ -354,6 +354,36 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
 
 - `plan_pipeline` (`plan.py`) resolves every step in one topological walk and submits
   nothing. A `scope_dependent` step's entries come from `intended_scope` (`scope.py`).
+  Unless the selector names entries, they are those of the tracks index, and for a
+  recipe with a step that writes tracks from videos (`writes_tracks` and `reads_media`,
+  executed, `convert_to_tracks` not off) also the videos of entries with no tracks table
+  of any variant or camera (`tracked_entries`,
+  `test_pipeline_new_video_scope.py`). An entry whose raw files are still to be converted
+  has no table, so its video is one of them. A submitted request records the entries of
+  its plan and those that its `convert-tracks` steps have yet to convert
+  (`Request.submitted_entries`, where `Plan.video_tracking_steps` is not empty), and
+  every plan of it takes them as the universe, a pending one once it is converted
+  (`_with_conversions`). A video or export added later stays out whoever tracks or
+  converts it, and an entry whose video or tracks are gone stays in, unless it has no
+  video and its converted table is gone (`test_pipeline_request_videos.py`). The entries
+  of a raw file that names no sequence are added whenever it was indexed, since only
+  converting it lists them. A step of such a request never runs with an unset scope,
+  which would cover every video (`has_intended_entries`). `submit_request` refuses a
+  plan that tracks videos and covers no entry, unless the recipe converts tracks
+  (`_refuse_nothing_to_track`). An older mosaic refuses a request file with the key.
+- A plan refuses, at `tracks`, every executed feature step with no `tracks` reference
+  when a conversion, of the recipe or run earlier, and a tracker both give an entry
+  tracks (`_two_variant_problems`,
+  `test_pipeline_two_variant_readers.py`), whatever the step order and the reader's step
+  scope, since the reader's identity covers every entry's variant. Its remedies are a
+  reference and, for entries of one camera, a step scope on the conversion, or a step
+  scope on the tracker where the entry is converted already.
+- A plan names a nameless video by its file's stem. `_as_indexed` hands a tracker or an
+  `infer-*` op the key that the media index holds it under
+  (`core/nameless_entries.py`), and `_part_camera_problems` refuses a scope that names
+  some cameras under one key.
+  `preprocess` keeps the stem, because it records the entries of its scope as given and a
+  batch refuses a blank sequence (`test_pipeline_nameless_video.py`).
   A selector that names cameras resolves to its pairs, and `ResolvedScope.cameras_named`
   narrows the expansion to those cameras. `_op_scope` hands the named cameras to an op
   that declares `scope_camera = "narrows"` and pairs to every other. A camera that an
@@ -618,7 +648,9 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   converted entries as the target and reports them complete. It compares `Plan.run_ids` of
   the planned steps before and after the data joins, and runs nothing when one that fits
   moved or was not planned before: a step that learns nothing (`evaluate-labels`) moves
-  too, since it covers the held-out entries, and is reported as a warning. The
+  too, since it covers the held-out entries, and is reported as a warning. Where the
+  study holds videos without tracks outside the held-out data, the plans and the request
+  name the other entries (`score._plan`, `test_pipeline_score_new_videos.py`). The
   train-only plan, the entries before the conversion and a digest of the held-out data
   and step scopes are saved in `scoring/state.json`, so a `reuse` still compares with
   it, counts what a failed first attempt converted, and refuses other inputs. A held-out
@@ -726,8 +758,9 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   `failed` (`test_the_cli_exits_with_the_reserved_code_on_a_refusal`).
 - `allow_partial` answers only a coverage shortfall, from a short upstream of a
   `scope_dependent` step or from quarantined entries (`test_pipeline_partial_failure.py`).
-- A conversion that lost an entry reads `partial`, and the plan's scope holds only the
-  entries that have a table. `Plan.conversion_lost` keeps the entries each measured
+- A conversion that lost an entry reads `partial`, and the plan's scope can lack it: the
+  scope holds the entries that have a table, and those of videos without one only where
+  the recipe tracks. `Plan.conversion_lost` keeps the entries each measured
   conversion has yet to convert (the remainder's `missing` less its stand-ins, from the
   remainder `conversion_view` already measured), and `Plan.conversion_unnamed` the
   groups of its pending files that name no sequence (`UnnamedFiles`). `refuse_shortfall`

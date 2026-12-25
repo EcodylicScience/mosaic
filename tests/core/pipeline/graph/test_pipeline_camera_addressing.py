@@ -820,7 +820,7 @@ def _shortfalls(
 ) -> dict[str, str]:
     """The refusal of each fit whose parents are complete, ``""`` for none."""
     plan = plan_pipeline(ds, recipe, step_scopes=scopes, refuse=False)
-    assert plan.scope == {S1, S2}
+    assert plan.scope == {S1, S2, S4, S5}
     ready = completed_plan(plan, set(plan.run_ids))
     found: dict[str, str] = dict.fromkeys(FITS, "")
     for step_id in FITS:
@@ -831,20 +831,55 @@ def _shortfalls(
     return found
 
 
-def test_a_fit_awaits_the_unconverted_entries_of_its_camera(
+def test_a_fit_covers_the_unconverted_entries_that_its_tracker_tracks(
     unconverted: Dataset,
 ) -> None:
-    messages = _shortfalls(unconverted, _fit_on_both("trex_npz"))
+    """Their videos have no tracks, so each camera of them is planned."""
+    plan = plan_pipeline(unconverted, _fit_on_both("trex_npz"), refuse=False)
 
-    named: dict[str, list[Entry]] = {
-        step_id: [entry for entry in (S1, S2, S4, S5) if str(entry) in message]
-        for step_id, message in messages.items()
+    targets = step_targets(plan)
+    assert {step_id: targets[step_id] for step_id in FITS} == {
+        "extract-templates": {S2, S5},
+        "extract-templates@a": {S1, S4},
+        "extract-templates@b": {S1},
     }
-    assert named == {
-        "extract-templates": [S5],
-        "extract-templates@a": [S4],
-        "extract-templates@b": [],
+
+
+def _fit_on_conversion() -> Recipe:
+    """A fit on a step reading the tracks and a step reading converted tracks.
+
+    No step tracks a video, so the entries that have no table are not planned.
+    """
+    steps: dict[str, dict[str, JsonValue]] = {
+        step.id: step.model_dump(mode="json")
+        for step in _fit_on_both("trex_npz").steps
+        if step.id != "trex"
     }
+    bare = {**steps["speed-angvel"], "tracks": None}
+    # Another param, because the two steps otherwise read one variant as one run.
+    lag: JsonValue = {"step_size": 2}
+    converted = {**steps["converted"], "params": lag}
+    return recipe_of(*{**steps, "speed-angvel": bare, "converted": converted}.values())
+
+
+def _awaited_by_the_fit(
+    ds: Dataset, scopes: Mapping[str, Scope] | None = None
+) -> list[Entry]:
+    """The unconverted entries that the refusal of the complete fit names."""
+    plan = plan_pipeline(ds, _fit_on_conversion(), step_scopes=scopes, refuse=False)
+    assert plan.scope == {S1, S2}
+    ready = completed_plan(plan, set(plan.run_ids))
+    try:
+        refuse_shortfall(ready, ready.step("extract-templates"))
+    except CoverageShortfall as refused:
+        return [entry for entry in (S1, S2, S4, S5) if str(entry) in str(refused)]
+    return []
+
+
+def test_a_fit_awaits_the_unconverted_entries_of_a_conversion_it_reads(
+    unconverted: Dataset,
+) -> None:
+    assert _awaited_by_the_fit(unconverted) == [S4, S5]
 
 
 def test_a_scope_that_leaves_an_unconverted_entry_out_awaits_nothing(
@@ -852,9 +887,7 @@ def test_a_scope_that_leaves_an_unconverted_entry_out_awaits_nothing(
 ) -> None:
     scopes = {"extract-templates": Scope(entries=[S1, S2])}
 
-    messages = _shortfalls(unconverted, _fit_on_both("trex_npz"), scopes)
-
-    assert set(messages.values()) == {""}
+    assert _awaited_by_the_fit(unconverted, scopes) == []
 
 
 def test_each_camera_awaits_a_raw_file_that_names_no_sequence(

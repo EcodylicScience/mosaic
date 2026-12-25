@@ -18,7 +18,9 @@ nothing is added, and plans the study in place.
 **The steps, in order.**
 
 1. Plan the recipe on the copy, which still holds the training data only, and
-   record the run id and status of every step (``scoring/state.json``).
+   record the run id and status of every step (``scoring/state.json``). This plan
+   and the later ones cover the entries with tracks and the held-out ones, not
+   every video of the study.
 2. Declare the held-out file or directory as a tracks source and a labels source,
    scan them and convert them. The conversion calls take the params of the
    recipe's own ``convert-tracks`` and ``convert-labels`` steps, because the
@@ -64,6 +66,7 @@ from typing import TYPE_CHECKING, ClassVar, Final, Literal
 
 from pydantic import Field, field_validator
 
+from mosaic.core.entry import Entry
 from mosaic.core.evaluation import SequenceBootstrap
 from mosaic.core.json_value import JsonValue
 from mosaic.core.scope import Scope
@@ -75,6 +78,7 @@ from mosaic.user_paths import user_path
 from ..dataset_lock import dataset_lock_holders_path
 from ..error_kind import ClassifiedError, ErrorKind
 from ..index_lock import LOCK_SUFFIX
+from ..inventory.scan import narrow_target, tracked_entries
 from .digest import recipe_digest
 from .model import FeatureStepSpec, OpStepSpec, Recipe, StepRef, UnknownCameraWire
 from .plan import Plan, PlannedStep, plan_pipeline
@@ -528,9 +532,33 @@ def _check_heldout_role(ds: Dataset, group: str) -> None:
         )
 
 
-def _plan(ds: Dataset, recipe: Recipe, step_scopes: Mapping[str, Scope]) -> Plan:
-    """The recipe planned over the dataset, its problems kept on the plan."""
-    return plan_pipeline(ds, recipe, step_scopes=step_scopes, refuse=False)
+def _plan(
+    ds: Dataset,
+    recipe: Recipe,
+    step_scopes: Mapping[str, Scope],
+    heldout: Scope | None = None,
+) -> tuple[Plan, Scope | None]:
+    """The recipe planned over the finished study, and the request scope of that plan.
+
+    A recipe that tracks covers the videos without tracks too. A scoring covers the
+    entries with tracks and those that *heldout* selects, so that the tracker starts
+    for no other video and no fit covers one. The request scope then names these
+    entries. It is ``None``, and the plan unscoped, where that leaves nothing out, as
+    in a study where no entry has tracks yet. Problems are kept on the plan.
+    """
+    plan = plan_pipeline(ds, recipe, step_scopes=step_scopes, refuse=False)
+    tracked = tracked_entries(ds)
+    held = frozenset[Entry]()
+    if heldout is not None:
+        held = narrow_target(plan.scope, heldout)
+    untracked = plan.scope - tracked - held
+    if not untracked or not plan.scope & tracked:
+        return plan, None
+    kept = Scope(entries=sorted(plan.scope - untracked))
+    narrowed = plan_pipeline(
+        ds, recipe, scope=kept, step_scopes=step_scopes, refuse=False
+    )
+    return narrowed, kept
 
 
 def _refuse_problems(plan: Plan, what: str) -> None:
@@ -1232,7 +1260,7 @@ def score_heldout(
                 "--reuse and --out, and start again"
             )
         say("plan the recipe on the data it was built on")
-        first = _plan(ds, recipe, scopes)
+        first, _ = _plan(ds, recipe, scopes)
         _refuse_problems(first, "train-only")
         before = _records(first)
         variant = (
@@ -1301,7 +1329,7 @@ def score_heldout(
     )
     all_scopes = {**scopes, **{step.id: scope for step in evaluations}}
     say("plan the recipe with the held-out data and the evaluations")
-    after = _plan(ds, scoring, all_scopes)
+    after, request_scope = _plan(ds, scoring, all_scopes, scope)
     _refuse_problems(after, "scoring")
     fingerprint = plan_fingerprint(after)
     if after.unknown_camera:
@@ -1355,7 +1383,11 @@ def score_heldout(
         "run: the held-out entries' features, the answers' predictions, the evaluations"
     )
     submitted = submit_request(
-        ds, scoring, step_scopes=all_scopes, expect_plan=expect_plan
+        ds,
+        scoring,
+        scope=request_scope,
+        step_scopes=all_scopes,
+        expect_plan=expect_plan,
     ).request
     failures: dict[str, Exception] = {}
     unscored: dict[str, str] = {}
@@ -1382,7 +1414,7 @@ def score_heldout(
         unscored |= dict.fromkeys(failures, "failed")
 
     # 6. the scores
-    final = _plan(ds, scoring, all_scopes)
+    final, _ = _plan(ds, scoring, all_scopes, scope)
     drifted, _ = _moved(before, final)
     if drifted:
         return result.model_copy(

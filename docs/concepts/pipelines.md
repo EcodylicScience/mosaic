@@ -85,6 +85,31 @@ conversion that loses entries reads `partial`: a step that does not depend on it
 computes what converted, and a step that does is refused until the request allows
 partial results.
 
+## Which entries a recipe covers
+
+A selector that names entries covers those. With no scope, or under a group or sequence
+selector, a recipe covers the entries that have tracks. One with a step that turns
+videos into tracks, a tracker or an `infer-*` step, also covers the videos that have no
+tracks, so the same recipe run again tracks the videos added since. A submitted request
+keeps to the entries that it was submitted with: those that its plan covered and those
+that its conversion steps had yet to convert. A video or a raw file added while it runs
+waits for the next submission, also when another run tracks or converts it. The entries
+of a raw file that names no sequence are covered whenever the file was added. A video
+that arrives for an entry submitted with tracks or a raw file to convert is still
+tracked. A recipe that would cover no entry and converts no tracks is refused at
+submission. Steps that only derive tracks from tracks, such as `resample-tracks`, add no
+video, and neither does a tracking step with `convert_to_tracks` off or one that a bind
+leaves unread. A step whose identity covers its entries, such as a global fit, gets a
+new run id when the entries change. Narrow the request to leave videos out. A step scope
+on the tracking step alone leaves the steps below it without their tracks, and they are
+refused.
+
+A recipe that also converts raw files gives an entry with both a raw file and a video two
+tracks variants, and so does a tracking recipe over an entry converted earlier. Every
+feature step of such a recipe that reads the tracks needs a `tracks` reference that names
+one, or a step scope that keeps the entry out of the tracker or of the conversion. The
+plan refuses a step without it.
+
 ## A step scope narrows one step
 
 A request names the entries a graph covers. `Request.step_scopes` narrows single steps
@@ -153,7 +178,8 @@ the run id of every step of the recipe before and after the data joins. Both nam
 steps that would fit again. A step whose scope is narrowed to the training groups does
 not move, which is why the protocol scopes every fit. A recipe with
 [per-camera steps](tracks.md#cameras-in-a-recipe) is scored once per camera, and the
-scores are not averaged.
+scores are not averaged. A scoring covers the entries that have tracks and the held-out
+ones, so a video added to the study since the fits is not tracked.
 
 ## A refusal names its reason
 

@@ -16,14 +16,15 @@ the pipeline runs. Nothing in the term comes from an intermediate output. So the
 entry set a step *will* see is knowable now, and supplying it makes the resolved
 identity exact.
 
-**Where the entries come from, in order.** An explicit narrowing if the caller
-gave one -- that is the submission saying what it wants. A selector naming
-groups or sequences is enumerated against the universe below rather than taken
-as an entry list, because only the index knows which entries those names cover.
-Otherwise the dataset's tracks universe, which is what every feature reads. And
-when that is empty *because the graph itself produces the tracks*, the media
-universe, since a tracker turns videos into tracks one entry at a time and those
-videos are on disk before anything is planned.
+**Where the entries come from, in order.** A selector that names entries is the
+submission saying what it wants, and it is taken as given. Every other one, the
+unset one included, is enumerated against the universe below, because only the
+index knows which entries the names cover. The universe is the dataset's tracks
+universe, which is what every feature reads. A graph with a step that turns videos
+into tracks adds the videos without tracks, since such a step tracks one entry at
+a time and those videos are on disk before anything is planned. A graph that only
+derives tracks from tracks, or computes over them, adds none. With no tracks at
+all, a graph that produces tracks is planned over the media universe.
 
 **A selector that names cameras narrows the per-camera steps.** A graph's entries
 are ``(group, sequence)``, so such a selector resolves to its pairs, and the
@@ -39,18 +40,28 @@ from typing import TYPE_CHECKING
 from mosaic.core.scope import Scope
 
 from .._utils import ResolvedScope
-from ..inventory.scan import narrow_target, reportable_universe
-from .model import Recipe
+from ..inventory.scan import (
+    converted_entries,
+    narrow_target,
+    reportable_universe,
+    tracked_entries,
+)
+from .model import OpStepSpec, Recipe
 from .topo import topological_order
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Collection, Iterable
 
     from mosaic.core.dataset import Dataset
     from mosaic.core.entry import Entry
 
 
-__all__ = ["graph_writes_tracks", "intended_scope", "media_universe"]
+__all__ = [
+    "graph_writes_tracks",
+    "intended_scope",
+    "media_universe",
+    "video_tracking_steps",
+]
 
 
 def media_universe(ds: Dataset) -> frozenset[tuple[str, str]]:
@@ -94,6 +105,25 @@ def graph_writes_tracks(recipe: Recipe, produces_tracks: Iterable[str]) -> bool:
     )
 
 
+def video_tracking_steps(
+    recipe: Recipe, video_trackers: Iterable[str], idle: Collection[str]
+) -> tuple[str, ...]:
+    """The ids of the steps of *recipe* that run and write tracks from videos.
+
+    A step of a kind in *video_trackers* does, unless it is in *idle* or its
+    ``convert_to_tracks`` is off and it therefore writes no table.
+    """
+    kinds = set(video_trackers)
+    return tuple(
+        step.id
+        for step in recipe.steps
+        if isinstance(step, OpStepSpec)
+        and step.kind in kinds
+        and step.id not in idle
+        and step.params.get("convert_to_tracks") is not False
+    )
+
+
 def _cameras_named(selector: Scope) -> dict[Entry, frozenset[str]]:
     """The cameras that *selector* names of each entry, empty where it names pairs."""
     named: dict[Entry, set[str]] = {}
@@ -103,6 +133,29 @@ def _cameras_named(selector: Scope) -> dict[Entry, frozenset[str]]:
     return {entry: frozenset(cameras) for entry, cameras in named.items()}
 
 
+def _with_conversions(
+    ds: Dataset,
+    submitted: frozenset[Entry],
+    formats: Collection[str],
+    tracks_run_id: str | None,
+) -> frozenset[Entry]:
+    """*submitted* as the conversions of *formats* have left it.
+
+    An entry that a raw row names, with no tracks table and no video, is one that a
+    conversion has yet to give, and waits for it. A raw file that names no sequence
+    lists its entries only once it is converted, so each converted from one is
+    added, whenever the file was indexed.
+    """
+    sources = [ds.track_conversion_sources(name) for name in sorted(formats)]
+    held = reportable_universe(ds, tracks_run_id)
+    pending = {entry for each in sources for entry in each.entries} - held
+    if pending:
+        pending -= media_universe(ds)
+    files = {file for each in sources for file in each.files}
+    unnamed = held & converted_entries(ds, files)
+    return (submitted - pending) | unnamed
+
+
 def intended_scope(
     ds: Dataset,
     recipe: Recipe,
@@ -110,12 +163,16 @@ def intended_scope(
     *,
     tracks_run_id: str | None = None,
     produces_tracks: Iterable[str] = (),
+    video_trackers: Iterable[str] = (),
+    idle: Collection[str] = (),
+    submitted: Collection[Entry] | None = None,
+    converted_formats: Collection[str] = (),
 ) -> ResolvedScope:
     """The entries this graph is planned over, beside the selector they came from.
 
     Args:
         ds: The dataset being planned against. Read only.
-        recipe: The graph, consulted only for whether it produces its own tracks.
+        recipe: The graph, consulted only for the tracks that it produces.
         scope: What the submission asked for. ``None`` and an unset selector
             both mean everything the dataset can process.
         tracks_run_id: Which tracks variant defines the universe. Pass the one
@@ -124,6 +181,18 @@ def intended_scope(
         produces_tracks: The op kinds that bridge into ``tracks/``, so a graph
             that makes its own tracks can be recognised without this module
             importing the op registry.
+        video_trackers: The op kinds that write tracks from videos.
+        idle: The ids of the steps that do not run, being bound, pinned or
+            left unread by a bind.
+        submitted: The entries that a submitted request recorded
+            (:attr:`~.model.Request.submitted_entries`). They are the universe, in
+            place of the tracks index and the media index, so one whose video or
+            tracks are gone stays in the scope and the step that cannot read it
+            says so. *converted_formats* gives the exception.
+        converted_formats: The source formats that the request's own conversion
+            steps convert. An entry of *submitted* that one has yet to give, or
+            whose converted table is gone, is left out until it has, unless it
+            has a video (:func:`_with_conversions`).
 
     Returns:
         A :class:`~mosaic.core.pipeline._utils.ResolvedScope` whose ``entries``
@@ -135,36 +204,38 @@ def intended_scope(
         shortfall.
     """
     selector = scope if scope is not None else Scope()
-    if not selector.is_unset:
+    named = selector.entry_pairs
+    if named is not None:
         # An explicit narrowing is the submission speaking, and it is not
-        # widened back out by anything found on disk. A selector naming groups
-        # or sequences enumerates against the tracks universe, the one every
-        # feature step reads.
-        universe = reportable_universe(ds, tracks_run_id)
-        if not universe and graph_writes_tracks(recipe, produces_tracks):
-            universe = media_universe(ds)
-        named = selector.entry_pairs
-        entries = (
-            frozenset(named) if named is not None else narrow_target(universe, selector)
-        )
-        return ResolvedScope(
-            entries=set(entries),
-            selector=selector,
-            cameras_named=_cameras_named(selector),
-        )
-
-    # ``reportable_universe`` rather than ``entry_universe``: an entry carrying
-    # two genuine tracks recipes makes the strict resolver raise, correctly,
-    # because *executing* against it has no defensible default. Planning is not
-    # executing, and refusing to say what a dataset holds would take the whole
-    # plan down over an ambiguity that only matters when a step comes to read.
-    universe = reportable_universe(ds, tracks_run_id)
-    if universe:
-        return ResolvedScope(entries=set(narrow_target(universe)), selector=selector)
-
-    # No tracks yet. If this graph is what produces them, the entries it will
-    # cover are the ones there is media for -- which is on disk now, so the
-    # answer is exact rather than a guess.
-    if graph_writes_tracks(recipe, produces_tracks):
-        return ResolvedScope(entries=set(media_universe(ds)), selector=selector)
-    return ResolvedScope(selector=selector)
+        # widened or narrowed by anything found on disk.
+        entries = frozenset(named)
+    else:
+        # ``reportable_universe`` rather than ``entry_universe``: an entry
+        # carrying two genuine tracks recipes makes the strict resolver raise,
+        # correctly, because *executing* against it has no defensible default.
+        # Planning is not executing, and refusing to say what a dataset holds
+        # would take the whole plan down over an ambiguity that only matters
+        # when a step comes to read.
+        if submitted is not None:
+            universe = frozenset(submitted)
+            if converted_formats:
+                universe = _with_conversions(
+                    ds, universe, converted_formats, tracks_run_id
+                )
+        else:
+            universe = reportable_universe(ds, tracks_run_id)
+            if not universe:
+                # No tracks yet. If this graph is what produces them, the entries
+                # it will cover are the ones there is media for.
+                if graph_writes_tracks(recipe, produces_tracks):
+                    universe = media_universe(ds)
+            elif video_tracking_steps(recipe, video_trackers, idle):
+                # A video of an entry with tracks of another variant, or of
+                # unknown camera, is not one without tracks.
+                universe |= media_universe(ds) - tracked_entries(ds)
+        entries = narrow_target(universe, selector)
+    return ResolvedScope(
+        entries=set(entries),
+        selector=selector,
+        cameras_named=_cameras_named(selector),
+    )

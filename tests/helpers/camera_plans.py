@@ -18,6 +18,8 @@ from tests.helpers.entry_rows import write_cameras
 from tests.helpers.tracks import add_recorded_variant
 
 __all__ = [
+    "CONVERT_TREX_STEP",
+    "SPEED_OF_TRACKS_STEP",
     "SPEED_OF_TREX_STEP",
     "TEMPLATES_OF_SPEED_STEP",
     "TREX_STEP",
@@ -42,6 +44,20 @@ TREX_STEP: Final[Mapping[str, JsonValue]] = {
     "kind": "trex",
     "params": dict(TREX_STEP_PARAMS),
 }
+CONVERT_TREX_STEP: Final[Mapping[str, JsonValue]] = {
+    "id": "convert",
+    "type": "op",
+    "kind": "convert-tracks",
+    "params": {"source_format": "trex_npz"},
+}
+"""A step converting the TREx exports of a dataset, with the id ``convert``."""
+SPEED_OF_TRACKS_STEP: Final[Mapping[str, JsonValue]] = {
+    "id": "speed-angvel",
+    "type": "feature",
+    "feature": "speed-angvel",
+    "inputs": ["tracks"],
+}
+"""A step reading the tracks, with no ``tracks`` reference."""
 SPEED_OF_TREX_STEP: Final[Mapping[str, JsonValue]] = {
     "id": "speed-angvel",
     "type": "feature",

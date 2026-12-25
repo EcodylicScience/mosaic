@@ -349,6 +349,8 @@ from tests.helpers.behavior_events import (
     write_revision,
 )
 from tests.helpers.camera_plans import (
+    CONVERT_TREX_STEP,
+    SPEED_OF_TRACKS_STEP,
     SPEED_OF_TREX_STEP,
     TEMPLATES_OF_SPEED_STEP,
     TREX_STEP,
@@ -1514,6 +1516,8 @@ __all__ = [
     "write_read_file",
     "PRE_CAMERA_TRACKER_HEADERS",
     "PRE_CAMERA_TRACKS_HEADER",
+    "CONVERT_TREX_STEP",
+    "SPEED_OF_TRACKS_STEP",
     "SPEED_OF_TREX_STEP",
     "TEMPLATES_OF_SPEED_STEP",
     "TREX_STEP",

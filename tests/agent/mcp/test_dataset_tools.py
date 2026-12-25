@@ -872,7 +872,7 @@ def test_a_rescan_that_adds_raw_files_is_counted_by_the_whole_dataset_caution(
 
     [caution] = [item.message for item in plan.cautions if item.where == "scope"]
     assert caution == (
-        "the plan covers the 3 converted entries of the dataset and the 2 entries "
+        "the plan covers 3 entries of the dataset and the 2 entries "
         "that step 'convert' adds and the entries step 'convert' converts from 1 "
         "raw file without a sequence name"
     )
@@ -905,7 +905,7 @@ def test_two_converting_steps_are_named_in_turn_and_a_shared_entry_counts_once(
 
     [caution] = [item.message for item in plan.cautions if item.where == "scope"]
     assert caution == (
-        "the plan covers the 3 converted entries of the dataset and 3 entries "
+        "the plan covers 3 entries of the dataset and 3 entries "
         "that its converters add: 2 from step 'a', 2 from step 'b'"
     )
 
@@ -934,7 +934,7 @@ def test_a_step_converting_only_unnamed_files_says_so_and_adds_no_entry_count(
 
     [caution] = [item.message for item in plan.cautions if item.where == "scope"]
     assert caution == (
-        "the plan covers the 3 converted entries of the dataset and the entries "
+        "the plan covers 3 entries of the dataset and the entries "
         "step 'convert' converts from 2 raw files without a sequence name"
     )
 
@@ -966,7 +966,7 @@ def test_the_unnamed_file_clause_follows_the_step_it_applies_to(
 
     [caution] = [item.message for item in plan.cautions if item.where == "scope"]
     assert caution == (
-        "the plan covers the 3 converted entries of the dataset and 2 entries "
+        "the plan covers 3 entries of the dataset and 2 entries "
         "that its converters add: 1 from step 'a' and the entries step 'a' "
         "converts from 1 raw file without a sequence name, 1 from step 'b'"
     )
@@ -999,7 +999,7 @@ def test_two_steps_converting_only_unnamed_files_are_joined_with_and(
 
     [caution] = [item.message for item in plan.cautions if item.where == "scope"]
     assert caution == (
-        "the plan covers the 3 converted entries of the dataset and the entries "
+        "the plan covers 3 entries of the dataset and the entries "
         "step 'a' converts from 1 raw file without a sequence name and the "
         "entries step 'b' converts from 1 raw file without a sequence name"
     )

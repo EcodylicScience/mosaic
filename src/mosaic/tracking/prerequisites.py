@@ -25,8 +25,8 @@ from mosaic_media.transcode import TranscodeError
 from pydantic import ValidationError
 
 from mosaic.core.entry import Entry
-from mosaic.core.helpers import is_nameless_entry
 from mosaic.core.media.facts_columns import AnalysisDerivativeMissingError
+from mosaic.core.nameless_entries import nameless_labels, split_nameless
 from mosaic.core.params import Params
 from mosaic.core.pipeline.entry_cameras import (
     CameraAbsent,
@@ -67,7 +67,6 @@ from mosaic.core.pipeline.store_export import (
 )
 from mosaic.core.pipeline.tracking_roots import TRACKING_ROOTS, tracking_root
 from mosaic.core.pipeline.variant_source import VariantLookup
-from mosaic.core.scope import Scope
 from mosaic.tracking.common.scope import (
     JoinedSourceMismatchError,
     refuse_unjoinable,
@@ -560,28 +559,13 @@ def indexed_entries(
         *entries* that it cannot name, each sorted.
     """
     given = set(entries)
-    labels = _nameless_labels(ds)
+    labels = nameless_labels(ds)
     labeled = {label for named in labels.values() for label in named}
-    keys = {entry for entry, named in labels.items() if named <= given}
+    keys, _ = split_nameless(labels, given)
     covered = {label for key in keys for label in labels[key]}
     as_given = given - labeled
     unnamed = given - covered - as_given
     return tuple(sorted(keys | as_given)), tuple(sorted(unnamed))
-
-
-def _nameless_labels(ds: Dataset) -> dict[Entry, set[Entry]]:
-    """Return the labels of each nameless entry's cameras. Nothing is routed."""
-    try:
-        indexed = ds.resolve_scope(Scope(groups=[""])).entries
-    except FileNotFoundError:
-        return {}
-    nameless = sorted(entry for entry in indexed if is_nameless_entry(*entry))
-    if not nameless:
-        return {}
-    labels: dict[Entry, set[Entry]] = {}
-    for camera in ds.media_scope(nameless).cameras:
-        labels.setdefault(camera.entry, set()).add((camera.group, camera.sequence))
-    return labels
 
 
 def _camera_refusal(

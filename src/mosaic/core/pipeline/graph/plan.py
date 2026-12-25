@@ -69,6 +69,7 @@ from mosaic.core.pipeline.entry_cameras import (
 from mosaic.core.scope import Scope, empty_selector_refusal
 from mosaic.core.wording import and_listed, counted
 
+from ...nameless_entries import nameless_labels, split_nameless
 from ..column_contract import PairRead
 from ..definitions.fit_run import refuse_unusable_fit_run
 from ..definitions.scope import definition_scope
@@ -115,6 +116,7 @@ from ..artifact_kinds import LINKED_KIND, ArtifactKind
 from ..fit_scope import fitted_by
 from ..index import FitDrift, feature_run_root, feature_run_roots
 from ..inventory.scan import (
+    converted_entries,
     inventory as scan_inventory,
     narrow_target,
     reportable_universe,
@@ -214,7 +216,7 @@ from .resolve import (
 )
 from .columns import ColumnSet, measured_columns
 from .reach import UNDECLARED, feature_reach, reach_findings, recipe_reach
-from .scope import intended_scope, media_universe
+from .scope import intended_scope, media_universe, video_tracking_steps
 from .step_ids import (
     bare_id_message,
     expanded_step_id,
@@ -245,8 +247,10 @@ from .validate import (
 )
 from .wire import Problem
 
+from ..tracking_roots import reads_media
+
 if TYPE_CHECKING:
-    from collections.abc import Collection, Iterable, Mapping, Sequence
+    from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 
     from mosaic.core.dataset import Dataset
     from mosaic.core.json_value import JsonValue
@@ -694,6 +698,10 @@ class Plan:
         covers_dataset: Whether the plan was asked for no narrowing, so that it
             covers every entry the dataset can process. A plan naming each of
             those entries does not set it.
+        video_tracking_steps: The recipe steps that run and write tracks from
+            videos. A submission of such a plan records its entries
+            (``Request.submitted_entries``). Not part of the wire or the
+            fingerprint.
         step_scopes: The scopes narrowing single steps, keyed by step id. A
             step's target is ``scope`` narrowed by its own, and that of an id of
             an expanded step is the entries of its camera, narrowed likewise. Its
@@ -757,8 +765,8 @@ class Plan:
             rows name and that no table of its variant answers for, keyed by
             step id, within the step's effective scope. A step with none is
             not listed, and a file that names no sequence adds none, because
-            only reading it lists its entries. They lie outside ``scope``
-            while no table holds them, so a ``scope_dependent`` step that
+            only reading it lists its entries. ``scope`` can lack them while no
+            table holds them, so a ``scope_dependent`` step that
             reads the conversion's tracks is measured over them too
             (:func:`~.step_preflight.refuse_shortfall`). Not part of the wire,
             the fingerprint or plan equality.
@@ -812,6 +820,7 @@ class Plan:
     problems: tuple[Problem, ...] = ()
     dataset_uuid: str = ""
     covers_dataset: bool = False
+    video_tracking_steps: tuple[str, ...] = ()
     step_scopes: Mapping[str, Scope] = field(
         default_factory=lambda: cast("dict[str, Scope]", {})
     )
@@ -1730,6 +1739,9 @@ def plan_pipeline(
                 and (
                     per_camera
                     or bool(intended_entries)
+                    # An op step handed no entry reads an unset scope, which would
+                    # cover every video, those added since the request among them.
+                    or (request is not None and request.submitted_entries is not None)
                     or not intended.selector.is_unset
                     or step_scope_of(narrowed, step.id) is not None
                 ),
@@ -2011,6 +2023,35 @@ def plan_pipeline(
                 step_scopes=narrowed,
             )
         )
+        problems.extend(
+            _part_camera_problems(
+                ds,
+                graph,
+                expanded,
+                scoped,
+                cameras_named=intended.cameras_named,
+                exempt=exempt,
+                submitted=request is not None and bool(request.step_executions),
+            )
+        )
+        # A request that names a variant reads that one.
+        if tracks_run_id is None:
+            problems.extend(
+                _two_variant_problems(
+                    graph,
+                    catalog,
+                    expanded,
+                    {
+                        step_id: remainder.target - remainder.unnamed
+                        for step_id, remainder in remainders.items()
+                    },
+                    scoped,
+                    targets=targets,
+                    converted_before=lambda: converted_entries(ds),
+                    with_video=lambda: media_universe(ds),
+                    exempt=exempt,
+                )
+            )
         plan = Plan(
             recipe_digest=recipe_digest(recipe),
             scope=target,
@@ -2020,6 +2061,7 @@ def plan_pipeline(
             ),
             dataset_uuid=ds.uuid or "",
             covers_dataset=intended.selector.is_unset,
+            video_tracking_steps=entries.video_tracking_steps,
             step_scopes=narrowed,
             splits=splits,
             deferred_by=deferred_by,
@@ -2281,6 +2323,7 @@ class _StepEntries:
         candidates: The tracks variants of each entry.
         scoped: The entries that the step scopes leave a step.
         expanded: The steps, with the entries of each.
+        video_tracking_steps: The steps that run and write tracks from videos.
     """
 
     intended: ResolvedScope
@@ -2291,6 +2334,7 @@ class _StepEntries:
     candidates: CameraCandidates
     scoped: Covered
     expanded: _ExpandedSteps
+    video_tracking_steps: tuple[str, ...]
 
 
 def _step_entries(
@@ -2335,12 +2379,27 @@ def _step_entries(
         if declared.produces.writes_tracks
     ]
     unscoped_writers = frozenset(name for name in writers if plans_without_scope(name))
+    # A bound, pinned or unread step is not executed.
+    idle = {*bind, *served, *unread_steps(recipe, bind)}
+    video_trackers = [
+        name for name in writers if catalog.entries[name].consumes.reads_media
+    ]
     intended = intended_scope(
         ds,
         recipe,
         narrowing,
         tracks_run_id=tracks_run_id,
         produces_tracks=[name for name in writers if name not in unscoped_writers],
+        video_trackers=video_trackers,
+        idle=idle,
+        submitted=None if request is None else request.submitted_entries,
+        converted_formats={
+            str(step.params.get("source_format"))
+            for step in recipe.steps
+            if isinstance(step, OpStepSpec)
+            and step.kind == ConvertTracksOp.kind
+            and step.id not in idle
+        },
     )
     unknown_camera = unknown_camera_in_scope(ds, tracks_run_id, narrowing)
     # Read once for every step, since nothing the plan does writes them.
@@ -2362,11 +2421,7 @@ def _step_entries(
         cameras_named=intended.cameras_named,
         candidates=candidates,
         reading_tracks=(
-            unpinned_readers(
-                recipe, None, {*bind, *served, *unread_steps(recipe, bind)}
-            )
-            if tracks_run_id is None
-            else ()
+            unpinned_readers(recipe, None, idle) if tracks_run_id is None else ()
         ),
         scoped=scoped,
     )
@@ -2379,6 +2434,7 @@ def _step_entries(
         candidates=candidates,
         scoped=scoped,
         expanded=expanded,
+        video_tracking_steps=video_tracking_steps(recipe, video_trackers, idle),
     )
 
 
@@ -2669,6 +2725,125 @@ def _unplanned_camera_problems(
             )
         )
     return found
+
+
+def _two_variant_problems(
+    graph: Recipe,
+    catalog: DeclarationCatalog,
+    expanded: _ExpandedSteps,
+    given: Mapping[str, frozenset[Entry]],
+    scoped: Covered,
+    *,
+    targets: Mapping[str, frozenset[Entry]],
+    converted_before: Callable[[], frozenset[Entry]],
+    with_video: Callable[[], frozenset[Entry]],
+    exempt: Collection[str],
+) -> list[Problem]:
+    """A problem at each step that will find two tracks variants of an entry.
+
+    A conversion and a tracker that both give an entry tracks leave it two variants,
+    which a step naming none cannot choose between. The conversion is a step of the
+    recipe or one that ran earlier. Where the conversion has yet to convert the
+    entry, or the tracker to track it, no table shows this to the checks of the
+    tracks index, and the step would be refused only after they ran.
+
+    Every executed step that reads the tracks naming no variant is reported, wherever
+    it stands among the two and whatever its step scope: its identity covers the
+    variant of every entry of the dataset, so it is refused at the latest when the
+    run is read back.
+
+    Args:
+        graph: The steps as they run, one per camera where the plan expands them.
+        catalog: The declarations of the step kinds.
+        expanded: The steps, with the entries of each.
+        given: The entries that each conversion gives tracks, converted or not.
+        scoped: The entries that the step scopes leave a step.
+        targets: The entries of each planned step.
+        converted_before: The entries that hold a converted table already, read
+            from the tracks index only where a tracker runs beside a reader.
+        with_video: The entries that have a video to track, read from the media
+            index only where a tracker and a conversion share an entry.
+        exempt: The steps that do not run.
+    """
+    # Imported here, because step_preflight imports this module.
+    from .step_preflight import unpinned_readers
+
+    # A step that the expansion pins to a camera's variant counts too: once the
+    # conversion has run, the entry no longer splits into its cameras.
+    readers = unpinned_readers(graph, None, exempt)
+    if not readers:
+        return []
+    origins = expanded.expansion.origins()
+    converted: dict[str, frozenset[Entry]] = {}
+    tracked: dict[str, frozenset[Entry]] = {}
+    for step in graph.steps:
+        name = origins.get(step.id, (step.id, ""))[0]
+        if step.id in given:
+            converted[name] = given[step.id]
+        elif (
+            isinstance(step, OpStepSpec)
+            and step.id not in exempt
+            and catalog.entries[step.kind].produces.writes_tracks
+            and catalog.entries[step.kind].consumes.reads_media
+            and step.params.get("convert_to_tracks") is not False
+        ):
+            made = scoped(name, targets[step.id])
+            tracked[name] = tracked.get(name, frozenset()) | made
+    made_by_trackers = frozenset[Entry]().union(*tracked.values())
+    if not made_by_trackers:
+        return []
+    by_steps = frozenset[Entry]().union(*converted.values())
+    both = (by_steps | converted_before()) & made_by_trackers
+    if both:
+        both &= with_video()
+    if not both:
+        return []
+    converters = sorted(key for key, held in converted.items() if held & both)
+    trackers = sorted(key for key, held in tracked.items() if held & both)
+    entries = listed([entry_token(*entry) for entry in sorted(both)], MISSING_SAMPLE)
+    # An entry that no conversion step gives tracks was converted earlier.
+    earlier = bool(both - by_steps)
+    conversions = and_listed(
+        [
+            *(repr(step_id) for step_id in converters),
+            *(["an earlier conversion"] if earlier else []),
+        ]
+    )
+    # A converted table names no camera, so beside one a step cannot read the
+    # cameras of an entry apart. Only the tracker's variant can be named then.
+    several = any(len(expanded.entry_cameras.get(entry, ())) > 1 for entry in both)
+    found: dict[str, Problem] = {}
+    for step_id in readers:
+        name = origins.get(step_id, (step_id, ""))[0]
+        if earlier:
+            references = " or ".join(repr(key) for key in trackers)
+            named = and_listed([repr(key) for key in trackers])
+            remedy = (
+                f"Give {name!r} a `tracks` reference to {references}, or leave "
+                f"{entries} out of {named} with a step scope on {named}."
+            )
+        elif several:
+            references = " or ".join(repr(key) for key in trackers)
+            remedy = f"Give {name!r} a `tracks` reference to {references}."
+        else:
+            references = " or ".join(repr(key) for key in (*trackers, *converters))
+            remedy = (
+                f"Give {name!r} a `tracks` reference to {references}, or leave "
+                f"{entries} out of {conversions} with a step scope on {conversions}, "
+                "dropping a conversion that then converts nothing."
+            )
+        _ = found.setdefault(
+            name,
+            Problem(
+                step_id,
+                "tracks",
+                f"step {name!r} reads the tracks naming no variant, and {conversions} "
+                f"and {and_listed([repr(key) for key in trackers])} both give tracks "
+                f"to {entries}. An entry with two variants cannot be read without "
+                f"naming one. {remedy}",
+            ),
+        )
+    return list(found.values())
 
 
 def _conversion_remedies(
@@ -3012,8 +3187,17 @@ def _plan_step(
             base.spec,
             entries=Scope()
             if pinned is not None
-            else _entries_for(
-                step, resolution, target, view, scoped, cameras_named=cameras_named
+            else _as_indexed(
+                ds,
+                step,
+                _entries_for(
+                    step,
+                    resolution,
+                    target,
+                    view,
+                    scoped,
+                    cameras_named=cameras_named,
+                ),
             ),
         ),
         selected_entries=() if scoped is None else tuple(sorted(scoped.selected)),
@@ -5819,6 +6003,118 @@ def _entries_for(
         return _named(list(_drift_work("feature", view.status, view.drift, target)))
     drifted = set(view.drift) & target
     return _named(sorted(view.coverage.missing | view.unrecorded | drifted))
+
+
+def _as_indexed(ds: Dataset, step: Step, scope: Scope) -> Scope:
+    """*scope* with each nameless entry under the key that the media index holds.
+
+    A plan names such an entry by the stem of its file, and a tracker or an
+    ``infer-*`` op finds the media of an entry by its key in the index. An entry
+    that the index holds under that very name keeps it. Every other step keeps
+    *scope*. ``preprocess`` records the entries of its scope as given, and a batch
+    refuses the blank sequence of the key.
+    """
+    entries = scope.entries or []
+    if not (
+        isinstance(step, OpStepSpec)
+        and reads_media(step.kind)
+        and any(not entry[0] for entry in entries)
+    ):
+        return scope
+    keys = {label: key for key, held in _own_labels(ds).items() for label in held}
+    if not keys:
+        return scope
+    pairs: set[Entry] = set()
+    cameras: set[CameraEntry] = set()
+    for entry in entries:
+        group, sequence = keys.get((entry[0], entry[1]), (entry[0], entry[1]))
+        if len(entry) == 3:
+            cameras.add((group, sequence, entry[2]))
+        else:
+            pairs.add((group, sequence))
+    return Scope(entries=sorted(cameras) if cameras else sorted(pairs))
+
+
+def _own_labels(ds: Dataset) -> dict[Entry, set[Entry]]:
+    """The labels of each nameless entry that name no other entry of the media index."""
+    labels = nameless_labels(ds)
+    if not labels:
+        return labels
+    indexed = ds.media_scope_names(label for held in labels.values() for label in held)
+    return {key: held - indexed.keys() for key, held in labels.items()}
+
+
+def _part_camera_problems(
+    ds: Dataset,
+    graph: Recipe,
+    expanded: _ExpandedSteps,
+    scoped: Covered,
+    *,
+    cameras_named: Collection[Entry],
+    exempt: Collection[str],
+    submitted: bool,
+) -> list[Problem]:
+    """A problem at each step whose scope names some cameras of a nameless entry.
+
+    An op reads such an entry by its key in the media index, which covers every
+    camera under it (:func:`_as_indexed`), so a scope can name all of them or none.
+
+    Args:
+        ds: The dataset planned.
+        graph: The steps as they run, one per camera where the plan expands them.
+        expanded: The steps, with the entries of each.
+        scoped: The entries that the step scopes leave a step.
+        cameras_named: The entries that the scope names a camera of. One of a
+            nameless entry is a problem of its own.
+        exempt: The steps that do not run.
+        submitted: Whether the plan is of a submitted request. Its submission was
+            refused for a camera left out, so one is missing now because it was
+            added since.
+    """
+    origins = expanded.expansion.origins()
+    asked: dict[str, set[Entry]] = {}
+    for step in graph.steps:
+        if (
+            not isinstance(step, OpStepSpec)
+            or step.id in exempt
+            or not reads_media(step.kind)
+        ):
+            continue
+        name = origins.get(step.id, (step.id, ""))[0]
+        entries = scoped(name, expanded.intended[step.id])
+        asked.setdefault(name, set()).update(entries)
+    if not any(not entry[0] for entries in asked.values() for entry in entries):
+        return []
+
+    labels = _own_labels(ds)
+    problems: list[Problem] = []
+    for name, entries in asked.items():
+        for key in sorted(split_nameless(labels, entries)[1]):
+            if not labels[key].isdisjoint(cameras_named):
+                continue
+            named, left = (
+                listed([entry_token(*label) for label in sorted(held)], MISSING_SAMPLE)
+                for held in (labels[key] & entries, labels[key] - entries)
+            )
+            cameras = "cameras of one recording with no group and sequence name"
+            renaming = "give the videos a sequence name and index the media again."
+            if submitted:
+                message = (
+                    f"step {name!r} covers {named} without {left}, which are "
+                    f"{cameras}, and a camera of it was added since the request was "
+                    "submitted. The step reads them by one key of the media index, "
+                    "so it cannot leave one out. Submit again to cover every "
+                    f"camera, or {renaming}"
+                )
+            else:
+                message = (
+                    f"step {name!r} is scoped to {named} without {left}, which are "
+                    f"{cameras}. The step reads them by one key of the media index, "
+                    "so a scope names all of them or none. Name every camera, or "
+                    f"{renaming}"
+                )
+            problems.append(Problem(name, "scope", message))
+    return problems
 
 
 def _named(entries: list[Entry]) -> Scope:

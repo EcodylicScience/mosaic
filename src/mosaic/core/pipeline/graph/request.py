@@ -34,6 +34,7 @@ from ..convert_ops import ConvertLabelsOp, ConvertTracksOp
 from ..definitions.scope import definition_scope
 from ..definitions.store import is_definition_slug, parse_definition_slug
 from ..error_kind import ClassifiedError, ErrorKind
+from ..inventory.scan import tracked_entries
 from ..ops import ScopeRefused
 from ..parallelism import ParallelSettings, parallel_flags
 from ..tag_reads import resolve_tag_ref
@@ -52,12 +53,19 @@ from .model import (
     Request,
     refuse_pins_beside_apply,
 )
-from .plan import Plan, expansion_awaited, plan_pipeline, takes_no_entries
+from .plan import (
+    Plan,
+    covered_entries,
+    expansion_awaited,
+    plan_pipeline,
+    takes_no_entries,
+)
 from .serialize import plan_fingerprint, plan_matches_fingerprint
 from ..refusal import StepRefused
 from .resolve import declaration_catalog, declared_version
 from .recipe_store import read_recipe_document, recipe_path
 from .retirement import validate_retirement
+from .scope import media_universe
 from .step_ids import split_step_id
 from .store import (
     OpenDuplicate,
@@ -564,6 +572,7 @@ def submit_request(
                 )
                 plan = replace(plan, cleanup=found_runs)
         _refuse_unheld_scope(ds, recipe, narrowing, plan)
+        _refuse_nothing_to_track(ds, recipe, narrowing, plan)
         found = plan_fingerprint(plan)
         if expect_plan is not None and not plan_matches_fingerprint(plan, expect_plan):
             raise PlanChanged(expected=expect_plan, found=found)
@@ -620,6 +629,9 @@ def submit_request(
                 },
             }
         )
+        if plan.video_tracking_steps:
+            entries = plan.scope.union(*plan.conversion_lost.values())
+            request = request.model_copy(update={"submitted_entries": sorted(entries)})
         computes = computed_runs(plan)
         with submission_lock(ds.base_dir):
             duplicates = open_duplicates(
@@ -670,6 +682,39 @@ def _refuse_unheld_scope(
     ):
         return
     refuse_unknown_names(ds, scope)
+
+
+def _refuse_nothing_to_track(
+    ds: Dataset, recipe: Recipe, scope: Scope | None, plan: Plan
+) -> None:
+    """Refuse a recipe that tracks videos over a plan of no entry.
+
+    Every step of it would run over nothing. A recipe with a ``convert-tracks``
+    step is not refused: its raw files can add entries, and the step reports a
+    scope that selects none of them.
+
+    Raises:
+        StepRefused: ``coverage_shortfall``, naming the first step that tracks.
+    """
+    if not plan.video_tracking_steps or covered_entries(plan):
+        return
+    if any(
+        isinstance(step, OpStepSpec) and step.kind == ConvertTracksOp.kind
+        for step in recipe.steps
+    ):
+        return
+    if not (media_universe(ds) or tracked_entries(ds)):
+        found = "the dataset has no indexed media"
+    elif scope is not None and not scope.is_unset:
+        found = "the scope matches no entry of the dataset that has tracks or a video"
+    else:
+        found = "no entry of the dataset has the tracks that the recipe reads"
+    step_id = plan.video_tracking_steps[0]
+    raise StepRefused(
+        "coverage_shortfall",
+        step_id,
+        f"step {step_id!r} has no entry to track: {found}. Nothing was submitted.",
+    )
 
 
 def _camera_targets(plan: Plan) -> dict[str, list[Entry]]:

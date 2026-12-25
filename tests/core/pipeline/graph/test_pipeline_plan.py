@@ -2170,8 +2170,8 @@ def test_a_converted_per_file_format_adds_only_the_entries_not_yet_converted(
         "convert": ConversionAdds(entries=frozenset({("", "c")}), unnamed_files=0)
     }
     assert _scope_caution(added) == (
-        "the plan covers the 2 converted entries of the dataset and the 1 entry "
-        "that step 'convert' adds"
+        "the plan covers 2 entries of the dataset and the 1 entry that step "
+        "'convert' adds"
     )
 
 

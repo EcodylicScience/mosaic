@@ -117,8 +117,11 @@ recipe step that reads media with no `camera` set is planned once per camera, as
 
 A run, a plan or a read that names no scope covers the entries the dataset holds at that
 moment. Add a second day of recordings, and the command that covered the first day
-covers both. A **saved selection** names an entry set that does not grow. Save it before
-the dataset grows, and name it wherever you would name entries ([how to save
+covers both. A recipe with a tracking step takes in the second day's videos before they
+have tracks ([which entries a recipe
+covers](../../concepts/pipelines.md#which-entries-a-recipe-covers)). A **saved
+selection** names an entry set that does not grow. Save it before the dataset grows, and
+name it wherever you would name entries ([how to save
 one](../../dataset.md#save-a-selection)):
 
 ```bash
