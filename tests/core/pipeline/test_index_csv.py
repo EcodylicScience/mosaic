@@ -28,7 +28,15 @@ from mosaic.core.pipeline.tracks_index import (
     tracks_index_path,
 )
 from mosaic.core.scope import Scope
-from tests.helpers import add_tracks_table, index_locked_out, make_dataset, track_table
+from tests.helpers import (
+    add_tracks_table,
+    as_source_rows,
+    converted_sleap_entries,
+    index_locked_out,
+    make_dataset,
+    set_tracks_cell,
+    track_table,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1463,3 +1471,36 @@ class TestRemapRunId:
                 )
         assert after.loc["b", "appearance_abs_path"] == ""
         assert after.loc["b", "source_abs_path"] == ""
+
+
+@pytest.mark.parametrize("only_run_named", [False, True])
+def test_prune_missing_keeps_a_source_row_and_drops_a_stored_row_without_a_file(
+    tmp_path: Path, only_run_named: bool
+) -> None:
+    ds, _raw = converted_sleap_entries(tmp_path / "ds", ["stored", "read"])
+    as_source_rows(ds, entries=[("", "read")])
+    rows = read_tracks_index(ds)
+    (run_id,) = set(rows["run_id"])
+    ds.resolve_path(
+        str(rows[rows["sequence"] == "stored"].iloc[0]["abs_path"])
+    ).unlink()
+
+    dropped = tracks_index(tracks_index_path(ds)).prune_missing(
+        ds.resolve_path, only_run=str(run_id) if only_run_named else None
+    )
+
+    assert list(dropped["sequence"]) == ["stored"]
+    assert list(read_tracks_index(ds)["sequence"]) == ["read"]
+
+
+def test_prune_missing_refuses_a_storage_cell_that_does_not_parse(
+    tmp_path: Path,
+) -> None:
+    ds, _raw = converted_sleap_entries(tmp_path / "ds", ["a"])
+    set_tracks_cell(ds, "storage", "sorce")
+    before = tracks_index_path(ds).read_bytes()
+
+    with pytest.raises(ValueError, match="storage cell"):
+        _ = tracks_index(tracks_index_path(ds)).prune_missing(ds.resolve_path)
+
+    assert tracks_index_path(ds).read_bytes() == before

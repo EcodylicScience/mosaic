@@ -82,6 +82,16 @@ class IndexRowBase(SchemaRowBase):
 
     abs_path: Path
 
+    @classmethod
+    def needs_no_file(cls, cells: Mapping[str, object]) -> bool:
+        """Whether the row of *cells* records no file at its ``abs_path``.
+
+        Every rule that asks for the file of a row asks this first. A row class
+        whose rows can record none overrides it. Here every row names a file.
+        """
+        _ = cells
+        return False
+
     def __post_init__(self) -> None:
         raw = self.abs_path
         if isinstance(raw, str):
@@ -100,6 +110,9 @@ class IndexRowBase(SchemaRowBase):
             self.abs_path.is_absolute()
             and not self.abs_path.exists()
             and not _exists_under_environment_map(self.abs_path)
+            and not self.needs_no_file(
+                {f.name: getattr(self, f.name) for f in dataclasses.fields(self)}
+            )
         ):
             msg = f"{type(self).__name__}.abs_path does not exist: {self.abs_path}"
             raise FileNotFoundError(msg)
@@ -220,19 +233,21 @@ class IndexCSV(Generic[RowT]):
             msg = f"{self.row_cls.__name__} is not a run index row type"
             raise TypeError(msg)
 
-    def _assert_path_index(self) -> None:
+    def _assert_path_index(self) -> type[IndexRowBase]:
         """Refuse a path question an index whose rows have no path cannot answer.
 
         Both callers below index ``df["abs_path"]`` directly, so without this the
         failure is a pandas ``KeyError`` naming a column rather than a message
         naming what was asked for.
         """
-        if not issubclass(self.row_cls, IndexRowBase):
+        row_cls: type[SchemaRowBase] = self.row_cls
+        if not issubclass(row_cls, IndexRowBase):
             msg = (
-                f"{self.row_cls.__name__} has no abs_path, so this index cannot "
+                f"{row_cls.__name__} has no abs_path, so this index cannot "
                 f"filter or validate by path"
             )
             raise TypeError(msg)
+        return row_cls
 
     def _read_frame(self) -> pd.DataFrame:
         """Read the CSV with this index's declared string columns kept as strings.
@@ -489,6 +504,8 @@ class IndexCSV(Generic[RowT]):
     ) -> pd.DataFrame:
         """Drop rows whose ``abs_path`` resolves to a non-existent file.
 
+        A row that records no file (:meth:`IndexRowBase.needs_no_file`) is kept.
+
         Reconciles the index against disk, keeping only rows whose ``abs_path``
         -- resolved through *resolver* -- exists. The resolver decouples this
         deliberately Dataset-agnostic class from ``Dataset.resolve_path`` (pass
@@ -508,7 +525,7 @@ class IndexCSV(Generic[RowT]):
             The dropped rows as a DataFrame (empty if none). The index file is
             rewritten (unless *dry_run*) only when at least one row is dropped.
         """
-        self._assert_path_index()
+        row_cls = self._assert_path_index()
         if not self.path.exists():
             return pd.DataFrame()
 
@@ -528,8 +545,12 @@ class IndexCSV(Generic[RowT]):
                     held or run != only_run for held, run in zip(kept, df["run_id"])
                 ]
             keep_mask = [
-                held or resolver(str(p)).exists()
-                for held, p in zip(kept, df["abs_path"], strict=True)
+                held
+                or row_cls.needs_no_file(
+                    {str(column): cell for column, cell in record.items()}
+                )
+                or resolver(str(record["abs_path"])).exists()
+                for held, record in zip(kept, df.to_dict("records"), strict=True)
             ]
             keep = df[keep_mask].reset_index(drop=True)
             dropped = df[[not m for m in keep_mask]].reset_index(drop=True)

@@ -274,6 +274,18 @@ def _row_type(kind: str) -> type[TrackerRunRowBase] | None:
     return rows.get(kind)
 
 
+_LATER_COLUMNS: Final = (
+    "camera",
+    "std_format_base",
+    "std_format_space",
+    "storage",
+    "table_columns",
+    "source_companions",
+    "converter_params",
+)
+"""The columns that a release without cameras writes no cell of."""
+
+
 def _rewrite(
     path: Path,
     header: tuple[str, ...],
@@ -282,8 +294,7 @@ def _rewrite(
 ) -> None:
     """Rewrite the index at *path* with *header*, setting *cells* of *run_id*."""
     frame = pd.read_csv(path, dtype=str, keep_default_na=False)
-    later = {"camera", "std_format_base", "std_format_space"}
-    assert set(frame.columns) <= {*header, *later}, sorted(frame.columns)
+    assert set(frame.columns) <= {*header, *_LATER_COLUMNS}, sorted(frame.columns)
     for (group, sequence), values in cells.items():
         selected = (
             (frame["run_id"] == run_id)

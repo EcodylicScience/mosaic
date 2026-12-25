@@ -348,6 +348,7 @@ from .pipeline.tracks_index import (
     backfill_table_digests,
     backfill_frames_read,
     backfill_known_tail_loss,
+    is_source_row,
     backfill_media_frames,
     FrameAxisMismatch,
     FrameTailShortfall,
@@ -6758,6 +6759,8 @@ class Dataset:
         alone, over every root that has an ``IndexCSV`` behind it: ``tracks``, and
         each tracker and inference root under ``_tracking``.
 
+        **A tracks row of storage** ``source`` **is kept**: it records no file.
+
         **Relocated is not missing.** Paths resolve through :meth:`resolve_path`,
         so a moved or synced dataset keeps its rows; for those,
         :meth:`make_portable` is the pass that wants running. Never deletes
@@ -7085,6 +7088,9 @@ class Dataset:
         a linked dataset's rows hold absolute cells that name that dataset's
         files, which do not exist here while it is offline or after it removed
         them, and no rewrite repairs them.
+
+        A ``source`` row of the tracks index is passed over whole. No file lies at
+        its ``abs_path``, and its raw source may be on a share that is offline.
         """
         from .pipeline.dataset_indexes import reconcilable_index
 
@@ -7095,6 +7101,9 @@ class Dataset:
             frame = self._read_index_frame_or_none(index.path)
             if frame is None:
                 continue
+            if index.root_key == "tracks":
+                stored = [not is_source_row(row) for _, row in frame.iterrows()]
+                frame = frame.loc[pd.Series(stored, index=frame.index, dtype=bool)]
             for column in ("abs_path", *index.path_columns):
                 if column not in frame.columns:
                     continue

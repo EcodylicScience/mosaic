@@ -1176,6 +1176,48 @@ def write_sleap_analysis_h5(
             handle["track_names"] = np.array([n.encode() for n in track_names], "S")
 
 
+def converted_sleap_entries(
+    root: Path,
+    sequences: Sequence[str],
+    *,
+    raw_dir: Path | None = None,
+    tracks_dir: Path | None = None,
+    frames: int = 4,
+) -> tuple[Dataset, dict[str, Path]]:
+    """A dataset holding one converted SLEAP analysis file per name in *sequences*.
+
+    Args:
+        root: The dataset's directory.
+        sequences: The sequence names, one raw file each.
+        raw_dir: Where the raw files lie, ``root/raw`` when ``None``.
+        tracks_dir: The ``tracks`` root, ``root/tracks`` when ``None``.
+        frames: The frames of each file.
+
+    Returns:
+        The dataset and the raw file of each sequence.
+    """
+    from tests.helpers.datasets import make_dataset
+
+    raw = (raw_dir or root / "raw").resolve()
+    raw_files: dict[str, Path] = {}
+    for sequence in sequences:
+        raw_files[sequence] = raw / f"{sequence}.h5"
+        write_sleap_analysis_h5(
+            raw_files[sequence],
+            np.zeros((frames, 1, 2, 2)),
+            np.full((frames, 1, 2), 0.9),
+        )
+    dataset = make_dataset(root.resolve(), roots=("tracks_raw", "tracks", "features"))
+    if tracks_dir is not None:
+        dataset.roots["tracks"] = str(tracks_dir.resolve())
+        dataset.ensure_roots()
+    dataset.meta["fps_default"] = 30.0
+    dataset.save()
+    dataset.index_tracks_raw([raw], patterns=["*.h5"], src_format=SLEAP_FORMAT)
+    _ = dataset.convert_all_tracks()
+    return dataset, raw_files
+
+
 def converted_sleap_dataset(root: Path, frames: int = 4) -> tuple[Dataset, Path]:
     """A dataset holding one converted SLEAP analysis file of *frames* frames.
 
@@ -1183,18 +1225,8 @@ def converted_sleap_dataset(root: Path, frames: int = 4) -> tuple[Dataset, Path]
         The dataset, whose one tracks row records the file's frame count, and
         the raw file, which a test may rewrite or remove.
     """
-    from tests.helpers.datasets import make_dataset
-
-    raw_file = root.resolve() / "raw" / "myseq.h5"
-    tracks = np.zeros((frames, 1, 2, 2))
-    write_sleap_analysis_h5(raw_file, tracks, np.full((frames, 1, 2), 0.9))
-    dataset = make_dataset(root.resolve(), roots=("tracks_raw", "tracks"))
-    dataset.meta["fps_default"] = 30.0
-    dataset.index_tracks_raw(
-        [raw_file.parent], patterns=["*.h5"], src_format=SLEAP_FORMAT
-    )
-    _ = dataset.convert_all_tracks()
-    return dataset, raw_file
+    dataset, raw_files = converted_sleap_entries(root, ["myseq"], frames=frames)
+    return dataset, raw_files["myseq"]
 
 
 SLEAP_IMPORT_FILE = "t.h5"

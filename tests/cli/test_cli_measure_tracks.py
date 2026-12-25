@@ -10,11 +10,19 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import numpy as np
 from typer.testing import CliRunner
 
 from mosaic.cli import app
 from mosaic.core.dataset import Dataset
-from tests.helpers import converted_sleap_dataset, invoke_json, set_tracks_cell
+from tests.helpers import (
+    as_source_rows,
+    converted_sleap_dataset,
+    converted_sleap_entries,
+    invoke_json,
+    set_tracks_cell,
+    write_sleap_analysis_h5,
+)
 
 runner = CliRunner()
 
@@ -339,3 +347,50 @@ def test_measure_tracks_leaves_a_recorded_digest_and_a_missing_table(
     assert after.loc[
         after["sequence"] == kept["sequence"], "table_digest"
     ].tolist() == ["recorded"]
+
+
+def test_measure_tracks_leaves_source_rows_and_fills_the_stored_row_beside_them(
+    tmp_path: Path,
+) -> None:
+    """A table left beside a ``source`` row and a longer raw file change no cell.
+
+    Every pass would have something to do on the ``source`` row: its extents, its
+    pair frames and its digest are blank, its media length and tail loss hold
+    values that the rules clear, and its raw file holds more frames than the row
+    counts. The stored row has the same blanks, and each is filled.
+    """
+    from mosaic.core.pipeline.tracks_index import read_tracks_index
+
+    ds, raw = converted_sleap_entries(tmp_path / "ds", ["stored", "read"])
+    rows = read_tracks_index(ds)
+    table = ds.resolve_path(str(rows[rows["sequence"] == "read"].iloc[0]["abs_path"]))
+    bytes_before = table.read_bytes()
+    as_source_rows(ds, entries=[("", "read")])
+    _ = table.write_bytes(bytes_before)
+    write_sleap_analysis_h5(
+        raw["read"], np.zeros((8, 1, 2, 2)), np.full((8, 1, 2), 0.9)
+    )
+    blanked = ("frame_min", "frame_max", "pair_frames", "ids_per_frame")
+    for column in (*blanked, "table_digest"):
+        set_tracks_cell(ds, column, "")
+    set_tracks_cell(ds, "media_frames", "20")
+    set_tracks_cell(ds, "known_tail_loss", "2")
+
+    def cells(sequence: str) -> dict[str, str]:
+        frame = read_tracks_index(ds).astype(str)
+        (row,) = frame[frame["sequence"] == sequence].to_dict("records")
+        return {str(column): str(cell) for column, cell in row.items()}
+
+    source_before = cells("read")
+
+    payload = invoke_json(
+        ["measure-tracks", "-m", str(ds.manifest_path), "--apply", "--json"]
+    )
+
+    assert cells("read") == source_before
+    assert payload["frame_extents_measured"] == 1
+    assert payload["pair_frames_measured"] == 1
+    assert payload["table_digests_measured"] == 1
+    assert payload["media_frames_cleared"] == 1
+    assert payload["known_tail_loss_cleared"] == 1
+    assert all(cells("stored")[column] for column in (*blanked, "table_digest"))

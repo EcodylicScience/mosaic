@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import dataclasses
 import inspect
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 import pandas as pd
@@ -28,7 +28,7 @@ from mosaic.core.pipeline.file_digest import file_digest
 from mosaic.core.pipeline.index_csv import IndexCSV
 from mosaic.core.scope import Scope
 from mosaic.entry_points import InstalledOrigin
-from mosaic.core.pipeline.parquet_reader import values_digest
+from mosaic.core.pipeline.parquet_reader import FooterColumn, values_digest
 from mosaic.core.pipeline.tracking_roots import TRACKING_ROOTS
 from mosaic.core.pipeline.tracks_index import (
     AmbiguousTracksVariant,
@@ -51,9 +51,20 @@ from mosaic.core.pipeline.tracks_index import (
     TRACKS_INDEX_PATH_COLUMNS,
     TRACKS_ROWS_PATH_COLUMNS,
     TailAllowance,
-    TracksIndexRow,
     TracksRowDraft,
+    SourceCompanion,
     adopt_legacy_columns,
+    converter_params_cell,
+    index_tracks_variant,
+    is_source_row,
+    read_converter_params,
+    read_source_companions,
+    read_storage,
+    read_table_columns,
+    source_companions_cell,
+    storage_cell,
+    table_columns_cell,
+    TracksIndexRow,
     consumed_roots_for,
     encode_source_roots,
     rows_without_tracklets,
@@ -77,6 +88,8 @@ from tests.helpers import (
     CONVERTED_ENTRIES,
     add_track_sequences,
     add_tracks_variant,
+    as_source_rows,
+    converted_sleap_entries,
     converted_source,
     copy_of,
     make_dataset,
@@ -194,7 +207,7 @@ def test_the_registered_path_column_is_the_one_holding_a_path(tmp_path: Path) ->
 
 def test_the_appearance_cell_precedes_the_tracklets_cell() -> None:
     """The cell joined the end of the header, and an older index lacks only a tail."""
-    assert TRACKS_INDEX_COLUMNS[-7:-5] == ["appearance_abs_path", "carries_tracklets"]
+    assert TRACKS_INDEX_COLUMNS[-11:-9] == ["appearance_abs_path", "carries_tracklets"]
     fields = {f.name: f for f in dataclasses.fields(TracksIndexRow)}
     assert fields["appearance_abs_path"].default == ""
 
@@ -2105,7 +2118,7 @@ def _origin(distribution: str, version: str) -> InstalledOrigin:
 
 def test_the_tracklets_cell_precedes_the_pair_cells() -> None:
     """The pair cells join the end of the header, and an older index lacks only a tail."""
-    assert TRACKS_INDEX_COLUMNS[-6:] == [
+    assert TRACKS_INDEX_COLUMNS[-10:-4] == [
         "carries_tracklets",
         "pair_frames",
         "ids_per_frame",
@@ -2820,3 +2833,143 @@ def test_the_composition_of_a_row_is_the_same_with_and_without_a_camera(
         plain, (run_id,)
     )
     assert tracks_compositions(plain, (run_id,)) != {}
+
+
+# --- Rows of storage `source` -------------------------------------------------
+
+_SOURCE_COLUMNS = ("storage", "table_columns", "source_companions", "converter_params")
+
+_COLUMNS_CELL = (
+    '[["frame","integer","int64"],["id","string","string"],["X","floating","double"]]'
+)
+_COMPANIONS_CELL = '[{"name":"a.parquet","md5":"1"},{"name":"b.parquet","md5":"2"}]'
+
+
+def test_the_four_source_columns_end_the_schema() -> None:
+    assert tuple(TRACKS_INDEX_COLUMNS[-4:]) == _SOURCE_COLUMNS
+
+
+def test_each_source_cell_is_spelled_one_way_and_reads_back() -> None:
+    columns = (
+        FooterColumn("frame", "integer", "int64"),
+        FooterColumn("id", "string", "string"),
+        FooterColumn("X", "floating", "double"),
+    )
+    companions = (SourceCompanion("b.parquet", "2"), SourceCompanion("a.parquet", "1"))
+
+    assert storage_cell("source") == "source"
+    assert storage_cell("table") == ""
+    assert read_storage("source") == "source"
+    assert read_storage("") == "table"
+    assert table_columns_cell(columns) == _COLUMNS_CELL
+    assert read_table_columns(_COLUMNS_CELL) == columns
+    assert read_table_columns("") == ()
+    assert source_companions_cell(companions) == _COMPANIONS_CELL
+    assert read_source_companions(_COMPANIONS_CELL) == (companions[1], companions[0])
+    assert source_companions_cell(()) == ""
+    assert read_source_companions("") == ()
+    assert converter_params_cell({"strict_schema": True}) == '{"strict_schema":true}'
+    assert converter_params_cell({"b": 1, "a": None}) == '{"a":null,"b":1}'
+    assert read_converter_params('{"strict_schema":true}') == {"strict_schema": True}
+    assert converter_params_cell({}) == ""
+    assert read_converter_params("") == {}
+
+
+@pytest.mark.parametrize(
+    ("reader", "column", "cell"),
+    [
+        (read_storage, "storage", "sorce"),
+        (read_storage, "storage", "table"),
+        (read_table_columns, "table_columns", "not json"),
+        (read_table_columns, "table_columns", '{"frame":"int64"}'),
+        (read_table_columns, "table_columns", '[["frame","integer"]]'),
+        (read_table_columns, "table_columns", '[["frame","whole","int64"]]'),
+        (read_source_companions, "source_companions", "not json"),
+        (read_source_companions, "source_companions", '[{"name":"a"}]'),
+        (read_source_companions, "source_companions", '[{"name":"","md5":"1"}]'),
+        (read_converter_params, "converter_params", "not json"),
+        (read_converter_params, "converter_params", "[1]"),
+    ],
+)
+def test_a_source_cell_that_does_not_parse_is_refused_by_column(
+    reader: Callable[[object], object], column: str, cell: str
+) -> None:
+    with pytest.raises(ValueError, match=f"{column} cell"):
+        _ = reader(cell)
+
+
+def test_only_a_row_of_storage_source_is_a_source_row() -> None:
+    assert is_source_row({"storage": "source"})
+    assert not is_source_row({"storage": ""})
+    assert not is_source_row({"abs_path": "x"})
+
+
+def test_a_source_row_accepts_an_absolute_path_without_a_file(tmp_path: Path) -> None:
+    def row(storage: str) -> TracksIndexRow:
+        return TracksIndexRow(
+            abs_path=tmp_path / "absent.parquet",
+            run_id="convert-x.0.1-aaaaaaaaaa",
+            group="",
+            sequence="s",
+            producer="convert-x",
+            std_format="trex_v1",
+            storage=storage,
+        )
+
+    assert row("source").abs_path == tmp_path / "absent.parquet"
+    with pytest.raises(FileNotFoundError, match="does not exist"):
+        _ = row("")
+
+
+def test_an_index_without_the_source_columns_reads_them_blank_and_keeps_its_cells(
+    tmp_path: Path,
+) -> None:
+    ds, _raw = converted_sleap_entries(tmp_path / "ds", ["a"])
+    path = tracks_index_path(ds)
+    older = pd.read_csv(path, dtype=str, keep_default_na=False)
+    older = older.drop(columns=list(_SOURCE_COLUMNS), errors="ignore")
+    older.to_csv(path, index=False)
+
+    read = read_tracks_index(ds)
+    assert [str(read.iloc[0][column]) for column in _SOURCE_COLUMNS] == [""] * 4
+    _ = _track_parquet(ds, "added")
+    write_tracks_row(
+        ds,
+        run_id="convert-x.0.1-aaaaaaaaaa",
+        group="",
+        sequence="added",
+        out_path=ds.get_root("tracks") / "added.parquet",
+        producer="convert-x",
+        std_format="trex_v1",
+        n_rows=40,
+        carries_tracklets=None,
+        camera="",
+    )
+
+    written = pd.read_csv(path, dtype=str, keep_default_na=False)
+    assert list(written[list(_SOURCE_COLUMNS)].iloc[0]) == [""] * 4
+    pd.testing.assert_frame_equal(written[older.columns.tolist()].iloc[:1], older)
+
+
+@pytest.mark.parametrize("file_beside", [False, True])
+def test_indexing_a_variant_with_source_rows_is_refused_and_writes_nothing(
+    tmp_path: Path, file_beside: bool
+) -> None:
+    ds, _raw = converted_sleap_entries(tmp_path / "ds", ["a"])
+    row = read_tracks_index(ds).iloc[0]
+    table = ds.resolve_path(str(row["abs_path"]))
+    bytes_before = table.read_bytes()
+    as_source_rows(ds)
+    if file_beside:
+        _ = table.write_bytes(bytes_before)
+    index_before = tracks_index_path(ds).read_bytes()
+
+    with pytest.raises(ValueError, match="record the inputs"):
+        _ = index_tracks_variant(
+            ds,
+            str(row["run_id"]),
+            std_format=str(row["std_format"]),
+            carries_tracklets=None,
+        )
+
+    assert tracks_index_path(ds).read_bytes() == index_before

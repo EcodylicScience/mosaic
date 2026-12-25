@@ -5,12 +5,20 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from mosaic.cli import app
 from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline.job import job_context
-from tests.helpers import make_dataset, run_fresh
+from mosaic.core.pipeline.tracks_index import read_tracks_index
+from tests.helpers import (
+    as_source_rows,
+    converted_sleap_entries,
+    invoke_json,
+    make_dataset,
+    run_fresh,
+)
 
 runner = CliRunner()
 
@@ -97,3 +105,28 @@ def test_the_verb_registers_the_pass_over_the_working_roots(tmp_path: Path) -> N
     )
 
     assert run_fresh(code) == "0"
+
+
+@pytest.mark.parametrize("outside", [False, True])
+def test_reindex_keeps_source_rows_and_drops_a_stored_row_without_a_file(
+    tmp_path: Path, outside: bool
+) -> None:
+    """Also with a ``tracks`` root outside the dataset, whose paths are absolute."""
+    ds, _raw = converted_sleap_entries(
+        tmp_path / "ds",
+        ["stored", "read"],
+        tracks_dir=tmp_path / "tables" if outside else None,
+    )
+    as_source_rows(ds, entries=[("", "read")])
+    rows = read_tracks_index(ds)
+    stored = rows[rows["sequence"] == "stored"].iloc[0]
+    ds.resolve_path(str(stored["abs_path"])).unlink()
+    arguments = ["reindex", "-m", str(ds.manifest_path), "--json"]
+
+    dry = invoke_json(arguments)
+    assert dry["total_dropped"] == 1
+    assert len(read_tracks_index(ds)) == 2
+
+    applied = invoke_json([*arguments, "--apply"])
+    assert applied["total_dropped"] == 1
+    assert list(read_tracks_index(ds)["sequence"]) == ["read"]

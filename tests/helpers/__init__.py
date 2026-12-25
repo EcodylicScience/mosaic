@@ -16,6 +16,8 @@ What lives where:
   example's repository, with scripted replies and a request log, and the small
   generated archives, ``SHA256SUMS`` body and catalog entry it serves.
 - ``agents``: a stand-in for the detached driver that an MCP submission starts.
+- ``source_rows``: the tracks rows of storage ``source``, made from a converted
+  dataset.
 - ``arenas``: a count of the arenas index reads that a run makes, and a damaged
   arenas index.
 - ``cleanup``: the policy a cleanup is planned under, the retired recipe's runs and
@@ -1241,6 +1243,7 @@ from tests.helpers.trees import (
     file_digests,
     tree_snapshot,
 )
+from tests.helpers.source_rows import as_source_rows
 from tests.helpers.tracks import (
     KEYPOINT_CONVERTER_FORMATS,
     add_raw_track_files,
@@ -1275,6 +1278,7 @@ from tests.helpers.tracks import (
     add_counted_row,
     add_moving_tracks,
     converted_sleap_dataset,
+    converted_sleap_entries,
     write_calms21_json,
     write_calms21_npy,
     write_dlc_csv,
@@ -2425,6 +2429,8 @@ __all__ = [
     "write_pkg_slp",
     "write_slp",
     "converted_sleap_dataset",
+    "converted_sleap_entries",
+    "as_source_rows",
     "add_counted_row",
     "write_engine_files",
     "ModelSizes",

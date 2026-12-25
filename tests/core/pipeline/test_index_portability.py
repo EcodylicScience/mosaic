@@ -46,6 +46,8 @@ from mosaic.core.pipeline.tracks_index import tracks_index_path, write_tracks_ro
 from mosaic.tracking.frame_extraction.dataset_runs import get_frame_manifests
 from mosaic.tracking.trex.dataset_runs import TRexIndexRow, trex_index, trex_index_path
 from tests.helpers import (
+    as_source_rows,
+    converted_sleap_entries,
     map_prefix,
     MockDataset,
     add_track_sequences,
@@ -434,6 +436,14 @@ def _tracks_row(base: Path) -> _IndexedRow:
     return _IndexedRow(ds, tracks_index_path(ds), columns)
 
 
+def _source_row(base: Path) -> _IndexedRow:
+    """A converted entry whose row is of storage ``source``: no table lies under it."""
+    ds, _raw = converted_sleap_entries(base, ["s"])
+    as_source_rows(ds)
+    columns = ("abs_path", "source_abs_path")
+    return _IndexedRow(ds, tracks_index_path(ds), columns)
+
+
 def _model_row(base: Path) -> _IndexedRow:
     """A directory-shaped trained model, its checkpoint and its directory."""
     ds = make_dataset(base)
@@ -483,7 +493,13 @@ _ROWS: Final[Mapping[str, Callable[[Path], _IndexedRow]]] = {
     "models": _model_row,
     "trex": _trex_row,
     "tracks": _tracks_row,
+    "tracks-source": _source_row,
 }
+
+
+def _file_exists(kind: str, column: str) -> bool:
+    """Whether a file lies at the path cell *column* of the row of *kind*."""
+    return (kind, column) != ("tracks-source", "abs_path")
 
 
 def _cells(index: Path, columns: tuple[str, ...]) -> dict[str, str]:
@@ -578,7 +594,7 @@ def test_rewrite_index_paths_remaps_every_path_column(
     for column, value in _cells(row.index, row.columns).items():
         assert "/old/machine" not in value, column
         assert ds.resolve_path(value) == ds.resolve_path(relative[column]), column
-        assert ds.resolve_path(value).exists(), column
+        assert ds.resolve_path(value).exists() == _file_exists(kind, column), column
 
 
 @pytest.mark.parametrize("kind", sorted(_ROWS))
@@ -595,7 +611,8 @@ def test_a_relative_row_resolves_after_the_dataset_moves(
     reloaded = Dataset(manifest_path=moved / "dataset.yaml").load()
     for column, value in _cells(moved / index, row.columns).items():
         resolved = reloaded.resolve_path(value)
-        assert resolved.is_relative_to(moved) and resolved.exists(), column
+        assert resolved.is_relative_to(moved), column
+        assert resolved.exists() == _file_exists(kind, column), column
 
 
 # --- a row built from a cell written under the map -----------------------------

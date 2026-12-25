@@ -73,6 +73,7 @@ from mosaic.runlog import (
     now_iso,
     run_log_path,
 )
+from mosaic.core.pipeline.tracks_index import read_tracks_index
 from mosaic.core.pipeline.reconcile_moves import (
     MoveRecord,
     pending_moves,
@@ -128,6 +129,8 @@ from tests.helpers import (
     JoinConsumer,
     JoinDownstream,
     add_feature_run,
+    as_source_rows,
+    converted_sleap_entries,
     add_labels,
     add_tracks_variant,
     binned_run,
@@ -1472,6 +1475,62 @@ def test_a_copy_whose_source_is_away_keeps_its_adopted_rows_and_names_the_link(
     stderr = capsys.readouterr().err
     assert link_id in stderr
     assert "rewrite_index_paths" not in stderr
+
+
+def _source_rows_with_an_offline_raw_source(
+    tmp_path: Path, *, tracks_dir: Path | None = None
+) -> Dataset:
+    """Entries ``a`` and ``b`` as ``source`` rows, their raw files gone.
+
+    The raw files lie outside the dataset. Each row's ``source_abs_path`` is
+    therefore absolute, as its ``abs_path`` is when *tracks_dir* lies outside
+    too. The ``tracks`` root holds no table.
+    """
+    ds, raw = converted_sleap_entries(
+        tmp_path / "ds",
+        ["a", "b"],
+        raw_dir=tmp_path / "share",
+        tracks_dir=tracks_dir,
+    )
+    as_source_rows(ds)
+    for path in raw.values():
+        path.unlink()
+    _ = add_feature_run(ds, "demo", "0.1-0123456789", entries=[("", "a"), ("", "b")])
+    return ds
+
+
+@pytest.mark.parametrize("outside", [False, True])
+def test_source_rows_of_an_offline_raw_source_leave_the_pruning_running(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], outside: bool
+) -> None:
+    """Also with a ``tracks`` root outside the dataset, whose paths are absolute."""
+    ds = _source_rows_with_an_offline_raw_source(
+        tmp_path, tracks_dir=tmp_path / "tables" if outside else None
+    )
+    index = feature_index(feature_index_path(ds, "demo"))
+    ds.resolve_path(str(index.read().iloc[0]["abs_path"])).unlink()
+
+    _ = ds.reconcile(apply=True)
+
+    assert "rewrite_index_paths" not in capsys.readouterr().err
+    assert list(index.read(validate_paths=False)["sequence"]) == ["b"]
+    assert list(read_tracks_index(ds)["sequence"]) == ["a", "b"]
+
+
+def test_a_copied_dataset_with_source_rows_still_skips_the_pruning(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ds = _source_rows_with_an_offline_raw_source(tmp_path)
+    index = feature_index(feature_index_path(ds, "demo"))
+    rows = index.read(validate_paths=False)
+    rows["abs_path"] = "/another-machine/demo/run.parquet"
+    rows.to_csv(index.path, index=False)
+
+    _ = ds.reconcile(apply=True)
+
+    stderr = capsys.readouterr().err
+    assert "1 index hold" in stderr
+    assert len(index.read(validate_paths=False)) == 2
 
 
 def test_reconcile_names_a_link_again_after_it_comes_back_and_goes_away(
