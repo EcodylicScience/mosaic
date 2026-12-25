@@ -556,6 +556,41 @@ def test_a_pinned_fit_step_that_applied_a_model_is_refused(ds: Dataset) -> None:
     )
 
 
+def test_a_recipe_with_an_unpinned_model_returns_what_it_ran(ds: Dataset) -> None:
+    """The apply is the latest run once it is written, and the run still returns."""
+    fit = _pca(ds, None)
+    recipe = Recipe.model_validate(
+        {
+            "schema_version": 1,
+            "name": "unpinned",
+            "steps": [
+                {
+                    "id": "applied",
+                    "type": "feature",
+                    "feature": "pair-posedistance-pca",
+                    "inputs": ["tracks"],
+                    "params": {"n_components": 2, "model": {"feature": fit.feature}},
+                },
+                {
+                    "id": "below",
+                    "type": "feature",
+                    "feature": "extract-templates",
+                    "inputs": [{"step": "applied"}],
+                    "params": {"n_templates": 5},
+                },
+            ],
+        }
+    )
+
+    done = run_pipeline(ds, recipe)
+
+    assert [(o.step_id, o.state) for o in done.outcomes] == [
+        ("applied", "ran"),
+        ("below", "ran"),
+    ]
+    assert done.scope == {("", "seq_a"), ("", "seq_b")}
+
+
 def test_a_pipeline_runs_a_fit_it_names_that_was_left_without_a_model(
     ds: Dataset,
 ) -> None:

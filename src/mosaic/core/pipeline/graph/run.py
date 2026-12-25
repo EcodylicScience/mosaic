@@ -472,12 +472,16 @@ def run_pipeline(
             raise first_error
 
         with definition_scope(ds, load=False, pins=submitted.definitions):
+            # Read only for the digest and the scope. A problem that the steps'
+            # own runs now give the recipe, such as an unpinned model whose latest
+            # run is the apply just written, must not discard what they did.
             final = plan_pipeline(
                 ds,
                 recipe,
                 request=submitted,
                 inventory=inventory,
                 catalog=catalog,
+                refuse=False,
             )
         return PipelineRun(
             recipe_digest=final.recipe_digest,
