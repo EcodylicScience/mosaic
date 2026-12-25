@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import datetime
 import functools
-import hashlib
 import itertools
 import json
 import multiprocessing
@@ -230,6 +229,7 @@ from .pipeline.index_stamp import IndexStamp
 from .pipeline.refusal import Refusal
 from .pipeline.entry_cameras import entry_key_owners, shared_key_error
 from .pipeline.atomic_temps import sweep_atomic_temps
+from .pipeline.file_digest import md5_digest
 from .pipeline.entry_pool import (
     EntryFailure,
     EntryPool,
@@ -513,30 +513,6 @@ _INDEX_PATH_COLUMNS: Final[Mapping[str, tuple[str, ...]]] = {
 # ``LABEL_INDEX_COLUMNS`` list to keep in step with it any more.
 
 
-def _md5(path: Path, chunk=1 << 20) -> str:
-    """The raw-source checksum recorded in ``tracks_raw/index.csv``.
-
-    Still md5, deliberately, though identity elsewhere is sha1 (``hash_params``)
-    and blake2b (``mosaic-media``'s content digest). The column is named ``md5``
-    and its value is copied verbatim into ``TracksIndexRow.source_md5``, the
-    label index, and every one of the six registered label converters -- one of
-    which, ``label_converter_template.py``, is the documented extension point a
-    third-party converter is written against. Renaming it there would break an
-    out-of-tree converter with no error, only an empty cell, which is the rename
-    the migration rule forbids. The algorithm rides *inside* the composition
-    payload instead (see ``composition``), so switching it later changes every
-    digest rather than producing an incomparable one that looks comparable.
-    """
-    h = hashlib.md5()
-    with path.open("rb") as f:
-        while True:
-            b = f.read(chunk)
-            if not b:
-                break
-            h.update(b)
-    return h.hexdigest()
-
-
 def _unhashed(path: Path) -> str:
     """The digest of a scan phase that reads no file."""
     _ = path
@@ -665,9 +641,9 @@ def _digests(
     unread = [path for path in distinct if path not in known]
     if workers > 1 and len(unread) > 1:
         with ThreadPoolExecutor(max_workers=workers) as executor:
-            read = list(executor.map(_md5, unread))
+            read = list(executor.map(md5_digest, unread))
     else:
-        read = [_md5(path) for path in unread]
+        read = [md5_digest(path) for path in unread]
     computed = dict(zip(unread, read, strict=True))
     return {path: known.get(path) or computed[path] for path in distinct}
 

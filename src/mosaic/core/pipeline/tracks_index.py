@@ -35,7 +35,6 @@ silently rewritten by someone merely looking at it.
 
 from __future__ import annotations
 
-import json
 import math
 import threading
 import warnings
@@ -60,8 +59,6 @@ from mosaic.core.pipeline.entry_keys import (
 from mosaic.core.pose_columns import pose_column_pairs
 from mosaic.core.pipeline.types.data_config import COLUMNS
 from mosaic.core.pipeline.parquet_reader import (
-    ArrowKind,
-    FooterColumn,
     read_footer,
     ParquetUnreadable,
     read_parquet_column_names,
@@ -76,7 +73,7 @@ from mosaic.core.pipeline.file_digest import (
     output_digest_or_blank,
 )
 from mosaic.core.narrowing import is_object_list, is_str_mapping
-from mosaic.core.pipeline._utils import hash_params, identity_ready
+from mosaic.core.pipeline._utils import hash_params
 from mosaic.core.pipeline.index_commit import (
     IndexBuild,
     overlaid_index,
@@ -95,6 +92,7 @@ from mosaic.core.pipeline.index_csv import (
 from mosaic.core.pipeline.row_families import register_row_family
 from mosaic.core.pipeline.index_stamp import FileStamp, IndexStamp, file_stamp
 from mosaic.core.pipeline.linked_rows import merge_linked_rows
+from mosaic.core.pipeline.source_cells import STORAGE_COLUMN, read_storage
 from mosaic.core.pipeline.stored_table import StoredTable
 from mosaic.core.pipeline.op_identity import parse_op_run_id
 from mosaic.core.pipeline.tracking_roots import TRACKING_ROOTS, reads_media
@@ -158,17 +156,7 @@ __all__ = [
     "CellRow",
     "FrameMeasures",
     "TracksIndexRow",
-    "TrackStorage",
-    "SourceCompanion",
     "is_source_row",
-    "storage_cell",
-    "read_storage",
-    "table_columns_cell",
-    "read_table_columns",
-    "source_companions_cell",
-    "read_source_companions",
-    "converter_params_cell",
-    "read_converter_params",
     "TracksMadeWith",
     "TracksMadeWithEntry",
     "TracksRowDraft",
@@ -463,11 +451,10 @@ class TracksIndexRow(RunIndexRowBase):
     storage ``source`` (:func:`is_source_row`) records a conversion whose table
     is not stored: ``abs_path`` names where it would be, and no rule that asks
     for a file applies to it. ``table_columns`` holds the table's columns as its
-    parquet footer would give them (:func:`table_columns_cell`),
-    ``source_companions`` the name and digest of each file beside the source
-    (:func:`source_companions_cell`), and ``converter_params`` the converter
-    params that the variant's ``params.json`` lacks because they are not hashed
-    (:func:`converter_params_cell`).
+    parquet footer would give them, ``source_companions`` the name and digest of
+    each file beside the source, and ``converter_params`` the converter params
+    that the variant's ``params.json`` lacks because they are not hashed.
+    :mod:`~mosaic.core.pipeline.source_cells` writes and reads the three cells.
     """
 
     group: str
@@ -624,78 +611,6 @@ pandas quotes a comma-bearing cell and both readers restore it intact, and a
 dataset root key can never contain one.
 """
 
-type TrackStorage = Literal["table", "source"]
-"""Where a row's table is: a file, or nowhere, converted when it is read."""
-
-_STORAGE: Final = "storage"
-_TABLE_COLUMNS: Final = "table_columns"
-_SOURCE_COMPANIONS: Final = "source_companions"
-_CONVERTER_PARAMS: Final = "converter_params"
-"""The four cells of a ``source`` row, named once so reader and writer cannot drift."""
-
-_ARROW_KINDS: Final[Mapping[str, ArrowKind]] = {
-    "integer": "integer",
-    "floating": "floating",
-    "boolean": "boolean",
-    "string": "string",
-    "other": "other",
-}
-
-
-@dataclass(frozen=True, slots=True)
-class SourceCompanion:
-    """A file beside a row's source that its conversion read.
-
-    Attributes:
-        name: The companion's basename.
-        md5: Its checksum, empty when the scan did not hash.
-    """
-
-    name: str
-    md5: str
-
-
-def _unparsed(column: str, cell: object) -> ValueError:
-    """The error for a *cell* that *column* cannot hold."""
-    return ValueError(f"the {column} cell of a tracks row does not parse: {cell!r}")
-
-
-def _json_cell(column: str, cell: str) -> object:
-    """The JSON value of the *cell* of *column*.
-
-    Raises:
-        ValueError: If the cell is not JSON.
-    """
-    try:
-        value: object = json.loads(cell)
-    except json.JSONDecodeError as error:
-        raise _unparsed(column, cell) from error
-    return value
-
-
-def _compact_json(value: object) -> str:
-    """*value* as JSON without spaces."""
-    return json.dumps(value, separators=(",", ":"))
-
-
-def storage_cell(storage: TrackStorage) -> str:
-    """The ``storage`` cell of *storage*: ``source``, or blank for a stored table."""
-    return "source" if storage == "source" else ""
-
-
-def read_storage(cell: object) -> TrackStorage:
-    """The storage that a ``storage`` cell names, a blank one a stored table.
-
-    Raises:
-        ValueError: If the cell is neither blank nor ``source``.
-    """
-    text = text_cell(cell)
-    if not text:
-        return "table"
-    if text == "source":
-        return "source"
-    raise _unparsed(_STORAGE, text)
-
 
 def is_source_row(row: CellRow) -> bool:
     """Whether *row* records a conversion whose table is not stored.
@@ -705,111 +620,7 @@ def is_source_row(row: CellRow) -> bool:
     Raises:
         ValueError: If the ``storage`` cell does not parse.
     """
-    return read_storage(row.get(_STORAGE)) == "source"
-
-
-def table_columns_cell(columns: Sequence[FooterColumn]) -> str:
-    """The ``table_columns`` cell of *columns*, in their order.
-
-    Compact JSON, one ``[name, kind, arrow_type]`` per column.
-    """
-    return _compact_json(
-        [[column.name, column.kind, column.arrow_type] for column in columns]
-    )
-
-
-def read_table_columns(cell: object) -> tuple[FooterColumn, ...]:
-    """The columns that a ``table_columns`` cell records, none for a blank one.
-
-    Raises:
-        ValueError: If the cell is not what :func:`table_columns_cell` writes.
-    """
-    text = text_cell(cell)
-    if not text:
-        return ()
-    entries = _json_cell(_TABLE_COLUMNS, text)
-    if not is_object_list(entries):
-        raise _unparsed(_TABLE_COLUMNS, text)
-    columns: list[FooterColumn] = []
-    for entry in entries:
-        if not is_object_list(entry) or len(entry) != 3:
-            raise _unparsed(_TABLE_COLUMNS, text)
-        name, kind, arrow_type = entry
-        family = _ARROW_KINDS.get(kind) if isinstance(kind, str) else None
-        if (
-            not isinstance(name, str)
-            or not isinstance(arrow_type, str)
-            or family is None
-        ):
-            raise _unparsed(_TABLE_COLUMNS, text)
-        columns.append(FooterColumn(name, family, arrow_type))
-    return tuple(columns)
-
-
-def source_companions_cell(companions: Iterable[SourceCompanion]) -> str:
-    """The ``source_companions`` cell of *companions*, blank for none.
-
-    Compact JSON sorted by name, one object with ``name`` and ``md5`` each.
-    """
-    ordered = sorted(companions, key=lambda companion: companion.name)
-    if not ordered:
-        return ""
-    return _compact_json(
-        [{"name": companion.name, "md5": companion.md5} for companion in ordered]
-    )
-
-
-def read_source_companions(cell: object) -> tuple[SourceCompanion, ...]:
-    """The companions that a ``source_companions`` cell records, in its order.
-
-    Raises:
-        ValueError: If the cell is not what :func:`source_companions_cell` writes.
-    """
-    text = text_cell(cell)
-    if not text:
-        return ()
-    entries = _json_cell(_SOURCE_COMPANIONS, text)
-    if not is_object_list(entries):
-        raise _unparsed(_SOURCE_COMPANIONS, text)
-    companions: list[SourceCompanion] = []
-    for entry in entries:
-        if not is_str_mapping(entry) or set(entry) != {"name", "md5"}:
-            raise _unparsed(_SOURCE_COMPANIONS, text)
-        name, md5 = entry["name"], entry["md5"]
-        if not isinstance(name, str) or not name or not isinstance(md5, str):
-            raise _unparsed(_SOURCE_COMPANIONS, text)
-        companions.append(SourceCompanion(name, md5))
-    return tuple(companions)
-
-
-def converter_params_cell(params: Mapping[str, object]) -> str:
-    """The ``converter_params`` cell of *params*, blank for none.
-
-    Canonical compact JSON with sorted keys.
-
-    Raises:
-        TypeError: If a value cannot be represented in JSON.
-    """
-    if not params:
-        return ""
-    return json.dumps(
-        identity_ready(dict(params)), sort_keys=True, separators=(",", ":")
-    )
-
-
-def read_converter_params(cell: object) -> dict[str, object]:
-    """The params that a ``converter_params`` cell records, none for a blank one.
-
-    Raises:
-        ValueError: If the cell is not a JSON object.
-    """
-    text = text_cell(cell)
-    if not text:
-        return {}
-    value = _json_cell(_CONVERTER_PARAMS, text)
-    if not is_str_mapping(value):
-        raise _unparsed(_CONVERTER_PARAMS, text)
-    return dict(value)
+    return read_storage(row.get(STORAGE_COLUMN)) == "source"
 
 
 DROPPED_LEGACY_COLUMNS: Final[tuple[str, ...]] = (

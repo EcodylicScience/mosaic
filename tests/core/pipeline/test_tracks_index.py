@@ -30,6 +30,17 @@ from mosaic.core.scope import Scope
 from mosaic.entry_points import InstalledOrigin
 from mosaic.core.pipeline.parquet_reader import FooterColumn, values_digest
 from mosaic.core.pipeline.tracking_roots import TRACKING_ROOTS
+from mosaic.core.pipeline.source_cells import (
+    SourceCompanion,
+    converter_params_cell,
+    read_converter_params,
+    read_source_companions,
+    read_storage,
+    read_table_columns,
+    source_companions_cell,
+    storage_cell,
+    table_columns_cell,
+)
 from mosaic.core.pipeline.tracks_index import (
     AmbiguousTracksVariant,
     DROPPED_LEGACY_COLUMNS,
@@ -52,18 +63,9 @@ from mosaic.core.pipeline.tracks_index import (
     TRACKS_ROWS_PATH_COLUMNS,
     TailAllowance,
     TracksRowDraft,
-    SourceCompanion,
     adopt_legacy_columns,
-    converter_params_cell,
     index_tracks_variant,
     is_source_row,
-    read_converter_params,
-    read_source_companions,
-    read_storage,
-    read_table_columns,
-    source_companions_cell,
-    storage_cell,
-    table_columns_cell,
     TracksIndexRow,
     consumed_roots_for,
     encode_source_roots,

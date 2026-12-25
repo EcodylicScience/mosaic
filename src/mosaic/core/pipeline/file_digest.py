@@ -11,10 +11,10 @@ is bytes -- ``json.dumps`` cannot carry three hundred megabytes. Its fixed width
 is also an argument about identifier namespaces, and importing that constraint
 here would be borrowing a reason that does not apply.
 
-Deliberately not ``Dataset._md5`` either. That one means *source-file
-provenance*: it is the ``md5`` column on a raw-tracks row, copied into the label
-index and every registered converter. Keeping a model digest distinguishable from
-it is worth one function.
+:func:`md5_digest` is apart from it and means *source-file provenance*: it is the
+``md5`` column on a raw row, copied into the tracks and label indexes and given to
+every registered converter. Keeping a model digest distinguishable from it is worth
+one function.
 """
 
 from __future__ import annotations
@@ -27,6 +27,7 @@ __all__ = [
     "MODEL_DIGEST_HEX",
     "file_digest",
     "handle_digest",
+    "md5_digest",
     "output_digest",
     "output_digest_or_blank",
 ]
@@ -40,6 +41,27 @@ parameter sets is 4.5e-7. A weights digest has no such namespace: it is compared
 across machines and across years of retraining, so the population it must stay
 distinct within is much larger and has no boundary to bound it.
 """
+
+
+def md5_digest(path: Path, *, chunk: int = 1 << 20) -> str:
+    """The raw-source checksum recorded in a raw index and compared with a file.
+
+    Still md5, deliberately, though identity elsewhere is sha1 (``hash_params``)
+    and blake2b (``mosaic-media``'s content digest). The column is named ``md5``
+    and its value is copied verbatim into ``TracksIndexRow.source_md5``, the
+    label index, and every one of the six registered label converters -- one of
+    which, ``label_converter_template.py``, is the documented extension point a
+    third-party converter is written against. Renaming it there would break an
+    out-of-tree converter with no error, only an empty cell, which is the rename
+    the migration rule forbids. The algorithm rides *inside* the composition
+    payload instead (see ``composition``), so switching it later changes every
+    digest rather than producing an incomparable one that looks comparable.
+    """
+    digest = hashlib.md5()
+    with path.open("rb") as handle:
+        while block := handle.read(chunk):
+            digest.update(block)
+    return digest.hexdigest()
 
 
 def file_digest(path: Path, *, chunk: int = 1 << 20) -> str:

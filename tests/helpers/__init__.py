@@ -397,6 +397,22 @@ from tests.helpers.fenced_outputs import (
     row_of,
     take_over_token,
 )
+from tests.helpers.converters import (
+    CompanionReadConverter,
+    GroupValuedConverter,
+    ListedConverter,
+    ObjectColumnsConverter,
+    PrintingConverter,
+    SideFileConverter,
+    UnlistableConverter,
+    UnsteadyConverter,
+    companion_of,
+    conversion_count,
+    install_read_converters,
+    read_x,
+    registered_read_converters,
+    write_read_file,
+)
 from tests.helpers.cleanup import (
     HEADING_STORAGE,
     LOOSE,
@@ -1468,6 +1484,20 @@ from tests.helpers.variants import (
 )
 
 __all__ = [
+    "CompanionReadConverter",
+    "GroupValuedConverter",
+    "ListedConverter",
+    "ObjectColumnsConverter",
+    "PrintingConverter",
+    "SideFileConverter",
+    "UnlistableConverter",
+    "UnsteadyConverter",
+    "companion_of",
+    "conversion_count",
+    "install_read_converters",
+    "read_x",
+    "registered_read_converters",
+    "write_read_file",
     "PRE_CAMERA_TRACKER_HEADERS",
     "PRE_CAMERA_TRACKS_HEADER",
     "SPEED_OF_TREX_STEP",

@@ -969,7 +969,7 @@ def test_write_tracks_raw_index_carries_a_digest_forward(
     def _refuse(path: Path, chunk: int = 1 << 20) -> str:
         raise AssertionError(f"re-hashed an unchanged file: {path}")
 
-    monkeypatch.setattr("mosaic.core.dataset._md5", _refuse)
+    monkeypatch.setattr("mosaic.core.dataset.md5_digest", _refuse)
     ds.write_tracks_raw_index([scope], patterns=["*.npy"])
     assert ds.read_tracks_raw_index()[0]["md5"] == first
 
@@ -1881,7 +1881,7 @@ def _hashed(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         names.append(path.name)
         return md5_of(path)
 
-    monkeypatch.setattr("mosaic.core.dataset._md5", counted)
+    monkeypatch.setattr("mosaic.core.dataset.md5_digest", counted)
     return names
 
 
@@ -2095,7 +2095,7 @@ def test_the_digests_do_not_depend_on_the_order_the_workers_finish(
         finished.append(path.name)
         return md5_of(path)
 
-    monkeypatch.setattr("mosaic.core.dataset._md5", slower_for_earlier_names)
+    monkeypatch.setattr("mosaic.core.dataset.md5_digest", slower_for_earlier_names)
 
     _ = _scan_recordings(ds, checksum_workers=4)
 
@@ -2113,7 +2113,7 @@ def test_workers_hash_in_threads_of_the_scan(
         threads.add(threading.get_ident())
         return md5_of(path)
 
-    monkeypatch.setattr("mosaic.core.dataset._md5", noting)
+    monkeypatch.setattr("mosaic.core.dataset.md5_digest", noting)
 
     _ = _scan_recordings(ds, checksum_workers=1)
     assert threads == {threading.get_ident()}

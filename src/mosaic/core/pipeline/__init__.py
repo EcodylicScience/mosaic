@@ -29,6 +29,10 @@ if TYPE_CHECKING:
         latest_feature_run_root as latest_feature_run_root,
         list_feature_runs as list_feature_runs,
     )
+    from .converted_table import (
+        ConvertedOnRead as ConvertedOnRead,
+        SourceReadFailed as SourceReadFailed,
+    )
     from .index_csv import IndexCSV as IndexCSV
     from .input_join import InputJoin as InputJoin
     from .loading import (
@@ -70,6 +74,7 @@ if TYPE_CHECKING:
         load_run_table as load_run_table,
     )
     from .stored_table import StoredTable as StoredTable
+    from .table_reference import TableReference as TableReference
     from .types import (
         DefinitionModel as DefinitionModel,
         Feature as Feature,
@@ -129,6 +134,9 @@ _MODULE_OF: Final[dict[str, str]] = {
     "declared_tables_of_run": ".run_tables",
     "load_run_table": ".run_tables",
     "StoredTable": ".stored_table",
+    "ConvertedOnRead": ".converted_table",
+    "SourceReadFailed": ".converted_table",
+    "TableReference": ".table_reference",
     "DefinitionModel": ".types",
     "Feature": ".types",
     "Inputs": ".types",
@@ -171,6 +179,9 @@ __all__ = [
     "RunSummary",
     "RunSummaryWire",
     "StoredTable",
+    "ConvertedOnRead",
+    "SourceReadFailed",
+    "TableReference",
     "build_manifest",
     "declared_run_tables",
     "declared_tables_of_run",

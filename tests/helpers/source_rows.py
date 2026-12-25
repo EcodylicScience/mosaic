@@ -16,13 +16,15 @@ from mosaic.core.params import HashExclude
 from mosaic.core.pipeline.parquet_reader import read_footer
 from mosaic.core.pipeline.raw_companions import companions_of
 from mosaic.core.pipeline.tracks_identity import converted_format
-from mosaic.core.pipeline.tracks_index import (
+from mosaic.core.pipeline.source_cells import (
     SourceCompanion,
     converter_params_cell,
-    read_tracks_index,
     source_companions_cell,
     storage_cell,
     table_columns_cell,
+)
+from mosaic.core.pipeline.tracks_index import (
+    read_tracks_index,
     tracks_index_path,
 )
 from mosaic.core.pipeline.tracks_raw_index import load_tracks_raw_index_frame
