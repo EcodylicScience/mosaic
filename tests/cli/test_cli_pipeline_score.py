@@ -17,6 +17,7 @@ import pandas as pd
 import pytest
 from typer.testing import CliRunner
 
+from mosaic.behavior.feature_library.xgboost_feature import XgboostFeature
 from mosaic.cli import app
 from mosaic.core.dataset import Dataset, open_dataset
 from mosaic.core.evaluation import EvaluationReport
@@ -49,9 +50,15 @@ from tests.helpers import (
     camera_clips,
     classifier_recipe,
     index_locked_out,
+    read_string_golden,
+    regenerate_command,
+    scored_camera_recipe,
+    scored_camera_study,
     tag_table,
     tree_snapshot,
+    updating_golden,
     write_calms21_npy,
+    write_golden,
     write_media_index,
     write_tags,
 )
@@ -104,8 +111,9 @@ def _score(
     recipe: Recipe | None = None,
     models: dict[str, list[str]] | None = None,
     scopes: bool = True,
+    as_json: bool = True,
 ) -> Any:
-    """Invoke ``pipeline score --json`` and return the click result."""
+    """Invoke ``pipeline score``, with ``--json`` by default, and return the click result."""
     arguments = [
         "pipeline",
         "score",
@@ -119,7 +127,7 @@ def _score(
         *PROTOCOL,
         *(["--step-scope", 'labeled={"groups": ["train"]}'] if scopes else []),
         *flags,
-        "--json",
+        *(["--json"] if as_json else []),
     ]
     return runner.invoke(app, arguments)
 
@@ -354,6 +362,64 @@ def test_every_held_out_group_is_scored_from_its_pooled_counts(
         assert set(groups["test1"]["per_class_f1"]) == set(member["per_class_f1"])
     assert "by group" in report["table"]
     assert "test1" in report["table"]
+
+
+GOLDEN_REPORT = "pipeline_score_report.json"
+
+
+def _pinned_files(out: Path) -> dict[str, str]:
+    """The text of each report file, less what names the machine, the run or a version."""
+    report = json.loads((out / SCORES_JSON).read_text())
+    named = {
+        str(out): "<out>",
+        report["request_id"]: "<request>",
+        report["plan_fingerprint"]: "<fingerprint>",
+        **{
+            record["run_id"]: f"<run of {step}>"
+            for step, record in report["steps_before"].items()
+        },
+        **{
+            member["run_id"]: f"<run of {member['evaluation']}>"
+            for model in report["models"]
+            for member in model["members"]
+        },
+    }
+    files = {name: (out / name).read_text() for name in (SCORES_JSON, SCORES_TXT)}
+    for found, placeholder in named.items():
+        files = {name: text.replace(found, placeholder) for name, text in files.items()}
+    return files
+
+
+def test_the_report_files_of_a_recipe_without_cameras_are_pinned(
+    study: Dataset, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another program can read these files, so their form does not move unseen.
+
+    The predictions follow the frame and the seed, because the trees of a classifier
+    differ between machines.
+    """
+    predicts = XgboostFeature.apply
+
+    def by_frame(self: XgboostFeature, df: pd.DataFrame) -> pd.DataFrame:
+        predicted = predicts(self, df)
+        block = predicted["frame"] // (3 + self.params.random_state)
+        return predicted.assign(predicted_label=(block % 2).astype("int32"))
+
+    monkeypatch.setattr(XgboostFeature, "apply", by_frame)
+    folder = tmp_path / "held"
+    write_calms21_npy(
+        folder / "test1.npy", {"a": {"t1": 120, "t2": 40}}, seed=29, n_classes=2
+    )
+    write_calms21_npy(folder / "test2.npy", {"a": {"t3": 90}}, seed=31, n_classes=2)
+    out = tmp_path / "scored"
+
+    result = _score(study, tmp_path, "--heldout", str(folder), *HELD, "--out", str(out))
+
+    assert result.exit_code == 0, result.stderr
+    found = _pinned_files(out.resolve())
+    if updating_golden():
+        write_golden(GOLDEN_REPORT, found)
+    assert found == read_string_golden(GOLDEN_REPORT), regenerate_command(__name__)
 
 
 def test_the_held_out_data_enters_the_copy_and_never_the_study(
@@ -676,6 +742,42 @@ def test_a_score_says_which_entries_of_unknown_camera_it_leaves_out(
         {"group": group, "sequence": "multi", "tracks_variants": [blank]}
     ]
     assert result.stderr.count("before per-camera tracking") == 1
+
+
+def test_a_recipe_with_a_step_per_camera_prints_a_score_per_camera(
+    tmp_path: Path,
+) -> None:
+    ds = scored_camera_study(
+        tmp_path / "study",
+        {("train", "s1"): ["a", "b"], ("test", "t1"): ["a", "b"]},
+    )
+    out = tmp_path / "scored"
+
+    def score(*flags: str, as_json: bool) -> Any:
+        return _score(
+            ds,
+            tmp_path,
+            *("--heldout", "test", "--out", str(out)),
+            *flags,
+            recipe=scored_camera_recipe("clf_a"),
+            models={"final": ["clf_a"]},
+            as_json=as_json,
+        )
+
+    printed = score(as_json=True)
+    shown = score("--reuse", as_json=False)
+
+    assert printed.exit_code == 0, printed.stderr
+    report = json.loads(printed.stdout)
+    assert [
+        (item["name"], item["camera"], [m["step"] for m in item["members"]])
+        for item in report["models"]
+    ] == [("final", "a", ["clf_a@a"]), ("final", "b", ["clf_a@b"])]
+    assert json.loads((out / SCORES_JSON).read_text())["models"] == report["models"]
+    assert "warning: final is scored once per camera, a and b." in printed.stderr
+    assert shown.exit_code == 0, shown.stderr
+    assert "[final] camera a\n" in shown.stdout
+    assert "[final] camera b\n" in shown.stdout
 
 
 def test_a_fit_over_the_test_group_is_refused_by_the_planner_before_anything_is_added(

@@ -603,15 +603,23 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   data with `convert_all_tracks` and `convert_all_labels` called with the params of the
   recipe's own convert steps, not by running those steps, because their plan counts
   converted entries as the target and reports them complete. It compares `Plan.run_ids` of
-  the recipe's steps before and after the data joins, and runs nothing when one that fits
-  moved: a step that learns nothing (`evaluate-labels`) moves too, since it covers the
-  held-out entries, and is reported as a warning. The train-only plan, the entries before
-  the conversion and a digest of the held-out data and step scopes are saved in
-  `scoring/state.json`, so a `reuse` still compares with it, counts what a failed first
-  attempt converted, and refuses other inputs. A held-out file is declared as a directory
-  source matching its exact name, because the raw scans do not walk a `files` source. The
-  module imports nothing from `behavior` and reads the report through `read_run_report`
-  (`tests/cli/test_cli_pipeline_score.py`).
+  the planned steps before and after the data joins, and runs nothing when one that fits
+  moved or was not planned before: a step that learns nothing (`evaluate-labels`) moves
+  too, since it covers the held-out entries, and is reported as a warning. The
+  train-only plan, the entries before the conversion and a digest of the held-out data
+  and step scopes are saved in `scoring/state.json`, so a `reuse` still compares with
+  it, counts what a failed first attempt converted, and refuses other inputs. A held-out
+  file is declared as a directory source matching its exact name, because the raw scans
+  do not walk a `files` source. The module imports nothing from `behavior` and reads the
+  report through `read_run_report` (`tests/cli/test_cli_pipeline_score.py`).
+- `score_heldout` scores each camera of a recipe whose steps expand. The answers name
+  steps of the recipe, and `_evaluations` reads the planned ids of each evaluation from
+  `Plan.expansions`, less the `emptied` ones. An item of `ScoreResult.models` is one name
+  and one camera, and no figure is over cameras, since they film the same animals.
+  `ModelScore.camera` is absent from the dump for a step that does not expand, and `""`
+  for the kept bare step of one that does (`test_pipeline_score_cameras.py`). The report
+  files of a recipe without expanded steps are pinned by
+  `tests/data/pipeline_score_report.json`.
 - A step scope and the request's scope narrow a `convert-tracks` step, and the step's
   effective scope is what both select. `_scoped_conversion` resolves them as
   `resolve_op_scope` does, against the raw rows of the step's format

@@ -200,6 +200,8 @@ What lives where:
   selection of one shard's tests.
 - ``scope`` -- a resolved scope over named entries, for the ops and drivers
   that take their coverage as an argument.
+- ``scored_cameras`` -- a labeled study whose entries were tracked from several
+  cameras, with the recipe that classifies them, for the tests of a score per camera.
 - ``environment`` -- what the surrounding machine provides: the ffmpeg
   toolchain, the variables and ``$PATH`` an external tool is located through,
   the modules each CI job must install, and which files under the
@@ -1051,6 +1053,12 @@ from tests.helpers.generations import (
     write_rows_file,
 )
 from tests.helpers.scope import resolved_scope, scope_over
+from tests.helpers.scored_cameras import (
+    SCORED_FRAMES,
+    scored_camera_recipe,
+    scored_camera_study,
+    with_fixed_camera,
+)
 from tests.helpers.shared_fs import (
     UNPARSABLE_READ,
     HostFaults,
@@ -1468,6 +1476,10 @@ __all__ = [
     "run_chain_of_camera",
     "step_targets",
     "trex_step_variant",
+    "SCORED_FRAMES",
+    "scored_camera_recipe",
+    "scored_camera_study",
+    "with_fixed_camera",
     "PreCameraEntry",
     "write_pre_camera_variant",
     "ATTEMPT_MODE_VARIABLES",

@@ -256,6 +256,10 @@ def score_command(
     joins, and exits 1 listing 'RUN IDS CHANGED' when one moved, because that
     step would be fitted again on different data. Nothing is run then.
 
+    A recipe with per-camera steps is scored per camera: each name of --answers
+    has one item for each camera, against the labels of the entry, and no
+    figure is given over cameras.
+
     Give --step-scope as the recipe was run, so each fit stays on the training
     groups. The study is opened read-only and is never written.
     """

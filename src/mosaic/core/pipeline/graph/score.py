@@ -38,6 +38,11 @@ named instead of a file. It is already in the dataset, so steps 2 and 4 have
 nothing to add or compare, and the planner's held-out guard
 (:func:`~.heldout.held_out_fit_problem`) is what stops a fit from covering it.
 
+**A recipe whose steps expand per camera is scored one camera at a time.** The labels
+name no camera, so each camera's answer is scored against the one label file of its
+entry. The cameras of an entry film the same animals at the same time, so the report
+gives no figure over cameras.
+
 The module imports nothing from ``behavior`` or ``tracking``. An evaluation's
 report is read through :func:`~.inventory.params.read_linked_run_report` and
 :class:`~mosaic.core.evaluation.EvaluationReport`.
@@ -54,13 +59,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar, Final, Literal
 
-from pydantic import field_validator
+from pydantic import Field, field_validator
 
 from mosaic.core.evaluation import SequenceBootstrap
 from mosaic.core.json_value import JsonValue
 from mosaic.core.scope import Scope
 from mosaic.core.splits import HELD_OUT_ROLES, role_of
 from mosaic.core.strict_model import StrictModel
+from mosaic.core.wording import and_listed
 from mosaic.user_paths import user_path
 
 from ..dataset_lock import dataset_lock_holders_path
@@ -68,14 +74,15 @@ from ..error_kind import ClassifiedError, ErrorKind
 from ..index_lock import LOCK_SUFFIX
 from .digest import recipe_digest
 from .model import FeatureStepSpec, OpStepSpec, Recipe, StepRef, UnknownCameraWire
-from .plan import Plan, plan_pipeline
+from .plan import Plan, PlannedStep, plan_pipeline
 from .request import PlanChanged, submit_request
 from .run import run_pipeline
+from .step_ids import expanded_step_id, split_step_id
 from ..tracks_index import unknown_camera_message
 from .serialize import plan_fingerprint, unknown_camera_wire
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Callable, Collection, Mapping, Sequence
 
     import pandas as pd
 
@@ -238,7 +245,12 @@ class HeldOutFiles:
 
 
 class MovedRunId(StrictModel):
-    """A step of the recipe whose run id changed when the held-out data joined."""
+    """A step of the recipe whose run id changed when the held-out data joined.
+
+    ``before`` is ``None`` for a step that was not planned before, such as the fit of
+    a camera that only the held-out entries have, and ``after`` for one that no longer
+    is.
+    """
 
     step: str
     before: str | None
@@ -281,7 +293,8 @@ class MemberScore(StrictModel):
     """One answer step's score on the held-out entries.
 
     Attributes:
-        step: The answer step that was scored.
+        step: The answer step that was scored, by its planned id:
+            ``<step>@<camera>`` for one camera of a step that the plan expands.
         evaluation: The ``evaluate-labels`` step that scored it.
         run_id: The evaluation's run.
         n_scored: Rows scored.
@@ -307,15 +320,24 @@ class MemberScore(StrictModel):
     per_group: dict[str, GroupScore] = {}
 
 
+def _is_none(value: object) -> bool:
+    return value is None
+
+
 class ModelScore(StrictModel):
-    """One name of the answers: its members, and their mean and spread.
+    """One name of the answers for one camera: its members, their mean and spread.
+
+    ``camera`` is absent from the dump, and ``None`` here, for the steps of the name
+    that the plan does not expand per camera. For a step that it expands, ``camera`` is
+    the camera scored, or ``""`` for the entries of one camera.
 
     ``macro_f1_sd``, ``kappa_sd`` and the spreads of ``per_class_sd`` are ``None``
-    for a name with one member. ``kappa_mean`` and ``kappa_sd`` are over the
+    for an item with one member. ``kappa_mean`` and ``kappa_sd`` are over the
     members with a kappa.
     """
 
     name: str
+    camera: str | None = Field(default=None, exclude_if=_is_none)
     members: list[MemberScore]
     macro_f1_mean: float | None
     macro_f1_sd: float | None
@@ -334,16 +356,18 @@ class ScoreResult(StrictModel):
         heldout_scope: The held-out entries as a scope selector.
         heldout_entries: How many entries that is, or ``None`` when the group was
             already in the dataset.
-        steps_before: The run id and status of each of the recipe's steps before
-            the held-out data joined.
-        moved: The steps whose run id differs afterwards. Non-empty means nothing
-            was run.
+        steps_before: The run id and status of each of the recipe's planned steps
+            before the held-out data joined, less those that covered no entry.
+        moved: The steps whose run id differs afterwards, and the fits that were not
+            planned before. Non-empty means nothing was run.
         warnings: Things the operator should read: answer steps that were not
-            complete, evaluations that did not finish.
+            complete, evaluations that did not finish, names scored per camera.
         plan_fingerprint: The fingerprint of the scoring plan, which
             ``--expect-plan`` of a later run compares.
         request_id: The submitted request, empty when nothing ran.
-        models: The scores, one entry per name of the answers.
+        models: The scores, in the order of the answers: one item per name and
+            camera. Within a name the steps without a camera come first, then the
+            entries of one camera, then the cameras in sorted order.
         table: The scores as text, as written to ``test_scores.txt``.
         files: The report files written.
         unknown_camera: The entries whose tracks were made before per-camera
@@ -515,9 +539,11 @@ def _refuse_problems(plan: Plan, what: str) -> None:
 
 
 def _records(plan: Plan) -> dict[str, _Record]:
+    """The run of each planned step, less the steps that cover no entry."""
     return {
         step.step_id: _Record(run_id=step.run_id, status=step.status, fits=step.fits)
         for step in plan.steps
+        if not step.emptied
     }
 
 
@@ -720,7 +746,7 @@ def _evaluation_steps(
 
 
 def _moved(
-    before: Mapping[str, _Record], after: Mapping[str, str | None]
+    before: Mapping[str, _Record], plan: Plan
 ) -> tuple[list[MovedRunId], list[str]]:
     """The steps that would be fitted again, and the steps that only re-score.
 
@@ -728,7 +754,11 @@ def _moved(
     nothing, such as the recipe's own ``evaluate-labels``, moves because it covers
     the held-out entries too and is computed again over them, and the score of a
     model is not disturbed by it.
+
+    A fitting step of *plan* that *before* lacks would be fitted for the first time, on
+    the held-out entries of a camera that no training entry has, so it is reported too.
     """
+    after = plan.run_ids
     refit: list[MovedRunId] = []
     rescored: list[str] = []
     for step, record in before.items():
@@ -740,7 +770,78 @@ def _moved(
             )
         else:
             rescored.append(step)
+    refit.extend(
+        MovedRunId(step=planned.step_id, before=None, after=planned.run_id)
+        for planned in plan.steps
+        if planned.fits and not planned.emptied and planned.step_id not in before
+    )
     return refit, rescored
+
+
+@dataclass(frozen=True, slots=True)
+class _Evaluation:
+    """A planned evaluation that covers entries.
+
+    Attributes:
+        answer: The recipe's id of the step that it scores.
+        camera: The camera that it scores, ``""`` for the entries of one camera of a
+            step that the plan expands, and ``None`` for a step that it does not.
+        planned: The evaluation as planned.
+    """
+
+    answer: str
+    camera: str | None
+    planned: PlannedStep
+
+    @property
+    def answer_step(self) -> str:
+        """The planned id of the step that it scores."""
+        if not self.camera:
+            return self.answer
+        return expanded_step_id(self.answer, self.camera)
+
+
+def _evaluations(plan: Plan, scored: Mapping[str, str]) -> list[_Evaluation]:
+    """The evaluations of *scored* as *plan* has them, less those that cover no entry."""
+    found: list[_Evaluation] = []
+    for identifier, answer in scored.items():
+        expanded = plan.expansions.get(identifier)
+        for planned_id in (identifier,) if expanded is None else expanded:
+            planned = plan.step(planned_id)
+            if not planned.emptied:
+                camera = None if expanded is None else split_step_id(planned_id)[1]
+                found.append(_Evaluation(answer, camera, planned))
+    return found
+
+
+def _camera_warning(name: str, cameras: Collection[str]) -> str | None:
+    """What a reader of the scores of *name* has to know of its *cameras*.
+
+    Args:
+        name: A name of the answers.
+        cameras: The cameras that it is scored for, with ``""`` for the entries of one
+            camera.
+
+    Returns:
+        The warning, ``None`` when no camera is named.
+    """
+    named = sorted(camera for camera in cameras if camera)
+    if not named:
+        return None
+    beside = ", and once for the entries with one camera" if "" in cameras else ""
+    if len(named) == 1:
+        return (
+            f"{name} is scored for camera {named[0]}{beside}. The labels name no "
+            "camera, and the camera is scored against the labels of its entry"
+        )
+    subject = "The cameras" if beside else "They"
+    return (
+        f"{name} is scored once per camera, {and_listed(named)}{beside}. {subject} film "
+        "the same animals at the same time, so the scores are not independent and are "
+        "not averaged. The labels name no camera, and each camera is scored against the "
+        "labels of its entry. Read only the camera that the labels were made on, unless "
+        "they hold for every camera"
+    )
 
 
 def _finite(value: float) -> float | None:
@@ -852,7 +953,7 @@ def _mean_sd(values: list[float]) -> tuple[float | None, float | None]:
     )
 
 
-def _model(name: str, members: list[MemberScore]) -> ModelScore:
+def _model(name: str, camera: str | None, members: list[MemberScore]) -> ModelScore:
     classes = list(
         dict.fromkeys(label for member in members for label in member.per_class_f1)
     )
@@ -868,6 +969,7 @@ def _model(name: str, members: list[MemberScore]) -> ModelScore:
         )
     return ModelScore(
         name=name,
+        camera=camera,
         members=members,
         macro_f1_mean=macro_mean,
         macro_f1_sd=macro_sd,
@@ -876,6 +978,30 @@ def _model(name: str, members: list[MemberScore]) -> ModelScore:
         per_class_mean=means,
         per_class_sd=spreads,
     )
+
+
+def _models(
+    answers: ScoreAnswers, members: Mapping[tuple[str, str | None], MemberScore]
+) -> list[ModelScore]:
+    """One item per name and camera, over the *members* keyed by answer and camera."""
+    models: list[ModelScore] = []
+    for name, steps in answers.models.items():
+        cameras = {camera for answer, camera in members if answer in steps}
+        for camera in sorted(cameras, key=lambda each: (each is not None, each or "")):
+            of_camera = [
+                members[key] for step in steps if (key := (step, camera)) in members
+            ]
+            models.append(_model(name, camera, of_camera))
+    return models
+
+
+def _heading(model: ModelScore) -> str:
+    """What heads the blocks of *model* in the table: its name and its camera."""
+    if model.camera is None:
+        return f"[{model.name}]"
+    if not model.camera:
+        return f"[{model.name}] entries of one camera"
+    return f"[{model.name}] camera {model.camera}"
 
 
 def _cell(mean: float | None, sd: float | None) -> str:
@@ -896,7 +1022,7 @@ def _interval_cell(bootstrap: SequenceBootstrap | None) -> str:
 
 
 def _table(models: list[ModelScore]) -> str:
-    """The scores as one block per name: a row per step, then mean and spread.
+    """The scores as one block per item: a row per step, then mean and spread.
 
     A name with a bootstrapped member has a macro F1 interval column after kappa.
     """
@@ -904,7 +1030,7 @@ def _table(models: list[ModelScore]) -> str:
     for model in models:
         classes = list(model.per_class_mean)
         shows_interval = any(member.bootstrap is not None for member in model.members)
-        lines.append(f"[{model.name}]")
+        lines.append(_heading(model))
         header = f"{'model step':<24}{'macro F1':>15}{'kappa':>15}"
         if shows_interval:
             header += f"{'macro F1 interval':>{_INTERVAL_WIDTH}}"
@@ -940,16 +1066,16 @@ def _table(models: list[ModelScore]) -> str:
 
 
 def _group_lines(model: ModelScore, classes: list[str]) -> list[str]:
-    """A block per group of a name's scores, pooled within the group.
+    """A block per group of an item's scores, pooled within the group.
 
-    Empty when the members scored one group only, whose scores are the name's.
+    Empty when the members scored one group only, whose scores are the item's.
     """
     groups = list(
         dict.fromkeys(group for member in model.members for group in member.per_group)
     )
     if len(groups) < 2:
         return []
-    lines = [f"[{model.name}] by group"]
+    lines = [f"{_heading(model)} by group"]
     header = f"{'group':<16}{'model step':<24}{'macro F1':>15}{'kappa':>15}"
     lines.append(
         header + "".join(f"{label:>15}" for label in classes) + f"{'rows':>10}"
@@ -1172,12 +1298,24 @@ def score_heldout(
         )
 
     # 4. did any step of the recipe move?
-    moved, rescored = _moved(before, after.run_ids)
+    moved, rescored = _moved(before, after)
     if rescored:
         warnings.append(
             f"{', '.join(rescored)} cover(s) the held-out entries and run over "
             "them too. They fit nothing, so no model changed"
         )
+    evaluated = _evaluations(after, scored)
+    for name, steps in answers.models.items():
+        caution = _camera_warning(
+            name,
+            {
+                each.camera
+                for each in evaluated
+                if each.camera is not None and each.answer in steps
+            },
+        )
+        if caution is not None:
+            warnings.append(caution)
     result = ScoreResult(
         out=str(ds.base_dir),
         dry_run=dry_run,
@@ -1211,34 +1349,32 @@ def score_heldout(
 
     # 6. the scores
     final = _plan(ds, scoring, all_scopes)
-    drifted, _ = _moved(before, final.run_ids)
+    drifted, _ = _moved(before, final)
     if drifted:
         return result.model_copy(
             update={"moved": drifted, "request_id": submitted.request_id}
         )
-    by_answer: dict[str, MemberScore] = {}
-    for identifier, answer in scored.items():
-        planned = final.step(identifier)
+    members: dict[tuple[str, str | None], MemberScore] = {}
+    for evaluation in _evaluations(final, scored):
+        planned = evaluation.planned
         report = (
             _read_report(ds, planned.storage_name, planned.run_id)
             if planned.run_id and planned.has_complete_run
             else None
         )
         if report is None:
-            warnings.append(f"{identifier} did not finish ({planned.status}); no score")
+            warnings.append(
+                f"{planned.step_id} did not finish ({planned.status}); no score"
+            )
             continue
-        by_answer[answer] = _member(
-            answer,
-            identifier,
+        members[evaluation.answer, evaluation.camera] = _member(
+            evaluation.answer_step,
+            planned.step_id,
             planned.run_id or "",
             report,
             run_group_scores(ds, planned.storage_name, planned.run_id or "", report),
         )
-    models = [
-        _model(name, [by_answer[step] for step in steps if step in by_answer])
-        for name, steps in answers.models.items()
-        if any(step in by_answer for step in steps)
-    ]
+    models = _models(answers, members)
     if not models:
         raise ScoreRefused(
             "no evaluation finished, so there is nothing to score: "
