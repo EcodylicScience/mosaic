@@ -8,6 +8,17 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: an empty `.mat` file is refused by name
+
+No run id, recipe hash, op version, feature version, entry name, index column or golden
+line moves.
+
+- Fixed: the error for a `.mat` tracks file that is empty, cut inside its header or
+  filled with zeros did not name the file. It now names the file and says that it is
+  not a MATLAB v5/v7 MAT-file.
+- Fixed: measuring the frames read of converted idTracker tracks stopped at such a source
+  file. It now reports the count as not established.
+
 ## Unreleased: calibrated cameras and triangulation
 
 No run id, recipe hash, op version, feature version, entry name, index column, schema or

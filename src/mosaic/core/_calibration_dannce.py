@@ -80,17 +80,14 @@ def read_dannce_cameras(paths: Sequence[Path]) -> tuple[CameraFields, ...]:
 
 
 def _variables(path: Path) -> Mapping[str, object]:
-    # Imported here: scipy, and the package of safe_load, which loads pandas and
-    # pydantic.
-    from scipy.io.matlab import MatReadError
-
+    # Imported here: the package of safe_load loads pandas and pydantic.
     from mosaic.core.track_library.safe_load import load_mat_variables
 
     try:
         return load_mat_variables(
             path, (*_CAMERA_FIELDS, "params", "camnames"), simplify_cells=True
         )
-    except (OSError, MatReadError) as error:
+    except OSError as error:
         message = f"{path} cannot be read: {error}"
         raise ValueError(message) from error
 

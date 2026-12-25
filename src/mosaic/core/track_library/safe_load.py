@@ -687,14 +687,21 @@ def _require_mat_v5_or_v7(path: Path) -> None:
 
     Raises:
         ValueError: If the file is a v7.3 (HDF5) file, which names the command
-            that saves it again, or is not a MAT-file.
+            that saves it again, or is not a MAT-file, as an empty file or one
+            cut inside its header is not.
     """
-    from scipy.io.matlab import matfile_version
+    from scipy.io.matlab import MatReadError, matfile_version
 
     try:
         major, _ = matfile_version(path, appendmat=False)
-    except ValueError as error:
-        msg = f"{path}: not a MATLAB v5/v7 MAT-file ({error})"
+    except (ValueError, IndexError, MatReadError) as error:
+        size = path.stat().st_size
+        reason = (
+            f"it holds {size} bytes, and the header alone is {_MAT_HEADER_BYTES}"
+            if size < _MAT_HEADER_BYTES
+            else str(error)
+        )
+        msg = f"{path}: not a MATLAB v5/v7 MAT-file ({reason})"
         raise ValueError(msg) from error
     if major == _MAT_VERSION_73:
         msg = (

@@ -1004,6 +1004,28 @@ def test_loading_refuses_a_file_that_is_not_a_mat_file(tmp_path: Path) -> None:
         _ = load_mat_variables(path, ["m1"], simplify_cells=False)
 
 
+@pytest.mark.parametrize("size", [0, 1, 19, 20, MAT_HEADER_BYTES - 2])
+def test_a_file_shorter_than_a_header_is_refused_naming_the_file(
+    tmp_path: Path, size: int
+) -> None:
+    path = tmp_path / "cut.mat"
+    _ = path.write_bytes(mat_header()[:size])
+    refusal = rf"cut\.mat: not a MATLAB v5/v7 MAT-file \(it holds {size} bytes"
+
+    with pytest.raises(ValueError, match=refusal):
+        _ = load_mat_variables(path, ["a"], simplify_cells=True)
+    with pytest.raises(ValueError, match=refusal):
+        _ = mat_file_variables(path)
+
+
+def test_a_header_of_zeros_is_refused_naming_the_file(tmp_path: Path) -> None:
+    path = tmp_path / "zeros.mat"
+    _ = path.write_bytes(bytes(MAT_HEADER_BYTES))
+
+    with pytest.raises(ValueError, match=r"zeros\.mat: not a MATLAB v5/v7 MAT-file"):
+        _ = load_mat_variables(path, ["a"], simplify_cells=True)
+
+
 def test_loading_refuses_a_compressed_file_that_inflates_past_the_limit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

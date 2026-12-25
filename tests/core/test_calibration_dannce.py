@@ -281,7 +281,7 @@ def test_an_empty_file_is_refused(tmp_path: Path) -> None:
     path = tmp_path / "rig.mat"
     path.touch()
 
-    with pytest.raises(ValueError, match="rig.mat cannot be read"):
+    with pytest.raises(ValueError, match="rig.mat: not a MATLAB v5/v7 MAT-file"):
         _ = read_dannce_cameras([path])
 
 
