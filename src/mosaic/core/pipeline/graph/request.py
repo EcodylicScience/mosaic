@@ -52,12 +52,13 @@ from .model import (
     Request,
     refuse_pins_beside_apply,
 )
-from .plan import Plan, plan_pipeline, takes_no_entries
+from .plan import Plan, expansion_awaited, plan_pipeline, takes_no_entries
 from .serialize import plan_fingerprint, plan_matches_fingerprint
 from ..refusal import StepRefused
 from .resolve import declaration_catalog, declared_version
 from .recipe_store import read_recipe_document, recipe_path
 from .retirement import validate_retirement
+from .step_ids import split_step_id
 from .store import (
     OpenDuplicate,
     check_request_id,
@@ -69,7 +70,6 @@ from .store import (
     save_request,
     submission_lock,
 )
-from .topo import topological_order
 from .validate import check_recipe, reject_unless_valid
 
 if TYPE_CHECKING:
@@ -335,8 +335,10 @@ def submit_request(
     """Record one submission of *recipe* against *ds*, and resolve its plan.
 
     Writes the recipe into the dataset and a request document beside it, assigns
-    one execution id per step, and pins the version every step's producer
-    declares. Nothing is executed and nothing is enqueued.
+    one execution id per planned step, and pins the version every step's producer
+    declares. Nothing is executed and nothing is enqueued. A step that the plan
+    expands per camera is recorded under its planned ids, with the entries of each,
+    so a camera indexed later changes none of them.
 
     It plans in the definition scope of *ds*, nested in its caller's, and loads
     no definition. The request records in ``definitions`` the full digest that
@@ -580,19 +582,15 @@ def submit_request(
                 retired=list(retired),
             )
         )
-        ordered = topological_order(recipe)
         definitions = _planned_definitions(recipe, plan)
         # A planned feature step names the version it hashed. Each step reads its
         # own version's ``version``, whatever ``current`` names now.
-        features = {planned.step_id: planned.spec.feature for planned in plan.steps}
         versions = {
-            step.id: declared_version(
-                "feature" if isinstance(step, FeatureStepSpec) else "op",
-                features.get(step.id, step.feature)
-                if isinstance(step, FeatureStepSpec)
-                else step.kind,
+            planned.step_id: declared_version(
+                planned.kind,
+                planned.spec.feature if planned.kind == "feature" else planned.runs,
             )
-            for step in ordered
+            for planned in plan.steps
         }
         request = planning.model_copy(
             update={
@@ -601,8 +599,17 @@ def submit_request(
                 "created_at": now_iso(),
                 "allow_partial": allow_partial,
                 "max_concurrent_steps": max_concurrent_steps,
-                "step_executions": {step.id: new_execution_id() for step in ordered},
+                "step_executions": {
+                    planned.step_id: new_execution_id() for planned in plan.steps
+                },
                 "step_versions": versions,
+                "camera_targets": _camera_targets(plan),
+                # An apply can take the fit of a camera that no entry here has.
+                "pins": {
+                    step_id: run_id
+                    for step_id, run_id in planning.pins.items()
+                    if step_id in plan.pinned
+                },
                 "selections": dict(selections or {}),
                 "definitions": definitions,
                 "cleanup": removal,
@@ -665,6 +672,19 @@ def _refuse_unheld_scope(
     refuse_unknown_names(ds, scope)
 
 
+def _camera_targets(plan: Plan) -> dict[str, list[Entry]]:
+    """The entries that a request records per planned id, before any step scope.
+
+    An entry that the request itself has yet to convert is recorded with the id that
+    its cameras give it. Without it the id would read as one that nothing was asked
+    of, and the entry's conversion would add no work.
+    """
+    return {
+        step_id: sorted(entries | expansion_awaited(plan, step_id))
+        for step_id, entries in plan.camera_targets.items()
+    }
+
+
 def _planned_definitions(recipe: Recipe, plan: Plan) -> dict[str, str]:
     """The full digest that each bare ``def:<name>`` step of *recipe* planned, by name.
 
@@ -675,7 +695,7 @@ def _planned_definitions(recipe: Recipe, plan: Plan) -> dict[str, str]:
     """
     pinned: dict[str, str] = {}
     for planned in plan.steps:
-        step = recipe.step(planned.step_id)
+        step = recipe.step(split_step_id(planned.step_id)[0])
         if not isinstance(step, FeatureStepSpec) or not is_definition_slug(
             step.feature
         ):

@@ -103,6 +103,7 @@ from ..refusal import StepRefused
 from .lanes import DEFAULT_LANE, GPU_LANES, lane_for_step
 from .model import OpStepSpec
 from .plan import plan_pipeline
+from .cameras import RecordedExpansionUnreadable, request_recipe
 from .request import load_recipe_for_request, step_argv, submit_request
 from .rollup import blocked_by, request_rollup
 from .step import StepOutcome, execute_step, record_step_ended
@@ -364,7 +365,12 @@ def run_pipeline(
             submitted = submitted.model_copy(update={"allow_partial": True})
 
         token = CancelToken() if cancel_token is None else cancel_token
-        order = tuple(step.id for step in topological_order(recipe))
+        try:
+            driven = request_recipe(recipe, submitted, catalog=catalog)
+            order = tuple(step.id for step in topological_order(driven))
+        except RecordedExpansionUnreadable:
+            # The first step records the refusal that every step meets.
+            driven, order = recipe, tuple(submitted.step_executions)
         lease = take_driver_lease(ds.base_dir, submitted.request_id, in_process=True)
         keeper = LeaseKeeper(ds.base_dir, lease)
         keeper.start()
@@ -414,12 +420,12 @@ def run_pipeline(
                     # A record left by an earlier call is not this call's failure.
                     after = _run_record(ds, submitted, step_id)
                     if after is None or after == before or after["status"] != "failed":
-                        unrecorded |= blocked_by(recipe, submitted, step_id)
+                        unrecorded |= blocked_by(driven, submitted, step_id)
                     elif _refuses_every_step(after):
                         break
                     else:
-                        _ = _record_blocked(ds, submitted, recipe, step_id)
-                        below_failure |= blocked_by(recipe, submitted, step_id)
+                        _ = _record_blocked(ds, submitted, driven, step_id)
+                        below_failure |= blocked_by(driven, submitted, step_id)
                     continue
                 outcomes.append(outcome)
                 if outcome.state == "stalled" and not submitted.allow_partial:
@@ -434,7 +440,7 @@ def run_pipeline(
                         outcome.target,
                         "the attempt exited clean and coverage did not move",
                     )
-                    unrecorded |= blocked_by(recipe, submitted, step_id)
+                    unrecorded |= blocked_by(driven, submitted, step_id)
             if _cleanup_due(ds, submitted):
                 keeper.ensure_held()
                 cleanup_status = run_cleanup(
@@ -679,7 +685,7 @@ def run_request(
             before each step.
     """
     with definition_scope(ds, load=False, pins=request.definitions):
-        recipe, order = _refuse_undrivable(ds, request)
+        document = _refuse_undrivable(ds, request)
         log_path = driver_log_path(ds.base_dir, request.request_id)
         ended = request_rollup(ds.base_dir, request)
         if ended.is_terminal:
@@ -699,11 +705,16 @@ def run_request(
                 cancelled=(),
                 log_path=log_path,
             )
-        problems = check_recipe(recipe, ignore_unavailable=True)
+        problems = check_recipe(document, ignore_unavailable=True)
         if problems:
             return _end_on_invalid_recipe(
-                ds, request, order, RecipeInvalid(problems), log_path
+                ds, request, RecipeInvalid(problems), log_path
             )
+        try:
+            recipe = request_recipe(document, request)
+        except RecordedExpansionUnreadable as unreadable:
+            return _end_on_invalid_recipe(ds, request, unreadable, log_path)
+        order = tuple(step.id for step in topological_order(recipe))
         computes = load_computes(ds.base_dir, request.request_id)
         computed = None if computes is None else frozenset(run.step for run in computes)
         unread = unread_steps(recipe, request.bind)
@@ -884,10 +895,8 @@ def _reap(process: subprocess.Popen[bytes]) -> None:
         _DETACHED.remove(process)
 
 
-def _refuse_undrivable(ds: Dataset, request: Request) -> tuple[Recipe, tuple[str, ...]]:
-    """Raise when *request* cannot be driven now, and return its recipe and steps.
-
-    The steps are in topological order.
+def _refuse_undrivable(ds: Dataset, request: Request) -> Recipe:
+    """Raise when *request* cannot be driven now, and return its saved recipe.
 
     Raises:
         StepRefused: The request's recipe is missing or changed.
@@ -895,17 +904,15 @@ def _refuse_undrivable(ds: Dataset, request: Request) -> tuple[Recipe, tuple[str
         StepStillRunning: A process of one of the request's steps is running.
     """
     recipe = load_recipe_for_request(ds.base_dir, request)
-    order = tuple(step.id for step in topological_order(recipe))
     refuse_live_driver(ds.base_dir, request.request_id)
     _refuse_running_step(ds, request)
-    return recipe, order
+    return recipe
 
 
 def _end_on_invalid_recipe(
     ds: Dataset,
     request: Request,
-    order: tuple[str, ...],
-    invalid: RecipeInvalid,
+    invalid: RecipeInvalid | RecordedExpansionUnreadable,
     log_path: Path,
 ) -> RequestRun:
     """End *request* without a step process, as its saved recipe no longer validates.
@@ -921,7 +928,7 @@ def _end_on_invalid_recipe(
     try:
         with log_path.open("a", encoding="utf-8") as log:
             _ = log.write(f"{invalid}\n")
-        for step_id in order:
+        for step_id in request.step_executions:
             status = _recorded_status(ds, request, step_id)
             if status == "finished":
                 skipped.append(step_id)

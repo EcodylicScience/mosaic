@@ -244,6 +244,9 @@ def request_rollup(
 def blocked_by(recipe: Recipe, request: Request, step_id: str) -> frozenset[str]:
     """Return the descendants of *step_id*, which its failure keeps from running.
 
+    *recipe* holds the steps that *request* recorded
+    (:func:`~.cameras.request_recipe`), so a camera that fails keeps no step of
+    another camera from running.
     A step that *request* binds or pins to a run reads nothing above it. The
     walk neither enters it nor passes through it.
     """
@@ -255,13 +258,20 @@ def _may_start_a_step(
 ) -> bool:
     """Is a step unstarted that no failed step of *request* is above?
 
-    A recipe that cannot be read leaves every unstarted step possible.
+    A recipe that cannot be read, or whose recorded steps do not read, leaves every
+    unstarted step possible.
     """
     unstarted = {attempt.step_id for attempt in steps if not attempt.started}
     if not unstarted:
         return False
     try:
         recipe = load_recipe(recipe_path(base_dir, request.recipe_digest))
+        if not request.step_executions.keys() <= set(recipe.ids):
+            # Imported here, because it loads pandas, which a status read of a
+            # recipe's own steps does without.
+            from .cameras import request_recipe
+
+            recipe = request_recipe(recipe, request)
     except (FileNotFoundError, ValueError):
         return True
     blocked: set[str] = set()

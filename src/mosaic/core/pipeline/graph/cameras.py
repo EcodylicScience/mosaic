@@ -56,7 +56,7 @@ if TYPE_CHECKING:
     from ..tracks_identity import TracksRecipe
 
     from .compatibility import DeclarationCatalog
-    from .model import Step
+    from .model import Request, Step
 
 __all__ = [
     "CameraCandidates",
@@ -76,6 +76,7 @@ __all__ = [
     "named_cameras",
     "recorded_expansion",
     "recorded_variants",
+    "request_recipe",
     "tracks_camera_problems",
     "unknown_camera_in_scope",
     "unlisted_camera_problems",
@@ -221,7 +222,7 @@ class CameraCandidates:
     """The tracks variants of each entry of one dataset, with their cameras.
 
     Reads the tracks index of *reads* on first use, and the record of a variant when
-    an entry that holds it is asked for.
+    an entry that holds it is asked for. The candidates of an entry are kept.
     """
 
     def __init__(self, ds: Dataset, reads: PlanReads) -> None:
@@ -229,6 +230,8 @@ class CameraCandidates:
         self._reads: PlanReads = reads
         self._cameras: TracksCameras = TracksCameras(ds)
         self._rows: dict[str | None, dict[Entry, list[dict[str, str]]]] = {}
+        self._found: dict[tuple[str | None, Entry], tuple[TracksCandidate, ...]] = {}
+        self._recipes: dict[str, TracksRecipe | None] = {}
 
     def entries(self) -> frozenset[Entry]:
         """Return the entries that hold a variant that an unpinned read may take."""
@@ -249,9 +252,12 @@ class CameraCandidates:
             variant: The variant that the read names, ``None`` for none
                 (:func:`~mosaic.core.pipeline.tracks_index.unpinned_candidates`).
         """
-        return tuple(
-            self._candidate(row) for row in self._rows_of(variant).get(entry, ())
-        )
+        key = (variant, entry)
+        if key not in self._found:
+            self._found[key] = tuple(
+                self._candidate(row) for row in self._rows_of(variant).get(entry, ())
+            )
+        return self._found[key]
 
     def _rows_of(self, variant: str | None) -> dict[Entry, list[dict[str, str]]]:
         """The rows that a read naming *variant* chooses from, by entry."""
@@ -269,8 +275,14 @@ class CameraCandidates:
         variant, camera = row["run_id"], self._cameras.of(row)
         named = bool(camera) and self._cameras.recorded(variant) == camera
         return TracksCandidate(
-            variant, camera, self._cameras.recipe(variant) if named else None
+            variant, camera, self._recipe(variant) if named else None
         )
+
+    def _recipe(self, variant: str) -> TracksRecipe | None:
+        """What *variant* was made with, apart from the camera, read once."""
+        if variant not in self._recipes:
+            self._recipes[variant] = self._cameras.recipe(variant)
+        return self._recipes[variant]
 
 
 @dataclass(frozen=True)
@@ -670,6 +682,43 @@ def recorded_expansion(
         expansion,
         own_targets=alone | {name: frozenset(camera_targets[name]) for name in keys},
     )
+
+
+def request_recipe(
+    recipe: Recipe, request: Request, *, catalog: DeclarationCatalog | None = None
+) -> Recipe:
+    """Return the steps that a submitted *request* runs, under their planned ids.
+
+    A driver, a step and a status read them here to order the steps of the request and
+    to find what a step reads. A plan takes the document itself.
+
+    Args:
+        recipe: The document that the request names.
+        request: The request, with the ids that its submission recorded.
+        catalog: The declarations of the step types, ``None`` for those of the scope
+            in force. They are read only for a request with a step per camera.
+
+    Returns:
+        *recipe* itself when every recorded id is one of its steps.
+
+    Raises:
+        RecordedExpansionUnreadable: The recorded ids are not those of an expansion of
+            *recipe* (:func:`recorded_expansion`).
+    """
+    if request.step_executions.keys() <= set(recipe.ids):
+        return recipe
+    if catalog is None:
+        # Imported here, because the registries behind it are not needed above.
+        from .resolve import declaration_catalog
+
+        catalog = declaration_catalog()
+    return recorded_expansion(
+        recipe,
+        request.step_executions,
+        catalog=catalog,
+        camera_targets=request.camera_targets,
+        request_id=request.request_id,
+    ).recipe
 
 
 def recorded_variants(

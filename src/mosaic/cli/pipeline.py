@@ -1751,7 +1751,7 @@ def input_size_command(
     passed, a parent's generation is refused with ``parent_uncommitted``. A first
     sight of another boot is ignored.
     """
-    from mosaic.core.pipeline.graph import load_recipe_for_request, load_request
+    from mosaic.core.pipeline.graph import load_request
     from mosaic.core.pipeline.graph.input_size import step_input_size
     from mosaic.core.pipeline.graph.request import request_unknown_camera
 
@@ -1763,8 +1763,7 @@ def input_size_command(
         request = load_request(ds.base_dir, request_id)
     except FileNotFoundError as exc:
         fail(str(exc))
-    if step not in load_recipe_for_request(ds.base_dir, request).ids:
-        fail(f"request {request_id!r} has no step {step!r}")
+    _require_request_step(request, step)
     try:
         with (
             _bounded_sizing(
@@ -1838,7 +1837,7 @@ def settle_command(
     without its digest or boot, and 1 for an unknown request or step.
     """
     from mosaic.core.pipeline.graph.request import request_unknown_camera
-    from mosaic.core.pipeline.graph import load_recipe_for_request, load_request
+    from mosaic.core.pipeline.graph import load_request
     from mosaic.core.pipeline.graph.settle import settle_step
     from mosaic.core.pipeline.job import Cancelled, CancelToken, install_signal_handler
     from mosaic.tracking import register_ops
@@ -1851,8 +1850,7 @@ def settle_command(
         request = load_request(ds.base_dir, request_id)
     except FileNotFoundError as exc:
         fail(str(exc))
-    if step not in load_recipe_for_request(ds.base_dir, request).ids:
-        fail(f"request {request_id!r} has no step {step!r}")
+    _require_request_step(request, step)
     # The wait for the parents' commits reads their indexes, and finds the row family of
     # each by its columns, so the families of tracking register first.
     register_ops()
@@ -1887,6 +1885,15 @@ def settle_command(
     if settle.outcome == "settled":
         line += f" as {settle.state}, run {settle.run_id}"
     typer.echo(line)
+
+
+def _require_request_step(request: Request, step: str) -> None:
+    """Exit 1 for a *step* that *request* assigns no attempt, naming those it has."""
+    if step not in request.step_executions:
+        listed = ", ".join(repr(name) for name in request.step_executions)
+        fail(
+            f"request {request.request_id!r} has no step {step!r}. Its steps are {listed}"
+        )
 
 
 def _boot_seconds() -> float:

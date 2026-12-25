@@ -44,6 +44,7 @@ from ..manifest import UnrunFeatureInput, build_manifest
 from ..parent_commits import after_batches_from_environment, await_parent_batches
 from ..params_facts import params_equal_defaults, params_identity_digest
 from ..resolve import resolve_references
+from .cameras import RecordedExpansionUnreadable, request_recipe
 from .claims import FileFailureStore
 from .model import GraphModel
 from .parents import pinned_parents
@@ -52,7 +53,11 @@ from .plan import plan_pipeline, step_target
 from .quarantine import narrow_by_quarantine
 from .request import load_recipe_for_request
 from .resolve import StepBuildError, build_step_feature
-from .step_preflight import emptied_parent_message, emptied_parents
+from .step_preflight import (
+    emptied_parent_message,
+    emptied_parents,
+    recipe_invalid_refusal,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Collection
@@ -217,8 +222,9 @@ def step_input_size(ds: Dataset, request: Request, step_id: str) -> StepInputSiz
         that cannot be measured yet.
 
     Raises:
-        KeyError: The recipe has no step *step_id*.
-        StepRefused: A parent step's run-log records no run, or
+        KeyError: The request has no step *step_id*.
+        StepRefused: A parent step's run-log records no run, the steps that the
+            request recorded do not read (``recipe_invalid``), or
             ``parent_uncommitted`` for a commit that did not finish or a generation
             that is not visible here.
         FeatureDefinitionsNotAllowed: The definition scope in force is disabled
@@ -233,7 +239,11 @@ def step_input_size(ds: Dataset, request: Request, step_id: str) -> StepInputSiz
 
 def _step_input_size(ds: Dataset, request: Request, step_id: str) -> StepInputSizeWire:
     """Size step *step_id* of *request* in the definition scope in force."""
-    recipe = load_recipe_for_request(ds.base_dir, request)
+    document = load_recipe_for_request(ds.base_dir, request)
+    try:
+        recipe = request_recipe(document, request)
+    except RecordedExpansionUnreadable as unreadable:
+        raise recipe_invalid_refusal(step_id, unreadable) from unreadable
     _ = recipe.step(step_id)
     store = FileFailureStore(ds.base_dir)
     excluded = set(store.exclusions(request.request_id).entries)
@@ -242,7 +252,7 @@ def _step_input_size(ds: Dataset, request: Request, step_id: str) -> StepInputSi
     def plan_without(extra: Collection[Entry]) -> Plan:
         return plan_pipeline(
             ds,
-            recipe,
+            document,
             request=request,
             recorded=recorded,
             quarantined=excluded | set(extra),

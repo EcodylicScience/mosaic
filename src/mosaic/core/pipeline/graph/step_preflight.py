@@ -64,6 +64,7 @@ from .plan import (
 from .resolve import build_step_feature
 from .topo import topological_order
 from .validate import RecipeInvalid
+from .wire import Problem
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
@@ -75,10 +76,9 @@ if TYPE_CHECKING:
     from mosaic.runlog import DroppedEntry
 
     from ..labels_index import AmbiguousLabelsVariant
-    from .cameras import UnsettledVariant
+    from .cameras import RecordedExpansionUnreadable, UnsettledVariant
     from .compatibility import DeclarationCatalog
     from .conversion_remainder import UnnamedFiles
-    from .wire import Problem
 
 
 __all__ = [
@@ -160,14 +160,22 @@ class RecipeRefusedAtStep(StepRefused):
         return self.plan.problems
 
 
-def recipe_invalid_refusal(step_id: str, invalid: RecipeInvalid) -> StepRefused:
+def recipe_invalid_refusal(
+    step_id: str, invalid: RecipeInvalid | RecordedExpansionUnreadable
+) -> StepRefused:
     """Return the refusal that *invalid* is for *step_id*.
 
-    The recipe a request saved no longer validates, which every step of the
+    The recipe a request saved no longer validates, or the ids that the request
+    recorded are no longer those of the recipe's steps, which every step of the
     request meets. The refusal carries the problems as a refused submission lists
     them.
     """
-    problems: list[JsonValue] = [problem.as_json() for problem in invalid.problems]
+    found = (
+        invalid.problems
+        if isinstance(invalid, RecipeInvalid)
+        else (Problem("", "step_executions", str(invalid)),)
+    )
+    problems: list[JsonValue] = [problem.as_json() for problem in found]
     return StepRefused("recipe_invalid", step_id, str(invalid), {"problems": problems})
 
 

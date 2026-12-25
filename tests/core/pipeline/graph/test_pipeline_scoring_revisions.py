@@ -36,6 +36,7 @@ from mosaic.core.pipeline.graph import (
     Request,
     RetirementKeeper,
     build_step_feature,
+    load_request,
     plan_pipeline,
     plan_retirement,
     plan_with_cleanup,
@@ -211,6 +212,23 @@ def test_a_request_records_the_scoring_revisions_it_names(tmp_path: Path) -> Non
 
     assert document["scoring_revisions"] == {KEY: 3}
     assert Request.model_validate(document).scoring_revisions == {KEY: 3}
+
+
+def test_a_request_file_has_camera_targets_only_when_it_records_some(
+    tmp_path: Path,
+) -> None:
+    plain = Request(request_id="01HZZZZZZZZZZZZZZZZZZZZZZX", recipe_digest="0" * 16)
+    recorded = Request(
+        request_id="01HZZZZZZZZZZZZZZZZZZZZZZW",
+        recipe_digest="0" * 16,
+        camera_targets={"trex": [("g", "s2")], "trex@a": [("g", "s1")]},
+    )
+
+    assert "camera_targets" not in json.loads(save_request(tmp_path, plain).read_text())
+    _ = save_request(tmp_path, recorded)
+
+    assert load_request(tmp_path, plain.request_id) == plain
+    assert load_request(tmp_path, recorded.request_id) == recorded
 
 
 def test_a_keeper_dump_leaves_out_scoring_revisions_while_they_are_empty() -> None:

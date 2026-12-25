@@ -19,6 +19,7 @@ from ..refusal import StepRefused
 from .request import load_recipe_for_request
 from .resolve import fitting_steps
 from .rollup import request_rollup, request_verdict
+from .step_ids import id_is_named
 from .store import RequestUnreadable, load_request
 from .topo import ancestors_of, topological_order
 
@@ -41,7 +42,8 @@ class AppliedFit:
     Attributes:
         request_id: The named request.
         pins: The run each locked step that fits over its scope serves, keyed
-            by step id: the run its attempt in the named request recorded.
+            by planned step id: the run its attempt in the named request recorded.
+            A step that the request ran per camera has one pin per camera.
         locked: The steps that fit and the steps they read, in topological
             order.
         tracks_run_id: The tracks variant the named request read, ``None`` for
@@ -183,14 +185,18 @@ def _recorded_pins(
     for step_id in locked:
         if not fitted.get(step_id, False):
             continue
-        snapshot = read_run(logs, named.execution_of(step_id))
-        if snapshot is None or not snapshot["run_id"]:
-            raise StepRefused(
-                "apply_request_unfinished",
-                "",
-                f"step {step_id!r} of request {named.request_id!r} recorded no "
-                f"run, so an apply has no fit of it to reuse.",
-                {"applies_request_id": named.request_id, "step": step_id},
-            )
-        pins[step_id] = snapshot["run_id"]
+        recorded = [
+            name for name in named.step_executions if id_is_named({step_id}, name)
+        ]
+        for planned_id in recorded or [step_id]:
+            snapshot = read_run(logs, named.execution_of(planned_id))
+            if snapshot is None or not snapshot["run_id"]:
+                raise StepRefused(
+                    "apply_request_unfinished",
+                    "",
+                    f"step {planned_id!r} of request {named.request_id!r} recorded no "
+                    f"run, so an apply has no fit of it to reuse.",
+                    {"applies_request_id": named.request_id, "step": planned_id},
+                )
+            pins[planned_id] = snapshot["run_id"]
     return pins

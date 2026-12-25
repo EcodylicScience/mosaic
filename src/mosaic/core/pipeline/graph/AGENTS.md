@@ -269,7 +269,11 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   raises `ValueError`, which the CLI turns into a usage error and the MCP input models
   into an invalid argument before they call. `Plan.locked` fills
   `PlanWire.locked_steps`, outside the fingerprint, and `save_request` leaves
-  `applies_request_id` and `locked` out when unset (`test_pipeline_apply.py`).
+  `applies_request_id` and `locked` out when unset (`test_pipeline_apply.py`). The pins
+  name planned ids, one for each camera that the named request fit, and the recipe's id
+  for the entries of one camera, which a caller's own pin cannot name. A pin of an id that
+  the plan lacks is dropped, and a locked fit without a pin is refused
+  `apply_request_unfinished` (`refuse_unfitted_apply`, `test_pipeline_camera_run.py`).
 - `plan_with_cleanup` (`cleanup.py`) is the one planner of superseded feature runs,
   which the CLI's `pipeline plan`, the MCP tools and `submit_request` share.
   `plan_cleanup` only reads: no lock, no write (`test_planning_a_cleanup_writes_nothing`
@@ -359,9 +363,16 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   through `step_target` and the plan's through `covered_entries`. `Plan.expansions` lists
   the planned ids of each expanded step. A request with `step_executions` is planned over
   the ids and the `camera_targets` that it recorded (`recorded_expansion`), and a camera
-  indexed after the submission adds no step. A step scope that leaves an id without an
-  entry sets `emptied`, and a read of that id through a params field or a stacked input is
-  a `Problem` (`test_pipeline_camera_fan_out.py`).
+  indexed after the submission adds no step. An entry that the request itself would
+  convert and that no planned id has is therefore a `Problem` at `scope` of a plan
+  before the submission (`_unplanned_camera_problems`), as is a pending raw file that
+  names no sequence, unless the step tracks and all media is planned. Its remedies are a
+  conversion in an earlier request and a step scope that leaves the entry out. Where a
+  feature step expands over tracks, an entry of several cameras stays out of the
+  conversion itself, because its converted table names no camera and refuses every later
+  plan. A step scope that leaves an id without an entry sets `emptied`, and a read of
+  that id through a params field or a stacked input is a `Problem`
+  (`test_pipeline_camera_fan_out.py`).
 - A feature step reading `tracks` with no `tracks` reference, bind, pin or request
   variant expands likewise when an entry of several cameras holds two or more variants
   and those of all such entries are one per camera of one recipe (`camera_variants`,
@@ -373,17 +384,30 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   and its step scope. A plan whose own entries hold no choice is judged over the whole
   index, which an unpinned read hashes, so a scope gives the run ids of the full plan. Any
   other choice between variants leaves the step unexpanded and refused.
+- `submit_request` keys `step_executions` and `step_versions` by the planned ids, and
+  records in `camera_targets` the entries of `Plan.camera_targets` with those that the id
+  awaits from a conversion (`expansion_awaited`), before any step scope. A step that only
+  follows its parents records none.
+- `request_recipe` (`cameras.py`) gives the steps that a submitted request runs, and
+  returns the document itself when every recorded id is one of its steps. Read them there
+  to order the steps of a request, to look one up by a recorded id or to walk its
+  parents. `plan_pipeline`, the digest and `check_recipe` take the document. Recorded ids
+  that are no expansion of it are refused as `recipe_invalid`
+  (`RecordedExpansionUnreadable`, `test_pipeline_camera_run.py`).
 - `recorded_variants` derives the same pins for a submitted request, which records no
-  variant. `Plan.camera_targets` holds the entries that the request records for it. A
+  variant. `request_expansion` (`plan.py`) gives them to a step before it plans, for
+  `refuse_mixed_schemas`. A
   quarantine keeps the pin, and an id whose recorded entries no longer share a variant is
   refused.
 - `JoinedCameras` (`joined_cameras.py`) refuses a feature step that joins rows of two
   cameras of one entry, as a `Problem` at the first input that brings a second one. A
   row's camera is that of the tracks variant or the op step it comes from, of the inputs
   of the step it comes from, or, for a bound or pinned step, of the tracks that its stored
-  run and the runs behind it recorded (`DriftReads.supplied_cameras`). A recipe that names
-  both cameras itself is refused too. A params reference, an `after` and tracks of no
-  known camera bring none. A step that reads such a step has the problem too.
+  run and the runs behind it recorded (`DriftReads.supplied_cameras`). A `tracks` input of
+  a stored run is of one camera per entry: that of the table whose digest the row
+  recorded, or unknown. A recipe that names both cameras itself is refused too. A params
+  reference, an `after` and tracks of no known camera bring none. A step that reads such a
+  step has the problem too.
 - A `<step>@<camera>` that joins an expanded step has a `Problem` at `tracks` for each
   entry which that step covers and which holds no tracks of the camera.
 - Tables that an op derives per camera, such as those of `resample-tracks`, are not camera

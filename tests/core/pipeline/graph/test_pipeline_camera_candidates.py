@@ -8,6 +8,7 @@ has no choice to make is planned as it was.
 
 from __future__ import annotations
 
+import shutil
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Final
@@ -15,6 +16,7 @@ from typing import Final
 import pytest
 
 from mosaic.behavior.feature_library.arhmm import ArHmmFeature
+from mosaic.behavior.feature_library.derive_columns import DeriveColumns
 from mosaic.behavior.feature_library.heading import HeadingFeature
 from mosaic.behavior.feature_library.pair_position import PairPositionFeatures
 from mosaic.behavior.feature_library.speed_angvel import SpeedAngvel
@@ -32,8 +34,10 @@ from mosaic.core.pipeline.graph import (
     run_pipeline,
 )
 from mosaic.core.pipeline.graph.step_preflight import refuse_mixed_schemas
+from mosaic.core.pipeline.index import DriftReads
 from mosaic.core.pipeline.run import run_feature
 from mosaic.core.pipeline.tracks_identity import tracks_variant_root
+from mosaic.core.pipeline.tracks_index import TracksCameras
 from mosaic.core.pipeline.types import Result
 from mosaic.core.scope import Scope
 from mosaic.tracking import register_ops
@@ -773,12 +777,18 @@ def test_a_step_reads_the_tracks_of_the_camera_that_it_follows(
     assert "tracks" not in {found.where for found in plan.problems}
 
 
-def _posed(ds: Dataset, *entries: Entry, cameras: str = "ab") -> dict[str, str]:
-    """Track *entries* from each of *cameras* with the keypoints of a heading."""
+def _posed(
+    ds: Dataset, *entries: Entry, cameras: str = "ab", shift: float = 0.0
+) -> dict[str, str]:
+    """Track *entries* from each of *cameras* with the keypoints of a heading.
+
+    The tables of two cameras differ. *shift* moves the positions of all of them.
+    """
     variants = _tracked(ds, *entries, cameras=cameras)
     for camera, variant in variants.items():
         for entry in entries:
             table = track_table(*entry)
+            table["X"] += ord(camera) + shift
             for index in range(4):
                 table[f"poseX{index}"] = table["X"] + index
                 table[f"poseY{index}"] = table["Y"]
@@ -892,6 +902,31 @@ def test_the_remedies_of_a_join_of_two_cameras_can_be_followed(
         recipe_of(TREX_OF_A, ABOVE_OF_A, {**SPEED, **of_a}, JOINED),
     ):
         assert plan_pipeline(two_cameras, recipe).problems == ()
+
+
+@pytest.mark.parametrize("followed", ["ta", "tb"])
+def test_a_join_that_ends_with_the_tracks_names_the_step_that_it_joins(
+    two_cameras: Dataset, followed: str
+) -> None:
+    _ = _posed(two_cameras, S1)
+    last: dict[str, JsonValue] = {**BELOW, "inputs": [{"step": "above"}, "tracks"]}
+    of_b: dict[str, JsonValue] = {**last, "tracks": {"step": "tb"}}
+    tracked = (TREX_OF_A, TREX_OF_B)
+
+    free = plan_pipeline(
+        two_cameras, recipe_of(*tracked, ABOVE_OF_A, last), refuse=False
+    )
+    named = plan_pipeline(
+        two_cameras, recipe_of(*tracked, ABOVE_OF_A, of_b), refuse=False
+    )
+
+    assert problem_places(free) == [("below@b", "inputs[1]")]
+    assert "tracks for 'above', or let 'above' be" in free.problems[0].message
+    assert problem_places(named) == [("below", "inputs[1]")]
+    assert "that it joins, such as 'above', name" in named.problems[0].message
+    follows: dict[str, JsonValue] = {"tracks": {"step": followed}}
+    remedied = recipe_of(*tracked, {**ABOVE, **follows}, {**last, **follows})
+    assert plan_pipeline(two_cameras, remedied).problems == ()
 
 
 @pytest.mark.parametrize("named", [False, True], ids=["one-candidate", "request"])
@@ -1029,6 +1064,173 @@ def test_the_cameras_of_a_stored_run_are_those_of_the_runs_that_it_read(
     )
 
     assert problem_places(plan) == [("below@b", "inputs[1]")]
+
+
+@pytest.fixture
+def crossed(tmp_path: Path) -> tuple[Dataset, BoundRef]:
+    """An unpinned run over ``s1`` of camera ``a`` and ``s3`` of camera ``b``.
+
+    The other camera of each entry was tracked after it.
+    """
+    ds = dataset_of_cameras(tmp_path / "crossed", {S1: ["a", "b"], S3: ["a", "b"]})
+    _ = _posed(ds, S1, cameras="a")
+    _ = _posed(ds, S3, cameras="b")
+    ran = run_feature(
+        ds,
+        HeadingFeature(params={"method": "two_point", "front_idx": 0, "rear_idx": 3}),
+    )
+    _ = _posed(ds, S1, cameras="b")
+    _ = _posed(ds, S3, cameras="a")
+    return ds, BoundRef(feature=ran.feature, run_id=str(ran.run_id))
+
+
+def _tracked_ids(ds: Dataset) -> dict[str, str]:
+    """The variant of each camera whose record *ds* holds."""
+    reader = TracksCameras(ds)
+    return {
+        reader.recorded(directory.name): directory.name
+        for directory in ds.get_root("tracks").iterdir()
+        if directory.is_dir()
+    }
+
+
+def _joined_with(
+    crossed: tuple[Dataset, BoundRef], entry: Entry, camera: str
+) -> list[tuple[str, str]]:
+    """The problems of a join of the bound run with the tracks of *camera*."""
+    ds, run = crossed
+    tracks = {"a": TREX_OF_A, "b": TREX_OF_B}[camera]
+    below: dict[str, JsonValue] = {**BELOW, "tracks": {"step": f"t{camera}"}}
+    plan = plan_pipeline(
+        ds,
+        recipe_of(tracks, ABOVE, below),
+        bind={"above": run},
+        scope=Scope(entries=[entry]),
+        refuse=False,
+    )
+    return problem_places(plan)
+
+
+def test_one_input_of_a_run_that_recorded_two_variants_is_no_join(
+    crossed: tuple[Dataset, BoundRef],
+) -> None:
+    ds, run = crossed
+    reader: dict[str, JsonValue] = {**JOINED, "inputs": [{"step": "above"}]}
+
+    plan = plan_pipeline(ds, recipe_of(ABOVE, reader), bind={"above": run})
+
+    assert step_targets(plan)["joined"] == {S1, S3}
+    assert plan.problems == ()
+
+
+def test_a_run_that_recorded_two_variants_is_of_the_table_that_its_row_records(
+    crossed: tuple[Dataset, BoundRef],
+) -> None:
+    refused = [("below", "inputs[1]")]
+
+    assert _joined_with(crossed, S1, "a") == []
+    assert _joined_with(crossed, S1, "b") == refused
+    assert _joined_with(crossed, S3, "a") == refused
+    assert _joined_with(crossed, S3, "b") == []
+
+
+def test_a_run_whose_table_was_written_again_is_of_unknown_camera(
+    crossed: tuple[Dataset, BoundRef],
+) -> None:
+    """Its row records values that neither variant holds, so it joins with any."""
+    _ = _posed(crossed[0], S1, cameras="a", shift=1.0)
+
+    assert _joined_with(crossed, S1, "a") == []
+    assert _joined_with(crossed, S1, "b") == []
+
+
+@pytest.mark.parametrize("whole", [False, True], ids=["entry", "variant"])
+def test_a_run_whose_table_is_gone_is_of_unknown_camera(
+    crossed: tuple[Dataset, BoundRef], whole: bool
+) -> None:
+    """The table that is left, of ``b``, is not the one that the run read.
+
+    Its row records a digest that no table has now. The table was of ``a``, which
+    nothing left says, so the run joins with the tracks of ``b`` too.
+    """
+    ds, _ = crossed
+    variants = _tracked_ids(ds)
+    gone = tracks_variant_root(ds.get_root("tracks"), variants["a"])
+    if whole:
+        shutil.rmtree(gone)
+    else:
+        (gone / f"{make_entry_key(*S1)}.parquet").unlink()
+    assert ds.reindex("tracks", dry_run=False)
+    names = DriftReads(ds).tracks_camera_names(variants.values())
+    assert names[S1] == {"b"}
+
+    assert _joined_with(crossed, S1, "a") == []
+    assert _joined_with(crossed, S1, "b") == []
+    assert _joined_with(crossed, S3, "a") == [("below", "inputs[1]")]
+    assert _joined_with(crossed, S3, "b") == []
+
+
+def test_a_run_over_one_camera_keeps_it_when_its_table_is_written_again(
+    two_cameras: Dataset,
+) -> None:
+    run = _above_of(two_cameras, _posed(two_cameras, S1)["a"])
+    _ = _posed(two_cameras, S1, cameras="a", shift=1.0)
+
+    assert _joined_with((two_cameras, run), S1, "a") == []
+    assert _joined_with((two_cameras, run), S1, "b") == [("below", "inputs[1]")]
+
+
+def test_tracks_after_a_feature_input_are_not_told_apart_by_the_row(
+    tmp_path: Path,
+) -> None:
+    """The cell of the row starts with that of the feature input."""
+    ds = dataset_of_cameras(tmp_path / "ds", {S1: ["a", "b"], S3: ["a", "b"]})
+    variants = {**_posed(ds, S1, cameras="a"), **_posed(ds, S3, cameras="b")}
+    above = _above_of(ds, variants["a"])
+    rows = Result(feature=above.feature, run_id=str(above.run_id))
+    ran = run_feature(
+        ds, PairPositionFeatures(PairPositionFeatures.Inputs((rows, "tracks")))
+    )
+    _ = _posed(ds, S1, cameras="b")
+
+    supplied = DriftReads(ds).supplied_cameras(
+        {}, [(ran.feature, str(ran.run_id))], one_per_input=True
+    )
+
+    assert supplied.named == {S1: {"a"}}
+    assert supplied.unknown == {S1}
+
+
+def test_a_bound_run_that_joined_two_cameras_is_a_mix(two_cameras: Dataset) -> None:
+    """The cameras come from two runs behind it, each of which read one."""
+    variants = _posed(two_cameras, S1)
+    above = _above_of(two_cameras, variants["a"])
+    rows = Result(feature=above.feature, run_id=str(above.run_id))
+    speeds = run_feature(two_cameras, SpeedAngvel(), tracks_run_id=variants["b"])
+    ran = run_feature(
+        two_cameras,
+        DeriveColumns(
+            DeriveColumns.Inputs((speeds, rows)),
+            {"columns": [{"name": "turned", "expr": "ANGLE + 1"}]},
+        ),
+    )
+    reader: dict[str, JsonValue] = {
+        **JOINED,
+        "id": "reader",
+        "inputs": [{"step": "joined"}],
+        "params": {"columns": [{"name": "again", "expr": "turned + 1"}]},
+    }
+    speed: dict[str, JsonValue] = {**SPEED, "tracks": {"step": "tb"}}
+
+    plan = plan_pipeline(
+        two_cameras,
+        recipe_of(TREX_OF_A, TREX_OF_B, ABOVE_OF_A, speed, JOINED, reader),
+        bind={"joined": BoundRef(feature=ran.feature, run_id=str(ran.run_id))},
+        refuse=False,
+    )
+
+    assert problem_places(plan) == [("reader", "inputs[0]")]
+    assert "step 'joined' is of cameras 'a' and 'b'" in plan.problems[0].message
 
 
 def test_a_step_joins_the_rows_of_two_cameras_through_a_step_between(

@@ -8,7 +8,9 @@ neither. A row is of the camera of the tracks that it was computed from:
   step that is to write it;
 - of a step in ``inputs``, the cameras of its own inputs;
 - of a step that a request binds or pins, the cameras of the tracks that its stored run
-  and the runs behind it recorded.
+  and the runs behind it recorded. A tracks input of such a run read one table per
+  entry. Where the run recorded variants of several cameras, the camera is that of the
+  table whose digest its row recorded, and unknown when no variant holds that table.
 
 A reference in ``params``, such as a fitted model, joins no rows. Neither does an
 ``after``. Tracks that record no camera are joined with any. An op reads no feature run
@@ -19,6 +21,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
+from functools import cached_property
 from typing import TYPE_CHECKING, Final
 
 from mosaic.core.entry import Entry, entry_token
@@ -94,6 +97,11 @@ class JoinedCameras:
         default_factory=dict[str, dict[Entry, set[str]]], init=False, repr=False
     )
 
+    @cached_property
+    def _reads(self) -> DriftReads:
+        """The index reads that the bound and pinned steps share."""
+        return DriftReads(self.ds)
+
     def problems(self, *, skip: frozenset[str]) -> list[Problem]:
         """Return a problem per step that joins rows of several cameras of an entry.
 
@@ -163,8 +171,9 @@ class JoinedCameras:
     def _stored_run(self, step_id: str) -> dict[Entry, set[str]]:
         """The cameras of the tracks behind the stored run of *step_id*, by entry."""
         if step_id not in self._stored:
-            supplied = DriftReads(self.ds).supplied_cameras({}, [self.served[step_id]])
-            self._stored[step_id] = supplied.named
+            self._stored[step_id] = self._reads.supplied_cameras(
+                {}, [self.served[step_id]], one_per_input=True
+            ).named
         return self._stored[step_id]
 
     def _tracks(self, step: FeatureStepSpec, entry: Entry) -> frozenset[str]:
@@ -217,16 +226,22 @@ class JoinedCameras:
             if len(cameras) > 1:
                 second = each
                 break
+        # A remedy names a step, and the tracks are of none.
+        name = second.step_id or next(
+            each.step_id for each in brought if each.cameras - second.cameras
+        )
         return Problem(
             step.id,
             second.where,
             f"this step joins rows of several cameras of one entry. In "
-            f"{'; in '.join(shown)}.{others} {self._remedy(step, second)}",
+            f"{'; in '.join(shown)}.{others} {self._remedy(step, second, name)}",
         )
 
-    def _remedy(self, step: FeatureStepSpec, second: _Brought) -> str:
-        """What gives *step* the rows of one camera, *second* bringing another."""
-        name = second.step_id
+    def _remedy(self, step: FeatureStepSpec, second: _Brought, name: str) -> str:
+        """What gives *step* the rows of one camera, *second* bringing another.
+
+        *name* is the step that *second* names, or the one that it is joined with.
+        """
         if len(second.cameras) > 1:
             if name in self.served:
                 return f"Give {name!r} a run over the tracks of one camera"

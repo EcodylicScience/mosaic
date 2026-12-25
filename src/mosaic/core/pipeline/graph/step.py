@@ -75,6 +75,7 @@ from ..definitions.store import is_definition_slug
 from ..refusal import Refusal, RefusalReason, StepRefused
 from ..run import ApplyPhase, run_feature
 from ..visibility import directory_changes_allowed
+from .cameras import RecordedExpansionUnreadable, request_recipe
 from .claims import FileFailureStore
 from ..gpu_lease import leased_card
 from .input_size import step_entry_sizes
@@ -87,6 +88,7 @@ from .plan import (
     coverage_against,
     in_expansion,
     is_stalled,
+    request_expansion,
     step_target,
     plan_pipeline,
 )
@@ -662,7 +664,11 @@ def _before_run(
             finish or whose generation is not visible here.
     """
     parents_failed = _await_parents(ds, step_id, attempt, request.scope)
-    recipe = load_recipe_for_request(ds.base_dir, request)
+    document = load_recipe_for_request(ds.base_dir, request)
+    try:
+        recipe = request_recipe(document, request, catalog=catalog)
+    except RecordedExpansionUnreadable as unreadable:
+        raise recipe_invalid_refusal(step_id, unreadable) from unreadable
     unread = unread_steps(recipe, request.bind)
     if not settle_only and step_id not in unread:
         _refuse_unavailable_tool(recipe.step(step_id), catalog)
@@ -671,6 +677,10 @@ def _before_run(
     # unpinned tracks against a dataset of mixed schemas already fails -- and
     # failing there is an exception out of the middle of a hash rather than a
     # refusal naming the schemas. Only this step's reading refuses it.
+    excluded = set(store.exclusions(request.request_id).entries)
+    expansion = request_expansion(
+        ds, document, request, quarantined=excluded, catalog=catalog
+    )
     refuse_mixed_schemas(
         ds,
         step_id,
@@ -679,14 +689,21 @@ def _before_run(
         scope=request.scope,
         only=step_id,
         bound=request.stand_ins | unread,
+        pinned_variants=expansion.pinned_variants,
+        unsettled=expansion.unsettled,
     )
 
     held = InventoryCache(ds) if inventory is None else inventory
-    excluded = set(store.exclusions(request.request_id).entries)
     # A pin is the run its step serves, this step's own included, and it
     # governs over what an attempt's run-log recorded.
     recorded = {**pinned_parents(ds, recipe, request, step_id), **request.pins}
-    plan = _plan(ds, recipe, request, step_id, recorded, excluded, held, catalog)
+
+    def planned_now() -> Plan:
+        return _plan(
+            ds, document, recipe, request, step_id, recorded, excluded, held, catalog
+        )
+
+    plan = planned_now()
     planned = plan.step(step_id)
     marker: ProbeRecord | None = None
     if subset is not None:
@@ -749,7 +766,7 @@ def _before_run(
         # left has to be named for what is left.
         store.exclude(request.request_id, step_id, quarantined, execution_id=attempt)
         excluded.update(quarantined)
-        return _plan(ds, recipe, request, step_id, recorded, excluded, held, catalog)
+        return planned_now()
 
     narrowed = narrow_by_quarantine(
         store,
@@ -977,6 +994,7 @@ def _refuse_unavailable_tool(step: Step, catalog: DeclarationCatalog | None) -> 
 
 def _plan(
     ds: Dataset,
+    document: Recipe,
     recipe: Recipe,
     request: Request,
     step_id: str,
@@ -1005,6 +1023,9 @@ def _plan(
     those tracks were written after the submission. So does a step whose
     ``tracks`` reference resolves to a variant of tables of two schema families.
 
+    *document* is the saved recipe, which the plan reads, and *recipe* the steps that
+    *request* recorded of it (:func:`~.cameras.request_recipe`).
+
     Raises:
         StepRefused: The recipe no longer validates (``recipe_invalid``), this
             step reads labels that it cannot choose between
@@ -1016,7 +1037,7 @@ def _plan(
     try:
         plan = plan_pipeline(
             ds,
-            recipe,
+            document,
             request=request,
             recorded=recorded,
             quarantined=excluded,

@@ -3969,3 +3969,12 @@ def _numbered_composition(row: CellRow) -> str:
         term = f"{_TABLE_TERM}={digest}"
         composition = f"{composition};{term}" if composition else term
     return composition
+
+
+def names_table_values(cell: str) -> bool:
+    """Whether the tracks cell *cell* ends in the digest of a table.
+
+    Two rows of such a cell hold the same values. A cell without one says only what
+    the table was made from.
+    """
+    return cell.rpartition(";")[2].startswith(f"{_TABLE_TERM}=")

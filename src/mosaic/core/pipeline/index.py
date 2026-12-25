@@ -1072,6 +1072,8 @@ class DriftReads:
         self,
         direct: Mapping[Entry, AbstractSet[str]],
         feature_inputs: Iterable[tuple[str, str]],
+        *,
+        one_per_input: bool = False,
     ) -> SuppliedCameras:
         """Every camera of the tracks that each entry of a run's inputs was made from.
 
@@ -1087,6 +1089,10 @@ class DriftReads:
         Args:
             direct: As for :meth:`input_camera_reads`.
             feature_inputs: The ``(storage, run_id)`` of each feature input.
+            one_per_input: Name at most one camera per ``tracks`` input, which reads
+                one row per entry. Where the variants of its run are of several
+                cameras, the input is of the camera whose table the row of the run
+                records (:meth:`_recorded_camera`), or of unknown camera.
         """
         from .inventory.params import RunParams, linked_run_params, upstream_runs
 
@@ -1120,12 +1126,62 @@ class DriftReads:
             if not (unnamed or reads_tracks):
                 continue
             variants = params.consumed_tracks_variants()
-            for entry in self.tracks_reads(*run):
+            by_row = one_per_input and not self._of_one_camera(variants)
+            for entry, row in self.tracks_reads(*run).items():
                 if unnamed:
                     supply(entry, set())
                 if reads_tracks:
-                    supply(entry, self.variant_cameras(variants, entry))
+                    if by_row:
+                        # The row joins the cells of its inputs, the first one's first.
+                        first = row.composition.partition("+")[0]
+                        cell = first if sources[0] == "tracks" else ""
+                        supply(entry, self._recorded_camera(variants, entry, cell))
+                    else:
+                        supply(entry, self.variant_cameras(variants, entry))
         return SuppliedCameras(named, frozenset(unknown))
+
+    def _of_one_camera(self, variants: Iterable[str]) -> bool:
+        """Whether every row of *variants* is of one camera that is known.
+
+        A variant without a row is of the camera that its record names.
+        """
+        reader = self._tracks_cameras_reader()
+        cameras: set[str] = set()
+        for variant in set(variants):
+            held = self.tracks_camera_names((variant,)).values()
+            cameras |= set[str]().union(*held) or {reader.recorded(variant)}
+        return len(cameras) == 1 and "" not in cameras
+
+    def _recorded_camera(
+        self, variants: Iterable[str], entry: Entry, recorded: str
+    ) -> set[str]:
+        """The camera of the one table of *entry* that a run over *variants* read.
+
+        The variants of the run are of several cameras, and the table that it read
+        can be gone or written again while another variant holds the entry.
+
+        Args:
+            variants: The tracks variants that the run recorded.
+            entry: The ``(group, sequence)`` it read.
+            recorded: The tracks cell that its row recorded, ``""`` when that is not
+                known apart from the cells of other inputs.
+
+        Returns:
+            The camera of the variant whose table holds the recorded values, empty
+            when none does or when such tables name several. Without a recorded
+            digest, the one camera of :meth:`variant_cameras`, empty when it names
+            several.
+        """
+        from .tracks_index import names_table_values
+
+        found = self.variant_cameras(variants, entry)
+        if found and names_table_values(recorded):
+            found = set[str]()
+            for variant in set(variants):
+                if self.tracks_cells((variant,)).get(entry) == recorded:
+                    named = self.tracks_camera_names((variant,)).get(entry)
+                    found.update(named or {""})
+        return found if len(found) == 1 and "" not in found else set()
 
     def input_camera_reads(
         self,

@@ -34,6 +34,7 @@ from tests.helpers import (
     add_tracks_variant,
     assert_tree_unchanged,
     chain_recipe,
+    dataset_of_cameras,
     defined_dataset,
     forget_imported_definitions,
     imported_definitions,
@@ -41,6 +42,7 @@ from tests.helpers import (
     invoke_ok,
     make_dataset,
     tree_snapshot,
+    trex_step_variant,
 )
 
 pytestmark = pytest.mark.usefixtures("fresh_definitions")
@@ -203,6 +205,38 @@ def test_an_unknown_step_exits_1(tracked: Dataset) -> None:
     assert result.exit_code == 1, result.output
     assert "no-such-step" in result.stderr
     assert_tree_unchanged(tracked.base_dir, before)
+
+
+@pytest.fixture
+def two_cameras(tmp_path: Path) -> tuple[Dataset, Request]:
+    """An entry tracked from two cameras, and a request with a step for each."""
+    dataset = dataset_of_cameras(tmp_path / "ds", {("g", "s1"): ["a", "b"]})
+    for camera in ("a", "b"):
+        _ = trex_step_variant(dataset, ("g", "s1"), camera=camera)
+    return dataset, submit_request(dataset, chain_recipe()).request
+
+
+@pytest.mark.parametrize("verb", ["settle", "input-size"])
+def test_the_step_of_one_camera_is_named_by_its_own_id(
+    two_cameras: tuple[Dataset, Request], verb: str
+) -> None:
+    dataset, request = two_cameras
+    args = _settle_args(dataset, request)
+    args[1] = verb
+    _ = execute_step(
+        dataset, submit_request(dataset, chain_recipe()).request, "speed@a"
+    )
+
+    unnamed = CliRunner().invoke(app, args)
+    args[args.index("speed")] = "speed@a"
+    payload = invoke_json([*args, "--json"])
+
+    assert unnamed.exit_code == 1, unnamed.output
+    assert "'speed@a', 'speed@b'" in " ".join(unnamed.stderr.split())
+    assert (payload["step"], payload["entries"]) == ("speed@a", 1)
+    assert payload["entries_to_compute"] == 0
+    settled = run_log_path(dataset.base_dir, request.execution_of("speed@a")).exists()
+    assert settled is (verb == "settle")
 
 
 def test_an_unknown_request_exits_1(tracked: Dataset) -> None:

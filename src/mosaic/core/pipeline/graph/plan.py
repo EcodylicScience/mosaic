@@ -57,7 +57,7 @@ from typing import TYPE_CHECKING, ClassVar, Final, Literal, cast
 
 from mosaic.core.annotations.behavior_events import BEHAVIOR_SERIES
 from mosaic.core.dataset import LinkUnreachableError, unnamed_file_selected
-from mosaic.core.entry import CameraEntry
+from mosaic.core.entry import CameraEntry, entry_token
 from mosaic.core.filter_bounds import TimeWindow
 from mosaic.core.json_object import JSON_OBJECT
 from mosaic.core.label_converter import TracksPlacementRefused
@@ -67,7 +67,7 @@ from mosaic.core.pipeline.entry_cameras import (
     route_cameras_read,
 )
 from mosaic.core.scope import Scope, empty_selector_refusal
-from mosaic.core.wording import and_listed
+from mosaic.core.wording import and_listed, counted
 
 from ..column_contract import PairRead
 from ..definitions.fit_run import refuse_unusable_fit_run
@@ -216,6 +216,7 @@ from .reach import UNDECLARED, feature_reach, reach_findings, recipe_reach
 from .scope import intended_scope, media_universe
 from .step_ids import (
     bare_id_message,
+    expanded_step_id,
     id_is_named,
     names_in_both,
     scope_of_both,
@@ -252,6 +253,7 @@ if TYPE_CHECKING:
     from mosaic.core.params import Params
     from mosaic.core.pipeline.types import Feature
 
+    from .._utils import ResolvedScope
     from ..artifact_kinds import LinkedKind
     from ..inventory.model import AnyRecord, DatasetInventory
     from .cleanup import CleanupPlan
@@ -282,6 +284,7 @@ __all__ = [
     "narrow_to_step_scope",
     "plan_pipeline",
     "plans_without_scope",
+    "request_expansion",
     "step_target",
     "takes_no_entries",
     "unscoped_expansion_target",
@@ -1508,32 +1511,13 @@ def plan_pipeline(
             pins, tracks_run_id, locked = fit.pins, fit.tracks_run_id, fit.locked
         else:
             locked = tuple(request.locked) if request is not None else ()
+        given_pins = pins is not None
         if pins is None:
             pins = request.pins if request is not None else {}
         if refit is None:
             refit = request.refit if request is not None else ()
         asked = frozenset(refit)
         executions = request.step_executions if request is not None else {}
-        # A converter of raw files writes whatever entries its files hold,
-        # narrowed only by its step scope and the request's scope. Those
-        # entries need not have media. The media universe is therefore not its
-        # target, as it is a tracker's.
-        unscoped_writers = frozenset(
-            name
-            for name, declared in catalog.entries.items()
-            if declared.produces.writes_tracks and plans_without_scope(name)
-        )
-        intended = intended_scope(
-            ds,
-            recipe,
-            narrowing,
-            tracks_run_id=tracks_run_id,
-            produces_tracks=[
-                name
-                for name, declared in catalog.entries.items()
-                if declared.produces.writes_tracks and name not in unscoped_writers
-            ],
-        )
         # Imported here, because step_preflight imports this module.
         from .step_preflight import (
             labels_variant_refusal,
@@ -1543,39 +1527,33 @@ def plan_pipeline(
             unpinned_readers,
         )
 
-        left_out = frozenset(quarantined)
-        target = frozenset(intended.entries) - left_out
-        unknown_camera = unknown_camera_in_scope(ds, tracks_run_id, narrowing)
-        # Read once for every step, since nothing the plan does writes them.
-        reads = PlanReads(ds)
-        candidates = CameraCandidates(ds, reads)
+        # An apply is recognized by the request that it names. Pins given beside a
+        # request are a caller's own.
+        applied_request = applies_request_id
+        if applied_request is None and not given_pins and request is not None:
+            applied_request = request.applies_request_id
         if step_scopes is None:
             step_scopes = request.step_scopes if request is not None else {}
         narrowed = dict(step_scopes)
-
-        def scoped(step_id: str, entries: frozenset[Entry]) -> frozenset[Entry]:
-            return _step_target(step_id, entries, narrowed, bind)
-
-        expanded = _expanded_steps(
+        entries = _step_entries(
             ds,
             recipe,
             catalog=catalog,
             request=request,
             narrowing=narrowing,
-            intended=frozenset(intended.entries),
-            unknown_camera=unknown_camera,
-            quarantined=left_out,
-            cameras_named=intended.cameras_named,
-            candidates=candidates,
-            reading_tracks=(
-                unpinned_readers(
-                    recipe, None, {*bind, *pins, *unread_steps(recipe, bind)}
-                )
-                if tracks_run_id is None
-                else ()
-            ),
-            scoped=scoped,
+            tracks_run_id=tracks_run_id,
+            bind=bind,
+            served=() if applied_request is not None else pins,
+            step_scopes=narrowed,
+            quarantined=frozenset(quarantined),
         )
+        intended, target = entries.intended, entries.target
+        unscoped_writers, unknown_camera = (
+            entries.unscoped_writers,
+            entries.unknown_camera,
+        )
+        reads, candidates = entries.reads, entries.candidates
+        scoped, expanded = entries.scoped, entries.expanded
         expansion = expanded.expansion
         # The planned steps. Of the document, only its digest and what a key of the
         # request names are read from here on.
@@ -1584,6 +1562,10 @@ def plan_pipeline(
             step_id: expansion.planned_ids(step_id) for step_id in expansion.cameras
         }
         addressed = {step.id: step for step in (*recipe.steps, *graph.steps)}
+        fitted_before = pins
+        if applied_request is not None:
+            # The named request can have fit a camera that no entry here has.
+            pins = {name: run for name, run in pins.items() if name in graph.ids}
         # A bound or pinned step, or one that no step reads, is not executed: it
         # reads no tracks and fits nothing.
         unread = unread_steps(graph, bind)
@@ -1959,6 +1941,24 @@ def plan_pipeline(
                 if entry not in intended.entries
             }
         lost = _conversion_lost(remainders)
+        unnamed = {
+            step_id: remainder.files
+            for step_id, remainder in remainders.items()
+            if remainder.files.groups
+        }
+        awaited = _expansion_awaited(expanded, lost)
+        problems.extend(
+            _unplanned_camera_problems(
+                ds,
+                expanded,
+                lost,
+                unnamed,
+                scoped,
+                awaited=awaited,
+                narrowing=narrowing,
+                step_scopes=narrowed,
+            )
+        )
         plan = Plan(
             recipe_digest=recipe_digest(recipe),
             scope=target,
@@ -1997,11 +1997,7 @@ def plan_pipeline(
                 else {}
             ),
             conversion_lost=lost,
-            conversion_unnamed={
-                step_id: remainder.files
-                for step_id, remainder in remainders.items()
-                if remainder.files.groups
-            },
+            conversion_unnamed=unnamed,
             growth=(
                 _growth_notes(
                     steps,
@@ -2031,7 +2027,7 @@ def plan_pipeline(
                 or expansion.origins().get(step_id, ("", ""))[0]
                 in expansion.own_cameras
             },
-            expansion_awaited=_expansion_awaited(expanded, lost),
+            expansion_awaited=awaited,
         )
         found_empty = _emptied_parent_problems(graph, plan, scoped_out)
         if found_empty:
@@ -2048,7 +2044,18 @@ def plan_pipeline(
             # Imported here, because pins imports this module.
             from .pins import refuse_unusable_pins
 
-            refuse_unusable_pins(ds, recipe, plan, pins, inventory=pinned_inv)
+            refuse_unusable_pins(
+                ds,
+                recipe,
+                plan,
+                pins,
+                inventory=pinned_inv,
+                applied=applied_request is not None,
+            )
+        if applied_request is not None:
+            from .pins import refuse_unfitted_apply
+
+            refuse_unfitted_apply(plan, applied_request, fitted_before, served=exempt)
         if refuse and plan.problems:
             raise RecipeRefused(plan)
         return plan
@@ -2192,6 +2199,162 @@ def _expanded_steps(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class _StepEntries:
+    """The steps that a plan walks and the entries it reads them over.
+
+    Attributes:
+        intended: What the scope resolves to.
+        target: The entries of the scope, less the quarantined ones.
+        unscoped_writers: The step types that write tracks and take no scope.
+        unknown_camera: The entries that an unpinned read leaves out because their
+            tracks are of unknown camera, with their variants.
+        reads: The index reads that the plan shares.
+        candidates: The tracks variants of each entry.
+        scoped: The entries that the step scopes leave a step.
+        expanded: The steps, with the entries of each.
+    """
+
+    intended: ResolvedScope
+    target: frozenset[Entry]
+    unscoped_writers: frozenset[str]
+    unknown_camera: Mapping[Entry, tuple[str, ...]]
+    reads: PlanReads
+    candidates: CameraCandidates
+    scoped: Covered
+    expanded: _ExpandedSteps
+
+
+def _step_entries(
+    ds: Dataset,
+    recipe: Recipe,
+    *,
+    catalog: DeclarationCatalog,
+    request: Request | None,
+    narrowing: Scope | None,
+    tracks_run_id: str | None,
+    bind: Mapping[str, BoundRef],
+    served: Collection[str],
+    step_scopes: Mapping[str, Scope],
+    quarantined: frozenset[Entry],
+) -> _StepEntries:
+    """Resolve the entries of a plan and expand *recipe* over them.
+
+    Args:
+        ds: The dataset.
+        recipe: The document.
+        catalog: The declarations of the step types.
+        request: The request planned for, with the steps that it recorded.
+        narrowing: The scope of the plan.
+        tracks_run_id: The variant that the request names.
+        bind: The bound steps.
+        served: The steps of the document that a caller pinned, which read no tracks.
+            The pins of an apply are not among them. They name planned ids, and a step
+            has one per camera although its own id is pinned.
+        step_scopes: The step scopes, keyed as written.
+        quarantined: The entries to leave out.
+    """
+    # Imported here, because step_preflight imports this module.
+    from .step_preflight import unpinned_readers
+
+    # A converter of raw files writes whatever entries its files hold,
+    # narrowed only by its step scope and the request's scope. Those
+    # entries need not have media. The media universe is therefore not its
+    # target, as it is a tracker's.
+    writers = [
+        name
+        for name, declared in catalog.entries.items()
+        if declared.produces.writes_tracks
+    ]
+    unscoped_writers = frozenset(name for name in writers if plans_without_scope(name))
+    intended = intended_scope(
+        ds,
+        recipe,
+        narrowing,
+        tracks_run_id=tracks_run_id,
+        produces_tracks=[name for name in writers if name not in unscoped_writers],
+    )
+    unknown_camera = unknown_camera_in_scope(ds, tracks_run_id, narrowing)
+    # Read once for every step, since nothing the plan does writes them.
+    reads = PlanReads(ds)
+    candidates = CameraCandidates(ds, reads)
+
+    def scoped(step_id: str, entries: frozenset[Entry]) -> frozenset[Entry]:
+        return _step_target(step_id, entries, step_scopes, bind)
+
+    expanded = _expanded_steps(
+        ds,
+        recipe,
+        catalog=catalog,
+        request=request,
+        narrowing=narrowing,
+        intended=frozenset(intended.entries),
+        unknown_camera=unknown_camera,
+        quarantined=quarantined,
+        cameras_named=intended.cameras_named,
+        candidates=candidates,
+        reading_tracks=(
+            unpinned_readers(
+                recipe, None, {*bind, *served, *unread_steps(recipe, bind)}
+            )
+            if tracks_run_id is None
+            else ()
+        ),
+        scoped=scoped,
+    )
+    return _StepEntries(
+        intended=intended,
+        target=frozenset(intended.entries) - quarantined,
+        unscoped_writers=unscoped_writers,
+        unknown_camera=unknown_camera,
+        reads=reads,
+        candidates=candidates,
+        scoped=scoped,
+        expanded=expanded,
+    )
+
+
+def request_expansion(
+    ds: Dataset,
+    recipe: Recipe,
+    request: Request,
+    *,
+    quarantined: Iterable[Entry],
+    catalog: DeclarationCatalog | None = None,
+) -> CameraExpansion:
+    """Return the expansion that a plan of the submitted *request* walks.
+
+    With the tracks variant that each id reads now, so that a step can check its
+    tracks before it resolves any identity. A request that recorded no entries per
+    camera is not looked up in the dataset.
+
+    Args:
+        ds: The dataset.
+        recipe: The document that the request names.
+        request: The request.
+        quarantined: The entries that the plan leaves out.
+        catalog: The declarations of the step types.
+
+    Raises:
+        RecordedExpansionUnreadable: *request* recorded no expansion of *recipe*.
+    """
+    if not request.camera_targets and request.step_executions.keys() <= set(recipe.ids):
+        return CameraExpansion(recipe)
+    entries = _step_entries(
+        ds,
+        recipe,
+        catalog=declaration_catalog() if catalog is None else catalog,
+        request=request,
+        narrowing=request.scope,
+        tracks_run_id=request.tracks_run_id,
+        bind=request.bind,
+        served=() if request.applies_request_id is not None else request.pins,
+        step_scopes=request.step_scopes,
+        quarantined=frozenset(quarantined),
+    )
+    return entries.expanded.expansion
+
+
 def _tracks_camera_problems(
     planned: Mapping[str, PlannedStep],
     graph: Recipe,
@@ -2304,6 +2467,198 @@ def _expansion_awaited(
         cameras_named=expanded.cameras_named,
     )
     return {step_id: awaited[step_id] for step_id in expanded.ids}
+
+
+def _unplanned_camera_problems(
+    ds: Dataset,
+    expanded: _ExpandedSteps,
+    lost: Mapping[str, frozenset[Entry]],
+    unnamed: Mapping[str, UnnamedFiles],
+    scoped: Covered,
+    *,
+    awaited: Mapping[str, frozenset[Entry]],
+    narrowing: Scope | None,
+    step_scopes: Mapping[str, Scope],
+) -> list[Problem]:
+    """A problem at each expanded step that never covers an unconverted entry.
+
+    A request records the entries of each planned id. An entry that is converted later
+    and that no id has would be left out, which no status reports. These are the
+    entries of *lost* with a camera that a tracking step is not planned for, those that
+    no id of a feature step awaits, and the ones that only reading a file of *unnamed*
+    lists.
+
+    Args:
+        ds: The dataset.
+        expanded: The steps, with the entries of each.
+        lost: The entries that each conversion has yet to convert.
+        unnamed: The files of each conversion that name no sequence.
+        scoped: The entries that the step scopes leave a step.
+        awaited: The entries of *lost* that each id covers (:func:`_expansion_awaited`).
+        narrowing: The scope of the plan.
+        step_scopes: The step scopes, keyed as written.
+    """
+    if not expanded.entry_cameras or not (lost or unnamed):
+        # A submitted request keeps its steps, whatever the dataset gained since, and
+        # its expansion reads no cameras.
+        return []
+    expansion = expanded.expansion
+    pending = sorted(frozenset[Entry]().union(*lost.values()))
+    # The media index lists no camera of media without a name, which has one. Reading
+    # the media is slow, so it is read only where it can decide.
+    filmed = (
+        media_universe(ds)
+        if unnamed or not expanded.entry_cameras.keys() >= set(pending)
+        else frozenset[Entry]()
+    )
+    cameras_of = dict.fromkeys(filmed, ("",)) | dict(expanded.entry_cameras)
+    # A converted table names no camera. One of an entry of several cameras leaves a
+    # step that reads whatever tracks there are without a variant per camera.
+    reads_any = any(
+        isinstance(step, FeatureStepSpec)
+        and expansion.origins().get(step.id, ("", ""))[0] in expansion.own_cameras
+        for step in expansion.recipe.steps
+    )
+    found: list[Problem] = []
+    for step in expansion.recipe.steps:
+        step_id, _ = expansion.origins().get(step.id, ("", ""))
+        planned_ids = expansion.planned_ids(step_id) if step_id else ()
+        if (
+            not planned_ids
+            or step.id != planned_ids[0]
+            or step_id not in expansion.own_cameras
+        ):
+            continue
+        covered = frozenset(
+            entry
+            for name in planned_ids
+            for entry in (*expanded.intended[name], *awaited.get(name, ()))
+        )
+        convertible: list[Entry] = []
+        kept_out: list[Entry] = []
+        lacking: list[str] = []
+        left = scoped(step_id, frozenset(pending)) - covered
+        for entry in pending:
+            cameras = cameras_of.get(entry, ())
+            several = len(cameras) > 1
+            if isinstance(step, OpStepSpec):
+                named = [
+                    entry_token(*entry) + (f" of camera {name!r}" if several else "")
+                    for name in cameras
+                    if name in expanded.cameras_named.get(entry, cameras)
+                    and (
+                        wanted := expanded_step_id(step_id, name)
+                        if several
+                        else step_id
+                    )
+                    not in planned_ids
+                    and scoped(wanted, frozenset({entry}))
+                ]
+            else:
+                named = [entry_token(*entry)] if entry in left else []
+            if named:
+                lacking.extend(named)
+                (kept_out if several and reads_any else convertible).append(entry)
+        scopes = (narrowing, step_scope_of(step_scopes, step_id))
+        reach = filmed - covered
+        for scope in scopes:
+            reach = narrow_to_step_scope(reach, scope)
+        # A file adds nothing to a tracking step that has all media.
+        files = {
+            name: count
+            for name, held in unnamed.items()
+            if (reach or not isinstance(step, OpStepSpec))
+            and (count := _files_beyond(held, scopes, covered))
+        }
+        if not lacking and not files:
+            continue
+        without = [listed(lacking, MISSING_SAMPLE)] if lacking else []
+        if files:
+            count = sum(files.values())
+            verb = "names" if count == 1 else "name"
+            without.append(
+                f"the entries of {counted(count, 'raw file')} that {verb} no sequence"
+            )
+        converting = sorted(files.keys() | (lost.keys() if lacking else set()))
+        have = "has" if len(converting) == 1 else "have"
+        remedies = _conversion_remedies(
+            step_id,
+            convertible,
+            kept_out,
+            has_files=bool(files),
+            converters=[
+                name for name, held in sorted(lost.items()) if held & set(kept_out)
+            ],
+        )
+        found.append(
+            Problem(
+                step.id,
+                "scope",
+                f"step {step_id!r} is planned for the cameras of the converted "
+                f"entries, and has no step for {and_listed(without)}, which "
+                f"{and_listed([repr(name) for name in converting])} {have} yet to "
+                f"convert. {remedies}",
+            )
+        )
+    return found
+
+
+def _conversion_remedies(
+    step_id: str,
+    convertible: Sequence[Entry],
+    kept_out: Sequence[Entry],
+    *,
+    has_files: bool,
+    converters: Sequence[str],
+) -> str:
+    """What lets a request of *step_id* cover or leave out what it would miss.
+
+    Args:
+        step_id: The recipe's step.
+        convertible: The entries that a conversion of their own gives a step.
+        kept_out: The entries that no step can read once they are converted.
+        has_files: Whether files without a sequence name are to be converted too.
+        converters: The conversions of *kept_out*.
+    """
+    first, out = "the raw files", "entries"
+    if kept_out:
+        some = listed([entry_token(*entry) for entry in convertible], MISSING_SAMPLE)
+        nameless = "the raw files without a sequence name"
+        files = [f"the raw files of {some}"] if convertible else []
+        entries = [some] if convertible else []
+        if has_files:
+            files.append(nameless)
+            entries.append(f"the entries of {nameless}")
+        first = f"{and_listed(files)} alone"
+        out = f"{and_listed(entries)} instead"
+    remedies: list[str] = []
+    if convertible or has_files:
+        remedies.append(
+            f"Convert {first} in a request of their own, and then plan this one again. "
+            f"To leave out {out}, give a step scope on {step_id!r} and on each step "
+            f"that reads it."
+        )
+    if kept_out:
+        those = listed([entry_token(*entry) for entry in kept_out], MISSING_SAMPLE)
+        named = and_listed([repr(name) for name in converters])
+        remedies.append(
+            f"A converted table names no camera, so leave {those} out of {named} with "
+            f"a step scope, or drop that step if it converts nothing else."
+        )
+    return " ".join(remedies)
+
+
+def _files_beyond(
+    files: UnnamedFiles, scopes: Iterable[Scope | None], covered: frozenset[Entry]
+) -> int:
+    """How many of *files* can hold an entry of all *scopes* that is not *covered*."""
+    selected = frozenset(files.groups)
+    for scope in scopes:
+        named = None if scope is None else scope.entry_pairs
+        if named is not None and named <= covered:
+            return 0
+        selected &= files.selected(scope)
+    return len(selected)
 
 
 def _scope_that_emptied(

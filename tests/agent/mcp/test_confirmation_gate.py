@@ -31,6 +31,7 @@ from mosaic.agent.mcp.summaries import summarize
 from mosaic.byte_sizes import format_size
 from mosaic.core.dataset import Dataset
 from mosaic.core.dataset_summary import DatasetSummary
+from mosaic.core.entry import Entry
 from mosaic.core.json_value import JsonValue
 from mosaic.core.pipeline import graph
 from mosaic.core.pipeline.cancel import RequestCancel
@@ -40,6 +41,7 @@ from mosaic.core.pipeline.graph import (
     OpenDuplicate,
     Recipe,
     Request,
+    load_request,
     read_recipe,
     recipe_digest,
     run_pipeline,
@@ -66,12 +68,14 @@ from tests.helpers import (
     add_tracks_variant,
     calms21_dataset,
     classifier_recipe,
+    dataset_of_cameras,
     make_dataset,
     named_recipe,
     run_id_of,
     run_speed,
     speed_heading_recipe,
     speed_recipe_stepping,
+    trex_step_variant,
 )
 
 SPEED_STORAGE = "speed-angvel__from__tracks"
@@ -758,6 +762,79 @@ def test_cancelling_a_step_that_loses_its_work_asks_to_confirm(
     )
 
     assert _conditions(refused) == {"hard_cancel"}
+
+
+@pytest.fixture
+def two_cameras(tmp_path: Path) -> Dataset:
+    """An entry that is tracked from two cameras."""
+    ds = dataset_of_cameras(tmp_path / "cameras", {("g", "s1"): ["a", "b"]})
+    for camera in ("a", "b"):
+        _ = trex_step_variant(ds, ("g", "s1"), camera=camera)
+    return ds
+
+
+def test_a_submission_lists_the_step_of_each_camera(
+    two_cameras: Dataset, starter: RecordingStarter
+) -> None:
+    backend = LocalBackend(
+        [two_cameras.manifest_path], warm=False, start_driver=starter
+    )
+
+    submitted = _submit(backend, two_cameras, SPEED_RECIPE, entries=[["g", "s1"]])
+
+    assert isinstance(submitted, SubmittedPipeline), submitted
+    planned = ["speed@a", "speed@b"]
+    assert [first.step for first in submitted.first_steps] == planned
+    assert submitted.to_compute == 2
+    request = load_request(two_cameras.base_dir, submitted.request_id)
+    assert list(request.step_executions) == planned
+
+    cancelled = _call(
+        backend,
+        "cancel_request",
+        RequestCancel,
+        dataset=_uuid(two_cameras),
+        request_id=submitted.request_id,
+    )
+
+    assert [each.execution_id for each in cancelled.steps] == list(
+        request.step_executions.values()
+    )
+
+
+def test_cancelling_the_fit_of_one_camera_asks_to_confirm(
+    two_cameras: Dataset, starter: RecordingStarter
+) -> None:
+    fit = {"id": "fit", "type": "feature", "feature": "kpms", "inputs": ["tracks"]}
+    recipe = read_recipe({"schema_version": 1, "steps": [fit]})
+    entries: list[Entry] = [("g", "s1")]
+    request = Request(
+        request_id=new_execution_id(),
+        recipe_digest=recipe_digest(recipe),
+        step_executions={f"fit@{name}": new_execution_id() for name in ("a", "b")},
+        step_versions={f"fit@{name}": "0" for name in ("a", "b")},
+        camera_targets={f"fit@{name}": entries for name in ("a", "b")},
+    )
+    _ = save_recipe(two_cameras.base_dir, recipe)
+    _ = save_request(two_cameras.base_dir, request)
+    running = request.execution_of("fit@b")
+    with JsonlRunLog(run_log_path(two_cameras.base_dir, running), running) as log:
+        log.started(kind="feature", target="fit@b")
+    backend = LocalBackend(
+        [two_cameras.manifest_path], warm=False, start_driver=starter
+    )
+
+    refused = _call(
+        backend,
+        "cancel_request",
+        ErrorEnvelope,
+        dataset=_uuid(two_cameras),
+        request_id=request.request_id,
+    )
+
+    assert _conditions(refused) == {"hard_cancel"}
+    assert "'fit@b'" in refused.model_dump_json()
+    assert "'fit@a'" not in refused.model_dump_json()
 
 
 def test_a_request_that_never_started_is_cancelled_without_confirmation(

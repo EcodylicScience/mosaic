@@ -793,6 +793,54 @@ def test_recorded_variants_that_name_two_cameras_of_an_entry_read_as_drifted(
     }
 
 
+@pytest.mark.parametrize("known", [True, False], ids=["digests", "blank"])
+def test_one_camera_per_input_is_read_from_the_table_that_the_row_records(
+    tmp_path: Path, known: bool
+) -> None:
+    """The media scale reads the two cameras of the entry whatever the row records.
+
+    A row that records no table digest shows where the table came from and not
+    which table it was.
+    """
+    ds = make_dataset(tmp_path / "dataset", name="scale")
+    write_calibrated_cameras(ds, SCALES, ("seq_a", "seq_b"))
+    first = track_table("", "seq_a", n_rows=20)
+    add_tracks_table(ds, VARIANT, first, camera="right", consumed_composition="one")
+    other = track_table("", "seq_b", n_rows=20)
+    add_tracks_table(ds, OTHER_VARIANT, other, camera="left")
+    if not known:
+        path = ds.get_root("tracks") / "index.csv"
+        index = pd.read_csv(path, dtype=str, keep_default_na=False)
+        index["table_digest"] = ""
+        index.to_csv(path, index=False)
+    ran = run_feature(ds, SpeedAngvel())
+    second = track_table("", "seq_a", n_rows=30)
+    add_tracks_table(
+        ds, OTHER_VARIANT, second, camera="left", consumed_composition="two"
+    )
+    runs = [(ran.feature, str(ran.run_id))]
+    reads = DriftReads(ds)
+
+    assert reads.input_camera_reads({}, runs).mixed == {SEQ_A: ("left", "right")}
+    assert reads.supplied_cameras({}, runs).named[SEQ_A] == {"left", "right"}
+    one = reads.supplied_cameras({}, runs, one_per_input=True)
+    assert one.named.get(SEQ_A) == ({"right"} if known else None)
+    assert one.named[("", "seq_b")] == {"left"}
+    assert one.unknown == (frozenset() if known else {SEQ_A})
+
+    # The table that the run read is gone, and the one of the other camera is left.
+    path = ds.get_root("tracks") / "index.csv"
+    index = pd.read_csv(path, dtype=str, keep_default_na=False)
+    gone = (index["run_id"] == VARIANT) & (index["sequence"] == "seq_a")
+    index[~gone].to_csv(path, index=False)
+    reads = DriftReads(ds)
+
+    assert reads.input_cameras({}, runs)[SEQ_A] == "left"
+    one = reads.supplied_cameras({}, runs, one_per_input=True)
+    assert one.named.get(SEQ_A) == (None if known else {"left"})
+    assert one.unknown == ({SEQ_A} if known else frozenset())
+
+
 def test_a_blank_row_does_not_veto_the_camera_that_another_variant_names(
     tmp_path: Path,
 ) -> None:

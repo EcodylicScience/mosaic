@@ -48,10 +48,12 @@ from mosaic.core.pipeline.types import Inputs
 from mosaic.core.scope import Scope
 from tests.helpers import (
     SPEED_OF_CONVERTED_STEP,
+    add_tracks_table,
     add_tracks_variant,
     calms21_dataset,
     chain_recipe,
     chain_with_sibling_recipe,
+    dataset_of_cameras,
     converting_recipe,
     invoke_ok,
     joined_summaries,
@@ -61,6 +63,8 @@ from tests.helpers import (
     registered_features,
     run_speed,
     sidecar_recipe,
+    track_table,
+    trex_step_variant,
 )
 
 VARIANT = "convert-trex.0.2-1111111111"
@@ -634,3 +638,33 @@ def test_a_declared_step_is_sized_over_the_entries_of_input_zero(
 
     assert undeclared == {("", "seq_a"), ("", "seq_b")}
     assert declared == {("", sequence) for sequence in SIZES}
+
+
+# --- one camera of an entry with several -----------------------------------------
+
+
+def test_the_step_of_one_camera_is_sized_over_its_own_table(tmp_path: Path) -> None:
+    dataset = dataset_of_cameras(
+        tmp_path / "ds", {("g", "s1"): ["a", "b"], ("g", "s2"): ["x"]}
+    )
+    variant = trex_step_variant(dataset, ("g", "s1"), camera="a")
+    _ = trex_step_variant(dataset, ("g", "s1"), camera="b")
+    _ = trex_step_variant(dataset, ("g", "s2"))
+    add_tracks_table(dataset, variant, track_table("g", "s1", n_rows=25), camera="a")
+    request = submit_request(dataset, chain_recipe()).request
+    pinned = submit_request(
+        dataset,
+        chain_recipe(),
+        tracks_run_id=variant,
+        scope=Scope(entries=[("g", "s1")]),
+    ).request
+
+    report = step_input_size(dataset, request, "speed@a")
+
+    assert report.step == "speed@a"
+    assert _entries(report) == [("g", "s1")]
+    assert report.rows == 25
+    named_by_hand = step_input_size(dataset, pinned, "speed")
+    assert report.model_dump(exclude={"step", "request_id"}) == (
+        named_by_hand.model_dump(exclude={"step", "request_id"})
+    )

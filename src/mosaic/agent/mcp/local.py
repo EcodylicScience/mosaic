@@ -1790,6 +1790,7 @@ class LocalBackend:
             request_rollup,
             step_liveness,
         )
+        from mosaic.core.pipeline.graph.step_ids import split_step_id
 
         # A step whose process is provably gone loses nothing more to a cancel,
         # which only records it.
@@ -1804,9 +1805,12 @@ class LocalBackend:
             return []
         catalog = self._declarations()
         findings: list[ConfirmationFinding] = []
-        for step in load_recipe_for_request(dataset.base_dir, request).steps:
-            if step.id not in running:
+        document = load_recipe_for_request(dataset.base_dir, request)
+        for step_id in request.step_executions:
+            if step_id not in running:
                 continue
+            # A step of one camera runs what the recipe's step runs.
+            step = document.step(split_step_id(step_id)[0])
             if isinstance(step, FeatureStepSpec):
                 feature = feature_class_for_slug(step.feature)
                 declared: object = getattr(feature, "prerequisites", ())
@@ -1816,7 +1820,7 @@ class LocalBackend:
                     findings.append(
                         ConfirmationFinding(
                             "hard_cancel",
-                            f"step {step.id!r} runs {step.feature} in its runner, "
+                            f"step {step_id!r} runs {step.feature} in its runner, "
                             "which a cancel stops at once",
                         )
                     )
@@ -1826,7 +1830,7 @@ class LocalBackend:
                 findings.append(
                     ConfirmationFinding(
                         "hard_cancel",
-                        f"step {step.id!r} trains with {step.kind}, which loses "
+                        f"step {step_id!r} trains with {step.kind}, which loses "
                         "the epoch in progress",
                     )
                 )

@@ -1529,6 +1529,11 @@ def verify_plan(
                     skipped.model_copy(update={"reason": "it fits nothing"})
                 )
                 continue
+            if planned.emptied:
+                verdicts.append(
+                    skipped.model_copy(update={"reason": "it covers no entry"})
+                )
+                continue
             if not planned.has_complete_run or planned.run_id is None:
                 unfinished += 1
                 verdicts.append(

@@ -21,7 +21,13 @@ from pydantic import TypeAdapter
 
 from mosaic.core.dataset import Dataset, open_dataset
 from mosaic.core.json_value import JsonValue
-from mosaic.core.pipeline.graph import Plan, Recipe, plan_pipeline, run_pipeline
+from mosaic.core.pipeline.graph import (
+    Plan,
+    Recipe,
+    load_request,
+    plan_pipeline,
+    run_pipeline,
+)
 from mosaic.behavior.feature_library.arhmm import ArHmmFeature
 from mosaic.behavior.feature_library.evaluate_labels import EvaluateLabels
 from mosaic.behavior.feature_library.xgboost_feature import XgboostFeature
@@ -56,6 +62,7 @@ from tests.helpers import (
     assert_tree_unchanged,
     event_set,
     track_table,
+    trex_step_variant,
     with_edited_modifier,
     write_revision,
     FilteredEchoWithOverlap,
@@ -367,6 +374,36 @@ def test_a_named_recipe_step_is_verified_for_each_camera(
     assert [found.step for found in report.steps if found.status == "ok"] == [
         f"extract-templates{camera}" for camera in verified
     ]
+
+
+def test_a_fit_with_every_entry_left_out_is_skipped_and_is_no_missing_run(
+    tmp_path: Path,
+) -> None:
+    register_ops()
+    two, one = ("g", "s1"), ("g", "s2")
+    ds = dataset_of_cameras(tmp_path / "ds", {two: ["a", "b"], one: ["x"]})
+    for camera in ("a", "b"):
+        _ = trex_step_variant(ds, two, camera=camera)
+    _ = trex_step_variant(ds, one)
+    recipe = recipe_of(
+        {
+            "id": "speed-angvel",
+            "type": "feature",
+            "feature": "speed-angvel",
+            "inputs": ["tracks"],
+        },
+        TEMPLATES_OF_SPEED_STEP,
+    )
+    on_two = Scope(entries=[two])
+    done = run_pipeline(ds, recipe, step_scopes={"extract-templates": on_two})
+    request = load_request(ds.base_dir, done.request_id)
+
+    report = verify_plan(ds, plan_pipeline(ds, recipe, request=request))
+
+    assert (report.ok, report.unfinished) == (True, 0)
+    skipped = _verdict(report, "extract-templates")
+    assert (skipped.status, skipped.reason) == ("skipped", "it covers no entry")
+    assert _verdict(report, "extract-templates@a").status == "ok"
 
 
 def test_a_step_that_fits_nothing_is_skipped_with_the_reason(study: Dataset) -> None:

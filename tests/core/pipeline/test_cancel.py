@@ -48,9 +48,11 @@ from tests.helpers import (
     add_tracks_variant,
     chain_recipe,
     chain_with_sibling_recipe,
+    dataset_of_cameras,
     exited_pid,
     in_pid_namespace,
     make_dataset,
+    trex_step_variant,
     wait_for,
     write_driver_lease,
 )
@@ -332,6 +334,21 @@ def test_an_orphaned_request_has_its_vanished_and_unstarted_steps_recorded(
     assert [
         attempt.status for attempt in request_rollup(tracked.base_dir, submitted).steps
     ] == ["cancelled", "cancelled"]
+
+
+def test_the_step_of_each_camera_is_recorded_cancelled(tmp_path: Path) -> None:
+    dataset = dataset_of_cameras(tmp_path / "ds", {("g", "s1"): ["a", "b"]})
+    for camera in ("a", "b"):
+        _ = trex_step_variant(dataset, ("g", "s1"), camera=camera)
+    request = submit_request(dataset, chain_recipe()).request
+
+    result = cancel_request(dataset, request.request_id)
+
+    assert (result.outcome, result.status) == ("recorded", "cancelled")
+    rollup = request_rollup(dataset.base_dir, request)
+    assert {step.step_id: step.status for step in rollup.steps} == dict.fromkeys(
+        ["speed@a", "speed@b", "templates@a", "templates@b"], "cancelled"
+    )
 
 
 def test_a_step_process_named_by_a_stale_lease_receives_sigterm(

@@ -96,8 +96,7 @@ def stop(*args, **kwargs):
     raise typer.Exit(1)
 
 
-graph.load_request = lambda *args: object()
-graph.load_recipe_for_request = lambda *args: SimpleNamespace(ids=("s",))
+graph.load_request = lambda *args: SimpleNamespace(step_executions={"s": "x"})
 settling.settle_step = stop
 app = typer.Typer()
 _ = app.command()(settle_command)
