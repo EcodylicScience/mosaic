@@ -33,15 +33,29 @@ def available_slugs() -> list[str]:
     The registered features, and the ``def:<name>`` of each feature definition of
     the definition scope in force.
     """
-    from mosaic.behavior.feature_library import FEATURES
+    from mosaic.behavior.feature_library.registry import (
+        FEATURES,
+        ensure_features_registered,
+    )
     from mosaic.core.pipeline.definitions.scope import scope_definition_names
 
+    ensure_features_registered()
     slugs: list[str] = []
     for cls in FEATURES.values():
         name_raw = getattr(cls, "name", None)
         slugs.append(name_raw if isinstance(name_raw, str) else cls.__name__)
     slugs.extend(f"def:{name}" for name in scope_definition_names())
     return sorted(slugs)
+
+
+def _unknown_feature(slug: str) -> str:
+    """The refusal of a slug that names no feature."""
+    from mosaic.core.pipeline.graph.resolve import unknown_feature_hint
+
+    return (
+        f"Unknown feature '{slug}'. Available: {', '.join(available_slugs())}. "
+        f"{unknown_feature_hint(slug)}"
+    )
 
 
 def feature_class_for_slug(slug: str, *, as_json: bool = False) -> "type[Feature]":
@@ -64,7 +78,7 @@ def feature_class_for_slug(slug: str, *, as_json: bool = False) -> "type[Feature
     except FeatureDefinitionsNotAllowed as exc:
         fail_classified(exc, as_json=as_json)
     if found is None:
-        fail(f"Unknown feature '{slug}'. Available: {', '.join(available_slugs())}")
+        fail(_unknown_feature(slug))
     return cast("type[Feature]", found)
 
 
@@ -91,9 +105,7 @@ def build_feature(
         return construct(slug, inputs_json, params_dict)
     except StepBuildError as exc:
         if exc.stage == "slug":
-            message = (
-                f"Unknown feature '{slug}'. Available: {', '.join(available_slugs())}"
-            )
+            message = _unknown_feature(slug)
         elif exc.stage == "params":
             message = f"Invalid --params for '{slug}': {exc.detail}"
         elif inputs_json is None:

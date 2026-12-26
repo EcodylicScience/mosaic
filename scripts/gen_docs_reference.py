@@ -255,13 +255,14 @@ def feature_license_notes() -> dict[str, str]:
 
 
 def render_features() -> str:
-    from mosaic.behavior.feature_library import FEATURES
+    from mosaic.behavior.feature_library.registry import builtin_features
     from mosaic.core.pipeline.track_space import feature_track_spaces
 
     license_notes = feature_license_notes()
 
+    features = builtin_features()
     grouped: dict[str | None, list[type]] = {}
-    for cls in FEATURES.values():
+    for cls in features.values():
         raw = getattr(cls, "category", None)
         grouped.setdefault(raw if isinstance(raw, str) else None, []).append(cls)
 
@@ -270,7 +271,7 @@ def render_features() -> str:
         "",
         "# Features",
         "",
-        f"{len(FEATURES)} features are registered. Each one runs as",
+        f"{len(features)} features are registered. Each one runs as",
         "`mosaic run --feature <name>` and constructs directly in a notebook, and the",
         "parameter tables below are the same JSON-Schema that",
         "`mosaic features describe <name> --json` prints.",
@@ -710,7 +711,7 @@ def render_help_cards() -> str:
 
 
 def render_index() -> str:
-    from mosaic.behavior.feature_library import FEATURES
+    from mosaic.behavior.feature_library.registry import builtin_features
     from mosaic.core.help_cards import load_help_cards
     from mosaic.core.label_converter import builtin_label_converters
     from mosaic.core.media.preprocess import MEDIA_STEPS
@@ -732,7 +733,7 @@ def render_index() -> str:
         "\n"
         "| Page | Holds |\n"
         "| --- | --- |\n"
-        f"| [Features](features.md) | {len(FEATURES)} registered features, "
+        f"| [Features](features.md) | {len(builtin_features())} registered features, "
         "grouped by category, with their parameters |\n"
         f"| [Ops](ops.md) | {len(OPS)} registered ops -- trackers, training, "
         "inference, frame extraction and media |\n"

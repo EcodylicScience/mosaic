@@ -49,6 +49,7 @@ __all__ = [
     "CountingEntryPoint",
     "FailingEntryPoint",
     "install_entry_points",
+    "installed_features",
     "installed_label_converters",
     "installed_track_schemas",
     "installed_track_converters",
@@ -204,6 +205,37 @@ def installed_label_converters(
     groups = install_entry_points(monkeypatch, *found)
     with _reloaded(monkeypatch, LABEL_CONVERTERS, LABEL_STATE):
         yield groups
+
+
+@contextmanager
+def installed_features(
+    monkeypatch: pytest.MonkeyPatch, *found: EntryPoint
+) -> Generator[list[str]]:
+    """Do what :func:`installed_track_converters` does, for features.
+
+    Both cached step catalogs are dropped on exit, so that no later test reads one
+    built with the features of this block.
+    """
+    # Imported here: the helpers are imported by every test, and the feature
+    # library is not.
+    from mosaic.behavior.feature_library.registry import (
+        FEATURES,
+        INSTALLED_STATE,
+        ensure_features_registered,
+    )
+    from mosaic.core.pipeline.graph.resolve import (
+        builtin_declaration_catalog,
+        builtin_editor_catalog,
+    )
+
+    ensure_features_registered()
+    groups = install_entry_points(monkeypatch, *found)
+    try:
+        with _reloaded(monkeypatch, FEATURES, INSTALLED_STATE):
+            yield groups
+    finally:
+        builtin_declaration_catalog.cache_clear()
+        builtin_editor_catalog.cache_clear()
 
 
 @contextmanager

@@ -135,6 +135,7 @@ from .model import (
 from .resolve import (
     ResolvedStep,
     StepBuildError,
+    unknown_feature_hint,
     StepSpec,
     build_step_feature,
     build_step_op_params,
@@ -693,6 +694,8 @@ def _check_step(step: Step, recipe: Recipe, walk: _Walk) -> list[Problem]:
         scope = current_scope()
         if declared is not None or not is_definition_slug(name):
             message = f"no registered {expected_kind} is named {name!r}"
+            if declared is None and expected_kind == "feature":
+                message += f". {unknown_feature_hint(name)}"
         elif scope is None or (scope.allowed and scope.base_dir is None):
             message = (
                 f"{name!r} names a feature definition, which only a dataset holds: "
@@ -2463,7 +2466,10 @@ def input_candidates(
         raise RecipeInvalid((Problem(step, "kind", message),))
     declared = walk.catalog.get(target.feature)
     if declared is None or declared.produces.kind != "feature":
-        message = f"no registered feature is named {target.feature!r}"
+        message = (
+            f"no registered feature is named {target.feature!r}. "
+            f"{unknown_feature_hint(target.feature)}"
+        )
         raise RecipeInvalid((Problem(step, "feature", message),))
 
     values = walk.values.get(step)

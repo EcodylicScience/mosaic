@@ -5,7 +5,8 @@ This module provides a collection of features for behavioral analysis.
 Features are automatically registered on import via the @register_feature decorator.
 
 All features are automatically loaded when the feature_library is imported,
-making them available in the global FEATURES registry.
+making them available in the global FEATURES registry. Features of installed
+packages join it through :func:`~.registry.ensure_features_registered`.
 
 Usage
 -----

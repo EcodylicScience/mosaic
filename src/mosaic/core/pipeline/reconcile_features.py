@@ -155,7 +155,9 @@ def _feature_class(slug: str) -> type | None:
 def _missing_feature(slug: str, recorded: DefinitionRef | None) -> str:
     """Why *slug* names no class: no such registered feature, or no such version."""
     if recorded is None:
-        return f"feature {slug!r} is not in the registry"
+        from mosaic.core.pipeline.graph.resolve import unknown_feature_hint
+
+        return f"feature {slug!r} is not in the registry. {unknown_feature_hint(slug)}"
     return (
         f"definition {recorded.name!r} version {recorded.digest[:12]} is not in "
         "this dataset's feature definitions"

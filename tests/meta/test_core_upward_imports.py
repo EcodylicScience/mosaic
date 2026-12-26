@@ -59,11 +59,12 @@ ALLOWED: Final[frozenset[Site]] = frozenset(
         # ``FEATURES`` and ``OPS`` fill only when the modules that populate them
         # are imported. These look up a step's class, list every built-in step
         # type, or fill the registries before a definition is checked.
-        (_RESOLVE, ("feature_class_for_slug",), _FEATURES),
+        (_RESOLVE, ("feature_class_for_slug",), _REGISTRY),
+        (_RESOLVE, ("unknown_feature_hint",), _REGISTRY),
         (_RESOLVE, ("op_class_for_kind",), "mosaic.tracking"),
-        (_RESOLVE, ("builtin_declaration_catalog",), _FEATURES),
+        (_RESOLVE, ("builtin_declaration_catalog",), _REGISTRY),
         (_RESOLVE, ("builtin_declaration_catalog",), "mosaic.tracking"),
-        (_RESOLVE, ("fill_builtin_registries",), _FEATURES),
+        (_RESOLVE, ("fill_builtin_registries",), _REGISTRY),
         (_RESOLVE, ("fill_builtin_registries",), "mosaic.tracking"),
         # A snapshot of the registries' keys includes the feature registry's,
         # which lives in the feature library.

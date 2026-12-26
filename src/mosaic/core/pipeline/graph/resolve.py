@@ -199,12 +199,33 @@ def feature_class_for_slug(slug: str) -> type | None:
         from mosaic.core.pipeline.definitions.scope import definition_class_for_slug
 
         return definition_class_for_slug(slug)
-    from mosaic.behavior.feature_library import FEATURES
+    from mosaic.behavior.feature_library.registry import (
+        FEATURES,
+        ensure_features_registered,
+    )
 
-    for cls in FEATURES.values():
+    ensure_features_registered()
+    for cls in list(FEATURES.values()):
         if getattr(cls, "name", None) == slug:
             return cls
     return None
+
+
+def unknown_feature_hint(slug: str) -> str:
+    """What a refusal of the unregistered feature *slug* adds.
+
+    The recorded refusal of an installed package's entry point of that name, else
+    the group in which a package declares a feature.
+    """
+    from mosaic.behavior.feature_library.registry import (
+        FEATURE_GROUP,
+        refused_features,
+    )
+
+    refusal = refused_features().get(slug)
+    if refusal is not None:
+        return refusal
+    return f"An installed package declares a feature in the group {FEATURE_GROUP!r}."
 
 
 def declared_fit(
@@ -458,7 +479,10 @@ def build_feature(
     """
     cls = feature_class_for_slug(slug)
     if cls is None:
-        raise StepBuildError("slug", slug, f"no registered feature is named {slug!r}")
+        message = (
+            f"no registered feature is named {slug!r}. {unknown_feature_hint(slug)}"
+        )
+        raise StepBuildError("slug", slug, message)
     feature = _construct(cls, slug, inputs_payload, params)
     _refuse_a_differing_load(cls, slug, feature, inputs_payload, params)
     return feature
@@ -838,33 +862,67 @@ def _op_declaration(kind: str, op_cls: type[Op[Params]]) -> Declaration:
 
 @lru_cache(maxsize=1)
 def builtin_declaration_catalog() -> DeclarationCatalog:
-    """Every built-in step type this installation knows, as declarations.
+    """Every step type registered in this process, as declarations.
 
-    Cached for the process, which is safe because both registries are filled by
-    import side effect and are fixed once the modules that populate them have
-    run. A feature's prerequisites are evaluated once as well. A package
-    installed or a variable set after the first call is seen by the next process.
+    Built-in and installed, and the features that a caller registered in Python;
+    feature definitions are joined by :func:`declaration_catalog`. Cached for the
+    process, and dropped when :func:`register_feature` registers another feature.
+    A feature's prerequisites are evaluated once. A package installed or a
+    variable set after the first call is seen by the next process.
 
     The result is JSON-serializable by construction, so an API can hand it
     straight to a browser and the canvas answers connection questions locally
     rather than asking per candidate wire.
     """
-    from mosaic.behavior.feature_library import FEATURES
+    from mosaic.behavior.feature_library.registry import (
+        FEATURES,
+        ensure_features_registered,
+        on_registration,
+    )
     from mosaic.core.pipeline.ops import OPS
     from mosaic.tracking import register_ops
 
+    ensure_features_registered()
+    on_registration(_clear_builtin_catalogs)
     # The generic registry holds no tracking kinds until their subpackages are
     # imported; this is idempotent and is what every other reader of OPS does.
     register_ops()
 
     tracks = replace(TRACKS_DECLARATION, requires=(), provides=tracks_provides())
     entries: dict[str, Declaration] = {TRACKS_INPUT: tracks}
-    for cls in FEATURES.values():
+    for cls in list(FEATURES.values()):
         declared = _feature_declaration(cls)
         entries[declared.produces.name] = declared
     for kind, op_cls in OPS.items():
         entries[kind] = _op_declaration(kind, op_cls)
     return DeclarationCatalog(entries=entries)
+
+
+def _clear_builtin_catalogs() -> None:
+    """Drop both cached catalogs, so the next read lists every registered feature."""
+    builtin_declaration_catalog.cache_clear()
+    builtin_editor_catalog.cache_clear()
+
+
+def catalog_problem(cls: type) -> str | None:
+    """Why the step catalogs cannot list the feature class *cls*, or ``None``.
+
+    Builds the declaration and the editor entry that the catalogs would, and
+    dumps the entry as an API serves it.
+    """
+    try:
+        entry = _entry_of_class(
+            str(getattr(cls, "name", cls.__name__)),
+            "feature",
+            _feature_declaration(cls),
+            cls,
+            version=str(getattr(cls, "version", "")),
+            definition=None,
+        )
+        _ = entry.model_dump_json()
+    except Exception as error:
+        return f"{type(error).__name__}: {error}"
+    return None
 
 
 def declaration_catalog() -> DeclarationCatalog:
@@ -1041,9 +1099,8 @@ def builtin_editor_catalog() -> EditorCatalog:
     The declarations of :func:`builtin_declaration_catalog`, each joined to its
     params JSON Schema, its version, a one-line summary, and the params fields
     that accept a step reference. Kinds a graph may not run are left out, and an
-    editor offers only steps that validate. Cached for the process for the same
-    reason the declaration catalog is: both registries are fixed once their
-    modules have been imported.
+    editor offers only steps that validate. Cached and dropped with the
+    declaration catalog.
     """
     from mosaic.version import installed_version
 
@@ -1907,25 +1964,24 @@ def toolkit_model_for_ref(ref: str, *, definition: str) -> type[DeclaredModel]:
 
 
 def fill_builtin_registries() -> None:
-    """Register every built-in feature, op, converter and track schema.
+    """Register every built-in and installed feature, op, converter and schema.
 
-    Importing the feature library registers the features, ``register_ops`` the
-    ops, and the two converter calls and the schema module the rest. A source
-    that imports a module of the feature library, as a definition may, then
-    finds every registry already full and adds nothing to it.
+    ``register_ops`` registers the ops, the converter and schema calls the rest,
+    and :func:`ensure_features_registered` the features. A source that imports a
+    module of the feature library, as a definition may, then finds every registry
+    already full and adds nothing to it.
     """
-    import importlib
-
+    from mosaic.behavior.feature_library.registry import ensure_features_registered
     from mosaic.core.label_converter import ensure_label_converters_registered
     from mosaic.core.schema import ensure_track_schemas_registered
     from mosaic.core.track_converter import ensure_track_converters_registered
     from mosaic.tracking import register_ops
 
-    _ = importlib.import_module("mosaic.behavior.feature_library")
     register_ops()
     _ = ensure_track_schemas_registered()
     ensure_label_converters_registered()
     ensure_track_converters_registered()
+    ensure_features_registered()
 
 
 type RegistryName = Literal[

@@ -142,10 +142,13 @@ def lane_for_step(name: str, params: Mapping[str, object] | None = None) -> str:
     Raises:
         KeyError: no feature or op of that name is registered.
     """
-    from .resolve import declaration_catalog
+    from .resolve import declaration_catalog, unknown_feature_hint
 
     declared = declaration_catalog().get(name)
     if declared is None:
-        message = f"no feature or op named {name!r} is registered"
+        message = (
+            f"no feature or op named {name!r} is registered. "
+            f"{unknown_feature_hint(name)}"
+        )
         raise KeyError(message)
     return lane_for(declared, params)
