@@ -48,6 +48,7 @@ __all__ = [
     "load_installed_instances",
     "loading_entry_point",
     "qualified_name",
+    "unnamed_registration",
 ]
 
 NAMESPACED_NAME: Final = re.compile(r"[a-z0-9]+(_[a-z0-9]+)*__[a-z0-9_]+")
@@ -185,6 +186,23 @@ def drop_carried_registrations(
         if origin is not None:
             each.remove()
     return [(each.origin, each.key) for each in taken]
+
+
+def unnamed_registration(
+    origin: InstalledOrigin, noun: str, spelled: str, group: str
+) -> str:
+    """The refusal of a key that no entry point of its group names.
+
+    Args:
+        origin: The entry point whose import registered the key.
+        noun: What the registry's group calls one key, such as ``"format"``.
+        spelled: The key as an entry point name would declare it.
+        group: The entry point group of the registry.
+    """
+    return (
+        f"{origin.describe()} registered the {noun} {spelled!r}, which no entry "
+        f"point of the group {group!r} names. It is not registered."
+    )
 
 
 def installed_entry_points(group: str) -> dict[str, tuple[EntryPoint, ...]]:
@@ -338,6 +356,10 @@ class ClassGroup[Key: Hashable, Base]:
         class_problem: Why the class cannot be registered under the name, as the end
             of a sentence about the class, or ``None``. The mapping holds the
             registrations that are settled when the class is decided.
+        removes_refused_class: Whether a refused name also loses the key that holds
+            the class its entry point names, when a caller's import of the module
+            registered it before the load. Set where a refused class must not be
+            usable.
     """
 
     group: str
@@ -350,6 +372,7 @@ class ClassGroup[Key: Hashable, Base]:
     key_of: Callable[[str], Key | None]
     name_problem: Callable[[str], str | None]
     class_problem: Callable[[str, type[Base], Mapping[Key, type[Base]]], str | None]
+    removes_refused_class: bool = False
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -602,8 +625,24 @@ class _ClassLoad[Key: Hashable, Base](_Load):
             self.provisional.discard(key)
 
     def _own_keys(self, name: str) -> frozenset[Key]:
-        """The key of *name* when an earlier module left it provisional."""
-        return frozenset(k for k in self.provisional if self.group.spell(k) == name)
+        """The keys of *name* that a refusal of *name* removes.
+
+        One that an earlier module left provisional and, with
+        ``removes_refused_class``, one that holds the class that an entry point of
+        *name* names.
+        """
+        return frozenset(
+            key
+            for key, registered in self.group.registry.items()
+            if self.group.spell(key) == name
+            and (
+                key in self.provisional
+                or (
+                    self.group.removes_refused_class
+                    and self._declared_class(name, registered)
+                )
+            )
+        )
 
     def _declared_class(self, name: str, registered: type[object]) -> bool:
         """Does the entry point named *name* name *registered*?"""
@@ -622,11 +661,7 @@ class _ClassLoad[Key: Hashable, Base](_Load):
             if spelled in self.undecided and self._declared_class(spelled, registered):
                 self.provisional.add(key)
                 continue
-            message = (
-                f"{origin.describe()} registered the {group.noun} {spelled!r}, which "
-                f"no entry point of the group {group.group!r} names. "
-                "It is not registered."
-            )
+            message = unnamed_registration(origin, group.noun, spelled, group.group)
             if spelled not in self.undecided:
                 message = self.state.refusals.get(spelled, message)
             self.refuse(spelled, message, frozenset({key}))
@@ -658,7 +693,16 @@ class _ClassLoad[Key: Hashable, Base](_Load):
                     found, f"cannot register {cls.__name__}: {error}"
                 )
         if problem is not None:
-            self.refuse(name, problem, added | self._own_keys(name))
+            # The entry point may name a re-export, which its module path does
+            # not match, so the class is looked for as well.
+            held = frozenset(
+                key
+                for key, registered in group.registry.items()
+                if group.removes_refused_class
+                and registered is cls
+                and group.spell(key) == name
+            )
+            self.refuse(name, problem, added | held | self._own_keys(name))
             return
         group.state.origins[name] = origin
         _ = group.state.refusals.pop(name, None)
@@ -703,6 +747,9 @@ def load_installed_classes[Key: Hashable, Base](group: ClassGroup[Key, Base]) ->
     and still passes that entry point's checks when its name comes up. Any other key
     is refused and removed, and so is every key that the import of a refused entry
     point added. A key whose name was refused earlier keeps that refusal's message.
+    With ``group.removes_refused_class``, a refused name also loses the key that
+    holds the class its entry point names, when a caller's import of the module
+    registered it before the load.
     An error that none of these checks foresaw refuses only the entry point it came
     from. The outcome depends on the entry points alone, not on which of a module's
     entry points loads first. An accepted class is registered explicitly, so a key

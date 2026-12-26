@@ -22,8 +22,11 @@ from mosaic.entry_points import (
     InstalledOrigin,
     InstalledState,
     builtin_classes,
+    carry_registration,
     load_installed_classes,
+    loading_entry_point,
     qualified_name,
+    unnamed_registration,
 )
 
 __all__ = [
@@ -79,6 +82,13 @@ def register_feature(cls: type[_F]) -> type[_F]:
     or a ``name`` that is held, because a feature's runs are stored under its
     ``name`` and a second class would write beside the first's.
 
+    A module that an entry point of another group imports, such as a converter's,
+    may register a feature. That feature follows the entry points of
+    ``mosaic.features``: it is registered when one of them names the class and the
+    class passes their checks, and refused otherwise. Before the group has
+    loaded, its load decides. After that, a key that is not registered stays out,
+    and :func:`refused_features` records why.
+
     Raises:
         ValueError: when another class holds the class's key or its ``name``,
             naming both.
@@ -103,9 +113,27 @@ def register_feature(cls: type[_F]) -> type[_F]:
             )
         if held_key != key:
             stale.append(held_key)
+    origin = loading_entry_point()
+    # The load of this group does not see what another group's import registers.
+    # A nested import during the load is one that the load does see.
+    unseen = (
+        origin is not None
+        and origin.group != FEATURE_GROUP
+        and not cls.__module__.startswith("mosaic.")
+        and not INSTALLED_STATE.loading
+        and key not in FEATURES
+        and not stale
+    )
+    if origin is not None and unseen and INSTALLED_STATE.loaded:
+        _ = INSTALLED_STATE.refusals.setdefault(
+            key, unnamed_registration(origin, "feature", key, FEATURE_GROUP)
+        )
+        return cls
     for held_key in stale:
         del FEATURES[held_key]
     FEATURES[key] = cls
+    if unseen:
+        carry_registration(FEATURES, key)
     for listener in _listeners:
         listener()
     return cls
@@ -219,6 +247,7 @@ def _load_installed_features() -> None:
             key_of=str,
             name_problem=_installed_name_problem,
             class_problem=_installed_class_problem,
+            removes_refused_class=True,
         )
     )
 

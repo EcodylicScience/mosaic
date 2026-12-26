@@ -214,8 +214,8 @@ def feature_class_for_slug(slug: str) -> type | None:
 def unknown_feature_hint(slug: str) -> str:
     """What a refusal of the unregistered feature *slug* adds.
 
-    The recorded refusal of an installed package's entry point of that name, else
-    the group in which a package declares a feature.
+    The group in which a package declares a feature, with the recorded refusal of
+    an installed package's entry point of that name when there is one.
     """
     from mosaic.behavior.feature_library.registry import (
         FEATURE_GROUP,
@@ -224,7 +224,7 @@ def unknown_feature_hint(slug: str) -> str:
 
     refusal = refused_features().get(slug)
     if refusal is not None:
-        return refusal
+        return f"The entry point group {FEATURE_GROUP!r} refused it: {refusal}"
     return f"An installed package declares a feature in the group {FEATURE_GROUP!r}."
 
 

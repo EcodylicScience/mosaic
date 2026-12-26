@@ -27,7 +27,7 @@ No run id, recipe hash, op version, feature version, entry name or golden line m
   A notebook cell run again still replaces its own class. A class whose `name` holds
   `__` is registered under its `name` in `FEATURES`, not under its class name.
 - The refusal of an unknown feature, in a command, a recipe, a plan and a reconcile,
-  names the group `mosaic.features`, or why the entry point of that name was refused.
+  names the group `mosaic.features`, and why the entry point of that name was refused.
 - The step catalogs list a feature that is registered after they were first built.
 
 ## Unreleased: a model without a run id is refused when there are several fits

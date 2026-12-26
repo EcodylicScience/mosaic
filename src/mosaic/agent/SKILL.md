@@ -1352,9 +1352,9 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   https://ecodylicscience.github.io/mosaic/guides/analysis/write-your-own-feature/.
 - A package installed in the environment can declare features in the entry point group
   `mosaic.features`. Their names are `<namespace>__<name>`, such as `acme__tail-beat`,
-  and every command and recipe takes them as it takes a built-in's. A name that no
-  process has installed is refused, and the refusal names the group and why the entry
-  point was refused. Restart a running MCP server after installing a package.
+  and every command and recipe takes them as it takes a built-in's. A process without
+  the package refuses the name. The refusal names the group, and why the entry point
+  was refused when it was. Restart a running MCP server after installing a package.
 - A feature that the CLI, a recipe or a queue worker must run, or a measure no step type
   computes, is a definition stored in the dataset: one Python file declaring the feature
   class, whose `name` is the definition's name, stored with `mosaic features define

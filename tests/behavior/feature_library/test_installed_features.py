@@ -8,6 +8,7 @@ registered, so a package that fails does not take the built-ins down with it.
 
 from __future__ import annotations
 
+import importlib
 import json
 import re
 import sys
@@ -320,6 +321,107 @@ def test_every_built_in_passes_the_check_of_an_installed_class(cls: type) -> Non
     assert feature_class_problem(cls) is None
 
 
+def test_a_refused_class_that_was_imported_before_the_load_is_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = HEADER + _class_source(attributes={"provides": "3"}, decorate=True)
+    module = plugin_module(tmp_path, monkeypatch, source)
+
+    with installed_features(monkeypatch, _entry_point(SLUG, module)):
+        _ = importlib.import_module(module)
+
+        assert re.search("provides must be", refused_features()[SLUG])
+        assert SLUG not in FEATURES
+        assert "speed-angvel" in _listed()
+
+
+# --- A class that another group's import registers ----------------------------
+
+_CONVERTER = """
+from mosaic.core.track_converter import TrackConverter, register_track_converter
+
+@register_track_converter
+class {class_name}(TrackConverter):
+    src_format = {src_format!r}
+    version = "1.0"
+    output_schema = "mosaic_v1"
+    carries_tracklets = True
+
+    def convert(self, path, params, hints):
+        raise NotImplementedError
+"""
+
+_SHARED_ENTRY_POINTS = f"""[mosaic.track_converters]
+x__mix = x_mix:MixConverter
+x__later = x_later:LaterConverter
+
+[{FEATURE_GROUP}]
+x__mix = x_mix:Mix
+x__good = x_mix:Good
+"""
+
+_SHARED_MODULES = {
+    # A converter beside a malformed feature, a sound one and one that no entry
+    # point names.
+    "x_mix": HEADER
+    + _CONVERTER.format(class_name="MixConverter", src_format="x__mix")
+    + _class_source("Mix", "x__mix", attributes={"provides": "3"}, decorate=True)
+    + _class_source("Good", "x__good", decorate=True)
+    + _class_source("Undeclared", "x__undeclared", decorate=True),
+    # A module that only the converter group imports.
+    "x_later": HEADER
+    + _CONVERTER.format(class_name="LaterConverter", src_format="x__later")
+    + _class_source("Later", "x__later", decorate=True),
+}
+
+_LOAD_IN_ORDER = """
+import json
+import sys
+
+from mosaic.behavior.feature_library.registry import FEATURES, refused_features
+from mosaic.core.pipeline.graph.resolve import builtin_editor_catalog
+from mosaic.core.track_converter import refused_track_converters
+
+steps = {"converters": refused_track_converters, "features": refused_features}
+for step in sys.argv[1:]:
+    steps[step]()
+    builtin_editor_catalog()
+listed = {entry.name for entry in builtin_editor_catalog().entries}
+print(json.dumps({
+    "converters": sorted(refused_track_converters()),
+    "refused": sorted(refused_features()),
+    "registered": sorted(name for name in FEATURES if name.startswith("x__")),
+    "listed": sorted(name for name in listed if name.startswith("x__")),
+    "built_in": "speed-angvel" in listed,
+}))
+"""
+
+
+@pytest.mark.parametrize(
+    "order",
+    [("converters", "features"), ("features", "converters")],
+    ids=["converters-first", "features-first"],
+)
+def test_a_class_that_a_converter_module_registers_follows_the_entry_points(
+    order: tuple[str, str], tmp_path: Path
+) -> None:
+    proc = run_with_distribution(
+        tmp_path,
+        _SHARED_ENTRY_POINTS,
+        _SHARED_MODULES,
+        [sys.executable, "-c", _LOAD_IN_ORDER, *order],
+    )
+
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout) == {
+        "converters": [],
+        "refused": ["x__later", "x__mix", "x__undeclared"],
+        "registered": ["x__good"],
+        "listed": ["x__good"],
+        "built_in": True,
+    }
+
+
 # --- Registration in Python ---------------------------------------------------
 
 
@@ -416,8 +518,10 @@ def test_an_unknown_feature_names_its_load_failure(
     found = _entry_point(SLUG, module, kind=FailingEntryPoint)
 
     with installed_features(monkeypatch, found):
-        with pytest.raises(StepBuildError, match="the module is broken"):
+        with pytest.raises(StepBuildError, match="the module is broken") as caught:
             _ = build_feature(SLUG, None, None)
+
+    assert FEATURE_GROUP in str(caught.value)
 
 
 # --- A fresh process ----------------------------------------------------------

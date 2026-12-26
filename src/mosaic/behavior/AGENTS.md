@@ -101,8 +101,10 @@ own environments.
   (`refused_features`) and never raised. Every lookup by name and both step catalogs
   call it, so a new reader of `FEATURES` calls it too. `builtin_features` is the set
   that the generated reference and the README counts read. A built-in slug holds no
-  `__` (`tests/meta/test_feature_slug_names.py`,
-  `tests/behavior/feature_library/test_installed_features.py`).
+  `__` (`tests/meta/test_feature_slug_names.py`). A feature that another group's
+  module decorates, as a converter's module may, follows the entry points of
+  `mosaic.features`, loaded or not
+  (`tests/behavior/feature_library/test_installed_features.py`).
 - **Two flavors.** A per-frame or per-sequence feature is a stateless transform. A
   global feature fits over a collection of sequences, then applies per sequence
   (`global-kmeans`, `xgboost`, `arhmm`, `kpms`, `vame`, `feral`, the identity models).
