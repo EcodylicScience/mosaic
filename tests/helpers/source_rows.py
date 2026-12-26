@@ -87,9 +87,9 @@ class _SourceConversion(Dataset):
         return reads
 
     @staticmethod
-    def every_call(monkeypatch: pytest.MonkeyPatch) -> None:
-        as_source = functools.partialmethod(Dataset._convert_all_tracks, store="source")
-        monkeypatch.setattr(Dataset, "convert_all_tracks", as_source)
+    def every_call(monkeypatch: pytest.MonkeyPatch, store: TrackStorage) -> None:
+        with_store = functools.partialmethod(Dataset._convert_all_tracks, store=store)
+        monkeypatch.setattr(Dataset, "convert_all_tracks", with_store)
 
 
 def count_media_reads(monkeypatch: pytest.MonkeyPatch) -> list[int]:
@@ -99,7 +99,14 @@ def count_media_reads(monkeypatch: pytest.MonkeyPatch) -> list[int]:
 
 def convert_every_call_as_source(monkeypatch: pytest.MonkeyPatch) -> None:
     """Make every ``convert_all_tracks``, an op's included, keep no table."""
-    _SourceConversion.every_call(monkeypatch)
+    convert_every_call_with(monkeypatch, "source")
+
+
+def convert_every_call_with(
+    monkeypatch: pytest.MonkeyPatch, store: TrackStorage
+) -> None:
+    """Make every ``convert_all_tracks``, an op's included, ask for *store*."""
+    _SourceConversion.every_call(monkeypatch, store)
 
 
 def convert_as_source(

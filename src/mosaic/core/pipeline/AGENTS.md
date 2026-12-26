@@ -944,6 +944,20 @@ are in `graph/AGENTS.md`.
   is not the row's table. The process that converts the table measures it and removes it.
   Its `StagedTrackTable` has `staged=None`, and `TableCommitter` moves and removes no
   file for it.
+- A conversion that makes an entry `source` over its own stored row removes that row's
+  file, and no other file. The worker notes the file before it converts
+  (`ReplacedTable`, from `ConversionFacts.replaceable`), only where the row names the
+  file at the path the conversion would write, so a copied dataset whose absolute cells
+  name the original's tables removes none. `TableCommitter` hands the note on after it
+  writes the rows, and `Dataset._remove_replaced_tables` removes all of them once: at
+  the end of a run that succeeds, or in attempt mode through `JobContext.after_commit`,
+  so an attempt that is one of several in a batch keeps them. It keeps every file while
+  the dataset has uncommitted rows (`refuse_uncommitted_rows`), and a file unless the
+  committed row says `source`, no row names it by device and inode, its bytes have the
+  replaced row's `output_digest`, and its inode, size and modification time are the
+  noted ones. A row with a blank `output_digest` keeps its file. One case stays open: a
+  writer between moving its tables into place and recording their rows leaves no rows
+  file and no row, so the removal can take a table that it then rows.
 - `index_tracks_variant` writes rows over tables already under `tracks/<run_id>/`
   through `write_tracks_rows`, without converting them. `index_labels_variant` does the
   same for `labels/<kind>/<run_id>/` through `write_labels_rows`, the batch writer of

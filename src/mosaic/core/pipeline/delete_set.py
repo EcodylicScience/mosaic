@@ -46,6 +46,7 @@ from typing import TYPE_CHECKING
 import pandas as pd
 
 from ..scope import Scope
+from ..stored_paths import lies_within
 from .fit_scope import read_run_fit_scope
 from .index import feature_index, feature_index_path
 from .index_csv import index_records
@@ -317,7 +318,7 @@ def _assert_inside_roots(ds: Dataset, candidates: Sequence[DeleteCandidate]) -> 
         if not candidate.abs_path:
             continue
         resolved = ds.resolve_path(candidate.abs_path).resolve()
-        if not any(root == resolved or root in resolved.parents for root in allowed):
+        if not lies_within(resolved, allowed):
             message = (
                 f"refusing to delete {resolved}: it is outside this dataset's "
                 f"features and tracks roots, so the delete set was computed "

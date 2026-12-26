@@ -235,6 +235,7 @@ class ConvertTracksOp(Op[ConvertTracksParams]):
             on_resources=ctx.resources,
             execution_id=ctx.execution_id,
             on_entry_rowed=ctx.entry_rowed,
+            after_commit=ctx.after_commit,
             on_expected=lambda entries, corrections: ctx.state_entries(
                 entries,
                 [

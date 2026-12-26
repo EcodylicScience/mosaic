@@ -876,6 +876,7 @@ def test_a_conversion_names_the_command_that_drops_an_abandoned_source_row(
     err = capsys.readouterr().err
     # A row that keeps no table has no file to delete.
     assert "delete_files" not in err
+    assert "cannot be read without that file" in err
     assert run_drop_commands(err) == 1
     assert [row["sequence"] for row in _rows(ds)] == ["t1"]
 

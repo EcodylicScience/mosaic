@@ -101,6 +101,7 @@ from .schema import (
     schema_space,
 )
 from .stored_paths import (
+    lies_within,
     link_tree,
     manifest_file_path,
     normalize_path_map,
@@ -216,6 +217,7 @@ from .pipeline.entry_conversion import (
 )
 from .pipeline.placement import FrameBound
 from .pipeline.appearance import recorded_appearance_path
+from .pipeline.linked_rows import LINK_ID_COLUMN
 from .pipeline.scan_claim import ScanClaim, Unclaimed
 from .scan_findings import (
     MISSED_SAMPLE,
@@ -227,11 +229,11 @@ from .scan_findings import (
     missing_path_finding,
 )
 from .pipeline.artifact_kinds import ArtifactKind, LinkedKind
-from .pipeline.index_stamp import IndexStamp
+from .pipeline.index_stamp import IndexStamp, file_stamp
 from .pipeline.refusal import Refusal
 from .pipeline.entry_cameras import entry_key_owners, shared_key_error
 from .pipeline.atomic_temps import sweep_atomic_temps
-from .pipeline.file_digest import md5_digest
+from .pipeline.file_digest import file_digest, md5_digest
 from .pipeline.entry_pool import (
     EntryFailure,
     EntryPool,
@@ -243,6 +245,7 @@ from .pipeline.entry_pool import (
 from .pipeline.parallelism import ParallelSettings, default_max_workers
 from .pipeline.process_pool import caller_guarded_process_pool
 from .pipeline.staged_tables import (
+    ReplacedTable,
     StagedTrackTable,
     TableCommitter,
     sweep_staged,
@@ -291,6 +294,7 @@ from .pipeline.index_commit import (
     read_index_frame,
     write_index_file,
 )
+from .pipeline.generations import IndexGenerationStale
 from .pipeline.index_csv import index_records
 from .pipeline.dataset_lock import shared_dataset_lock
 from .pipeline.index_lock import (
@@ -404,6 +408,7 @@ from .pipeline.tracks_index import (
     unknown_camera_message,
     unpinned_read,
     conversion_is_done,
+    read_committed_tracks_index,
     storage_to_write,
     changed_source_rows,
 )
@@ -464,6 +469,7 @@ from mosaic.user_paths import user_path
 if TYPE_CHECKING:
     from numpy.typing import NDArray
 
+    from .pipeline.feature_run_removal import AfterCommit
     from .pipeline.inventory import ArtifactRef
     from .pipeline.job import CancelToken
     from .pipeline.progress import ProgressCallback
@@ -2710,6 +2716,10 @@ class ConversionFacts:
             The entry is not current under those variants.
         store: The storage that the run asks for its tables, ``None`` to keep
             what the row of each entry says.
+        replaceable: For each entry of *recorded*, the variants whose own row
+            names a stored table and records the digest of its bytes, with the
+            row's path cell and that digest. A conversion that keeps no table
+            removes that file. A linked row is not among them.
         listed_extents: As *extents*, for the entries that only a listed file
             names and that are measured. It bounds a conversion that keeps no
             table and no other (:meth:`for_storage`).
@@ -2725,6 +2735,9 @@ class ConversionFacts:
     drifted: Mapping[tuple[str, str], frozenset[str]]
     changed: Mapping[tuple[str, str], frozenset[str]]
     store: TrackStorage | None = None
+    replaceable: Mapping[tuple[str, str], Mapping[str, tuple[str, str]]] = (
+        dataclasses.field(default_factory=dict)
+    )
     listed_extents: Mapping[tuple[str, str], _MediaExtent] = dataclasses.field(
         default_factory=dict
     )
@@ -2801,6 +2814,11 @@ class ConversionFacts:
             },
             changed={
                 entry: self.changed[entry] for entry in entries if entry in self.changed
+            },
+            replaceable={
+                entry: self.replaceable[entry]
+                for entry in entries
+                if entry in self.replaceable
             },
             listed_extents={
                 entry: self.listed_extents[entry]
@@ -2935,6 +2953,22 @@ def _unnamed_files(raw_rows: pd.DataFrame) -> set[str]:
         for _, row in raw_rows.iterrows()
         if not raw_row_cells(row)[1]
     }
+
+
+_REPLACED_TABLES_STAY: Final = (
+    "No later conversion removes them, unless their entries are converted with "
+    'store: "table" and then with store: "source" and overwrite.'
+)
+"""What a line about replaced tables that stay says of removing them."""
+
+
+def _file_identity(path: Path) -> tuple[int, int] | None:
+    """The device and inode of the file at *path*, ``None`` when there is none."""
+    try:
+        status = path.stat()
+    except FileNotFoundError:
+        return None
+    return status.st_dev, status.st_ino
 
 
 class _ListedSequence(NamedTuple):
@@ -6468,6 +6502,58 @@ class Dataset:
             return located, storage
         return None, storage
 
+    def _replaced_table(
+        self,
+        storage: TrackStorage,
+        facts: ConversionFacts | None,
+        variant: str,
+        entry: Entry,
+        out_path: Path,
+        notes: list[str],
+    ) -> ReplacedTable | None:
+        """The stored file that a row of *storage* for *entry* will replace.
+
+        Called before the entry is converted, so that a table published while it
+        converts is another file than the one noted. The file of the replaced
+        row is noted only when it is, by device and inode, the file at
+        *out_path*, where the conversion would write. A row of a copied dataset
+        can name the original's file by an absolute path, and that file is not
+        this dataset's to remove.
+
+        Returns:
+            The note, or ``None`` when a table is stored, no own row of a stored
+            table records the digest of its bytes, there is no file, the row
+            names another file, or a file cannot be examined. The last two add a
+            line to *notes* that says why the file stays.
+        """
+        if storage != "source" or facts is None:
+            return None
+        recorded = facts.replaceable.get(entry, {}).get(variant)
+        if recorded is None:
+            return None
+        cell, output_digest = recorded
+        try:
+            path = self.resolve_path(cell)
+            identity = _file_identity(path)
+            if identity is None:
+                return None
+            if identity != _file_identity(out_path):
+                notes.append(
+                    f"[WARN] kept the stored table {path}: the row names it, and "
+                    f"the conversion would write {out_path}, which is another file"
+                )
+                return None
+            stamp = file_stamp(out_path)
+        except OSError as error:
+            notes.append(
+                f"[WARN] kept the stored table of {entry_token(*entry)!r}, which "
+                f"cannot be examined: {error}"
+            )
+            return None
+        if stamp is None:
+            return None
+        return ReplacedTable(out_path, variant, entry, stamp, output_digest)
+
     def _converted_output(
         self,
         storage: TrackStorage,
@@ -6640,7 +6726,8 @@ class Dataset:
 
         Reported rather than repaired: deleting tables this call did not write is
         exactly the rename M1's migration rule forbids. The command of each
-        variant names its abandoned entries alone.
+        variant names its abandoned entries alone, and deletes no file: an entry
+        whose raw file was removed is among them, and its table may be wanted.
         """
         claimed = covered | {
             (group, sequence)
@@ -6689,11 +6776,25 @@ class Dataset:
                     self.manifest_path,
                     variant,
                     repr(sorted((row["group"], row["sequence"]) for row in rows)),
-                    delete_files=any(row["storage"] != "source" for row in rows),
                 )
             )
             for variant, rows in sorted(abandoned.items())
         )
+        stored = any(
+            not is_source_row(row) for rows in abandoned.values() for row in rows
+        )
+        removed = (
+            "An entry whose raw file was removed is listed as well: leave it out "
+            "of the command to keep "
+        )
+        if stored:
+            removed += "it, because its table cannot be made again without that file."
+            tables = (
+                "\n  The tables stay on disk, and delete_files=True removes them too."
+            )
+        else:
+            removed += "its row, which cannot be read without that file."
+            tables = ""
         print(
             f"[convert_all_tracks] {len(gone)} entr"
             f"{'y' if len(gone) == 1 else 'ies'} in tracks/index.csv "
@@ -6701,8 +6802,8 @@ class Dataset:
             f"source: {listing}{more}.\n"
             "  Their rows stay, and they stay entries of the dataset, until you "
             "drop them. A converter that changed how it spells an entry leaves "
-            "its old spelling so. To drop the rows and any tables of them, run "
-            f"in Python:{commands}",
+            f"its old spelling so. {removed} To drop the rows, run in "
+            f"Python:{commands}{tables}",
             file=sys.stderr,
         )
 
@@ -6734,9 +6835,11 @@ class Dataset:
                 narrows to the ``(group, sequence)`` pairs it names, since a
                 tracks row is keyed without a camera.
             delete_files: Also unlink each row's parquet and its appearance
-                table, after the rows are dropped. A row of storage ``source``
-                has none. Off by default -- an orphaned table is recoverable, a
-                deleted one is not.
+                table, after the rows are dropped. A file that a remaining row
+                of the index names stays, and so does one outside the tracks
+                root. A row of storage ``source`` has none.
+                Off by default -- an orphaned table is recoverable, a deleted
+                one is not.
             run_id: Drop only this variant's rows for those entries. ``None``,
                 the default, drops every variant -- which is what a rename
                 cleanup wants, and what this did when an entry could only have
@@ -6833,19 +6936,141 @@ class Dataset:
         return write_index_file(path, drop, dataset_dir=self.base_dir)
 
     def _unlink_tracks_tables(self, rows: Iterable[Mapping[str, str]]) -> None:
-        """Unlink each tracks row's table and appearance table if present.
+        """Unlink the table and appearance table of each of *rows*, dropped rows.
 
-        A ``source`` row has neither, so nothing is unlinked for it. A file where
-        its table would be belongs to a conversion whose rows are not committed
-        yet.
+        A file that a remaining row of the index names stays. It is compared by
+        device and inode, because two spellings of a path are one file on a file
+        system that ignores letter case. A file also stays when it resolves to a
+        place outside this dataset's tracks root, which holds the appearance
+        tables too: a row of a copied dataset can name the original's file by an
+        absolute path. A line on standard error says how many stay for that. The
+        index is read only when there is a file to delete.
+        """
+        doomed = {
+            path: identity
+            for path in self._tracks_row_files(rows)
+            if (identity := _file_identity(path)) is not None
+        }
+        if not doomed:
+            return
+        remaining = index_records(read_tracks_index(self))
+        held = {_file_identity(path) for path in self._tracks_row_files(remaining)}
+        root = self.get_root("tracks").resolve()
+        outside = 0
+        for path, identity in doomed.items():
+            if identity in held:
+                continue
+            if lies_within(path.resolve(), (root,)):
+                path.unlink(missing_ok=True)
+            else:
+                outside += 1
+        if outside:
+            print(
+                f"[WARN] kept {outside} file(s) of the dropped rows: they lie "
+                f"outside {root}, the tracks root of this dataset, so they may "
+                "belong to another one",
+                file=sys.stderr,
+            )
+
+    def _on_replaced_tables(
+        self, replaced: list[ReplacedTable], after_commit: AfterCommit | None
+    ) -> Callable[[Sequence[ReplacedTable]], None]:
+        """What a committer does with the stored tables that its rows replaced.
+
+        They are collected in *replaced*, for one removal at the end. Outside
+        attempt mode the run that succeeds removes them itself, and a run that
+        ends early leaves them. In attempt mode the rows are not committed yet:
+        the removal of all that *replaced* then holds is handed to *after_commit*
+        as one step, and without it the files stay.
+        """
+
+        def on_replaced(found: Sequence[ReplacedTable]) -> None:
+            if not replaced and after_commit is not None and attempt_mode_active():
+                remove = functools.partial(self._remove_replaced_tables, replaced)
+                after_commit("replaced tracks tables", remove)
+            replaced.extend(found)
+
+        return on_replaced
+
+    def _remove_replaced_tables(self, replaced: Sequence[ReplacedTable]) -> None:
+        """Remove the files of *replaced* that nothing says are still wanted.
+
+        Every file stays while the dataset has uncommitted rows
+        (:func:`~mosaic.core.pipeline.commit.refuse_uncommitted_rows`), because a
+        commit of them can row a table at the path of one. Otherwise a file is
+        removed only when all of this holds: the committed row of its entry says
+        ``source``; no row of the index names it, compared by device and inode as
+        :meth:`_unlink_tracks_tables` does; the digest of its bytes is the one
+        that the replaced row recorded, so it is not a table that another writer
+        published before the conversion started; and it is still the file that
+        was noted, by inode, size and modification time. Anything that cannot be
+        examined or read keeps the file, and a line on standard error says so.
+        """
+        from .pipeline.commit import UncommittedRows, refuse_uncommitted_rows
+
+        kept = f"[WARN] kept {len(replaced)} replaced tracks table(s)"
+        try:
+            refuse_uncommitted_rows(self.base_dir)
+        except UncommittedRows as pending:
+            batches = ", ".join((*pending.batches, *pending.finished_batches))
+            print(
+                f"{kept}, since these batches hold rows that are not committed: "
+                f"{batches}. The files do no harm. {_REPLACED_TABLES_STAY}",
+                file=sys.stderr,
+            )
+            return
+        except Exception as error:
+            print(
+                f"{kept}, since the uncommitted rows cannot be listed: {error}",
+                file=sys.stderr,
+            )
+            return
+        try:
+            rows = index_records(read_committed_tracks_index(self))
+            held = {_file_identity(path) for path in self._tracks_row_files(rows)}
+            converted_on_read = {
+                (row["run_id"], row["group"], row["sequence"])
+                for row in rows
+                if is_source_row(row)
+            }
+        except (OSError, ValueError, IndexGenerationStale) as error:
+            print(
+                f"{kept}, since the tracks index cannot be examined: {error}",
+                file=sys.stderr,
+            )
+            return
+        for table in replaced:
+            if (table.variant, *table.entry) not in converted_on_read:
+                continue
+            try:
+                identity = _file_identity(table.path)
+                if identity is None or identity in held:
+                    continue
+                if file_digest(table.path) != table.output_digest:
+                    continue
+                # Asked last, so that a file published while the digest was read
+                # is not removed for the bytes of the one before it.
+                if file_stamp(table.path) == table.stamp:
+                    table.path.unlink(missing_ok=True)
+            except OSError as error:
+                print(
+                    f"[WARN] kept the replaced tracks table {table.path}: {error}",
+                    file=sys.stderr,
+                )
+
+    def _tracks_row_files(self, rows: Iterable[Mapping[str, str]]) -> Iterator[Path]:
+        """Yield the table and the appearance table that each tracks row names.
+
+        A ``source`` row names neither. A file where its table would be belongs to
+        a conversion whose rows are not committed yet.
         """
         for row in rows:
             if is_source_row(row):
                 continue
-            self.resolve_path(row["abs_path"]).unlink(missing_ok=True)
+            yield self.resolve_path(row["abs_path"])
             appearance = recorded_appearance_path(self, row)
             if appearance is not None:
-                appearance.unlink(missing_ok=True)
+                yield appearance
 
     def reindex_features(
         self,
@@ -13814,6 +14039,14 @@ class Dataset:
                         outcome.current.append((out_group_canon, canon_seq))
                         continue
 
+                    replaced = self._replaced_table(
+                        storage,
+                        facts,
+                        variant,
+                        (out_group_canon, canon_seq),
+                        out_path,
+                        outcome.notes,
+                    )
                     # The media the table is timed and bounded against, read before
                     # the rate or a bound.
                     judged = None if facts is None else facts.for_storage(storage)
@@ -13866,6 +14099,7 @@ class Dataset:
                     outcome.tables.append(
                         StagedTrackTable(
                             staged=output.staged,
+                            replaced=replaced,
                             row=TracksRowDraft(
                                 run_id=variant,
                                 group=out_group_canon,
@@ -13930,6 +14164,14 @@ class Dataset:
             outcome.path = done.path
             return
 
+        replaced = self._replaced_table(
+            storage,
+            facts,
+            variant,
+            (group_value, seq_value),
+            out_path,
+            outcome.notes,
+        )
         # The media the table is timed and bounded against, read before the rate
         # or a bound.
         judged = None if facts is None else facts.for_storage(storage)
@@ -13979,6 +14221,7 @@ class Dataset:
         outcome.tables.append(
             StagedTrackTable(
                 staged=output.staged,
+                replaced=replaced,
                 row=TracksRowDraft(
                     run_id=variant,
                     group=group_value,
@@ -14133,6 +14376,7 @@ class Dataset:
         on_entry_rowed: Callable[[str], None] | None = None,
         on_expected: Callable[[Sequence[Entry], Mapping[str, Sequence[Entry]]], None]
         | None = None,
+        after_commit: AfterCommit | None = None,
     ) -> ConversionOutcome:
         """
         Convert all raw track files (from tracks_raw/index.csv) to standard T-Rex-like parquet files.
@@ -14212,6 +14456,12 @@ class Dataset:
                 fails names none, and fails under its path. *corrections* maps the
                 variant of each promoted correction to the sorted entries that
                 correction covers.
+            after_commit: Registers a step to run once the attempt's own commit
+                ends ``finished``
+                (:meth:`~mosaic.core.pipeline.job.JobContext.after_commit`). In
+                attempt mode a conversion that keeps no table over a stored one
+                removes the old file in such a step, and without it the file
+                stays.
         """
         return self._convert_all_tracks(
             params=params,
@@ -14228,6 +14478,7 @@ class Dataset:
             execution_id=execution_id,
             on_entry_rowed=on_entry_rowed,
             on_expected=on_expected,
+            after_commit=after_commit,
             store=None,
         )
 
@@ -14251,6 +14502,7 @@ class Dataset:
         on_entry_rowed: Callable[[str], None] | None = None,
         on_expected: Callable[[Sequence[Entry], Mapping[str, Sequence[Entry]]], None]
         | None = None,
+        after_commit: AfterCommit | None = None,
     ) -> ConversionOutcome:
         """:meth:`convert_all_tracks`, keeping its tables in the storage *store*.
 
@@ -14397,6 +14649,7 @@ class Dataset:
 
         settings = parallel or ParallelSettings()
         works: dict[int, _TrackWork] = {}
+        replaced: list[ReplacedTable] = []
         committer = TableCommitter(
             self,
             overwrite=overwrite,
@@ -14404,6 +14657,7 @@ class Dataset:
             on_expected=None
             if on_expected is None
             else lambda entries: on_expected(entries, corrections),
+            on_replaced=self._on_replaced_tables(replaced, after_commit),
         )
         # The rows that convert get the digests they lack, and every entry's
         # composition is composed from the rows with them. Currency is judged and
@@ -14431,8 +14685,8 @@ class Dataset:
             compositions,
             bounded_entries={entry for entry in named if entry[1]},
             bounded_listed=any(not sequence for _, sequence in named),
+            store=store,
         )
-        facts = dataclasses.replace(facts, store=store)
         # Before the pool starts, so that a refusal leaves no row and no table,
         # and so that a manifest that older code refuses is in place before the
         # first row that older code would misread.
@@ -14567,9 +14821,19 @@ class Dataset:
                         report_lost(lost)
             for lost in committer.flush():
                 report_lost(lost)
+            if replaced and not attempt_mode_active():
+                print(
+                    f"[WARN] kept {len(replaced)} replaced tracks table(s), since "
+                    f"the conversion ended early. {_REPLACED_TABLES_STAY}",
+                    file=sys.stderr,
+                )
             raise
         finally:
             pool.close()
+
+        # Once, after the last flush. A run that ended early removes nothing.
+        if replaced and not attempt_mode_active():
+            self._remove_replaced_tables(replaced)
 
         if scope is None:
             self._warn_superseded_entries(
@@ -14800,6 +15064,7 @@ class Dataset:
         compositions: Mapping[tuple[str, str], str] | None = None,
         bounded_entries: Iterable[tuple[str, str]] = (),
         bounded_listed: bool = True,
+        store: TrackStorage | None = None,
     ) -> ConversionFacts:
         """Read, once, what the tracks index and the raw sources say of *variant_ids*.
 
@@ -14826,6 +15091,10 @@ class Dataset:
         entries. The media composition of each entry read is read here too, once,
         so that a table records the media it was timed and bounded against
         whatever a re-probe changes while the run converts.
+
+        *store* is the storage that the run asks for. Only a run that asks for
+        ``source`` can replace a stored table with a row that keeps none, so the
+        files that it could replace are read for that run alone.
         """
         index = tracks_rows(self)
         recorded: dict[tuple[str, str], dict[str, str]] = {}
@@ -14841,6 +15110,7 @@ class Dataset:
             "source_abs_path",
             "source_md5",
             "source_companions",
+            "output_digest",
         )
         records = index_records(held)
         latest: dict[tuple[str, str, str], dict[str, str]] = {}
@@ -14854,6 +15124,15 @@ class Dataset:
                 record["consumed_composition"]
             )
             tables.setdefault(entry, {})[run_id] = table if table.is_file() else None
+        replaceable: dict[tuple[str, str], dict[str, tuple[str, str]]] = {}
+        for record in latest.values() if store == "source" else ():
+            own = not record[LINK_ID_COLUMN]
+            if own and not is_source_row(record) and record["output_digest"]:
+                entry = (record["group"], record["sequence"])
+                replaceable.setdefault(entry, {})[record["run_id"]] = (
+                    record["abs_path"],
+                    record["output_digest"],
+                )
         entries = sorted(recorded)
         if compositions is None:
             cells = consumed_compositions_for(
@@ -14889,6 +15168,8 @@ class Dataset:
             },
             drifted={entry: frozenset(found) for entry, found in drifted.items()},
             changed={entry: frozenset(found) for entry, found in changed.items()},
+            replaceable=replaceable,
+            store=store,
         )
 
     def _media_extents(

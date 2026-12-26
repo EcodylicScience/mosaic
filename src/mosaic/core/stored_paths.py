@@ -47,6 +47,15 @@ class PathMapError(Exception):
     """
 
 
+def lies_within(resolved: Path, roots: Iterable[Path]) -> bool:
+    """Whether *resolved* is one of *roots* or lies under one.
+
+    Both sides are resolved by the caller, so a root reached through a symlink
+    and a file under it compare by the place they are.
+    """
+    return any(root == resolved or root in resolved.parents for root in roots)
+
+
 def normalize_path_map(path_map: Mapping[str, str]) -> list[tuple[Path, Path]]:
     """Turn ``{source_prefix: destination_prefix}`` into pairs, longest source first.
 

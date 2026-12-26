@@ -18,7 +18,10 @@ both are what a run with one worker gives:
 
 A conversion that keeps no table stages none. Its draft carries what was measured
 (:attr:`~mosaic.core.pipeline.tracks_index.TracksRowDraft.measured`), and the
-committer writes its row in the same batches and moves no file for it.
+committer writes its row in the same batches and moves no file for it. Where
+such a row replaces a row of a stored table, the worker notes the old file before
+it converts (:class:`ReplacedTable`), and the committer hands the note on after
+the rows are written.
 """
 
 from __future__ import annotations
@@ -38,6 +41,7 @@ from mosaic.core.helpers import make_entry_key, text_cell
 
 from .entry_pool import EntryFailure
 from .file_digest import file_digest
+from .index_stamp import FileStamp
 from .pacing import Pacer
 from .parquet_reader import ParquetUnreadable, values_digest
 from .process_liveness import attempt_is_over
@@ -54,6 +58,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "STAGED_SUFFIX",
+    "ReplacedTable",
     "StagedTableLost",
     "StagedTrackTable",
     "TableCommitter",
@@ -83,6 +88,31 @@ class StagedTableLost(RuntimeError):
 
 
 @dataclass(frozen=True, slots=True)
+class ReplacedTable:
+    """The file of a stored table that a row without a stored table replaces.
+
+    Noted before the entry is converted, so that a file that was published
+    since can be told apart.
+
+    Attributes:
+        path: Where the conversion would write the table, which is the file that the
+            replaced row names.
+        variant: The tracks variant of the row.
+        entry: The entry of the row.
+        stamp: The file's :func:`~mosaic.core.pipeline.index_stamp.file_stamp` as it
+            was noted.
+        output_digest: The digest of the file's bytes that the replaced row
+            records.
+    """
+
+    path: Path
+    variant: str
+    entry: Entry
+    stamp: FileStamp
+    output_digest: str
+
+
+@dataclass(frozen=True, slots=True)
 class StagedTrackTable:
     """A table written under its staging name, and the row that describes it.
 
@@ -91,6 +121,8 @@ class StagedTrackTable:
     Attributes:
         staged: Where the table is, or ``None`` for a table that is not kept.
         row: The index row. Its ``out_path`` is where the table belongs.
+        replaced: The stored table whose row this row, of a table that is not
+            kept, replaces.
 
     Raises:
         ValueError: If a table is staged and its row is measured, or neither.
@@ -98,6 +130,7 @@ class StagedTrackTable:
 
     staged: Path | None
     row: TracksRowDraft
+    replaced: ReplacedTable | None = None
 
     def __post_init__(self) -> None:
         if (self.staged is None) != (self.row.measured is not None):
@@ -208,7 +241,8 @@ class TableCommitter:
     """Publish staged tables and write their rows, in the order they are given.
 
     A table that is not kept (:attr:`StagedTrackTable.staged` is ``None``) is
-    rowed like the others, and no file is moved or removed for it.
+    rowed like the others, and no file is moved or removed for it. The committer
+    removes no file that such a row replaces: it hands the notes to *on_replaced*.
 
     Tables are added and published in batches. A flush moves the batch's tables into
     place and then writes all their rows in one read-modify-write of the index, so
@@ -251,6 +285,10 @@ class TableCommitter:
         on_expected: Called once, with the sorted entries :meth:`expect` is given,
             before the first table is added. An attempt states them as the entries
             its batch owes.
+        on_replaced: Called after the rows of a batch are written, with the
+            stored tables that rows of the batch replaced without a table. In
+            attempt mode the rows are recorded then, and not yet committed.
+            Without it those files stay.
     """
 
     def __init__(
@@ -263,7 +301,11 @@ class TableCommitter:
         clock: Callable[[], float] | None = None,
         on_entry_rowed: Callable[[str], None] | None = None,
         on_expected: Callable[[Sequence[Entry]], None] | None = None,
+        on_replaced: Callable[[Sequence[ReplacedTable]], None] | None = None,
     ) -> None:
+        self._on_replaced: Callable[[Sequence[ReplacedTable]], None] | None = (
+            on_replaced
+        )
         self._ds: Dataset = ds
         self._on_entry_rowed: Callable[[str], None] | None = on_entry_rowed
         self._on_expected: Callable[[Sequence[Entry]], None] | None = on_expected
@@ -376,6 +418,9 @@ class TableCommitter:
         for draft in left_out:
             if draft.out_path in moved:
                 draft.out_path.unlink(missing_ok=True)
+        replaced = [table.replaced for table in kept if table.replaced is not None]
+        if replaced and self._on_replaced is not None:
+            self._on_replaced(replaced)
         return [*lost, *(self._raw_row_removed(draft) for draft in left_out)]
 
     @staticmethod

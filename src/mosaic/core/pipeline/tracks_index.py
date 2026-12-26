@@ -233,6 +233,7 @@ __all__ = [
     "read_pair_frames",
     "located_row_table",
     "located_tracks_table",
+    "read_committed_tracks_index",
     "read_tracks_index",
     "resolve_raw_files",
     "row_in_scope",
@@ -1679,6 +1680,17 @@ def read_tracks_index(ds: Dataset) -> pd.DataFrame:
     return _tracks_frame_of_text(
         read_index_frame(path) if overlaid is None else overlaid
     )
+
+
+def read_committed_tracks_index(ds: Dataset) -> pd.DataFrame:
+    """The rows that ``tracks/index.csv`` holds as committed.
+
+    As :func:`read_tracks_index`, without the uncommitted changes of a process in
+    attempt mode. The read waits for the file of the latest commit
+    (:func:`~mosaic.core.pipeline.index_commit.read_committed_index`). It is for a
+    step that acts on files once the rows say so.
+    """
+    return _tracks_frame_of_text(read_committed_index(tracks_index_path(ds)))
 
 
 def _tracks_frame_of_text(base: pd.DataFrame) -> pd.DataFrame:

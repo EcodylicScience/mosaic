@@ -577,7 +577,7 @@ def test_drop_entries_without_a_variant_takes_every_row(tmp_path: Path) -> None:
 
 
 def test_an_entry_left_behind_by_a_conversion_is_reported(
-    tmp_path: Path, capsys
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """The CalMS21 0.2 rename is what this exists for."""
     from mosaic.core.pipeline.tracks_index import write_tracks_row
@@ -623,8 +623,18 @@ def test_an_entry_left_behind_by_a_conversion_is_reported(
     # Both resolve until the user acts -- which is the problem being reported.
     assert len(read_tracks_index(ds)) == 4
 
+    # The commands delete no file. The message says how to, and what it costs.
+    assert "removes them too" in err
+    assert "cannot be made again" in err
+    tables = sorted(ds.get_root("tracks").rglob("*.parquet"))
     assert run_drop_commands(err) == 2
 
+    assert sorted(ds.get_root("tracks").rglob("*.parquet")) == tables
+    assert not any(
+        "delete_files" in line
+        for line in err.splitlines()
+        if line.lstrip().startswith("from ")
+    )
     left = read_tracks_index(ds)
     assert sorted(zip(left["sequence"], left["producer"], strict=True)) == [
         ("new_name", "convert-trex_npz"),
@@ -682,6 +692,51 @@ def test_drop_entries_deletes_the_rows_appearance_table(tmp_path: Path) -> None:
     assert ds.drop_entries(scope=Scope(entries=[("", "seq_a")]), delete_files=True) == 1
     assert not table.exists()
     assert not appearance.exists()
+
+
+@pytest.mark.parametrize("linked", [False, True], ids=["one path", "hard link"])
+def test_drop_entries_keeps_the_files_that_another_row_names(
+    tmp_path: Path, linked: bool
+) -> None:
+    """Two spellings of a path are one file where letter case is ignored."""
+    from mosaic.core.pipeline.tracks_index import write_tracks_row
+
+    ds = _dataset(tmp_path)
+    table = _track_parquet(ds, "seq_a")
+    appearance = _track_parquet(ds, "seq_a_appearance")
+    other_table, other_appearance = table, appearance
+    if linked:
+        other_table = table.with_name("seq_b.parquet")
+        other_appearance = table.with_name("seq_b_appearance.parquet")
+        other_table.hardlink_to(table)
+        other_appearance.hardlink_to(appearance)
+    for sequence, out_path, out_appearance in (
+        ("seq_a", table, appearance),
+        ("seq_b", other_table, other_appearance),
+    ):
+        write_tracks_row(
+            ds,
+            run_id="sleap.1.6-aaaaaaaaaa",
+            group="",
+            sequence=sequence,
+            out_path=out_path,
+            producer="sleap",
+            std_format="trex_v1",
+            n_rows=40,
+            appearance_path=out_appearance,
+            carries_tracklets=None,
+            camera="",
+        )
+
+    assert ds.drop_entries(scope=Scope(entries=[("", "seq_a")]), delete_files=True) == 1
+
+    assert all(path.exists() for path in (table, appearance))
+    assert all(path.exists() for path in (other_table, other_appearance))
+
+    assert ds.drop_entries(scope=Scope(entries=[("", "seq_b")]), delete_files=True) == 1
+
+    assert not other_table.exists()
+    assert not other_appearance.exists()
 
 
 def test_drop_entries_keeps_the_table_by_default(tmp_path: Path) -> None:
