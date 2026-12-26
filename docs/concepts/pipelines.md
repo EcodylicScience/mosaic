@@ -151,9 +151,29 @@ second step.
 A step that applies a model saves none, so its run cannot be the `model` of another
 step. Name the step or the run that fitted. Validation refuses a recipe step named as
 `model` that applies one itself. A plan and a run refuse such a run named by its id, and
-their message names the run it applied. A `model` that gives only the feature is refused
-when the run it would read applied a model, which the latest run of that feature often
-did. The warm start `init_from` of `sequence-classifier` is checked the same way.
+their message names the run it applied. The warm start `init_from` of
+`sequence-classifier` is checked the same way.
+
+A `model` or `init_from` that gives only the feature reads that feature's one fit. It is
+refused with `definition_model_missing` (reason `unpinned`, the fits in
+`detail.candidates`) when the storage holds more than one fit, whatever their params,
+scope or version, linked datasets' fits included. A fit is a run that holds a model file.
+It is also refused when the latest run of the feature applied a model. This breaks calls
+that name only the feature once a second fit exists, a second `init_from` call after a
+warm start included. To name the fit:
+
+- in a recipe, `{"step": "<id of the fit step>"}`;
+- from Python, the model artifact's `from_result`, as
+  `PairPoseDistancePCA.ModelArtifact().from_result(fit_result)`;
+- in params written by hand, `{"feature": "<storage>", "run_id": "<run id>"}`, with a run
+  id from the message.
+
+The cameras of a dataset share one storage, so a feature fitted for each camera holds one
+fit per camera and no `model` without a run id picks among them. `{"step": ...}` gives
+each camera its own fit. A plan refuses on the fits that exist when it is made: a recipe
+whose own steps write the second fit and whose apply gives only the feature is refused at
+the apply step, after the fits ran. In a notebook `Pipeline` with such a step, `status()`,
+`load()`, `clean()` and `run()` raise for the whole pipeline.
 
 That asymmetry is also why a coverage shortfall is **refused** rather than proceeded
 through, and refused only for a scope-dependent step. A scope-free step over 89 of 90

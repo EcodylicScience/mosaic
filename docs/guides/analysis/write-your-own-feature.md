@@ -370,7 +370,9 @@ A recipe fits in one step and names that step as `model` in another:
   of `sequence-classifier`, that leads to a run holding no model is refused with
   `definition_model_refused` (`is_apply`) or `definition_model_missing` (`unpinned`, or
   `unfitted` for a run whose `params.json` is gone or unreadable). `detail.name` is then
-  the built-in's name.
+  the built-in's name. `unpinned` also refuses a built-in's `model` or `init_from`
+  without a run id when the storage holds more than one fit
+  ([naming a model](../../concepts/pipelines.md)). One fit is still taken.
 - **`load_state` reads only the files `save_state` wrote.** Mosaic records a digest of
   those files with the fit, and each step records the digest of every fit its params
   reference, such as `model`. A fit written again under the same run id recomputes the

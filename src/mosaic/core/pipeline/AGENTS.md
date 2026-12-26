@@ -82,8 +82,9 @@ are in `graph/AGENTS.md`.
   (`tests/core/pipeline/test_unpinned_result_rule.py`). A `DefinitionModel` is the
   exception: an unpinned one is refused, naming the candidate fits
   (`definitions/fit_run.py`), since an apply reads one fit. A built-in's unpinned model
-  reference is pinned by the rule, and is refused first when the run the rule would
-  give applied a model and holds none (`applied_model.py`). A plan and a `Pipeline` do
+  reference is refused first when the storage holds more than one fit, or when the run
+  the rule would give applied a model and holds none (`applied_model.py`), so the rule
+  pins it only where there is one fit and no later apply. A plan and a `Pipeline` do
   not check a reference that names the run of a fit they are still to run.
 - **A lock the filesystem refuses raises `IndexLockUnsupported`**
   (`core/pipeline/index_lock.py`) and is not degraded to an unlocked write

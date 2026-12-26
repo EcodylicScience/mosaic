@@ -8,6 +8,32 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: a model without a run id is refused when there are several fits
+
+No run id, recipe hash, op version, feature version, entry name, index column, table or
+golden line moves. No error code, CLI flag or public name is new.
+
+- **Breaking:** a built-in's `model`, or the `init_from` of `sequence-classifier`, that
+  names only the feature is refused when the feature's storage holds more than one fit.
+  It took the latest fit, which with several cameras could be another camera's. It is
+  refused with `definition_model_missing` (reason `unpinned`, every fit in
+  `detail.candidates`), by a run before anything is written and by a plan as a problem
+  at `params.model` or `params.init_from`. One fit is still taken. Fits of any params,
+  scope or version count, linked datasets' fits included.
+- To pin: in a recipe name the fit step as `{"step": <id>}`; elsewhere give
+  `{"feature": <storage>, "run_id": <run id>}`, or `from_result(result)`.
+- This changes what the section below says of an unpinned `model`: which run is pinned
+  now does change. The reference is refused where it was pinned to the latest of several
+  fits, and no longer raises `AmbiguousTrackLeaf` over two warm-started chains.
+- A warm start is a fit. An `init_from` that names only the feature works once, and the
+  same call is then refused.
+- The cameras of a dataset share one storage, so a feature fitted for two cameras holds
+  two fits.
+- A plan counts the fits that exist when it is made. A recipe whose own steps write the
+  second fit, and whose apply names only the feature, is refused at the apply step.
+- `Pipeline.status()`, `load()`, `clean()` and `run()` of a notebook pipeline with such a
+  reference raise `DefinitionModelMissing` from the first call where two fits exist.
+
 ## Unreleased: conversions can leave the tracks table unstored
 
 No run id, recipe hash, op version, feature version, entry name or golden line moves.

@@ -197,8 +197,10 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
 - A built-in's `model` or `init_from` that names a step which applies a model is a
   validation problem (`_applied_model_problems`). A run id is the plan's question
   (`find_unusable_model`, `core/pipeline/applied_model.py`), which the plan asks before
-  `resolve_references` pins, so that an unpinned reference is a problem and no
-  `AmbiguousTrackLeaf` escapes. A `{"step": ...}` to a step neither bound nor pinned is
+  `resolve_references` pins, so that an unpinned reference over several fits, or whose
+  latest run is an apply, is a problem and no `AmbiguousTrackLeaf` escapes. A fit that
+  the recipe's own steps are still to write is not counted, so such a recipe is refused
+  at the apply step. A `{"step": ...}` to a step neither bound nor pinned is
   not checked by the plan (`_models_to_fit`): the run it names is that step's to write,
   and a refusal would stop the fit that repairs a run root left without a model.
 - `Request.step_scopes` narrows single steps, and `save_request` leaves the key out
