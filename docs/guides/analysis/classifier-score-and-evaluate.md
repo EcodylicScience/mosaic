@@ -348,7 +348,9 @@ reachable for every later run.
   classifier's predictions are wrong.
 - **A link that serves every kind** also shows the first dataset's recordings, and a
   run without a scope scores them too. Name your own entries with `--entry`, for
-  example through a [saved selection](../../dataset.md#save-a-selection).
+  example through a [saved selection](../../dataset.md#save-a-selection). Convert the
+  tracks before you save the selection: a raw file that holds several sequences names no
+  entry until then.
 - **A missing column** stops the run, not the plan. The error says only that every
   entry failed, and the run log of the attempt names the columns
   (`Missing required columns: [...]`).
