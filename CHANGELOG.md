@@ -16,11 +16,14 @@ golden line moves. No error code, CLI flag or public name is new.
 - Changed: a built-in's `model`, or the `init_from` of `sequence-classifier`, that names
   a run which applied a model is refused when the run starts, before anything is written,
   with `definition_model_refused` (reason `is_apply`). The message names the run that
-  fitted. It was a `FileNotFoundError` or `RuntimeError` without a code, raised after the
-  run root existed. `detail.name` is the built-in's name.
+  fitted where the applying run recorded one that can be read and holds a model.
+  Otherwise it asks for a run that fitted, and for a `feral` run that applied a
+  `model_dir` it asks for the same `model_dir`. It was a `FileNotFoundError` or
+  `RuntimeError` without a code, raised after the run root existed. `detail.name` is the
+  built-in's name.
 - Changed: a plan reports the same text as a problem at `params.model` or
   `params.init_from`. Recipe validation reports a step named as `model` or `init_from`
-  that applies a model itself, and names the step that fits.
+  that applies a model itself, and names the step that fits where the recipe has one.
 - Changed: a `model` without a run id is refused with `definition_model_missing` (reason
   `unpinned`, the fits in `detail.candidates`) when the run it would be pinned to applied
   a model. Two applies no longer raise `AmbiguousTrackLeaf`, from a run or from a plan.
@@ -31,6 +34,10 @@ golden line moves. No error code, CLI flag or public name is new.
   names only the feature raise `DefinitionModelMissing` once the pipeline has done its own
   apply run, which is then the latest run. `status()` returned a table and `load()`
   reported the step as not cached. A second `run()` of that pipeline already failed.
+- Changed: `run_pipeline` returns what it did even when the plan it makes after its steps
+  have run has a problem, such as a `model` without a run id whose latest run is the
+  apply just written. `PipelineRun` does not carry that problem: plan the recipe again to
+  see it.
 - A run that holds a model file is not refused.
 
 ## 0.33.0: one tracks variant for each camera, recipes that track new videos, labels and corrected descriptions for every parameter, track schemas and label converters from installed packages, calibrated cameras and triangulation, and smoothing and stacking that keep gaps and individuals apart
