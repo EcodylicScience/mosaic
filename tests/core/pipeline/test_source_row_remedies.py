@@ -2,12 +2,15 @@
 
 A printed command stores the table of the row that was refused, so its manifest,
 entries, format and params are checked to name that row's variant. Where no such
-command can be stated, none is printed.
+command can be stated, none is printed. The commands of a failed read measure the
+entry again, and are run as printed.
 """
 
 from __future__ import annotations
 
 import json
+import re
+import shlex
 import shutil
 from collections.abc import Callable, Collection, Generator, Mapping
 from pathlib import Path
@@ -19,9 +22,13 @@ import pytest
 from mosaic.core.dataset import Dataset
 from mosaic.core.entry import Entry, parse_entry_tokens
 from mosaic.core.label_converter import TracksPlacementRefused
-from mosaic.core.pipeline.converted_table import SourceTableRefused
-from mosaic.core.manifest import DatasetLink
+from mosaic.core.pipeline.converted_table import (
+    SourceReadFailed,
+    SourceTableRefused,
+)
+from mosaic.core.manifest import DatasetLink, TracksScanSource
 from mosaic.core.pipeline.error_kind import ClassifiedError
+from mosaic.core.pipeline.index_csv import index_records
 from mosaic.core.pipeline.ops import run_op
 from mosaic.core.pipeline.run import AllEntriesFailed, run_feature
 from mosaic.core.pipeline.tracks_identity import (
@@ -33,6 +40,7 @@ from mosaic.core.pipeline.tracks_identity import (
 from mosaic.core.pipeline.tracks_index import (
     read_tracks_index,
     refuse_source_rows,
+    row_tables,
     tracks_rows,
 )
 from mosaic.core.scope import Scope
@@ -47,6 +55,7 @@ from tests.helpers import (
     make_dataset,
     option_values,
     printed_commands,
+    read_raw_file,
     registered_read_converters,
     write_read_file,
 )
@@ -417,3 +426,86 @@ def test_a_label_placement_on_a_linked_row_names_the_linked_dataset(
     _assert_names_the_link_first(
         str(refusal.value), library, ds, variant, [("", "obs__ant")]
     )
+
+
+# --- a failed read ---------------------------------------------------------------
+
+
+def _read(ds: Dataset, variant: str) -> pd.DataFrame:
+    """Read the table of *variant*, from its file or from its raw file."""
+    rows = tracks_rows(ds)
+    records = index_records(rows[rows["run_id"] == variant])
+    (table,) = ds.prepared_tables(row_tables(ds, records))
+    with table.opened() as path:
+        return pd.read_parquet(path)
+
+
+def _move_the_raw_file(ds: Dataset, _monkeypatch: pytest.MonkeyPatch) -> None:
+    raw = read_raw_file(ds, "s1")
+    moved = raw.parent / "moved" / raw.name
+    moved.parent.mkdir()
+    _ = raw.rename(moved)
+
+
+def _change_the_raw_file(ds: Dataset, _monkeypatch: pytest.MonkeyPatch) -> None:
+    _ = write_read_file(read_raw_file(ds, "s1"), value=7.0, frames=12)
+
+
+def _upgrade_the_converter(_ds: Dataset, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(CompanionReadConverter, "version", "0.2")
+
+
+def _lose_the_record(ds: Dataset, _monkeypatch: pytest.MonkeyPatch) -> None:
+    (variant,) = set(_variants(ds).values())
+    (tracks_variant_root(ds.get_root("tracks"), variant) / "params.json").unlink()
+
+
+type _Break = Callable[[Dataset, pytest.MonkeyPatch], None]
+
+
+@pytest.mark.parametrize(
+    ("broken", "verbs"),
+    [
+        (_move_the_raw_file, ["scan", "convert-tracks"]),
+        (_change_the_raw_file, ["scan", "convert-tracks"]),
+        (_upgrade_the_converter, ["convert-tracks"]),
+        (_lose_the_record, ["convert-tracks"]),
+    ],
+    ids=["unreachable", "changed", "another-version", "no-record"],
+)
+def test_the_commands_of_a_failed_read_run_as_printed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    broken: _Break,
+    verbs: list[str],
+) -> None:
+    ds = converted_read_dataset(tmp_path / "my data", ("s1",), group="")
+    ds.declare_scan_source(
+        TracksScanSource(
+            id="raw",
+            path=str(ds.base_dir / "raw"),
+            patterns=("*.rt",),
+            src_format="read__companion",
+        )
+    )
+    before = set(_variants(ds).values())
+    as_source_rows(ds)
+    broken(ds, monkeypatch)
+    (variant,) = before
+    with pytest.raises(SourceReadFailed) as refusal:
+        _ = _read(ds, variant)
+
+    quoted: list[str] = re.findall(r"`(mosaic [^`]*)`", str(refusal.value))
+    commands = [shlex.split(text) for text in quoted]
+    assert [command[1] for command in commands] == verbs
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    for command in commands:
+        _ = invoke_ok(command[1:])
+
+    reopened = Dataset(ds.manifest_path).load()
+    written = set(read_tracks_index(reopened)["run_id"])
+    # Another converter version writes another variant, which stores its table.
+    (current,) = written - before or before
+    assert len(_read(reopened, current)) == 12

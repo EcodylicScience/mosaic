@@ -59,7 +59,9 @@ The structure enables efficient organization and running:
   differently.
 - **The dataset is portable.** The indexes addressing its contents live inside it, so
   copying the directory to another machine, a cluster volume or an archive carries the
-  organization along with the data.
+  organization along with the data. A conversion can [leave the tracks tables
+  unstored](guides/tracking/import.md#convert-without-storing-the-tables). Such a
+  dataset computes again only while its raw files are reachable. Copy them with it.
 
 ## Create a dataset
 
@@ -104,8 +106,15 @@ A top-level key that mosaic does not use survives a load and a save. A key you a
 A dataset is saved at version 3, and at version 4 once it divides an imgstore into
 sequences ([Divide a recording](#divide-a-recording)): a media source declares a
 `division`, or its media index contains division rows. A mosaic older than version 4
-refuses to open such a dataset, because it would read each division row as the
-whole store. Every other dataset stays at version 3 and opens in an older mosaic.
+refuses to open such a dataset, because it would read each division row as the whole
+store. A [link](#link-a-dataset) and the path patterns of a source raise the version
+too. A dataset that uses none of these stays at version 3 and opens in an older mosaic.
+
+A dataset is saved at version 9 once a conversion [leaves a tracks table
+unstored](guides/tracking/import.md#convert-without-storing-the-tables). The version is
+raised before the first such entry is converted, and it is not lowered again. A mosaic
+up to and including 0.33.0 refuses to open the dataset, because it would take those
+entries for missing tables.
 
 ## Dataset folder layout
 
@@ -267,15 +276,15 @@ Linux, mosaic therefore refuses every write that takes an index lock on a CIFS m
 whose `actimeo` or `closetimeo` is above 0, or whose `actimeo` is not set, and raises
 `IndexLockUnsupported` naming the mount. That covers an index write and the writes of
 the manifest, of saved selections and of definitions, a pipeline submission, a driver
-takeover, the params of `select-frames` and an arena layout file. Reads and dry runs
-are not refused. Remount the share with `actimeo=0,closetimeo=0` on every machine that
+takeover, the params of `select-frames` and an arena layout file. Reads and dry runs are
+not refused. Remount the share with `actimeo=0,closetimeo=0` on every machine that
 writes the dataset (`actimeo=0` alone where the mount shows no `closetimeo`, as on
 kernels before 6.0). A job in attempt mode, the commit and `--accept-current` run on a
-mount that caches, because every read they make is checked against a generation
-record. An attempt-mode job that updates the manifest, `convert-labels` or a write that
-divides a recording, refuses there too, before it converts a file or records a row. A
-reader of a committed index retries an open that fails with `Invalid argument` for up
-to the visibility limit.
+mount that caches, because every read they make is checked against a generation record.
+An attempt-mode job that updates the manifest, `convert-labels`, a write that divides a
+recording or the first conversion that leaves a tracks table unstored, refuses there
+too, before it converts a file or records a row. A reader of a committed index retries
+an open that fails with `Invalid argument` for up to the visibility limit.
 
 Where one machine alone writes the dataset and you cannot remount, set
 `MOSAIC_ALLOW_CACHING_MOUNT=1` in the environment of its processes. A write then goes
@@ -1420,6 +1429,10 @@ pipeline reports it done instead of running it again. A step that produces each 
 independently, such as a tracker or a feature run, computes only the entries that no
 link covers into the dataset. A step that reads its whole scope, such as
 `assign-identities`, computes all of it into the dataset.
+
+A link does not serve a tracks entry whose table is [not
+stored](guides/tracking/import.md#convert-without-storing-the-tables). Reading it fails,
+and the message gives the command that stores the table.
 
 A link is read and not written. The dataset writes its outputs under its own roots, and
 no path under a linked dataset is created, renamed, locked or removed. Links are

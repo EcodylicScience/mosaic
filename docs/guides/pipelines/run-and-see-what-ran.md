@@ -344,6 +344,11 @@ instead. Neither flag may carry the step's own execution id, which is the step's
 least 2 usable CPUs: on one, its entries run in turn in threads and `cost.levels` has no
 level 2.
 
+Where tracks tables are [not
+stored](../tracking/import.md#convert-without-storing-the-tables), a step converts raw
+files as it runs. [A plan](../tracking/import.md#what-a-plan-shows) reports the cost and
+the entries that cannot be read.
+
 The step is run as usual afterwards. It computes the entries the probe did not and reads
 the probe's from its cache, and `mosaic pipeline status` reads only the step's own
 attempt, so a probe never marks the step finished. A step whose result covers all its

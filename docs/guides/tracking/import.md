@@ -11,6 +11,8 @@ mosaic convert-tracks -m dataset.yaml
 
 That writes `tracks/<variant>/<group>__<sequence>.parquet`, one per entry, and a row
 per entry in the tracks index. From here every feature in the library reads them.
+For large recordings you can [convert without storing the
+tables](#convert-without-storing-the-tables).
 
 The same thing from Python:
 
@@ -69,10 +71,10 @@ does not report such names.
 
 A run in which some entries fail reports `partial` and exits 0. A run in which every
 entry fails reports `failed` and exits 1; `converted` counts only the entries written
-or already current. `--json` also gives `written`, the tables this call wrote, and
+or already current. `--json` also gives `written`, the entries this call converted, and
 `current`, the entries it found current and left as they were, so converting a second
 day into a dataset that holds the first reports the first day as `current`. A
-`convert-tracks` step that wrote nothing is a cache hit.
+`convert-tracks` step that converted nothing is a cache hit.
 
 ## Convert as a recipe step
 
@@ -112,6 +114,158 @@ The plan refuses a scope that selects no raw file, naming the scope. A step that
 the conversion's tracks must be narrowed to entries the conversion is narrowed to. Two
 requests that scope one conversion to disjoint entries are not duplicates of each other,
 and can run at once.
+
+## Convert without storing the tables
+
+A conversion writes one parquet table per entry. For a long recording these tables can
+take as much disk space as the raw files, or more. With `store` set to `source`, the
+conversion does not keep them. Each read of an entry converts its raw file again. The
+tracks variant, the run ids and the results are those of stored tables.
+
+```bash
+mosaic convert-tracks -m dataset.yaml --store source
+```
+
+From Python, call `ds.convert_all_tracks(store="source")`. In a recipe, set it on the
+conversion step:
+
+```json
+{"id": "tracks", "type": "op", "kind": "convert-tracks",
+ "params": {"source_format": "deeplabcut", "store": "source"}}
+```
+
+The conversion still converts and checks every entry once. It takes about as long as one
+that stores. It records each table's row count, columns and a digest of its values, and
+removes the table. It fails an entry whose raw file changed since the last scan. Scan
+again with `mosaic scan -m dataset.yaml --kind tracks`, then convert.
+
+### When to use it
+
+Leave the tables unstored when the raw files are large and already in a compact format,
+few steps read them, and they stay reachable.
+
+Store them when:
+
+- several features read the same recordings, or a step uses `overlap_frames` or reads a
+  [recording
+  series](../pipelines/chain-steps.md#read-an-individual-across-a-divided-recording),
+  because every read converts again, the neighbors included;
+- the raw files are on slow storage, or on a share that is not always mounted;
+- you need a step [that reads the table file](#what-is-refused);
+- you copy or archive the dataset without the raw files;
+- you open the dataset in mosaic-api or its web app, which report the table of such an
+  entry as missing.
+
+### What `store` does
+
+| `store` | New entry | Entry with a stored table | Entry without a stored table |
+| --- | --- | --- | --- |
+| unset | stores a table | keeps the table | stays unstored |
+| `table` | stores a table | keeps the table | stores a table |
+| `source` | stores none | keeps the table | stays unstored |
+
+The table describes entries that are up to date. An entry is out of date after a change
+to its media, or to its raw file once a scan has seen it. A conversion makes it again in
+the storage that `store` names, or else in the one it has. `--overwrite` does the same
+for every entry in scope. `--store source --overwrite` therefore replaces stored tables,
+and `--store table` stores them again. Feature results stay current when a table comes
+out with the same values.
+
+The choice belongs to an entry in one tracks variant. A conversion with other params or
+another converter version writes another variant, which stores its tables unless you ask
+for `source` again. So does a conversion after a change of `fps_default`, for each
+format that can take its frame rate from it, also where `fps` or the entry's media gives
+the rate. The first variant stays as it is, and its reads keep the rate it was converted
+with.
+
+`mosaic pipeline score` converts the held-out data with the recipe's `store`. A recipe
+cannot set `overwrite`. Replace stored tables from the command line.
+
+### What a read costs
+
+- **Time.** Each step that reads tracks converts each entry at least once. It converts
+  an entry once more for each neighbor that `overlap_frames` or a recording series reads
+  it for, and once more for a fit. `load_tracks`, `yield_sequences`, `plan_values`
+  iteration and `mosaic preview` convert too. Planning, and a run that is served from
+  the cache, do not read the raw files.
+- **Memory.** A conversion holds the whole table in memory, also for a step that uses a
+  few columns of it. If a run runs out of memory, use fewer workers.
+- **Temporary space.** Each read writes the table to a temporary file and removes it.
+  The file goes to `TMPDIR`, or to the system's temporary directory when that is unset.
+  It needs room for about one table per worker.
+
+### What a plan shows
+
+`mosaic pipeline plan` adds a caution to each feature step that reads tables that are
+not stored: how often the step converts an entry, at least, and about how much memory
+the largest table takes. It counts the entries whose raw file cannot be reached, warns
+of a converter that is not installed, and prints the conversions of one entry over the
+whole recipe. With `--json`, each step has `tracks_reads`, `converted_bytes` and
+`unreachable`.
+
+### What is refused
+
+The conversion is refused before it converts anything when it would leave unstored:
+
+- files that merge into one sequence, as those of the three `trex_npz` formats do;
+- a raw file that holds several sequences, such as a CalMS21 file or a [window
+  file](#windows-of-another-dataset).
+
+These need the stored table and refuse an entry without one:
+
+- `resample-tracks`, `assign-arenas` and `assign-identities`;
+- [label conversions that place events by time](../analysis/import-labels.md), such as
+  BORIS;
+- `upgrade-tracks`, pose training data made from tracks (`tracks_to_yolo_pose`), and a
+  window conversion that reads this dataset's tracks;
+- a dataset that reads the entry through a [link](../../dataset.md#link-a-dataset).
+
+Each refusal names the remedy, `store: "table"`, and most give the command. A recipe
+that sets `store: "source"` on a conversion and has a `resample-tracks`,
+`assign-arenas`, `assign-identities` or timed label step over the entries it converts is
+refused when it is planned, also when those tables are already stored. Set `store:
+"table"` on the conversion step. Tables that are stored and up to date are kept.
+
+`select-frames` needs a table that a tracker or an `infer-*` step wrote, and refuses
+every converted one. Storing the table does not change that.
+
+### When a read fails
+
+A failed read raises `SourceReadFailed`, which names the entry, the cause and what to
+do. A read is refused when:
+
+- the raw file, or a file that the converter reads beside it, is unreachable or has
+  changed;
+- the entry's media changed since the conversion;
+- the converter is not installed, or another version is installed. Upgrading a converter
+  therefore means converting again, or installing the earlier version;
+- the conversion gives other values than it gave before, for example after a file that a
+  converter param names changed, or with a converter that gives other values at each
+  run;
+- the temporary directory is full or missing.
+
+In a feature run the entry fails, and so does an entry that needs it as an
+`overlap_frames` neighbor. The other entries are computed, and the run reads `partial`.
+A fit that needs the entry fails the run. Finished results are still served and keep
+their run ids, and a later run computes the entry once it can be read. A pipeline step
+counts it as a [failed
+entry](../../concepts/pipelines.md#failed-entries-waiting-and-quarantined).
+
+### Copy or archive the dataset
+
+A dataset with unstored tables can compute again only while its raw files are reachable.
+Copy or archive them with it, and see [a share mounted at another
+path](../../dataset.md#a-share-mounted-at-another-path) when they move. A mosaic up to
+and including 0.33.0 [refuses to open the dataset](../../dataset.md#manifest-versions).
+A script that opens `tracks/<variant>/<entry>.parquet` itself does not find a file
+there. Read the entry with `ds.load_tracks`.
+
+### Table files that stayed behind
+
+A conversion that replaces a stored table with an unstored entry removes the file when
+it ends. A file can stay, for example when the conversion ends early or the dataset has
+uncommitted rows. It does not change a result. To remove such files, convert their
+entries twice: with `--store table`, then with `--store source --overwrite`.
 
 ## One file per sequence
 

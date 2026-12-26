@@ -1318,7 +1318,7 @@ def test_a_superseded_spelling_is_reported_with_the_safe_remedy(
 ) -> None:
     """An entry the current recipes do not produce is the true positive.
 
-    The remedy has to name ``run_id=""``: the default drops *every* variant of
+    The remedy has to name ``run_id=''``: the default drops *every* variant of
     those entries, which with ``delete_files=True`` deletes the conversion that
     was just made.
     """
@@ -1346,7 +1346,7 @@ def test_a_superseded_spelling_is_reported_with_the_safe_remedy(
 
     reported = capsys.readouterr().err
     assert "('old', 'spelling')" in reported
-    assert 'run_id=""' in reported
+    assert "run_id=''" in reported
 
 
 # --- convert_all_tracks hooks ----------------------------------------------------

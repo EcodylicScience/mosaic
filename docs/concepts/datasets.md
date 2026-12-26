@@ -6,7 +6,11 @@ different kinds of location, and the difference is the point.
 ## Roots live inside the dataset; sources do not
 
 **Roots** are where mosaic writes. They live inside the dataset, so an `index.csv`
-travels with it when the dataset is copied, archived or synced to another machine.
+travels with it when the dataset is copied, archived or synced to another machine. A
+tracks conversion can [leave its tables
+unstored](../guides/tracking/import.md#convert-without-storing-the-tables). The dataset
+then needs its raw files to compute again, including those that a source holds outside
+it.
 
 ```
 dataset.yaml          what this dataset is, and where its files come from

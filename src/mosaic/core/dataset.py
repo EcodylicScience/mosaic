@@ -17271,7 +17271,11 @@ class Dataset:
             cause = f"{unmade}: {type(error).__name__}: {error}"
             return [
                 ConversionPlan(
-                    "", "", problem=cause, remedy="Repair it and read again."
+                    "",
+                    "",
+                    self.manifest_path,
+                    problem=cause,
+                    remedy="Repair it and read again.",
                 )
                 for _ in tables
             ]
@@ -17298,6 +17302,7 @@ class Dataset:
                 plan = ConversionPlan(
                     "",
                     "",
+                    self.manifest_path,
                     problem=f"{type(error).__name__}: {error}",
                     remedy="Repair the cause and read again.",
                 )
@@ -17323,6 +17328,7 @@ class Dataset:
             return ConversionPlan(
                 "",
                 "",
+                self.manifest_path,
                 problem="the row changed in the tracks index since it was found",
                 remedy="Read the entry again.",
             )
@@ -17331,12 +17337,14 @@ class Dataset:
             return ConversionPlan(
                 "",
                 "",
+                self.manifest_path,
                 problem=f"the row records no converter: {record['producer']!r}",
             )
         if table.link:
             return ConversionPlan(
                 src_format,
                 "",
+                self.manifest_path,
                 problem=(
                     f"the row is of the linked dataset {table.link!r}, and a table "
                     "that is converted when it is read is not read through a link"
@@ -17352,21 +17360,30 @@ class Dataset:
                 sidecar,
                 read_converter_params(record["converter_params"]),
                 entry=table.entry,
+                manifest=self.manifest_path,
             )
         except RecordRefused as error:
             return ConversionPlan(
-                src_format, version, problem=error.cause, remedy=error.remedy
+                src_format,
+                version,
+                self.manifest_path,
+                problem=error.cause,
+                remedy=error.remedy,
             )
         except ValueError as error:
             return ConversionPlan(
-                src_format, version, problem=str(error), record_unusable=True
+                src_format,
+                version,
+                self.manifest_path,
+                problem=str(error),
+                record_unusable=True,
             )
         plan = ConversionPlan(
             src_format,
             version,
+            self.manifest_path,
             params_json=params.model_dump_json(),
             source_md5=record["source_md5"],
-            manifest=self.manifest_path,
             recorded_source=record["source_abs_path"],
         )
         if drifted:

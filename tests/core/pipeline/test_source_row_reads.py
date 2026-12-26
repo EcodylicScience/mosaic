@@ -355,7 +355,7 @@ def test_a_moved_raw_file_is_measured_again_by_the_printed_command(
     message = _refusal(_prepared(ds))
     (command,) = printed_commands(message)
     assert "--overwrite" in command
-    _ = invoke_ok([*command[1:], "--manifest", str(ds.manifest_path)])
+    _ = invoke_ok(command[1:])
 
     # The row keeps its storage, so the command measures it where it lies now.
     with _prepared(ds).opened() as path:
@@ -377,6 +377,7 @@ def test_a_row_without_a_converter_names_its_entry_in_the_command(
     message = _refusal(_prepared(ds))
 
     (command,) = printed_commands(message)
+    assert option_values(command, "-m") == [str(ds.manifest_path)]
     assert option_values(command, "--entries") == ["g:s1"]
     assert option_values(command, "--source-format") == ["<format>"]
     assert "--overwrite" in command

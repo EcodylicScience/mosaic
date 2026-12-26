@@ -18,6 +18,8 @@ What lives where:
 - ``agents``: a stand-in for the detached driver that an MCP submission starts.
 - ``source_rows``: the tracks rows of storage ``source``, made from a converted
   dataset.
+- ``source_stores``: one dataset and recipe that run alike whether or not the
+  tracks tables are stored, and the comparison of their feature outputs.
 - ``arenas``: a count of the arenas index reads that a run makes, and a damaged
   arenas index.
 - ``cleanup``: the policy a cleanup is planned under, the retired recipe's runs and
@@ -1292,6 +1294,17 @@ from tests.helpers.trees import (
     file_digests,
     tree_snapshot,
 )
+from tests.helpers.source_stores import (
+    STORE_SEQUENCES,
+    STORE_STEPS,
+    FrameTypesReader,
+    assert_same_feature_outputs,
+    feature_tables,
+    registered_store_plugins,
+    source_store_dataset,
+    store_recipe,
+    store_recipe_payload,
+)
 from tests.helpers.source_rows import (
     REFUSING_OPENERS,
     as_source_rows,
@@ -2526,6 +2539,15 @@ __all__ = [
     "converted_sleap_dataset",
     "converted_sleap_entries",
     "as_source_rows",
+    "STORE_SEQUENCES",
+    "STORE_STEPS",
+    "FrameTypesReader",
+    "assert_same_feature_outputs",
+    "feature_tables",
+    "registered_store_plugins",
+    "source_store_dataset",
+    "store_recipe",
+    "store_recipe_payload",
     "convert_as_source",
     "count_media_reads",
     "REFUSING_OPENERS",

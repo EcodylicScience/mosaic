@@ -534,12 +534,14 @@ for entry in plan.iter_values():
     print(entry.head())
 ```
 
-Planning reads indexes and Parquet footers. The plan records each entry's paths
-and output schema. Iteration reads the current values at those paths, joins the
-rows on their shared keys, and yields one table per entry with matching rows.
-Duplicate join keys on both sides can raise `ValuesPlanRefused` during iteration.
-Use `iter_values(ds, sources)` for a single pass or `load_values` to collect
-filtered rows and labels in a notebook.
+Planning reads indexes and Parquet footers. The plan records each entry's paths and
+output schema. Iteration reads the current values at those paths, joins the rows on
+their shared keys, and yields one table per entry with matching rows. Duplicate join
+keys on both sides can raise `ValuesPlanRefused` during iteration. A tracks table that
+is [not stored](../tracking/import.md#convert-without-storing-the-tables) is converted
+during iteration. A failed read raises `SourceReadFailed` there. It is not a
+`ValuesPlanRefused`. Use `iter_values(ds, sources)` for a single pass or `load_values`
+to collect filtered rows and labels in a notebook.
 
 ## Summaries across entries
 

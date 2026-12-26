@@ -67,8 +67,8 @@ from tests.helpers import (
 
 GROUP = "cage"
 ENTRY = (GROUP, "seq")
-CONVERT = "mosaic convert-tracks --entries cage:seq --source-format"
-SCAN = "mosaic scan --kind tracks"
+CONVERT = "--entries cage:seq --source-format"
+SCAN = "`mosaic scan -m "
 
 
 @pytest.fixture(autouse=True)
@@ -155,6 +155,7 @@ def _reference(ds: Dataset, src_format: str) -> ConvertedOnRead:
         sidecar,
         read_converter_params(row["converter_params"]),
         entry=entry,
+        manifest=ds.manifest_path,
     )
     source_md5 = text_cell(row["source_md5"])
     plan = ConversionPlan(
@@ -672,7 +673,12 @@ def test_the_recorded_params_must_mint_the_variant_again(tmp_path: Path) -> None
     assert sidecar is not None
 
     _converter, params = recorded_params(
-        variant, "read__side_file", sidecar, {"strict_schema": True}, entry=ENTRY
+        variant,
+        "read__side_file",
+        sidecar,
+        {"strict_schema": True},
+        entry=ENTRY,
+        manifest=measured.ds.manifest_path,
     )
     assert params.model_dump() == {"side": str(side), "strict_schema": True}
 
@@ -680,13 +686,30 @@ def test_the_recorded_params_must_mint_the_variant_again(tmp_path: Path) -> None
     for recorded, unhashed in ((edited, {}), (sidecar, {"side": "other"})):
         with pytest.raises(ValueError, match=variant):
             _ = recorded_params(
-                variant, "read__side_file", recorded, unhashed, entry=ENTRY
+                variant,
+                "read__side_file",
+                recorded,
+                unhashed,
+                entry=ENTRY,
+                manifest=measured.ds.manifest_path,
             )
     with pytest.raises(ValueError, match="params.json"):
-        _ = recorded_params(variant, "read__side_file", None, {}, entry=ENTRY)
+        _ = recorded_params(
+            variant,
+            "read__side_file",
+            None,
+            {},
+            entry=ENTRY,
+            manifest=measured.ds.manifest_path,
+        )
     with pytest.raises(ValueError, match="params"):
         _ = recorded_params(
-            variant, "read__side_file", sidecar, {"unknown": 1}, entry=ENTRY
+            variant,
+            "read__side_file",
+            sidecar,
+            {"unknown": 1},
+            entry=ENTRY,
+            manifest=measured.ds.manifest_path,
         )
 
 
@@ -701,11 +724,25 @@ def test_the_recorded_params_name_a_converter_that_cannot_read_them(
 
     monkeypatch.setattr(CompanionReadConverter, "version", "0.2")
     with pytest.raises(ValueError, match="A stored table survives"):
-        _ = recorded_params(variant, "read__companion", sidecar, {}, entry=ENTRY)
+        _ = recorded_params(
+            variant,
+            "read__companion",
+            sidecar,
+            {},
+            entry=ENTRY,
+            manifest=measured.ds.manifest_path,
+        )
 
     _ = TRACK_CONVERTERS.pop("read__companion")
     with pytest.raises(ValueError, match="not installed"):
-        _ = recorded_params(variant, "read__companion", sidecar, {}, entry=ENTRY)
+        _ = recorded_params(
+            variant,
+            "read__companion",
+            sidecar,
+            {},
+            entry=ENTRY,
+            manifest=measured.ds.manifest_path,
+        )
 
 
 # --- the frame and the scratch table ---
@@ -847,7 +884,12 @@ def test_the_default_remedy_of_a_plan_without_params_points_to_them(
 ) -> None:
     _ = write_read_file(_raw_file(tmp_path))
     measured = _convert(tmp_path, "read__companion")
-    plan = ConversionPlan("read__companion", "0.1", problem="the record is torn")
+    plan = ConversionPlan(
+        "read__companion",
+        "0.1",
+        measured.ds.manifest_path,
+        problem="the record is torn",
+    )
 
     message = _refusal(replace(measured.ref, plan=plan))
 
@@ -858,7 +900,9 @@ def test_the_default_remedy_of_a_plan_without_params_points_to_them(
 def test_a_command_without_recorded_params_fills_in_none(tmp_path: Path) -> None:
     _ = write_read_file(_raw_file(tmp_path))
     measured = _convert(tmp_path, "read__timed")
-    plan = ConversionPlan("read__timed", "0.1", problem="the record is torn")
+    plan = ConversionPlan(
+        "read__timed", "0.1", measured.ds.manifest_path, problem="the record is torn"
+    )
 
     assert "--params" not in _command(_refusal(replace(measured.ref, plan=plan)))
 
@@ -878,10 +922,21 @@ def test_a_plan_with_a_remedy_ends_with_it(
     if reason != "no-command":
         with pytest.raises(RecordRefused) as raised:
             _ = recorded_params(
-                measured.ref.variant, "read__companion", sidecar, {}, entry=ENTRY
+                measured.ref.variant,
+                "read__companion",
+                sidecar,
+                {},
+                entry=ENTRY,
+                manifest=measured.ds.manifest_path,
             )
         problem, remedy = raised.value.cause, raised.value.remedy
-    plan = ConversionPlan("read__companion", "0.1", problem=problem, remedy=remedy)
+    plan = ConversionPlan(
+        "read__companion",
+        "0.1",
+        measured.ds.manifest_path,
+        problem=problem,
+        remedy=remedy,
+    )
 
     message = _refusal(replace(measured.ref, plan=plan))
 
@@ -913,6 +968,7 @@ def test_a_refused_record_gives_the_message_of_the_read(
             sidecar,
             {"strict_schema": False},
             entry=ENTRY,
+            manifest=measured.ds.manifest_path,
         )
     plan = replace(
         measured.ref.plan, problem=raised.value.cause, remedy=raised.value.remedy
@@ -1000,7 +1056,12 @@ def test_the_params_of_a_promoted_correction_name_its_variant(tmp_path: Path) ->
     assert sidecar.correction == 1
 
     _converter, params = recorded_params(
-        measured.ref.variant, "read__companion", sidecar, {}, entry=measured.ref.entry
+        measured.ref.variant,
+        "read__companion",
+        sidecar,
+        {},
+        entry=measured.ref.entry,
+        manifest=measured.ds.manifest_path,
     )
 
     assert params.model_dump() == {"strict_schema": False}
@@ -1016,7 +1077,12 @@ def test_the_params_hold_the_frame_rate_that_the_dataset_filled(
     assert sidecar is not None
 
     _converter, params = recorded_params(
-        measured.ref.variant, "read__timed", sidecar, {}, entry=ENTRY
+        measured.ref.variant,
+        "read__timed",
+        sidecar,
+        {},
+        entry=ENTRY,
+        manifest=measured.ds.manifest_path,
     )
 
     assert params.model_dump()["fallback_fps"] == 25.0

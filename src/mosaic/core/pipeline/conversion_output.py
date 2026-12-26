@@ -34,6 +34,7 @@ from .converted_table import (
     write_scratch_table,
 )
 from .error_kind import ClassifiedError, ErrorKind
+from .run_commands import MANIFEST_PLACEHOLDER
 from .source_cells import SourceCompanion, converter_params_cell, read_converter_params
 from .staged_tables import stage_table, staged_file_digest, staged_table_digest
 from .track_scratch import scratch_table
@@ -49,7 +50,9 @@ __all__ = [
     "stored_output",
 ]
 
-_SCAN_AGAIN = "Run `mosaic scan --kind tracks` and convert again."
+_SCAN_AGAIN = (
+    f"Run `mosaic scan -m {MANIFEST_PLACEHOLDER} --kind tracks` and convert again."
+)
 
 STORE_TABLE_REMEDY: Final = (
     "Convert with `--store table` for mosaic convert-tracks, "

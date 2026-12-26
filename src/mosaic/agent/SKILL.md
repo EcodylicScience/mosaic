@@ -492,6 +492,31 @@ than that without asking the user.
 
 The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
 
+- A conversion can leave the tracks tables unstored: `mosaic convert-tracks --store
+  source`, `Dataset.convert_all_tracks(store="source")`, or `"store": "source"` in the
+  params of a `convert-tracks` step. Each read then converts the raw file again.
+  Features read such an entry as usual. Do not open files under `tracks/` yourself. Use
+  `load_tracks`. Unset `store` keeps what each entry has and stores a new one, also in
+  the new variant that other params or a converter upgrade give. `source` keeps a table
+  that is already stored, unless with `--overwrite`, which removes it. It suits large
+  raw files in a compact format that few steps read and that stay reachable. Do not
+  choose it for the user where several features read the same recordings, with
+  `overlap_frames` or a recording series, or where the raw share is slow or not always
+  mounted.
+  - Cost: each step that reads tracks converts again, neighbors included. A conversion
+    holds the whole table in memory, and `TMPDIR` needs room for about one table per
+    worker. `plan` (`plan_recipe`) states the conversions per entry, the memory and the
+    entries whose raw file is unreachable.
+  - Refused: `trex_npz` formats and files of several sequences, at conversion.
+    `resample-tracks`, `assign-arenas`, `assign-identities`, labels placed by time,
+    `upgrade-tracks`, `tracks_to_yolo_pose` and linked datasets need a stored table:
+    convert with `--store table` (`"store": "table"`).
+  - `SourceReadFailed` names the entry, the cause and the command to run, such as after
+    a changed raw file or converter. Finished results are still served.
+  - Before the user copies or archives the dataset, or opens it in mosaic-api or its
+    app, say so: it computes again only with its raw files, those report the tables of
+    such entries as missing, and mosaic up to 0.33.0 refuses to open it.
+  - https://ecodylicscience.github.io/mosaic/guides/tracking/import/#convert-without-storing-the-tables
 - A package can declare its own track schema. A table's `std_format` then names it, and
   `std_format_base` and `std_format_space` record its built-in base and its space. A
   machine without the package reads the table by them. When a step refuses a table of an unknown schema,
@@ -2306,8 +2331,8 @@ project directory, or `mosaic agent install --desktop` for Claude Desktop
   `MOSAIC_ALLOW_CACHING_MOUNT=1` in that machine's environment lets the write go ahead
   with a `CachingMountWarning`. Never set it for jobs on several machines. A job in
   attempt mode and a commit run on such a mount, except a job that updates the manifest
-  (`convert-labels` or a write that divides a recording), which refuses before it does
-  any work.
+  (`convert-labels`, a write that divides a recording or the first conversion that
+  leaves a tracks table unstored), which refuses before it does any work.
 - **Several machines on one dataset**: a lock excludes other machines only when
   the filesystem enforces it across them, as GPFS does. A synced folder or an
   NFS volume mounted with `nolock` does not. On NFS with locking a machine can

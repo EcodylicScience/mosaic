@@ -49,7 +49,8 @@ def reindex_command(
     ``_tracking``, including a working directory removed by hand.
 
     Relocated-but-present rows (a moved or synced dataset) are kept -- use
-    ``make_portable`` / ``rewrite_index_paths`` for those. Never deletes output
+    ``make_portable`` / ``rewrite_index_paths`` for those. A tracks row whose
+    table is not stored (``--store source``) is kept. Never deletes output
     files. Dry-run by default; pass ``--apply`` to write.
     """
     if feature is not None and root not in (None, "features"):

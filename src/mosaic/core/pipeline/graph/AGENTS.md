@@ -737,10 +737,11 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   when a row of the format names no sequence. `takes_no_entries` answers false for an
   `entries_from_sources` op whose `spec.entries` is set, so `ComputedRun.whole` is false
   and `open_duplicates` compares scopes with `Scope.overlaps`. `conversion_remainder`
-  measures within the scope. `_step_scope_problems` refuses a step that the scopes leave
-  nothing to read, at `scope` for the request scope alone and at `step_scopes.<id>`
-  otherwise, naming the scope: none selects a row that names a sequence, and no file
-  that names none can be read under them (`unnamed_file_selected`). The kind-level tests
+  measures within the scope, and counts an entry done by `conversion_is_done` under the
+  step's `store`. `_step_scope_problems` refuses a step that the scopes leave nothing to
+  read, at `scope` for the request scope alone and at `step_scopes.<id>` otherwise,
+  naming the scope: none selects a row that names a sequence, and no file that names
+  none can be read under them (`unnamed_file_selected`). The kind-level tests
   (`plans_without_scope`, `unscoped_writers`, the deferral guard in `_plan_step`) stay
   as they are (`test_pipeline_step_scopes.py`, `test_pipeline_duplicate_requests.py`).
 - A writer of tracks that a recipe plans with no scope (`plans_without_scope`: `scope_takes =

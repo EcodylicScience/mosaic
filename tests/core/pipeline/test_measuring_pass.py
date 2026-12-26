@@ -414,7 +414,9 @@ def test_a_file_that_changes_after_the_scan_fails_its_entry(
     )
 
     assert [failure.key for failure in outcome.failures] == [make_entry_key("g", "s1")]
-    assert "mosaic scan --kind tracks" in failures[make_entry_key("g", "s1")]
+    assert (
+        "mosaic scan -m <manifest> --kind tracks" in failures[make_entry_key("g", "s1")]
+    )
     assert _storages(ds) == {"s2": "source"}
     assert raw_index.read_bytes() == recorded
     assert _variant_files(ds) == ["params.json"]

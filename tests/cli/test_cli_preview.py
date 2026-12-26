@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import shlex
 from collections.abc import Generator
 from pathlib import Path
 
@@ -395,5 +396,6 @@ def test_a_changed_raw_file_is_a_conflict_envelope(
     assert result.exit_code == 1
     envelope = ErrorEnvelope.model_validate_json(result.stdout)
     assert envelope.kind == "conflict"
-    for part in ("'g:s1'", str(raw), "mosaic scan --kind tracks"):
+    scan = f"mosaic scan -m {shlex.quote(str(ds.manifest_path))} --kind tracks"
+    for part in ("'g:s1'", str(raw), scan):
         assert part in envelope.message

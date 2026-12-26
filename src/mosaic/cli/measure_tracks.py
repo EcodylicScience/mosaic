@@ -31,6 +31,9 @@ def measure_tracks_command(
 ) -> None:
     """Measure the frame axis of this dataset's tracks tables, and their media's.
 
+    A row whose table is not stored (``--store source``) is left as it is: its
+    conversion filled the cells that it can have.
+
     Six passes over ``tracks/index.csv``, none changing a table:
 
     * the **frame extent** (``frame_min`` / ``frame_max``), read from each

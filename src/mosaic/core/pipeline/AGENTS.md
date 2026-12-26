@@ -987,6 +987,11 @@ are in `graph/AGENTS.md`.
   takes that id. It is dropped without removing a file (`Dataset.drop_entries`,
   `drop_raw_tracks`, `delete_set`). A file beside it can be the new table of a batch
   that has not committed.
+- The storage of a conversion's tables is asked for as `ConvertTracksParams.store`,
+  `--store`, `Dataset.convert_all_tracks(store=)` and, for held-out data, the step's
+  param that `pipeline score` passes on. `asked_storage` checks the value. It enters no
+  variant id. A recipe that omits it keeps its digest. A refusal of a conversion that
+  keeps no table states `STORE_TABLE_REMEDY`.
 - A tracks table is tested and read through its `TableReference` (`table_reference.py`),
   which `row_tables`, `row_table` or `located_row_table` makes from a row: a
   `StoredTable` (`stored_table.py`), or a `ConvertedOnRead` (`converted_table.py`) for a

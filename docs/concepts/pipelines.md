@@ -209,14 +209,23 @@ A pipeline step that fails on one entry records the failure under
 decides what happens to that entry next:
 
 - **Waiting.** After a failure the entry is not retried for a minute, and for two
-  minutes after a second failure. A step that meets a waiting entry runs without it
-  this time and records no decision about it.
+  minutes after a second failure. A step that meets a waiting entry runs without it this
+  time and records no decision about it. A step whose only remaining entries are waiting
+  does not run them and, without `allow_partial`, stops with `coverage_shortfall`. Run
+  it again after the wait to compute them.
 - **Quarantined.** After three failures the entry is no longer attempted. A step whose
   scope holds it is refused with `coverage_shortfall`, naming the entry. With
   `allow_partial` the step proceeds without it, and that exclusion is recorded for that
   request only. For a fit this is a fit over fewer entries, named for the entries it
   covered. The request then reads `partial`, and `mosaic pipeline status` names the
   entry.
+
+An entry's failure is counted only when the same attempt computed another entry. An
+attempt that does not compute any fails as a step and does not count against an entry.
+The same holds for an unreachable raw file of an entry whose [tracks table is not
+stored](../guides/tracking/import.md#convert-without-storing-the-tables). A share that
+is offline as a whole quarantines no entry. One missing file counts against its entry in
+each attempt that computes another entry.
 
 A success clears an entry's record. To retry a quarantined entry once its input is
 fixed, delete its record: the files in

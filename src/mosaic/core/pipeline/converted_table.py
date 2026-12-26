@@ -352,6 +352,7 @@ class ConversionPlan:
     Attributes:
         src_format: The converter's format.
         version: The converter version that the variant records.
+        manifest: The manifest of the dataset that reads, which holds the row.
         params_json: Every param of the converter, as JSON.
         input_file: The file that the converter's ``input_file`` returned.
         source_md5: The digest of the raw file that was measured.
@@ -359,7 +360,6 @@ class ConversionPlan:
         hints: The entry to produce, with its group and sequence, placed at its
             division.
         bounds: What the table may hold.
-        manifest: The manifest of the dataset that reads, which holds the row.
         recorded_source: The ``source_abs_path`` cell of the row, which a path map
             can spell otherwise than the raw file that is read.
         problem: Why the entry cannot be read, when that is known already.
@@ -371,13 +371,13 @@ class ConversionPlan:
 
     src_format: str
     version: str
+    manifest: Path
     params_json: str = ""
     input_file: Path | None = None
     source_md5: str = ""
     companions: tuple[SourceCompanion, ...] = ()
     hints: EntryHints | None = None
     bounds: ConversionBounds | None = None
-    manifest: Path | None = None
     recorded_source: str = ""
     problem: str = ""
     remedy: str = ""
@@ -482,12 +482,17 @@ def _changed_params(
     return {**validated.model_dump(mode="json", exclude_defaults=True), **filled}
 
 
+def _manifest_words(manifest: Path) -> list[str]:
+    """The words of a command that name the dataset of *manifest*, from anywhere."""
+    return ["-m", shlex.quote(str(manifest.absolute()))]
+
+
 def _convert_command(
     entries: Sequence[Entry] | None,
     src_format: str,
     params: Mapping[str, object],
     *flags: str,
-    manifest: Path | None = None,
+    manifest: Path,
 ) -> str:
     """The command that converts *entries* with *params*, in backquotes.
 
@@ -495,9 +500,7 @@ def _convert_command(
     that itself holds one is read back as it is. ``None`` for *entries* leaves a
     placeholder that has to be filled in.
     """
-    words = ["mosaic convert-tracks"]
-    if manifest is not None:
-        words += ["-m", shlex.quote(str(manifest))]
+    words = ["mosaic convert-tracks", *_manifest_words(manifest)]
     if entries is None:
         words += ["--entries", "<group:sequence>"]
     else:
@@ -515,7 +518,11 @@ def _measure_again(command: str) -> str:
 
 
 def _converter_of_version(
-    entry: Entry, src_format: str, recorded: str, params: Mapping[str, object]
+    entry: Entry,
+    src_format: str,
+    recorded: str,
+    params: Mapping[str, object],
+    manifest: Path,
 ) -> TrackConverter[TrackConvertParams]:
     """The installed converter of *src_format*, at the version *recorded*.
 
@@ -524,6 +531,7 @@ def _converter_of_version(
         src_format: The converter's format.
         recorded: The version that the variant records.
         params: The recorded params, for the command of the remedy.
+        manifest: The manifest that the command of the remedy names.
 
     Raises:
         RecordRefused: If none is installed, or another version is.
@@ -534,7 +542,9 @@ def _converter_of_version(
         converter = get_track_converter(src_format)
     except ValueError as error:
         cause = f"the converter {src_format!r} is not installed: {error}"
-        command = _convert_command([entry], src_format, params, "--overwrite")
+        command = _convert_command(
+            [entry], src_format, params, "--overwrite", manifest=manifest
+        )
         remedy = f"Install the package that declares it. {_measure_again(command)}"
         raise RecordRefused(cause.rstrip("."), remedy, recorded, "") from error
     installed = type(converter).version
@@ -544,8 +554,9 @@ def _converter_of_version(
             f"{src_format!r}, and version {installed} is installed. A stored table "
             "survives a converter upgrade and a `source` row does not"
         )
+        command = _convert_command([entry], src_format, params, manifest=manifest)
         remedy = (
-            f"Run {_convert_command([entry], src_format, params)}, which writes a "
+            f"Run {command}, which writes a "
             f"variant of version {installed}, or install version {recorded}."
         )
         raise RecordRefused(cause, remedy, recorded, installed)
@@ -559,6 +570,7 @@ def recorded_params(
     converter_params: Mapping[str, object],
     *,
     entry: Entry,
+    manifest: Path,
 ) -> tuple[TrackConverter[TrackConvertParams], TrackConvertParams]:
     """The converter and the full params that the variant *variant* was measured with.
 
@@ -573,6 +585,8 @@ def recorded_params(
         sidecar: The variant's ``params.json``, ``None`` when it cannot be read.
         converter_params: The ``converter_params`` cell of the row, parsed.
         entry: The entry of the row, which a remedy names.
+        manifest: The manifest of the dataset that holds the row, which a remedy
+            names.
 
     Raises:
         RecordRefused: If the converter is not installed in the recorded version.
@@ -591,7 +605,9 @@ def recorded_params(
         msg = f"the params.json of variant {variant} cannot be read"
         raise ValueError(msg)
     merged = {**recorded_op_params(sidecar), **converter_params}
-    converter = _converter_of_version(entry, src_format, sidecar.version, merged)
+    converter = _converter_of_version(
+        entry, src_format, sidecar.version, merged, manifest
+    )
     try:
         params = type(converter).Params.model_validate(merged)
     except ValueError as error:
@@ -728,7 +744,11 @@ class ConvertedOnRead:
             msg = "a reference that was not prepared names no command"
             raise RuntimeError(msg)
         return _convert_command(
-            [self.entry], self.plan.src_format, self._recorded(), *flags
+            [self.entry],
+            self.plan.src_format,
+            self._recorded(),
+            *flags,
+            manifest=self.plan.manifest,
         )
 
     def _again(self) -> str:
@@ -754,9 +774,12 @@ class ConvertedOnRead:
             )
         return f"{self._again()} {needs}"
 
-    def _after_a_scan(self, run: str = "Run") -> str:
+    def _after_a_scan(self, plan: ConversionPlan, run: str = "Run") -> str:
+        scan = " ".join(
+            ["mosaic scan", *_manifest_words(plan.manifest), "--kind tracks"]
+        )
         return (
-            f"{run} `mosaic scan --kind tracks` and then "
+            f"{run} `{scan}` and then "
             f"{self._command('--overwrite')} to measure it again."
         )
 
@@ -782,28 +805,26 @@ class ConvertedOnRead:
         if plan.problem:
             remedy = plan.remedy or self._default_remedy(plan)
             raise self._failed(plan.problem.rstrip("."), remedy)
-        if (
-            plan.input_file is None
-            or plan.hints is None
-            or plan.bounds is None
-            or plan.manifest is None
-        ):
+        if plan.input_file is None or plan.hints is None or plan.bounds is None:
             msg = f"the plan of {self.entry!r} has no problem and lacks what it needs"
             raise RuntimeError(msg)
         try:
             converter = _converter_of_version(
-                self.entry, plan.src_format, plan.version, self._recorded()
+                self.entry,
+                plan.src_format,
+                plan.version,
+                self._recorded(),
+                plan.manifest,
             )
         except RecordRefused as error:
             raise self._failed(error.cause, error.remedy) from error
-        self._check_source(plan, converter, plan.manifest)
+        self._check_source(plan, converter)
         return self._convert(plan, converter, plan.input_file, plan.hints, plan.bounds)
 
     def _check_source(
         self,
         plan: ConversionPlan,
         converter: TrackConverter[TrackConvertParams],
-        manifest: Path,
     ) -> None:
         try:
             digest, companions = source_state(self.source, converter)
@@ -812,7 +833,7 @@ class ConvertedOnRead:
         except Exception as error:
             remedy = (
                 "Make the file readable again. If it moved or changed, "
-                f"{self._after_a_scan('run')}"
+                f"{self._after_a_scan(plan, 'run')}"
             )
             named = str(self.source)
             if plan.recorded_source not in ("", named):
@@ -822,9 +843,9 @@ class ConvertedOnRead:
         if digest != plan.source_md5:
             cause = f"the raw file {self.source} has changed since it was measured"
             named = repr([self.entry])
-            drop = "; ".join(drop_rows_lines(manifest, self.variant, named))
+            drop = "; ".join(drop_rows_lines(plan.manifest, self.variant, named))
             remedy = (
-                f"{self._after_a_scan()} If the raw file no longer holds this "
+                f"{self._after_a_scan(plan)} If the raw file no longer holds this "
                 f"entry, drop its row with `{drop}`."
             )
             raise self._failed(cause, remedy)
@@ -833,7 +854,7 @@ class ConvertedOnRead:
                 f"the files beside the raw file {self.source} have changed since it "
                 f"was measured ({changes})"
             )
-            raise self._failed(cause, self._after_a_scan())
+            raise self._failed(cause, self._after_a_scan(plan))
 
     def _convert(
         self,
@@ -856,7 +877,7 @@ class ConvertedOnRead:
                 cause = (
                     f"the raw file {self.source} cannot be listed: {_described(error)}"
                 )
-                raise self._failed(cause, self._after_a_scan()) from error
+                raise self._failed(cause, self._after_a_scan(plan)) from error
         try:
             return convert_entry_table(
                 converter,

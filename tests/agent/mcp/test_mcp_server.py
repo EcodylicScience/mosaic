@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 import time
 from collections.abc import Awaitable, Callable, Iterator
 from pathlib import Path
@@ -1594,5 +1595,6 @@ def test_a_preview_of_a_changed_raw_file_is_a_conflict(tmp_path: Path) -> None:
     assert envelope["kind"] == "conflict"
     message = envelope["message"]
     assert isinstance(message, str)
-    for part in ("'g:s1'", str(raw), "mosaic scan --kind tracks"):
+    scan = f"mosaic scan -m {shlex.quote(str(ds.manifest_path))} --kind tracks"
+    for part in ("'g:s1'", str(raw), scan):
         assert part in message

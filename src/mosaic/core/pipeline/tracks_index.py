@@ -708,6 +708,7 @@ def source_row(ds: Dataset, row: CellRow) -> SourceRow:
             read_tracks_variant(tracks_root, variant),
             read_converter_params(row.get(CONVERTER_PARAMS_COLUMN)),
             entry=entry,
+            manifest=holder.manifest_path,
         )
     except RecordRefused as error:
         return dataclasses.replace(

@@ -1,9 +1,10 @@
 # Write a converter for your format
 
-A track converter reads one raw file and returns one schema-valid table: per frame,
-per individual, with `frame, time, id, group, sequence, X, Y`. Keypoints
-(`poseX*` / `poseY*`) are optional. mosaic writes the result to
-`tracks/<variant>/<group>__<sequence>.parquet` and indexes it.
+A track converter reads one raw file and returns one schema-valid table: per frame, per
+individual, with `frame, time, id, group, sequence, X, Y`. Keypoints (`poseX*` /
+`poseY*`) are optional. mosaic writes the result to
+`tracks/<variant>/<group>__<sequence>.parquet` and indexes it, unless the conversion
+[leaves it unstored](#convert-deterministically).
 
 Check [the track formats reference](../../reference/track-formats.md) first. Twenty
 converters ship, and one may already read your files.
@@ -149,6 +150,24 @@ to find by the source's name. `promote_correction` then refuses the format and n
 one to promote instead, such as `correction_format = "tracktor_corrected_tsv"`. A class
 that declares it overrides `companion_files` and names a registered format other than
 its own. Leave it unset, the default, when a promoted file converts alone.
+
+## Convert deterministically
+
+The same raw file, companion files and params must give the same values. Do not use
+unseeded randomness, the clock, or an order taken from a set or a directory listing. A
+dataset can [leave its tables unstored](import.md#convert-without-storing-the-tables),
+and `convert` then runs again at each read. A read that gives other values than the
+first conversion is refused.
+
+A file that only a param names, such as a calibration file elsewhere on disk, is not
+part of a scan's checksums. A change to it shows only as other values at a read. Give
+the converter a second param for the file's digest. A new file then gives a new variant.
+Or list the file in [`companion_files`](#files-beside-the-source) when it lies in the
+source's directory.
+
+Raising the class's `version` means that entries left unstored under the old version
+cannot be read until they are converted again. Tables of files that merge into one
+sequence, or of a file with several sequences, cannot be left unstored.
 
 ## Carrying recorded columns
 

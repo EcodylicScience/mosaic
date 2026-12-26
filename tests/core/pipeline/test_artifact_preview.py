@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import math
+import shlex
 from collections.abc import Callable, Generator
 from pathlib import Path
 
@@ -990,6 +991,7 @@ def test_a_preview_of_a_changed_raw_file_is_a_conflict(
 
     envelope = error_envelope(raised.value)
     assert envelope.kind == "conflict"
-    for part in ("'g:s1'", str(raw), "mosaic scan --kind tracks"):
+    scan = f"mosaic scan -m {shlex.quote(str(ds.manifest_path))} --kind tracks"
+    for part in ("'g:s1'", str(raw), scan):
         assert part in envelope.message
     assert list(scratch_root.iterdir()) == []

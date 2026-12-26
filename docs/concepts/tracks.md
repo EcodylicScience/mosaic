@@ -1,9 +1,11 @@
 # What a tracker reports, and in what units
 
 Every tracker mosaic drives, and every format it imports, produces the same thing: one
-parquet table per sequence, validated against a registered schema. Five rules govern
-what is in it. Knowing them is what keeps you from comparing quantities that are not
-comparable.
+parquet table per sequence, validated against a registered schema. An imported file's
+table is stored, or [made again at each
+read](../guides/tracking/import.md#convert-without-storing-the-tables). Five rules
+govern what is in it. Knowing them is what keeps you from comparing quantities that are
+not comparable.
 
 ## Spatial columns are in one of three spaces
 
