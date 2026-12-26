@@ -8,6 +8,28 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: features from installed packages
+
+No run id, recipe hash, op version, feature version, entry name or golden line moves.
+
+- New: an installed package declares a feature in the entry point group
+  `mosaic.features`, under the feature's `name`, and its object is the feature class. The
+  name is `<namespace>__<name>`, each part lowercase letters and digits in words joined
+  by single hyphens, and neither part `from`. A converter's `src_format` takes
+  underscores and no hyphens, so a one-word namespace serves both. The command line,
+  recipes, plans, definitions and the MCP server take such a feature as they take a
+  built-in. It loads after the built-ins, once per process. An entry point that cannot
+  be registered is refused and recorded, and the other features keep working. A process
+  without the package refuses its name and names the group.
+- `register_feature` now refuses a class that would take the registry key or the `name`
+  of a class of another module or qualified name, and so refuses a notebook class that
+  is named like a built-in's class or slug. Such a class replaced the built-in before.
+  A notebook cell run again still replaces its own class. A class whose `name` holds
+  `__` is registered under its `name` in `FEATURES`, not under its class name.
+- The refusal of an unknown feature, in a command, a recipe, a plan and a reconcile,
+  names the group `mosaic.features`, or why the entry point of that name was refused.
+- The step catalogs list a feature that is registered after they were first built.
+
 ## Unreleased: a model without a run id is refused when there are several fits
 
 No run id, recipe hash, op version, feature version, entry name, index column, table or

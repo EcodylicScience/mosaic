@@ -145,19 +145,59 @@ class Params(Params):
 
 ## Registration
 
-A decorator only runs when its module is imported, and **mosaic discovers nothing on
-its own** — no entry-point scan, no import hook. Where the module lives decides what
+A decorator only runs when its module is imported, and mosaic imports only its own
+modules and those that installed packages declare. Where the module lives decides what
 can reach it:
 
 - **In the tree.** Put it in `feature_library/`, uncomment `@register_feature`, and
   add the import line to `feature_library/__init__.py`. It is then reachable from
   `mosaic run --feature`, appears in `mosaic features list`, and lands in the
   generated reference.
+- **In an installed package.** [Declare an entry point](#ship-a-feature-in-a-package),
+  and every process that has the package can run it.
 - **In a notebook.** Import your module before you build the pipeline and it
   registers on import. This is Python-API only. A fresh `mosaic` process does not
-  import it, and the CLI cannot see it.
+  import it, and the CLI cannot see it. A cell that is run again replaces its class.
+  A class of another module or name cannot take a registered class name or `name`,
+  so `register_feature` refuses a class that would take a built-in's.
 - **In a dataset.** [Define the feature](#define-a-feature-in-a-dataset) from one
   file, and every process that opens the dataset can run it.
+
+## Ship a feature in a package
+
+An installed package is found by the command line, a queue's workers and mosaic-api.
+Use it for a feature that several datasets share or that needs packages of its own.
+Declare the class in the package's `pyproject.toml`:
+
+```toml
+[project.entry-points."mosaic.features"]
+acme__tail-beat = "acme_features.tail:TailBeat"
+```
+
+The entry point's name is the feature's `name`, and its object is the class. The name is
+a namespace and a name joined by two underscores. Each part is lowercase letters and
+digits in words joined by single hyphens, and neither part is `from`, which a storage
+directory name reserves. Its runs are stored as `acme__tail-beat__from__tracks`. No
+built-in feature name contains `__`, so a later built-in cannot take yours. Name the
+namespace after your package. mosaic does not check that it matches.
+
+A converter's `src_format` uses the same two underscores with other characters:
+underscores and no hyphens. A package that ships both is simplest with a one-word
+namespace, such as `acme`, which both rules accept.
+
+mosaic refuses an entry point rather than guess, and the built-ins keep working. It
+refuses one whose name breaks the rule or repeats another entry point's, whose class has
+another `name`, lacks an attribute, model or method of a feature, declares columns that
+the step catalog cannot read, has a `version` that is not digits separated by dots, or
+fails to load. A recipe or a command that names a refused or absent feature says why,
+and names the group. A module may decorate its classes with `@register_feature` or
+leave registration to the entry points.
+
+Install the package in the environment of the command line, in every queue worker image
+and in the environment of mosaic-api. A process reads the installed packages once, so
+restart a running MCP server or notebook kernel after an install. Raise the class's
+`version` when its output changes. A new release of the package that leaves the output
+unchanged keeps every run id.
 
 ## Define a feature in a dataset
 

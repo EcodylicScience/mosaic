@@ -90,9 +90,19 @@ own environments.
   of files by path calls `path_lookup` (`core/pipeline/types/feature.py`), which refuses
   an entry whose value is a revision (`test_revision_reads.py`).
 - **A feature registers only when its module is imported.** `@register_feature` keys
-  `FEATURES` by class name (`feature_library/registry.py`), and a recipe or the CLI
-  finds it by its `name` slug. A new module joins the imports of
-  `feature_library/__init__.py`, or `visualization_library/__init__.py` for media.
+  `FEATURES` by class name, and a class whose `name` holds `__` by its `name`
+  (`feature_library/registry.py`). A recipe or the CLI finds it by its `name` slug. A
+  new module joins the imports of `feature_library/__init__.py`, or
+  `visualization_library/__init__.py` for media. A second class cannot take a held key
+  or `name`, unless it has the first's module and qualified name.
+- **Installed packages declare features** in the group `mosaic.features`, under
+  `<namespace>__<name>`. `ensure_features_registered` loads them once, after the
+  built-ins, through `mosaic/entry_points.py`, and a refused entry point is recorded
+  (`refused_features`) and never raised. Every lookup by name and both step catalogs
+  call it, so a new reader of `FEATURES` calls it too. `builtin_features` is the set
+  that the generated reference and the README counts read. A built-in slug holds no
+  `__` (`tests/meta/test_feature_slug_names.py`,
+  `tests/behavior/feature_library/test_installed_features.py`).
 - **Two flavors.** A per-frame or per-sequence feature is a stateless transform. A
   global feature fits over a collection of sequences, then applies per sequence
   (`global-kmeans`, `xgboost`, `arhmm`, `kpms`, `vame`, `feral`, the identity models).

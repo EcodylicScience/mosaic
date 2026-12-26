@@ -47,7 +47,8 @@ both lists. The last two sites below build the module name at run time, as
   keeps `core` and `behavior` out of an import cycle.
 - `label_converter.ensure_label_converters_registered()` imports
   `behavior.label_library` to fill `LABEL_CONVERTERS`.
-- `core/pipeline/graph/resolve.py` reads `FEATURES` (`tests/meta/test_graph_imports.py`),
+- `core/pipeline/graph/resolve.py` reads `FEATURES` and the refused installed features
+  (`tests/meta/test_graph_imports.py`),
   calls `mosaic.tracking.register_ops` to fill `OPS`, imports a feature
   definition's toolkit models by `ref` (`toolkit_model_for_ref`), and fills the
   built-in registries for a definition's check (`fill_builtin_registries`).
