@@ -8,6 +8,31 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: a run that applied a model is refused as a model
+
+No run id, recipe hash, op version, feature version, entry name, index column, table or
+golden line moves. No error code, CLI flag or public name is new.
+
+- Changed: a built-in's `model`, or the `init_from` of `sequence-classifier`, that names
+  a run which applied a model is refused when the run starts, before anything is written,
+  with `definition_model_refused` (reason `is_apply`). The message names the run that
+  fitted. It was a `FileNotFoundError` or `RuntimeError` without a code, raised after the
+  run root existed. `detail.name` is the built-in's name.
+- Changed: a plan reports the same text as a problem at `params.model` or
+  `params.init_from`. Recipe validation reports a step named as `model` or `init_from`
+  that applies a model itself, and names the step that fits.
+- Changed: a `model` without a run id is refused with `definition_model_missing` (reason
+  `unpinned`, the fits in `detail.candidates`) when the run it would be pinned to applied
+  a model. Two applies no longer raise `AmbiguousTrackLeaf`, from a run or from a plan.
+  Which run is pinned does not change.
+- Changed: a named run that holds no model and whose `params.json` is missing or
+  unreadable is refused with `definition_model_missing` (reason `unfitted`).
+- Changed: `Pipeline.status()` and `Pipeline.load()` of a notebook pipeline whose model
+  names only the feature raise `DefinitionModelMissing` once the pipeline has done its own
+  apply run, which is then the latest run. `status()` returned a table and `load()`
+  reported the step as not cached. A second `run()` of that pipeline already failed.
+- A run that holds a model file is not refused.
+
 ## 0.33.0: one tracks variant for each camera, recipes that track new videos, labels and corrected descriptions for every parameter, track schemas and label converters from installed packages, calibrated cameras and triangulation, and smoothing and stacking that keep gaps and individuals apart
 
 ### An exact template pool with no more rows than there are entries
