@@ -16,6 +16,8 @@ from __future__ import annotations
 import functools
 import os
 import shutil
+import sys
+from collections import Counter
 from collections.abc import Callable, Generator
 from pathlib import Path
 from typing import Final
@@ -48,6 +50,8 @@ from mosaic.core.schema import TrackSchemaError
 from mosaic.core.scope import Scope
 from mosaic.core.track_converter import EntryHints, TrackConvertParams
 from tests.helpers import (
+    needs_refusal,
+    refused_directory,
     CompanionReadConverter,
     Killed,
     ReceivedRowsFeature,
@@ -851,3 +855,152 @@ def test_the_replaceable_files_are_read_only_for_a_run_that_keeps_no_table(
     assert ds.conversion_facts(variants).replaceable == {}
     assert ds.conversion_facts(variants, store="table").replaceable == {}
     assert ds.conversion_facts(variants, store="source").replaceable
+
+
+# --- a drop beside rows that are not dropped --------------------------------
+
+
+@needs_refusal
+def test_a_row_that_cannot_be_examined_does_not_stop_the_deletion(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ds = _stored(tmp_path / "ds")
+    own = _tables(ds)["s1"]
+    share = tmp_path / "share"
+    share.mkdir()
+    _set_cell(ds, "s2", "abs_path", str(share / "other.parquet"))
+
+    with refused_directory(share):
+        dropped = ds.drop_entries(scope=Scope(entries=[("g", "s1")]), delete_files=True)
+
+    assert dropped == 1
+    assert not own.exists()
+    assert "kept" not in capsys.readouterr().err
+
+
+@needs_refusal
+def test_a_row_that_cannot_be_examined_keeps_the_file_that_it_may_name(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ds = _stored(tmp_path / "ds")
+    own = _tables(ds)["s1"]
+    share = tmp_path / "share"
+    share.mkdir()
+    _set_cell(ds, "s2", "abs_path", str(share / own.name))
+
+    with refused_directory(share):
+        dropped = ds.drop_entries(scope=Scope(entries=[("g", "s1")]), delete_files=True)
+
+    assert dropped == 1
+    assert own.is_file()
+    err = capsys.readouterr().err
+    assert f"kept {own}" in err and "cannot be examined" in err
+
+
+@needs_refusal
+def test_a_dropped_table_that_cannot_be_examined_is_kept_and_named(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ds = _stored(tmp_path / "ds")
+    share = tmp_path / "share"
+    share.mkdir()
+    _set_cell(ds, "s1", "abs_path", str(share / "gone.parquet"))
+
+    with refused_directory(share):
+        dropped = ds.drop_entries(scope=Scope(entries=[("g", "s1")]), delete_files=True)
+
+    assert dropped == 1
+    assert "which cannot be examined" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("linked", ["file", "folder"])
+def test_a_drop_keeps_a_file_that_a_row_names_through_a_symlink(
+    tmp_path: Path, linked: str
+) -> None:
+    ds = _stored(tmp_path / "ds")
+    own = _tables(ds)["s1"]
+    if linked == "file":
+        other = own.with_name("another_name.parquet")
+        other.symlink_to(own)
+    else:
+        folder = tmp_path / "folder"
+        folder.symlink_to(own.parent)
+        other = folder / own.name
+    _set_cell(ds, "s2", "abs_path", str(other))
+
+    assert ds.drop_entries(scope=Scope(entries=[("g", "s1")]), delete_files=True) == 1
+
+    assert own.is_file()
+
+
+def test_a_drop_keeps_a_file_that_a_row_spells_in_another_case(
+    tmp_path: Path,
+) -> None:
+    ds = _stored(tmp_path / "ds")
+    own = _tables(ds)["s1"]
+    other = own.with_name(own.name.upper())
+    if not other.exists():
+        pytest.skip("the file system tells letter case apart")
+    _set_cell(ds, "s2", "abs_path", str(other))
+
+    assert ds.drop_entries(scope=Scope(entries=[("g", "s1")]), delete_files=True) == 1
+
+    assert own.is_file()
+
+
+def test_a_drop_beside_many_rows_looks_at_few_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _stored(tmp_path / "ds")
+    own = _tables(ds)["s1"]
+    path = tracks_index_path(ds)
+    rows = pd.read_csv(path, dtype=str, keep_default_na=False)
+    template = rows[rows["sequence"] == "s2"]
+    many = pd.concat([template] * 1000, ignore_index=True)
+    many["sequence"] = [f"m{number}" for number in range(1000)]
+    folder = Path(str(template["abs_path"].iloc[0])).parent
+    cells = [str(folder / f"m{number}.parquet") for number in range(1000)]
+    many["abs_path"] = cells
+    for cell in cells:
+        _ = (ds.base_dir / cell).write_bytes(b"table")
+    pd.concat([rows, many], ignore_index=True).to_csv(path, index=False)
+    looks: list[str] = []
+
+    def counted[**P, R](call: Callable[P, R]) -> Callable[P, R]:
+        def counting(*args: P.args, **kwargs: P.kwargs) -> R:
+            looks.append(call.__name__)
+            return call(*args, **kwargs)
+
+        return counting
+
+    for name in ("stat", "lstat", "scandir"):
+        monkeypatch.setattr(os, name, counted(getattr(os, name)))
+
+    assert ds.drop_entries(scope=Scope(entries=[("g", "s1")]), delete_files=True) == 1
+    total = Counter(looks)
+    monkeypatch.undo()
+
+    assert not own.exists()
+    assert sum(total.values()) < 500, total
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or os.geteuid() == 0,
+    reason="needs a directory that refuses a removal",
+)
+def test_dropping_raw_tracks_writes_the_compositions_before_the_tables_go(
+    tmp_path: Path,
+) -> None:
+    ds = _stored(tmp_path / "ds")
+    folder = _tables(ds)["s1"].parent
+    projection = ds.get_root("tracks_raw") / "sequences.csv"
+    assert "s1" in projection.read_text(encoding="utf-8")
+
+    folder.chmod(0o555)
+    try:
+        with pytest.raises(PermissionError):
+            _ = ds.drop_raw_tracks([ds.base_dir / "raw"])
+    finally:
+        folder.chmod(0o755)
+
+    assert "s1" not in projection.read_text(encoding="utf-8")

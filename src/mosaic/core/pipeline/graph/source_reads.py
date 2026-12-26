@@ -19,8 +19,8 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Collection, Mapping
-from dataclasses import dataclass
+from collections.abc import Collection, Iterator, Mapping
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, TypeGuard
 
@@ -29,6 +29,7 @@ import pandas as pd
 from mosaic.core.dataset import raw_row_cells
 from mosaic.core.entry import Entry
 from mosaic.core.helpers import text_cell
+from mosaic.core.track_converter import get_track_converter
 
 from ..index_csv import index_records
 from ..linked_rows import LINK_ID_COLUMN
@@ -36,12 +37,13 @@ from ..fit_scope import FIT_SCOPE_NAME
 from ..index import feature_run_file
 from ..manifest import series_layout_over
 from ..series_layout import series_sides
-from ..source_cells import STORAGE_COLUMN, read_table_columns
-from ..tracks_identity import converted_format
+from ..source_cells import STORAGE_COLUMN, read_converter_params, read_table_columns
+from ..tracks_identity import converted_format, recorded_op_params
 from ..tracks_index import (
     AmbiguousTracksVariant,
     count_cell,
     is_source_row,
+    resolve_raw_files,
     variant_candidate_rows,
 )
 from .model import TRACKS_INPUT, FeatureStepSpec
@@ -68,7 +70,7 @@ if TYPE_CHECKING:
     from .model import Recipe
     from .plan import PlannedStep
 
-__all__ = ["SourceCost", "SourceNotes", "source_costs"]
+__all__ = ["OtherVersion", "OutOfDate", "SourceCost", "SourceNotes", "source_costs"]
 
 _FIXED_WIDTHS: Final[Mapping[str, int]] = {
     "bool": 1,
@@ -120,6 +122,37 @@ class SourceNotes:
     outside_recipe: bool = False
     measuring: tuple[str, ...] = ()
     missing_converters: tuple[tuple[str, str], ...] = ()
+    other_versions: tuple[OtherVersion, ...] = ()
+    """The variants whose converter is installed in another version."""
+    out_of_date: tuple[OutOfDate, ...] = ()
+    """The entries of each step that were converted from other files or media."""
+    manifest: Path | None = None
+    """The manifest that a command names, ``None`` where no entry is named."""
+
+
+@dataclass(frozen=True, slots=True)
+class OtherVersion:
+    """A variant that is read, measured with another version of its converter."""
+
+    source_format: str
+    variant: str
+    recorded: str
+    installed: str
+    entries: tuple[Entry, ...]
+    params: Mapping[str, object]
+    """The params that the variant records."""
+
+
+@dataclass(frozen=True, slots=True)
+class OutOfDate:
+    """The entries of one step whose raw files or media changed since converted."""
+
+    step_id: str
+    source_format: str
+    variant: str
+    entries: tuple[Entry, ...]
+    params: Mapping[str, object]
+    """The params that the variant records."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -189,6 +222,8 @@ def source_costs(
     steps_read: set[str] = set()
     missing: set[tuple[str, str]] = set()
     outside = False
+    upgraded: dict[str, OtherVersion] = {}
+    out_of_date: list[OutOfDate] = []
     for step in recipe.steps:
         found = planned[step.id]
         if (
@@ -267,6 +302,18 @@ def source_costs(
         held += unnamed
         if not held:
             continue
+        for other, stale in _refused_reads(
+            reads,
+            [row for row in unstored if (row["group"], row["sequence"]) in read],
+            step.id,
+            [c for step_id, c in conversions.items() if step_id in above],
+        ):
+            if other is not None:
+                known = upgraded.get(other.variant)
+                entries = {*other.entries, *(known.entries if known else ())}
+                upgraded[other.variant] = replace(other, entries=tuple(sorted(entries)))
+            if stale is not None:
+                out_of_date.append(stale)
         cost += [2 if fits else 1 for _ in unnamed]
         reached = reads.reachable([table.cell for table in held])
         most = max(cost, default=0)
@@ -294,7 +341,67 @@ def source_costs(
             step_id for step_id, made in converted.items() if made.entries or made.files
         ),
         missing_converters=tuple(sorted(missing)),
+        other_versions=tuple(upgraded[variant] for variant in sorted(upgraded)),
+        out_of_date=tuple(out_of_date),
+        manifest=ds.manifest_path,
     )
+
+
+def _refused_reads(
+    reads: PlanReads,
+    rows: Collection[Mapping[str, str]],
+    step_id: str,
+    above: Collection[PlannedConversion],
+) -> Iterator[tuple[OtherVersion | None, OutOfDate | None]]:
+    """What the indexes say the reads of *rows* will be refused for, by variant.
+
+    *rows* are the ``source`` rows whose entries the step *step_id* reads. A
+    variant whose converter is installed in another version is refused whole.
+    Otherwise the entries whose raw files or media changed since the conversion
+    are, except those that a conversion step in *above* converts first.
+    """
+    by_variant: dict[str, list[Mapping[str, str]]] = {}
+    for row in rows:
+        by_variant.setdefault(row["run_id"], []).append(row)
+    for variant, of_variant in by_variant.items():
+        source_format = converted_format(of_variant[0]["producer"]) or ""
+        if not reads.converter_installed(variant, source_format):
+            continue
+        record = reads.variant_record(variant)
+        if record is None:
+            continue
+        installed = type(get_track_converter(source_format)).version
+        try:
+            unhashed = read_converter_params(of_variant[0].get("converter_params"))
+        except ValueError:
+            unhashed = {}
+        params = {**recorded_op_params(record), **unhashed}
+        entries = sorted((row["group"], row["sequence"]) for row in of_variant)
+        if record.version != installed:
+            yield (
+                OtherVersion(
+                    source_format,
+                    variant,
+                    record.version,
+                    installed,
+                    tuple(entries),
+                    params,
+                ),
+                None,
+            )
+            continue
+        facts = reads.conversion_facts(variant)
+        first = [conversion for conversion in above if conversion.variant == variant]
+        stale = tuple(
+            entry
+            for entry in entries
+            if variant
+            in facts.changed.get(entry, frozenset[str]())
+            | facts.drifted.get(entry, frozenset[str]())
+            and not any(conversion.selects(entry) for conversion in first)
+        )
+        if stale:
+            yield None, OutOfDate(step_id, source_format, variant, stale, params)
 
 
 def _converted(
@@ -323,10 +430,10 @@ def _converted(
     if unnamed:
         # A file that a row of the variant names has a table already.
         held = index.loc[index["run_id"] == conversion.variant, "source_abs_path"]
-        have = set(ds.resolve_paths(str(cell) for cell in held))
+        have = set(resolve_raw_files(ds, [str(cell) for cell in held]))
         unnamed = [
             cell
-            for cell, path in zip(unnamed, ds.resolve_paths(unnamed), strict=True)
+            for cell, path in zip(unnamed, resolve_raw_files(ds, unnamed), strict=True)
             if path not in have
         ]
     return _Converted(

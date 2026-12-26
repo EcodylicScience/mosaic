@@ -397,6 +397,7 @@ ALLOWED: Final[tuple[Group, ...]] = (
     Group(
         "A writer or a repair that measures, publishes, moves or deletes a stored file.",
         (
+            *_in("core/dataset.py", "Dataset._unlink_tracks_tables: stat"),
             *_in("core/pipeline/delete_set.py", "_apply: exists"),
             *_in("core/pipeline/feature_run_removal.py", "_checked_run_root: exists"),
             *_in(

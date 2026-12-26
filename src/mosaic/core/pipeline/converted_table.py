@@ -57,7 +57,9 @@ __all__ = [
     "SourceReadFailed",
     "SourceRow",
     "SourceTableRefused",
+    "convert_command",
     "entry_phrase",
+    "other_version_remedy",
     "read_hints",
     "recorded_params",
     "source_refusal",
@@ -135,7 +137,7 @@ def _store_command(
 ) -> str:
     """The command that stores the tables of *row*'s variant, in backquotes."""
     params: dict[str, object] = json.loads(row.params_json)
-    return _convert_command(
+    return convert_command(
         entries, row.src_format, params, "--store", "table", manifest=manifest
     )
 
@@ -487,7 +489,7 @@ def _manifest_words(manifest: Path) -> list[str]:
     return ["-m", shlex.quote(str(manifest.absolute()))]
 
 
-def _convert_command(
+def convert_command(
     entries: Sequence[Entry] | None,
     src_format: str,
     params: Mapping[str, object],
@@ -511,6 +513,21 @@ def _convert_command(
     if params and (changed := _changed_params(src_format, params)):
         words += ["--params", shlex.quote(json.dumps(changed, sort_keys=True))]
     return f"`{' '.join([*words, *flags])}`"
+
+
+def other_version_remedy(command: str, installed: str, recorded: str) -> str:
+    """What to do where a variant's converter is installed in another version.
+
+    Args:
+        command: The command that converts the entries with the installed
+            converter, in backquotes.
+        installed: The installed version.
+        recorded: The version that the variant records.
+    """
+    return (
+        f"Run {command}, which writes a variant of version {installed}, or install "
+        f"version {recorded}."
+    )
 
 
 def _measure_again(command: str) -> str:
@@ -542,7 +559,7 @@ def _converter_of_version(
         converter = get_track_converter(src_format)
     except ValueError as error:
         cause = f"the converter {src_format!r} is not installed: {error}"
-        command = _convert_command(
+        command = convert_command(
             [entry], src_format, params, "--overwrite", manifest=manifest
         )
         remedy = f"Install the package that declares it. {_measure_again(command)}"
@@ -554,11 +571,8 @@ def _converter_of_version(
             f"{src_format!r}, and version {installed} is installed. A stored table "
             "survives a converter upgrade and a `source` row does not"
         )
-        command = _convert_command([entry], src_format, params, manifest=manifest)
-        remedy = (
-            f"Run {command}, which writes a "
-            f"variant of version {installed}, or install version {recorded}."
-        )
+        command = convert_command([entry], src_format, params, manifest=manifest)
+        remedy = other_version_remedy(command, installed, recorded)
         raise RecordRefused(cause, remedy, recorded, installed)
     return converter
 
@@ -743,7 +757,7 @@ class ConvertedOnRead:
         if self.plan is None:
             msg = "a reference that was not prepared names no command"
             raise RuntimeError(msg)
-        return _convert_command(
+        return convert_command(
             [self.entry],
             self.plan.src_format,
             self._recorded(),

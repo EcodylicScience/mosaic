@@ -369,3 +369,59 @@ def test_a_file_outside_the_scope_without_a_digest_is_not_held(
     rows.to_csv(index, index=False)
 
     assert "raw/s2.rt" in _missing(ds, "table")
+
+
+# --- a stored table beside a row that the file no longer lists --------------------
+
+
+def _lists(ds: Dataset, sequence: str, value: float) -> None:
+    """Write the one raw file so that it lists *sequence*, and scan it."""
+    _ = write_read_file(
+        read_raw_file(ds, "f"), sequences=(sequence,), value=value, frames=3
+    )
+    _scan_listed(ds)
+
+
+@pytest.mark.parametrize("last", [None, "table", "source"])
+def test_a_stored_table_of_a_changed_file_is_made_again_beside_an_abandoned_row(
+    tmp_path: Path, last: TrackStorage | None
+) -> None:
+    ds = make_dataset((tmp_path / "ds").resolve())
+    variant = _variant(ds, LISTED)
+    _lists(ds, "s1", 1.0)
+    _ran(ds, _conversion("source", LISTED))
+    _lists(ds, "t", 2.0)
+    _ran(ds, _conversion(None, LISTED))
+    assert _storages(ds, variant) == {"s1": "source", "t": ""}
+    _lists(ds, "t", 3.0)
+    recipe = _conversion(last, LISTED)
+
+    _ran(ds, recipe)
+
+    converted = conversion_count(read_raw_file(ds, "f"))
+    assert converted == 3
+    assert _storages(ds, variant) == {
+        "s1": "source",
+        "t": "source" if last == "source" else "",
+    }
+    again = run_pipeline(ds, recipe)
+    assert [outcome.state for outcome in again.outcomes] == ["cached"]
+    assert conversion_count(read_raw_file(ds, "f")) == converted
+    # Last, because a read of an unstored table converts the file.
+    assert float(ds.load_tracks("g", "t")["X"].iloc[0]) == 3.0
+
+
+def test_a_conversion_of_one_raw_file_judges_the_stored_table_alike(
+    tmp_path: Path,
+) -> None:
+    ds = make_dataset((tmp_path / "ds").resolve())
+    _lists(ds, "s1", 1.0)
+    _ran(ds, _conversion("source", LISTED))
+    _lists(ds, "t", 2.0)
+    _ran(ds, _conversion(None, LISTED))
+    _lists(ds, "t", 3.0)
+    raw = pd.read_csv(ds.get_root("tracks_raw") / "index.csv", keep_default_na=False)
+
+    _ = ds.convert_one_track(raw.iloc[0])
+
+    assert float(ds.load_tracks("g", "t")["X"].iloc[0]) == 3.0

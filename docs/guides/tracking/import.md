@@ -188,6 +188,9 @@ cannot set `overwrite`. Replace stored tables from the command line.
   it for, and once more for a fit. `load_tracks`, `yield_sequences`, `plan_values`
   iteration and `mosaic preview` convert too. Planning, and a run that is served from
   the cache, do not read the raw files.
+  A read also writes and loads the temporary file, and checks that the raw files and the
+  converted values are those that were recorded. For a table of 11 million rows this
+  took about 33 seconds beside a conversion of 53 seconds.
 - **Memory.** A conversion holds the whole table in memory, also for a step that uses a
   few columns of it. If a run runs out of memory, use fewer workers.
 - **Temporary space.** Each read writes the table to a temporary file and removes it.
@@ -200,8 +203,10 @@ cannot set `overwrite`. Replace stored tables from the command line.
 not stored: how often the step converts an entry, at least, and about how much memory
 the largest table takes. It counts the entries whose raw file cannot be reached, warns
 of a converter that is not installed, and prints the conversions of one entry over the
-whole recipe. With `--json`, each step has `tracks_reads`, `converted_bytes` and
-`unreachable`.
+whole recipe. It also warns where a read will be refused: the converter is installed in
+another version than the table's variant records, or the raw files or media of an entry
+changed since it was converted. With `--json`, each step has `tracks_reads`,
+`converted_bytes` and `unreachable`.
 
 ### What is refused
 

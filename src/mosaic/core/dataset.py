@@ -9,6 +9,7 @@ import multiprocessing
 import os
 import re
 import sys
+import unicodedata
 import warnings
 from collections import Counter
 from collections.abc import Collection, Hashable, Iterator, Sequence
@@ -216,7 +217,6 @@ from .pipeline.entry_conversion import (
     placed_hints,
 )
 from .pipeline.placement import FrameBound
-from .pipeline.appearance import recorded_appearance_path
 from .pipeline.linked_rows import LINK_ID_COLUMN
 from .pipeline.scan_claim import ScanClaim, Unclaimed
 from .scan_findings import (
@@ -414,7 +414,7 @@ from .pipeline.tracks_index import (
     conversion_is_done,
     read_committed_tracks_index,
     storage_to_write,
-    changed_source_rows,
+    changed_rows,
 )
 from .pipeline.labels_index import (
     LABELS_INDEX_PATH_COLUMNS,
@@ -2714,10 +2714,10 @@ class ConversionFacts:
             (:func:`~mosaic.core.pipeline.tracks_index.media_drift`). A table
             that a measured rate timed and whose row records no media is one. The
             entry is not current under those variants.
-        changed: For each entry of *recorded*, the variants whose row keeps no
-            table and whose raw file changed since it was measured
-            (:func:`~mosaic.core.pipeline.tracks_index.changed_source_rows`).
-            The entry is not current under those variants.
+        changed: For each entry of *recorded*, the variants whose row the raw
+            index says was made from a file that has changed
+            (:func:`~mosaic.core.pipeline.tracks_index.changed_rows`). The entry
+            is not current under those variants.
         store: The storage that the run asks for its tables, ``None`` to keep
             what the row of each entry says.
         replaceable: For each entry of *recorded*, the variants whose own row
@@ -2974,6 +2974,38 @@ def _file_identity(path: Path) -> tuple[int, int] | None:
     except FileNotFoundError:
         return None
     return status.st_dev, status.st_ino
+
+
+def _folded_name(name: str) -> str:
+    """*name* as a file system that ignores letter case and normalization reads it."""
+    return unicodedata.normalize("NFD", name).casefold()
+
+
+def _symlink_names(directory: Path) -> frozenset[str] | None:
+    """The folded names of the symlinks in *directory*, ``None`` if it has no list."""
+    try:
+        with os.scandir(directory) as entries:
+            return frozenset(
+                _folded_name(entry.name) for entry in entries if entry.is_symlink()
+            )
+    except (FileNotFoundError, NotADirectoryError):
+        return frozenset()
+    except OSError:
+        return None
+
+
+def _tracks_row_cells(rows: Iterable[Mapping[str, str]]) -> Iterator[str]:
+    """Yield the path cells of the table and appearance table of each tracks row.
+
+    A ``source`` row names neither. A file where its table would be belongs to a
+    conversion whose rows are not committed yet.
+    """
+    for row in rows:
+        if is_source_row(row):
+            continue
+        yield row["abs_path"]
+        if appearance := text_cell(row.get("appearance_abs_path")):
+            yield appearance
 
 
 class _ListedSequence(NamedTuple):
@@ -6653,10 +6685,10 @@ class Dataset:
         from ``tracks_raw/index.csv`` through the verified view, so a
         ``sequences.csv`` that is stale or absent changes no answer.
 
-        **A row that keeps no table is not current when its raw file changed**,
-        as the raw index records it
-        (:func:`~mosaic.core.pipeline.tracks_index.changed_source_rows`), which
-        a row without a composition shows no other way.
+        **A row that the raw index says was made from a file that has changed is
+        not current** (:func:`~mosaic.core.pipeline.tracks_index.changed_rows`):
+        a row that keeps no table, and a stored one beside such a row of the same
+        file. A row without a composition shows it no other way.
 
         **A table whose entry's media moved is not current**: a re-probe changes the
         rate that timed it and the bounds that it was checked against, so the
@@ -6680,11 +6712,18 @@ class Dataset:
             return False
         if media_drift(self, rows):
             return False
-        latest = index_records(rows)[-1:]
-        if latest[0]["storage"] and changed_source_rows(
-            self, latest, self._raw_track_rows()
-        ):
-            return False
+        of_variant = index[index["run_id"] == run_id]
+        if (of_variant["storage"] != "").any():
+            latest = {
+                (record["group"], record["sequence"]): record
+                for record in index_records(of_variant)
+            }
+            changed = changed_rows(self, list(latest.values()), self._raw_track_rows())
+            if any(
+                (record["group"], record["sequence"]) == (group, sequence)
+                for record in changed
+            ):
+                return False
         current = consumed_composition_for(self, group, sequence, ("tracks_raw",))
         if not current:
             return True
@@ -6910,8 +6949,8 @@ class Dataset:
         dropped = self._drop_tracks_rows(
             lambda row: self._row_claimed(row, claim, column="source_abs_path")
         )
-        self._unlink_tracks_tables(dropped)
         self._write_tracks_raw_compositions(kept.rows, if_changed=True)
+        self._unlink_tracks_tables(dropped)
         return DroppedImport(raw=tuple(kept.removed), tracks=tuple(dropped))
 
     def _drop_tracks_rows(
@@ -6945,25 +6984,43 @@ class Dataset:
 
         A file that a remaining row of the index names stays. It is compared by
         device and inode, because two spellings of a path are one file on a file
-        system that ignores letter case. A file also stays when it resolves to a
-        place outside this dataset's tracks root, which holds the appearance
+        system that ignores letter case or Unicode normalization, and so are a
+        symlink or a hard link and the file. A remaining row that cannot be
+        examined keeps the files that it may name: those of its file name, and
+        those that a hard link gives a second name. A line on standard error
+        names each of them. A symlink of another name that cannot be examined
+        keeps nothing. Not recognized is a row that reaches a file under another
+        name in neither of these ways, as through a mount of that one file or a
+        Windows short name.
+
+        A file also stays when it cannot be examined itself, and when it resolves
+        to a place outside this dataset's tracks root, which holds the appearance
         tables too: a row of a copied dataset can name the original's file by an
-        absolute path. A line on standard error says how many stay for that. The
-        index is read only when there is a file to delete.
+        absolute path. A line on standard error says so. The index is read only
+        when there is a file to delete.
         """
-        doomed = {
-            path: identity
-            for path in self._tracks_row_files(rows)
-            if (identity := _file_identity(path)) is not None
-        }
+        doomed: dict[Path, os.stat_result] = {}
+        base = self.base_dir
+        for cell in _tracks_row_cells(rows):
+            path = self._placed_file(base, cell)
+            try:
+                path = self.resolve_path(cell)
+                doomed[path] = path.stat()
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            except OSError as error:
+                print(
+                    f"[WARN] kept {path} of the dropped rows, which cannot be "
+                    f"examined: {error}",
+                    file=sys.stderr,
+                )
         if not doomed:
             return
-        remaining = index_records(read_tracks_index(self))
-        held = {_file_identity(path) for path in self._tracks_row_files(remaining)}
+        held = self._files_of_remaining_rows(doomed)
         root = self.get_root("tracks").resolve()
         outside = 0
-        for path, identity in doomed.items():
-            if identity in held:
+        for path in doomed:
+            if path in held:
                 continue
             if lies_within(path.resolve(), (root,)):
                 path.unlink(missing_ok=True)
@@ -6976,6 +7033,77 @@ class Dataset:
                 "belong to another one",
                 file=sys.stderr,
             )
+
+    def _files_of_remaining_rows(
+        self, doomed: Mapping[Path, os.stat_result]
+    ) -> set[Path]:
+        """The files of *doomed* that a row of the tracks index names or may name.
+
+        A remaining row is examined only where its file can be one of *doomed*:
+        it has the file name of one, in any letter case and normalization, or it
+        is a symlink, which each directory is listed once to find, or a file of
+        *doomed* has a second name by a hard link, which any row can then spell.
+
+        Prints a line for each file that is kept for a row that cannot be
+        examined.
+        """
+        by_name: dict[str, set[Path]] = {}
+        by_identity: dict[tuple[int, int], set[Path]] = {}
+        hard_linked: set[Path] = set()
+        for path, status in doomed.items():
+            for name in (path.name, path.resolve().name):
+                by_name.setdefault(_folded_name(name), set()).add(path)
+            by_identity.setdefault((status.st_dev, status.st_ino), set()).add(path)
+            if status.st_nlink > 1:
+                hard_linked.add(path)
+
+        held: set[Path] = set()
+        unexamined: dict[Path, tuple[Path, OSError]] = {}
+        symlinks: dict[Path, frozenset[str] | None] = {}
+        remaining = index_records(read_tracks_index(self))
+        base = self.base_dir
+        for cell in _tracks_row_cells(remaining):
+            path = self._placed_file(base, cell)
+            name = _folded_name(path.name)
+            if not hard_linked and name not in by_name:
+                if path.parent not in symlinks:
+                    symlinks[path.parent] = _symlink_names(path.parent)
+                links = symlinks[path.parent]
+                if links is not None and name not in links:
+                    continue
+            try:
+                identity = _file_identity(path)
+            except OSError as error:
+                for kept in by_name.get(name, set()) | hard_linked:
+                    unexamined.setdefault(kept, (path, error))
+                continue
+            if identity is not None:
+                held |= by_identity.get(identity, set())
+        for kept, (path, error) in unexamined.items():
+            if kept not in held:
+                print(
+                    f"[WARN] kept {kept} of the dropped rows: a remaining row "
+                    f"names {path}, which cannot be examined and may be the same "
+                    f"file: {error}",
+                    file=sys.stderr,
+                )
+        return held | unexamined.keys()
+
+    def _placed_file(self, base: Path, cell: str) -> Path:
+        """Where *cell* places a file, without following a symlink of its path.
+
+        A relative cell lies under *base*, the dataset's folder.
+
+        A share that refuses examination does not stop it, so an absolute cell
+        there is taken under the dataset's path map where a pair matches it.
+        """
+        path = user_path(cell)
+        if not path.is_absolute():
+            return base / path
+        try:
+            return self.resolve_path(path)
+        except OSError:
+            return self.remap_path(path)
 
     def _on_replaced_tables(
         self, replaced: list[ReplacedTable], after_commit: AfterCommit | None
@@ -7064,18 +7192,9 @@ class Dataset:
                 )
 
     def _tracks_row_files(self, rows: Iterable[Mapping[str, str]]) -> Iterator[Path]:
-        """Yield the table and the appearance table that each tracks row names.
-
-        A ``source`` row names neither. A file where its table would be belongs to
-        a conversion whose rows are not committed yet.
-        """
-        for row in rows:
-            if is_source_row(row):
-                continue
-            yield self.resolve_path(row["abs_path"])
-            appearance = recorded_appearance_path(self, row)
-            if appearance is not None:
-                yield appearance
+        """Yield the table and the appearance table that each tracks row names."""
+        for cell in _tracks_row_cells(rows):
+            yield self.resolve_path(cell)
 
     def reindex_features(
         self,
@@ -15131,9 +15250,10 @@ class Dataset:
         holds, read through the verified view, for the entries that have a row,
         which is all a caller that fills no digest can know.
 
-        A row that keeps no table is also compared with ``tracks_raw/index.csv``,
-        which holds by then the digests that a conversion filled
-        (:func:`~mosaic.core.pipeline.tracks_index.changed_source_rows`).
+        In a variant with a row that keeps no table, rows are also compared with
+        ``tracks_raw/index.csv``, which holds by then the digests that a
+        conversion filled
+        (:func:`~mosaic.core.pipeline.tracks_index.changed_rows`).
 
         *bounded_entries* are entries whose indexed media the facts read, for the
         bounds of their tables (:meth:`_media_extents`), and *bounded_listed* adds
@@ -15199,7 +15319,7 @@ class Dataset:
             else None
         )
         changed: dict[tuple[str, str], set[str]] = {}
-        for record in changed_source_rows(self, list(latest.values()), raw_rows):
+        for record in changed_rows(self, list(latest.values()), raw_rows):
             entry = (record["group"], record["sequence"])
             changed.setdefault(entry, set()).add(record["run_id"])
         drifted: dict[tuple[str, str], set[str]] = {}
@@ -16179,17 +16299,31 @@ class Dataset:
         converter: LabelConverter[LabelConvertParams],
         params: LabelConvertParams,
         rows: pd.DataFrame,
+        *,
+        skip_unreadable: bool = False,
     ) -> Iterator[tuple[Path, str, set[Entry]]]:
-        """Each label file of *rows*, with its checksum and the entries it names."""
+        """Each label file of *rows*, with its checksum and the entries it names.
+
+        With *skip_unreadable*, a file whose read fails is left out, as one that
+        names no entry. A converter raises what its reader does, so every
+        exception but ``MemoryError`` counts as a failed read.
+        """
         if not isinstance(converter, ClockedLabelConverter):
             return
         for _, raw_row in rows.iterrows():
-            src_path = self.resolve_path(raw_row["abs_path"])
-            md5 = str(raw_row.get("md5", "") or "")
-            input_path = converter.input_file(
-                src_path, params, md5, self._root_lookup()
-            )
-            entries = converter.convert(input_path, params, raw_row)
+            try:
+                src_path = self.resolve_path(raw_row["abs_path"])
+                md5 = str(raw_row.get("md5", "") or "")
+                input_path = converter.input_file(
+                    src_path, params, md5, self._root_lookup()
+                )
+                entries = converter.convert(input_path, params, raw_row)
+            except MemoryError:
+                raise
+            except Exception:
+                if skip_unreadable:
+                    continue
+                raise
             yield src_path, md5, {(entry.group, entry.sequence) for entry in entries}
 
     def label_named_entries(
@@ -16237,7 +16371,8 @@ class Dataset:
         does not find kept (:func:`label_entry_state`), and keeps the others
         without reading their tracks. Reads each file once, as
         :meth:`label_named_entries` does, and writes nothing. ``overwrite`` is
-        not considered.
+        not considered. A file that cannot be read names no entry here, and the
+        conversion reports it.
 
         Args:
             kind: The label kind, such as ``"behavior"``.
@@ -16265,7 +16400,7 @@ class Dataset:
         named: set[Entry] = set()
         converted: set[Entry] = set()
         for path, md5, entries in self._label_file_entries(
-            converter, conv_params, rows
+            converter, conv_params, rows, skip_unreadable=True
         ):
             source = path.resolve()
             named |= entries

@@ -49,6 +49,8 @@ from mosaic.core.pipeline.types.feature import ReadsSeriesContext
 from mosaic.core.scope import Scope
 from mosaic.core.track_converter import TRACK_CONVERTERS
 from tests.helpers import (
+    needs_refusal,
+    refused_directory,
     ReceivedRowsFeature,
     StubFeature,
     TracksFit,
@@ -58,6 +60,8 @@ from tests.helpers import (
     conversion_count,
     converted_read_dataset,
     copy_of,
+    make_dataset,
+    map_prefix,
     read_raw_file,
     registered_features,
     registered_read_converters,
@@ -158,7 +162,13 @@ def test_a_plan_over_stored_tables_shows_nothing_and_looks_at_no_raw_file(
     def refused(*_args: object, **_kwargs: object) -> object:
         raise AssertionError("a plan over stored tables looked for raw files")
 
-    for name in ("reachable", "raw_rows", "conversion_facts", "converter_installed"):
+    for name in (
+        "reachable",
+        "raw_rows",
+        "conversion_facts",
+        "converter_installed",
+        "variant_record",
+    ):
         monkeypatch.setattr(PlanReads, name, refused)
 
     plan = _plan(ds, _recipe(*steps))
@@ -703,3 +713,125 @@ def test_the_command_prints_no_sum_over_stored_tables(tmp_path: Path) -> None:
     printed = _printed(ds, _recipe(_step("speed")), tmp_path)
 
     assert "conversions per entry" not in printed
+
+
+@needs_refusal
+def test_a_plan_over_a_share_that_refuses_examination_counts_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = make_dataset((tmp_path / "ds").resolve())
+    share = (tmp_path / "share").resolve()
+
+    def add(name: str) -> None:
+        _ = write_read_file(share / f"{name}.rt", sequences=(name,), frames=ROWS)
+        _ = ds.index_tracks_raw(
+            [share],
+            patterns=["*.rt"],
+            src_format=LISTED,
+            group_from_path=lambda _path: "g",
+            multi_sequences_per_file=True,
+        )
+
+    add("s1")
+    assert ds.convert_all_tracks(store="source").ok
+    add("s2")
+    map_prefix(monkeypatch, tmp_path / "elsewhere", tmp_path / "mount")
+    ds = Dataset(manifest_path=ds.manifest_path).load()
+    with refused_directory(share):
+        plan = _plan(ds, _recipe(_convert_listed(), _step("speed", after=["convert"])))
+
+    assert not plan.problems, plan.problems
+    assert plan.step("speed").unreachable == 2
+
+
+def _convert_listed() -> dict[str, JsonValue]:
+    params: dict[str, JsonValue] = {"source_format": LISTED, "store": "source"}
+    return {"id": "convert", "type": "op", "kind": "convert-tracks", "params": params}
+
+
+# --- reads that a plan can know will be refused ---
+
+
+def _cautions_of(plan: Plan, step: str, words: str) -> list[str]:
+    return [message for message in _messages(plan, step) if words in message]
+
+
+def test_a_plan_names_both_versions_of_a_converter_that_was_upgraded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = _source(tmp_path / "ds")
+    (variant,) = set(read_tracks_index(ds)["run_id"])
+    measured = TRACK_CONVERTERS[COMPANION].version
+    monkeypatch.setattr(TRACK_CONVERTERS[COMPANION], "version", "9.9")
+
+    plan = _plan(ds, _recipe(_step("speed"), _step("other", TracksFit.name)))
+
+    (message,) = _cautions_of(plan, "", "9.9")
+    assert f"variant {variant} was measured with version {measured}" in message
+    assert "mosaic convert-tracks -m " in message
+    assert "--entries g:s1 --entries g:s2 --entries g:s3" in message
+    assert f"writes a variant of version 9.9, or install version {measured}" in message
+    assert not plan.problems
+
+
+def _changed_raw_file(ds: Dataset) -> None:
+    """Write the raw file of ``s2`` again and scan it."""
+    _ = write_read_file(read_raw_file(ds, "s2"), value=7.0, frames=ROWS, start=ROWS)
+    _ = ds.index_tracks_raw(
+        [ds.base_dir / "raw"],
+        patterns=["*.rt"],
+        src_format=COMPANION,
+        group_from_path=lambda _path: "g",
+    )
+
+
+@pytest.mark.parametrize("change", ["raw file", "media"])
+def test_a_plan_counts_the_entries_whose_conversion_is_out_of_date(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    ds = _source(tmp_path / "ds")
+    if change == "raw file":
+        _changed_raw_file(ds)
+    else:
+        index = read_tracks_index(ds)
+        index.loc[index["sequence"] == "s2", "consumed_media_composition"] = "measured"
+        index.to_csv(tracks_index_path(ds), index=False)
+
+        def probed(
+            _ds: Dataset, entries: list[tuple[str, str]]
+        ) -> dict[tuple[str, str], str]:
+            return dict.fromkeys(entries, "probed anew")
+
+        monkeypatch.setattr(
+            "mosaic.core.pipeline.sequence_index.media_compositions_for", probed
+        )
+
+    plan = _plan(ds, _recipe(_step("speed")))
+
+    (message,) = _cautions_of(plan, "speed", "changed since")
+    assert message.startswith("1 entry of this step ")
+    assert "--entries g:s2 " in message and "--entries g:s1" not in message
+    assert not plan.problems
+
+
+def test_a_conversion_above_makes_a_changed_entry_current_first(tmp_path: Path) -> None:
+    ds = _source(tmp_path / "ds")
+    _changed_raw_file(ds)
+
+    plan = _plan(ds, _recipe(_convert(None), _step("speed", after=["convert"])))
+
+    assert not _cautions_of(plan, "speed", "changed since")
+
+
+def test_a_step_served_from_the_cache_is_not_warned_of_a_changed_entry(
+    tmp_path: Path,
+) -> None:
+    ds = _source(tmp_path / "ds")
+    recipe = _recipe(_step("speed"))
+    _ = run_pipeline(ds, recipe)
+    _changed_raw_file(ds)
+
+    plan = _plan(ds, recipe)
+
+    assert plan.step("speed").is_complete
+    assert not _cautions_of(plan, "speed", "changed since")

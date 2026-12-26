@@ -531,8 +531,8 @@ def _op_reads(
 
     The first is ``None`` for every entry. A run reads no table of an entry that
     it keeps. A label conversion reads those that its raw labels name and keeps
-    by the rule of the conversion itself. Label files that cannot be read name
-    none, and the step reports them. An op that converts at the read keeps the
+    by the rule of the conversion itself. A label file that cannot be read names
+    none, and the step reports it. An op that converts at the read keeps the
     entries whose output its run holds, unless their sources moved. A chained op
     keeps none, because it digests the files that it read.
     """

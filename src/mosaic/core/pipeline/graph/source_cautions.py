@@ -12,11 +12,13 @@ from typing import TYPE_CHECKING
 from mosaic.byte_sizes import format_size
 from mosaic.core.wording import and_listed
 
+from ..converted_table import convert_command, other_version_remedy
+
 from .wire import Problem
 
 if TYPE_CHECKING:
     from .plan import Plan, PlannedStep
-    from .source_reads import SourceNotes
+    from .source_reads import OutOfDate, SourceNotes
 
 __all__ = ["conversions_line", "source_cautions"]
 
@@ -26,8 +28,10 @@ _WHERE = "tracks"
 def source_cautions(plan: Plan) -> list[Problem]:
     """The cautions about the tracks of *plan* that are not stored.
 
-    One for each step that reads them, one for the plan that says what to do, and
-    one for each variant whose converter is not installed.
+    One for each step that reads them, one for the plan that says what to do, one
+    for each variant whose converter is not installed or is installed in another
+    version, and one for each step that would read entries which were converted
+    from other files or media.
     """
     steps = [
         step
@@ -48,7 +52,44 @@ def source_cautions(plan: Plan) -> list[Problem]:
         )
         for source_format, variant in plan.source_notes.missing_converters
     )
+    manifest = plan.source_notes.manifest
+    if manifest is None:
+        return cautions
+    for other in plan.source_notes.other_versions:
+        command = convert_command(
+            other.entries, other.source_format, other.params, manifest=manifest
+        )
+        cautions.append(
+            Problem(
+                "",
+                _WHERE,
+                f"the converter {other.source_format!r} is installed in version "
+                f"{other.installed}, and variant {other.variant} was measured with "
+                f"version {other.recorded}, so its tracks tables that are not "
+                "stored cannot be read. "
+                + other_version_remedy(command, other.installed, other.recorded),
+            )
+        )
+    for stale in plan.source_notes.out_of_date:
+        command = convert_command(
+            stale.entries, stale.source_format, stale.params, manifest=manifest
+        )
+        cautions.append(Problem(stale.step_id, _WHERE, _out_of_date(stale, command)))
     return cautions
+
+
+def _out_of_date(stale: OutOfDate, command: str) -> str:
+    count = len(stale.entries)
+    entries, their, they, them = (
+        ("entry", "its", "it was", "it")
+        if count == 1
+        else ("entries", "their", "they were", "them")
+    )
+    return (
+        f"{count} {entries} of this step cannot be read, because {their} raw files "
+        f"or media changed since {they} converted (variant {stale.variant}). Run "
+        f"{command} to convert {them} again"
+    )
 
 
 def conversions_line(plan: Plan) -> str:

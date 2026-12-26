@@ -8,6 +8,85 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: conversions can leave the tracks table unstored
+
+No run id, recipe hash, op version, feature version, entry name or golden line moves.
+
+- New: `convert-tracks` takes `store`, as a param of a recipe step and of `mosaic run`,
+  as `mosaic convert-tracks --store table|source` and as
+  `Dataset.convert_all_tracks(store=...)`. `table` writes the tracks tables. `source`
+  writes none: each table is converted again from its raw files at each read, so they
+  must stay reachable. `resample-tracks`, `assign-arenas`, `assign-identities` and label
+  conversions that place events by time need a stored table. Unset keeps what each entry
+  has and stores a new one. `store` names no variant, and a recipe that does not write
+  it keeps its hash and its plan fingerprint. A plan counts a conversion as done by the
+  storage asked: with `store: "table"` an entry without a stored table is converted
+  again. `mosaic pipeline score` converts the held-out data with the recipe's `store`.
+- A conversion with `store: "source"` keeps a table that is stored and current, unless
+  it overwrites. It is refused whole, before an entry is converted, where it merges the
+  files of a sequence or reads a raw file that holds several sequences.
+- Manifest version 9 is for a dataset where a conversion leaves a tracks table
+  unstored, so that an older mosaic, which would drop the new index columns, refuses
+  to open it. Every mosaic that reads at most manifest version 8, up to and including
+  0.33.0, cannot open such a dataset. `Dataset.declare_source_tracks` raises it, and no
+  other dataset changes. Once raised, `Dataset.save` keeps it, also from an object
+  opened before, and refuses with `ManifestVersionError` to write over a manifest newer
+  than this mosaic.
+- A conversion that keeps no table converts the raw file, measures the result in a
+  scratch file and writes the row. It fails an entry whose raw file is not what the raw
+  index records. With `store` unset, a run that would convert again an entry whose row
+  keeps no table, from a merge of files or from a raw file of several sequences, is
+  refused before it converts anything. `Dataset.convert_one_track` over such an entry
+  writes the table. A row without a stored table is made again when the raw index
+  records another digest for its file, and then so is a stored table of the same
+  variant and file that was converted from another digest.
+- A row without a stored table is read only while the raw files, the media and the
+  converter version are those it was measured with. A converter upgrade asks for a new
+  measurement. A conversion with another converter version or other params writes
+  another variant, and stores its tables unless it is asked for `source` again.
+- Software that opens a tracks table by its path finds no file for such an entry.
+  mosaic-api and its web app report the table as missing.
+- A conversion that keeps no table over an entry with a stored table removes that file
+  at the end of the run, and in a batch of one attempt after its commit. It keeps a file
+  that lies elsewhere than where the conversion would write, a file whose bytes are not
+  those the old row records, a file that another row names, a file it cannot examine,
+  and every file while the dataset has uncommitted rows. An attempt that is one of
+  several in a batch keeps the file. `Dataset.convert_all_tracks` takes `after_commit`
+  for the step that removes it in attempt mode.
+- `plan_pipeline` reports the two refusals of a conversion that keeps no table as a
+  problem of the conversion step, and reports a step that would open the stored table of
+  an entry that keeps none, or read a linked row that keeps none. A step starting
+  refuses the same way.
+- A plan shows what reading tracks that are not stored costs. A planned step has
+  `unreachable`, the entries whose raw file cannot be reached, `tracks_reads`, the
+  conversions that one entry costs in the step at least, and `converted_bytes`, about
+  what the largest measured table takes in memory. All are 0 for a step that reads
+  stored tables, one that is complete, and every step that is not a feature step. They
+  are new fields of the plan JSON, which an older mosaic refuses to parse, and stay
+  out of the plan fingerprint. `plan.cautions`, which the MCP tool `plan_recipe`
+  returns, states them and what to do, and `mosaic pipeline plan` adds the conversions
+  of one entry over the whole recipe. A feature that reads a recording series declares
+  `series_walk`. `plan.cautions` also names, with the command to run, a converter that
+  is installed in another version than a variant records, and the entries of a step
+  whose raw files or media changed since they were converted.
+- Fixed: planning a `convert-labels` step whose `tracks_run_id` references a step raised a
+  pydantic `ValidationError` instead of returning the plan.
+- Fixed: `Dataset.drop_entries(delete_files=True)` and `Dataset.drop_raw_tracks` keep a
+  table, or an appearance table, that a remaining row of the tracks index names, such as
+  one that two spellings of an entry share where the file system ignores letter case. A
+  remaining row whose file cannot be examined keeps the files that it may name, those of
+  its file name and those with a hard link, and a line on standard error names each.
+- Fixed: the same two calls delete a table or an appearance table only where it resolves
+  to a place inside the dataset's own tracks root. A copy of a dataset whose rows hold
+  absolute paths no longer deletes the original's files, and a line on standard error
+  says how many files stay.
+- Fixed: after they removed the rows, the same two calls raised for a dropped row whose
+  file could not be examined. That file now stays, and a line on standard error names
+  it. `drop_raw_tracks` also writes `tracks_raw/sequences.csv` before it deletes a
+  table, so a deletion that fails no longer leaves that file stale.
+- Changed: `select-frames` refuses a tracks row that records no frame axis, as a converted
+  row does, from the row, and no longer converts a row of storage `source` first.
+
 ## Unreleased: a run that applied a model is refused as a model
 
 No run id, recipe hash, op version, feature version, entry name, index column, table or

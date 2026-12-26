@@ -987,6 +987,10 @@ are in `graph/AGENTS.md`.
   takes that id. It is dropped without removing a file (`Dataset.drop_entries`,
   `drop_raw_tracks`, `delete_set`). A file beside it can be the new table of a batch
   that has not committed.
+- A drop keeps a file that a remaining row names (`Dataset._unlink_tracks_tables`,
+  which states what is compared). It examines a remaining row only where its file can
+  be a dropped one, and raises nothing for such a row after the index write: one that
+  cannot be examined keeps the files that it may name, and a line says so.
 - The storage of a conversion's tables is asked for as `ConvertTracksParams.store`,
   `--store`, `Dataset.convert_all_tracks(store=)` and, for held-out data, the step's
   param that `pipeline score` passes on. `asked_storage` checks the value. It enters no
@@ -1009,9 +1013,11 @@ are in `graph/AGENTS.md`.
   `conversion_is_done` whether an entry has nothing left to do, in `dataset.py` and in
   the remainder of a conversion step, and `storage_to_write` which storage it writes. A
   row of storage `source` is also stale when the raw index records another digest or
-  other companions for its file (`changed_source_rows`), which a file that names no
+  other companions for its file (`changed_rows`), which a file that names no
   sequence shows no other way. Such a file can list another entry and leave that row for
-  good, so the remainder holds it once a current row records its digest (`_held_files`),
+  good, so a stored row of the same variant and file is stale too when it records another
+  digest (`changed_rows`, which the conversion and the remainder both judge by), and the
+  remainder holds the file once a current row records its digest (`_held_files`),
   and reads a row without a table the same way for a step that asks for `store:
   "table"`, unless the step's scope leaves its entry out. A conversion that keeps no
   table converts and writes as a read does (`conversion_output.py`,

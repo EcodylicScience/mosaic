@@ -8,6 +8,9 @@ such a step refuses the same way before it computes anything.
 
 from __future__ import annotations
 
+import os
+import shutil
+import sys
 from collections.abc import Collection, Generator, Mapping
 from pathlib import Path
 from typing import ClassVar, Final
@@ -589,6 +592,48 @@ def test_labels_placed_beside_a_source_row_are_no_problem(
     params: dict[str, JsonValue] = {"tracks_run_id": variant} if pinned else {}
 
     assert not _refusals(_planned(ds, _recipe(_labels(params))))
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or os.geteuid() == 0,
+    reason="needs a file that refuses to be read",
+)
+def test_an_unreadable_label_file_does_not_hide_the_judgment_of_the_others(
+    tmp_path: Path,
+) -> None:
+    ds, variant = _labels_dataset(tmp_path, ("", "obs__ant"))
+    uploads = tmp_path / "uploads"
+    locked = uploads / "locked.pkl"
+    _ = shutil.copy(uploads / "boris.pkl", locked)
+    ds.index_labels_raw([uploads], patterns=["*.pkl"], src_format="boris_pandas_pickle")
+
+    locked.chmod(0)
+    try:
+        plan = _planned(ds, _recipe(_labels({"tracks_run_id": variant})))
+    finally:
+        locked.chmod(0o644)
+
+    (message,) = _messages(plan, "labels", "params.tracks_run_id")
+    assert "obs__ant" in message
+
+
+def test_a_label_file_whose_reader_raises_its_own_error_does_not_end_the_plan(
+    tmp_path: Path,
+) -> None:
+    ds, variant = _labels_dataset(tmp_path, ("", "obs__ant"))
+    (tmp_path / "uploads" / "cut.sqlite").write_bytes(b"not a database" * 100)
+    ds.index_labels_raw(
+        [tmp_path / "uploads"], patterns=["*.sqlite"], src_format="lmt_sqlite"
+    )
+    step = _labels(
+        {
+            "kind": "lmt_events",
+            "source_format": "lmt_sqlite",
+            "tracks_run_id": variant,
+        }
+    )
+
+    assert not _refusals(_planned(ds, _recipe(step)))
 
 
 def test_labels_after_a_conversion_without_tables_are_a_problem(

@@ -196,7 +196,7 @@ __all__ = [
     "backfill_table_digests",
     "consumed_composition_for",
     "chained_rows",
-    "changed_source_rows",
+    "changed_rows",
     "conversion_is_done",
     "recorded_companions",
     "consumed_compositions_for",
@@ -2040,11 +2040,17 @@ def recorded_companions(
     )
 
 
-def _records_another_source(
+def _records_another_digest(
     record: Mapping[str, str], raw_row: Mapping[str, object]
 ) -> bool:
     md5 = text_cell(raw_row.get("md5", ""))
-    if md5 and md5 != record.get("source_md5", ""):
+    return bool(md5) and md5 != record.get("source_md5", "")
+
+
+def _records_another_source(
+    record: Mapping[str, str], raw_row: Mapping[str, object]
+) -> bool:
+    if _records_another_digest(record, raw_row):
         return True
     try:
         held = recorded_companions(raw_row)
@@ -2060,31 +2066,37 @@ def _records_another_source(
     )
 
 
-def changed_source_rows(
+def changed_rows(
     ds: Dataset,
     records: Sequence[Mapping[str, str]],
     raw_rows: pd.DataFrame | None,
 ) -> list[Mapping[str, str]]:
-    """The *records* that keep no table and whose raw file has changed since.
+    """The *records* whose raw file has changed, as the raw index says it.
 
-    Such a row was measured from the digests that it holds. It is stale when
-    the raw index records another digest, or other companions, for its file and
-    format. A blank digest proves nothing, and neither does a file that the raw
-    index does not hold. A file that names no sequence records no composition,
-    so this is what says that it changed. A row of a stored table is never
-    among them. No raw file is read.
+    A row that keeps no table was measured from the digests that it holds. It is
+    stale when the raw index records another digest, or other companions, for
+    its file and format. A blank digest proves nothing, and neither does a file
+    that the raw index does not hold. A file that names no sequence records no
+    composition, so this is what says that it changed.
+
+    A row of a stored table is among them only beside such a stale row of the
+    same variant and file, when it records another digest than the raw index.
+    The stale row can be of an entry that the file no longer lists, which no
+    conversion makes again, so a plan reads the file as converted only from a
+    row of the present digest. No raw file is read.
 
     Args:
         ds: The dataset of the rows.
-        records: Tracks rows as text cells (:func:`index_records`).
+        records: Tracks rows as text cells (:func:`index_records`), with every
+            row of a variant that the stored ones are judged beside.
         raw_rows: The rows of ``tracks_raw/index.csv``, with whatever digests a
             run has filled, ``None`` when there are none.
     """
-    measured = [
-        record
-        for record in records
-        if record.get("storage", "") == storage_cell("source")
-    ]
+    measured: list[Mapping[str, str]] = []
+    stored: list[Mapping[str, str]] = []
+    for record in records:
+        is_measured = record.get("storage", "") == storage_cell("source")
+        (measured if is_measured else stored).append(record)
     if not measured or raw_rows is None:
         return []
     raw = [
@@ -2095,16 +2107,31 @@ def changed_source_rows(
     by_source: dict[tuple[str, Path], list[dict[str, object]]] = {}
     for row, file in zip(raw, files, strict=True):
         by_source.setdefault((text_cell(row.get("src_format")), file), []).append(row)
-    sources = resolve_raw_files(
-        ds, [record.get("source_abs_path", "") for record in measured]
-    )
-    changed: list[Mapping[str, str]] = []
-    for record, file in zip(measured, sources, strict=True):
-        src_format = converted_format(record.get("producer", "")) or ""
-        held = by_source.get((src_format, file), [])
-        if held and all(_records_another_source(record, row) for row in held):
-            changed.append(record)
-    return changed
+
+    def moved_on(
+        candidates: Sequence[Mapping[str, str]],
+        differs: Callable[[Mapping[str, str], Mapping[str, object]], bool],
+    ) -> list[tuple[tuple[str, str, Path], Mapping[str, str]]]:
+        sources = resolve_raw_files(
+            ds, [record.get("source_abs_path", "") for record in candidates]
+        )
+        found: list[tuple[tuple[str, str, Path], Mapping[str, str]]] = []
+        for record, file in zip(candidates, sources, strict=True):
+            src_format = converted_format(record.get("producer", "")) or ""
+            held = by_source.get((src_format, file), [])
+            if held and all(differs(record, row) for row in held):
+                found.append(((record.get("run_id", ""), src_format, file), record))
+        return found
+
+    stale = moved_on(measured, _records_another_source)
+    if not stale:
+        return []
+    beside = {key for key, _ in stale}
+    return [record for _, record in stale] + [
+        record
+        for key, record in moved_on(stored, _records_another_digest)
+        if key in beside
+    ]
 
 
 def tracks_row_table(ds: Dataset, stored_path: str | Path) -> Path | None:

@@ -221,8 +221,9 @@ def _held_files(
 
     A file with a row is held, unless a row of it is made again and no current
     row of it shows that the file is converted. Two kinds of row are made again.
-    A stale one (``ConversionFacts.changed``), and, where *store* asks for a
-    table, one that keeps none and whose entry *scope* selects. A row is current
+    A stale one (``ConversionFacts.changed``, which the conversion judges by
+    too), and, where *store* asks for a table, one that keeps none and whose
+    entry *scope* selects. A row is current
     when it records the digest that the raw index has now, in *digests*, and a
     blank digest proves nothing.
 

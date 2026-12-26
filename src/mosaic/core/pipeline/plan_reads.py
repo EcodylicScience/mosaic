@@ -24,6 +24,7 @@ from mosaic.core.track_converter import get_track_converter
 from .manifest import tracks_variants_for
 from .sequence_index import recorded_compositions
 from ..stored_paths import user_path
+from .tracks_identity import read_tracks_variant
 from .tracks_index import AmbiguousTracksVariant, tracks_rows
 
 if TYPE_CHECKING:
@@ -34,6 +35,8 @@ if TYPE_CHECKING:
 
     from mosaic.core.dataset import ConversionFacts, Dataset
     from mosaic.core.entry import Entry
+
+    from .tracks_identity import VariantSidecar
 
 __all__ = ["PlanReads", "raw_file_reachable"]
 
@@ -82,6 +85,7 @@ class PlanReads:
         self._raw_rows: dict[str, list[pd.Series]] = {}
         self._facts: dict[str, ConversionFacts] = {}
         self._installed: dict[tuple[str, str], bool] = {}
+        self._records: dict[str, VariantSidecar | None] = {}
 
     def compositions(self) -> dict[Entry, dict[str, str]]:
         """Every entry's :func:`~.sequence_index.recorded_compositions`."""
@@ -140,6 +144,13 @@ class PlanReads:
                 {variant}, bounded_listed=False
             )
         return self._facts[variant]
+
+    def variant_record(self, variant: str) -> VariantSidecar | None:
+        """:func:`~.tracks_identity.read_tracks_variant` of *variant*."""
+        if variant not in self._records:
+            tracks_root = self._ds.get_root("tracks")
+            self._records[variant] = read_tracks_variant(tracks_root, variant)
+        return self._records[variant]
 
     def converter_installed(self, variant: str, source_format: str) -> bool:
         """Whether the converter that reads the raw files of *variant* is installed."""
