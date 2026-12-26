@@ -191,9 +191,10 @@ another `name`, lacks an attribute, model or method of a feature, declares colum
 the step catalog cannot read, has a `version` that is not digits separated by dots, or
 fails to load. A recipe or a command that names a refused or absent feature says why,
 and names the group. A module may decorate its classes with `@register_feature` or
-leave registration to the entry points. A decorated class that no entry point of
-`mosaic.features` names is refused, also when a converter's entry point imports its
-module.
+leave registration to the entry points. When mosaic imports a module, for a feature or
+for an entry point of another group such as a converter's or a sequence head's, a
+decorated class that no entry point of `mosaic.features` names is refused. When your
+own code imports the module, such a class is registered as your own, as in a notebook.
 
 Install the package in the environment of the command line, in every queue worker image
 and in the environment of mosaic-api. A process reads the installed packages once, so

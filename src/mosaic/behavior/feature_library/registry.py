@@ -82,8 +82,8 @@ def register_feature(cls: type[_F]) -> type[_F]:
     or a ``name`` that is held, because a feature's runs are stored under its
     ``name`` and a second class would write beside the first's.
 
-    A module that an entry point of another group imports, such as a converter's,
-    may register a feature. That feature follows the entry points of
+    A module that an entry point of another group imports, such as a converter's
+    or a sequence head's, may register a feature. That feature follows the entry points of
     ``mosaic.features``: it is registered when one of them names the class and the
     class passes their checks, and refused otherwise. Before the group has
     loaded, its load decides. After that, a key that is not registered stays out,

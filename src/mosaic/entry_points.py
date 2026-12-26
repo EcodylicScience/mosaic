@@ -133,7 +133,10 @@ _CARRIED: Final[list[_Carried]] = []
 
 
 def loading_entry_point() -> InstalledOrigin | None:
-    """Return the entry point that the current thread is importing, if any."""
+    """Return the entry point that :func:`load_entry_point` is importing, if any.
+
+    The answer is the current thread's, for every caller of that function.
+    """
     return _LOADING.origin
 
 
@@ -250,9 +253,11 @@ def load_entry_point[Expected](
             not what *expected* asks for. The message names the entry point and its
             distribution, and includes the exit code when the import exits.
     """
-    origin = InstalledOrigin.from_entry_point(found).describe()
+    source = InstalledOrigin.from_entry_point(found)
+    origin = source.describe()
     try:
-        loaded = found.load()
+        with _importing(source):
+            loaded = found.load()
     except SystemExit as error:
         msg = f"{origin} could not be loaded: SystemExit: exit code {error.code}"
         raise EntryPointRefused(msg) from error
@@ -357,9 +362,9 @@ class ClassGroup[Key: Hashable, Base]:
             of a sentence about the class, or ``None``. The mapping holds the
             registrations that are settled when the class is decided.
         removes_refused_class: Whether a refused name also loses the key that holds
-            the class its entry point names, when a caller's import of the module
-            registered it before the load. Set where a refused class must not be
-            usable.
+            a class of the package its entry point names, when a caller's import of
+            the module registered it before the load. Set where a refused class must
+            not be usable.
     """
 
     group: str
@@ -543,8 +548,7 @@ class _InstanceLoad[Base](_Load):
         origin = InstalledOrigin.from_entry_point(found)
         before = self._keys()
         try:
-            with _importing(origin):
-                loaded = load_entry_point(found, group.base)
+            loaded = load_entry_point(found, group.base)
             required = group.requires(loaded)
             if required is not None:
                 self.decide(required)
@@ -628,8 +632,9 @@ class _ClassLoad[Key: Hashable, Base](_Load):
         """The keys of *name* that a refusal of *name* removes.
 
         One that an earlier module left provisional and, with
-        ``removes_refused_class``, one that holds the class that an entry point of
-        *name* names.
+        ``removes_refused_class``, one that holds a class of the top-level package
+        that an entry point of *name* names. The entry point may name a re-export,
+        and a refusal that loads nothing cannot follow it to the class's module.
         """
         return frozenset(
             key
@@ -639,9 +644,17 @@ class _ClassLoad[Key: Hashable, Base](_Load):
                 key in self.provisional
                 or (
                     self.group.removes_refused_class
-                    and self._declared_class(name, registered)
+                    and self._in_declared_package(name, registered)
                 )
             )
+        )
+
+    def _in_declared_package(self, name: str, registered: type[object]) -> bool:
+        """Does *registered* come from a package an entry point of *name* names?"""
+        package = registered.__module__.partition(".")[0]
+        return any(
+            each.module.partition(".")[0] == package
+            for each in self.declared.get(name, ())
         )
 
     def _declared_class(self, name: str, registered: type[object]) -> bool:
@@ -672,8 +685,7 @@ class _ClassLoad[Key: Hashable, Base](_Load):
         origin = InstalledOrigin.from_entry_point(found)
         before = frozenset(group.registry)
         try:
-            with _importing(origin):
-                cls = load_entry_point(found, group.base, subclass=True)
+            cls = load_entry_point(found, group.base, subclass=True)
         except EntryPointRefused as error:
             added = frozenset(group.registry) - before
             self.refuse(name, str(error), added | self._own_keys(name))
@@ -748,8 +760,8 @@ def load_installed_classes[Key: Hashable, Base](group: ClassGroup[Key, Base]) ->
     is refused and removed, and so is every key that the import of a refused entry
     point added. A key whose name was refused earlier keeps that refusal's message.
     With ``group.removes_refused_class``, a refused name also loses the key that
-    holds the class its entry point names, when a caller's import of the module
-    registered it before the load.
+    holds a class of the package its entry point names, when a caller's import of
+    the module registered it before the load.
     An error that none of these checks foresaw refuses only the entry point it came
     from. The outcome depends on the entry points alone, not on which of a module's
     entry points loads first. An accepted class is registered explicitly, so a key

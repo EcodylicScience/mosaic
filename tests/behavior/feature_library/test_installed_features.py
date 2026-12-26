@@ -335,6 +335,32 @@ def test_a_refused_class_that_was_imported_before_the_load_is_removed(
         assert "speed-angvel" in _listed()
 
 
+@pytest.mark.parametrize(
+    ("name", "copies"),
+    [("acme__bad_name", 1), (SLUG, 2)],
+    ids=["bad-name", "declared-twice"],
+)
+def test_a_refused_re_export_that_was_imported_before_the_load_is_removed(
+    name: str, copies: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The entry point names the package, and the class lives in a submodule."""
+    package = tmp_path / plugin_module(tmp_path, monkeypatch, "")
+    package.with_suffix(".py").unlink()
+    package.mkdir()
+    _ = (package / "__init__.py").write_text("from .impl import TailBeat\n")
+    _ = (package / "impl.py").write_text(
+        HEADER + _class_source(slug=name, decorate=True)
+    )
+    found = _entry_point(name, package.name)
+
+    with installed_features(monkeypatch, *[found] * copies):
+        _ = importlib.import_module(package.name)
+
+        assert name in refused_features()
+        assert name not in FEATURES
+        assert name not in _listed()
+
+
 # --- A class that another group's import registers ----------------------------
 
 _CONVERTER = """
@@ -355,9 +381,24 @@ _SHARED_ENTRY_POINTS = f"""[mosaic.track_converters]
 x__mix = x_mix:MixConverter
 x__later = x_later:LaterConverter
 
+[mosaic.sequence_heads]
+xhead = x_head:HEAD
+xwrong = x_wrong:HEAD
+
 [{FEATURE_GROUP}]
 x__mix = x_mix:Mix
 x__good = x_mix:Good
+x__bad_name = x_head:BadName
+x__kept = x_wrong:Kept
+"""
+
+_HEAD = """
+from mosaic.behavior.feature_library.sequence_heads import HeadConfig, HeadSpec
+
+def build(config, n_features, n_classes):
+    raise NotImplementedError
+
+HEAD = HeadSpec(name={name!r}, config=HeadConfig, build=build, description="a head")
 """
 
 _SHARED_MODULES = {
@@ -372,6 +413,20 @@ _SHARED_MODULES = {
     "x_later": HEADER
     + _CONVERTER.format(class_name="LaterConverter", src_format="x__later")
     + _class_source("Later", "x__later", decorate=True),
+    # A head beside features that the load of their group never imports: one
+    # refused for its name, and two that no entry point names.
+    "x_head": HEADER
+    + _HEAD.format(name="xhead")
+    + _class_source("BadName", "x__bad_name", decorate=True)
+    + _class_source("InHead", "x__in-head", decorate=True)
+    + _class_source(
+        "BrokenInHead", "x__broken", attributes={"provides": "3"}, decorate=True
+    ),
+    # A head that is refused for its name, beside a declared feature.
+    "x_wrong": HEADER
+    + _HEAD.format(name="other")
+    + _class_source("Kept", "x__kept", decorate=True)
+    + _class_source("InWrong", "x__in-wrong", decorate=True),
 }
 
 _LOAD_IN_ORDER = """
@@ -379,10 +434,22 @@ import json
 import sys
 
 from mosaic.behavior.feature_library.registry import FEATURES, refused_features
+from mosaic.behavior.feature_library.sequence_heads import get_head
 from mosaic.core.pipeline.graph.resolve import builtin_editor_catalog
 from mosaic.core.track_converter import refused_track_converters
 
-steps = {"converters": refused_track_converters, "features": refused_features}
+def heads():
+    get_head("xhead")
+    try:
+        get_head("xwrong")
+    except ValueError:
+        pass
+
+steps = {
+    "converters": refused_track_converters,
+    "features": refused_features,
+    "heads": heads,
+}
 for step in sys.argv[1:]:
     steps[step]()
     builtin_editor_catalog()
@@ -399,11 +466,18 @@ print(json.dumps({
 
 @pytest.mark.parametrize(
     "order",
-    [("converters", "features"), ("features", "converters")],
-    ids=["converters-first", "features-first"],
+    [
+        # Each step is followed by a catalog, which loads the features and every
+        # installed head.
+        ("converters", "features", "heads"),
+        ("features", "converters", "heads"),
+        ("heads", "converters", "features"),
+        ("heads", "features", "converters"),
+    ],
+    ids="-".join,
 )
-def test_a_class_that_a_converter_module_registers_follows_the_entry_points(
-    order: tuple[str, str], tmp_path: Path
+def test_a_class_that_another_group_s_module_registers_follows_the_entry_points(
+    order: tuple[str, ...], tmp_path: Path
 ) -> None:
     proc = run_with_distribution(
         tmp_path,
@@ -415,9 +489,17 @@ def test_a_class_that_a_converter_module_registers_follows_the_entry_points(
     assert proc.returncode == 0, proc.stderr
     assert json.loads(proc.stdout) == {
         "converters": [],
-        "refused": ["x__later", "x__mix", "x__undeclared"],
-        "registered": ["x__good"],
-        "listed": ["x__good"],
+        "refused": [
+            "x__bad_name",
+            "x__broken",
+            "x__in-head",
+            "x__in-wrong",
+            "x__later",
+            "x__mix",
+            "x__undeclared",
+        ],
+        "registered": ["x__good", "x__kept"],
+        "listed": ["x__good", "x__kept"],
         "built_in": True,
     }
 
