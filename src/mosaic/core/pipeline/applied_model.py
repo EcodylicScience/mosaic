@@ -1,4 +1,4 @@
-"""A run that applied a model, named as the model another run applies.
+"""The refusals of a model reference of a built-in that names no one model.
 
 A feature given a ``model`` applies it, fits nothing and saves no model, so its
 run holds none to apply in turn. The refusal names the run that fitted, read from
@@ -14,8 +14,12 @@ check that reference. The run holds no model until the fit has run, and a
 refusal would stop the fit that writes it.
 
 A reference without a run id is checked before it is pinned, since fit and apply
-runs share one storage and the latest run is then often an apply. Which run is
-pinned does not change.
+runs share one storage. It is refused when the storage holds more than one fit,
+since no run can be chosen for the caller, and when the run it would be pinned to
+holds no model. A storage with one fit, and no later run, is pinned to it. A fit
+is a run that holds a model file, read from the run directories of the reading
+dataset and its links. The cameras of a dataset share one storage, so a feature
+fitted for each camera holds one fit for each.
 """
 
 from __future__ import annotations
@@ -100,9 +104,10 @@ def refuse_applied_model(
         DefinitionModelRefused: The run named applied a model itself
             (``is_apply``).
         DefinitionModelMissing: The run named holds no model and its
-            ``params.json`` is absent or unreadable (``unfitted``), or the
-            reference names no run and the run it would read is one of these
-            (``unpinned``), with the fits of the storage as its candidates.
+            ``params.json`` is absent or unreadable (``unfitted``). Or the
+            reference names no run (``unpinned``), with the fits of the storage
+            as its candidates, and the storage holds more than one fit or the
+            run it would read holds no model.
     """
     unusable = find_unusable_model(ds, feature, unchecked=unchecked)
     if unusable is not None:
@@ -290,10 +295,22 @@ def _unpinned_refusal(
 ) -> DefinitionModelMissing | None:
     """The refusal of a reference without a run id, or ``None``.
 
-    It refuses when the run the reference would be pinned to holds no model, and
-    when no run can be chosen while the storage holds such a run.
+    It refuses when the storage holds more than one fit, when the run the
+    reference would be pinned to holds no model, and when no run can be chosen
+    while the storage holds such a run.
     """
     storage = reference.storage
+    fits = _fits(ds, reference)
+    if len(fits) > 1:
+        labels = ", ".join(fit.label for fit in fits)
+        return _unpinned_missing(
+            feature,
+            reference,
+            fits,
+            "it holds more than one fit",
+            f"Give run_id, one of {labels}, or in a recipe name the step that "
+            'fits as {"step": ...}',
+        )
     fields = fitted_model_fields(type(feature))
     latest: _Run | None = None
     try:
@@ -312,24 +329,31 @@ def _unpinned_refusal(
             return None
         why = f"the run it would read, {latest.run_id}, {unusable}"
 
-    fits = _fits(ds, reference)
-    labels = ", ".join(fit.label for fit in fits)
-    if len(fits) == 1:
-        advice = f"Give run_id {labels}"
-    elif fits:
-        advice = f"Give run_id, one of {labels}"
+    if fits:
+        advice = f"Give run_id {fits[0].label}"
     elif latest is not None:
         advice = _advice(ds, reference, latest, fields)
     else:
         advice = "No run there holds a model: run the fit first"
+    return _unpinned_missing(feature, reference, fits, why, advice)
+
+
+def _unpinned_missing(
+    feature: Feature,
+    reference: _Reference,
+    fits: Sequence[FitCandidate],
+    why: str,
+    advice: str,
+) -> DefinitionModelMissing:
+    """The ``unpinned`` refusal of *reference*, with *fits* as its candidates."""
     return DefinitionModelMissing(
         feature.name,
-        storage,
+        reference.storage,
         None,
         "unpinned",
         (
-            f"{feature.name}'s {reference.field!r} names no run of {storage}, "
-            f"and {why}. {advice}"
+            f"{feature.name}'s {reference.field!r} names no run of "
+            f"{reference.storage}, and {why}. {advice}"
         ),
         candidates=[fit.run_id for fit in fits],
     )

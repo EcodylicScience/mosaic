@@ -18,6 +18,7 @@ from mosaic.core.pipeline.definitions.store import (
 )
 from mosaic.core.pipeline.graph import (
     Recipe,
+    RecipeRefused,
     check_recipe,
     plan_pipeline,
     run_pipeline,
@@ -197,14 +198,144 @@ def test_an_unpinned_model_lists_every_fit_and_chooses_none(store: _Store) -> No
     assert f"one of {FIT}, {SECOND}" in str(refused.value)
 
 
-def test_an_unpinned_model_is_pinned_to_the_latest_fit(store: _Store) -> None:
+def test_an_unpinned_model_is_pinned_to_the_only_fit(store: _Store) -> None:
     store.fit(FIT)
-    store.fit(SECOND)
     feature = _unpinned()
 
     _ = resolve_references(store.ds, feature)
 
-    assert _model_of(feature).run_id == SECOND
+    assert _model_of(feature).run_id == FIT
+
+
+@pytest.mark.parametrize("slug", _fitters())
+def test_an_unpinned_model_is_refused_where_there_are_two_fits(
+    ds: Dataset, slug: str
+) -> None:
+    store = _Store(ds, slug)
+    store.fit(FIT)
+    store.fit(SECOND)
+    feature = _unpinned(slug)
+
+    with pytest.raises(DefinitionModelMissing) as refused:
+        _ = resolve_references(ds, feature)
+
+    assert refused.value.reason == "unpinned"
+    assert refused.value.candidates == (FIT, SECOND)
+    assert "more than one fit" in str(refused.value)
+    assert f"run_id, one of {FIT}, {SECOND}" in str(refused.value)
+    assert '{"step": ...}' in str(refused.value)
+    assert _model_of(feature).run_id is None
+
+
+def test_a_fit_that_no_index_row_records_counts(store: _Store) -> None:
+    store.fit(FIT)
+    root = feature_run_root(store.ds, "xgboost", SECOND)
+    root.mkdir()
+    write_run_params(root, {"_params": {"model": None}})
+    _ = (root / _model_file("xgboost")).write_bytes(b"")
+
+    with pytest.raises(DefinitionModelMissing) as refused:
+        _ = resolve_references(store.ds, _unpinned())
+
+    assert refused.value.candidates == (FIT, SECOND)
+
+
+def test_two_linked_fits_are_both_listed(tmp_path: Path, store: _Store) -> None:
+    store.fit(FIT)
+    store.fit(SECOND)
+    copy = copy_of(store.ds, tmp_path / "copy")
+
+    with pytest.raises(DefinitionModelMissing) as refused:
+        _ = resolve_references(copy, _unpinned())
+
+    link = f"(link source-{store.ds.uuid})"
+    assert refused.value.candidates == (FIT, SECOND)
+    assert f"{FIT} {link}, {SECOND} {link}" in str(refused.value)
+
+
+def test_a_local_fit_and_a_linked_one_are_both_listed(
+    tmp_path: Path, store: _Store
+) -> None:
+    store.fit(FIT)
+    copy = copy_of(store.ds, tmp_path / "copy")
+    _Store(copy, "xgboost").fit(SECOND)
+
+    with pytest.raises(DefinitionModelMissing) as refused:
+        _ = resolve_references(copy, _unpinned())
+
+    assert refused.value.candidates == (FIT, SECOND)
+    assert f"{FIT} (link source-{store.ds.uuid}), {SECOND}" in str(refused.value)
+
+
+def _warm_starting(**init_from: object) -> Feature:
+    return build_feature(
+        "sequence-classifier",
+        [Result(feature="upstream", run_id=FIT)],
+        {
+            "default_class": 0,
+            "templates": {"feature": "extract-labeled-templates", "run_id": FIT},
+            "labels": {"kind": "behavior"},
+            "init_from": {"feature": "sequence-classifier", **init_from},
+        },
+    )
+
+
+def _warm_start(store: _Store, run_id: str, source: str) -> None:
+    """A fit that started from the fit *source*, and records that it read it."""
+    store.fit(run_id)
+    write_run_params(
+        feature_run_root(store.ds, store.slug, run_id),
+        {
+            "_params": {
+                "model": None,
+                "init_from": {"feature": store.slug, "run_id": source},
+            },
+            "_resolved": [
+                {"where": "params.init_from", "feature": store.slug, "run_id": source}
+            ],
+        },
+    )
+
+
+def test_an_unpinned_warm_start_takes_the_only_fit(ds: Dataset) -> None:
+    _Store(ds, "sequence-classifier").fit(FIT)
+    feature = _warm_starting()
+
+    _ = resolve_references(ds, feature)
+
+    source: object = getattr(feature.params, "init_from")
+    assert cast("ParquetArtifact", source).run_id == FIT
+
+
+def test_an_unpinned_warm_start_after_a_warm_start_is_refused(ds: Dataset) -> None:
+    """The same call would otherwise start from its own output."""
+    store = _Store(ds, "sequence-classifier")
+    store.fit(FIT)
+    _warm_start(store, SECOND, FIT)
+
+    with pytest.raises(DefinitionModelMissing, match="'init_from'") as refused:
+        _ = resolve_references(ds, _warm_starting())
+
+    assert refused.value.candidates == (FIT, SECOND)
+
+
+def test_an_unpinned_warm_start_over_two_chains_is_refused(ds: Dataset) -> None:
+    """Two chain leaves, which the latest-run rule raises for without a code."""
+    store = _Store(ds, "sequence-classifier")
+    store.fit(FIT)
+    store.fit(SECOND)
+    _warm_start(store, "0.1-dddddddddd", FIT)
+    _warm_start(store, "0.1-eeeeeeeeee", SECOND)
+
+    with pytest.raises(DefinitionModelMissing, match="'init_from'") as refused:
+        _ = resolve_references(ds, _warm_starting())
+
+    assert refused.value.candidates == (
+        FIT,
+        SECOND,
+        "0.1-dddddddddd",
+        "0.1-eeeeeeeeee",
+    )
 
 
 def test_an_apply_of_an_apply_names_no_run(store: _Store) -> None:
@@ -349,6 +480,29 @@ def test_a_real_apply_named_as_a_model_is_refused(ds: Dataset) -> None:
 
     assert f"run {fit.run_id} of {fit.feature}" in str(named.value)
     assert unpinned.value.candidates == (fit.run_id,)
+    assert sorted(roots.iterdir()) == before
+
+
+def _two_fits(ds: Dataset) -> tuple[Result, Result]:
+    """Two real fits of one storage, which differ in one param."""
+    first = _pca(ds, None)
+    second = _pca(ds, None, end_frame=20)
+    assert first.feature == second.feature
+    assert first.run_id != second.run_id
+    return first, second
+
+
+def test_a_real_unpinned_model_with_two_fits_writes_nothing(ds: Dataset) -> None:
+    first, second = _two_fits(ds)
+    roots = feature_run_root(ds, first.feature, str(first.run_id)).parent
+    before = sorted(roots.iterdir())
+
+    with pytest.raises(DefinitionModelMissing) as refused:
+        _ = _pca(ds, {"feature": first.feature})
+
+    assert refused.value.candidates == tuple(
+        sorted([str(first.run_id), str(second.run_id)])
+    )
     assert sorted(roots.iterdir()) == before
 
 
@@ -500,6 +654,39 @@ def test_a_plan_reports_an_apply_named_as_a_model(ds: Dataset, reference: str) -
     assert [p.where for p in problems] == ["params.model"]
     assert str(fit.run_id) in problems[0].message
     assert plan.step("applied").run_id is None
+
+
+def test_a_plan_and_a_run_refuse_an_unpinned_model_with_two_fits(ds: Dataset) -> None:
+    first, second = _two_fits(ds)
+    recipe = _recipe(("applied", {"model": {"feature": first.feature}}))
+    roots = feature_run_root(ds, first.feature, str(first.run_id)).parent
+    before = sorted(roots.iterdir())
+
+    plan = plan_pipeline(ds, recipe, refuse=False)
+    with pytest.raises(RecipeRefused):
+        _ = run_pipeline(ds, recipe)
+
+    problems = [p for p in plan.problems if p.step == "applied"]
+    assert [p.where for p in problems] == ["params.model"]
+    assert str(first.run_id) in problems[0].message
+    assert str(second.run_id) in problems[0].message
+    assert plan.step("applied").run_id is None
+    assert sorted(roots.iterdir()) == before
+
+
+def test_a_pipeline_with_an_unpinned_model_and_two_fits_raises_from_the_start(
+    ds: Dataset,
+) -> None:
+    first, _ = _two_fits(ds)
+    pipeline = Pipeline()
+    cls = FEATURES["PairPoseDistancePCA"]
+    model = {"feature": first.feature}
+    _ = pipeline.add(FeatureStep("applied", cls, {"n_components": 2, "model": model}))
+
+    with pytest.raises(DefinitionModelMissing, match="more than one fit"):
+        _ = pipeline.status(ds)
+    with pytest.raises(DefinitionModelMissing, match="more than one fit"):
+        _ = pipeline.run(ds)
 
 
 # --- A fit that the same plan or pipeline is still to run ---
