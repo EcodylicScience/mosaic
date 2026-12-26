@@ -3742,6 +3742,13 @@ def run_feature(
                     scratch.cleanup()
 
 
+def _feature_distribution(feature: Feature) -> str:
+    """The installed package that supplied *feature*, as its rows record it."""
+    from mosaic.behavior.feature_library.registry import feature_distribution
+
+    return feature_distribution(type(feature))
+
+
 def _run_feature_impl(
     ds: Dataset,
     feature: Feature,
@@ -4642,6 +4649,7 @@ def _run_feature_impl(
 
         # Apply phase — index rows are flushed periodically for interrupt recovery
         _pending_idx_rows: list[FeatureIndexRow] = []
+        distribution = _feature_distribution(feature)
         # Entries served from a linked dataset's output, which no own file holds.
         served_linked: set[Entry] = set()
         _total_written = 0
@@ -5046,6 +5054,9 @@ def _run_feature_impl(
                             # recorded one, so a file replaced since stays detectable.
                             # An output no row describes, or one whose row records no
                             # digest, is measured as it stands.
+                            feature_distribution=prior_tracks.get(
+                                (meta.group, meta.sequence), RecordedTracksReads()
+                            ).distribution,
                             output_digest=(
                                 prior_tracks.get(
                                     (meta.group, meta.sequence), RecordedTracksReads()
@@ -5333,6 +5344,7 @@ def _run_feature_impl(
                         params_hash=params_hash,
                         identity_scheme=FEATURE_IDENTITY_SCHEME,
                         output_digest=outcome.output_digest,
+                        feature_distribution=distribution,
                     )
                 )
                 if not in_processes:
@@ -5881,6 +5893,7 @@ def _run_feature_impl(
                 n_rows=0,
                 params_hash=params_hash,
                 identity_scheme=FEATURE_IDENTITY_SCHEME,
+                feature_distribution=distribution,
             )
         )
 

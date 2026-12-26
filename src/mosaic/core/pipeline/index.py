@@ -260,6 +260,11 @@ class FeatureIndexRow(RunIndexRowBase):
     # per-entry output. A text cell and not a path, so ``merge_linked_rows`` leaves it
     # as stored. Recorded, never hashed.
     output_digest: str = ""
+    # The installed package that supplied the feature that computed this entry, as
+    # ``<distribution> <version>``. Blank for a built-in feature, a definition and a
+    # class registered in Python, and on a row written before the column existed. A
+    # row served from an earlier attempt keeps its cell. Recorded, never hashed.
+    feature_distribution: str = ""
 
 
 LEGACY_SUMMARY_JOIN: Final = "legacy:"
@@ -645,6 +650,8 @@ class RecordedTracksReads:
             input whose upstream records a declared root.
         output_digest: Its ``output_digest``, empty for a row written before the
             column existed.
+        distribution: Its ``feature_distribution``, empty for a row that records
+            no installed package.
     """
 
     composition: str = ""
@@ -654,6 +661,7 @@ class RecordedTracksReads:
     media_scale: str = ""
     inputs: str = ""
     output_digest: str = ""
+    distribution: str = ""
 
 
 def recorded_tracks_reads(
@@ -684,6 +692,7 @@ def _tracks_reads_of(rows: pd.DataFrame) -> dict[Entry, RecordedTracksReads]:
             media_scale=str(row.get("consumed_media_scale", "")),
             inputs=str(row.get("consumed_input_composition", "")),
             output_digest=str(row.get("output_digest", "")),
+            distribution=str(row.get("feature_distribution", "")),
         )
         for _, row in rows.iterrows()
     }

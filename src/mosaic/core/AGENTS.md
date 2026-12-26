@@ -56,6 +56,8 @@ both lists. The last two sites below build the module name at run time, as
   feature in a worker process. For a `mosaic_definitions.` module it first opens the
   manifest read-only and registers the dataset's definitions directory with the
   definition finder (`register_definitions_root`).
+- `core/pipeline/run.py` asks the feature registry which installed package supplied a
+  run's feature (`_feature_distribution`), which its rows record.
 - `core/pipeline/row_families.py` `post_commit_hook` imports the module that a row
   family names as `post_commit_module`, to register the hook of a family whose hook
   lives in a module that imports the row module (the selection index names

@@ -205,7 +205,9 @@ Install the package in the environment of the command line, in every queue worke
 and in the environment of mosaic-api. A process reads the installed packages once, so
 restart a running MCP server or notebook kernel after an install. Raise the class's
 `version` when its output changes. A new release of the package that leaves the output
-unchanged keeps every run id.
+unchanged keeps every run id. The feature index records the package and its version in
+the `feature_distribution` column of each entry it computed, and that record is not
+part of the run id.
 
 ## Define a feature in a dataset
 

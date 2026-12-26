@@ -56,6 +56,9 @@ ALLOWED: Final[frozenset[Site]] = frozenset(
             ("_import_built_in_converters",),
             "mosaic.behavior.label_library",
         ),
+        # A run records the installed package of its feature, which the feature
+        # registry knows.
+        ("core/pipeline/run.py", ("_feature_distribution",), _REGISTRY),
         # ``FEATURES`` and ``OPS`` fill only when the modules that populate them
         # are imported. These look up a step's class, list every built-in step
         # type, or fill the registries before a definition is checked.

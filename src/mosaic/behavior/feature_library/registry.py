@@ -36,6 +36,7 @@ __all__ = [
     "builtin_features",
     "ensure_features_registered",
     "feature_class_problem",
+    "feature_distribution",
     "feature_origin",
     "on_registration",
     "refused_features",
@@ -259,6 +260,21 @@ def feature_origin(name: str) -> InstalledOrigin | None:
     """
     ensure_features_registered()
     return INSTALLED_STATE.origins.get(name)
+
+
+def feature_distribution(cls: type[object]) -> str:
+    """Return ``<distribution> <version>`` of the package that supplied *cls*.
+
+    Blank for a built-in, a definition and a class registered in Python, also one
+    that holds no registration under an installed feature's name.
+    """
+    name: object = getattr(cls, "name", None)
+    if not isinstance(name, str) or "__" not in name:
+        return ""
+    origin = feature_origin(name)
+    if origin is None or FEATURES.get(name) is not cls:
+        return ""
+    return origin.distribution_cell()
 
 
 def refused_features() -> dict[str, str]:

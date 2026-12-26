@@ -33,6 +33,11 @@ No run id, recipe hash, op version, feature version, entry name or golden line m
 - The refusal of an unknown feature, in a command, a recipe, a plan and a reconcile,
   names the group `mosaic.features`, and why the entry point of that name was refused.
 - The step catalogs list a feature that is registered after they were first built.
+- New column on every feature index, `feature_distribution`: the installed package that
+  supplied the feature that computed the entry, as `<distribution> <version>`, blank for
+  a built-in, a definition and a class registered in Python. It is recorded and not
+  hashed. An index without the column reads it blank, and a served entry keeps the cell
+  its row records.
 
 ## Unreleased: a model without a run id is refused when there are several fits
 

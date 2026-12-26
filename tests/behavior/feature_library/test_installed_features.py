@@ -19,6 +19,7 @@ from importlib.metadata import EntryPoint
 from pathlib import Path
 from typing import cast
 
+import pandas as pd
 import pytest
 import typer
 
@@ -34,6 +35,7 @@ from mosaic.behavior.feature_library.registry import (
 )
 from mosaic.behavior.feature_library.speed_angvel import SpeedAngvel
 from mosaic.cli._features import feature_class_for_slug as cli_feature_class
+from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline.definitions.store import DefinitionModelMissing
 from mosaic.core.pipeline.graph.lanes import lane_for_step
 from mosaic.core.pipeline.graph.resolve import (
@@ -45,7 +47,7 @@ from mosaic.core.pipeline.graph.resolve import (
     fill_builtin_registries,
     registry_snapshot,
 )
-from mosaic.core.pipeline.index import feature_run_root
+from mosaic.core.pipeline.index import feature_index_path, feature_run_root
 from mosaic.core.pipeline.types import Feature
 from mosaic.entry_points import InstalledOrigin
 from tests.helpers import (
@@ -931,6 +933,54 @@ def test_an_unknown_feature_names_its_load_failure(
     assert FEATURE_GROUP in str(caught.value)
 
 
+# --- The feature index ---------------------------------------------------------
+
+
+def _distributions(ds: Dataset, storage: str) -> list[str]:
+    rows = pd.read_csv(
+        feature_index_path(ds, storage), dtype=str, keep_default_na=False
+    )
+    return rows["feature_distribution"].tolist()
+
+
+def test_the_feature_index_records_the_package_of_each_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ds = make_dataset(tmp_path / "ds")
+    add_track_sequences(ds, ("g", "s1"), n_rows=12)
+    module = plugin_module(tmp_path, monkeypatch, ACME_SOURCE)
+    storage = f"{SLUG}__from__tracks"
+
+    with installed_features(monkeypatch, _entry_point(SLUG, module)):
+        first = ds.run_feature(build_feature(SLUG, None, None))
+        add_track_sequences(ds, ("g", "s2"), n_rows=12)
+        again = ds.run_feature(build_feature(SLUG, None, None))
+    _ = ds.run_feature(build_feature("speed-angvel", None, None))
+
+    assert again.run_id == first.run_id
+    assert _distributions(ds, storage) == ["acme-tracks 1.2.0"] * 2
+    assert _distributions(ds, "speed-angvel__from__tracks") == ["", ""]
+
+
+def test_a_served_entry_keeps_the_package_that_its_row_records(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A row written without the column reads blank, and a cache hit leaves it so."""
+    ds = make_dataset(tmp_path / "ds")
+    add_track_sequences(ds, ("g", "s1"), n_rows=12)
+    module = plugin_module(tmp_path, monkeypatch, ACME_SOURCE)
+    storage = f"{SLUG}__from__tracks"
+
+    with installed_features(monkeypatch, _entry_point(SLUG, module)):
+        _ = ds.run_feature(build_feature(SLUG, None, None))
+        path = feature_index_path(ds, storage)
+        older = pd.read_csv(path, dtype=str, keep_default_na=False)
+        older.drop(columns=["feature_distribution"]).to_csv(path, index=False)
+        _ = ds.run_feature(build_feature(SLUG, None, None))
+
+    assert _distributions(ds, storage) == [""]
+
+
 # --- A fresh process ----------------------------------------------------------
 
 ENTRY_POINTS = f"[{FEATURE_GROUP}]\nx__tail-beat = x_features:TailBeat\n"
@@ -961,6 +1011,7 @@ def test_the_command_line_runs_and_lists_an_installed_feature(tmp_path: Path) ->
     assert ran["status"] == "finished"
     stored = ds.get_root("features") / f"{INSTALLED_SLUG}__from__tracks"
     assert stored.is_dir()
+    assert _distributions(ds, f"{INSTALLED_SLUG}__from__tracks") == ["x 1.0"]
     assert INSTALLED_SLUG in {row["name"] for row in listed}
 
 
