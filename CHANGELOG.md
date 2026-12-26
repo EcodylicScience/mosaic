@@ -8,7 +8,9 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
-## Unreleased: an exact template pool with no more rows than there are entries
+## 0.33.0: one tracks variant for each camera, recipes that track new videos, labels and corrected descriptions for every parameter, track schemas and label converters from installed packages, calibrated cameras and triangulation, and smoothing and stacking that keep gaps and individuals apart
+
+### An exact template pool with no more rows than there are entries
 
 No run id, recipe hash, op version, feature version, entry name, index column or golden
 line moves. Only runs that failed before give a result now.
@@ -19,7 +21,7 @@ line moves. Only runs that failed before give a result now.
   for some counts when it has as many. The entries with the most rows now give one row
   each until the pool is full, the earlier entry first on a tie.
 
-## Unreleased: an empty `.mat` file is refused by name
+### An empty `.mat` file is refused by name
 
 No run id, recipe hash, op version, feature version, entry name, index column or golden
 line moves.
@@ -30,7 +32,7 @@ line moves.
 - Fixed: measuring the frames read of converted idTracker tracks stopped at such a source
   file. It now reports the count as not established.
 
-## Unreleased: calibrated cameras and triangulation
+### Calibrated cameras and triangulation
 
 No run id, recipe hash, op version, feature version, entry name, index column, schema or
 golden line moves. No op or command reads a camera system, and a dataset does not store
@@ -51,7 +53,7 @@ one.
 - Limit: two cameras that face each other fix a point near the line between them
   poorly, and the pixel error does not show it.
 
-## Unreleased: an offline share no longer stops a labels plan or the raw report
+### An offline share no longer stops a labels plan or the raw report
 
 No run id, recipe hash, op version, feature version, entry name, index column or golden
 line moves.
@@ -70,7 +72,7 @@ line moves.
 - A refused folder below a source's own folder is passed over, as before, and the report
   does not name it.
 
-## Unreleased: a changed entry that a step cannot compute stops the step
+### A changed entry that a step cannot compute stops the step
 
 No run id, recipe hash, op version, feature version, entry name, index column or golden
 line moves.
@@ -91,7 +93,7 @@ line moves.
   earlier result was scored from it without a word. The result's `warnings` now name
   the entries of each such step.
 
-## Unreleased: a recipe that tracks covers the videos without tracks
+### A recipe that tracks covers the videos without tracks
 
 No recipe hash, op version, feature version, entry name, index column or golden line
 moves. Some run ids move, as named below.
@@ -154,7 +156,7 @@ moves. Some run ids move, as named below.
 - A tracking step with `convert_to_tracks` off, or one that a bind leaves unread, adds
   no video.
 
-## Unreleased: every reader understands a tracks row of storage `source`
+### Every reader understands a tracks row of storage `source`
 
 No run id, recipe hash, op version, feature version, entry name or golden line moves.
 
@@ -207,7 +209,7 @@ No run id, recipe hash, op version, feature version, entry name or golden line m
 - Changed: the message of `mosaic reconcile --stop-on-error` lists what was applied
   first and ends with the error.
 
-### Breaking changes to the Python API
+#### Breaking changes to the Python API
 
 Each of these now takes or gives a `TableReference` of
 `mosaic.core.pipeline.table_reference`: a `StoredTable`, or a `ConvertedOnRead` for a row
@@ -234,7 +236,7 @@ One function is gone:
 - Removed: `discard_empty_labels_variant` in `mosaic.core.pipeline.labels_identity`. A
   label conversion that is refused records no variant, so it has none to remove.
 
-## Unreleased: a step with every entry left out computes nothing
+### A step with every entry left out computes nothing
 
 No run id, recipe hash, op version, feature version, entry name, index column or golden
 line moves.
@@ -259,7 +261,7 @@ line moves.
 - Changed: a step is refused `parent_unrecorded` while a step that it reads has no run,
   in place of reading the latest run of that step's storage.
 
-## Unreleased: the Fourier form of the motionmapper wavelet
+### The Fourier form of the motionmapper wavelet
 
 No run id, recipe hash, op version, feature version, entry name, index column or golden
 line moves. The run-id goldens gain one line for the Fourier form of each feature.
@@ -276,7 +278,7 @@ line moves. The run-id goldens gain one line for the Fourier form of each featur
   from before 0.29.0, as `identity_shift_recompute` and does not move it. Before, it could
   move such a run to the run id of the sampled kernel, with its old values.
 
-## Unreleased: track schemas from installed packages
+### Track schemas from installed packages
 
 No run id, recipe hash, op version, feature version, entry name or golden line moves. The
 tracks index gains two columns, `std_format_base` and `std_format_space`.
@@ -307,7 +309,7 @@ tracks index gains two columns, `std_format_base` and `std_format_space`.
   name that another module registered. Before, the later definition replaced the earlier
   one. A module can still replace its own schema.
 
-## Unreleased: smoothing no longer counts a missing value as 0
+### Smoothing no longer counts a missing value as 0
 
 The run ids of `speed-angvel` with `smooth_window` set move, and so do those of
 `trajectory-smooth` with `savgol_window` set, unless it sets both `interpolate_centroid`
@@ -342,7 +344,7 @@ or index column moves.
 - Added: `Params.value_terms` names the identity keys that mark a change of the computed
   values, which `mosaic reconcile` reads to recognize a run from before the change.
 
-## Unreleased: label converters from installed packages
+### Label converters from installed packages
 
 No run id, recipe hash, op version, feature version, entry name or golden line moves. The
 labels index gains one column, `converter_distribution`.
@@ -376,7 +378,7 @@ labels index gains one column, `converter_distribution`.
 - Removed: `mosaic.core.track_converter.InstalledConverterState`.
   `mosaic.entry_points.InstalledState` replaces it for every entry point group.
 
-## Unreleased: `load_tracks` refuses a variant that the entry lacks
+### `load_tracks` refuses a variant that the entry lacks
 
 No run id, recipe hash, op version, feature version, entry name, index column or golden
 line moves.
@@ -388,7 +390,7 @@ line moves.
   returned that table without a message. A call without `run_id` still converts an
   entry that has no tracks.
 
-## Unreleased: `mosaic convert-tracks` refuses a name that the dataset lacks
+### `mosaic convert-tracks` refuses a name that the dataset lacks
 
 No run id, recipe hash, op version, feature version, entry name, index column or golden
 line moves.
@@ -416,7 +418,7 @@ line moves.
 - An unscoped command, a `convert-tracks` step of a recipe and `Dataset.convert_all_tracks`
   do not change.
 
-## Unreleased: a tracks table is read through a reference to it
+### A tracks table is read through a reference to it
 
 No run id, recipe hash, op version, feature version, entry name, index column or golden
 line moves.
@@ -430,12 +432,12 @@ line moves.
   `located_tracks_table` gives `None` for a row of storage `source`, which has no file.
 - Added: `conversion_is_done` and `storage_to_write` beside them.
 
-### Breaking changes to the Python API
+#### Breaking changes to the Python API
 
 Each type that had the `Path` of a tracks table now has a reference to it. They are
 listed under the same heading of the section on rows of storage `source`, above.
 
-## Unreleased: `mosaic agent install` writes a skill for consolidating an analysis
+### `mosaic agent install` writes a skill for consolidating an analysis
 
 No run id, recipe hash, op version, feature version, entry name, index column or golden
 line moves.
@@ -448,7 +450,7 @@ line moves.
 - Changed: the stub skill and the block tell an agent to list the sections of the guide
   and read it in parts, because a tool cuts the whole guide.
 
-## Unreleased: a scope that names what the dataset lacks is refused
+### A scope that names what the dataset lacks is refused
 
 No run id, recipe hash, entry name, index column or golden line moves.
 
@@ -463,7 +465,7 @@ No run id, recipe hash, entry name, index column or golden line moves.
   may hold is accepted by the conversion and by a recipe that converts it. A plan accepts
   a group that `--assume-added` names. Python calls are not checked.
 
-## Unreleased: examples in `Declared`, and a plan that names the columns a step will lack
+### Examples in `Declared`, and a plan that names the columns a step will lack
 
 No run id, recipe hash, op version, feature version, entry name, index column or golden
 line moves.
@@ -490,7 +492,7 @@ line moves.
   param or on an input column, each with its condition. `provides` keeps its meaning, and
   a step type without such columns omits the field.
 
-## Unreleased: a wait finds files that network storage keeps hidden
+### A wait finds files that network storage keeps hidden
 
 No run id, recipe hash, entry name, index column, record format or golden line moves.
 The visibility limit, the refusals and their codes are unchanged.
@@ -512,7 +514,7 @@ The visibility limit, the refusals and their codes are unchanged.
 - Unchanged: read-only commands, dry runs and `mosaic pipeline input-size` do not write.
   Folders outside the dataset's directory are left alone.
 
-## Unreleased: an edge fill limit of 0 fills nothing
+### An edge fill limit of 0 fills nothing
 
 No run id, recipe hash, entry name, index column or golden line moves.
 
@@ -520,7 +522,7 @@ No run id, recipe hash, entry name, index column or golden line moves.
   failed every entry with `Limit must be greater than 0`. It now skips the fill that
   follows interpolation.
 
-## Unreleased: the agent guide in parts over MCP, and the old import routes of `mosaic.behavior` removed
+### The agent guide in parts over MCP, and the old import routes of `mosaic.behavior` removed
 
 No run id, recipe hash, op version, feature version, entry name, index column or golden
 line moves.
@@ -538,7 +540,7 @@ line moves.
 - Changed: the guide has subheadings in "Track tables", "Running features" and "Mosaic's
   MCP tools".
 
-## Unreleased: a media write that assigns a sequence keeps each file's scale
+### A media write that assigns a sequence keeps each file's scale
 
 No run id, recipe hash, op version, entry name, index column or golden line moves.
 
@@ -550,7 +552,7 @@ No run id, recipe hash, op version, entry name, index column or golden line move
 - Changed: a file also keeps its scale in another sequence and with new content.
   Calibrate again after you replace a video with one of another scale.
 
-## Unreleased: `temporal-stack` stacks each individual of an entry alone
+### `temporal-stack` stacks each individual of an entry alone
 
 `temporal-stack` changes version, which moves its run ids. In the run-id goldens only its
 two lines move, by their version segment. No other feature's version, recipe hash, entry
@@ -586,7 +588,7 @@ name, index column or golden line moves.
 - Added: a conformance test compares each individual's rows with the rows that a feature
   gives it alone, for the features that treat each individual on its own.
 
-## Unreleased: the keypoint-MoSeq environment installs on a Mac
+### The keypoint-MoSeq environment installs on a Mac
 
 No run id, recipe hash, op version, entry name, index column or golden line moves.
 
@@ -601,7 +603,7 @@ No run id, recipe hash, op version, entry name, index column or golden line move
   and its lock includes the `pydantic` that the runner needs. An environment that is
   already built keeps working if it has `pydantic` 2.5 or later.
 
-## Unreleased: help cards on choosing a parameter's value
+### Help cards on choosing a parameter's value
 
 No run id of a built-in step, recipe hash, entry name, index column or golden line
 moves.
@@ -622,7 +624,7 @@ moves.
   description says that it is in position units. The feature uses the unit of the
   tracks.
 
-## Unreleased: a playback file for an image store
+### A playback file for an image store
 
 No run id, recipe hash, op version, entry name, index column or golden line moves.
 `mosaic-media>=0.3.9` is required.
@@ -644,7 +646,7 @@ No run id, recipe hash, op version, entry name, index column or golden line move
 - Unchanged: `prune-media` keeps a store's current playback file and deletes a superseded
   one. `prune-exports` leaves playback files alone and does not list them.
 
-## Unreleased: a map of where neighbors sit
+### A map of where neighbors sit
 
 No run id, recipe hash, entry name, index column or existing golden line moves.
 
@@ -656,7 +658,7 @@ No run id, recipe hash, entry name, index column or existing golden line moves.
   the unit of the offsets.
 - Unchanged: the `occupancy` metric of `nn-delta-bins`.
 
-## Unreleased: labels for every parameter, and corrected parameter descriptions
+### Labels for every parameter, and corrected parameter descriptions
 
 No run id, recipe hash, entry name, index column or golden line moves. No default or
 unit changes, and no built-in step behaves differently. Every parameter of the built-in
@@ -699,7 +701,7 @@ names and focus lists for parameters" below.
   read, are marked `x-mosaic-unwired`. `describe_step_types` leaves them out of the
   param rows, and they are still accepted.
 
-## Unreleased: one tracks variant for each camera, and media variants that hold every camera
+### One tracks variant for each camera, and media variants that hold every camera
 
 No recipe hash, entry name or golden line moves. A tracker or `infer-*` run that names a
 camera has a run id of its own.
@@ -709,7 +711,7 @@ before any feature or recipe.** Until then a feature that names no tracks varian
 no tracks on the entries of several cameras, and a recipe with a tracking step tracks
 those entries again, once per camera.
 
-### Upgrade steps for a dataset with several cameras
+#### Upgrade steps for a dataset with several cameras
 
 The
 [guide](docs/guides/pipelines/keep-organized.md#tracks-of-several-cameras-that-name-none)
@@ -759,7 +761,7 @@ report of reconcile lists each old and new id.
     tracks](#pose-datasets-from-tracks) names. Some datasets of single cameras need this
     too.
 
-### The camera that a tracker or an inference op reads
+#### The camera that a tracker or an inference op reads
 
 - Added: the `camera` param of every tracker and `infer-*` op, the media index's
   `camera` cell of the camera to read (`--set camera=NAME`). It is part of the run id
@@ -801,7 +803,7 @@ report of reconcile lists each old and new id.
   `params.json`, and for a table made from another from the table it was made from, so
   no run needs to be repeated.
 
-### Recipes over several cameras
+#### Recipes over several cameras
 
 - Added: a tracker or `infer-*` step with `camera` unset is planned once per camera,
   `<step>@<camera>`, over the entries of several cameras, and as `<step>` over the
@@ -842,7 +844,7 @@ report of reconcile lists each old and new id.
 - An earlier mosaic does not read a request file that records per-camera steps. On a
   dataset that holds one, its `mosaic pipeline status` and `mosaic pipeline list` exit 1.
 
-### Scopes that name a camera
+#### Scopes that name a camera
 
 - Changed: `plan_pipeline`, `submit_request` and `run_pipeline` take a
   `(group, sequence, camera)` scope from Python, and it narrows the per-camera steps to
@@ -863,7 +865,7 @@ report of reconcile lists each old and new id.
 - Added: every op declares `scope_camera`, `"narrows"` or `"refuses"`, listed by
   `list_ops`, `describe_op` and the step catalog.
 
-### Entries that a request left out
+#### Entries that a request left out
 
 - Changed: a request with `allow_partial` that left out an entry after repeated
   failures reads `partial` where it read `finished`, and `mosaic wait` then exits 1.
@@ -875,7 +877,7 @@ report of reconcile lists each old and new id.
   names no camera. `speed@b` can list an entry that `speed@a` left out. A cleanup
   keeps the earlier runs of a storage whose new run left an entry out.
 
-### Scoring a recipe over several cameras
+#### Scoring a recipe over several cameras
 
 - Added: `mosaic pipeline score` scores each camera of a recipe with per-camera steps.
   The report's `models` has one item for each name and camera, with the key `camera`,
@@ -889,7 +891,7 @@ report of reconcile lists each old and new id.
   the command exits 0. It fails when no evaluation finished, or when the request itself
   is refused.
 
-### Tracks made before a run named its camera
+#### Tracks made before a run named its camera
 
 - Changed: `mosaic reconcile` moves a tracker or `infer-*` variant that names no camera
   to the id of a run that names the camera it read. It moves only when every entry of
@@ -959,7 +961,7 @@ report of reconcile lists each old and new id.
 - Changed: `mosaic reindex` leaves an index alone while a reconcile move over it is
   unfinished, and says so on standard error.
 
-### `preprocess` writes every camera
+#### `preprocess` writes every camera
 
 - Changed: a `preprocess` run writes a file for each camera of each entry, where it
   wrote the first camera's. Its counts are of cameras, kept files included, and a failed
@@ -975,7 +977,7 @@ report of reconcile lists each old and new id.
   under the entry's own name. Before, it judged the entry as a whole, so a replaced
   output of one camera could go unreported.
 
-### Media scale, crops and overlays
+#### Media scale, crops and overlays
 
 - Changed: `scale-to-cm` and `hidra` with their scale unset read the scale of the camera
   that the tracks were made from, also through another feature's output, where they
@@ -994,7 +996,7 @@ report of reconcile lists each old and new id.
   whose tracks record no camera, as tables tracked before this change do, also with
   `camera` given.
 
-### Pose datasets from tracks
+#### Pose datasets from tracks
 
 - Fixed: `tracks_to_yolo_pose` labels the frames of a video from the tracks of that
   video. It paired them by file name alone, and could label the frames of one camera or
@@ -1022,14 +1024,14 @@ report of reconcile lists each old and new id.
 - Convert again the output of an earlier release made from a dataset where an entry has
   several cameras, or where two videos share a file name or their first 30 characters.
 
-### FERAL over sequence videos
+#### FERAL over sequence videos
 
 - Fixed: `feral` over an input other than a crop runs on an entry of several cameras,
   on the video of the camera of its tracks, in training and in applying. It failed on
   every such entry. As the crops and `overlay` do, it refuses inputs that come from
   several cameras, or whose camera is unknown on such an entry. No run id moves.
 
-### Inventory
+#### Inventory
 
 - Added: `DatasetInventory.untracked_cameras` and `cameras_unknown`, and the same fields
   of `InventoryWire` (`CameraEntryWire`, `CamerasUnknownWire`): the cameras of
@@ -1053,7 +1055,7 @@ report of reconcile lists each old and new id.
   entries that have no tracks table, so a media variant that lacks a camera of one reads
   `partial` under it.
 
-### Entries that share an entry key
+#### Entries that share an entry key
 
 - Changed: of two indexed entries with one entry key, such as `(a, b__c)` and
   `(a__b, c)`, the one that sorts first by group and sequence is read, whichever was
@@ -1061,14 +1063,14 @@ report of reconcile lists each old and new id.
   prerequisites plan. The other fails, also in a run scoped to it alone. The error says
   to rename it.
 
-### Breaking changes to recipes
+#### Breaking changes to recipes
 
 - Refused: a recipe step id that holds `@`, on every dataset. Rename the step and every
   reference to it, which keeps its runs cached. An open request with such an id ends
   `failed` with `recipe_invalid`, and `applies_request_id` cannot name a finished
   request whose fit, or a step that the fit reads, has one.
 
-### Breaking changes to the Python API
+#### Breaking changes to the Python API
 
 - Changed: `register_op` refuses an op class without `scope_camera`. A plugin's op
   declares it, and `check_scope_takes` takes `scope_camera`.
@@ -1134,7 +1136,7 @@ report of reconcile lists each old and new id.
   the camera of the tracks behind each entry, and `set_mixed_cameras` with it
   (`ReadsEntryVideo`) when it places coordinates on video.
 
-## Unreleased: parameter and feature texts say what the code does
+### Parameter and feature texts say what the code does
 
 No run id, recipe hash, entry name, index column or golden line moves. No behavior
 changes.
@@ -1149,7 +1151,7 @@ changes.
   "thigmotaxis", and `collective-motion-metrics` by "group area", "convex hull" and
   "alpha shape".
 
-## Unreleased: an arhmm fit refuses constant input, and a weekly check of external tool releases
+### An arhmm fit refuses constant input, and a weekly check of external tool releases
 
 No run id, recipe hash, entry name, index column or golden line moves, and `arhmm`
 keeps its version. No environment lock changes.
@@ -1171,7 +1173,7 @@ keeps its version. No environment lock changes.
   Ultralytics changed. It upgrades nothing. `src/mosaic/tracking/external/README.md`
   gives the checklist for upgrading a lock.
 
-## Unreleased: a feature definition records the text of a field it restates
+### A feature definition records the text of a field it restates
 
 No run id, recipe hash, entry name, index column or golden line moves.
 
@@ -1181,7 +1183,7 @@ No run id, recipe hash, entry name, index column or golden line moves.
   `describe_step_types` and `mosaic features describe` lacked. A definition already
   stored loads as before and keeps its sidecar, without that text.
 
-## Unreleased: reworded toolkit text no longer refuses a stored feature definition
+### Reworded toolkit text no longer refuses a stored feature definition
 
 No run id, recipe hash, entry name, index column or golden line moves.
 
@@ -1193,7 +1195,7 @@ No run id, recipe hash, entry name, index column or golden line moves.
   reused the stored version. Type, default, constraints and the other recorded facts are
   compared as before, and stored sidecars are not rewritten.
 
-## Unreleased: descriptive names and focus lists for parameters
+### Descriptive names and focus lists for parameters
 
 No run id, recipe hash, entry name, index column or golden line moves.
 
@@ -1241,7 +1243,7 @@ No run id, recipe hash, entry name, index column or golden line moves.
 - Changed: `MAX_STEP_TYPE_DETAIL_CHARS`, the most characters of one step type's detail,
   is 17,000 instead of 16,000.
 
-## Unreleased: media index scopes that list files, and a reorder that touches only a sequence's own files
+### Media index scopes that list files, and a reorder that touches only a sequence's own files
 
 No run id, recipe hash, entry name, index column or golden line moves.
 
@@ -1268,11 +1270,11 @@ No run id, recipe hash, entry name, index column or golden line moves.
   `build_prior_order` and `densify_video_order` take a `resolve` argument for a stored
   `abs_path`.
 
-## Unreleased: a verb that deletes the current store exports, and listed frames checked against each camera's length
+### A verb that deletes the current store exports, and listed frames checked against each camera's length
 
 No run id, recipe hash, entry name, index column or golden line moves.
 
-### `mosaic prune-exports`
+#### `mosaic prune-exports`
 
 - Added: `mosaic prune-exports` and `Dataset.prune_exports` delete the store exports
   under the current export recipe, which `prune-media` keeps. Each deletion empties the
@@ -1283,7 +1285,7 @@ No run id, recipe hash, entry name, index column or golden line moves.
   indexed or not on disk, a linked one with no row, and one linked under another export
   recipe. Joined exports are not covered.
 
-### Listed and excluded frames checked against each camera's length
+#### Listed and excluded frames checked against each camera's length
 
 - Refused: `extract-frames` with `frames` or `exclude` indices on a camera with a clip
   whose frames were never counted. The refusal names the camera and
