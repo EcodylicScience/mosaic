@@ -42,6 +42,7 @@ from tests.helpers import (
     ReceivedRowsFeature,
     as_source_rows,
     converted_read_dataset,
+    invoke_ok,
     latest_events,
     make_dataset,
     option_values,
@@ -137,6 +138,20 @@ def test_the_command_stores_the_refused_variant(tmp_path: Path) -> None:
     (command,) = printed_commands(message)
     _assert_stores(command, ds, variants["g", "s2"], [("g", "s2")])
     assert variants["g", "s2"] in message
+
+
+def test_the_printed_command_stores_the_table_that_the_step_asked_for(
+    tmp_path: Path,
+) -> None:
+    ds = converted_read_dataset(tmp_path / "ds", ("s1", "s2"))
+    variant = _variants(ds)["g", "s2"]
+    as_source_rows(ds, [("g", "s2")])
+    (command,) = printed_commands(_resample_refusal(ds, variant))
+
+    _ = invoke_ok(command[1:])
+
+    params: dict[str, object] = {"target_fps": 5.0, "source_tracks_run_id": variant}
+    _ = run_op(ds, "resample-tracks", params)
 
 
 def test_the_command_names_the_changed_params(tmp_path: Path) -> None:

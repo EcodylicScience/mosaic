@@ -446,6 +446,20 @@ PINNED_DOCUMENT: Document = {
 """A recipe with whole-number floats in params and in a typed field."""
 
 
+@pytest.mark.parametrize("store", ["table", "source"])
+def test_a_written_storage_names_another_recipe(store: str) -> None:
+    def recipe(params: dict[str, JsonValue]) -> Recipe:
+        step: dict[str, JsonValue] = {
+            "id": "convert",
+            "type": "op",
+            "kind": "convert-tracks",
+            "params": {"source_format": "calms21_npy", **params},
+        }
+        return Recipe.model_validate({"steps": [step]})
+
+    assert recipe_digest(recipe({"store": store})) != recipe_digest(recipe({}))
+
+
 def test_an_integral_float_and_its_integer_are_one_recipe() -> None:
     """A hand-written ``5.0`` and a JavaScript client's ``5`` name one recipe."""
     as_floats: Document = {

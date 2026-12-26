@@ -627,7 +627,7 @@ ALLOWED: Final[tuple[Group, ...]] = (
     Group(
         "The raw input of a converter, or the index that lists it.",
         (
-            *_in("core/dataset.py", "Dataset._convert_all_tracks: exists"),
+            *_in("core/dataset.py", "Dataset.convert_all_tracks: exists"),
             *_in("core/track_library/ultralytics_tracks.py", "_read_raw: read_parquet"),
             *_in("tracking/ops/convert.py", "ConvertPointsOp.plan_identity: exists"),
         ),

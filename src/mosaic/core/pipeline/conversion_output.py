@@ -14,7 +14,7 @@ import dataclasses
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import ClassVar
+from typing import ClassVar, Final
 
 import pandas as pd
 
@@ -40,6 +40,7 @@ from .track_scratch import scratch_table
 from .tracks_index import MeasuredTable, measure_table, recorded_companions
 
 __all__ = [
+    "STORE_TABLE_REMEDY",
     "ConversionOutput",
     "SourceConversionRefused",
     "measured_output",
@@ -49,6 +50,12 @@ __all__ = [
 ]
 
 _SCAN_AGAIN = "Run `mosaic scan --kind tracks` and convert again."
+
+STORE_TABLE_REMEDY: Final = (
+    "Convert with `--store table` for mosaic convert-tracks, "
+    'store="table" in Python, or store: "table" in the params of a recipe step.'
+)
+"""What a refusal of a conversion that keeps no table says to do."""
 
 
 class SourceConversionRefused(ClassifiedError, ValueError):
@@ -71,7 +78,7 @@ def merge_refusal(src_formats: Iterable[str], entries: Iterable[Entry]) -> str:
     return (
         f"{subject}: a conversion of {formats} that merges the files of a "
         "sequence. A table that is converted when it is read is made from one "
-        'file without a merge. Convert with store: "table".'
+        f"file without a merge. {STORE_TABLE_REMEDY}"
     )
 
 
@@ -86,7 +93,7 @@ def several_sequences_refusal(files: Iterable[Path], entries: Iterable[Entry]) -
     return (
         f"{named}: a raw file of several sequences, of {entry_phrase(entries)}. "
         "A table that is converted when it is read is made from a file of one. "
-        'Convert with store: "table".'
+        f"{STORE_TABLE_REMEDY}"
     )
 
 
@@ -215,7 +222,6 @@ def _read_difference(
         f"a read of entry {entry_token(*entry)!r} names the group {group!r} to the "
         f"converter and its conversion names {hints.group!r}"
     )
-    remedy = 'Convert with store: "table".'
     try:
         table = convert(of_read)
         with scratch_table() as scratch:
@@ -225,10 +231,10 @@ def _read_difference(
     except Exception as error:
         return (
             f"{named}, and the conversion a read makes fails: "
-            f"{type(error).__name__}: {error}. {remedy}"
+            f"{type(error).__name__}: {error}. {STORE_TABLE_REMEDY}"
         )
     if found != digest:
-        return f"{named}, and the two give different tables. {remedy}"
+        return f"{named}, and the two give different tables. {STORE_TABLE_REMEDY}"
     return ""
 
 

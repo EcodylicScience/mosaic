@@ -36,6 +36,7 @@ from mosaic.core.pipeline.job import JobContext
 from mosaic.core.pipeline.ops import run_op
 from mosaic.core.pipeline.parallelism import ParallelMode, ParallelSettings
 from mosaic.core.pipeline.run import run_feature
+from mosaic.core.pipeline.source_cells import TrackStorage
 from mosaic.core.pipeline.staged_tables import TableCommitter
 from mosaic.core.pipeline.tracks_index import (
     read_tracks_index,
@@ -52,7 +53,6 @@ from tests.helpers import (
     ReceivedRowsFeature,
     commit,
     convert_as_source,
-    convert_every_call_with,
     converted_read_dataset,
     execution_id,
     in_a_batch,
@@ -165,8 +165,17 @@ def _while_converting(
     monkeypatch.setattr(CompanionReadConverter, "convert", converting)
 
 
-def _run_op(ds: Dataset, attempt: str) -> None:
-    _ = run_op(ds, "convert-tracks", {"source_format": COMPANION}, execution_id=attempt)
+REMOVAL = (
+    "No later conversion removes them by itself. To remove them, convert their "
+    'entries twice: with store "table", then with store "source" and overwrite '
+    "(mosaic convert-tracks: `--store table`, then `--store source --overwrite`)."
+)
+"""What a line about replaced tables that stay says of removing them."""
+
+
+def _run_op(ds: Dataset, attempt: str, store: TrackStorage | None = None) -> None:
+    params = {"source_format": COMPANION, "store": store}
+    _ = run_op(ds, "convert-tracks", params, execution_id=attempt)
 
 
 def _leave_batch(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -447,10 +456,9 @@ def test_an_attempt_that_is_its_own_batch_removes_after_its_commit(
     ds = _stored(tmp_path / "ds")
     tables = _tables(ds)
     _change(ds, "s1")
-    convert_every_call_with(monkeypatch, "source")
     in_a_batch(monkeypatch, ATTEMPT)
 
-    _run_op(ds, ATTEMPT)
+    _run_op(ds, ATTEMPT, "source")
 
     _leave_batch(monkeypatch)
     assert _storages(ds) == {"s1": "source", "s2": ""}
@@ -466,9 +474,8 @@ def test_an_attempt_that_is_one_of_several_leaves_the_file(
     ds = _stored(tmp_path / "ds")
     table = _tables(ds)["s1"]
     _change(ds, "s1")
-    convert_every_call_with(monkeypatch, "source")
     in_a_batch(monkeypatch, SPLIT)
-    _run_op(ds, ATTEMPT)
+    _run_op(ds, ATTEMPT, "source")
     assert table.is_file()
     _leave_batch(monkeypatch)
 
@@ -485,7 +492,6 @@ def test_an_attempt_that_is_killed_before_its_commit_changes_nothing(
     ds = _stored(tmp_path / "ds")
     rows, table = _rows(ds), _tables(ds)["s1"]
     _change(ds, "s1")
-    convert_every_call_with(monkeypatch, "source")
     in_a_batch(monkeypatch, ATTEMPT)
 
     def killed(*_args: object, **_kwargs: object) -> None:
@@ -494,7 +500,7 @@ def test_an_attempt_that_is_killed_before_its_commit_changes_nothing(
     monkeypatch.setattr("mosaic.core.pipeline.ops.commit_own_attempt", killed)
 
     with pytest.raises(Killed):
-        _run_op(ds, ATTEMPT)
+        _run_op(ds, ATTEMPT, "source")
 
     _leave_batch(monkeypatch)
     assert _rows(ds) == rows
@@ -507,7 +513,6 @@ def test_an_entry_dropped_before_the_step_runs_keeps_its_file(
     ds = _stored(tmp_path / "ds")
     table = _tables(ds)["s1"]
     _change(ds, "s1")
-    convert_every_call_with(monkeypatch, "source")
     steps: list[Callable[[], None]] = []
 
     def held(_ctx: JobContext, _label: str, step: Callable[[], None]) -> None:
@@ -515,7 +520,7 @@ def test_an_entry_dropped_before_the_step_runs_keeps_its_file(
 
     monkeypatch.setattr(JobContext, "after_commit", held)
     in_a_batch(monkeypatch, ATTEMPT)
-    _run_op(ds, ATTEMPT)
+    _run_op(ds, ATTEMPT, "source")
     _leave_batch(monkeypatch)
     assert ds.drop_entries(scope=Scope(entries=[("g", "s1")])) == 1
 
@@ -555,10 +560,9 @@ def test_the_new_tables_of_a_batch_over_source_rows_stay(
     tables = _tables(ds)
     assert convert_as_source(ds, overwrite=True).ok
     with monkeypatch.context() as patch:
-        convert_every_call_with(patch, "table")
         in_a_batch(patch, SPLIT)
-        _run_op(ds, ATTEMPT)
-        _run_op(ds, OTHER)
+        _run_op(ds, ATTEMPT, "table")
+        _run_op(ds, OTHER, "table")
     forget_pending()
 
     assert ds.convert_all_tracks(overwrite=True).ok
@@ -734,6 +738,7 @@ def test_no_file_goes_while_the_dataset_has_uncommitted_rows(
 
     err = capsys.readouterr().err
     assert SPLIT in err and "do no harm" in err
+    assert REMOVAL in err
     assert table.is_file()
     ran = commit(ds, [ATTEMPT], batch=SPLIT)
     assert ran.outcome.status == "finished"
@@ -789,7 +794,9 @@ def test_a_run_that_ends_early_removes_nothing_and_says_so(
 
     assert _storages(ds) == {"s1": "source", "s2": ""}
     assert all(table.is_file() for table in tables.values())
-    assert "kept 1 replaced tracks table(s)" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "kept 1 replaced tracks table(s)" in err
+    assert REMOVAL in err
 
 
 def test_an_attempt_of_several_flushes_removes_every_file(
@@ -799,10 +806,9 @@ def test_an_attempt_of_several_flushes_removes_every_file(
     tables = _tables(ds)
     _change(ds, *SEQUENCES)
     _flush_each_table(monkeypatch)
-    convert_every_call_with(monkeypatch, "source")
     in_a_batch(monkeypatch, ATTEMPT)
 
-    _run_op(ds, ATTEMPT)
+    _run_op(ds, ATTEMPT, "source")
 
     _leave_batch(monkeypatch)
     assert not any(table.exists() for table in tables.values())

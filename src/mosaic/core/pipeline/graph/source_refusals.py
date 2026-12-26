@@ -35,13 +35,14 @@ from mosaic.core.helpers import text_cell
 from mosaic.core.track_converter import format_merges_per_sequence, get_track_converter
 
 from ..conversion_output import merge_refusal, several_sequences_refusal
-from ..convert_ops import ConvertLabelsParams, ConvertTracksOp
+from ..convert_ops import ConvertLabelsParams, ConvertTracksOp, ConvertTracksParams
 from ..converted_table import entry_phrase, source_refusal
 from ..index_csv import index_records
 from ..linked_rows import LINK_ID_COLUMN
 from ..manifest import neighbors_of_order
 from ..ops import resolve_op_scope
 from ..series_context import reads_recording_series
+from ..source_cells import TrackStorage
 from ..tracks_index import (
     AmbiguousTracksVariant,
     chained_rows,
@@ -94,8 +95,8 @@ class _Conversion:
     step_id: str
     source_format: str
     variant: str
-    store: str
-    """``"table"``, ``"source"``, or ``""`` when the step names neither."""
+    store: TrackStorage | None
+    """The storage the step asks for, ``None`` when it names none."""
     merges: bool
     group_from: str | None
     scope: Scope
@@ -174,24 +175,21 @@ def source_table_problems(
 def _conversion(step: OpStepSpec, planned: PlannedStep) -> _Conversion | None:
     """The conversion that *step* plans, ``None`` for one with no identity.
 
-    Read from the raw params of the step. A step without an identity has a
-    problem of its own, or waits.
+    A step without an identity has a problem of its own, or waits. One with an
+    identity has params that build.
     """
-    source_format = step.params.get("source_format")
-    if not isinstance(source_format, str) or planned.run_id is None:
+    if planned.run_id is None:
         return None
-    store = step.params.get("store")
-    merge = step.params.get("merge_per_sequence")
-    group_from = step.params.get("group_from")
+    params = ConvertTracksParams.model_validate(step.params)
     return _Conversion(
         step_id=step.id,
-        source_format=source_format,
+        source_format=params.source_format,
         variant=planned.run_id,
-        store=store if isinstance(store, str) else "",
-        merges=format_merges_per_sequence(source_format)
-        if merge is None
-        else bool(merge),
-        group_from=group_from if isinstance(group_from, str) else None,
+        store=params.store,
+        merges=format_merges_per_sequence(params.source_format)
+        if params.merge_per_sequence is None
+        else params.merge_per_sequence,
+        group_from=params.group_from,
         scope=planned.spec.entries,
     )
 
@@ -583,8 +581,10 @@ def _unstored_problem(
     )
     message = (
         f"step {step_id!r} opens the stored tracks table of {subject}, and step "
-        f'{conversion.step_id!r} converts its variant with store: "source", '
-        f'which keeps none. Set store: "table" on step {conversion.step_id!r}.'
+        f'{conversion.step_id!r} asks for store: "source", which does not make '
+        'sure that a table is stored. Set store: "table" on step '
+        f"{conversion.step_id!r}. Tables that are already stored and current are "
+        "kept."
     )
     return Problem(step_id, where, message)
 

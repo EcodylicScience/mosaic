@@ -106,6 +106,7 @@ Convert one format's raw tracks into a tracks variant.
 | `params` | Converter settings | `object` | `{}` |  | The converter's own params, such as fps. A key the converter does not declare is refused. |
 | `merge_per_sequence` | Merge files per sequence | `boolean` \| `None` | `null` |  | Merge a sequence's several files into one table. Unset asks the converter. |
 | `group_from` | Source of group name | `"infile"` \| `"filename"` \| `None` | `null` |  | Which group a converted entry is filed under: 'filename' (the scan's file-level group where it recorded one, else the group inside the file; the default) or 'infile' (the group inside the file). Any other value is refused. |
+| `store` | Storage of tracks tables | `"table"` \| `"source"` \| `None` | `null` |  | Whether the converted tracks tables are written. 'table' writes them. 'source' writes none: each table is converted again from its raw files at each read, so the raw files must stay reachable. resample-tracks, assign-arenas, assign-identities and label conversions that place events by time need a stored table. 'source' keeps a table that is already stored and current, unless the run overwrites, and it refuses files that merge into one sequence and files that hold several sequences. Unset keeps what each entry has, and stores a new entry. |
 
 #### `litpose`
 

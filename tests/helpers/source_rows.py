@@ -6,7 +6,6 @@ of what a ``source`` row does then needs no code that writes one.
 
 from __future__ import annotations
 
-import functools
 import re
 import shlex
 from collections.abc import Callable, Collection, Hashable, Iterable, Mapping
@@ -18,10 +17,8 @@ import pytest
 
 from mosaic.core.dataset import ConversionOutcome, Dataset
 from mosaic.core.entry import Entry
-from mosaic.core.helpers import text_cell
 from mosaic.core.params import HashExclude
-from mosaic.core.pipeline.convert_ops import ConvertTracksOp, ConvertTracksParams
-from mosaic.core.pipeline.graph import plan as plan_module
+from mosaic.core.helpers import text_cell
 from mosaic.core.pipeline.parallelism import ParallelSettings
 from mosaic.core.pipeline.parquet_reader import read_footer
 from mosaic.core.pipeline.raw_companions import companions_of
@@ -46,35 +43,11 @@ from mosaic.core.track_converter import (
 )
 
 
-class _SourceConversion(Dataset):
-    """Reaches the conversion that keeps no table, which no public call takes yet."""
+class _MediaReads(Dataset):
+    """Reaches the read of the media index for the extents of entries."""
 
     @staticmethod
-    def run(
-        ds: Dataset,
-        *,
-        params: dict[str, object] | None,
-        overwrite: bool,
-        merge_per_sequence: bool | None,
-        store: TrackStorage | None,
-        scope: Scope | None,
-        parallel: ParallelSettings | None,
-        on_failure: Callable[[str, BaseException], None] | None,
-        source_format: str | None,
-    ) -> ConversionOutcome:
-        return ds._convert_all_tracks(
-            params,
-            overwrite,
-            merge_per_sequence,
-            store=store,
-            scope=scope,
-            parallel=parallel,
-            on_failure=on_failure,
-            source_format=source_format,
-        )
-
-    @staticmethod
-    def media_reads(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    def count(monkeypatch: pytest.MonkeyPatch) -> list[int]:
         read = Dataset._media_extents
         reads: list[int] = []
 
@@ -88,27 +61,10 @@ class _SourceConversion(Dataset):
         monkeypatch.setattr(Dataset, "_media_extents", counted)
         return reads
 
-    @staticmethod
-    def every_call(monkeypatch: pytest.MonkeyPatch, store: TrackStorage) -> None:
-        with_store = functools.partialmethod(Dataset._convert_all_tracks, store=store)
-        monkeypatch.setattr(Dataset, "convert_all_tracks", with_store)
-
 
 def count_media_reads(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     """Count the entries of each read of the media index for the extents of entries."""
-    return _SourceConversion.media_reads(monkeypatch)
-
-
-def convert_every_call_as_source(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Make every ``convert_all_tracks``, an op's included, keep no table."""
-    convert_every_call_with(monkeypatch, "source")
-
-
-def convert_every_call_with(
-    monkeypatch: pytest.MonkeyPatch, store: TrackStorage
-) -> None:
-    """Make every ``convert_all_tracks``, an op's included, ask for *store*."""
-    _SourceConversion.every_call(monkeypatch, store)
+    return _MediaReads.count(monkeypatch)
 
 
 def convert_as_source(
@@ -124,29 +80,16 @@ def convert_as_source(
     source_format: str | None = None,
 ) -> ConversionOutcome:
     """Convert the raw files of *ds* with *store*, by default keeping no table."""
-    return _SourceConversion.run(
-        ds,
-        params=params,
-        overwrite=overwrite,
-        merge_per_sequence=merge_per_sequence,
+    return ds.convert_all_tracks(
+        params,
+        overwrite,
+        merge_per_sequence,
         store=store,
         scope=scope,
         parallel=parallel,
         on_failure=on_failure,
         source_format=source_format,
     )
-
-
-class _StoreParams(ConvertTracksParams):
-    """The params of a conversion step that names the storage of its tables."""
-
-    store: TrackStorage | None = None
-
-
-def accept_store(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Let a recipe step write ``store``, which no params model takes yet."""
-    monkeypatch.setattr(ConvertTracksOp, "Params", _StoreParams)
-    monkeypatch.setattr(plan_module, "ConvertTracksParams", _StoreParams)
 
 
 def printed_commands(message: str) -> list[list[str]]:

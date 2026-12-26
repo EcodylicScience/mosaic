@@ -64,6 +64,7 @@ from mosaic.core.params import Declared, Params, has_fields
 from mosaic.core.pipeline.job import JobContext
 from mosaic.core.pipeline.ops import Op, OpIdentity, ScopeRefused, register_op
 from mosaic.core.pipeline.run import AllEntriesFailed
+from mosaic.core.pipeline.source_cells import TrackStorage
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
@@ -105,6 +106,16 @@ _GROUP_FROM = (
     "the default) or 'infile' (the group inside the file). Any other value is "
     "refused."
 )
+_STORE = (
+    "Whether the converted tracks tables are written. 'table' writes them. "
+    "'source' writes none: each table is converted again from its raw files at "
+    "each read, so the raw files must stay reachable. resample-tracks, "
+    "assign-arenas, assign-identities and label conversions that place events "
+    "by time need a stored table. 'source' keeps a table that is already stored "
+    "and current, unless the run overwrites, and it refuses files that merge "
+    "into one sequence and files that hold several sequences. Unset keeps what "
+    "each entry has, and stores a new entry."
+)
 _LABEL_KIND = "The label kind to convert into, such as 'behavior'."
 _LABEL_PARAMS = (
     "The label converter's own params, such as fps or group_from. A key the "
@@ -138,6 +149,10 @@ class ConvertTracksParams(Params):
     group_from: Annotated[
         GroupPolicy | None,
         Declared(_GROUP_FROM, descriptive_name="Source of group name"),
+    ] = None
+    store: Annotated[
+        TrackStorage | None,
+        Declared(_STORE, descriptive_name="Storage of tracks tables"),
     ] = None
 
     @field_validator("group_from", mode="before", check_fields=False)
@@ -226,6 +241,7 @@ class ConvertTracksOp(Op[ConvertTracksParams]):
             overwrite=overwrite,
             merge_per_sequence=params.merge_per_sequence,
             group_from=params.group_from,
+            store=params.store,
             source_format=params.source_format,
             scope=None if scope.selector.is_unset else scope.selector,
             progress=ctx.report_progress,

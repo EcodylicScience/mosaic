@@ -82,6 +82,23 @@ def convert_tracks_command(
             help="Convert only the raw rows of this format (e.g. 'calms21_npy').",
         ),
     ] = None,
+    store: Annotated[
+        str | None,
+        typer.Option(
+            "--store",
+            help=(
+                "'table' writes the converted tracks tables. 'source' writes none: "
+                "each table is converted again from its raw files at each read, so "
+                "they must stay reachable. resample-tracks, assign-arenas, "
+                "assign-identities and label conversions that place events by time "
+                "need a stored table. "
+                "'source' keeps a table that is already stored and current (with "
+                "--overwrite it does not), and refuses files that merge into one "
+                "sequence and files that hold several sequences. Default: keep what "
+                "each entry has, and store a new entry."
+            ),
+        ),
+    ] = None,
     strict_schema: Annotated[
         bool,
         typer.Option(
@@ -123,6 +140,7 @@ def convert_tracks_command(
     from mosaic.core.dataset import ConversionOutcome
     from mosaic.core.pipeline.convert_ops import ConvertTracksOp
     from mosaic.core.pipeline.ops import ScopeRefused
+    from mosaic.core.pipeline.source_cells import asked_storage
 
     parallel = effective_parallel(
         parallel_settings(
@@ -153,6 +171,10 @@ def convert_tracks_command(
         # `--params '{"strict_schema": true}'`, which reads like an obscure
         # converter setting rather than the refusal it is.
         params_dict = {**(params_dict or {}), "strict_schema": True}
+    try:
+        storage = asked_storage(store)
+    except ValueError as error:
+        fail(str(error))
     try:
         with stdout_to_stderr():
             pending = (
@@ -188,6 +210,7 @@ def convert_tracks_command(
                     overwrite=overwrite,
                     merge_per_sequence=merge_per_sequence,
                     group_from=group_from,
+                    store=storage,
                     source_format=source_format,
                     scope=None if scope.is_unset else scope,
                     parallel=parallel,

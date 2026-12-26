@@ -7,6 +7,11 @@ format, so the plan measures it against them: each entry that the rows name, and
 raw file that names no sequence, is held when a table of the step's variant answers
 for it. A step scope narrows the entries the rows name to those it selects.
 
+A conversion is measured by the storage that the step asks for. With ``store:
+"table"`` an entry whose row keeps no table is missing, so the step runs and
+writes it. With ``store: "source"`` or none, a current row is held whatever it
+keeps (:func:`~mosaic.core.pipeline.tracks_index.conversion_is_done`).
+
 A held entry that a raw row of the format names, and whose table was made from
 sources that have since changed, is missing again. The comparison is the one a
 conversion makes before it skips a table
@@ -42,6 +47,7 @@ from typing import TYPE_CHECKING
 
 from mosaic.core.dataset import unnamed_file_selected
 from mosaic.core.entry import Entry
+from mosaic.core.pipeline.converted_table import ConvertedOnRead
 from mosaic.core.pipeline.inventory.scan import existing_tracks_records
 from mosaic.core.pipeline.labels_index import (
     RecordedLabelSource,
@@ -61,6 +67,7 @@ from mosaic.core.scope import Scope
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import ConversionFacts, Dataset
+    from mosaic.core.pipeline.source_cells import TrackStorage
     from mosaic.core.pipeline.convert_ops import (
         ConvertLabelsParams,
         ConvertTracksParams,
@@ -165,7 +172,9 @@ def conversion_remainder(
             for record in existing_tracks_records(ds, frame)
             if record.get("source_abs_path")
         ]
-        held_sources = _held_files(ds, records, variant, facts, sources.file_digests)
+        held_sources = _held_files(
+            ds, records, variant, facts, sources.file_digests, params.store, scope
+        )
     pending = [
         file
         for file in sources.files
@@ -181,7 +190,7 @@ def conversion_remainder(
         for entry in entries
         if not conversion_is_done(
             facts.located_table(variant, *entry),
-            None,
+            params.store,
             current=facts.is_current(variant, *entry),
         )
     )
@@ -205,27 +214,46 @@ def _held_files(
     variant: str,
     facts: ConversionFacts,
     digests: Mapping[Path, str],
+    store: TrackStorage | None,
+    scope: Scope | None,
 ) -> set[Path]:
     """The raw files that the *records*, the rows of *variant*, hold.
 
-    A file with a row is held. One with a row that keeps no table and is stale
-    (``ConversionFacts.changed``) is held only when a current row of it records
-    the digest that the raw index has now, in *digests*. A file can list another
-    entry than it did, which leaves the stale row behind for good, and the row
-    of the new entry is that proof. A blank digest proves nothing.
+    A file with a row is held, unless a row of it is made again and no current
+    row of it shows that the file is converted. Two kinds of row are made again.
+    A stale one (``ConversionFacts.changed``), and, where *store* asks for a
+    table, one that keeps none and whose entry *scope* selects. A row is current
+    when it records the digest that the raw index has now, in *digests*, and a
+    blank digest proves nothing.
+
+    A file can list another entry than it did, which leaves a row that is made
+    again behind for good, and the current row of the new entry is the proof. A
+    current row without a table whose entry *scope* leaves out is not made again,
+    because the conversion writes nothing for it. It answers for a stale row of
+    its file, and not for a selected entry that still lacks its table.
     """
     files = resolve_raw_files(ds, [record["source_abs_path"] for record in records])
+    selects = None if scope is None or scope.is_unset else scope.selecting()
     stale: set[Path] = set()
+    unstored: set[Path] = set()
+    left_out: set[Path] = set()
     proven: set[Path] = set()
     for record, file in zip(records, files, strict=True):
         entry = (record["group"], record["sequence"])
-        if variant in facts.changed.get(entry, frozenset()):
+        if entry in facts.changed and variant in facts.changed[entry]:
             stale.add(file)
             continue
         digest = digests.get(file, "")
-        if digest and record["source_md5"] == digest:
+        current = bool(digest) and record["source_md5"] == digest
+        table = facts.located_table(variant, *entry)
+        if store == "table" and isinstance(table, ConvertedOnRead):
+            if current and selects is not None and not selects(entry):
+                left_out.add(file)
+            else:
+                unstored.add(file)
+        elif current:
             proven.add(file)
-    return set(files) - (stale - proven)
+    return set(files) - (unstored - proven) - (stale - proven - left_out)
 
 
 def label_conversion_remainder(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -22,11 +23,16 @@ from tests.helpers import (
     fail_calms21_sequence,
     failed_entries,
     invoke_json,
+    invoke_ok,
+    registered_read_converters,
+    scanned_read_dataset,
     make_dataset,
+    read_raw_file,
     tracks_index_rows,
     tree_bytes,
     write_calms21_npy,
     write_media_index,
+    write_read_file,
     write_trex_npz,
 )
 
@@ -505,3 +511,120 @@ def test_convert_tracks_reports_partial_for_an_entry_past_its_frame_bound(
     assert failure["entry"] == {"group": "", "sequence": "toolong"}
     assert "recorded 6 frames" in failure["error"]
     assert _converted_entries(ds) == [("", "fits")]
+
+
+# --- the storage of the tables -----------------------------------------------------
+
+
+def _storages(ds: Dataset) -> list[str]:
+    return sorted(str(cell) for cell in read_tracks_index(ds)["storage"])
+
+
+def _convert(ds: Dataset, *flags: str) -> dict[str, object]:
+    return invoke_json(
+        ["convert-tracks", "-m", str(ds.manifest_path), *flags, "--json"]
+    )
+
+
+def test_convert_tracks_keeps_the_storage_asked_and_then_the_rows_own(
+    tmp_path: Path,
+) -> None:
+    with registered_read_converters():
+        ds = scanned_read_dataset(tmp_path / "ds", ("s1", "s2"))
+        tracks = ds.get_root("tracks")
+
+        payload = _convert(ds, "--store", "source")
+
+        assert payload["written"] == 2
+        assert _storages(ds) == ["source", "source"]
+        assert not list(tracks.rglob("*.parquet"))
+        assert _convert(ds)["current"] == 2
+        assert _storages(ds) == ["source", "source"]
+
+        assert _convert(ds, "--store", "table")["written"] == 2
+
+        assert _storages(ds) == ["", ""]
+        assert len(list(tracks.rglob("*.parquet"))) == 2
+        assert _convert(ds, "--store", "source")["current"] == 2
+        assert _storages(ds) == ["", ""]
+
+
+def test_convert_tracks_refuses_another_storage(tmp_path: Path) -> None:
+    ds = calms21_dataset(tmp_path / "ds", {"train": {"a": {"s1": 4}}})
+
+    result = CliRunner().invoke(
+        app, ["convert-tracks", "-m", str(ds.manifest_path), "--store", "sauce"]
+    )
+
+    assert result.exit_code != 0
+    assert "'sauce'" in result.stderr
+    assert not tracks_index_rows(ds)
+
+
+def test_run_of_the_conversion_takes_the_storage_from_its_params(
+    tmp_path: Path,
+) -> None:
+    with registered_read_converters():
+        ds = scanned_read_dataset(tmp_path / "ds", ("s1", "s2"))
+        params = {"source_format": "read__companion", "store": "source"}
+
+        _ = invoke_ok(
+            [
+                "run",
+                "--manifest",
+                str(ds.manifest_path),
+                "--kind",
+                "convert-tracks",
+                "--params",
+                json.dumps(params),
+            ]
+        )
+
+        assert _storages(ds) == ["source", "source"]
+        assert not list(ds.get_root("tracks").rglob("*.parquet"))
+
+
+REMEDY = (
+    "Convert with `--store table` for mosaic convert-tracks, "
+    'store="table" in Python, or store: "table" in the params of a recipe step.'
+)
+"""What a refusal of a conversion that keeps no table says to do."""
+
+
+def _one_file_of_two_sequences(root: Path) -> Dataset:
+    ds = make_dataset(root.resolve())
+    _ = write_read_file(read_raw_file(ds, "s1"), sequences=("s1", "s2"))
+    _ = ds.index_tracks_raw(
+        [ds.base_dir / "raw"],
+        patterns=["*.rt"],
+        src_format="read__listed",
+        group_from_path=lambda _path: "g",
+        multi_sequences_per_file=True,
+    )
+    return ds
+
+
+def _one_file_per_sequence(root: Path) -> Dataset:
+    return scanned_read_dataset(root, ("s1",))
+
+
+@pytest.mark.parametrize(
+    ("build", "flags"),
+    [
+        (_one_file_per_sequence, ["--store", "source", "--merge-per-sequence"]),
+        (_one_file_of_two_sequences, ["--store", "source"]),
+    ],
+    ids=["merge", "several sequences"],
+)
+def test_convert_tracks_names_its_option_where_it_refuses_to_keep_no_table(
+    tmp_path: Path, build: Callable[[Path], Dataset], flags: list[str]
+) -> None:
+    with registered_read_converters():
+        ds = build(tmp_path / "ds")
+
+        result = CliRunner().invoke(
+            app, ["convert-tracks", "-m", str(ds.manifest_path), *flags]
+        )
+
+        assert result.exit_code == 1
+        assert REMEDY in result.stderr

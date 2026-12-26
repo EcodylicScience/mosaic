@@ -76,6 +76,7 @@ from mosaic.core.wording import and_listed
 from mosaic.runlog import read_entry_errors, run_log_dir
 from mosaic.user_paths import user_path
 
+from ..conversion_output import STORE_TABLE_REMEDY, SourceConversionRefused
 from ..dataset_lock import dataset_lock_holders_path
 from ..error_kind import ClassifiedError, ErrorKind
 from ..index_lock import LOCK_SUFFIX
@@ -730,12 +731,24 @@ def _add_heldout(
     _ = ds.scan_tracks(only=[HELDOUT_SOURCE_ID])
     _ = ds.scan_labels(only=[HELDOUT_SOURCE_ID])
     say("convert it with the recipe's own convert-tracks and convert-labels params")
-    converted = ds.convert_all_tracks(
-        params=dict(tracks.params),
-        merge_per_sequence=tracks.merge_per_sequence,
-        group_from=tracks.group_from,
-        source_format=tracks.source_format,
-    )
+    try:
+        converted = ds.convert_all_tracks(
+            params=dict(tracks.params),
+            merge_per_sequence=tracks.merge_per_sequence,
+            group_from=tracks.group_from,
+            store=tracks.store,
+            source_format=tracks.source_format,
+        )
+    except SourceConversionRefused as refusal:
+        # The reason without the remedy, which names an option of another command.
+        reason = str(refusal).removesuffix(f" {STORE_TABLE_REMEDY}")
+        msg = (
+            f"step {tracks_step.id!r} of the recipe cannot convert the held-out "
+            f'data without a stored table: {reason} Set store: "table" on step '
+            f"{tracks_step.id!r}, run the recipe on the dataset again, delete --out "
+            "and score again."
+        )
+        raise ScoreRefused(msg) from refusal
     if converted.failed:
         raise ScoreRefused(
             f"{converted.failed} held-out raw file(s) or sequence(s) did not convert. "

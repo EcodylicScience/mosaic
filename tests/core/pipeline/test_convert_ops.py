@@ -66,6 +66,8 @@ from tests.helpers import (
     trex_groups_dataset,
     rename_over_late,
     md5_of,
+    registered_read_converters,
+    scanned_read_dataset,
     tracks_raw_index_path,
     tables_on_disk,
     SLEAP_FORMAT,
@@ -1903,3 +1905,46 @@ def test_a_direct_conversion_refuses_a_scope_that_names_a_camera(
         _ = ds.convert_all_tracks(scope=Scope(entries=[("day1", "s1", "cam0")]))
 
     assert list(ds.get_root("tracks").rglob("*.parquet")) == []
+
+
+# --- the storage of the tables -----------------------------------------------------
+
+
+@pytest.mark.parametrize("store", ["table", "source"])
+def test_the_storage_names_no_variant(tmp_path: Path, store: str) -> None:
+    ds = _dataset(tmp_path)
+    params: dict[str, object] = {"source_format": "calms21_npy"}
+
+    assert _identity(ds, "convert-tracks", {**params, "store": store}) == _identity(
+        ds, "convert-tracks", params
+    )
+
+
+def test_an_op_asked_for_no_table_writes_rows_alone(tmp_path: Path) -> None:
+    with registered_read_converters():
+        ds = scanned_read_dataset(tmp_path / "ds", ("s1", "s2"))
+
+        run_id = run_op(
+            ds,
+            "convert-tracks",
+            {"source_format": "read__companion", "store": "source"},
+        )
+
+        assert set(read_tracks_index(ds)["storage"]) == {"source"}
+        assert not list((ds.get_root("tracks") / run_id).rglob("*.parquet"))
+
+
+def test_a_storage_that_is_neither_is_refused(tmp_path: Path) -> None:
+    ds = _dataset(tmp_path)
+
+    with pytest.raises(ValidationError, match="store"):
+        _ = ConvertTracksParams.model_validate(
+            {"source_format": "calms21_npy", "store": "sauce"}
+        )
+    with pytest.raises(ValueError, match="'sauce'"):
+        _asked_of(ds.convert_all_tracks, "sauce")
+
+
+def _asked_of(convert: Callable[..., object], store: str) -> None:
+    """Call *convert* as a caller that no type checker reads does."""
+    _ = convert(store=store)

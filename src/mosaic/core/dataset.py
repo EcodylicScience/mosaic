@@ -358,6 +358,7 @@ from .pipeline.converted_table import (
     stored_table_remedy,
 )
 from .pipeline.conversion_output import (
+    STORE_TABLE_REMEDY,
     ConversionOutput,
     SourceConversionRefused,
     merge_refusal,
@@ -367,6 +368,7 @@ from .pipeline.conversion_output import (
 )
 from .pipeline.source_cells import (
     TrackStorage,
+    asked_storage,
     read_converter_params,
     read_source_companions,
 )
@@ -2958,8 +2960,9 @@ def _unnamed_files(raw_rows: pd.DataFrame) -> set[str]:
 
 
 _REPLACED_TABLES_STAY: Final = (
-    "No later conversion removes them, unless their entries are converted with "
-    'store: "table" and then with store: "source" and overwrite.'
+    "No later conversion removes them by itself. To remove them, convert their "
+    'entries twice: with store "table", then with store "source" and overwrite '
+    "(mosaic convert-tracks: `--store table`, then `--store source --overwrite`)."
 )
 """What a line about replaced tables that stay says of removing them."""
 
@@ -7580,7 +7583,8 @@ class Dataset:
             DataFrame with columns:
             - group, sequence: Original values from index
             - group_safe, sequence_safe: URL-encoded versions
-            - abs_path: Path to the parquet file
+            - abs_path: The row's table path. A row whose table is not stored
+              (``storage`` is ``source``) has no file there
             - Additional columns from index (n_rows, etc.)
             - link_id: The link a row is read through, ``""`` for an own row
             - If level_names provided: one column per level name
@@ -14360,6 +14364,7 @@ class Dataset:
     # ----------------------------
     # Bulk convert
     # ----------------------------
+    @_under_shared_dataset_lock("convert-tracks")
     def convert_all_tracks(
         self,
         params: Optional[dict[str, object]] = None,
@@ -14367,6 +14372,7 @@ class Dataset:
         merge_per_sequence: Optional[bool] = None,
         group_from: Optional[str] = None,
         *,
+        store: TrackStorage | None = None,
         source_format: str | None = None,
         scope: Scope | None = None,
         progress: Callable[[int, int], None] | None = None,
@@ -14383,8 +14389,11 @@ class Dataset:
         """
         Convert all raw track files (from tracks_raw/index.csv) to standard T-Rex-like parquet files.
 
-        An entry whose row records a conversion without a stored table keeps none:
-        it is measured in a scratch file, and its row alone is written.
+        An entry whose table is not stored is measured in a scratch file, and its
+        row alone is written. Such a table is converted again from the raw files at
+        each read, so they must stay reachable. ``resample-tracks``,
+        ``assign-arenas``, ``assign-identities`` and label conversions that place
+        events by time need a stored one.
 
         A format whose files come several per sequence -- TRex writes one .npz per
         individual -- declares ``merges_per_sequence`` on its converter, and those
@@ -14418,6 +14427,14 @@ class Dataset:
                 Any other value is refused. If None, defaults to 'filename', as label
                 conversion does, so one file feeding both roots names each entry
                 alike.
+            store: Whether the tables are written. ``"table"`` writes them.
+                ``"source"`` writes none and keeps a table that is already stored
+                and current. It refuses files that merge into one sequence and a
+                file that holds several sequences, with a
+                :class:`~mosaic.core.pipeline.conversion_output.SourceConversionRefused`.
+                None keeps what the row of each entry says, and stores a new
+                entry. With ``overwrite`` every entry is made again in that
+                storage. Any other value is refused.
             source_format: Convert only the raw rows of this ``src_format``. None
                 converts every row. A format with no row raises ``ValueError``.
             scope: Convert only the entries it selects, read against the raw sources
@@ -14465,54 +14482,6 @@ class Dataset:
                 removes the old file in such a step, and without it the file
                 stays.
         """
-        return self._convert_all_tracks(
-            params=params,
-            overwrite=overwrite,
-            merge_per_sequence=merge_per_sequence,
-            group_from=group_from,
-            source_format=source_format,
-            scope=scope,
-            progress=progress,
-            cancel_check=cancel_check,
-            on_failure=on_failure,
-            parallel=parallel,
-            on_resources=on_resources,
-            execution_id=execution_id,
-            on_entry_rowed=on_entry_rowed,
-            on_expected=on_expected,
-            after_commit=after_commit,
-            store=None,
-        )
-
-    @_under_shared_dataset_lock("convert-tracks")
-    def _convert_all_tracks(
-        self,
-        params: Optional[dict[str, object]] = None,
-        overwrite: bool = False,
-        merge_per_sequence: Optional[bool] = None,
-        group_from: Optional[str] = None,
-        *,
-        store: TrackStorage | None,
-        source_format: str | None = None,
-        scope: Scope | None = None,
-        progress: Callable[[int, int], None] | None = None,
-        cancel_check: Callable[[], None] | None = None,
-        on_failure: Callable[[str, BaseException], None] | None = None,
-        parallel: ParallelSettings | None = None,
-        on_resources: ResourceReporter | None = None,
-        execution_id: str | None = None,
-        on_entry_rowed: Callable[[str], None] | None = None,
-        on_expected: Callable[[Sequence[Entry], Mapping[str, Sequence[Entry]]], None]
-        | None = None,
-        after_commit: AfterCommit | None = None,
-    ) -> ConversionOutcome:
-        """:meth:`convert_all_tracks`, keeping its tables in the storage *store*.
-
-        *store* is ``"table"`` to write them, ``"source"`` to measure each entry
-        and keep none, and ``None`` to keep what the row of each entry says, which
-        is a stored table for an entry without a row. With ``overwrite`` every
-        entry is made again in that storage.
-        """
         from mosaic.core.pipeline.ops import ScopeRefused
 
         if refusal := camera_scope_refusal("convert-tracks", scope, "refuses"):
@@ -14544,6 +14513,7 @@ class Dataset:
                 raise ValueError(msg)
 
         group_from = group_policy(group_from)
+        store = asked_storage(store)
 
         df = _converting_rows(df)
         if scope is not None:
@@ -15645,7 +15615,7 @@ class Dataset:
             refusal = (
                 f"entry {entry_token(*entry)!r} merges the files of its sequence, "
                 "and a table that is converted when it is read is made from one "
-                'file without a merge. Convert with store: "table".'
+                f"file without a merge. {STORE_TABLE_REMEDY}"
             )
             try:
                 raise SourceConversionRefused(refusal)

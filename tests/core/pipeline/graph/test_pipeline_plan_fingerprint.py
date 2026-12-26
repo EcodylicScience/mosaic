@@ -27,6 +27,7 @@ from mosaic.core.pipeline.graph import serialize as serialize_module
 from mosaic.core.pipeline.graph.digest import document_digest
 from mosaic.core.pipeline.graph import (
     CleanupPolicy,
+    Plan,
     PlanChanged,
     Recipe,
     asked_of,
@@ -36,6 +37,7 @@ from mosaic.core.pipeline.graph import (
     plan_wire,
     plan_with_cleanup,
     pipelines_root,
+    read_recipe,
     requests_matching,
     run_pipeline,
     submit_request,
@@ -47,6 +49,7 @@ from tests.helpers import (
     LOOSE,
     SPEED_RECIPE,
     add_tracks_variant,
+    calms21_dataset,
     convert_tracks_from_raw,
     drifted_templates,
     invoke_json,
@@ -607,3 +610,23 @@ def test_a_plan_without_a_refit_keeps_its_fingerprint(tracked: Dataset) -> None:
         {"dataset": plan.dataset_uuid, "recipe": plan.recipe_digest, "steps": steps}
     )
     assert reused
+
+
+def test_a_written_storage_changes_the_fingerprint_of_one_variant(
+    tmp_path: Path,
+) -> None:
+    ds = calms21_dataset(tmp_path / "ds", {"train": {"a": {"s1": 4}}})
+
+    def planned(params: dict[str, JsonValue]) -> Plan:
+        step: dict[str, JsonValue] = {
+            "id": "convert",
+            "type": "op",
+            "kind": "convert-tracks",
+            "params": {"source_format": "calms21_npy", **params},
+        }
+        return plan_pipeline(ds, read_recipe({"steps": [step]}))
+
+    unset, stored = planned({}), planned({"store": "table"})
+
+    assert plan_fingerprint(stored) != plan_fingerprint(unset)
+    assert stored.step("convert").run_id == unset.step("convert").run_id

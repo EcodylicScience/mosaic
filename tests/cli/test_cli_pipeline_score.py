@@ -9,6 +9,7 @@ classifier it scores is the one the study holds.
 from __future__ import annotations
 
 import json
+import shutil
 import statistics
 from pathlib import Path
 from typing import Any
@@ -27,6 +28,7 @@ from mosaic.core.pipeline.graph import (
     ScoreAnswers,
     ScoreProtocol,
     plan_pipeline,
+    read_recipe,
     run_pipeline,
 )
 from mosaic.core.pipeline.graph import score as score_module
@@ -43,6 +45,7 @@ from mosaic.core.pipeline.dataset_lock import (
 from mosaic.core.pipeline.index import feature_index_path
 from mosaic.core.pipeline.index_lock import index_lock
 from mosaic.core.pipeline.run import AllEntriesFailed
+from mosaic.core.pipeline.tracks_index import read_tracks_index
 from mosaic.core.scope import Scope
 from mosaic.core.selections import save_selection
 from tests.helpers import (
@@ -458,6 +461,110 @@ def test_the_held_out_data_enters_the_copy_and_never_the_study(
         ("train", "s2"),
         ("train", "s3"),
     }
+
+
+TRAIN_GROUPS = ["train1", "train2", "train3"]
+
+
+def _scored_study(base: Path, store: str) -> tuple[Dataset, Recipe]:
+    """A study of one sequence per file, run by a recipe that asks for *store*.
+
+    One sequence per file is what a conversion that keeps no table takes.
+    """
+    study = calms21_dataset(
+        base,
+        {group: {"a": {f"s{at}": 90}} for at, group in enumerate(TRAIN_GROUPS, 1)},
+        seed=11,
+        n_classes=2,
+    )
+    recipe = _storing(store)
+    _ = run_pipeline(study, recipe, step_scopes={"labeled": Scope(groups=TRAIN_GROUPS)})
+    return study, recipe
+
+
+def _storing(store: str) -> Recipe:
+    """The two-seed classifier recipe, its tracks conversion asking for *store*."""
+    document = classifier_recipe("clf_a", "clf_b").model_dump(
+        mode="json", exclude_unset=True
+    )
+    document["steps"][0]["params"]["store"] = store
+    return read_recipe(document)
+
+
+def _score_study(
+    study: Dataset, recipe: Recipe, tmp_path: Path, heldout: Path, out: Path
+) -> Any:
+    return _score(
+        study,
+        tmp_path,
+        "--heldout",
+        str(heldout),
+        *HELD,
+        "--step-scope",
+        f"labeled={json.dumps({'groups': TRAIN_GROUPS})}",
+        "--out",
+        str(out),
+        recipe=recipe,
+        scopes=False,
+    )
+
+
+def test_a_recipe_that_keeps_no_table_scores_as_one_that_stores_them(
+    tmp_path: Path, heldout: Path
+) -> None:
+    write_calms21_npy(heldout, {"a": {"t1": 90}}, seed=29, n_classes=2)
+    scores: dict[str, object] = {}
+    for store in ("table", "source"):
+        study, recipe = _scored_study(tmp_path / store / "study", store)
+        out = tmp_path / store / "scored"
+
+        result = _score_study(study, recipe, tmp_path, heldout, out)
+
+        assert result.exit_code == 0, result.stderr
+        [model] = json.loads(result.stdout)["models"]
+        scores[store] = [
+            (m["run_id"], m["macro_f1"], m["kappa"], m["n_scored"])
+            for m in model["members"]
+        ]
+        copy = open_dataset(out / study.manifest_path.name)
+        rows = read_tracks_index(copy)
+        cell = "source" if store == "source" else ""
+        assert dict(zip(rows["sequence"], rows["storage"], strict=True)) == {
+            sequence: cell for sequence in ("s1", "s2", "s3", "t1")
+        }
+        tables = list(copy.get_root("tracks").rglob("*.parquet"))
+        assert len(tables) == (0 if store == "source" else 4)
+
+    assert scores["source"] == scores["table"]
+
+
+def test_a_held_out_file_that_needs_a_table_names_the_step_to_change(
+    tmp_path: Path, heldout: Path
+) -> None:
+    """``heldout`` holds two sequences, which no conversion without a table reads."""
+    study, recipe = _scored_study(tmp_path / "study", "source")
+    out = tmp_path / "scored"
+
+    result = _score_study(study, recipe, tmp_path, heldout, out)
+
+    assert result.exit_code != 0
+    message = result.stderr.strip().splitlines()[-1]
+    assert message.startswith(
+        "step 'tracks' of the recipe cannot convert the held-out data without a "
+        "stored table: "
+    )
+    assert "several sequences" in message
+    assert message.endswith(
+        "Set store: \"table\" on step 'tracks', run the recipe on the dataset "
+        "again, delete --out and score again."
+    )
+    assert "--store" not in message
+
+    stored = _storing("table")
+    _ = run_pipeline(study, stored, step_scopes={"labeled": Scope(groups=TRAIN_GROUPS)})
+    shutil.rmtree(out)
+    again = _score_study(study, stored, tmp_path, heldout, out)
+    assert again.exit_code == 0, again.stderr
 
 
 def test_a_fit_over_every_group_moves_run_ids_and_nothing_is_run(

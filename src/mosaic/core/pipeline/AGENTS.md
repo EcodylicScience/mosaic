@@ -987,42 +987,43 @@ are in `graph/AGENTS.md`.
   takes that id. It is dropped without removing a file (`Dataset.drop_entries`,
   `drop_raw_tracks`, `delete_set`). A file beside it can be the new table of a batch
   that has not committed.
-- A tracks table is tested and read through its `TableReference`
-  (`table_reference.py`), which `row_tables`, `row_table` or `located_row_table` makes
-  from a row: a `StoredTable` (`stored_table.py`), or a `ConvertedOnRead`
-  (`converted_table.py`) for a row of storage `source`, which exists whether or not its
-  raw file is reachable, answers its footer from the row and has no path for an outside
-  program. A site that reads rows passes its references through
-  `Dataset.prepared_tables` first, once for every entry, neighbor and series member it
-  reads, or `opened()` raises `RuntimeError`. Neither step raises for an entry that
-  cannot be read, and `opened()` raises `SourceReadFailed`, which a handler for a
-  missing file, an unreadable parquet or missing rows does not catch. In a feature run
-  it ends the entry alone (`entry_task.py`, and `run.py` for the entries the run loads
-  itself). A caller that selects columns of the index first narrows the frame with
-  `rows_with_tables`. A site asks the reference whether the table exists and for its
-  footer or column names, and opens a file only at the path that `opened()` yields.
-  A conversion asks `conversion_is_done` whether an entry has nothing left to do, in
-  `dataset.py` and in the remainder of a conversion step, and `storage_to_write` which
-  storage it writes. A row of storage `source` is also stale when the raw index records
-  another digest or other companions for its file (`changed_source_rows`), which a file
-  that names no sequence shows no other way. Such a file can list another entry and
-  leave that row for good, so the remainder holds it once a current row records its
-  digest (`_held_files`). A conversion that keeps no table converts and writes as a read
-  does (`conversion_output.py`, `write_scratch_table`), so its row records what a read
-  gives. A file of several sequences and a merge are refused before the pool starts and
-  before `declare_source_tracks`: by `Dataset._refuse_request_for_no_table` for a run
-  that asks for `source`, before the raw index gets a digest, and by
-  `Dataset._check_source_storage` for the entries that a run would keep no table for.
-  A plan reports both without reading a raw file
-  (`graph/source_refusals.py`). The sites that still open or test
-  the file of a tracks table directly, such as the ops that digest its bytes, are listed
-  with their reasons in `tests/meta/test_tracks_reads_through_reference.py`, which fails
-  on a site it does not list.
-  A site among them that needs the stored file refuses a `source` row before it writes,
-  digests or reads anything, through `refuse_source_rows` or, for one row,
+- A tracks table is tested and read through its `TableReference` (`table_reference.py`),
+  which `row_tables`, `row_table` or `located_row_table` makes from a row: a
+  `StoredTable` (`stored_table.py`), or a `ConvertedOnRead` (`converted_table.py`) for a
+  row of storage `source`, which exists whether or not its raw file is reachable,
+  answers its footer from the row and has no path for an outside program. A site that
+  reads rows passes its references through `Dataset.prepared_tables` first, once for
+  every entry, neighbor and series member it reads, or `opened()` raises `RuntimeError`.
+  Neither step raises for an entry that cannot be read, and `opened()` raises
+  `SourceReadFailed`, which a handler for a missing file, an unreadable parquet or
+  missing rows does not catch. In a feature run it ends the entry alone
+  (`entry_task.py`, and `run.py` for the entries the run loads itself). A caller that
+  selects columns of the index first narrows the frame with `rows_with_tables`. A site
+  asks the reference whether the table exists and for its footer or column names, and
+  opens a file only at the path that `opened()` yields. A conversion asks
+  `conversion_is_done` whether an entry has nothing left to do, in `dataset.py` and in
+  the remainder of a conversion step, and `storage_to_write` which storage it writes. A
+  row of storage `source` is also stale when the raw index records another digest or
+  other companions for its file (`changed_source_rows`), which a file that names no
+  sequence shows no other way. Such a file can list another entry and leave that row for
+  good, so the remainder holds it once a current row records its digest (`_held_files`),
+  and reads a row without a table the same way for a step that asks for `store:
+  "table"`, unless the step's scope leaves its entry out. A conversion that keeps no
+  table converts and writes as a read does (`conversion_output.py`,
+  `write_scratch_table`), so its row records what a read gives. A file of several
+  sequences and a merge are refused before the pool starts and before
+  `declare_source_tracks`: by `Dataset._refuse_request_for_no_table` for a run that asks
+  for `source`, before the raw index gets a digest, and by
+  `Dataset._check_source_storage` for the entries that a run would keep no table for. A
+  plan reports both without reading a raw file (`graph/source_refusals.py`). The sites
+  that still open or test the file of a tracks table directly, such as the ops that
+  digest its bytes, are listed with their reasons in
+  `tests/meta/test_tracks_reads_through_reference.py`, which fails on a site it does not
+  list. A site among them that needs the stored file refuses a `source` row before it
+  writes, digests or reads anything, through `refuse_source_rows` or, for one row,
   `source_refusal` over `source_row`. The commands they print come from
-  `stored_table_remedy`, which names each variant, its changed params and the
-  dataset that holds it. It joins `REFUSING_OPENERS` (`tests/helpers/source_rows.py`), and
+  `stored_table_remedy`, which names each variant, its changed params and the dataset
+  that holds it. It joins `REFUSING_OPENERS` (`tests/helpers/source_rows.py`), and
   `tests/core/pipeline/test_source_row_refusals.py` needs a case for it.
 - The writer measures `n_keypoints`, `frame_min`/`frame_max`, `pair_frames` and
   `ids_per_frame` from the parquet (`frame_measures`, one read of the `frame` and `id`

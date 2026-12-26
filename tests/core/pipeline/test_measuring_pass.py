@@ -58,7 +58,6 @@ from tests.helpers import (
     companion_of,
     conversion_count,
     convert_as_source,
-    convert_every_call_as_source,
     count_media_reads,
     converted_read_dataset,
     execution_id,
@@ -772,10 +771,10 @@ def test_an_attempt_raises_the_manifest_before_its_first_entry(
         return convert(self, path, params, hints)
 
     monkeypatch.setattr(CompanionReadConverter, "convert", watching)
-    convert_every_call_as_source(monkeypatch)
     in_a_batch(monkeypatch, ATTEMPT)
 
-    _ = run_op(ds, "convert-tracks", {"source_format": COMPANION}, execution_id=ATTEMPT)
+    params = {"source_format": COMPANION, "store": "source"}
+    _ = run_op(ds, "convert-tracks", params, execution_id=ATTEMPT)
 
     state = batch_commit_state(ds.base_dir, ATTEMPT)
     assert (state.status, state.entries_dropped) == ("committed", ())

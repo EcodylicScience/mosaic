@@ -1293,11 +1293,8 @@ from tests.helpers.trees import (
 )
 from tests.helpers.source_rows import (
     REFUSING_OPENERS,
-    accept_store,
     as_source_rows,
     convert_as_source,
-    convert_every_call_as_source,
-    convert_every_call_with,
     count_media_reads,
     mark_as_source,
     option_values,
@@ -2528,11 +2525,8 @@ __all__ = [
     "converted_sleap_entries",
     "as_source_rows",
     "convert_as_source",
-    "convert_every_call_as_source",
-    "convert_every_call_with",
     "count_media_reads",
     "REFUSING_OPENERS",
-    "accept_store",
     "mark_as_source",
     "option_values",
     "printed_commands",

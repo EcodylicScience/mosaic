@@ -40,7 +40,6 @@ from tests.helpers import (
     ASSIGN_SOURCE,
     CompanionReadConverter,
     WidthReader,
-    accept_store,
     as_source_rows,
     conversion_count,
     convert_as_source,
@@ -79,11 +78,6 @@ def read_converters() -> Generator[None]:
             yield
         finally:
             _ = TRACK_CONVERTERS.pop(_MergingConverter.src_format)
-
-
-@pytest.fixture(autouse=True)
-def stores(monkeypatch: pytest.MonkeyPatch) -> None:
-    accept_store(monkeypatch)
 
 
 def _convert(src_format: str = COMPANION, **params: JsonValue) -> dict[str, JsonValue]:
@@ -369,6 +363,24 @@ def test_a_file_that_held_two_sequences_and_holds_one_is_accepted(
 
 
 # --- a step that opens the stored table file --------------------------------------
+
+
+def test_a_refusal_over_stored_tables_does_not_say_that_none_is_kept(
+    tmp_path: Path,
+) -> None:
+    ds = _scanned(tmp_path / "ds")
+    assert ds.convert_all_tracks().ok
+    recipe = _recipe(_convert(store="source"), _resample({"step": "convert"}))
+
+    plan = _planned(ds, recipe)
+
+    (message,) = _messages(plan, "resample", "params.source_tracks_run_id")
+    assert message == (
+        "step 'resample' opens the stored tracks table of entries 'g:s1', 'g:s2', "
+        "and step 'convert' asks for store: \"source\", which does not make sure "
+        "that a table is stored. Set store: \"table\" on step 'convert'. Tables "
+        "that are already stored and current are kept."
+    )
 
 
 @pytest.mark.parametrize("source", ["named", "unpinned"])

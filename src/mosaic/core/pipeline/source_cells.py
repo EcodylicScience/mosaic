@@ -20,6 +20,7 @@ __all__ = [
     "STORAGE_COLUMN",
     "SourceCompanion",
     "TrackStorage",
+    "asked_storage",
     "converter_params_cell",
     "read_converter_params",
     "read_source_companions",
@@ -90,6 +91,18 @@ def _json_cell(column: str, cell: str) -> object:
 def _compact_json(value: object) -> str:
     """*value* as JSON without spaces."""
     return json.dumps(value, separators=(",", ":"))
+
+
+def asked_storage(value: str | None) -> TrackStorage | None:
+    """The storage that a caller asks a conversion for, ``None`` for none asked.
+
+    Raises:
+        ValueError: If *value* is neither ``None``, ``table`` nor ``source``.
+    """
+    if value is None or value == "table" or value == "source":
+        return value
+    msg = f"store takes 'table' or 'source', not {value!r}."
+    raise ValueError(msg)
 
 
 def storage_cell(storage: TrackStorage) -> str:
