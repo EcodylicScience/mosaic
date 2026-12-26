@@ -16,7 +16,15 @@ from mosaic.agent.mcp.spec import call_tool
 from mosaic.core.dataset import Dataset
 from mosaic.core.json_value import JsonValue
 from mosaic.core.pipeline.error_envelope import ErrorEnvelope
-from tests.helpers import RecordingStarter, calms21_dataset, without_column_cautions
+from tests.helpers import (
+    RecordingStarter,
+    as_source_rows,
+    calms21_dataset,
+    converted_read_dataset,
+    read_raw_file,
+    registered_read_converters,
+    without_column_cautions,
+)
 
 RECIPE: dict[str, JsonValue] = {
     "schema_version": 1,
@@ -168,3 +176,26 @@ def test_a_plan_over_an_assumed_group_alone_is_answered(
     )
 
     assert plan.problems == ()
+
+
+def test_the_cautions_state_what_tracks_that_are_not_stored_cost(
+    tmp_path: Path,
+) -> None:
+    with registered_read_converters():
+        ds = converted_read_dataset(tmp_path / "ds", ("s1", "s2"))
+        as_source_rows(ds)
+        read_raw_file(ds, "s2").unlink()
+        backend = LocalBackend(
+            [ds.manifest_path], warm=False, start_driver=RecordingStarter()
+        )
+
+        plan = _plan(backend, ds)
+
+    messages = [c.message for c in plan.cautions if c.where == "tracks"]
+    assert any("at least once per entry" in m for m in messages)
+    assert any("1 entry cannot be read now" in m for m in messages)
+    assert any("--store table" in m for m in messages)
+    (first, _) = plan.steps
+    assert not {"unreachable", "tracks_reads", "converted_bytes"} & set(
+        first.model_dump()
+    )

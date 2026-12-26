@@ -65,6 +65,7 @@ from mosaic.core.pipeline.types import (
     JoblibLoadSpec,
     Result,
     SeriesContext,
+    SeriesWalk,
     SeriesWindow,
 )
 from mosaic.core.pipeline.feature_levels import EmitsLevel
@@ -391,6 +392,7 @@ class ArHmmFeature:
     # run given a model, which applies it.
     fits = True
     name = "arhmm"
+    series_walk: ClassVar[SeriesWalk] = "until_break"
     # NOTE: bump only when the *model math* changes, not for a backend swap.
     # Backends are numerically equivalent on input that varies, which a fit
     # requires (``_check_spread``), so a stable version lets numpy- and

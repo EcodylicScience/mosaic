@@ -15,6 +15,7 @@ from ..tracks_index import unknown_camera_message
 from .cpu_fit_advice import card_device_cautions, cpu_fit_cautions
 from .digest import document_digest, recipe_digest
 from .heldout import deferred_fit_cautions, listed
+from .source_cautions import source_cautions
 from .model import UnknownCameraWire
 from .plan import (
     ConversionAdds,
@@ -343,6 +344,7 @@ def _plan_cautions(
         cpu_fit_cautions(plan.steps, {step.step: step.asked for step in steps})
     )
     cautions.extend(card_device_cautions(plan.steps))
+    cautions.extend(source_cautions(plan))
     for step in steps:
         if step.asked > LARGE_SCOPE_ENTRIES:
             cautions.append(
@@ -752,6 +754,9 @@ def _step_wire(
         pairs=planned.pairs,
         unread=planned.unread,
         refit=planned.refit,
+        unreachable=planned.unreachable,
+        tracks_reads=planned.tracks_reads,
+        converted_bytes=planned.converted_bytes,
     )
 
 

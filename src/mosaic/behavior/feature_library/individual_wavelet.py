@@ -35,6 +35,7 @@ from mosaic.core.pipeline.types import (
     InputStream,
     Result,
     SeriesContext,
+    SeriesWalk,
     SeriesWindow,
     TrackInput,
     resolve_order_col,
@@ -178,6 +179,7 @@ class IndividualWavelet:
 
     category = "per-frame"
     name = _NAME
+    series_walk: ClassVar[SeriesWalk] = "width"
     # 0.3: ``label_id``, ``chunk_id`` and ``interaction_id``, label and counter
     # columns, are no longer transformed when ``cols`` is unset
     # (``BOOKKEEPING_COLS``).

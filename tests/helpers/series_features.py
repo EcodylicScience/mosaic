@@ -12,7 +12,7 @@ so that a process worker can build it.
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import ClassVar, Literal
 
 import numpy as np
 import pandas as pd
@@ -23,6 +23,7 @@ from mosaic.core.pipeline.types import (
     Inputs,
     Result,
     SeriesContext,
+    SeriesWalk,
     SeriesWindow,
     TrackInput,
 )
@@ -67,6 +68,7 @@ class WidthReader(StubFeature):
 
     name = "test-width-reader"
     accepts_overlap = True
+    series_walk: ClassVar[SeriesWalk] = "width"
 
     class Inputs(Inputs[Result | TrackInput]):
         pass
@@ -112,6 +114,7 @@ class UntilBreakReader(WidthReader):
     """A stub that reads each series until a non-finite ``column`` breaks it."""
 
     name = "test-until-break-reader"
+    series_walk: ClassVar[SeriesWalk] = "until_break"
 
     class Params(WidthReader.Params):
         column: str = "X"

@@ -924,9 +924,20 @@ class PlannedStepWire(PlannedStepFields):
     Attributes:
         refit: What changed under the step's fit since it was fitted, ``None``
             while the inputs of its fit are unchanged.
+        unreachable: For a feature step that reads tracks which are not stored,
+            the entries it reads whose raw file cannot be reached.
+        tracks_reads: The conversions that one entry costs in such a step, at
+            least.
+        converted_bytes: About what the largest table that such a step converts
+            takes in memory, 0 while none is measured.
+
+    The last three are 0 for every other step, and a caution states them.
     """
 
     refit: RefitWire | None = None
+    unreachable: int = 0
+    tracks_reads: int = 0
+    converted_bytes: int = 0
 
 
 class ParallelWire(GraphModel):

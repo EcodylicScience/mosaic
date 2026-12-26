@@ -2245,6 +2245,7 @@ def _emit_plan(
     asked for a cleanup.
     """
     from mosaic.core.pipeline.graph import plan_wire
+    from mosaic.core.pipeline.graph.source_cautions import conversions_line
 
     wire = plan_wire(
         plan,
@@ -2275,6 +2276,8 @@ def _emit_plan(
     )
     if wire.locked_steps:
         typer.echo(f"locked: {', '.join(wire.locked_steps)}")
+    if line := conversions_line(plan):
+        typer.echo(line)
     for caution in wire.cautions:
         log(f"caution: {caution}")
     for planned in plan.steps:

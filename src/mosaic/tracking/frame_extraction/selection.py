@@ -973,6 +973,10 @@ def _write_entry(
     """
     if stored is None:
         (stored,) = ds.prepared_tables(row_tables(ds, [row]))
+    # A row can show alone that the entry is refused, and opening a table that
+    # is converted when read can take long.
+    label = _entry_label(text_cell(row.get("group")), text_cell(row.get("sequence")))
+    _ = _media_span(row, label)
     with stored.opened() as table_path:
         table = read_parquet_table(table_path)
     chosen = select_entry_frames(table, row, params)

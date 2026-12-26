@@ -53,6 +53,7 @@ if TYPE_CHECKING:
         InputStream as InputStream,
         ReadsSeriesContext as ReadsSeriesContext,
         SeriesContext as SeriesContext,
+        SeriesWalk as SeriesWalk,
         SeriesWindow as SeriesWindow,
         path_lookup as path_lookup,
     )
@@ -117,6 +118,7 @@ _MODULE_OF: Final[dict[str, str]] = {
     "InputStream": "mosaic.core.pipeline.types.feature",
     "ReadsSeriesContext": "mosaic.core.pipeline.types.feature",
     "SeriesContext": "mosaic.core.pipeline.types.feature",
+    "SeriesWalk": "mosaic.core.pipeline.types.feature",
     "SeriesWindow": "mosaic.core.pipeline.types.feature",
     "path_lookup": "mosaic.core.pipeline.types.feature",
     "InputItem": "mosaic.core.pipeline.types.inputs",
@@ -189,6 +191,7 @@ __all__ = [
     "Result",
     "ResultColumn",
     "SeriesContext",
+    "SeriesWalk",
     "SeriesWindow",
     "TrackInput",
     "TrackInputs",

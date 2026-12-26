@@ -24,6 +24,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -67,19 +68,32 @@ from .topo import ancestors_of
 from .wire import Problem
 
 if TYPE_CHECKING:
-    from mosaic.core.dataset import Dataset
+    from mosaic.core.dataset import ConversionFacts, Dataset
     from mosaic.core.params import Params
     from mosaic.core.pipeline.ops import Op
+    from mosaic.core.pipeline.types import Feature
     from mosaic.core.scope import Scope
 
     from .model import Recipe
     from .plan import PlannedStep
 
-__all__ = ["source_table_problems"]
+__all__ = [
+    "PlannedConversion",
+    "RawRow",
+    "computed_entries",
+    "feature_reads",
+    "keeps_no_table",
+    "neighbors_read",
+    "planned_conversions",
+    "series_reader",
+    "source_table_problems",
+    "stored_before",
+    "variant_rows",
+]
 
 
 @dataclass(frozen=True, slots=True)
-class _RawRow:
+class RawRow:
     """One raw tracks row of a conversion's format."""
 
     entry: Entry
@@ -89,7 +103,7 @@ class _RawRow:
 
 
 @dataclass(frozen=True, slots=True)
-class _Conversion:
+class PlannedConversion:
     """One ``convert-tracks`` step of the recipe, as this module judges it."""
 
     step_id: str
@@ -105,7 +119,7 @@ class _Conversion:
         """Whether the step's scope selects *entry*."""
         return self.scope.is_unset or self.scope.selecting()(entry)
 
-    def reads(self, row: _RawRow) -> bool:
+    def reads(self, row: RawRow) -> bool:
         """Whether the step converts the raw file of *row*."""
         if row.entry[1]:
             return self.selects(row.entry)
@@ -140,13 +154,7 @@ def source_table_problems(
     Returns:
         At most one problem per step.
     """
-    conversions = {
-        step.id: found
-        for step in recipe.steps
-        if isinstance(step, OpStepSpec)
-        and step.kind == ConvertTracksOp.kind
-        and (found := _conversion(step, planned[step.id])) is not None
-    }
+    conversions = planned_conversions(recipe, planned)
     rows = index_records(index)
     asked = any(found.store == "source" for found in conversions.values())
     if not asked and not any(is_source_row(row) for row in rows):
@@ -172,7 +180,22 @@ def source_table_problems(
     return problems
 
 
-def _conversion(step: OpStepSpec, planned: PlannedStep) -> _Conversion | None:
+def planned_conversions(
+    recipe: Recipe, planned: Mapping[str, PlannedStep]
+) -> dict[str, PlannedConversion]:
+    """What each ``convert-tracks`` step of *recipe* plans, keyed by step id."""
+    return {
+        step.id: found
+        for step in recipe.steps
+        if isinstance(step, OpStepSpec)
+        and step.kind == ConvertTracksOp.kind
+        and (found := _planned_conversion(step, planned[step.id])) is not None
+    }
+
+
+def _planned_conversion(
+    step: OpStepSpec, planned: PlannedStep
+) -> PlannedConversion | None:
     """The conversion that *step* plans, ``None`` for one with no identity.
 
     A step without an identity has a problem of its own, or waits. One with an
@@ -181,7 +204,7 @@ def _conversion(step: OpStepSpec, planned: PlannedStep) -> _Conversion | None:
     if planned.run_id is None:
         return None
     params = ConvertTracksParams.model_validate(step.params)
-    return _Conversion(
+    return PlannedConversion(
         step_id=step.id,
         source_format=params.source_format,
         variant=planned.run_id,
@@ -194,18 +217,18 @@ def _conversion(step: OpStepSpec, planned: PlannedStep) -> _Conversion | None:
     )
 
 
-def _raw_rows(ds: Dataset, source_format: str) -> list[_RawRow]:
+def _raw_rows(ds: Dataset, source_format: str) -> list[RawRow]:
     """The raw rows of *source_format* that a conversion reads."""
     held = ds.track_conversion_rows(source_format)
     files = resolve_raw_files(ds, [str(row["abs_path"]) for row in held])
     return [
-        _RawRow(raw_row_cells(row), file, text_cell(row.get("md5", "")))
+        RawRow(raw_row_cells(row), file, text_cell(row.get("md5", "")))
         for row, file in zip(held, files, strict=True)
     ]
 
 
 def _conversion_problem(
-    ds: Dataset, conversion: _Conversion, rows: Iterable[Mapping[str, str]]
+    ds: Dataset, conversion: PlannedConversion, rows: Iterable[Mapping[str, str]]
 ) -> Problem | None:
     """Why the conversion would keep no table where no read could make it.
 
@@ -249,27 +272,31 @@ def _conversion_problem(
     )
 
 
-def _measured(ds: Dataset, conversion: _Conversion) -> Callable[[Entry], bool]:
+def _measured(ds: Dataset, conversion: PlannedConversion) -> Callable[[Entry], bool]:
     """Whether the conversion would keep no table for an entry that it converts."""
     if conversion.store == "source":
         return lambda _entry: True
     facts = ds.conversion_facts({conversion.variant}, bounded_listed=False)
 
-    def measured(entry: Entry) -> bool:
-        table = facts.located_table(conversion.variant, *entry)
-        current = facts.is_current(conversion.variant, *entry)
-        return (
-            not conversion_is_done(table, None, current=current)
-            and storage_to_write(table, None) == "source"
-        )
+    return partial(keeps_no_table, facts, conversion.variant, None)
 
-    return measured
+
+def keeps_no_table(
+    facts: ConversionFacts, variant: str, store: TrackStorage | None, entry: Entry
+) -> bool:
+    """Whether a conversion asked for *store* converts *entry* and keeps no table."""
+    table = facts.located_table(variant, *entry)
+    current = facts.is_current(variant, *entry)
+    return (
+        not conversion_is_done(table, store, current=current)
+        and storage_to_write(table, store) == "source"
+    )
 
 
 def _several_sequences(
     ds: Dataset,
-    conversion: _Conversion,
-    raw: Iterable[_RawRow],
+    conversion: PlannedConversion,
+    raw: Iterable[RawRow],
     own: Collection[Mapping[str, str]],
 ) -> dict[Path, list[Entry]]:
     """The raw files that the indexes show to hold several sequences.
@@ -282,7 +309,7 @@ def _several_sequences(
     Returns:
         Each such file, with the entries of it that the step's scope selects.
     """
-    by_file: dict[Path, list[_RawRow]] = {}
+    by_file: dict[Path, list[RawRow]] = {}
     for row in raw:
         by_file.setdefault(row.file, []).append(row)
     sources = resolve_raw_files(ds, [row["source_abs_path"] for row in own])
@@ -303,10 +330,10 @@ def _several_sequences(
     return several
 
 
-def _stored_before(
+def stored_before(
     ds: Dataset,
     rows: Collection[Mapping[str, str]],
-    conversions: Iterable[_Conversion],
+    conversions: Iterable[PlannedConversion],
 ) -> list[Mapping[str, str]]:
     """The *rows* that no conversion step with ``store: "table"`` makes again."""
     left = list(rows)
@@ -335,7 +362,7 @@ def _feature_problem(
     planned: PlannedStep,
     index: pd.DataFrame,
     target: frozenset[Entry],
-    conversions: Collection[_Conversion],
+    conversions: Collection[PlannedConversion],
     above: Collection[str],
 ) -> Problem | None:
     """Why a feature step cannot read a linked row that keeps no table."""
@@ -346,16 +373,64 @@ def _feature_problem(
         or (step.tracks is not None and not variant)
     ):
         return None
-    rows = _variant_rows(ds, index, variant or None, None)
+    rows = variant_rows(ds, index, variant or None, None)
     linked = [row for row in rows if row[LINK_ID_COLUMN] and is_source_row(row)]
     if not linked:
         return None
-    read = _feature_reads(ds, planned, target, rows)
+    read = feature_reads(ds, planned, target, rows)
     refused = [row for row in linked if (row["group"], row["sequence"]) in read]
     return _rows_problem(ds, step.id, "inputs", refused, conversions, above)
 
 
-def _feature_reads(
+def neighbors_read(
+    ds: Dataset,
+    order: list[Entry],
+    rows: Collection[Mapping[str, str]],
+    entries: Collection[Entry],
+) -> list[Entry]:
+    """The neighbors that *entries* read under ``overlap_frames``.
+
+    Each neighbor is listed once for each of *entries* that reads it. *order* is
+    the entries in the order that places them in their recordings, and *rows* the
+    tracks rows that record their frames.
+    """
+    extents = frame_extents_of(pd.DataFrame(list(rows)))
+    neighbors = neighbors_of_order(ds, order, extents)
+    return [
+        neighbor
+        for entry in entries
+        for neighbor in neighbors.get(entry, ())
+        if neighbor is not None
+    ]
+
+
+def series_reader(planned: PlannedStep) -> Feature | None:
+    """The built feature of a step that reads each series across a recording.
+
+    ``None`` for any other step, and for one whose feature does not build, which
+    is a problem of the step's own.
+    """
+    try:
+        feature = build_step_feature(planned.spec)
+    except ValueError:
+        return None
+    return feature if reads_recording_series(feature) else None
+
+
+def computed_entries(
+    planned: PlannedStep, target: frozenset[Entry]
+) -> frozenset[Entry]:
+    """The entries of *target* that the plan asks a feature step to compute.
+
+    For a step that fits over its scope that is its whole target.
+    """
+    if planned.run_id is None or planned.spec.entries.is_unset:
+        return target
+    asked = planned.spec.entries.selecting()
+    return frozenset(entry for entry in target if asked(entry))
+
+
+def feature_reads(
     ds: Dataset,
     planned: PlannedStep,
     target: frozenset[Entry],
@@ -363,33 +438,16 @@ def _feature_reads(
 ) -> frozenset[Entry]:
     """The entries whose tracks a feature step still reads.
 
-    Those that the plan asks it to compute, which for a step that fits over its
-    scope is its whole target, with the neighbors of each under
+    Those that it computes (:func:`computed_entries`), with the neighbors of each under
     ``overlap_frames`` and the other members of its recording for a step that
     reads each series across one. *rows* are the rows of the variant that the
     step reads, which place each entry in its recording.
     """
-    read = target
-    if planned.run_id is not None and not planned.spec.entries.is_unset:
-        asked = planned.spec.entries.selecting()
-        read = frozenset(entry for entry in target if asked(entry))
+    read = computed_entries(planned, target)
     order = [(row["group"], row["sequence"]) for row in rows]
     if planned.spec.overlap_frames:
-        neighbors = neighbors_of_order(
-            ds, order, frame_extents_of(pd.DataFrame(list(rows)))
-        )
-        read |= {
-            neighbor
-            for entry in read
-            for neighbor in neighbors.get(entry, ())
-            if neighbor is not None
-        }
-    try:
-        series = reads_recording_series(build_step_feature(planned.spec))
-    except ValueError:
-        # A problem of the step's own.
-        series = False
-    if series:
+        read |= set(neighbors_read(ds, order, rows, read))
+    if series_reader(planned) is not None:
         read |= {
             member
             for recording in ds.recordings(order)
@@ -404,7 +462,7 @@ def _op_problem(
     step: OpStepSpec,
     planned: PlannedStep,
     index: pd.DataFrame,
-    conversions: Collection[_Conversion],
+    conversions: Collection[PlannedConversion],
     above: Collection[str],
 ) -> Problem | None:
     """Why an op step cannot read the tracks it reads."""
@@ -448,7 +506,7 @@ def _op_problem(
         if isinstance(params, ConvertLabelsParams):
             rows = _label_rows(ds, index, read, variant)
         else:
-            rows = _variant_rows(ds, index, variant, read, producer=step.kind)
+            rows = variant_rows(ds, index, variant, read, producer=step.kind)
     except AmbiguousTracksVariant:
         # The step's identity reports it.
         return None
@@ -502,7 +560,7 @@ def _op_reads(
     return frozenset(entries) | op.extra_tracks_entries(params), kept
 
 
-def _variant_rows(
+def variant_rows(
     ds: Dataset,
     index: pd.DataFrame,
     variant: str | None,
@@ -556,7 +614,7 @@ def _unstored_problem(
     ds: Dataset,
     step_id: str,
     where: str,
-    conversion: _Conversion,
+    conversion: PlannedConversion,
     read: Collection[Entry] | None,
 ) -> Problem | None:
     """The problem of a step that opens tables of a conversion that keeps none.
@@ -594,7 +652,7 @@ def _rows_problem(
     step_id: str,
     where: str,
     rows: Collection[Mapping[str, str]],
-    conversions: Collection[_Conversion],
+    conversions: Collection[PlannedConversion],
     above: Collection[str],
 ) -> Problem | None:
     """The problem of a step over the *rows* that it cannot read, if any is left.
@@ -602,7 +660,7 @@ def _rows_problem(
     Only a conversion step *above* it in the graph stores a table before the step
     reads it.
     """
-    left = _stored_before(
+    left = stored_before(
         ds, rows, [found for found in conversions if found.step_id in above]
     )
     if not left:

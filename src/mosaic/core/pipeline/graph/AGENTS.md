@@ -520,7 +520,7 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   a raw file; at the step, an op that opens stored table files (`Op.opens_tracks_files`,
   `Op.extra_tracks_entries`) over such a row or over the variant of a conversion step
   with `store: "source"`, and a step over a linked such row. A step is judged by the
-  entries it still reads (`_feature_reads`, `_op_reads`): a feature by the entries the
+  entries it still reads (`feature_reads`, `_op_reads`): a feature by the entries the
   plan asks it for, with their `overlap_frames` neighbors and the other members of a
   series read across a recording. An op that converts at the read is judged without the
   entries whose output its run holds, unless their sources moved. A label conversion is
@@ -535,6 +535,24 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   this check words it. A new op that opens a table file by its path overrides
   `opens_tracks_files` (`test_tracks_reads_through_reference.py`,
   `test_pipeline_plan_source_refusals.py`).
+- `source_costs` (`source_reads.py`) runs after `source_table_problems` and fills
+  `PlannedStep.unreachable`, `tracks_reads` and `converted_bytes` of the feature steps
+  that read rows of storage `source`, or the variant of a conversion step with `store:
+  "source"`. It reads no raw file and writes nothing. A plan without either makes no
+  read of it. Its raw rows, conversion facts, converter lookups and one look per raw
+  file are kept in `PlanReads`, and the looks run side by side. `tracks_reads` is a
+  lower bound for one entry: the step's own read, a read per neighbor under
+  `overlap_frames`, the members beside an entry for a feature whose `series_walk` is
+  `"width"`, and one for a fit that the plan runs and whose run holds no fit record.
+  `converted_bytes` is about, not at least: the rows times the widths of the recorded
+  types, with 16 bytes for a type without a fixed width. A raw file that names no
+  sequence counts only where no scope narrows the step's entries or the conversion.
+  `select-frames` has no figures, because a converted row records no media frames and
+  the op refuses each such entry from its row, before it converts it. A feature that
+  reads a recording series declares `series_walk`, or its member reads are not counted.
+  The figures are on `PlannedStepWire` only, and `source_cautions.py` states them as
+  cautions, which is how `plan_recipe` carries them
+  (`test_pipeline_plan_source_reads.py`).
 - `track_space_refusals` (`step_preflight.py`) runs in `plan_pipeline` once the walk
   ends. For each feature step neither bound nor pinned, it reads the space of the
   tracks tables the step selects (`tracks_table_schemas`, `table_spaces`) and, for a

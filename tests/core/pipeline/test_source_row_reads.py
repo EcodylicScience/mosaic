@@ -21,7 +21,12 @@ from mosaic.core.dataset import Dataset
 from mosaic.core.helpers import make_entry_key
 from mosaic.core.pipeline import run as run_module
 from mosaic.core.pipeline.converted_table import ConvertedOnRead, SourceReadFailed
-from mosaic.core.pipeline.graph import plan_pipeline, plan_wire, read_recipe
+from mosaic.core.pipeline.graph import (
+    PlanWire,
+    plan_pipeline,
+    plan_wire,
+    read_recipe,
+)
 from mosaic.core.pipeline.index_csv import index_records
 from mosaic.core.pipeline.ops import run_op
 from mosaic.core.pipeline.run import AllEntriesFailed, load_values, run_feature
@@ -381,11 +386,22 @@ def test_a_row_without_a_converter_names_its_entry_in_the_command(
 # --- what reads no raw file ---
 
 
-def _plan(ds: Dataset) -> object:
+def _plan(ds: Dataset) -> PlanWire:
     recipe = read_recipe(
         {"steps": [{"id": "speed", "type": "feature", "feature": "speed-angvel"}]}
     )
     return plan_wire(plan_pipeline(ds, recipe))
+
+
+def _without_read_costs(plan: PlanWire) -> PlanWire:
+    """*plan* without the figures and the cautions of tracks that are not stored."""
+    costs = {"unreachable": 0, "tracks_reads": 0, "converted_bytes": 0}
+    return plan.model_copy(
+        update={
+            "steps": tuple(step.model_copy(update=costs) for step in plan.steps),
+            "cautions": tuple(c for c in plan.cautions if c.where != "tracks"),
+        }
+    )
 
 
 @pytest.mark.parametrize("installed_at_read", [True, False], ids=["installed", "gone"])
@@ -406,7 +422,8 @@ def test_a_finished_run_and_a_plan_need_no_raw_file_and_no_converter(
 
     assert (second.run_id, second.failed_entries) == (first.run_id, ())
     assert second.cache_hit
-    assert _plan(ds) == planned
+    # What reading the rows costs is the one thing that differs.
+    assert _without_read_costs(_plan(ds)) == _without_read_costs(planned)
 
 
 # --- preparing the references ---
@@ -657,7 +674,9 @@ def test_a_selection_of_values_converts_each_entry_once(tmp_path: Path) -> None:
     assert _read_since(ds, before) == dict.fromkeys(SEQUENCES, 1)
 
 
-def test_select_frames_reads_a_source_row(tmp_path: Path) -> None:
+def test_select_frames_refuses_a_source_row_without_converting_it(
+    tmp_path: Path,
+) -> None:
 
     ds = _source(tmp_path / "ds")
     (variant,) = set(tracks_rows(ds)["run_id"])
@@ -668,9 +687,10 @@ def test_select_frames_reads_a_source_row(tmp_path: Path) -> None:
             ds, "select-frames", SelectFramesParams(source_tracks_run_id=variant)
         )
 
-    # A converted variant records no frame axis, which the read table shows.
-    assert all("prepared" not in error for error in _errors(ds))
-    assert _read_since(ds, before) == dict.fromkeys(SEQUENCES, 1)
+    # A converted variant records no frame axis, which the row alone shows.
+    errors = _errors(ds)
+    assert all("does not record a frame axis" in error for error in errors)
+    assert _read_since(ds, before) == dict.fromkeys(SEQUENCES, 0)
 
 
 def _unparsed_storage(ds: Dataset, monkeypatch: pytest.MonkeyPatch) -> None:

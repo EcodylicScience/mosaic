@@ -220,6 +220,7 @@ from .resolve import (
 from .columns import ColumnSet, measured_columns
 from .reach import UNDECLARED, feature_reach, reach_findings, recipe_reach
 from .scope import intended_scope, media_universe, video_tracking_steps
+from .source_reads import SourceNotes, source_costs
 from .source_refusals import source_table_problems
 from .step_ids import (
     bare_id_message,
@@ -554,6 +555,17 @@ class PlannedStep:
         data_parents: The steps whose output this one reads, through ``inputs``,
             ``tracks`` or a params reference. ``after`` is not among them. Empty
             for a bound step, which reads none.
+        unreachable: For a feature step that reads tracks which are not stored,
+            the entries it reads whose raw file cannot be reached
+            (:mod:`~.source_reads`). 0 for every other step.
+        tracks_reads: The conversions that one entry costs in such a step, at
+            least, 0 for every other step.
+        converted_bytes: About what the largest table that such a step converts
+            takes in memory. 0 for every other step, and while no table it reads
+            is measured.
+        neighbor_reads: Whether *tracks_reads* counts reads of an entry as the
+            neighbor of another, which an end of a recording has fewer of. Not
+            part of the wire.
     """
 
     step_id: str
@@ -592,6 +604,10 @@ class PlannedStep:
     excluded_entries: tuple[Entry, ...] = ()
     held_exclusions: tuple[Entry, ...] = ()
     data_parents: tuple[str, ...] = ()
+    unreachable: int = 0
+    tracks_reads: int = 0
+    converted_bytes: int = 0
+    neighbor_reads: bool = False
 
     @property
     def drift_work(self) -> tuple[Entry, ...]:
@@ -748,6 +764,9 @@ class Plan:
             naming no variant leaves without a row, with the variants of its
             rows. A caution names them. Empty under ``tracks_run_id``. Not part
             of the wire, the fingerprint or plan equality.
+        source_notes: What the cautions and the command say once about the
+            tracks that are not stored (:mod:`~.source_reads`). Not part of the
+            wire, the fingerprint or plan equality.
         tracks_run_id: The tracks variant that each feature step without a
             ``tracks`` reference reads, ``None`` for each entry's one variant.
             The fingerprint covers it when it is set.
@@ -879,6 +898,7 @@ class Plan:
     untracked_cameras: frozenset[CameraEntry] = field(
         default=frozenset(), compare=False
     )
+    source_notes: SourceNotes = field(default_factory=SourceNotes, compare=False)
 
     def row_cameras(self, step_id: str, entry: Entry) -> frozenset[str]:
         """The cameras of the tracks behind *step_id*'s rows of *entry*.
@@ -1892,6 +1912,26 @@ def plan_pipeline(
                 exempt=exempt.union(expansion.unsettled),
             )
         )
+        costs, source_notes = source_costs(
+            ds,
+            graph,
+            planned,
+            reads=reads,
+            targets=targets,
+            exempt=exempt.union(expansion.unsettled),
+            deferred=deferred_by is not None,
+            narrowing=narrowing,
+            step_scopes=narrowed,
+        )
+        for step_id, cost in costs.items():
+            planned[step_id] = replace(
+                planned[step_id],
+                unreachable=cost.unreachable,
+                tracks_reads=cost.tracks_reads,
+                converted_bytes=cost.converted_bytes,
+                neighbor_reads=cost.neighbors,
+            )
+        steps = [planned[found.step_id] for found in steps]
         for step_id, refusal in refused_spaces.items():
             if refuse:
                 raise StepRefused(
@@ -2098,6 +2138,7 @@ def plan_pipeline(
             locked=_locked_steps(expansion, locked, steps),
             track_space_refusals=refused_spaces,
             ambiguous_labels=findings.ambiguous_labels,
+            source_notes=source_notes,
             tags_read=tags.read,
             scorings_read=dict(scorings.read),
             conversion_adds=(

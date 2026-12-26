@@ -120,72 +120,76 @@ from mosaic.tracking.frame_predictions.read import (
     read_score_summary,
 )
 from tests.helpers import (
-    MediaClip,
-    PreCameraEntry,
-    write_media_index,
-    write_pre_camera_variant,
-    Appending,
-    Killed,
-    RecordingView,
-    SteppedClock,
-    age_records,
-    commit_over,
-    key_append,
-    records_of,
-    replace_file,
-    rows_build,
-    write_rows_file,
-    write_tracks_raw_rows,
+    APPLYING_NAME,
+    APPLYING_SOURCE,
+    APPLYING_STORAGE,
     CANARY_NAME,
-    AcmeEntryPoint,
-    installed_track_converters,
-    plugin_module,
-    write_trex_npz,
     CANARY_PREFIX,
     CANARY_SOURCE,
     CANARY_VARIABLE,
-    TABLED_NAME,
-    TABLED_SOURCE,
-    TABLED_STORAGE,
-    TABLED_TABLE,
     CONVERT_LABELS_STEP,
     CONVERT_TRACKS_STEP,
-    TEMPLATES_RECIPE,
-    APPLYING_NAME,
-    APPLYING_STORAGE,
-    APPLYING_SOURCE,
     GLOBAL_NAME,
     GLOBAL_SOURCE,
     SPEED_OF_CONVERTED_STEP,
     SPEED_RECIPE,
+    TABLED_NAME,
+    TABLED_SOURCE,
+    TABLED_STORAGE,
+    TABLED_TABLE,
+    TEMPLATES_RECIPE,
+    AcmeEntryPoint,
+    Appending,
+    Killed,
+    MediaClip,
+    PreCameraEntry,
+    RecordingStarter,
+    RecordingView,
+    SteppedClock,
+    add_media_sequence,
+    add_tracks_variant,
+    age_records,
+    as_source_rows,
+    assert_tree_unchanged,
     calms21_dataset,
     classifier_recipe,
+    commit_over,
+    converted_read_dataset,
     defined_dataset,
     drifted_templates,
+    entry_predictions,
+    forget_imported_definitions,
+    imported_definitions,
+    installed_track_converters,
+    invoke_ok,
+    key_append,
+    make_dataset,
+    plugin_module,
+    read_raw_file,
+    reconvert_entry,
+    record_entry_predictions,
+    record_entry_selection,
+    record_score_run,
+    records_of,
+    register_trained_model,
+    registered_read_converters,
+    replace_file,
+    rows_build,
     scored_study,
     speed_recipe,
     speed_recipe_stepping,
     tag_table,
-    write_tags,
-    add_media_sequence,
-    add_tracks_variant,
-    assert_tree_unchanged,
-    entry_predictions,
-    forget_imported_definitions,
-    imported_definitions,
-    invoke_ok,
-    make_dataset,
-    record_entry_predictions,
-    reconvert_entry,
-    record_entry_selection,
-    record_score_run,
-    register_trained_model,
-    RecordingStarter,
     templates_pipeline,
     track_table,
     tree_snapshot,
     video_store_maker,
     write_calms21_npy,
+    write_media_index,
+    write_pre_camera_variant,
+    write_rows_file,
+    write_tags,
+    write_tracks_raw_rows,
+    write_trex_npz,
 )
 
 pytestmark = pytest.mark.usefixtures("fresh_definitions")
@@ -1360,6 +1364,11 @@ def test_a_read_verb_creates_no_root_or_index(
     assert_tree_unchanged(unpopulated.root, before)
 
 
+SPEED_OF_CONVERTED_RECIPE = {
+    "steps": [{"id": "speed", "type": "feature", "feature": "speed-angvel"}]
+}
+
+
 def test_planning_a_converting_recipe_writes_no_variant(tmp_path: Path) -> None:
     """The plan names the variants it would convert into and writes neither."""
     dataset = calms21_dataset(tmp_path / "ds", {"train": {"a": {"s1": 4}}})
@@ -1388,6 +1397,35 @@ def test_planning_a_converting_recipe_writes_no_variant(tmp_path: Path) -> None:
     assert_tree_unchanged(dataset.base_dir, before)
     steps = json.loads(result.stdout)["steps"]
     assert [step["run_id"] is not None for step in steps] == [True, True, True]
+
+
+def test_planning_over_tracks_that_are_not_stored_writes_nothing(
+    tmp_path: Path,
+) -> None:
+    """The plan looks for each raw file, and reads and writes none."""
+    with registered_read_converters():
+        dataset = converted_read_dataset(tmp_path / "ds", ("s1", "s2"))
+        as_source_rows(dataset)
+        read_raw_file(dataset, "s2").write_text("not a track file", encoding="utf-8")
+        recipe = tmp_path / "speed.json"
+        recipe.write_text(json.dumps(SPEED_OF_CONVERTED_RECIPE), encoding="utf-8")
+        before = tree_snapshot(dataset.base_dir)
+
+        result = invoke_ok(
+            [
+                "pipeline",
+                "plan",
+                "--recipe",
+                f"@{recipe}",
+                "--manifest",
+                str(dataset.manifest_path),
+                "--json",
+            ]
+        )
+
+    assert_tree_unchanged(dataset.base_dir, before)
+    (step,) = json.loads(result.stdout)["steps"]
+    assert (step["tracks_reads"], step["unreachable"]) == (1, 0)
 
 
 INSTALLED_FORMAT = "acme__rows"

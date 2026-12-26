@@ -175,6 +175,9 @@ own environments.
   `SeriesWindow`, and returns its rows, which may lie beyond the entry's frames. Core
   trims them through the entry's selector. `run_feature` refuses `overlap_frames` beside
   it, and validation reports that at `run.overlap_frames`.
+  The class also declares `series_walk`, `"width"` or `"until_break"`, which says
+  which of the two its context sets. A plan counts from it the member reads of tracks
+  that are not stored (`core/pipeline/graph/source_reads.py`).
   `arhmm` and `individual-wavelet` implement it. They share the series key through
   `series_columns` and `iter_series` in `mosaic.core.individuals`, and `arhmm` reads its
   runs through `iter_runs` in `helpers.py`. The `arhmm` model bundle gains `excluded`,

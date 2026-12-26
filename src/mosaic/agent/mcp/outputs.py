@@ -155,10 +155,21 @@ class PlanPageStep(PlannedStepFields):
 
     @classmethod
     def of(cls, step: PlannedStepWire) -> PlanPageStep:
-        """Return *step* with its refit in the words of ``RefitWire.note``."""
+        """Return *step* with its refit in the words of ``RefitWire.note``.
+
+        The figures of the tracks that are not stored are left out. The plan's
+        cautions state them.
+        """
         return cls.model_validate(
             {
-                **step.model_dump(exclude={"refit"}),
+                **step.model_dump(
+                    exclude={
+                        "refit",
+                        "unreachable",
+                        "tracks_reads",
+                        "converted_bytes",
+                    }
+                ),
                 "refit": None if step.refit is None else step.refit.note(),
             }
         )

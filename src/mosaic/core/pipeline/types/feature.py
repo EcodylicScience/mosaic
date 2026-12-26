@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol, final, runtime_checkable
+from typing import TYPE_CHECKING, Literal, Protocol, final, runtime_checkable
 
 from mosaic.core.annotations.tag_table import TagRead
 from mosaic.core.entry import Entry
@@ -446,6 +446,10 @@ class PinsFromDataset(Protocol):
     def pin_from_dataset(self, ds: Dataset) -> None: ...
 
 
+type SeriesWalk = Literal["width", "until_break"]
+"""Which of the two fields of :class:`SeriesContext` a feature's context sets."""
+
+
 @dataclass(frozen=True)
 class SeriesContext:
     """How far a feature reads beside an entry along each individual's series.
@@ -521,6 +525,11 @@ class ReadsSeriesContext(Protocol):
     beside the entry, and ``run_feature`` calls ``apply_window`` with the entry's
     rows and those beside them. A feature run under ``"recording"`` refuses
     ``overlap_frames``.
+
+    A feature can also declare ``series_walk``, a class variable of
+    :data:`SeriesWalk` that names the kind of context ``series_context`` returns.
+    A plan reads it to count the members that are read beside an entry, and
+    counts none for a feature that declares nothing.
     """
 
     def series_context(self, core: pd.DataFrame) -> SeriesContext | None: ...
