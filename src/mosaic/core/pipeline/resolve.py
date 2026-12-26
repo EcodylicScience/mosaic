@@ -121,7 +121,8 @@ def resolve_references(
     pinned. Fit and apply runs share one storage, and the latest run would be a
     guess (:func:`~mosaic.core.pipeline.definitions.fit_run.refuse_unpinned_model`).
     So is a model reference of a built-in that leads to a run holding no model,
-    such as a run that applied one
+    such as a run that applied one, and one that names no run while the storage
+    holds more than one fit
     (:func:`~mosaic.core.pipeline.applied_model.refuse_applied_model`).
 
     Args:
@@ -139,7 +140,8 @@ def resolve_references(
 
     Raises:
         DefinitionModelMissing: A definition's ``model`` names no run, or a
-            built-in's model reference leads to no model.
+            built-in's model reference leads to no model, or names no run while
+            the storage holds more than one fit.
         DefinitionModelRefused: A definition's ``model`` names no run of another
             storage than the definition's own, or a built-in's model reference
             names a run that applied a model.

@@ -162,11 +162,11 @@ It is also refused when the latest run of the feature applied a model. This brea
 that name only the feature once a second fit exists, a second `init_from` call after a
 warm start included. To name the fit:
 
-- in a recipe, `{"step": "<id of the fit step>"}`;
+- where a recipe holds the fit step, `{"step": "<id of the fit step>"}`;
 - from Python, the model artifact's `from_result`, as
   `PairPoseDistancePCA.ModelArtifact().from_result(fit_result)`;
-- in params written by hand, `{"feature": "<storage>", "run_id": "<run id>"}`, with a run
-  id from the message.
+- otherwise, `{"feature": "<storage>", "run_id": "<run id>"}`, with a run id from the
+  message.
 
 The cameras of a dataset share one storage, so a feature fitted for each camera holds one
 fit per camera and no `model` without a run id picks among them. `{"step": ...}` gives

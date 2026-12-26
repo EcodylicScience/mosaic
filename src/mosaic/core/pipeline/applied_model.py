@@ -63,7 +63,10 @@ MODEL_FOLDER_FIELD = "model_dir"
 
 @dataclass(frozen=True, slots=True)
 class UnusableModel:
-    """A model reference that leads to no model, and the refusal of it.
+    """A model reference that picks no model to apply, and the refusal of it.
+
+    Its run holds no model, or it names no run while the storage holds more than
+    one fit.
 
     Attributes:
         field: The params field holding the reference.
@@ -92,7 +95,10 @@ def model_folder_text(folder: object) -> str:
 def refuse_applied_model(
     ds: Dataset, feature: Feature, *, unchecked: Collection[str] = ()
 ) -> None:
-    """Refuse a model reference of *feature* that leads to a run holding no model.
+    """Refuse a model reference of *feature* that picks no model to apply.
+
+    Its run holds no model, or it names no run while the storage holds more than
+    one fit.
 
     Args:
         ds: The dataset reading, whose ``features`` lookup order decides.
@@ -117,7 +123,10 @@ def refuse_applied_model(
 def find_unusable_model(
     ds: Dataset, feature: Feature, *, unchecked: Collection[str] = ()
 ) -> UnusableModel | None:
-    """The first model reference of *feature* that leads to a run holding no model.
+    """The first model reference of *feature* that picks no model to apply.
+
+    Its run holds no model, or it names no run while the storage holds more than
+    one fit.
 
     Reads only, and returns without a read for a feature that references no
     model of its own.

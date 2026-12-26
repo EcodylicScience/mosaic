@@ -1247,8 +1247,8 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   network and standardization. The head, its options other than `dropout` and `columns`
   must match, the labels may contain a subset of its classes, and the fit is refused
   when that run, or one it started from, trained on an entry this run withholds.
-  Outside a recipe give its `run_id`: a warm start is itself a fit, so an `init_from`
-  naming only the feature is then refused.
+  Where no step of a recipe fits that run, give its `run_id`: a warm start is itself a
+  fit, so an `init_from` naming only the feature is then refused.
   `probability-ensemble` averages or blends the `prob_<class>` columns of classifier
   runs: `weights` is `uniform`, a list, or `fit`, which chooses them on the members'
   out-of-fold probabilities and refuses a member fitted without `cv_folds`. It writes
@@ -1743,8 +1743,9 @@ https://ecodylicscience.github.io/mosaic/guides/tracking/train-a-pose-model/.
   problem at `params.model`, and a run is refused with `definition_model_refused`
   (`is_apply`), which every built-in shares with definitions. The message names the fit.
   For a `feral` run that applied `model_dir`, pass the same `model_dir`.
-- Name the run of a `model` or `init_from`: `{"step": <id>}` in a recipe,
-  `run_id` or the model artifact's `from_result(result)` elsewhere. One that gives only the feature is refused with
+- Name the run of a `model` or `init_from`: `{"step": <id>}` where a recipe holds the
+  fit step, else its `run_id`, or from Python the model artifact's
+  `from_result(result)`. One that gives only the feature is refused with
   `definition_model_missing` (`unpinned`, fits in `detail.candidates`) when the storage
   holds more than one fit, or when its latest run is an apply. One fit is still taken.
   Calls that name only the feature therefore break at the second fit, and a warm start

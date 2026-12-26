@@ -287,9 +287,10 @@ mosaic pipeline run -m dataset.yaml --recipe @network.json \
   source's, and a class the runs lack gets weight 0 and is not a target. A class the
   source lacks is refused. The fit is refused when the source, or a run it started from,
   trained on an entry this run withholds: a test entry of the templates run, or under
-  `cv_folds` also a train entry. A source cannot be combined with `model`. Outside a
-  recipe, give the source's `run_id`: an `init_from` that names only the feature is
-  refused once the storage holds more than one fit, and a warm start is itself a fit.
+  `cv_folds` also a train entry. A source cannot be combined with `model`. Where no
+  step of a recipe fits the source, give its `run_id`: an `init_from` that names only the
+  feature is refused once the storage holds more than one fit, and a warm start is itself
+  a fit.
 - **A head of your own.** Register one in Python with `register_head(HeadSpec(...))`,
   giving its name, the model of its options and a function that builds a torch module
   from the options, the number of input columns and the number of classes. Raise

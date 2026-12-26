@@ -152,8 +152,9 @@ Each removed run's `params.json` is recorded in the cleanup's run-log, which
 `mosaic status --execution-id <cleanup id>` reads, so the run can be computed again.
 Removing the newest run of a storage changes what a reference that names no run id
 reads, which `--keep-newest 1` avoids. A built-in's `model` or `init_from` without a run
-id is refused while the storage holds more than one fit, and takes the one that a cleanup
-leaves.
+id is refused while the storage holds more than one fit. After a cleanup that leaves one
+fit, it takes that fit only if no later run applied a model
+([naming a model](../../concepts/pipelines.md)).
 
 `upgrade-tracks` **refuses** a table that does not record its conversion factor,
 rather than guessing one. Nothing can divide back out a number nobody wrote down.

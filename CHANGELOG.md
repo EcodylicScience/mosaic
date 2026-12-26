@@ -20,8 +20,9 @@ golden line moves. No error code, CLI flag or public name is new.
   `detail.candidates`), by a run before anything is written and by a plan as a problem
   at `params.model` or `params.init_from`. One fit is still taken. Fits of any params,
   scope or version count, linked datasets' fits included.
-- To pin: in a recipe name the fit step as `{"step": <id>}`; elsewhere give
-  `{"feature": <storage>, "run_id": <run id>}`, or `from_result(result)`.
+- To pin: where a recipe holds the fit step, name it as `{"step": <id>}`. Otherwise
+  give `{"feature": <storage>, "run_id": <run id>}`, or from Python
+  `from_result(result)`.
 - This changes what the section below says of an unpinned `model`: which run is pinned
   now does change. The reference is refused where it was pinned to the latest of several
   fits, and no longer raises `AmbiguousTrackLeaf` over two warm-started chains.
