@@ -211,6 +211,28 @@ def test_a_pinned_tracks_variant_resolves_the_labels_whatever_the_steps_above(
     )
 
 
+def test_a_plan_names_the_labels_of_a_step_that_references_its_tracks(
+    tmp_path: Path,
+) -> None:
+    ds = _dataset_with_timed_events(tmp_path)
+    referenced: dict[str, JsonValue] = {
+        **TIMED_LABELS,
+        "params": {
+            "source_format": "boris_pandas_pickle",
+            "tracks_run_id": {"step": "tracks"},
+        },
+    }
+    recipe = Recipe.model_validate({"steps": [referenced, CONVERT]})
+
+    plan = plan_pipeline(ds, recipe)
+
+    assert plan.step("labels").run_id == ds.label_conversion_variant(
+        "behavior",
+        "boris_pandas_pickle",
+        tracks_run_id=plan.step("tracks").tracks_variant,
+    )
+
+
 def test_a_run_uses_the_tracks_variant_the_plan_named_beside_an_older_one(
     tmp_path: Path, declared_first: Recipe
 ) -> None:

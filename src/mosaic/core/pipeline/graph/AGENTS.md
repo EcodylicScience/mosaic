@@ -514,6 +514,27 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   `refuse=False` the ambiguity stays a `Problem` at `tracks` or
   `params.source_tracks_run_id`, so a step recording its run keeps it
   (`_ambiguous_tracks_problem`, `test_pipeline_step.py`).
+- `source_table_problems` (`source_refusals.py`) runs in `plan_pipeline` once the walk
+  ends and reports what a row of storage `source` cannot serve: at `params.store`, a
+  conversion that would keep no table and merges, or takes one of several sequences from
+  a raw file; at the step, an op that opens stored table files (`Op.opens_tracks_files`,
+  `Op.extra_tracks_entries`) over such a row or over the variant of a conversion step
+  with `store: "source"`, and a step over a linked such row. A step is judged by the
+  entries it still reads (`_feature_reads`, `_op_reads`): a feature by the entries the
+  plan asks it for, with their `overlap_frames` neighbors and the other members of a
+  series read across a recording. An op that converts at the read is judged without the
+  entries whose output its run holds, unless their sources moved. A label conversion is
+  judged without the entries that the run keeps, by `label_entry_state`, the rule
+  `convert_all_labels` shares (`Dataset.label_entries_to_convert`), so an entry whose
+  label file changed, moved or lost its output, or that only a linked dataset holds, is
+  judged. A done label conversion reads no table, and a done chained op opens its files
+  again. A conversion step with `store: "table"` exempts the rows it makes again for the
+  steps below it alone. It reads no raw file, only the indexes, the params and, for a
+  label conversion, the label files. A chained op raises `SourceTableRefused` from
+  `plan_identity`, which leaves the step unresolved and without a problem of its own, so
+  this check words it. A new op that opens a table file by its path overrides
+  `opens_tracks_files` (`test_tracks_reads_through_reference.py`,
+  `test_pipeline_plan_source_refusals.py`).
 - `track_space_refusals` (`step_preflight.py`) runs in `plan_pipeline` once the walk
   ends. For each feature step neither bound nor pinned, it reads the space of the
   tracks tables the step selects (`tracks_table_schemas`, `table_spaces`) and, for a

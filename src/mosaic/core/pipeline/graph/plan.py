@@ -87,6 +87,7 @@ from ..convert_ops import (
     ConvertTracksOp,
     ConvertTracksParams,
 )
+from ..converted_table import SourceTableRefused
 from ..manifest import MixedTrackSchemas, tracks_table_columns
 from ..tracks_index import (
     AmbiguousTracksVariant,
@@ -201,6 +202,7 @@ from .model import (
     params_step_refs,
     references_of,
     refuse_pins_beside_apply,
+    tracks_variant_field,
 )
 from .resolve import (
     ResolvedStep,
@@ -218,6 +220,7 @@ from .resolve import (
 from .columns import ColumnSet, measured_columns
 from .reach import UNDECLARED, feature_reach, reach_findings, recipe_reach
 from .scope import intended_scope, media_universe, video_tracking_steps
+from .source_refusals import source_table_problems
 from .step_ids import (
     bare_id_message,
     expanded_step_id,
@@ -1267,24 +1270,24 @@ class _Resolution:
     """The entry of two labeled variants the step's labels met, when it met one."""
 
 
-_OP_TRACKS_PARAMS: Final = {
-    "assign-arenas": "source_tracks_run_id",
-    "convert-labels": "tracks_run_id",
-    "resample-tracks": "source_tracks_run_id",
-}
-"""The params field of each op that names the tracks variant it reads, unset for
-an unpinned read."""
+_UNPINNED_TRACKS_OPS: Final = frozenset(
+    {"assign-arenas", "convert-labels", "resample-tracks"}
+)
+"""The ops that read the tracks of an entry's cameras when they name no variant."""
 
 
 def _op_reads_unpinned(planned: PlannedStep) -> bool:
     """Whether the op step *planned* reads the tracks naming no variant."""
-    named_by = _OP_TRACKS_PARAMS.get(planned.runs)
-    if named_by is None or planned.spec.params.get(named_by) is not None:
+    if planned.runs not in _UNPINNED_TRACKS_OPS:
+        return False
+    if planned.spec.params.get(tracks_variant_field(planned.runs)) is not None:
         return False
     if planned.runs != "convert-labels":
         return True
     params = build_step_op_params(planned.spec)
-    return isinstance(params, ConvertLabelsParams) and _places_labels_on_tracks(params)
+    return isinstance(params, ConvertLabelsParams) and (
+        ConvertLabelsOp().opens_tracks_files(params)
+    )
 
 
 def plan_pipeline(
@@ -1878,6 +1881,16 @@ def plan_pipeline(
             catalog=catalog,
             targets=targets,
             exempt=exempt.union(expansion.unsettled),
+        )
+        findings.problems.extend(
+            source_table_problems(
+                ds,
+                graph,
+                planned,
+                index=reads.tracks_index(),
+                targets=targets,
+                exempt=exempt.union(expansion.unsettled),
+            )
         )
         for step_id, refusal in refused_spaces.items():
             if refuse:
@@ -2528,7 +2541,7 @@ def _tracks_camera_problems(
         if isinstance(step, OpStepSpec):
             cameras = {entry: named[entry] for entry in entries & named.keys()}
             if cameras and _op_reads_unpinned(planned[step.id]):
-                where = f"params.{_OP_TRACKS_PARAMS[step.kind]}"
+                where = f"params.{tracks_variant_field(step.kind)}"
                 readings.append(TracksReading(step.id, where, cameras))
             continue
         if TRACKS_INPUT not in step.inputs or step.tracks is not None:
@@ -4876,6 +4889,21 @@ def _resolve_op_step(
             ),
             problems=(problem,),
         )
+    except SourceTableRefused as refused:
+        # The step reports it from the rows it reads, unless a conversion above
+        # it stores their tables first (:func:`~.source_refusals.
+        # source_table_problems`). Either way it has no identity yet.
+        return _Resolution(
+            step=PlannedStep(
+                step_id=step.id,
+                kind="op",
+                runs=step.kind,
+                spec=spec,
+                run_id=None,
+                parallelizable=op_cls.parallelizable,
+                reason=IdentityUnresolved(step=step.id, because=str(refused)),
+            )
+        )
     except ValueError as exc:
         if step.kind != ConvertLabelsOp.kind:
             raise
@@ -4951,13 +4979,20 @@ def _op_currency(
 def _stale_tables(
     ds: Dataset, op_cls: type[Op[Params]], planned: PlannedStep, entries: Scope
 ) -> frozenset[Entry]:
-    """The entries of *entries* whose table in the variant of *planned* is stale."""
-    return op_cls().stale_entries(
-        ds,
-        build_step_op_params(planned.spec),
-        resolve_op_scope(ds, op_cls, entries),
-        planned.tracks_variant,
-    )
+    """The entries of *entries* whose table in the variant of *planned* is stale.
+
+    None where a source row keeps no table to compare with. The plan reports the
+    step for it.
+    """
+    try:
+        return op_cls().stale_entries(
+            ds,
+            build_step_op_params(planned.spec),
+            resolve_op_scope(ds, op_cls, entries),
+            planned.tracks_variant,
+        )
+    except SourceTableRefused:
+        return frozenset()
 
 
 _ENTRY_SCOPED_KINDS: Final[Mapping[ArtifactKind, frozenset[ArtifactKind]]] = {
@@ -5059,15 +5094,6 @@ def _held_exclusions(
     return tuple(sorted(held))
 
 
-def _places_labels_on_tracks(params: ConvertLabelsParams) -> bool:
-    """Whether the converter of *params* places its labels on the entry's tracks."""
-    from mosaic.core.label_converter import ClockedLabelConverter, get_label_converter
-
-    return isinstance(
-        get_label_converter(params.source_format, params.kind), ClockedLabelConverter
-    )
-
-
 def _trained_values(
     recipe: Recipe,
     step: OpStepSpec,
@@ -5130,7 +5156,7 @@ def _planned_tracks_variant(
     """
     if not isinstance(params, ConvertLabelsParams) or params.tracks_run_id is not None:
         return None
-    if not _places_labels_on_tracks(params):
+    if not ConvertLabelsOp().opens_tracks_files(params):
         return None
     writers = tracks_before_labels(recipe, step.id)
     if not writers:
@@ -5437,7 +5463,12 @@ def _conversion_source_problems(
 
 def _label_selection_problems(ds: Dataset, step: OpStepSpec) -> list[Problem]:
     """A problem at a ``convert-labels`` step whose converter selects no raw row."""
-    params = ConvertLabelsParams.model_validate(step.params)
+    # A step reference has no value until the walk resolves it, and the selection
+    # reads none of the fields that hold one.
+    referenced = params_step_refs(step.params)
+    params = ConvertLabelsParams.model_validate(
+        {name: value for name, value in step.params.items() if name not in referenced}
+    )
     rows = ds.label_rows_to_convert(params.kind, params.source_format, params.params)
     if not rows.empty:
         return []

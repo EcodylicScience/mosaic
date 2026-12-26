@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Annotated, Final
+from typing import TYPE_CHECKING, Annotated, Final, override
 
 import pandas as pd
 
@@ -218,6 +218,12 @@ class AssignArenasOp(Op[AssignArenasParams]):
     scope_dependent = True
     compares_written_tables = True
     Params = AssignArenasParams
+
+    @override
+    def opens_tracks_files(self, params: AssignArenasParams) -> bool:
+        """A run reads and digests the stored file of each table it reads."""
+        _ = params
+        return True
 
     def plan_identity(
         self,

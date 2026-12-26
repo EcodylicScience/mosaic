@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import time
 from collections import Counter
-from collections.abc import Callable, Hashable, Iterable, Iterator
+from collections.abc import Hashable, Iterable, Iterator
 from pathlib import Path
 
 import pandas as pd
@@ -36,12 +36,10 @@ from mosaic.core.pipeline.graph import read_recipe
 from mosaic.core.pipeline.inventory import InventoryCache
 from mosaic.core.pipeline.inventory.scan import inventory as scan_inventory
 from mosaic.core.pipeline.tracks_raw_index import TRACKS_RAW_INDEX_COLUMNS
-from mosaic.core.pipeline.generations import boot_seconds
-from mosaic.core.pipeline.verified_view import VerifiedView
-from mosaic.core.pipeline.visibility import OS_VIEW, SharedView
 from tests.helpers import (
     MediaClip,
     add_tracks_variant_in_bulk,
+    count_index_reads_by_path,
     make_dataset,
     record_raw_row,
     speed_recipe,
@@ -278,35 +276,6 @@ def many_runs(tmp_path_factory: pytest.TempPathFactory) -> Dataset:
     return _cached_dataset(tmp_path_factory.mktemp("many_runs"), MANY_STEPS)
 
 
-def _count_index_reads(patch: pytest.MonkeyPatch, dataset: Dataset) -> Counter[str]:
-    """Count each read of an index of *dataset* through the verified view, by its path.
-
-    Every index reader parses the bytes that the process's view hands it: ``IndexCSV``
-    and the tracks, raw tracks and source-root composition readers alike. A read is
-    counted by path, whichever function asked for it.
-    """
-    root = Path(dataset.base_dir).resolve()
-    counts: Counter[str] = Counter()
-    read = VerifiedView.read
-
-    def counted_read(
-        verified: VerifiedView,
-        path: Path,
-        *,
-        view: SharedView = OS_VIEW,
-        clock: Callable[[], float] = boot_seconds,
-        sleep: Callable[[float], None] = time.sleep,
-    ) -> pd.DataFrame:
-        try:
-            counts[Path(path).resolve().relative_to(root).as_posix()] += 1
-        except ValueError:
-            pass
-        return read(verified, path, view=view, clock=clock, sleep=sleep)
-
-    patch.setattr(VerifiedView, "read", counted_read)
-    return counts
-
-
 @pytest.mark.slow
 def test_a_plan_reads_each_index_as_often_for_fifty_cached_steps_as_for_five(
     many_runs: Dataset, monkeypatch: pytest.MonkeyPatch
@@ -322,7 +291,7 @@ def test_a_plan_reads_each_index_as_often_for_fifty_cached_steps_as_for_five(
     for steps in (FEW_STEPS, MANY_STEPS):
         ARENA_LOOKUP_CACHE.clear()
         with monkeypatch.context() as patch:
-            counts = _count_index_reads(patch, many_runs)
+            counts = count_index_reads_by_path(patch, many_runs)
             plan = plan_pipeline(
                 many_runs,
                 _stepping_recipe(steps),
@@ -379,7 +348,7 @@ def test_a_scan_reads_each_raw_index_as_often_for_fifty_runs_as_for_five(
     reads: dict[int, dict[str, int]] = {}
     for steps, dataset in ((FEW_STEPS, few_runs), (MANY_STEPS, many_runs)):
         with monkeypatch.context() as patch:
-            counts = _count_index_reads(patch, dataset)
+            counts = count_index_reads_by_path(patch, dataset)
             found = scan_inventory(dataset, kinds=("feature",))
         assert len(found.records) == steps
         reads[steps] = {

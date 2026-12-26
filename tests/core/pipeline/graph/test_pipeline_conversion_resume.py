@@ -815,8 +815,13 @@ def test_a_converted_dataset_plans_complete_until_a_raw_file_changes(
 
     _rescan_changed(ds, CONVERTED_ENTRIES[0][1])
 
-    step = plan_pipeline(ds, recipe).step("convert")
-    assert step.coverage.missing == {CONVERTED_ENTRIES[0]}
+    plan = plan_pipeline(ds, recipe, refuse=False)
+    assert plan.step("convert").coverage.missing == {CONVERTED_ENTRIES[0]}
+    # A trex_npz conversion merges, so no table converted at a read can replace
+    # the stale one.
+    assert [problem.where for problem in plan.problems] == (
+        ["params.store"] if storage == "source" else []
+    )
 
 
 def test_a_linked_source_row_leaves_a_conversion_nothing_to_do(tmp_path: Path) -> None:

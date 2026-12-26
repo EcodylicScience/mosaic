@@ -20,6 +20,8 @@ from mosaic.core.dataset import ConversionOutcome, Dataset
 from mosaic.core.entry import Entry
 from mosaic.core.helpers import text_cell
 from mosaic.core.params import HashExclude
+from mosaic.core.pipeline.convert_ops import ConvertTracksOp, ConvertTracksParams
+from mosaic.core.pipeline.graph import plan as plan_module
 from mosaic.core.pipeline.parallelism import ParallelSettings
 from mosaic.core.pipeline.parquet_reader import read_footer
 from mosaic.core.pipeline.raw_companions import companions_of
@@ -133,6 +135,18 @@ def convert_as_source(
         on_failure=on_failure,
         source_format=source_format,
     )
+
+
+class _StoreParams(ConvertTracksParams):
+    """The params of a conversion step that names the storage of its tables."""
+
+    store: TrackStorage | None = None
+
+
+def accept_store(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Let a recipe step write ``store``, which no params model takes yet."""
+    monkeypatch.setattr(ConvertTracksOp, "Params", _StoreParams)
+    monkeypatch.setattr(plan_module, "ConvertTracksParams", _StoreParams)
 
 
 def printed_commands(message: str) -> list[list[str]]:

@@ -195,6 +195,7 @@ __all__ = [
     "backfill_pair_frames",
     "backfill_table_digests",
     "consumed_composition_for",
+    "chained_rows",
     "changed_source_rows",
     "conversion_is_done",
     "recorded_companions",
@@ -1334,6 +1335,51 @@ def rows_in_scope(df: pd.DataFrame, entries: Collection[Entry] | None) -> pd.Dat
     return df.iloc[keep].reset_index(drop=True)
 
 
+def chained_rows(
+    ds: Dataset,
+    source_tracks_run_id: str | None,
+    entries: Collection[Entry] | None,
+    *,
+    producer: str,
+) -> tuple[pd.DataFrame, dict[Entry, tuple[str, ...]]]:
+    """The tracks rows that an op chaining from the tracks reads, one per entry.
+
+    Rows that *producer* wrote are excluded before the variant is resolved,
+    unless the caller names a variant. A chained op does not read its own
+    output: once a run has written its variant, an unpinned re-run would see
+    two variants per entry and refuse, and a run resumed after a partial
+    failure could not resolve its source. Excluding by producer also covers a
+    second run of the op under other params. Chaining the op onto its own
+    output is named with ``source_tracks_run_id``.
+
+    Returns:
+        The rows of the run over *entries*, and the entries that an unpinned read
+        leaves out, each with its variants.
+
+    Raises:
+        AmbiguousTracksVariant: No variant is named and an entry has two.
+    """
+    index = tracks_rows(ds)
+    if index.empty:
+        return index, {}
+    if source_tracks_run_id is None and "producer" in index.columns:
+        index = index[
+            [text_cell(value) != producer for value in index["producer"]]
+        ].reset_index(drop=True)
+    left_out: dict[Entry, tuple[str, ...]] = {}
+    if source_tracks_run_id is None:
+        index, unread = unpinned_read(ds, index)
+        left_out = {
+            entry: variants
+            for entry, variants in unread.items()
+            if entries is None or entry in entries
+        }
+    resolved = select_variant_rows(index, source_tracks_run_id)
+    if not resolved.empty:
+        resolved = rows_in_scope(resolved, entries)
+    return resolved, left_out
+
+
 def variant_for_producer_run(df: pd.DataFrame, producer_run_id: str) -> str | None:
     """Which tracks variant a producing op's run wrote, or ``None`` if none did.
 
@@ -1789,14 +1835,9 @@ ROW_TABLE_COLUMNS: Final = (
     "group",
     "sequence",
     "source_abs_path",
-    "source_md5",
-    "source_companions",
-    CONVERTER_PARAMS_COLUMN,
     "table_columns",
     "n_rows",
     "table_digest",
-    "consumed_media_composition",
-    "first_frame",
 )
 """The cells of a tracks row that the reference to its table is made from.
 

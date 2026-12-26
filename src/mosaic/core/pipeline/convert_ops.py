@@ -54,7 +54,7 @@ before it writes any label file.
 from __future__ import annotations
 
 from functools import partial
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING, Annotated, override
 
 from pydantic import JsonValue, field_validator, model_validator
 
@@ -356,6 +356,17 @@ class ConvertLabelsOp(Op[ConvertLabelsParams]):
     scope_camera = "refuses"
     scope_dependent = False
     Params = ConvertLabelsParams
+
+    @override
+    def opens_tracks_files(self, params: ConvertLabelsParams) -> bool:
+        """Whether the converter places its labels on the entry's tracks."""
+        from mosaic.core.label_converter import (
+            ClockedLabelConverter,
+            get_label_converter,
+        )
+
+        converter = get_label_converter(params.source_format, params.kind)
+        return isinstance(converter, ClockedLabelConverter)
 
     def target(self, params: ConvertLabelsParams, scope: ResolvedScope) -> str:
         return f"{params.kind}/{params.source_format}"

@@ -98,6 +98,14 @@ def conversion_count(path: Path) -> int:
     return len(conversion_processes(path))
 
 
+def listing_count(path: Path) -> int:
+    """How many times a converter here has listed the file at *path*."""
+    counter = _counter(path, "listings")
+    if not counter.exists():
+        return 0
+    return len(counter.read_text(encoding="utf-8").splitlines())
+
+
 def conversion_processes(path: Path) -> list[int]:
     """The process of each conversion of the file at *path*, in their order."""
     counter = _counter(path, "calls")

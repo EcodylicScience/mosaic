@@ -431,6 +431,21 @@ class Op(Generic[P]):
     queued recipe asks only about itself, so the steps below the op read none.
     """
 
+    def opens_tracks_files(self, params: P) -> bool:
+        """Whether a run under *params* opens stored tracks table files itself.
+
+        Such a run needs the file of every row it reads, which a row of storage
+        ``source`` does not have, so a plan refuses it for one. An op that reads
+        its tracks through a table reference leaves this ``False``.
+        """
+        _ = params
+        return False
+
+    def extra_tracks_entries(self, params: P) -> frozenset[Entry]:
+        """The entries whose tracks a run reads beside those of its scope."""
+        _ = params
+        return frozenset()
+
     model_reference: ClassVar[ModelReference | None] = None
     """The trained model this op tracks or predicts with. See :class:`ModelReference`.
 

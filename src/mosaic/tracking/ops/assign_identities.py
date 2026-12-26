@@ -29,7 +29,7 @@ import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, ClassVar, Final, Self
+from typing import TYPE_CHECKING, Annotated, ClassVar, Final, Self, override
 
 import numpy as np
 import numpy.typing as npt
@@ -753,6 +753,17 @@ class AssignIdentitiesOp(Op[AssignIdentitiesParams]):
     scope_dependent = False
     compares_written_tables = True
     Params = AssignIdentitiesParams
+
+    @override
+    def opens_tracks_files(self, params: AssignIdentitiesParams) -> bool:
+        """A run reads and digests the stored file of each table it reads."""
+        _ = params
+        return True
+
+    @override
+    def extra_tracks_entries(self, params: AssignIdentitiesParams) -> frozenset[Entry]:
+        """The entries of the references, whose rows a run reads too."""
+        return frozenset(ref.entry.entry for ref in params.references)
 
     def plan_identity(
         self,

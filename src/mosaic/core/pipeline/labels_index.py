@@ -32,7 +32,7 @@ to a labelled one, and two genuine recipes refuse to be guessed between.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, fields
 from numbers import Integral
 from pathlib import Path
@@ -42,7 +42,7 @@ import numpy as np
 import pandas as pd
 from pydantic import ConfigDict, TypeAdapter
 
-from mosaic.core.entry import Entry
+from mosaic.core.entry import Entry, make_entry_key
 from mosaic.core.helpers import detect_label_format, text_cell, to_safe_name
 from mosaic.core.label_intervals import refuse_segments_only
 from mosaic.core.multi_label import MULTI_LABEL_FORMAT, MultiLabelFile
@@ -103,6 +103,7 @@ __all__ = [
     "label_map_from_cells",
     "labels_index",
     "labels_index_path",
+    "label_entry_state",
     "label_source_is_kept",
     "label_source_state",
     "labels_rows",
@@ -431,6 +432,34 @@ def label_source_state(
     if not recorded_md5 or not md5:
         return "unchecked"
     return "current" if recorded_md5 == md5 else "changed"
+
+
+def label_entry_state(
+    variant_root: Path,
+    indexed: Mapping[Entry, RecordedLabelSource],
+    entry: Entry,
+    source: Path,
+    md5: str,
+) -> LabelSourceState:
+    """How *entry*'s label file in a variant stands against the file that names it.
+
+    An entry with no row, or whose row has no label file, is ``missing``. The one
+    comparison that a conversion and a plan of what it converts share.
+
+    Args:
+        variant_root: The labels variant's directory.
+        indexed: What each row of the variant records, by entry.
+        entry: The group and sequence.
+        source: The resolved raw file the entry would be converted from.
+        md5: That file's checksum, ``""`` when it has none.
+    """
+    recorded = indexed.get(entry)
+    if (
+        recorded is None
+        or not (variant_root / f"{make_entry_key(*entry)}.npz").exists()
+    ):
+        return "missing"
+    return label_source_state(recorded, source, md5)
 
 
 def label_source_is_kept(state: LabelSourceState) -> bool:

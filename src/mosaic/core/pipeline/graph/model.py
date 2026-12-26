@@ -84,6 +84,7 @@ __all__ = [
     "canonical_params",
     "params_step_refs",
     "references_of",
+    "tracks_variant_field",
     "refuse_pins_beside_apply",
 ]
 
@@ -383,6 +384,11 @@ def references_of(step: Step) -> list[tuple[str, str]]:
     for position, after in enumerate(step.after):
         found.append((after, f"after[{position}]"))
     return found
+
+
+def tracks_variant_field(op_kind: str) -> str:
+    """The params field of an op that names the tracks variant it reads."""
+    return "tracks_run_id" if op_kind == "convert-labels" else "source_tracks_run_id"
 
 
 def params_step_refs(params: Mapping[str, JsonValue]) -> dict[str, ParamsStepRef]:

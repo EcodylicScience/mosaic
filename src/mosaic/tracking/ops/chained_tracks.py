@@ -27,14 +27,12 @@ from mosaic.core.pipeline.file_digest import handle_digest
 from mosaic.core.pipeline.loading import UNMATCHED_SAMPLE
 from mosaic.core.pipeline.ops import IdentityDeferred
 from mosaic.core.pipeline.tracks_index import (
+    chained_rows,
     read_first_frame,
     refuse_source_rows,
-    rows_in_scope,
-    select_variant_rows,
     tracks_rows,
     UnknownCameraWarning,
     unknown_camera_message,
-    unpinned_read,
 )
 
 if TYPE_CHECKING:
@@ -137,38 +135,17 @@ def chained_source_rows(
 ) -> ChainedSources:
     """Return the source tables a chained op reads, one row per entry.
 
+    The rows are those of :func:`~mosaic.core.pipeline.tracks_index.chained_rows`.
     The entries that an unpinned read leaves out are returned beside them, and
     the caller reports them.
 
     A row of storage ``source`` among them is refused with
     :class:`~mosaic.core.pipeline.converted_table.SourceTableRefused`.
-
-    Rows that *producer* wrote are excluded before the variant is resolved,
-    unless the caller names a variant. A chained op does not read its own
-    output: once a run has written its variant, an unpinned re-run would see
-    two variants per entry and refuse, and a run resumed after a partial
-    failure could not resolve its source. Excluding by producer also covers a
-    second run of the op under other params. Chaining the op onto its own
-    output is named with ``source_tracks_run_id``.
     """
-    index = tracks_rows(ds)
-    if index.empty:
-        return ChainedSources(index, {})
-    if source_tracks_run_id is None and "producer" in index.columns:
-        index = index[
-            [text_cell(value) != producer for value in index["producer"]]
-        ].reset_index(drop=True)
-    left_out: dict[Entry, tuple[str, ...]] = {}
-    if source_tracks_run_id is None:
-        index, unread = unpinned_read(ds, index)
-        left_out = {
-            entry: variants
-            for entry, variants in unread.items()
-            if entries is None or entry in entries
-        }
-    resolved = select_variant_rows(index, source_tracks_run_id)
+    resolved, left_out = chained_rows(
+        ds, source_tracks_run_id, entries, producer=producer
+    )
     if not resolved.empty:
-        resolved = rows_in_scope(resolved, entries)
         # A chained op reads and digests the stored file. It refuses here, before
         # it names its run, writes or digests.
         refuse_source_rows(ds, (row for _, row in resolved.iterrows()), producer)

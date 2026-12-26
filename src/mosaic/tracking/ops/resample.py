@@ -26,7 +26,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING, Annotated, override
 
 import pandas as pd
 from pydantic import Field
@@ -199,6 +199,12 @@ class ResampleTracksOp(Op[ResampleTracksParams]):
 
     def target(self, params: ResampleTracksParams, scope: ResolvedScope) -> str:
         return f"{params.target_fps:g}fps"
+
+    @override
+    def opens_tracks_files(self, params: ResampleTracksParams) -> bool:
+        """A run reads and digests the stored file of each table it reads."""
+        _ = params
+        return True
 
     def plan_identity(
         self,

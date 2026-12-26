@@ -11,7 +11,7 @@ records what a read gives, and it refuses an entry that no read could give.
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar
@@ -27,7 +27,12 @@ from mosaic.core.track_converter import (
     TrackConvertParams,
 )
 
-from .converted_table import read_hints, source_state, write_scratch_table
+from .converted_table import (
+    entry_phrase,
+    read_hints,
+    source_state,
+    write_scratch_table,
+)
 from .error_kind import ClassifiedError, ErrorKind
 from .source_cells import SourceCompanion, converter_params_cell, read_converter_params
 from .staged_tables import stage_table, staged_file_digest, staged_table_digest
@@ -38,6 +43,8 @@ __all__ = [
     "ConversionOutput",
     "SourceConversionRefused",
     "measured_output",
+    "merge_refusal",
+    "several_sequences_refusal",
     "stored_output",
 ]
 
@@ -48,6 +55,39 @@ class SourceConversionRefused(ClassifiedError, ValueError):
     """A conversion that keeps no table was asked for one that no read could make."""
 
     error_kind: ClassVar[ErrorKind] = "conflict"
+
+
+def merge_refusal(src_formats: Iterable[str], entries: Iterable[Entry]) -> str:
+    """Why a conversion that merges the files of an entry cannot keep no table.
+
+    Args:
+        src_formats: The formats whose files would be merged.
+        entries: The entries that would be merged, empty when the raw rows name
+            none.
+    """
+    named = sorted(set(entries))
+    subject = entry_phrase(named) if named else "the conversion"
+    formats = ", ".join(sorted(set(src_formats)))
+    return (
+        f"{subject}: a conversion of {formats} that merges the files of a "
+        "sequence. A table that is converted when it is read is made from one "
+        'file without a merge. Convert with store: "table".'
+    )
+
+
+def several_sequences_refusal(files: Iterable[Path], entries: Iterable[Entry]) -> str:
+    """Why raw files of several sequences cannot keep no table.
+
+    Args:
+        files: The raw files.
+        entries: The entries of them that would keep no table.
+    """
+    named = ", ".join(str(path) for path in sorted(set(files)))
+    return (
+        f"{named}: a raw file of several sequences, of {entry_phrase(entries)}. "
+        "A table that is converted when it is read is made from a file of one. "
+        'Convert with store: "table".'
+    )
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

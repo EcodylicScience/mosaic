@@ -24,6 +24,7 @@ from mosaic.core.manifest import (
     declared_manifest_version,
 )
 from mosaic.core.params import HASH_EXCLUDE
+from mosaic.core.pipeline.conversion_output import SourceConversionRefused
 from mosaic.core.pipeline.converted_table import SourceReadFailed
 from mosaic.core.pipeline.graph import read_recipe, run_pipeline
 from mosaic.core.pipeline.index_csv import index_records
@@ -518,22 +519,15 @@ def test_a_linking_dataset_stores_a_linked_source_row_when_asked(
     assert _counts(library) == ([2, 2] if store else [1, 1])
 
 
-def test_a_merged_entry_is_not_measured(tmp_path: Path) -> None:
-    ds = _scanned(tmp_path / "ds", ("s1",))
-
-    outcome = convert_as_source(ds, merge_per_sequence=True)
-
-    assert [failure.key for failure in outcome.failures] == [make_entry_key("g", "s1")]
-    assert 'store: "table"' in outcome.failures[0].error
-    assert _rows(ds) == []
-    assert _version(ds) < SOURCE_TRACKS_MANIFEST_VERSION
-
-
-def test_a_merged_stored_table_is_kept_as_it_is(tmp_path: Path) -> None:
+def test_a_merged_stored_table_is_kept_by_a_request_that_asks_for_no_storage(
+    tmp_path: Path,
+) -> None:
     ds = _scanned(tmp_path / "ds", ("s1",))
     assert ds.convert_all_tracks(merge_per_sequence=True).ok
 
-    assert convert_as_source(ds, merge_per_sequence=True).ok
+    with pytest.raises(SourceConversionRefused, match="'g:s1'"):
+        _ = convert_as_source(ds, merge_per_sequence=True)
+    assert ds.convert_all_tracks(merge_per_sequence=True).ok
 
     assert _storages(ds) == {"s1": ""}
     assert _counts(ds, ("s1",)) == [1]
@@ -1321,3 +1315,74 @@ def test_the_media_of_the_listed_entries_is_read_once_for_a_run(
 
     # The read of the facts, which holds no media here, and one for the three.
     assert reads == [0, 3]
+
+
+# --- refused before any work ------------------------------------------------------
+
+
+def _raw_index(ds: Dataset) -> str:
+    return (ds.get_root("tracks_raw") / "index.csv").read_text(encoding="utf-8")
+
+
+def _without_digests(ds: Dataset) -> str:
+    """Blank the digests of the raw index, which a conversion fills."""
+    index = ds.get_root("tracks_raw") / "index.csv"
+    rows = pd.read_csv(index, dtype=str, keep_default_na=False)
+    rows.assign(md5="").to_csv(index, index=False)
+    return _raw_index(ds)
+
+
+@pytest.mark.parametrize("named", [True, False], ids=["named", "unnamed"])
+def test_a_refused_request_for_no_table_leaves_the_raw_index_as_it_was(
+    tmp_path: Path, named: bool
+) -> None:
+    ds = _enumerable(tmp_path / "ds", sequences=("s1", "s2"), named=named)
+    before = _without_digests(ds)
+
+    with pytest.raises(SourceConversionRefused, match="several sequences"):
+        _ = convert_as_source(ds)
+
+    assert _raw_index(ds) == before
+
+
+def test_a_request_for_no_table_refuses_a_merge_before_any_work(
+    tmp_path: Path,
+) -> None:
+    ds = _scanned(tmp_path / "ds")
+    before = _without_digests(ds)
+
+    with pytest.raises(SourceConversionRefused, match='store: "table"') as refused:
+        _ = convert_as_source(ds, merge_per_sequence=True)
+
+    assert "'g:s1'" in str(refused.value) and "'g:s2'" in str(refused.value)
+    assert _raw_index(ds) == before
+    assert _rows(ds) == []
+    assert _version(ds) < SOURCE_TRACKS_MANIFEST_VERSION
+    assert _counts(ds) == [0, 0]
+
+
+def test_a_merge_over_a_stale_source_row_is_refused_whole(tmp_path: Path) -> None:
+    ds = _scanned(tmp_path / "ds", ("s1", "s2"))
+    assert convert_as_source(ds, scope=Scope(sequences=["s1"])).ok
+    _ = write_read_file(read_raw_file(ds, "s1"), value=9.0)
+    _rescan(ds)
+    before = _rows(ds)
+    version = _version(ds)
+
+    with pytest.raises(SourceConversionRefused, match="'g:s1'") as refused:
+        _ = ds.convert_all_tracks(merge_per_sequence=True)
+
+    assert "'g:s2'" not in str(refused.value)
+    assert _rows(ds) == before
+    assert _version(ds) == version
+    assert _variant_files(ds) == ["params.json"]
+    assert _counts(ds, ("s2",)) == [0]
+
+
+def test_a_merge_over_a_current_source_row_runs(tmp_path: Path) -> None:
+    ds = _scanned(tmp_path / "ds", ("s1", "s2"))
+    assert convert_as_source(ds, scope=Scope(sequences=["s1"])).ok
+
+    assert ds.convert_all_tracks(merge_per_sequence=True).ok
+
+    assert _storages(ds) == {"s1": "source", "s2": ""}

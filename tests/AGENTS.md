@@ -157,6 +157,8 @@ CONTRIBUTING.md gives the conditions of `test_suite_layout.py` and
   parquet reader on anything but the path that `opened()` binds, uses a reader as a
   value, tests a file in a function that uses a path resolver, or tests the `path` of
   a reference in a function that calls one that gives it, where its allow-list does
-  not list the hit by module, function and callee; or a listed hit that is gone.
+  not list the hit by module, function and callee; or a listed hit that is gone; or an
+  op module among the openers that refuse a `source` row whose op does not override
+  `Op.opens_tracks_files`.
 - `test_storage_name_marker.py`: a feature slug or a literal input name that contains
   `~`, the shortened storage-name marker.

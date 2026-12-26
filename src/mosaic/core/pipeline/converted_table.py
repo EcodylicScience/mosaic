@@ -36,7 +36,7 @@ from .source_cells import SourceCompanion, read_table_columns
 from .track_scratch import ScratchUnavailable, scratch_table, scratch_unavailable
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Generator, Mapping, Sequence
+    from collections.abc import Collection, Generator, Iterable, Mapping, Sequence
     from pathlib import Path
 
     import pandas as pd
@@ -57,6 +57,7 @@ __all__ = [
     "SourceReadFailed",
     "SourceRow",
     "SourceTableRefused",
+    "entry_phrase",
     "read_hints",
     "recorded_params",
     "source_refusal",
@@ -274,6 +275,16 @@ def stored_table_remedy(rows: Collection[SourceRow]) -> str:
     return " ".join(_variant_remedy(row, sorted(entries)) for row, entries in ordered)
 
 
+def entry_phrase(entries: Iterable[Entry]) -> str:
+    """``entry 'g:s'`` or ``entries ...``, the first of them by name, sorted."""
+    ordered = sorted(set(entries))
+    named = ", ".join(repr(entry_token(*entry)) for entry in ordered[:_NAMED_ENTRIES])
+    if len(ordered) > _NAMED_ENTRIES:
+        named += f" and {len(ordered) - _NAMED_ENTRIES} more"
+    noun = "entry" if len(ordered) == 1 else "entries"
+    return f"{noun} {named}"
+
+
 def source_refusal(rows: Collection[SourceRow], reader: str) -> str:
     """Why *reader* cannot take the ``source`` *rows*, and the remedy.
 
@@ -281,13 +292,9 @@ def source_refusal(rows: Collection[SourceRow], reader: str) -> str:
         rows: The rows that record a conversion with no stored table.
         reader: What needs the stored tables.
     """
-    ordered = sorted({row.entry for row in rows})
-    named = ", ".join(repr(entry_token(*entry)) for entry in ordered[:_NAMED_ENTRIES])
-    if len(ordered) > _NAMED_ENTRIES:
-        named += f" and {len(ordered) - _NAMED_ENTRIES} more"
-    noun = "entry" if len(ordered) == 1 else "entries"
+    named = entry_phrase(row.entry for row in rows)
     return (
-        f"{reader} needs the stored tracks table of {noun} {named}, and the tracks "
+        f"{reader} needs the stored tracks table of {named}, and the tracks "
         "index records a conversion whose table is not stored. "
         f"{stored_table_remedy(rows)}"
     )

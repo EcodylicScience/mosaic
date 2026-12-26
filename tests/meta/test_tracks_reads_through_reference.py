@@ -48,6 +48,8 @@ from typing import Final
 import pytest
 
 from mosaic.core.pipeline import parquet_reader
+from mosaic.core.pipeline.graph.resolve import op_class_for_kind
+from mosaic.core.pipeline.ops import OPS
 from tests.helpers import (
     REFUSING_OPENERS,
     SOURCE_ROOT,
@@ -335,7 +337,6 @@ ALLOWED: Final[tuple[Group, ...]] = (
             *_in(
                 "core/dataset.py",
                 "Dataset._label_file: exists",
-                "Dataset.convert_all_labels: exists",
                 "Dataset.load_id_labels: exists",
             ),
             *_in(
@@ -821,6 +822,24 @@ def test_no_group_lists_a_site_twice() -> None:
 
 def test_every_hit_is_listed_and_every_entry_is_a_hit() -> None:
     assert compare(sites_in_tree(), ALLOWED) == []
+
+
+def test_every_op_that_refuses_a_source_row_tells_a_plan_that_it_opens_files() -> None:
+    """A plan asks ``Op.opens_tracks_files`` and runs no op to learn it."""
+    _ = op_class_for_kind("convert-tracks")
+    modules = {
+        module
+        for module, _, _ in REFUSING_OPENERS
+        if module.startswith("tracking/ops/")
+    }
+    found = {
+        cls.__module__: "opens_tracks_files" in vars(cls)
+        for cls in OPS.values()
+        if cls.__module__.removeprefix("mosaic.").replace(".", "/") + ".py" in modules
+    }
+
+    assert len(found) == len(modules)
+    assert all(found.values()), found
 
 
 def test_the_columns_of_a_reference_are_named_in_the_tracks_index_alone() -> None:

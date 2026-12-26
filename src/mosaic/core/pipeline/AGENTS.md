@@ -1009,8 +1009,12 @@ are in `graph/AGENTS.md`.
   leave that row for good, so the remainder holds it once a current row records its
   digest (`_held_files`). A conversion that keeps no table converts and writes as a read
   does (`conversion_output.py`, `write_scratch_table`), so its row records what a read
-  gives, and `Dataset._check_source_storage` refuses a file of several sequences before
-  the pool starts and before `declare_source_tracks`. The sites that still open or test
+  gives. A file of several sequences and a merge are refused before the pool starts and
+  before `declare_source_tracks`: by `Dataset._refuse_request_for_no_table` for a run
+  that asks for `source`, before the raw index gets a digest, and by
+  `Dataset._check_source_storage` for the entries that a run would keep no table for.
+  A plan reports both without reading a raw file
+  (`graph/source_refusals.py`). The sites that still open or test
   the file of a tracks table directly, such as the ops that digest its bytes, are listed
   with their reasons in `tests/meta/test_tracks_reads_through_reference.py`, which fails
   on a site it does not list.

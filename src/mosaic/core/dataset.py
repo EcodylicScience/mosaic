@@ -360,6 +360,8 @@ from .pipeline.converted_table import (
 from .pipeline.conversion_output import (
     ConversionOutput,
     SourceConversionRefused,
+    merge_refusal,
+    several_sequences_refusal,
     measured_output,
     stored_output,
 )
@@ -416,8 +418,8 @@ from .pipeline.labels_index import (
     LABELS_INDEX_PATH_COLUMNS,
     LabelSourceState,
     RecordedLabelSource,
+    label_entry_state,
     label_source_is_kept,
-    label_source_state,
     decode_label_cell,
     encode_label_ids,
     recode_label_ids,
@@ -14663,6 +14665,10 @@ class Dataset:
         # composition is composed from the rows with them. Currency is judged and
         # each table's source recorded against that composition, which the
         # projection file holds only after the commit of a queued conversion.
+        # A request for no table that no read could make is refused from the
+        # params and the listings alone, before the raw index gets a digest.
+        if store == "source":
+            self._refuse_request_for_no_table(df, merging, group_from, scope)
         df, compositions = self._fill_raw_digests(
             df, params, raw_rows, checksum_workers=settings.workers
         )
@@ -14873,6 +14879,66 @@ class Dataset:
             )
         return outcome
 
+    def _refuse_request_for_no_table(
+        self,
+        df: pd.DataFrame,
+        merging: set[str],
+        group_from: str,
+        scope: Scope | None,
+    ) -> None:
+        """Refuse converting the rows of *df* with no table where no read could.
+
+        A merge is refused whatever the rows of the index say, and so is a raw
+        file of an enumerable format that lists several sequences. A file that
+        cannot be listed is left to its own conversion.
+
+        Raises:
+            SourceConversionRefused: If either is so.
+        """
+        merged = [
+            (text_cell(fmt), raw_row_cells(row))
+            for (_, row), fmt in zip(df.iterrows(), df["src_format"], strict=True)
+            if text_cell(fmt) in merging
+        ]
+        if merged:
+            raise SourceConversionRefused(
+                merge_refusal(
+                    (fmt for fmt, _ in merged),
+                    (entry for _, entry in merged if entry[1]),
+                )
+            )
+        selected = None if scope is None else scope.selecting()
+        several: dict[Path, list[Entry]] = {}
+        for _, row in df.iterrows():
+            converter_format = text_cell(row["src_format"])
+            group, sequence = raw_row_cells(row)
+            try:
+                converter = get_track_converter(converter_format)
+                if not converter.enumerable:
+                    continue
+                path = self.resolve_path(row["abs_path"])
+                listed = _listed_sequences(converter, path, group, group_from, None)
+            except Exception:
+                # Converting the file reports the failure.
+                continue
+            entries = (
+                [(group, sequence)]
+                if sequence
+                else [
+                    each.entry
+                    for each in listed
+                    if selected is None or selected(each.entry)
+                ]
+            )
+            if len(listed) > 1 and entries:
+                several.setdefault(path, []).extend(entries)
+        if several:
+            raise SourceConversionRefused(
+                several_sequences_refusal(
+                    several, (entry for found in several.values() for entry in found)
+                )
+            )
+
     def _check_source_storage(
         self,
         df: pd.DataFrame,
@@ -14889,7 +14955,9 @@ class Dataset:
         measured, and every one when no table is asked for. With no storage asked
         for, an entry is measured only over a row that keeps no table and is not
         done, so a variant without such a row lists nothing. A table that is
-        converted when it is read is made from a file of one sequence.
+        converted when it is read is made from a file of one sequence, without a
+        merge. A request for no table is refused for both before this
+        (:meth:`_refuse_request_for_no_table`).
 
         Returns:
             Whether an entry would be measured; the rows that cannot be, because
@@ -14898,12 +14966,15 @@ class Dataset:
             measured from rows that name no sequence, which only this names.
 
         Raises:
-            SourceConversionRefused: If a file holds several sequences.
+            SourceConversionRefused: If a file of which an entry would be
+                measured holds several sequences, or an entry that would be
+                measured is merged from several files.
         """
         asked = facts.store == "source"
         measures = False
         unlisted: list[tuple[Hashable, Entry, str, EntryFailure]] = []
-        several: list[Path] = []
+        several: dict[Path, list[Entry]] = {}
+        merged: list[tuple[str, Entry]] = []
         unnamed: set[Entry] = set()
         if facts.store == "table":
             return measures, unlisted, unnamed
@@ -14927,10 +14998,12 @@ class Dataset:
         for label, row in df.iterrows():
             src_format = text_cell(row["src_format"])
             group, sequence = raw_row_cells(row)
-            if src_format in merging and sequence:
-                continue
             variant = self._row_variant(src_format, params, int(row[_CORRECTION_COL]))
             if variant is None or not (asked or variant in remaining):
+                continue
+            if src_format in merging and sequence:
+                if measured(variant, (group, sequence)):
+                    merged.append((src_format, (group, sequence)))
                 continue
             converter = get_track_converter(src_format)
             if not converter.enumerable:
@@ -14964,8 +15037,12 @@ class Dataset:
                     if selected is None or selected(each.entry)
                 ]
             found = [measured(variant, entry) for entry in entries]
-            if len(listed) > 1 and ((asked and entries) or any(found)):
-                several.append(self.resolve_path(path))
+            if len(listed) > 1 and any(found):
+                several.setdefault(self.resolve_path(path), []).extend(
+                    entry
+                    for entry, wanted in zip(entries, found, strict=True)
+                    if wanted
+                )
             elif any(found):
                 measures = True
                 if not sequence:
@@ -14974,14 +15051,18 @@ class Dataset:
                         for entry, wanted in zip(entries, found, strict=True)
                         if wanted
                     )
-        if several:
-            named = ", ".join(str(path) for path in sorted(set(several)))
-            msg = (
-                f"{named}: a raw file of several sequences, and a table that is "
-                "converted when it is read is made from a file of one. Convert "
-                'with store: "table".'
+        if merged:
+            raise SourceConversionRefused(
+                merge_refusal(
+                    (fmt for fmt, _ in merged), (entry for _, entry in merged)
+                )
             )
-            raise SourceConversionRefused(msg)
+        if several:
+            raise SourceConversionRefused(
+                several_sequences_refusal(
+                    several, (entry for found in several.values() for entry in found)
+                )
+            )
         return measures, unlisted, unnamed
 
     def _with_media_of(
@@ -15264,6 +15345,21 @@ class Dataset:
         except pd.errors.EmptyDataError:
             return None
 
+    def track_conversion_rows(self, source_format: str) -> list[pd.Series]:
+        """The raw tracks rows that a conversion of *source_format* reads.
+
+        A promoted correction converts into a variant of its own and is left out.
+        """
+        rows = self._raw_track_rows()
+        if rows is None:
+            return []
+        return [
+            row
+            for _, row in rows.iterrows()
+            if text_cell(row["src_format"]) == source_format
+            and not correction_revision(str(row["abs_path"]))
+        ]
+
     def track_conversion_sources(self, source_format: str) -> TrackConversionSources:
         """Name what converting the raw rows of *source_format* produces.
 
@@ -15273,18 +15369,11 @@ class Dataset:
         of its own and is left out. A dataset with no raw index, or no row of the
         format, names nothing.
         """
-        df = self._raw_track_rows()
-        if df is None:
-            return TrackConversionSources(frozenset(), ())
         entries: set[tuple[str, str]] = set()
         cells: list[str] = []
         groups: list[str] = []
         digests: list[str] = []
-        for _, row in df.iterrows():
-            if text_cell(row["src_format"]) != source_format:
-                continue
-            if correction_revision(str(row["abs_path"])):
-                continue
+        for row in self.track_conversion_rows(source_format):
             group, sequence = raw_row_cells(row)
             if sequence:
                 entries.add((group, sequence))
@@ -15839,11 +15928,9 @@ class Dataset:
         source_md5 = ""
 
         def source_state(group: str, sequence: str) -> LabelSourceState:
-            path = variant_root / f"{make_entry_key(group, sequence)}.npz"
-            recorded = indexed.get((group, sequence))
-            if recorded is None or not path.exists():
-                return "missing"
-            return label_source_state(recorded, source_resolved, source_md5)
+            return label_entry_state(
+                variant_root, indexed, (group, sequence), source_resolved, source_md5
+            )
 
         def is_kept(group: str, sequence: str) -> bool:
             return label_source_is_kept(source_state(group, sequence))
@@ -16111,20 +16198,115 @@ class Dataset:
         reads nothing of the tracks. Asked when an index holds several tracks
         variants, to find the one the entries the labels name resolve to.
         """
-        named: set[Entry] = set()
+        return {
+            entry
+            for _, _, entries in self._label_file_entries(converter, params, rows)
+            for entry in entries
+        }
+
+    def _label_file_entries(
+        self,
+        converter: LabelConverter[LabelConvertParams],
+        params: LabelConvertParams,
+        rows: pd.DataFrame,
+    ) -> Iterator[tuple[Path, str, set[Entry]]]:
+        """Each label file of *rows*, with its checksum and the entries it names."""
         if not isinstance(converter, ClockedLabelConverter):
-            return named
+            return
         for _, raw_row in rows.iterrows():
             src_path = self.resolve_path(raw_row["abs_path"])
+            md5 = str(raw_row.get("md5", "") or "")
             input_path = converter.input_file(
-                src_path,
-                params,
-                str(raw_row.get("md5", "") or ""),
-                self._root_lookup(),
+                src_path, params, md5, self._root_lookup()
             )
-            for entry in converter.convert(input_path, params, raw_row):
-                named.add((entry.group, entry.sequence))
-        return named
+            entries = converter.convert(input_path, params, raw_row)
+            yield src_path, md5, {(entry.group, entry.sequence) for entry in entries}
+
+    def label_named_entries(
+        self,
+        kind: str,
+        source_format: str,
+        params: Mapping[str, object] | None = None,
+    ) -> set[Entry]:
+        """The entries that the label files of a conversion name.
+
+        The rows are those of :meth:`label_rows_to_convert`. Each file of a
+        converter of second-based events is read without a tracks clock, which
+        names its entries and reads nothing of the tracks. Another converter
+        names none. Nothing is written.
+
+        Args:
+            kind: The label kind, such as ``"behavior"``.
+            source_format: The registered label converter's ``src_format``.
+            params: Converter overrides, as :meth:`convert_all_labels` takes
+                them.
+
+        Raises:
+            FileNotFoundError: ``labels_raw/index.csv`` is absent.
+            ValueError: No converter is registered for the pair, the params do
+                not build, or the index lacks its ``src_format`` column.
+        """
+        label_kind = str(kind or "").lower()
+        converter = get_label_converter(source_format, label_kind)
+        conv_params = self._label_converter_params(
+            converter, dict(params or {}), src_format=source_format
+        )
+        rows = self.label_rows_to_convert(label_kind, source_format, params)
+        return self._label_entries(converter, conv_params, rows)
+
+    def label_entries_to_convert(
+        self,
+        kind: str,
+        source_format: str,
+        params: Mapping[str, object] | None,
+        variant: str,
+    ) -> tuple[frozenset[Entry], frozenset[Entry]]:
+        """The entries that the label files name, and those a conversion converts.
+
+        A conversion into *variant* converts an entry that some file naming it
+        does not find kept (:func:`label_entry_state`), and keeps the others
+        without reading their tracks. Reads each file once, as
+        :meth:`label_named_entries` does, and writes nothing. ``overwrite`` is
+        not considered.
+
+        Args:
+            kind: The label kind, such as ``"behavior"``.
+            source_format: The registered label converter's ``src_format``.
+            params: Converter overrides, as :meth:`convert_all_labels` takes
+                them.
+            variant: The labels variant converted into, ``""`` when it is not
+                known, which keeps no entry.
+
+        Raises:
+            FileNotFoundError: As :meth:`label_named_entries`.
+            ValueError: As :meth:`label_named_entries`.
+        """
+        label_kind = str(kind or "").lower()
+        converter = get_label_converter(source_format, label_kind)
+        conv_params = self._label_converter_params(
+            converter, dict(params or {}), src_format=source_format
+        )
+        rows = self.label_rows_to_convert(label_kind, source_format, params)
+        indexed: dict[Entry, RecordedLabelSource] = {}
+        variant_root = self.get_root("labels") / label_kind
+        if variant:
+            indexed = self._indexed_label_sources(label_kind, variant)
+            variant_root = labels_variant_root(variant_root, variant)
+        named: set[Entry] = set()
+        converted: set[Entry] = set()
+        for path, md5, entries in self._label_file_entries(
+            converter, conv_params, rows
+        ):
+            source = path.resolve()
+            named |= entries
+            converted |= {
+                entry
+                for entry in entries
+                if not label_source_is_kept(
+                    label_entry_state(variant_root, indexed, entry, source, md5)
+                )
+            }
+        return frozenset(named), frozenset(converted)
 
     def label_rows_to_convert(
         self,
@@ -16254,13 +16436,7 @@ class Dataset:
             _EntryTracks(
                 self,
                 tracks_run_id,
-                lambda: self._label_entries(
-                    converter,
-                    conv_params,
-                    self.label_rows_to_convert(
-                        label_kind, source_format, dict(params or {})
-                    ),
-                ),
+                lambda: self.label_named_entries(label_kind, source_format, params),
             ).variant
             if isinstance(converter, ClockedLabelConverter)
             else None

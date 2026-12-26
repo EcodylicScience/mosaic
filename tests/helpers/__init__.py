@@ -127,6 +127,7 @@ What lives where:
   writes the mountinfo line of an NFS mount or a CIFS share.
 - ``dataset_writers`` sets up a dataset for each of its index writers: the call that
   writes, the index files it changes and a check of what they hold.
+- ``index_reads`` counts the reads of a dataset's indexes through the verified view.
 - ``index_rows`` replaces the rows of a raw-tracks index with a frame a test built.
 - ``batch_attempts`` writes the attempts of a batch as a commit finds them (a rows
   file and a run-log, ended by the attempt itself, by a launcher or by nothing) and
@@ -426,6 +427,7 @@ from tests.helpers.converters import (
     companion_of,
     conversion_count,
     conversion_processes,
+    listing_count,
     converted_read_dataset,
     scanned_read_dataset,
     install_read_converters,
@@ -1291,6 +1293,7 @@ from tests.helpers.trees import (
 )
 from tests.helpers.source_rows import (
     REFUSING_OPENERS,
+    accept_store,
     as_source_rows,
     convert_as_source,
     convert_every_call_as_source,
@@ -1414,6 +1417,7 @@ from tests.helpers.dataset_writers import (
     Writer,
     concurrent_row,
 )
+from tests.helpers.index_reads import count_index_reads_by_path
 from tests.helpers.index_rows import write_tracks_raw_rows
 from tests.helpers.overlapping_runs import (
     GatedSeam,
@@ -1536,6 +1540,7 @@ __all__ = [
     "companion_of",
     "conversion_count",
     "conversion_processes",
+    "listing_count",
     "converted_read_dataset",
     "scanned_read_dataset",
     "install_read_converters",
@@ -1971,6 +1976,7 @@ __all__ = [
     "assert_lost_the_entry_without_individual_rows",
     "assert_lost_the_entry_without_pair_rows",
     "corrupt_output",
+    "count_index_reads_by_path",
     "individual_rows_beside_empty",
     "neighbor_pairs",
     "ordered_pairs",
@@ -2526,6 +2532,7 @@ __all__ = [
     "convert_every_call_with",
     "count_media_reads",
     "REFUSING_OPENERS",
+    "accept_store",
     "mark_as_source",
     "option_values",
     "printed_commands",
