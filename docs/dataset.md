@@ -1441,6 +1441,9 @@ it again at its next run, into its own roots.
 by itself. When a tracks variant of the linked dataset moves to a new id, the features
 that this dataset computed over it keep the old one. Compute them again.
 
+To apply a classifier that a linked dataset fitted to this dataset's recordings, see
+[score another dataset's recordings](guides/analysis/classifier-score-and-evaluate.md#score-another-datasets-recordings).
+
 To train one model from several datasets, see
 [train one model from several datasets](guides/tracking/train-a-pose-model.md#5-train-one-model-from-several-datasets).
 

@@ -98,7 +98,7 @@ xgb_result = ds.run_feature(XgboostFeature(
   platform scoring.
 - [Score and evaluate a classifier](classifier-score-and-evaluate.md): XGBoost
   parameters, test-group scores, label remaps and masks, one behavior of a multi-label
-  file, predictions made outside mosaic, and reading the predictions.
+  file, outside predictions, another dataset, and reading them.
 - [Classify mouse behavior with HiDRA](hidra.md): pretrained heads, without labels of
   your own.
 - [Train a FERAL video classifier](classifier-feral.md): `feral`, from video, in an

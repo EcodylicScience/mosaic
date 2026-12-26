@@ -290,6 +290,69 @@ they take a classifier.
   per-class F1 stays. For CalMS21, write the pair as `id1` 0 and `id2` 1: each frame is
   then scored once, on the resident's row.
 
+## Score another dataset's recordings
+
+The classifier of [the XGBoost recipe](train-a-classifier.md#the-xgboost-recipe) also
+scores the recordings of a second dataset, without a new fit. The second dataset
+[links](../../dataset.md#link-a-dataset) the first, which did the fitting, and names
+the fitted runs in its recipe. It needs no labels. Link the features alone, and the
+recipe then covers the second dataset's recordings only:
+
+```bash
+mosaic links add -m dataset.yaml --id source --path ../source --provides features
+```
+
+The recipe repeats the steps that compute the classifier's input, with the same
+params, and gives every step that fitted something a `model` in place of its fit: here
+the scaler and the classifier. The two template steps only fed those fits, so they are
+left out. Save it as `supervised-elsewhere.json`:
+
+```json
+{
+  "schema_version": 1,
+  "name": "supervised-elsewhere",
+  "steps": [
+    {"id": "tracks", "type": "op", "kind": "convert-tracks",
+     "params": {"source_format": "calms21_npy"}},
+    {"id": "egocentric", "type": "feature", "feature": "pair-egocentric",
+     "inputs": ["tracks"], "tracks": {"step": "tracks"}},
+    {"id": "scaler", "type": "feature", "feature": "global-scaler",
+     "inputs": [{"step": "egocentric"}],
+     "params": {"model": {"feature": "global-scaler__from__pair-egocentric__from__tracks",
+                          "run_id": "<scaler run id>"}}},
+    {"id": "classifier", "type": "feature", "feature": "xgboost",
+     "inputs": [{"step": "scaler"}],
+     "params": {"model": {"feature": "xgboost__from__global-scaler__from__pair-egocentric__from__tracks",
+                          "run_id": "<classifier run id>"},
+                "default_class": 3}}
+  ]
+}
+```
+
+The two run ids are those of the first dataset's `scaler` and `classifier` steps.
+`mosaic pipeline run` prints them, and
+`mosaic pipeline plan -m ../source/dataset.yaml --recipe @supervised.json --json`
+gives each step's `storage_name` and `run_id`. Then, in the second dataset:
+
+```bash
+mosaic scan -m dataset.yaml
+mosaic pipeline run -m dataset.yaml --recipe @supervised-elsewhere.json
+```
+
+Nothing is fitted and nothing is written to the first dataset, which has to stay
+reachable for every later run.
+
+- **Name every fit.** A scaler, a PCA (`pair-posedistance-pca`) or another fitted step
+  that the classifier's input passes through, and that the recipe gives no `model`,
+  fits again on the second dataset's recordings. The run succeeds, and the
+  classifier's predictions are wrong.
+- **A link that serves every kind** also shows the first dataset's recordings, and a
+  run without a scope scores them too. Name your own entries with `--entry`, for
+  example through a [saved selection](../../dataset.md#save-a-selection).
+- **A missing column** stops the run, not the plan. The error says only that every
+  entry failed, and the run log of the attempt names the columns
+  (`Missing required columns: [...]`).
+
 ## Read the predictions
 
 The classifier writes its predictions into `features/xgboost__.../<run_id>/`, carrying

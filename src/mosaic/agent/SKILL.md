@@ -300,6 +300,16 @@ than that without asking the user.
   converted labels without converting them again. Converting an entry's labels on the
   copy writes the copy's own variant, which wins over the source's for that entry.
   (https://ecodylicscience.github.io/mosaic/dataset/#link-a-dataset)
+- To score this dataset's recordings with a classifier that another dataset fitted,
+  link that one with `--provides features` and run a recipe that repeats the steps
+  computing the classifier's input, with the same params. Give every step that fitted
+  something there (scaler, PCA and classifier alike) `"model": {"feature": ...,
+  "run_id": ...}` with that dataset's storage name and run id, from
+  `mosaic pipeline plan --json` on it, and leave out the template steps that only fed
+  those fits. A fit left unnamed is fitted again on these recordings, without an
+  error, and the predictions are then wrong. Under a link of every kind, name your own
+  entries with `--entry`. A missing column is named in the run log alone.
+  (https://ecodylicscience.github.io/mosaic/guides/analysis/classifier-score-and-evaluate/#score-another-datasets-recordings)
 - A scan replaces the rows its sources claim and keeps every other row. A files source
   (`mosaic sources add --file ...`) claims only the paths it lists, and indexes each
   that exists, whatever its suffix. A source whose path is missing keeps its rows
