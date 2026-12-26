@@ -9,6 +9,8 @@ sources are validated in opposite directions.
 from __future__ import annotations
 
 import json
+import multiprocessing
+from multiprocessing.synchronize import Barrier
 from pathlib import Path
 from typing import get_args
 
@@ -27,6 +29,7 @@ from mosaic.core.manifest import (
     NOTES_MAX_CHARS,
     SEQUENCE_PATH_MANIFEST_VERSION,
     SEVERAL_FOLDER_GROUP_MANIFEST_VERSION,
+    SOURCE_TRACKS_MANIFEST_VERSION,
     TAGS_MAX_COUNT,
     UNDIVIDED_MANIFEST_VERSION,
     DatasetLink,
@@ -1302,9 +1305,10 @@ class TestLinks:
 
         assert manifest_payload(manifest)["manifest_version"] == 6
 
-    def test_version_9_is_refused(self) -> None:
-        with pytest.raises(ManifestVersionError, match="declares version 9"):
-            _ = migrate_to_current({"manifest_version": 9})
+    def test_the_version_above_the_newest_is_refused(self) -> None:
+        above = MANIFEST_VERSION + 1
+        with pytest.raises(ManifestVersionError, match=f"declares version {above}"):
+            _ = migrate_to_current({"manifest_version": above})
 
     def test_two_links_may_not_share_an_id(self) -> None:
         with pytest.raises(ValidationError, match="share the id 'src'"):
@@ -1339,3 +1343,155 @@ class TestLinks:
     def test_converted_labels_are_the_last_linked_kind(self) -> None:
         """A kind added later is appended, so the stored order of the others holds."""
         assert LINKED_KINDS[-1] == "labels"
+
+
+def _declare_after(manifest_path: Path, start: Barrier) -> None:
+    """Open the dataset, wait for the other process, and declare source tracks."""
+    dataset = open_dataset(manifest_path)
+    _ = start.wait(timeout=60)
+    dataset.declare_source_tracks()
+
+
+def _version_on_disk(path: Path) -> int:
+    return read_manifest(path).manifest_version
+
+
+def _rewrite_at(path: Path, version: int) -> None:
+    """Write the manifest at *path* back at *version*, as a lost raise leaves it."""
+    manifest = read_manifest(path)
+    manifest.manifest_version = version
+    write_manifest(path, manifest)
+
+
+class TestSourceTracks:
+    """The version of a dataset where a conversion leaves a table unstored."""
+
+    def test_it_is_the_newest_version(self) -> None:
+        assert SOURCE_TRACKS_MANIFEST_VERSION == MANIFEST_VERSION == 9
+
+    def test_declaring_raises_the_version_on_disk(self, tmp_path: Path) -> None:
+        dataset = make_dataset(tmp_path / "d")
+
+        dataset.declare_source_tracks()
+
+        text = dataset.manifest_path.read_text()
+        assert yaml.safe_load(text)["manifest_version"] == 9
+        assert "(v9)" in text
+        assert dataset.manifest.manifest_version == 9
+
+    def test_a_dataset_without_source_rows_keeps_its_bytes(
+        self, tmp_path: Path
+    ) -> None:
+        path = make_dataset(tmp_path / "d").manifest_path
+        before = path.read_bytes()
+
+        open_dataset(path).save()
+
+        assert path.read_bytes() == before
+
+    def test_a_second_declaration_writes_nothing(self, tmp_path: Path) -> None:
+        dataset = make_dataset(tmp_path / "d")
+        dataset.declare_source_tracks()
+        path = dataset.manifest_path
+        before = (path.read_bytes(), path.stat().st_mtime_ns)
+
+        open_dataset(path).declare_source_tracks()
+
+        assert (path.read_bytes(), path.stat().st_mtime_ns) == before
+
+    def test_a_lost_version_is_raised_again(self, tmp_path: Path) -> None:
+        dataset = make_dataset(tmp_path / "d")
+        dataset.declare_source_tracks()
+        _rewrite_at(dataset.manifest_path, UNDIVIDED_MANIFEST_VERSION)
+
+        dataset.declare_source_tracks()
+
+        assert _version_on_disk(dataset.manifest_path) == 9
+
+    def test_two_processes_that_declare_at_once_leave_one_manifest(
+        self, tmp_path: Path
+    ) -> None:
+        dataset = make_dataset(tmp_path / "d")
+        context = multiprocessing.get_context("spawn")
+        start = context.Barrier(2)
+        processes = [
+            context.Process(target=_declare_after, args=(dataset.manifest_path, start))
+            for _ in range(2)
+        ]
+
+        for process in processes:
+            process.start()
+        for process in processes:
+            process.join(timeout=120)
+
+        assert [process.exitcode for process in processes] == [0, 0]
+        assert _version_on_disk(dataset.manifest_path) == 9
+        assert open_dataset(dataset.manifest_path).name == dataset.name
+
+    def test_notes_saved_from_an_older_object_keep_the_raised_version(
+        self, tmp_path: Path
+    ) -> None:
+        path = make_dataset(tmp_path / "d").manifest_path
+        older = open_dataset(path)
+        open_dataset(path).declare_source_tracks()
+
+        older.set_notes("seen before the raise")
+
+        assert _version_on_disk(path) == 9
+        assert read_manifest(path).notes == "seen before the raise"
+
+    def test_a_link_added_and_removed_from_an_older_object_keeps_the_version(
+        self, tmp_path: Path
+    ) -> None:
+        _ = make_dataset(tmp_path / "library")
+        path = make_dataset(tmp_path / "project").manifest_path
+        older = open_dataset(path)
+        open_dataset(path).declare_source_tracks()
+
+        _ = older.add_link(DatasetLink(id="group", path="../library"))
+        assert _version_on_disk(path) == 9
+
+        assert older.remove_link("group") is True
+        assert _version_on_disk(path) == 9
+
+    def test_below_the_new_version_an_older_object_writes_what_it_holds(
+        self, tmp_path: Path
+    ) -> None:
+        path = make_dataset(tmp_path / "d").manifest_path
+        older = open_dataset(path)
+        _rewrite_at(path, DIVISION_MANIFEST_VERSION)
+
+        older.save()
+
+        assert _version_on_disk(path) == UNDIVIDED_MANIFEST_VERSION
+
+    def test_saving_over_a_newer_manifest_is_refused(self, tmp_path: Path) -> None:
+        path = make_dataset(tmp_path / "d").manifest_path
+        older = open_dataset(path)
+        above = f"manifest_version: {MANIFEST_VERSION + 1}\nname: future\n"
+        _ = path.write_text(above, encoding="utf-8")
+
+        with pytest.raises(ManifestVersionError):
+            older.save()
+        with pytest.raises(ManifestVersionError):
+            older.declare_source_tracks()
+
+        assert path.read_text(encoding="utf-8") == above
+
+    @pytest.mark.parametrize(
+        "content", [None, "name: [unclosed\n", "- a list\n"], ids=repr
+    )
+    def test_saving_over_an_absent_or_unparsable_manifest_writes_it(
+        self, tmp_path: Path, content: str | None
+    ) -> None:
+        # Absolute roots, so that saving creates nothing under an absent manifest.
+        dataset = make_dataset(tmp_path / "d", roots=["tracks"])
+        path = dataset.manifest_path
+        if content is None:
+            path.unlink()
+        else:
+            _ = path.write_text(content, encoding="utf-8")
+
+        dataset.save()
+
+        assert _version_on_disk(path) == UNDIVIDED_MANIFEST_VERSION

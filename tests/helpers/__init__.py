@@ -427,6 +427,7 @@ from tests.helpers.converters import (
     conversion_count,
     conversion_processes,
     converted_read_dataset,
+    scanned_read_dataset,
     install_read_converters,
     read_raw_file,
     read_x,
@@ -985,7 +986,13 @@ from tests.helpers.rows_files import (
     rowed_entries,
     terminal_of,
 )
-from tests.helpers.staged_tracks import STAGED_VARIANT, staged_track_table
+from tests.helpers.staged_tracks import (
+    STAGED_VARIANT,
+    as_measured,
+    measured_track_table,
+    staged_path,
+    staged_track_table,
+)
 from tests.helpers.stored_tables import answer_from_copies, move_tables, stored_specs
 from tests.helpers.runlog import (
     all_logged_events,
@@ -1285,9 +1292,13 @@ from tests.helpers.trees import (
 from tests.helpers.source_rows import (
     REFUSING_OPENERS,
     as_source_rows,
+    convert_as_source,
+    convert_every_call_as_source,
+    count_media_reads,
     mark_as_source,
     option_values,
     printed_commands,
+    run_drop_commands,
     refuse_raw_files,
 )
 from tests.helpers.tracks import (
@@ -1525,6 +1536,7 @@ __all__ = [
     "conversion_count",
     "conversion_processes",
     "converted_read_dataset",
+    "scanned_read_dataset",
     "install_read_converters",
     "read_raw_file",
     "read_x",
@@ -2267,6 +2279,9 @@ __all__ = [
     "read_mounts_as_local",
     "rowed_entries",
     "STAGED_VARIANT",
+    "as_measured",
+    "measured_track_table",
+    "staged_path",
     "staged_track_table",
     "answer_from_copies",
     "move_tables",
@@ -2505,10 +2520,14 @@ __all__ = [
     "converted_sleap_dataset",
     "converted_sleap_entries",
     "as_source_rows",
+    "convert_as_source",
+    "convert_every_call_as_source",
+    "count_media_reads",
     "REFUSING_OPENERS",
     "mark_as_source",
     "option_values",
     "printed_commands",
+    "run_drop_commands",
     "refuse_raw_files",
     "needs_refusal",
     "refused_directory",

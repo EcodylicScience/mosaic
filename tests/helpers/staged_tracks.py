@@ -1,7 +1,12 @@
-"""A table staged beside its final name, with the draft of the row that publishes it."""
+"""A table staged beside its final name, with the draft of the row that publishes it.
+
+:func:`measured_track_table` gives the same entry as a measured table without a file.
+"""
 
 from __future__ import annotations
 
+from dataclasses import replace
+from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 import pandas as pd
@@ -13,12 +18,18 @@ from mosaic.core.pipeline.staged_tables import (
     stage_table,
     staged_file_digest,
 )
-from mosaic.core.pipeline.tracks_index import TracksRowDraft
+from mosaic.core.pipeline.tracks_index import TracksRowDraft, measure_table
 
 if TYPE_CHECKING:
     from mosaic.core.dataset import Dataset
 
-__all__ = ["STAGED_VARIANT", "staged_track_table"]
+__all__ = [
+    "STAGED_VARIANT",
+    "as_measured",
+    "measured_track_table",
+    "staged_path",
+    "staged_track_table",
+]
 
 STAGED_VARIANT: Final = "convert-trex_npz.0.2-aaaaaaaaaa"
 """The tracks variant that :func:`staged_track_table` stages into."""
@@ -70,3 +81,40 @@ def staged_track_table(
             camera="",
         ),
     )
+
+
+def staged_path(table: StagedTrackTable) -> Path:
+    """The staged file of *table*, which must have one."""
+    assert table.staged is not None
+    return table.staged
+
+
+def measured_track_table(
+    ds: Dataset,
+    sequence: str,
+    value: int,
+    group: str = "",
+    *,
+    attempt: str | None = None,
+) -> StagedTrackTable:
+    """The table of :func:`staged_track_table`, measured and not kept.
+
+    Takes the same arguments.
+
+    Returns:
+        A row without a file: the draft carries its measurements, and nothing is
+        staged.
+    """
+    return as_measured(staged_track_table(ds, sequence, value, group, attempt=attempt))
+
+
+def as_measured(table: StagedTrackTable) -> StagedTrackTable:
+    """Measure the staged file of *table* and remove it.
+
+    Returns:
+        The same row, carrying the measurements of a table that is not kept.
+    """
+    scratch = staged_path(table)
+    measured = measure_table(scratch, companions=(), converter_params={})
+    scratch.unlink()
+    return StagedTrackTable(staged=None, row=replace(table.row, measured=measured))

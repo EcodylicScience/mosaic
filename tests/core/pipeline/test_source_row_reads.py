@@ -352,9 +352,9 @@ def test_a_moved_raw_file_is_measured_again_by_the_printed_command(
     assert "--overwrite" in command
     _ = invoke_ok([*command[1:], "--manifest", str(ds.manifest_path)])
 
-    (table,) = _rows_tables(ds)
-    assert isinstance(table, StoredTable)
-    assert table.exists()
+    # The row keeps its storage, so the command measures it where it lies now.
+    with _prepared(ds).opened() as path:
+        assert len(pd.read_parquet(path)) == 12
 
 
 def _without_converter_name(ds: Dataset) -> None:

@@ -183,8 +183,10 @@ from .manifest import (
     RawScanSource,
     ScanSource,
     ScanSources,
+    SOURCE_TRACKS_MANIFEST_VERSION,
     SourceKind,
     SplitRole,
+    declared_manifest_version,
     default_roots,
     empty_root_template,
     legacy_tracking_roots,
@@ -243,9 +245,6 @@ from .pipeline.process_pool import caller_guarded_process_pool
 from .pipeline.staged_tables import (
     StagedTrackTable,
     TableCommitter,
-    stage_table,
-    staged_file_digest,
-    staged_table_digest,
     sweep_staged,
 )
 from .pipeline.models import MODEL_INDEX_PATH_COLUMNS
@@ -294,7 +293,11 @@ from .pipeline.index_commit import (
 )
 from .pipeline.index_csv import index_records
 from .pipeline.dataset_lock import shared_dataset_lock
-from .pipeline.index_lock import index_lock, refuse_caching_mount
+from .pipeline.index_lock import (
+    IndexLockUnsupported,
+    index_lock,
+    refuse_caching_mount,
+)
 from .pipeline.label_series import revision_of, series_spec
 from .pipeline.label_series_index import (
     carried_series_digests,
@@ -345,11 +348,22 @@ from .pipeline.converted_table import (
     ConversionPlan,
     ConvertedOnRead,
     RecordRefused,
+    drop_rows_lines,
     recorded_params,
     source_refusal,
     stored_table_remedy,
 )
-from .pipeline.source_cells import read_converter_params, read_source_companions
+from .pipeline.conversion_output import (
+    ConversionOutput,
+    SourceConversionRefused,
+    measured_output,
+    stored_output,
+)
+from .pipeline.source_cells import (
+    TrackStorage,
+    read_converter_params,
+    read_source_companions,
+)
 from .pipeline.stored_table import StoredTable
 from .pipeline.table_reference import TableReference
 from .pipeline.tracks_index import (
@@ -389,6 +403,9 @@ from .pipeline.tracks_index import (
     UnknownCameraWarning,
     unknown_camera_message,
     unpinned_read,
+    conversion_is_done,
+    storage_to_write,
+    changed_source_rows,
 )
 from .pipeline.labels_index import (
     LABELS_INDEX_PATH_COLUMNS,
@@ -2687,6 +2704,16 @@ class ConversionFacts:
             (:func:`~mosaic.core.pipeline.tracks_index.media_drift`). A table
             that a measured rate timed and whose row records no media is one. The
             entry is not current under those variants.
+        changed: For each entry of *recorded*, the variants whose row keeps no
+            table and whose raw file changed since it was measured
+            (:func:`~mosaic.core.pipeline.tracks_index.changed_source_rows`).
+            The entry is not current under those variants.
+        store: The storage that the run asks for its tables, ``None`` to keep
+            what the row of each entry says.
+        listed_extents: As *extents*, for the entries that only a listed file
+            names and that are measured. It bounds a conversion that keeps no
+            table and no other (:meth:`for_storage`).
+        listed_media: As *media*, for the entries of *listed_extents*.
     """
 
     variants: frozenset[str]
@@ -2696,6 +2723,29 @@ class ConversionFacts:
     extents: Mapping[tuple[str, str], _MediaExtent]
     media: Mapping[tuple[str, str], str]
     drifted: Mapping[tuple[str, str], frozenset[str]]
+    changed: Mapping[tuple[str, str], frozenset[str]]
+    store: TrackStorage | None = None
+    listed_extents: Mapping[tuple[str, str], _MediaExtent] = dataclasses.field(
+        default_factory=dict
+    )
+    listed_media: Mapping[tuple[str, str], str] = dataclasses.field(
+        default_factory=dict
+    )
+
+    def for_storage(self, storage: TrackStorage) -> ConversionFacts:
+        """The facts that a conversion which writes *storage* is judged against.
+
+        A table that is not kept is checked against the media that a read of its
+        row finds. A stored table is checked against what the run read for the
+        entries that the raw index names.
+        """
+        if storage != "source":
+            return self
+        return dataclasses.replace(
+            self,
+            extents={**self.extents, **self.listed_extents},
+            media={**self.media, **self.listed_media},
+        )
 
     def located_table(
         self, variant: str, group: str, sequence: str
@@ -2718,6 +2768,8 @@ class ConversionFacts:
             return False
         if variant in self.drifted.get((group, sequence), frozenset()):
             return False
+        if variant in self.changed.get((group, sequence), frozenset()):
+            return False
         current = self.current.get((group, sequence), "")
         if not current:
             return True
@@ -2725,8 +2777,8 @@ class ConversionFacts:
 
     def restricted_to(self, entries: Collection[tuple[str, str]]) -> ConversionFacts:
         """The facts of *entries* alone, which is what one call needs."""
-        return ConversionFacts(
-            variants=self.variants,
+        return dataclasses.replace(
+            self,
             recorded={
                 entry: self.recorded[entry]
                 for entry in entries
@@ -2747,6 +2799,19 @@ class ConversionFacts:
             drifted={
                 entry: self.drifted[entry] for entry in entries if entry in self.drifted
             },
+            changed={
+                entry: self.changed[entry] for entry in entries if entry in self.changed
+            },
+            listed_extents={
+                entry: self.listed_extents[entry]
+                for entry in entries
+                if entry in self.listed_extents
+            },
+            listed_media={
+                entry: self.listed_media[entry]
+                for entry in entries
+                if entry in self.listed_media
+            },
         )
 
 
@@ -2762,11 +2827,14 @@ class TrackConversionSources:
             into entries of its own that only reading the file can list.
         file_groups: Each of *files*, mapped to the group its raw row names,
             ``""`` when blank.
+        file_digests: Each of *files*, mapped to the digest its raw row records,
+            ``""`` when blank.
     """
 
     entries: frozenset[tuple[str, str]]
     files: tuple[Path, ...]
     file_groups: Mapping[Path, str] = field(default_factory=dict)
+    file_digests: Mapping[Path, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -2858,6 +2926,15 @@ def _file_failure(
         return EntryFailure.capture(str(source), error)
     error.add_note(f"raw file: {source}")
     return EntryFailure.capture(make_entry_key(*entry), error)
+
+
+def _unnamed_files(raw_rows: pd.DataFrame) -> set[str]:
+    """The stored paths of the rows of *raw_rows* that name no sequence."""
+    return {
+        str(row.get("abs_path"))
+        for _, row in raw_rows.iterrows()
+        if not raw_row_cells(row)[1]
+    }
 
 
 class _ListedSequence(NamedTuple):
@@ -3298,25 +3375,34 @@ def _continuous_groups_with(
 def _prepare_divided_manifest(manifest: DatasetManifest, names: Sequence[str]) -> None:
     """Raise *manifest* to version 4 once it accepts *names* as continuous groups.
 
-    In place. An index of division rows is written only under a version-4
-    manifest, which older code refuses to open, because it would read each
-    division row as its whole store.
+    In place, and a higher version is kept. An index of division rows is written
+    only under a manifest of version 4 or above, which code older than divisions
+    refuses to open, because it would read each division row as its whole store.
 
     Raises:
         ValueError: If the manifest refuses the groups.
     """
     _ = _continuous_groups_with(manifest, names)
-    manifest.manifest_version = DIVISION_MANIFEST_VERSION
+    _raise_to_division_version(manifest)
 
 
 def _declare_divided_groups(manifest: DatasetManifest, names: Sequence[str]) -> None:
-    """Add *names* to *manifest*'s continuous groups, at version 4. In place.
+    """Add *names* to *manifest*'s continuous groups, at version 4 or above.
+
+    In place.
 
     Raises:
         ValueError: If the manifest refuses the groups.
     """
     manifest.continuous_groups = _continuous_groups_with(manifest, names)
-    manifest.manifest_version = DIVISION_MANIFEST_VERSION
+    _raise_to_division_version(manifest)
+
+
+def _raise_to_division_version(manifest: DatasetManifest) -> None:
+    """Raise *manifest* to version 4, keeping a higher one. In place."""
+    manifest.manifest_version = max(
+        manifest.manifest_version, DIVISION_MANIFEST_VERSION
+    )
 
 
 def _withdraw_continuous_groups(
@@ -4221,6 +4307,41 @@ class Dataset:
                 self.manifest = current
                 self._ensure_roots()
                 write_manifest(self.manifest_path, current)
+
+    def declare_source_tracks(self) -> None:
+        """Raise the manifest to the version of tracks without a stored table.
+
+        That is ``SOURCE_TRACKS_MANIFEST_VERSION``, which older code refuses to
+        open. It is called before a conversion leaves a table unstored, and
+        again by a conversion that finds such rows, because a :meth:`save` in
+        another process can lose a raise. A file that declares the version
+        already is not written, so several processes may call this, on a caching
+        mount too.
+
+        Raises:
+            IndexLockUnsupported: The version has to be raised, and the manifest
+                is on a mount that refuses the write, such as a CIFS mount whose
+                client caches.
+            ManifestVersionError: If the manifest is newer than this mosaic.
+        """
+        declared = declared_manifest_version(self.manifest_path)
+        if declared is not None and declared >= SOURCE_TRACKS_MANIFEST_VERSION:
+            return
+
+        def raise_version(manifest: DatasetManifest) -> None:
+            manifest.manifest_version = max(
+                manifest.manifest_version, SOURCE_TRACKS_MANIFEST_VERSION
+            )
+
+        try:
+            self.mutate_manifest(raise_version)
+        except IndexLockUnsupported as exc:
+            msg = (
+                f"{exc} The manifest has to be at version "
+                f"{SOURCE_TRACKS_MANIFEST_VERSION} before a table is left "
+                "unstored. Convert once from another mount, which raises it."
+            )
+            raise IndexLockUnsupported(msg) from exc
 
     # ---- Linked datasets ----
 
@@ -5856,7 +5977,22 @@ class Dataset:
         Unknown top-level keys read from disk are written back unchanged. That is
         what lets a field this version stopped modeling survive a load-and-save
         round trip rather than being annihilated by it.
+
+        A file at ``SOURCE_TRACKS_MANIFEST_VERSION`` or above keeps its version,
+        also when this object was opened before it was raised. The version is
+        read without the manifest lock, which refuses every write on a caching
+        mount, so a raise made between the read and the write is lost. The next
+        :meth:`declare_source_tracks` raises it again.
+
+        Raises:
+            ManifestVersionError: If the file is newer than this mosaic writes.
+            OSError: If the file is there and cannot be read.
         """
+        declared = declared_manifest_version(self.manifest_path)
+        if declared is not None and declared >= SOURCE_TRACKS_MANIFEST_VERSION:
+            self.manifest.manifest_version = max(
+                self.manifest.manifest_version, declared
+            )
         self._ensure_roots()
         write_manifest(self.manifest_path, self.manifest)
 
@@ -6265,41 +6401,6 @@ class Dataset:
 
         return results
 
-    def _entry_stamps(
-        self, formats: Collection[str] | None = None
-    ) -> dict[tuple[str, str], str]:
-        """``(group, sequence) -> latest started_at`` across that entry's rows.
-
-        Given *formats*, a row counts when a conversion from one of those
-        ``src_format`` values wrote its table, or when it names no producer, as
-        the unlabelled tables of an index written before variants do. Unset, every
-        row counts.
-
-        ``started_at`` is stamped fresh by ``RunIndexRowBase`` on every append, so
-        comparing it across a conversion says which entries that conversion
-        actually rewrote -- which set membership alone cannot, since a superseded
-        row stays in the index rather than disappearing from it.
-
-        Aggregated per entry rather than per row, now that an entry can carry
-        several variants. The dict comprehension this replaces also produced one
-        stamp per entry -- last row wins -- and happened to pick the right one,
-        because ``IndexCSV`` removes a rewritten row and re-appends it at the
-        end, so a touched entry's newest stamp was always last. That is a real
-        property of the writer and an unstated dependency here: nothing declares
-        it, nothing tests it, and it is invisible at this call site. Asking for
-        the latest stamp says what is meant instead of relying on where the row
-        sits.
-        """
-        stamps: dict[tuple[str, str], str] = {}
-        for _, row in read_tracks_index(self).iterrows():
-            if formats is not None and not _from_formats(str(row["producer"]), formats):
-                continue
-            entry = (str(row["group"]), str(row["sequence"]))
-            stamp = str(row["started_at"])
-            if stamp > stamps.get(entry, ""):
-                stamps[entry] = stamp
-        return stamps
-
     @staticmethod
     def _read_index_frame_or_none(path: Path) -> pd.DataFrame | None:
         """An index CSV as a frame, or ``None`` when it holds no header at all.
@@ -6333,6 +6434,83 @@ class Dataset:
         if facts is not None and run_id in facts.variants:
             return facts.located_table(run_id, *entry)
         return located_row_table(self, run_id, entry)
+
+    def _conversion_storage(
+        self,
+        variant: str,
+        entry: Entry,
+        *,
+        overwrite: bool,
+        store: TrackStorage | None,
+        facts: ConversionFacts | None,
+    ) -> tuple[TableReference | None, TrackStorage]:
+        """Whether a conversion of *entry* has anything to do, and where its table goes.
+
+        Returns:
+            The table that is kept, ``None`` for an entry that is converted, and
+            the storage that a conversion of the entry writes.
+        """
+        located = (
+            None
+            if overwrite and store is not None
+            else self._located_table(variant, entry, facts)
+        )
+        storage = storage_to_write(located, store)
+        if (
+            not overwrite
+            and located is not None
+            and conversion_is_done(
+                located,
+                store,
+                current=self._conversion_is_current(variant, *entry, facts),
+            )
+        ):
+            return located, storage
+        return None, storage
+
+    def _converted_output(
+        self,
+        storage: TrackStorage,
+        converter: TrackConverter[TrackConvertParams],
+        params: TrackConvertParams,
+        hints: EntryHints,
+        *,
+        raw_row: pd.Series,
+        src_path: Path,
+        entry: Entry,
+        source: str,
+        bounds: Callable[[], ConversionBounds],
+        out_path: Path,
+        execution_id: str | None,
+    ) -> ConversionOutput:
+        """Convert the raw file of one entry into the table that *storage* keeps."""
+        source_md5 = text_cell(raw_row.get("md5", ""))
+
+        def convert(of_hints: EntryHints) -> pd.DataFrame:
+            input_path = converter.input_file(
+                src_path, params, source_md5, self._root_lookup()
+            )
+            return convert_entry_table(
+                converter,
+                input_path,
+                params,
+                of_hints,
+                entry=entry,
+                source=source,
+                bounds=bounds,
+            )
+
+        if storage == "source":
+            return measured_output(
+                convert,
+                hints,
+                source=src_path,
+                converter=converter,
+                params=params,
+                raw_row={str(name): cell for name, cell in raw_row.items()},
+                entry=entry,
+            )
+        return stored_output(convert(hints), out_path, execution_id)
 
     @staticmethod
     def _consumed_composition(
@@ -6384,6 +6562,11 @@ class Dataset:
         from ``tracks_raw/index.csv`` through the verified view, so a
         ``sequences.csv`` that is stale or absent changes no answer.
 
+        **A row that keeps no table is not current when its raw file changed**,
+        as the raw index records it
+        (:func:`~mosaic.core.pipeline.tracks_index.changed_source_rows`), which
+        a row without a composition shows no other way.
+
         **A table whose entry's media moved is not current**: a re-probe changes the
         rate that timed it and the bounds that it was checked against, so the
         entry is made again, and its row then records the media. So is a table
@@ -6406,6 +6589,11 @@ class Dataset:
             return False
         if media_drift(self, rows):
             return False
+        latest = index_records(rows)[-1:]
+        if latest[0]["storage"] and changed_source_rows(
+            self, latest, self._raw_track_rows()
+        ):
+            return False
         current = consumed_composition_for(self, group, sequence, ("tracks_raw",))
         if not current:
             return True
@@ -6413,7 +6601,13 @@ class Dataset:
         return not recorded or recorded == current
 
     def _warn_superseded_entries(
-        self, covered: set[tuple[str, str]], formats: Collection[str]
+        self,
+        covered: set[tuple[str, str]],
+        formats: Collection[str],
+        raw_rows: pd.DataFrame,
+        *,
+        unread: Collection[str],
+        left_out: Collection[str],
     ) -> None:
         """Say when the index holds entries no current raw source claims.
 
@@ -6422,14 +6616,22 @@ class Dataset:
         runs over each sequence twice. That is the visible consequence of
         ``calms21_npy`` 0.2, which stopped spelling its ids as slash paths.
 
+        A raw row that names its sequence claims that entry, whether or not its
+        file converted. The entries of a file that names none are known only from
+        its listing. So nothing is named while such a file of this call failed
+        (*unread*, the paths as the raw index stores them): any abandoned entry
+        could be one of its own. Likewise, no unlabelled table is named while
+        this call left such a file out (*left_out*), because an unlabelled table
+        records no format.
+
         *covered* is every entry this conversion reached -- written, or skipped
         because it was already current -- collected as the branches walked them
         rather than predicted, since an enumerable format expands one file into
-        many sequences that its raw row does not name. Anything indexed and not
-        in it is a spelling no source produces any more. Only the entries of
-        tables that a conversion from one of *formats* wrote are compared, because
-        a call converting one format reaches no entry of another and says nothing
-        about them.
+        many sequences that its raw row does not name. Anything indexed, not in
+        it and named by no row of *raw_rows* is a spelling no source produces any
+        more. Only the entries of tables that a conversion from one of *formats*
+        wrote are compared, because a call converting one format reaches no entry
+        of another and says nothing about them.
 
         The previous test was "an entry this call did not rewrite", which named
         **every** entry on a cached re-run: a conversion that correctly writes
@@ -6437,29 +6639,70 @@ class Dataset:
         tables that were perfectly good.
 
         Reported rather than repaired: deleting tables this call did not write is
-        exactly the rename M1's migration rule forbids.
+        exactly the rename M1's migration rule forbids. The command of each
+        variant names its abandoned entries alone.
         """
-        if not covered:
-            return
-        indexed = set(self._entry_stamps(formats))
-        gone = sorted(indexed - covered)
+        claimed = covered | {
+            (group, sequence)
+            for group, sequence in (
+                raw_row_cells(row) for _, row in raw_rows.iterrows()
+            )
+            if sequence
+        }
+        abandoned: dict[str, list[dict[str, str]]] = {}
+        for row in index_records(read_tracks_index(self)):
+            producer = row["producer"]
+            if (
+                (row["group"], row["sequence"]) not in claimed
+                and _from_formats(producer, formats)
+                and (producer or not left_out)
+            ):
+                abandoned.setdefault(row["run_id"], []).append(row)
+        gone = sorted(
+            {
+                (row["group"], row["sequence"])
+                for rows in abandoned.values()
+                for row in rows
+            }
+        )
         if not gone:
+            return
+        if unread:
+            files = sorted(str(self.resolve_path(path)) for path in unread)
+            listing = ", ".join(files[:5])
+            more = f" and {len(files) - 5} more" if len(files) > 5 else ""
+            print(
+                "[convert_all_tracks] Entries in tracks/index.csv that no raw "
+                "source claims are not reported, because these files could not "
+                f"be read: {listing}{more}.",
+                file=sys.stderr,
+            )
+            return
+        if not covered:
             return
         listing = ", ".join(f"({g!r}, {s!r})" for g, s in gone[:5])
         more = f" and {len(gone) - 5} more" if len(gone) > 5 else ""
-        remedy = ", ".join(f"({g!r}, {s!r})" for g, s in gone[:5])
+        commands = "".join(
+            "\n    "
+            + "; ".join(
+                drop_rows_lines(
+                    self.manifest_path,
+                    variant,
+                    repr(sorted((row["group"], row["sequence"]) for row in rows)),
+                    delete_files=any(row["storage"] != "source" for row in rows),
+                )
+            )
+            for variant, rows in sorted(abandoned.items())
+        )
         print(
             f"[convert_all_tracks] {len(gone)} entr"
             f"{'y' if len(gone) == 1 else 'ies'} in tracks/index.csv "
             f"{'is' if len(gone) == 1 else 'are'} claimed by no current raw "
             f"source: {listing}{more}.\n"
-            "  If a converter changed how it spells its entries, these are the "
-            "old spellings and both will resolve until you remove them:\n"
-            f"    ds.drop_entries(scope=Scope(entries=[{remedy}]), "
-            'delete_files=True, run_id="")\n'
-            '  The run_id="" names the unlabelled tables explicitly. Omitting it '
-            "means every\n  variant of those entries, which would delete the "
-            "conversions you just made.",
+            "  Their rows stay, and they stay entries of the dataset, until you "
+            "drop them. A converter that changed how it spells an entry leaves "
+            "its old spelling so. To drop the rows and any tables of them, run "
+            f"in Python:{commands}",
             file=sys.stderr,
         )
 
@@ -8398,8 +8641,8 @@ class Dataset:
 
         *index_path* is the media index. A recording it holds no division row of
         is withdrawn. The index is read inside the manifest's lock, so the last
-        of several writers to finish leaves the groups matching the rows. A
-        version-4 manifest stays at 4.
+        of several writers to finish leaves the groups matching the rows. The
+        manifest version is not lowered.
 
         Args:
             index_path: The media index.
@@ -13338,7 +13581,8 @@ class Dataset:
         """
         Convert a single raw track file (row from tracks_raw/index.csv) to a
         standardized parquet in whatever schema the converter declares.
-        Returns path to standardized file, updates tracks/index.csv.
+        Returns path to standardized file, updates tracks/index.csv. Over a row
+        whose table is not stored, the table is written and its row replaced.
 
         *covered* collects the ``(group, sequence)`` entries the file names, and
         *variants* the tracks variant it was converted under. A sequence of a file
@@ -13351,7 +13595,9 @@ class Dataset:
         lost: list[EntryFailure] = []
         raw_row = self._filled_raw_row(raw_row, params)
         try:
-            self._convert_track_file_into(raw_row, params or {}, overwrite, outcome)
+            self._convert_track_file_into(
+                raw_row, params or {}, overwrite, outcome, store="table"
+            )
         finally:
             for note in outcome.notes:
                 print(note, file=sys.stderr)
@@ -13409,7 +13655,14 @@ class Dataset:
         outcome = TrackFileOutcome()
         try:
             self._convert_track_file_into(
-                raw_row, params, overwrite, outcome, facts, scope, execution_id
+                raw_row,
+                params,
+                overwrite,
+                outcome,
+                facts,
+                scope,
+                execution_id,
+                store=None if facts is None else facts.store,
             )
         except TrackSchemaError:
             raise
@@ -13473,8 +13726,13 @@ class Dataset:
         facts: ConversionFacts | None = None,
         scope: Scope | None = None,
         execution_id: str | None = None,
+        *,
+        store: TrackStorage | None,
     ) -> None:
         """Convert one raw file, filling *outcome* as it goes.
+
+        *store* is the storage asked for the tables, ``None`` to keep what the row
+        of each entry says.
 
         The entries, the variant and the row drafts are in *outcome* when this
         raises. A caller keeps what the file had produced before the failure.
@@ -13545,22 +13803,21 @@ class Dataset:
                     # Respect overwrite flag when a table already exists, here or
                     # in a linked dataset, unless the sources moved under it (see
                     # ``_conversion_is_current``).
-                    if (
-                        not overwrite
-                        and self._located_table(
-                            variant, (out_group_canon, canon_seq), facts
-                        )
-                        is not None
-                        and self._conversion_is_current(
-                            variant, out_group_canon, canon_seq, facts
-                        )
-                    ):
+                    done, storage = self._conversion_storage(
+                        variant,
+                        (out_group_canon, canon_seq),
+                        overwrite=overwrite,
+                        store=store,
+                        facts=facts,
+                    )
+                    if done is not None:
                         outcome.current.append((out_group_canon, canon_seq))
                         continue
 
                     # The media the table is timed and bounded against, read before
                     # the rate or a bound.
-                    media = self._conversion_media(facts, (out_group_canon, canon_seq))
+                    judged = None if facts is None else facts.for_storage(storage)
+                    media = self._conversion_media(judged, (out_group_canon, canon_seq))
                     # Which entry to produce. It is passed beside the params and not
                     # merged into them. The sequence name cannot reach a digest.
                     division = self.division_facts([(out_group_canon, canon_seq)]).get(
@@ -13576,14 +13833,13 @@ class Dataset:
                         ),
                         division,
                     )
-                    input_path = converter.input_file(
-                        src_path, conv_params, source_md5, self._root_lookup()
-                    )
-                    df_std = convert_entry_table(
+                    output = self._converted_output(
+                        storage,
                         converter,
-                        input_path,
                         conv_params,
                         hints,
+                        raw_row=raw_row,
+                        src_path=src_path,
                         entry=(out_group_canon, canon_seq),
                         source=f"{src_path}::{canon_seq}",
                         bounds=functools.partial(
@@ -13591,10 +13847,11 @@ class Dataset:
                             (out_group_canon, canon_seq),
                             division,
                             std_fmt,
-                            facts,
+                            judged,
                         ),
+                        out_path=out_path,
+                        execution_id=execution_id,
                     )
-                    staged = stage_table(df_std, out_path, execution_id)
                     if not frames_asked:
                         file_frames_read, note = _frames_read_and_note(
                             converter, src_path
@@ -13608,7 +13865,7 @@ class Dataset:
                     # recoverable from tracks_raw/index.csv through source_abs_path.
                     outcome.tables.append(
                         StagedTrackTable(
-                            staged=staged,
+                            staged=output.staged,
                             row=TracksRowDraft(
                                 run_id=variant,
                                 group=out_group_canon,
@@ -13616,14 +13873,15 @@ class Dataset:
                                 out_path=out_path,
                                 producer=producer,
                                 std_format=std_fmt,
-                                n_rows=int(len(df_std)),
+                                n_rows=output.n_rows,
                                 source=src_path,
                                 source_md5=source_md5,
                                 consumed_source_roots=("tracks_raw",),
                                 carries_tracklets=converter.tracklets(conv_params),
                                 camera="",
-                                table_digest=staged_table_digest(staged),
-                                output_digest=staged_file_digest(staged),
+                                table_digest=output.table_digest,
+                                output_digest=output.output_digest,
+                                measured=output.measured,
                                 converter_origin=track_converter_origin(src_format),
                                 frames_read=file_frames_read,
                                 records_media=bool(media),
@@ -13660,21 +13918,22 @@ class Dataset:
         out_path = variant_root / rel_name
         out_path.parent.mkdir(parents=True, exist_ok=True)
 
-        located = (
-            None
-            if overwrite
-            else self._located_table(variant, (group_value, seq_value), facts)
+        done, storage = self._conversion_storage(
+            variant,
+            (group_value, seq_value),
+            overwrite=overwrite,
+            store=store,
+            facts=facts,
         )
-        if located is not None and self._conversion_is_current(
-            variant, group_value, seq_value, facts
-        ):
+        if done is not None:
             outcome.current.append((group_value, seq_value))
-            outcome.path = located.path
+            outcome.path = done.path
             return
 
         # The media the table is timed and bounded against, read before the rate
         # or a bound.
-        media = self._conversion_media(facts, (group_value, seq_value))
+        judged = None if facts is None else facts.for_storage(storage)
+        media = self._conversion_media(judged, (group_value, seq_value))
         # Which entry to produce. The hints always win: the caller knows the
         # authoritative entry. (The old dict merged them with ``setdefault``
         # here and with direct assignment in the branch above, so a
@@ -13691,14 +13950,13 @@ class Dataset:
             ),
             division,
         )
-        input_path = converter.input_file(
-            src_path, conv_params, source_md5, self._root_lookup()
-        )
-        df_std = convert_entry_table(
+        output = self._converted_output(
+            storage,
             converter,
-            input_path,
             conv_params,
             hints,
+            raw_row=raw_row,
+            src_path=src_path,
             entry=(group_value, seq_value),
             source=str(src_path),
             bounds=functools.partial(
@@ -13706,11 +13964,11 @@ class Dataset:
                 (group_value, seq_value),
                 division,
                 std_fmt,
-                facts,
+                judged,
             ),
+            out_path=out_path,
+            execution_id=execution_id,
         )
-
-        staged = stage_table(df_std, out_path, execution_id)
         frames_read, note = _frames_read_and_note(converter, src_path)
         if note:
             outcome.notes.append(note)
@@ -13720,7 +13978,7 @@ class Dataset:
         # a blank group reached one as "" and the other as "nan".
         outcome.tables.append(
             StagedTrackTable(
-                staged=staged,
+                staged=output.staged,
                 row=TracksRowDraft(
                     run_id=variant,
                     group=group_value,
@@ -13728,14 +13986,15 @@ class Dataset:
                     out_path=out_path,
                     producer=producer,
                     std_format=std_fmt,
-                    n_rows=int(len(df_std)),
+                    n_rows=output.n_rows,
                     source=src_path,
                     source_md5=source_md5,
                     consumed_source_roots=("tracks_raw",),
                     carries_tracklets=converter.tracklets(conv_params),
                     camera="",
-                    table_digest=staged_table_digest(staged),
-                    output_digest=staged_file_digest(staged),
+                    table_digest=output.table_digest,
+                    output_digest=output.output_digest,
+                    measured=output.measured,
                     converter_origin=track_converter_origin(src_format),
                     frames_read=frames_read,
                     records_media=bool(media),
@@ -13856,7 +14115,6 @@ class Dataset:
     # ----------------------------
     # Bulk convert
     # ----------------------------
-    @_under_shared_dataset_lock("convert-tracks")
     def convert_all_tracks(
         self,
         params: Optional[dict[str, object]] = None,
@@ -13878,6 +14136,9 @@ class Dataset:
     ) -> ConversionOutcome:
         """
         Convert all raw track files (from tracks_raw/index.csv) to standard T-Rex-like parquet files.
+
+        An entry whose row records a conversion without a stored table keeps none:
+        it is measured in a scratch file, and its row alone is written.
 
         A format whose files come several per sequence -- TRex writes one .npz per
         individual -- declares ``merges_per_sequence`` on its converter, and those
@@ -13951,6 +14212,52 @@ class Dataset:
                 fails names none, and fails under its path. *corrections* maps the
                 variant of each promoted correction to the sorted entries that
                 correction covers.
+        """
+        return self._convert_all_tracks(
+            params=params,
+            overwrite=overwrite,
+            merge_per_sequence=merge_per_sequence,
+            group_from=group_from,
+            source_format=source_format,
+            scope=scope,
+            progress=progress,
+            cancel_check=cancel_check,
+            on_failure=on_failure,
+            parallel=parallel,
+            on_resources=on_resources,
+            execution_id=execution_id,
+            on_entry_rowed=on_entry_rowed,
+            on_expected=on_expected,
+            store=None,
+        )
+
+    @_under_shared_dataset_lock("convert-tracks")
+    def _convert_all_tracks(
+        self,
+        params: Optional[dict[str, object]] = None,
+        overwrite: bool = False,
+        merge_per_sequence: Optional[bool] = None,
+        group_from: Optional[str] = None,
+        *,
+        store: TrackStorage | None,
+        source_format: str | None = None,
+        scope: Scope | None = None,
+        progress: Callable[[int, int], None] | None = None,
+        cancel_check: Callable[[], None] | None = None,
+        on_failure: Callable[[str, BaseException], None] | None = None,
+        parallel: ParallelSettings | None = None,
+        on_resources: ResourceReporter | None = None,
+        execution_id: str | None = None,
+        on_entry_rowed: Callable[[str], None] | None = None,
+        on_expected: Callable[[Sequence[Entry], Mapping[str, Sequence[Entry]]], None]
+        | None = None,
+    ) -> ConversionOutcome:
+        """:meth:`convert_all_tracks`, keeping its tables in the storage *store*.
+
+        *store* is ``"table"`` to write them, ``"source"`` to measure each entry
+        and keep none, and ``None`` to keep what the row of each entry says, which
+        is a stored table for an entry without a row. With ``overwrite`` every
+        entry is made again in that storage.
         """
         from mosaic.core.pipeline.ops import ScopeRefused
 
@@ -14049,6 +14356,9 @@ class Dataset:
         # The keys of the covered entries that did not convert, so that the count
         # of converted entries leaves them out while ``covered`` keeps naming them.
         unconverted: set[str] = set()
+        # The raw files that converted, or were found done, without a failure of
+        # the whole file.
+        read: set[str] = set()
 
         # A format that takes one file per entry cannot convert two files of one
         # entry: the first would convert and the second read as current. The
@@ -14122,6 +14432,36 @@ class Dataset:
             bounded_entries={entry for entry in named if entry[1]},
             bounded_listed=any(not sequence for _, sequence in named),
         )
+        facts = dataclasses.replace(facts, store=store)
+        # Before the pool starts, so that a refusal leaves no row and no table,
+        # and so that a manifest that older code refuses is in place before the
+        # first row that older code would misread.
+        measures, unlisted, found_in_files = self._check_source_storage(
+            df, merging, params, group_from, overwrite, facts, scope
+        )
+        if measures or any(
+            isinstance(table, ConvertedOnRead) and not table.link
+            for of_entry in facts.tables.values()
+            for table in of_entry.values()
+        ):
+            self.declare_source_tracks()
+        facts = self._with_media_of(facts, found_in_files)
+        df = df.drop(index=[label for label, _, _, _ in unlisted])
+        for _, entry, path, failure in unlisted:
+            print(f"[WARN] convert failed for {path}: {failure.error}", file=sys.stderr)
+            failures.append(
+                ConversionFailure(
+                    key=failure.key,
+                    error=str(failure.error),
+                    entry=entry,
+                    source=str(self.resolve_path(path)),
+                )
+            )
+            covered.add(entry)
+            unconverted.add(make_entry_key(*entry))
+            if on_failure is not None:
+                failure.record(on_failure)
+            advance(1)
 
         def report_lost(lost: EntryFailure) -> None:
             """Report a table that was gone when it was published, as a failure."""
@@ -14160,7 +14500,9 @@ class Dataset:
                 unconverted.add(make_entry_key(*entry))
                 if on_failure is not None:
                     failure.record(on_failure)
-            if result.failure is not None:
+            if result.failure is None:
+                read.add(work.path)
+            else:
                 print(result.warning, file=sys.stderr)
                 failures.append(
                     ConversionFailure(
@@ -14230,7 +14572,13 @@ class Dataset:
             pool.close()
 
         if scope is None:
-            self._warn_superseded_entries(covered, present)
+            self._warn_superseded_entries(
+                covered,
+                present,
+                raw_rows,
+                unread=_unnamed_files(df) - read,
+                left_out=_unnamed_files(raw_rows) - _unnamed_files(df),
+            )
         elif not covered and not failures:
             of_format = "" if source_format is None else f" of format {source_format}"
             from mosaic.core.pipeline.ops import ScopeRefused
@@ -14260,6 +14608,137 @@ class Dataset:
                 file=sys.stderr,
             )
         return outcome
+
+    def _check_source_storage(
+        self,
+        df: pd.DataFrame,
+        merging: set[str],
+        params: dict[str, object] | None,
+        group_from: str,
+        overwrite: bool,
+        facts: ConversionFacts,
+        scope: Scope | None,
+    ) -> tuple[bool, list[tuple[Hashable, Entry, str, EntryFailure]], set[Entry]]:
+        """What the conversion of *df* would keep no table for, before it runs.
+
+        A raw file of an enumerable format is listed when an entry of it would be
+        measured, and every one when no table is asked for. With no storage asked
+        for, an entry is measured only over a row that keeps no table and is not
+        done, so a variant without such a row lists nothing. A table that is
+        converted when it is read is made from a file of one sequence.
+
+        Returns:
+            Whether an entry would be measured; the rows that cannot be, because
+            their file cannot be listed, each with its label in *df*, its entry,
+            its raw path as stored and the failure; and the entries that would be
+            measured from rows that name no sequence, which only this names.
+
+        Raises:
+            SourceConversionRefused: If a file holds several sequences.
+        """
+        asked = facts.store == "source"
+        measures = False
+        unlisted: list[tuple[Hashable, Entry, str, EntryFailure]] = []
+        several: list[Path] = []
+        unnamed: set[Entry] = set()
+        if facts.store == "table":
+            return measures, unlisted, unnamed
+
+        def measured(variant: str, entry: Entry) -> bool:
+            done, storage = self._conversion_storage(
+                variant, entry, overwrite=overwrite, store=facts.store, facts=facts
+            )
+            return done is None and storage == "source"
+
+        # The variants of which a row that keeps no table is not done.
+        remaining = {
+            variant
+            for entry, of_entry in facts.tables.items()
+            for variant, table in of_entry.items()
+            if isinstance(table, ConvertedOnRead) and measured(variant, entry)
+        }
+        if not asked and not remaining:
+            return measures, unlisted, unnamed
+
+        for label, row in df.iterrows():
+            src_format = text_cell(row["src_format"])
+            group, sequence = raw_row_cells(row)
+            if src_format in merging and sequence:
+                continue
+            variant = self._row_variant(src_format, params, int(row[_CORRECTION_COL]))
+            if variant is None or not (asked or variant in remaining):
+                continue
+            converter = get_track_converter(src_format)
+            if not converter.enumerable:
+                if measured(variant, (group, sequence)):
+                    measures = True
+                    if not sequence:
+                        unnamed.add((group, sequence))
+                continue
+            if sequence and not asked and not measured(variant, (group, sequence)):
+                continue
+            path = str(row["abs_path"])
+            try:
+                listed = _listed_sequences(
+                    converter, self.resolve_path(path), group, group_from, None
+                )
+            except Exception as error:
+                # A file that names no sequence fails under its path when it is
+                # converted, and an entry that is done does not fail.
+                if sequence and measured(variant, (group, sequence)):
+                    entry = (group, sequence)
+                    failure = _file_failure(entry, path, error)
+                    unlisted.append((label, entry, path, failure))
+                continue
+            if sequence:
+                entries = [(group, sequence)]
+            else:
+                selected = None if scope is None else scope.selecting()
+                entries = [
+                    each.entry
+                    for each in listed
+                    if selected is None or selected(each.entry)
+                ]
+            found = [measured(variant, entry) for entry in entries]
+            if len(listed) > 1 and ((asked and entries) or any(found)):
+                several.append(self.resolve_path(path))
+            elif any(found):
+                measures = True
+                if not sequence:
+                    unnamed.update(
+                        entry
+                        for entry, wanted in zip(entries, found, strict=True)
+                        if wanted
+                    )
+        if several:
+            named = ", ".join(str(path) for path in sorted(set(several)))
+            msg = (
+                f"{named}: a raw file of several sequences, and a table that is "
+                "converted when it is read is made from a file of one. Convert "
+                'with store: "table".'
+            )
+            raise SourceConversionRefused(msg)
+        return measures, unlisted, unnamed
+
+    def _with_media_of(
+        self, facts: ConversionFacts, entries: set[Entry]
+    ) -> ConversionFacts:
+        """*facts* with the media of those *entries* that they hold none for.
+
+        A table that is not kept is checked against the media that a read of its
+        row finds (:meth:`_media_extents`). The facts looked up the entries that
+        the raw index names, and not those that only a listed file names.
+        """
+        wanted = sorted(entries - facts.extents.keys())
+        if not wanted:
+            return facts
+        extents = self._media_extents(wanted)
+        media = media_compositions_for(self, extents)
+        return dataclasses.replace(
+            facts,
+            listed_extents=extents,
+            listed_media={entry: found for entry, found in media.items() if found},
+        )
 
     def _stated_track_entries(
         self,
@@ -14336,6 +14815,10 @@ class Dataset:
         holds, read through the verified view, for the entries that have a row,
         which is all a caller that fills no digest can know.
 
+        A row that keeps no table is also compared with ``tracks_raw/index.csv``,
+        which holds by then the digests that a conversion filled
+        (:func:`~mosaic.core.pipeline.tracks_index.changed_source_rows`).
+
         *bounded_entries* are entries whose indexed media the facts read, for the
         bounds of their tables (:meth:`_media_extents`), and *bounded_listed* adds
         every entry that the media index lists under its own group and sequence.
@@ -14353,9 +14836,16 @@ class Dataset:
             "group",
             "sequence",
             "consumed_composition",
+            "producer",
+            "storage",
+            "source_abs_path",
+            "source_md5",
+            "source_companions",
         )
         records = index_records(held)
+        latest: dict[tuple[str, str, str], dict[str, str]] = {}
         for record, table in zip(records, row_tables(self, records), strict=True):
+            latest[record["run_id"], record["group"], record["sequence"]] = record
             entry = (record["group"], record["sequence"])
             run_id = record["run_id"]
             # A later row of an entry replaces an earlier one, as the last row
@@ -14373,6 +14863,15 @@ class Dataset:
         else:
             current = dict(compositions)
         extents = self._media_extents(bounded_entries, listed=bounded_listed)
+        raw_rows = (
+            self._raw_track_rows()
+            if any(record["storage"] for record in latest.values())
+            else None
+        )
+        changed: dict[tuple[str, str], set[str]] = {}
+        for record in changed_source_rows(self, list(latest.values()), raw_rows):
+            entry = (record["group"], record["sequence"])
+            changed.setdefault(entry, set()).add(record["run_id"])
         drifted: dict[tuple[str, str], set[str]] = {}
         for variant in sorted(variant_ids):
             for entry in media_drift(self, index[index["run_id"] == variant]):
@@ -14389,6 +14888,7 @@ class Dataset:
                 if composition
             },
             drifted={entry: frozenset(found) for entry, found in drifted.items()},
+            changed={entry: frozenset(found) for entry, found in changed.items()},
         )
 
     def _media_extents(
@@ -14498,6 +14998,7 @@ class Dataset:
         entries: set[tuple[str, str]] = set()
         cells: list[str] = []
         groups: list[str] = []
+        digests: list[str] = []
         for _, row in df.iterrows():
             if text_cell(row["src_format"]) != source_format:
                 continue
@@ -14509,9 +15010,13 @@ class Dataset:
             else:
                 cells.append(str(row["abs_path"]))
                 groups.append(group)
+                digests.append(text_cell(row.get("md5", "")))
         files = resolve_raw_files(self, cells)
         file_groups = dict(zip(files, groups, strict=True))
-        return TrackConversionSources(frozenset(entries), tuple(files), file_groups)
+        file_digests = dict(zip(files, digests, strict=True))
+        return TrackConversionSources(
+            frozenset(entries), tuple(files), file_groups, file_digests
+        )
 
     def nameable_entries(self) -> set[Entry]:
         """Return every entry that a tag or a saved selection may name.
@@ -14753,12 +15258,32 @@ class Dataset:
         out_path = variant_root / f"{make_entry_key(group, sequence)}.parquet"
         outcome.path = out_path
         entry = (text_cell(group), text_cell(sequence))
-        located = None if overwrite else self._located_table(variant, entry, facts)
-        if located is not None and self._conversion_is_current(
-            variant, group, sequence, facts
-        ):
+        done, storage = self._conversion_storage(
+            variant,
+            entry,
+            overwrite=overwrite,
+            store=None if facts is None else facts.store,
+            facts=facts,
+        )
+        if done is not None:
             outcome.current.append(entry)
-            outcome.path = located.path
+            outcome.path = done.path
+            return outcome
+        if storage == "source":
+            # A read converts one raw file without the merge, whose columns are
+            # sorted, so it would not give this table.
+            refusal = (
+                f"entry {entry_token(*entry)!r} merges the files of its sequence, "
+                "and a table that is converted when it is read is made from one "
+                'file without a merge. Convert with store: "table".'
+            )
+            try:
+                raise SourceConversionRefused(refusal)
+            except SourceConversionRefused as error:
+                outcome.failure = _file_failure(
+                    entry, self.resolve_path(first_row["abs_path"]), error
+                )
+                outcome.warning = f"[WARN] convert failed: {error}"
             return outcome
 
         media = self._conversion_media(facts, entry)
@@ -14826,7 +15351,7 @@ class Dataset:
             source=f"{group}/{sequence} (merged)",
         )
 
-        staged = stage_table(merged_df, out_path, execution_id)
+        output = stored_output(merged_df, out_path, execution_id)
         first_source = self.resolve_path(first_row["abs_path"])
         frames_read, note = _frames_read_and_note(converter, first_source)
         if note:
@@ -14837,7 +15362,7 @@ class Dataset:
         # (group, sequence, src_format).
         outcome.tables.append(
             StagedTrackTable(
-                staged=staged,
+                staged=output.staged,
                 row=TracksRowDraft(
                     run_id=variant,
                     group=group,
@@ -14845,14 +15370,14 @@ class Dataset:
                     out_path=out_path,
                     producer=converter_op(src_format),
                     std_format=converter.output_schema,
-                    n_rows=int(len(merged_df)),
+                    n_rows=output.n_rows,
                     source=first_source,
                     source_md5=text_cell(first_row.get("md5", "")),
                     consumed_source_roots=("tracks_raw",),
                     carries_tracklets=converter.tracklets(conv_params),
                     camera="",
-                    table_digest=staged_table_digest(staged),
-                    output_digest=staged_file_digest(staged),
+                    table_digest=output.table_digest,
+                    output_digest=output.output_digest,
                     converter_origin=track_converter_origin(src_format),
                     frames_read=frames_read,
                     records_media=bool(media),
@@ -16414,6 +16939,7 @@ class Dataset:
             version,
             params_json=params.model_dump_json(),
             source_md5=record["source_md5"],
+            manifest=self.manifest_path,
             recorded_source=record["source_abs_path"],
         )
         if drifted:

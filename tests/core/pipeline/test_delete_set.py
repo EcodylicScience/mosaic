@@ -27,7 +27,6 @@ from mosaic.core.pipeline.index import (
     feature_run_root,
 )
 from mosaic.core.pipeline.media_index import MediaIndexScope
-from mosaic.core.pipeline.ops import run_op
 from mosaic.core.pipeline.index_commit import forget_pending
 from mosaic.core.pipeline.tracks_index import read_tracks_index, tracks_index_path
 from mosaic.core.pipeline.run import run_feature
@@ -48,8 +47,6 @@ from tests.helpers import (
     as_source_rows,
     convert_tracks_from_raw,
     converted_read_dataset,
-    execution_id,
-    in_a_batch,
     registered_read_converters,
     write_read_file,
     converted_source,
@@ -538,9 +535,6 @@ class TestRunsDownstreamOfAReachedRun:
 
 # --- A source row has no file ---------------------------------------------------
 
-_ATTEMPT = execution_id(81)
-_BATCH = "batch-of-several"
-
 
 @pytest.fixture
 def read_converters() -> Iterator[None]:
@@ -580,7 +574,6 @@ def _drop_by_delete_set(ds: Dataset) -> None:
 )
 def test_dropping_a_row_removes_a_file_only_of_a_stored_row(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
     drop: Callable[[Dataset], None],
     source: bool,
 ) -> None:
@@ -588,18 +581,9 @@ def test_dropping_a_row_removes_a_file_only_of_a_stored_row(
     ds = converted_read_dataset(tmp_path / "ds", ["a"])
     table = ds.resolve_path(str(read_tracks_index(ds)["abs_path"].iloc[0]))
     if source:
+        uncommitted = table.read_bytes()
         as_source_rows(ds)
-        with monkeypatch.context() as patched:
-            in_a_batch(patched, _BATCH)
-            _ = run_op(
-                ds,
-                "convert-tracks",
-                {"source_format": "read__companion"},
-                execution_id=_ATTEMPT,
-                overwrite=True,
-            )
-        forget_pending()
-        assert list(read_tracks_index(ds)["storage"]) == ["source"]
+        _ = table.write_bytes(uncommitted)
     # An appearance table beside the row's table goes where the table goes.
     appearance = table.parent / "appearance" / table.name
     appearance.parent.mkdir()

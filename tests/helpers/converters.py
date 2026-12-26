@@ -374,6 +374,37 @@ def install_read_converters(monkeypatch: pytest.MonkeyPatch, directory: Path) ->
     importlib.invalidate_caches()
 
 
+def scanned_read_dataset(
+    root: Path,
+    files: Mapping[str, Mapping[str, object]] | Sequence[str],
+    *,
+    src_format: str = "read__companion",
+    group: str = "g",
+    frames: int = 12,
+    columns: Mapping[str, float | str] | None = None,
+) -> Dataset:
+    """A dataset with one scanned raw file per sequence of *files*, unconverted.
+
+    Takes the arguments of :func:`converted_read_dataset`.
+    """
+    ds = make_dataset(root.resolve())
+    for position, sequence in enumerate(files):
+        _ = write_read_file(
+            read_raw_file(ds, sequence),
+            value=float(position + 1),
+            frames=frames,
+            start=position * frames,
+            columns=columns,
+        )
+    _ = ds.index_tracks_raw(
+        [ds.base_dir / "raw"],
+        patterns=["*.rt"],
+        src_format=src_format,
+        group_from_path=lambda _path: group,
+    )
+    return ds
+
+
 def converted_read_dataset(
     root: Path,
     files: Mapping[str, Mapping[str, object]] | Sequence[str],
@@ -397,20 +428,13 @@ def converted_read_dataset(
         frames: The frames of each sequence.
         columns: Further columns of every table, each of one value.
     """
-    ds = make_dataset(root.resolve())
-    for position, sequence in enumerate(files):
-        _ = write_read_file(
-            read_raw_file(ds, sequence),
-            value=float(position + 1),
-            frames=frames,
-            start=position * frames,
-            columns=columns,
-        )
-    _ = ds.index_tracks_raw(
-        [ds.base_dir / "raw"],
-        patterns=["*.rt"],
+    ds = scanned_read_dataset(
+        root,
+        files,
         src_format=src_format,
-        group_from_path=lambda _path: group,
+        group=group,
+        frames=frames,
+        columns=columns,
     )
     outcome = ds.convert_all_tracks()
     assert outcome.ok, outcome.failures

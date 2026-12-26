@@ -15,6 +15,10 @@ both are what a run with one worker gives:
 * Two files that name one entry are settled by the order of the raw index, not by
   which worker finished last. The first keeps the entry unless the run overwrites, and
   then the last replaces it.
+
+A conversion that keeps no table stages none. Its draft carries what was measured
+(:attr:`~mosaic.core.pipeline.tracks_index.TracksRowDraft.measured`), and the
+committer writes its row in the same batches and moves no file for it.
 """
 
 from __future__ import annotations
@@ -82,13 +86,26 @@ class StagedTableLost(RuntimeError):
 class StagedTrackTable:
     """A table written under its staging name, and the row that describes it.
 
+    A table that is not kept has no file, and its row carries its measurements.
+
     Attributes:
-        staged: Where the table is.
+        staged: Where the table is, or ``None`` for a table that is not kept.
         row: The index row. Its ``out_path`` is where the table belongs.
+
+    Raises:
+        ValueError: If a table is staged and its row is measured, or neither.
     """
 
-    staged: Path
+    staged: Path | None
     row: TracksRowDraft
+
+    def __post_init__(self) -> None:
+        if (self.staged is None) != (self.row.measured is not None):
+            msg = (
+                f"the table of {self.row.out_path} is staged exactly when its row "
+                f"is not measured: staged is {self.staged}"
+            )
+            raise ValueError(msg)
 
 
 def stage_table(df: pd.DataFrame, final: Path, execution_id: str | None = None) -> Path:
@@ -189,6 +206,9 @@ def sweep_staged(
 
 class TableCommitter:
     """Publish staged tables and write their rows, in the order they are given.
+
+    A table that is not kept (:attr:`StagedTrackTable.staged` is ``None``) is
+    rowed like the others, and no file is moved or removed for it.
 
     Tables are added and published in batches. A flush moves the batch's tables into
     place and then writes all their rows in one read-modify-write of the index, so
@@ -317,9 +337,9 @@ class TableCommitter:
 
         What is kept is settled first and checked for key collisions before any
         table moves, so that a refused batch leaves only staged files. A table
-        whose row the write leaves out, because the raw row of its source is
-        gone, is removed from its final path after the write. No index lock is
-        held around a move, the write or a removal.
+        that this batch moved and whose row the write leaves out, because the raw
+        row of its source is gone, is removed from its final path after the write.
+        No index lock is held around a move, the write or a removal.
         """
         lost: list[EntryFailure] = []
         discarded: list[StagedTrackTable] = []
@@ -329,28 +349,33 @@ class TableCommitter:
             final = table.row.out_path
             if final in claimed and not self._overwrite:
                 discarded.append(table)
-            elif not table.staged.exists():
+            elif table.staged is not None and not table.staged.exists():
                 lost.append(self._lost(table, FileNotFoundError(str(table.staged))))
             else:
                 kept.append(table)
                 claimed.add(final)
         refuse_colliding_drafts(self._ds, [table.row for table in kept])
         for table in discarded:
-            table.staged.unlink(missing_ok=True)
+            if table.staged is not None:
+                table.staged.unlink(missing_ok=True)
         drafts: list[TracksRowDraft] = []
+        moved: set[Path] = set()
         for table in kept:
-            try:
-                os.replace(table.staged, table.row.out_path)
-            except FileNotFoundError as exc:
-                if table.staged.exists():
-                    raise
-                lost.append(self._lost(table, exc))
-                continue
+            if table.staged is not None:
+                try:
+                    os.replace(table.staged, table.row.out_path)
+                except FileNotFoundError as exc:
+                    if table.staged.exists():
+                        raise
+                    lost.append(self._lost(table, exc))
+                    continue
+                moved.add(table.row.out_path)
             drafts.append(table.row)
             self._published.add(table.row.out_path)
         left_out = write_tracks_rows(self._ds, drafts)
         for draft in left_out:
-            draft.out_path.unlink(missing_ok=True)
+            if draft.out_path in moved:
+                draft.out_path.unlink(missing_ok=True)
         return [*lost, *(self._raw_row_removed(draft) for draft in left_out)]
 
     @staticmethod

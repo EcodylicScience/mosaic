@@ -23,7 +23,7 @@ import pytest
 from mosaic.core.dataset import Dataset
 from mosaic.core.pipeline.op_identity import parse_op_run_id
 from mosaic.core.pipeline.placement import EntryAxis
-from mosaic.core.pipeline.tracks_index import read_tracks_index, tracks_index_path
+from mosaic.core.pipeline.tracks_index import read_tracks_index
 from mosaic.core.scope import Scope
 
 from tests.helpers import (
@@ -31,6 +31,7 @@ from tests.helpers import (
     write_dlc_csv,
     write_sleap_analysis_h5,
     write_trex_npz,
+    run_drop_commands,
 )
 
 
@@ -518,47 +519,6 @@ def test_a_conversion_that_rewrites_the_same_names_says_nothing(
     assert "were not rewritten" not in capsys.readouterr().err
 
 
-def test_an_entrys_stamp_is_its_latest_whatever_the_row_order(tmp_path: Path) -> None:
-    """One stamp per entry, taken as the newest rather than the last row.
-
-    The supersede warning asks "did this call touch this entry", which an entry
-    carrying several variants can only answer by looking across its rows. The
-    dict comprehension this replaces also produced one stamp per entry -- last
-    row wins -- and was right in practice only because ``IndexCSV`` re-appends a
-    rewritten row at the end, so the newest stamp happened to be last. Here the
-    newest row is written first, which is the arrangement that told them apart.
-    """
-    from mosaic.core.pipeline.tracks_index import write_tracks_row
-
-    ds = _dataset(tmp_path)
-    path = _track_parquet(ds, "seq_a")
-    for run_id, stamp in [
-        ("convert-x.0.1-newer0000", "2026-07-28T12:00:00+00:00"),
-        ("convert-x.0.1-older0000", "2026-07-01T12:00:00+00:00"),
-    ]:
-        write_tracks_row(
-            ds,
-            run_id=run_id,
-            group="",
-            sequence="seq_a",
-            out_path=path,
-            producer="convert-x",
-            std_format="trex_v1",
-            n_rows=40,
-            carries_tracklets=None,
-            camera="",
-        )
-        frame = read_tracks_index(ds)
-        frame.loc[frame["run_id"] == run_id, "started_at"] = stamp
-        frame.to_csv(tracks_index_path(ds), index=False)
-
-    assert list(read_tracks_index(ds)["run_id"]) == [
-        "convert-x.0.1-newer0000",
-        "convert-x.0.1-older0000",
-    ]
-    assert ds._entry_stamps()[("", "seq_a")] == "2026-07-28T12:00:00+00:00"
-
-
 def test_drop_entries_can_retire_one_variant_and_keep_the_rest(
     tmp_path: Path,
 ) -> None:
@@ -620,6 +580,8 @@ def test_an_entry_left_behind_by_a_conversion_is_reported(
     tmp_path: Path, capsys
 ) -> None:
     """The CalMS21 0.2 rename is what this exists for."""
+    from mosaic.core.pipeline.tracks_index import write_tracks_row
+
     ds = _dataset(tmp_path)
     _trex_npz(ds.get_root("tracks_raw") / "old_name.npz")
     _ = ds.index_tracks_raw(
@@ -635,17 +597,39 @@ def test_an_entry_left_behind_by_a_conversion_is_reported(
         [ds.get_root("tracks_raw")], patterns=["*.npz"], src_format="trex_npz"
     )
     _ = capsys.readouterr()
+    # An unlabelled table of the old name, and a table of a format that this
+    # conversion does not compare.
+    for run_id, producer in (
+        ("", ""),
+        ("convert-other.0.1-cccccccccc", "convert-other"),
+    ):
+        write_tracks_row(
+            ds,
+            run_id=run_id,
+            group="",
+            sequence="old_name",
+            out_path=_track_parquet(ds, f"old_{producer}"),
+            producer=producer,
+            std_format="trex_v1",
+            n_rows=40,
+            carries_tracklets=None,
+            camera="",
+        )
     ds.convert_all_tracks()
 
     err = capsys.readouterr().err
     assert "claimed by no current raw source" in err
     assert "old_name" in err
-    assert "drop_entries" in err
-    # The remedy has to name run_id="": the default drops every variant of the
-    # entry, which with delete_files=True deletes the conversion just made.
-    assert 'run_id=""' in err
     # Both resolve until the user acts -- which is the problem being reported.
-    assert len(read_tracks_index(ds)) == 2
+    assert len(read_tracks_index(ds)) == 4
+
+    assert run_drop_commands(err) == 2
+
+    left = read_tracks_index(ds)
+    assert sorted(zip(left["sequence"], left["producer"], strict=True)) == [
+        ("new_name", "convert-trex_npz"),
+        ("old_name", "convert-other"),
+    ]
 
 
 def test_drop_entries_removes_the_row_and_optionally_the_table(

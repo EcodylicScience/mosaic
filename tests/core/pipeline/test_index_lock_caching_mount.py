@@ -39,6 +39,7 @@ from tests.helpers import (
     cifs_mountinfo_line,
     commit_over,
     index_text,
+    make_dataset,
 )
 
 _ROOT = LOCAL_ROOT_MOUNT_LINE
@@ -275,3 +276,29 @@ def test_the_lock_of_the_generation_fence_neither_refuses_nor_warns_on_a_caching
         warnings.simplefilter("error")
         with index_lock(caching_share / "a" / "index.csv", fenced=True):
             pass
+
+
+def test_the_first_source_tracks_declaration_on_a_caching_mount_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dataset = make_dataset(tmp_path / "d")
+    before = dataset.manifest_path.read_bytes()
+    _ = _mounted_with(tmp_path, monkeypatch, "actimeo=1,closetimeo=1")
+
+    with pytest.raises(IndexLockUnsupported, match="from another mount"):
+        dataset.declare_source_tracks()
+
+    assert dataset.manifest_path.read_bytes() == before
+
+
+def test_a_declared_dataset_is_declared_again_on_a_caching_mount(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dataset = make_dataset(tmp_path / "d")
+    dataset.declare_source_tracks()
+    before = dataset.manifest_path.read_bytes()
+    _ = _mounted_with(tmp_path, monkeypatch, "actimeo=1,closetimeo=1")
+
+    dataset.declare_source_tracks()
+
+    assert dataset.manifest_path.read_bytes() == before

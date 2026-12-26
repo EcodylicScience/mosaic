@@ -61,6 +61,7 @@ from tests.helpers import (
     printed_commands,
     read_x,
     registered_read_converters,
+    run_drop_commands,
     write_read_file,
 )
 
@@ -165,6 +166,7 @@ def _reference(ds: Dataset, src_format: str) -> ConvertedOnRead:
         companions=read_source_companions(row["source_companions"]),
         hints=EntryHints(group=entry[0], sequence=entry[1]),
         bounds=ConversionBounds(),
+        manifest=ds.manifest_path,
     )
     return ConvertedOnRead(
         path=ds.resolve_path(text_cell(row["abs_path"])),
@@ -554,6 +556,20 @@ def test_an_enumerable_file_that_holds_several_sequences_now_is_refused(
     assert SCAN in message
 
 
+def test_the_row_of_an_entry_that_its_file_no_longer_holds_can_be_dropped(
+    tmp_path: Path,
+) -> None:
+    raw = write_read_file(_raw_file(tmp_path))
+    measured = _convert(tmp_path, "read__listed")
+    _ = write_read_file(raw, sequences=("other",))
+
+    message = _refusal(measured.ref)
+
+    assert "no longer holds" in message
+    assert run_drop_commands(message) == 1
+    assert read_tracks_index(measured.ds).empty
+
+
 def test_a_listing_that_raises_fails_the_read(tmp_path: Path) -> None:
     _ = write_read_file(_raw_file(tmp_path))
     measured = _convert(tmp_path, "read__unlistable")
@@ -761,8 +777,7 @@ def test_the_command_of_a_refusal_measures_the_entry_again(
     _ = invoke_ok([*command[1:], "--manifest", str(measured.ds.manifest_path)])
 
     assert conversion_count(raw) == before + 1
-    assert len(read_tracks_index(measured.ds)) == 1
-    as_source_rows(measured.ds)
+    assert list(read_tracks_index(measured.ds)["storage"]) == ["source"]
     again = _reference(measured.ds, "read__side_file")
     assert again.variant == measured.ref.variant
     assert read_x(again) == [7.0, 8.0, 9.0]
@@ -781,8 +796,7 @@ def test_the_command_keeps_a_frame_rate_that_was_not_filled(tmp_path: Path) -> N
 
     assert json.loads(_option(command, "--params")) == {"fallback_fps": None}
     _ = invoke_ok([*command[1:], "--manifest", str(measured.ds.manifest_path)])
-    assert len(read_tracks_index(measured.ds)) == 1
-    as_source_rows(measured.ds)
+    assert list(read_tracks_index(measured.ds)["storage"]) == ["source"]
     again = _reference(measured.ds, "read__timed")
     assert again.variant == measured.ref.variant
     assert read_x(again) == [1.0, 2.0, 3.0]

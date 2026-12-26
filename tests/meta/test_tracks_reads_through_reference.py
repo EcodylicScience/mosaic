@@ -426,6 +426,7 @@ ALLOWED: Final[tuple[Group, ...]] = (
                 "frame_measures: read_parquet_column_names",
                 "frame_measures: read_parquet_table_columns",
                 "index_tracks_variant: is_file",
+                "measure_table: read_footer",
                 "index_tracks_variant: read_footer",
                 "index_tracks_variant: read_parquet",
                 "index_tracks_variant: values_digest",
@@ -625,7 +626,7 @@ ALLOWED: Final[tuple[Group, ...]] = (
     Group(
         "The raw input of a converter, or the index that lists it.",
         (
-            *_in("core/dataset.py", "Dataset.convert_all_tracks: exists"),
+            *_in("core/dataset.py", "Dataset._convert_all_tracks: exists"),
             *_in("core/track_library/ultralytics_tracks.py", "_read_raw: read_parquet"),
             *_in("tracking/ops/convert.py", "ConvertPointsOp.plan_identity: exists"),
         ),

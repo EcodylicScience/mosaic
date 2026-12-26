@@ -60,7 +60,7 @@ from mosaic.core.pipeline.tracks_index import (
 from mosaic.core.scope import Scope
 
 if TYPE_CHECKING:
-    from mosaic.core.dataset import Dataset
+    from mosaic.core.dataset import ConversionFacts, Dataset
     from mosaic.core.pipeline.convert_ops import (
         ConvertLabelsParams,
         ConvertTracksParams,
@@ -154,16 +154,18 @@ def conversion_remainder(
         "group",
         "sequence",
         "source_abs_path",
+        "source_md5",
     )
+    facts = ds.conversion_facts({variant}, bounded_listed=False)
     # Only a file that names no sequence is looked up among the held sources.
     held_sources: set[Path] = set()
     if sources.files:
-        cells = [
-            record["source_abs_path"]
+        records = [
+            record
             for record in existing_tracks_records(ds, frame)
             if record.get("source_abs_path")
         ]
-        held_sources = set(resolve_raw_files(ds, cells))
+        held_sources = _held_files(ds, records, variant, facts, sources.file_digests)
     pending = [
         file
         for file in sources.files
@@ -174,7 +176,6 @@ def conversion_remainder(
     ]
     pending_entries = _stand_in_by_file(ds, pending)
     unconverted = frozenset(pending_entries.values())
-    facts = ds.conversion_facts({variant}, bounded_listed=False)
     undone = frozenset(
         entry
         for entry in entries
@@ -196,6 +197,35 @@ def conversion_remainder(
             },
         ),
     )
+
+
+def _held_files(
+    ds: Dataset,
+    records: list[dict[str, str]],
+    variant: str,
+    facts: ConversionFacts,
+    digests: Mapping[Path, str],
+) -> set[Path]:
+    """The raw files that the *records*, the rows of *variant*, hold.
+
+    A file with a row is held. One with a row that keeps no table and is stale
+    (``ConversionFacts.changed``) is held only when a current row of it records
+    the digest that the raw index has now, in *digests*. A file can list another
+    entry than it did, which leaves the stale row behind for good, and the row
+    of the new entry is that proof. A blank digest proves nothing.
+    """
+    files = resolve_raw_files(ds, [record["source_abs_path"] for record in records])
+    stale: set[Path] = set()
+    proven: set[Path] = set()
+    for record, file in zip(records, files, strict=True):
+        entry = (record["group"], record["sequence"])
+        if variant in facts.changed.get(entry, frozenset()):
+            stale.add(file)
+            continue
+        digest = digests.get(file, "")
+        if digest and record["source_md5"] == digest:
+            proven.add(file)
+    return set(files) - (stale - proven)
 
 
 def label_conversion_remainder(

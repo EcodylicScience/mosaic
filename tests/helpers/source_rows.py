@@ -6,24 +6,27 @@ of what a ``source`` row does then needs no code that writes one.
 
 from __future__ import annotations
 
+import functools
 import re
 import shlex
-from collections.abc import Collection, Hashable, Iterable, Mapping
+from collections.abc import Callable, Collection, Hashable, Iterable, Mapping
 from pathlib import Path
 from typing import Final
 
 import pandas as pd
 import pytest
 
-from mosaic.core.dataset import Dataset
+from mosaic.core.dataset import ConversionOutcome, Dataset
 from mosaic.core.entry import Entry
 from mosaic.core.helpers import text_cell
 from mosaic.core.params import HashExclude
+from mosaic.core.pipeline.parallelism import ParallelSettings
 from mosaic.core.pipeline.parquet_reader import read_footer
 from mosaic.core.pipeline.raw_companions import companions_of
 from mosaic.core.pipeline.tracks_identity import converted_format
 from mosaic.core.pipeline.source_cells import (
     SourceCompanion,
+    TrackStorage,
     converter_params_cell,
     source_companions_cell,
     storage_cell,
@@ -34,10 +37,95 @@ from mosaic.core.pipeline.tracks_index import (
     tracks_index_path,
 )
 from mosaic.core.pipeline.tracks_raw_index import load_tracks_raw_index_frame
+from mosaic.core.scope import Scope
 from mosaic.core.track_converter import (
     TRACK_CONVERTERS,
     ensure_track_converters_registered,
 )
+
+
+class _SourceConversion(Dataset):
+    """Reaches the conversion that keeps no table, which no public call takes yet."""
+
+    @staticmethod
+    def run(
+        ds: Dataset,
+        *,
+        params: dict[str, object] | None,
+        overwrite: bool,
+        merge_per_sequence: bool | None,
+        store: TrackStorage | None,
+        scope: Scope | None,
+        parallel: ParallelSettings | None,
+        on_failure: Callable[[str, BaseException], None] | None,
+        source_format: str | None,
+    ) -> ConversionOutcome:
+        return ds._convert_all_tracks(
+            params,
+            overwrite,
+            merge_per_sequence,
+            store=store,
+            scope=scope,
+            parallel=parallel,
+            on_failure=on_failure,
+            source_format=source_format,
+        )
+
+    @staticmethod
+    def media_reads(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+        read = Dataset._media_extents
+        reads: list[int] = []
+
+        def counted(
+            ds: Dataset, entries: Iterable[Entry], *, listed: bool = False
+        ) -> object:
+            wanted = list(entries)
+            reads.append(len(wanted))
+            return read(ds, wanted, listed=listed)
+
+        monkeypatch.setattr(Dataset, "_media_extents", counted)
+        return reads
+
+    @staticmethod
+    def every_call(monkeypatch: pytest.MonkeyPatch) -> None:
+        as_source = functools.partialmethod(Dataset._convert_all_tracks, store="source")
+        monkeypatch.setattr(Dataset, "convert_all_tracks", as_source)
+
+
+def count_media_reads(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Count the entries of each read of the media index for the extents of entries."""
+    return _SourceConversion.media_reads(monkeypatch)
+
+
+def convert_every_call_as_source(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make every ``convert_all_tracks``, an op's included, keep no table."""
+    _SourceConversion.every_call(monkeypatch)
+
+
+def convert_as_source(
+    ds: Dataset,
+    *,
+    params: dict[str, object] | None = None,
+    overwrite: bool = False,
+    merge_per_sequence: bool | None = None,
+    store: TrackStorage | None = "source",
+    scope: Scope | None = None,
+    parallel: ParallelSettings | None = None,
+    on_failure: Callable[[str, BaseException], None] | None = None,
+    source_format: str | None = None,
+) -> ConversionOutcome:
+    """Convert the raw files of *ds* with *store*, by default keeping no table."""
+    return _SourceConversion.run(
+        ds,
+        params=params,
+        overwrite=overwrite,
+        merge_per_sequence=merge_per_sequence,
+        store=store,
+        scope=scope,
+        parallel=parallel,
+        on_failure=on_failure,
+        source_format=source_format,
+    )
 
 
 def printed_commands(message: str) -> list[list[str]]:
@@ -46,6 +134,21 @@ def printed_commands(message: str) -> list[list[str]]:
     return [
         shlex.split(text) for text in quoted if text.startswith("mosaic convert-tracks")
     ]
+
+
+def run_drop_commands(message: str) -> int:
+    """Run each distinct ``drop_entries`` command that *message* prints.
+
+    Returns:
+        How many it ran.
+    """
+    commands: list[str] = re.findall(
+        r"from mosaic\.core\.dataset import Dataset;[^`\n]*", message
+    )
+    distinct = dict.fromkeys(commands)
+    for command in distinct:
+        exec(command, {})
+    return len(distinct)
 
 
 def option_values(command: list[str], name: str) -> list[str]:

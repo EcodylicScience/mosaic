@@ -934,9 +934,16 @@ are in `graph/AGENTS.md`.
   such entry. The build reads that index through `read_committed_index` on every run,
   while the tracks lock is held, so on a tracked raw index whose generation is out of
   sync the write can wait up to the visibility limit (`MOSAIC_VISIBILITY_LIMIT_SECONDS`)
-  holding that lock. `TableCommitter` unlinks the returned drafts' tables and fails each
-  entry, keyed by its source path, with no index lock held. The batch commit of an
-  attempt applies the rows an attempt recorded and checks no raw row.
+  holding that lock. `TableCommitter` unlinks the tables it moved for the returned drafts
+  and fails each entry, keyed by its source path, with no index lock held. The batch
+  commit of an attempt applies the rows an attempt recorded and checks no raw row.
+- A `TracksRowDraft` with a `measured` value (`MeasuredTable`, from `measure_table`) gives
+  a row of storage `source`: its counts, columns and storage cells come from the value,
+  its `output_digest` is blank, and it records no file at its `abs_path`. A file that lies
+  there, from a stored table that the row replaced or a batch that waits for its commit,
+  is not the row's table. The process that converts the table measures it and removes it.
+  Its `StagedTrackTable` has `staged=None`, and `TableCommitter` moves and removes no
+  file for it.
 - `index_tracks_variant` writes rows over tables already under `tracks/<run_id>/`
   through `write_tracks_rows`, without converting them. `index_labels_variant` does the
   same for `labels/<kind>/<run_id>/` through `write_labels_rows`, the batch writer of
@@ -980,11 +987,19 @@ are in `graph/AGENTS.md`.
   itself). A caller that selects columns of the index first narrows the frame with
   `rows_with_tables`. A site asks the reference whether the table exists and for its
   footer or column names, and opens a file only at the path that `opened()` yields.
-  The remainder of a conversion step asks `conversion_is_done` whether an entry has
-  nothing left to do. The sites that still open or test the file of a tracks table
-  directly, such as the ops that digest its bytes, are listed with their reasons in
-  `tests/meta/test_tracks_reads_through_reference.py`, which fails on a site it does not
-  list.
+  A conversion asks `conversion_is_done` whether an entry has nothing left to do, in
+  `dataset.py` and in the remainder of a conversion step, and `storage_to_write` which
+  storage it writes. A row of storage `source` is also stale when the raw index records
+  another digest or other companions for its file (`changed_source_rows`), which a file
+  that names no sequence shows no other way. Such a file can list another entry and
+  leave that row for good, so the remainder holds it once a current row records its
+  digest (`_held_files`). A conversion that keeps no table converts and writes as a read
+  does (`conversion_output.py`, `write_scratch_table`), so its row records what a read
+  gives, and `Dataset._check_source_storage` refuses a file of several sequences before
+  the pool starts and before `declare_source_tracks`. The sites that still open or test
+  the file of a tracks table directly, such as the ops that digest its bytes, are listed
+  with their reasons in `tests/meta/test_tracks_reads_through_reference.py`, which fails
+  on a site it does not list.
   A site among them that needs the stored file refuses a `source` row before it writes,
   digests or reads anything, through `refuse_source_rows` or, for one row,
   `source_refusal` over `source_row`. The commands they print come from

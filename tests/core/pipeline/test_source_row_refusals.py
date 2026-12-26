@@ -52,6 +52,7 @@ from tests.helpers import (
     option_values,
     printed_commands,
     registered_read_converters,
+    run_drop_commands,
     seed_standard,
     tree_bytes,
     write_window_spec,
@@ -143,6 +144,31 @@ def _arenas_case(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _refused(ds, lambda: op.plan_identity(ds, params, scope), MARKED)
     _refused(ds, lambda: op.stale_entries(ds, params, scope, "any"), MARKED)
     _refused(ds, lambda: run_op(ds, op.kind, params), MARKED)
+
+
+def test_the_refusal_names_the_command_that_drops_an_entry(tmp_path: Path) -> None:
+    ds, variant = _chained_dataset(tmp_path)
+    as_source_rows(ds, [MARKED])
+    params = resample.ResampleTracksParams(source_tracks_run_id=variant, target_fps=5.0)
+
+    with pytest.raises(ClassifiedError) as refusal:
+        _ = run_op(ds, resample.ResampleTracksOp.kind, params)
+
+    assert run_drop_commands(str(refusal.value)) == 1
+    assert list(read_tracks_index(ds)["sequence"]) == [STORED[1]]
+
+
+def test_a_refusal_of_several_entries_leaves_the_entry_to_drop_open(
+    tmp_path: Path,
+) -> None:
+    ds, variant = _chained_dataset(tmp_path)
+    as_source_rows(ds)
+    params = resample.ResampleTracksParams(source_tracks_run_id=variant, target_fps=5.0)
+
+    with pytest.raises(ClassifiedError) as refusal:
+        _ = run_op(ds, resample.ResampleTracksOp.kind, params)
+
+    assert "entries=[('<group>', '<sequence>')]" in str(refusal.value)
 
 
 # --- assign-identities -----------------------------------------------------------
@@ -507,6 +533,8 @@ def test_a_linked_source_row_keeps_the_run_id_and_is_not_read(
     message = str(event["error"]).replace('\\"', '"')
     assert "linked dataset" in message
     _assert_names(message, MARKED)
+    assert run_drop_commands(message) == 1
+    assert list(read_tracks_index(library)["sequence"]) == [STORED[1]]
 
 
 # --- a linked source row counts as converted -------------------------------------

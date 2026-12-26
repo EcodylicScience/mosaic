@@ -115,11 +115,13 @@ importing `mosaic.tracking` registers none.
   when it declares a link (`links`), at 5 only when a tracks or labels source declares a
   `group_path_pattern`, and at 4 only when a media source declares a `division` or a
   write raised it for division rows (`written_manifest_version`), and every other at
-  `UNDIVIDED_MANIFEST_VERSION`. A read of a manifest below 8 refuses a
-  `group_path_pattern` with several capture groups, which version 8 reads as a joined
-  name. `DatasetManifest` keeps unknown top-level keys in
-  `preserved`, while sources and tags refuse unknown keys
-  (`tests/core/test_dataset_manifest.py`).
+  `UNDIVIDED_MANIFEST_VERSION`. `Dataset.declare_source_tracks` raises it to 9
+  (`SOURCE_TRACKS_MANIFEST_VERSION`) before a tracks table is left unstored. A write
+  that raises a version takes the higher of its own and the present one, and
+  `Dataset.save` keeps the file's version from 9 up. A read of a manifest below 8
+  refuses a `group_path_pattern` with several capture groups, which version 8 reads as
+  a joined name. `DatasetManifest` keeps unknown top-level keys in `preserved`, while
+  sources and tags refuse unknown keys (`tests/core/test_dataset_manifest.py`).
 - A `Dataset` setter checks the manifest it would make before holding it
   (`Dataset._adopt_manifest`). A refused value does not reach `save`
   (`TestARefusedSetterLeavesTheManifest`).

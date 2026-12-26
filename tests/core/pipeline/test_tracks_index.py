@@ -34,7 +34,12 @@ from mosaic.core.track_converter import (
     ensure_track_converters_registered,
 )
 from mosaic.entry_points import InstalledOrigin
-from mosaic.core.pipeline.parquet_reader import FooterColumn, values_digest
+from mosaic.core.pipeline.parquet_reader import (
+    FooterColumn,
+    ParquetUnreadable,
+    read_footer,
+    values_digest,
+)
 from mosaic.core.pipeline.tracking_roots import TRACKING_ROOTS
 from mosaic.core.pipeline.source_cells import (
     SourceCompanion,
@@ -79,6 +84,7 @@ from mosaic.core.pipeline.tracks_index import (
     adopt_legacy_columns,
     index_tracks_variant,
     is_source_row,
+    measure_table,
     TracksIndexRow,
     consumed_roots_for,
     encode_source_roots,
@@ -2406,7 +2412,9 @@ def test_a_row_draft_holds_the_arguments_of_write_tracks_row() -> None:
     """A field added to one without the other would be dropped or refused at write.
 
     The draft also holds ``table_digest`` and ``output_digest``, which the writer of
-    the table measures and ``write_tracks_row`` measures from the table it is handed.
+    the table measures and ``write_tracks_row`` measures from the table it is handed,
+    and ``measured``, for a row without a file, which ``write_tracks_row`` does not
+    write.
     """
     written = [
         name for name in inspect.signature(write_tracks_row).parameters if name != "ds"
@@ -2414,7 +2422,7 @@ def test_a_row_draft_holds_the_arguments_of_write_tracks_row() -> None:
     drafted = [field.name for field in dataclasses.fields(TracksRowDraft)]
 
     measured = {"table_digest", "output_digest"}
-    assert [name for name in drafted if name not in measured] == [
+    assert [name for name in drafted if name not in {*measured, "measured"}] == [
         name for name in written if name not in measured
     ]
     assert measured <= set(drafted)
@@ -2460,6 +2468,103 @@ def test_a_row_draft_writes_the_row_write_tracks_row_writes(tmp_path: Path) -> N
         return index.to_numpy().tolist()
 
     assert cells(drafted) == cells(direct)
+
+
+def _cells_of_the_one_row(ds: Dataset) -> dict[str, str]:
+    (record,) = index_records(read_tracks_index(ds))
+    return record
+
+
+@pytest.mark.parametrize("outside", [False, True])
+def test_a_row_from_a_measured_table_equals_the_row_of_the_stored_table(
+    tmp_path: Path, outside: bool
+) -> None:
+    """The two rows differ in the storage cells and the digest of the file's bytes.
+
+    With the tracks root outside the dataset, the row's path is absolute and names
+    no file.
+    """
+    base = tmp_path / "ds"
+    tracks = tmp_path / "elsewhere" if outside else base / "tracks"
+    ds = _dataset(base, {"tracks": str(tracks), "tracks_raw": str(base / "tracks_raw")})
+    table = ds.get_root("tracks") / _BATCH_RUN / "g__s.parquet"
+    table.parent.mkdir(parents=True)
+    pd.DataFrame(
+        {
+            "frame": [3, 3, 4, 7],
+            "id": [0, 1, 0, 1],
+            "poseX0": [1.0, 2.0, 3.0, 4.0],
+            "poseY0": [1.0, 2.0, 3.0, 4.0],
+        }
+    ).to_parquet(table)
+    draft = TracksRowDraft(
+        run_id=_BATCH_RUN,
+        group="g",
+        sequence="s",
+        out_path=table,
+        producer="convert-x",
+        std_format="trex_v1",
+        n_rows=4,
+        carries_tracklets=True,
+        camera="top",
+        table_digest=values_digest(table),
+        output_digest=file_digest(table),
+        source=ds.base_dir / "raw.npz",
+        source_md5="abc",
+        consumed_source_roots=("tracks_raw",),
+        consumed_composition="composition",
+        media_composition="media",
+        media_frames=9,
+        frames_read=8,
+        known_tail_loss=1,
+        first_frame=3,
+        converter_origin=InstalledOrigin("group", "x", "package", "1.0", "module:x"),
+    )
+    # The raw row that the write looks for.
+    _ = (ds.base_dir / "raw.npz").write_bytes(b"raw")
+    raw_index = ds.get_root("tracks_raw") / "index.csv"
+    raw_index.parent.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame({"abs_path": ["raw.npz"]}).to_csv(raw_index, index=False)
+    assert write_tracks_rows(ds, [draft]) == []
+    stored = _cells_of_the_one_row(ds)
+    companions = (SourceCompanion("beside.parquet", "d41d"),)
+    measured = measure_table(
+        table, companions=companions, converter_params={"strict_schema": True}
+    )
+    columns = read_footer(table).columns
+    table.unlink()
+
+    assert write_tracks_rows(ds, [dataclasses.replace(draft, measured=measured)]) == []
+    on_read = _cells_of_the_one_row(ds)
+
+    storage_cells = {
+        "storage": storage_cell("source"),
+        "table_columns": table_columns_cell(columns),
+        "source_companions": source_companions_cell(companions),
+        "converter_params": converter_params_cell({"strict_schema": True}),
+        "output_digest": "",
+    }
+    names = [field.name for field in dataclasses.fields(TracksIndexRow)]
+    # Each write stamps its own time.
+    same = [name for name in names if name not in {*storage_cells, "started_at"}]
+    assert {name: on_read[name] for name in same} == {
+        name: stored[name] for name in same
+    }
+    assert {name: on_read[name] for name in storage_cells} == storage_cells
+    assert stored["output_digest"]
+    assert [stored[name] for name in storage_cells if name != "output_digest"] == [
+        ""
+    ] * 4
+    measurements = ("n_keypoints", "frame_min", "frame_max", "pair_frames")
+    assert [stored[name] for name in measurements] == ["1", "3", "7", "2"]
+
+
+def test_a_table_that_does_not_read_gives_no_measured_table(tmp_path: Path) -> None:
+    torn = tmp_path / "torn.parquet"
+    _ = torn.write_bytes(b"not a table")
+
+    with pytest.raises(ParquetUnreadable):
+        _ = measure_table(torn, companions=(), converter_params={})
 
 
 def test_an_index_the_lock_just_created_reads_as_an_empty_one(tmp_path: Path) -> None:

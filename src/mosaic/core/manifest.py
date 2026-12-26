@@ -80,6 +80,7 @@ __all__ = [
     "NOTES_MAX_CHARS",
     "SEQUENCE_PATH_MANIFEST_VERSION",
     "SEVERAL_FOLDER_GROUP_MANIFEST_VERSION",
+    "SOURCE_TRACKS_MANIFEST_VERSION",
     "SPLIT_ROLES",
     "TAGS_MAX_COUNT",
     "TAG_DESCRIPTION_MAX_LENGTH",
@@ -104,6 +105,7 @@ __all__ = [
     "SplitRole",
     "TracksScanSource",
     "backfill_roots",
+    "declared_manifest_version",
     "default_roots",
     "empty_root_template",
     "legacy_tracking_roots",
@@ -125,7 +127,7 @@ __all__ = [
 ]
 
 
-MANIFEST_VERSION: Final = 8
+MANIFEST_VERSION: Final = 9
 """The newest manifest format this code reads and writes.
 
 Bumped only for a change that older code would misread. Reading tolerates any
@@ -164,7 +166,17 @@ Only a dataset with a source that declares it writes 7
 all of them, joined by ``_``. Older code reads the same field and takes the
 first capture alone, so it would name every group differently. Only a dataset
 with a source whose group pattern has more than one capture group writes 8.
+
+9 added ``storage`` and three more columns to the tracks index. A row that says
+``source`` has no stored table, and its raw file is converted when it is read.
+Older code drops the columns it does not know when it writes an index, and the
+row then reads as a stored table that is missing. Only a dataset where a
+conversion leaves a table unstored writes 9
+(``Dataset.declare_source_tracks``).
 """
+
+SOURCE_TRACKS_MANIFEST_VERSION: Final = 9
+"""The version that a dataset with tracks rows without a stored table writes."""
 
 SEVERAL_FOLDER_GROUP_MANIFEST_VERSION: Final = 8
 """The version that a dataset with a source grouping by several captures writes."""
@@ -1460,14 +1472,7 @@ def migrate_to_current(
     """
     declared_raw = data.get("manifest_version", 1)
     declared = declared_raw if isinstance(declared_raw, int) else 1
-    if declared > MANIFEST_VERSION:
-        where = f" ({source})" if source else ""
-        msg = (
-            f"manifest{where} declares version {declared}, but this mosaic "
-            f"writes version {MANIFEST_VERSION}. Reading it under the older "
-            "rules could drop fields it holds; upgrade mosaic instead."
-        )
-        raise ManifestVersionError(msg)
+    _refuse_newer_version(declared, source)
 
     if declared < LINKS_MANIFEST_VERSION and _LIBRARIES_KEY in data:
         data = _libraries_as_links(data)
@@ -1479,6 +1484,50 @@ def migrate_to_current(
     current = manifest.manifest_version
     manifest.migrated_from = declared if declared != current else None
     return manifest
+
+
+def _refuse_newer_version(declared: int, source: str) -> None:
+    """Refuse a manifest of a version newer than this code.
+
+    Raises:
+        ManifestVersionError: If *declared* is above :data:`MANIFEST_VERSION`.
+    """
+    if declared <= MANIFEST_VERSION:
+        return
+    where = f" ({source})" if source else ""
+    msg = (
+        f"manifest{where} declares version {declared}, but this mosaic "
+        f"writes version {MANIFEST_VERSION}. Reading it under the older "
+        "rules could drop fields it holds; upgrade mosaic instead."
+    )
+    raise ManifestVersionError(msg)
+
+
+def declared_manifest_version(path: Path) -> int | None:
+    """Return the version that the manifest file at *path* declares.
+
+    The file is read as it stands, without migration or validation.
+
+    Args:
+        path: The manifest file.
+
+    Returns:
+        The declared version, or ``None`` when no file is there, the file does
+        not parse as a mapping, or it declares no whole number.
+
+    Raises:
+        ManifestVersionError: If the file is newer than this code.
+        OSError: If a file is there and cannot be read.
+    """
+    try:
+        data = parse_manifest(path)
+    except (FileNotFoundError, ValueError, yaml.YAMLError):
+        return None
+    declared = data.get("manifest_version")
+    if not isinstance(declared, int):
+        return None
+    _refuse_newer_version(declared, str(path))
+    return declared
 
 
 def _refuse_unnamed_extra_captures(manifest: DatasetManifest, declared: int) -> None:
@@ -1707,7 +1756,8 @@ def written_manifest_version(manifest: DatasetManifest) -> int:
     ``group_path_pattern``, :data:`DIVISION_MANIFEST_VERSION` when a media source
     declares a division, and otherwise the manifest's own version:
     :data:`UNDIVIDED_MANIFEST_VERSION`, or the newer version it was read at or
-    raised to. A write of division rows raises it (``Dataset.write_media_index``).
+    raised to. A write of division rows raises it (``Dataset.write_media_index``),
+    and so does ``Dataset.declare_source_tracks``.
     """
     divides = any(
         isinstance(source, MediaScanSource) and source.division is not None

@@ -60,6 +60,7 @@ from mosaic.core.pipeline.entry_keys import (
 from mosaic.core.pose_columns import pose_column_pairs
 from mosaic.core.pipeline.types.data_config import COLUMNS
 from mosaic.core.pipeline.parquet_reader import (
+    FooterColumn,
     read_footer,
     ParquetUnreadable,
     read_parquet_column_names,
@@ -103,10 +104,17 @@ from mosaic.core.pipeline.converted_table import (
 from mosaic.core.pipeline.source_cells import (
     CONVERTER_PARAMS_COLUMN,
     STORAGE_COLUMN,
+    SourceCompanion,
     TrackStorage,
+    converter_params_cell,
     read_converter_params,
+    read_source_companions,
     read_storage,
+    source_companions_cell,
+    storage_cell,
+    table_columns_cell,
 )
+from mosaic.core.pipeline.raw_companions import companions_of
 from mosaic.core.pipeline.stored_table import StoredTable
 from mosaic.core.pipeline.table_reference import TableReference
 from mosaic.core.pipeline.op_identity import parse_op_run_id
@@ -171,6 +179,8 @@ __all__ = [
     "CellBackfill",
     "CellRow",
     "FrameMeasures",
+    "MeasuredTable",
+    "measure_table",
     "TracksIndexRow",
     "is_source_row",
     "refuse_source_rows",
@@ -185,7 +195,9 @@ __all__ = [
     "backfill_pair_frames",
     "backfill_table_digests",
     "consumed_composition_for",
+    "changed_source_rows",
     "conversion_is_done",
+    "recorded_companions",
     "consumed_compositions_for",
     "consumed_roots_for",
     "count_cell",
@@ -1955,6 +1967,92 @@ def storage_to_write(
             return "table"
 
 
+def recorded_companions(
+    raw_row: Mapping[str, object],
+) -> tuple[SourceCompanion, ...]:
+    """The companions that a raw index row records, as a tracks row records them.
+
+    Raises:
+        ValueError: If the row's cell is not the one a scan writes.
+    """
+    return tuple(
+        sorted(
+            (
+                SourceCompanion(record.name, record.md5)
+                for record in companions_of(raw_row)
+            ),
+            key=lambda companion: companion.name,
+        )
+    )
+
+
+def _records_another_source(
+    record: Mapping[str, str], raw_row: Mapping[str, object]
+) -> bool:
+    md5 = text_cell(raw_row.get("md5", ""))
+    if md5 and md5 != record.get("source_md5", ""):
+        return True
+    try:
+        held = recorded_companions(raw_row)
+        measured = read_source_companions(record.get("source_companions", ""))
+    except ValueError:
+        # A cell that cannot be read proves nothing, and converting reports it.
+        return False
+    digests = {companion.name: companion.md5 for companion in measured}
+    if digests.keys() != {companion.name for companion in held}:
+        return True
+    return any(
+        companion.md5 and companion.md5 != digests[companion.name] for companion in held
+    )
+
+
+def changed_source_rows(
+    ds: Dataset,
+    records: Sequence[Mapping[str, str]],
+    raw_rows: pd.DataFrame | None,
+) -> list[Mapping[str, str]]:
+    """The *records* that keep no table and whose raw file has changed since.
+
+    Such a row was measured from the digests that it holds. It is stale when
+    the raw index records another digest, or other companions, for its file and
+    format. A blank digest proves nothing, and neither does a file that the raw
+    index does not hold. A file that names no sequence records no composition,
+    so this is what says that it changed. A row of a stored table is never
+    among them. No raw file is read.
+
+    Args:
+        ds: The dataset of the rows.
+        records: Tracks rows as text cells (:func:`index_records`).
+        raw_rows: The rows of ``tracks_raw/index.csv``, with whatever digests a
+            run has filled, ``None`` when there are none.
+    """
+    measured = [
+        record
+        for record in records
+        if record.get("storage", "") == storage_cell("source")
+    ]
+    if not measured or raw_rows is None:
+        return []
+    raw = [
+        {str(name): cell for name, cell in row.items()}
+        for row in raw_rows.to_dict("records")
+    ]
+    files = resolve_raw_files(ds, [text_cell(row.get("abs_path")) for row in raw])
+    by_source: dict[tuple[str, Path], list[dict[str, object]]] = {}
+    for row, file in zip(raw, files, strict=True):
+        by_source.setdefault((text_cell(row.get("src_format")), file), []).append(row)
+    sources = resolve_raw_files(
+        ds, [record.get("source_abs_path", "") for record in measured]
+    )
+    changed: list[Mapping[str, str]] = []
+    for record, file in zip(measured, sources, strict=True):
+        src_format = converted_format(record.get("producer", "")) or ""
+        held = by_source.get((src_format, file), [])
+        if held and all(_records_another_source(record, row) for row in held):
+            changed.append(record)
+    return changed
+
+
 def tracks_row_table(ds: Dataset, stored_path: str | Path) -> Path | None:
     """The table that a row of :func:`tracks_rows` names, ``None`` when it is absent.
 
@@ -2164,6 +2262,55 @@ def frame_measures(path: Path) -> FrameMeasures | None:
         extent=extent,
         pair_frames=int((per_frame * (per_frame - 1)).sum()),
         ids_per_frame=len(pairs) / (last - first + 1),
+    )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class MeasuredTable:
+    """What the row of a table that is not kept records about it.
+
+    The process that converts the table measures it, because no file is there to
+    measure when the row is written.
+
+    Attributes:
+        frames: What :func:`frame_measures` gives.
+        n_keypoints: What :func:`count_keypoints` gives.
+        columns: The table's columns, as its parquet footer gives them.
+        companions: Each file beside the source that the conversion read.
+        converter_params: The converter params that the variant's
+            ``params.json`` lacks because they are not hashed.
+    """
+
+    frames: FrameMeasures | None
+    n_keypoints: int
+    columns: tuple[FooterColumn, ...]
+    companions: tuple[SourceCompanion, ...]
+    converter_params: Mapping[str, object]
+
+
+def measure_table(
+    path: Path,
+    *,
+    companions: Iterable[SourceCompanion],
+    converter_params: Mapping[str, object],
+) -> MeasuredTable:
+    """Measure the table at *path* for a row that records no file.
+
+    Args:
+        path: The table, which the caller may remove after this.
+        companions: :attr:`MeasuredTable.companions`.
+        converter_params: :attr:`MeasuredTable.converter_params`.
+
+    Raises:
+        ParquetUnreadable: If the footer of *path* does not read.
+    """
+    columns = read_footer(path).columns
+    return MeasuredTable(
+        frames=frame_measures(path),
+        n_keypoints=count_keypoints(path),
+        columns=columns,
+        companions=tuple(companions),
+        converter_params=dict(converter_params),
     )
 
 
@@ -3276,6 +3423,11 @@ class TracksRowDraft:
     before the rename, and the one that commits the row does not read. It is required
     for the same reason. A writer that rows a file it did not stage passes the digest
     of that file, and blank is a row read unchecked.
+
+    ``measured`` makes the row one of storage ``source`` (:func:`is_source_row`),
+    which records no file at ``out_path``. The row takes its counts, its columns
+    and its storage cells from ``measured`` instead of from a file, and its
+    ``output_digest`` is blank. ``None`` for a table that is at ``out_path``.
     """
 
     run_id: str
@@ -3303,6 +3455,7 @@ class TracksRowDraft:
     appearance_path: Path | None = None
     converter_origin: InstalledOrigin | None = None
     table_schema: TableSchema | None = None
+    measured: MeasuredTable | None = None
 
     def write(self, ds: Dataset) -> None:
         """Write the row, as :func:`write_tracks_row` does.
@@ -3797,12 +3950,21 @@ def _tracks_row(
     consumed_composition: str,
     media_composition: str,
 ) -> TracksIndexRow:
-    """The index row of one draft, measured from the table it describes."""
+    """The index row of one draft.
+
+    It is measured from the table at the draft's ``out_path``, or takes what the
+    draft measured where no table is kept.
+    """
     out_path = draft.out_path
     # An unknown extent is recorded as a blank pair, never as (0, 0): frame 0 is
     # a real and common value, so a substituted zero would read as the start of a
     # recording rather than as the absence of an answer.
-    measures = frame_measures(out_path)
+    measured = draft.measured
+    if measured is None:
+        measures = frame_measures(out_path)
+        n_keypoints = count_keypoints(out_path)
+    else:
+        measures, n_keypoints = measured.frames, measured.n_keypoints
     record = schema_record(draft.std_format)
     if draft.table_schema is not None and get_track_schema(draft.std_format) is None:
         record = draft.table_schema
@@ -3820,7 +3982,7 @@ def _tracks_row(
         source_md5=draft.source_md5,
         consumed_source_roots=encode_source_roots(draft.consumed_source_roots),
         n_rows=int(draft.n_rows),
-        n_keypoints=count_keypoints(out_path),
+        n_keypoints=n_keypoints,
         consumed_composition=consumed_composition,
         consumed_media_composition=media_composition,
         frame_min="" if measures is None else str(measures.extent[0]),
@@ -3850,7 +4012,15 @@ def _tracks_row(
         if draft.converter_origin is None
         else draft.converter_origin.distribution_cell(),
         table_digest=draft.table_digest,
-        output_digest=draft.output_digest,
+        output_digest=draft.output_digest if measured is None else "",
+        storage="" if measured is None else storage_cell("source"),
+        table_columns="" if measured is None else table_columns_cell(measured.columns),
+        source_companions=""
+        if measured is None
+        else source_companions_cell(measured.companions),
+        converter_params=""
+        if measured is None
+        else converter_params_cell(measured.converter_params),
     )
 
 

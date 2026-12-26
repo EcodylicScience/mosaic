@@ -25,7 +25,12 @@ from mosaic.agent.mcp.spec import DatasetChange, call_tool
 from mosaic.cli import app
 from mosaic.core.dataset import Dataset, new_dataset_manifest, open_dataset
 from mosaic.core.entry import EntryKeyCollisionError
-from mosaic.core.manifest import MediaDivision, MediaScanSource, read_manifest
+from mosaic.core.manifest import (
+    SOURCE_TRACKS_MANIFEST_VERSION,
+    MediaDivision,
+    MediaScanSource,
+    read_manifest,
+)
 from mosaic.core.media.facts_columns import row_division
 from mosaic.core.media.store_division import DivisionRefused, StoreWindow
 from mosaic.core.pipeline.artifact_kinds import ArtifactKind
@@ -145,6 +150,38 @@ def test_a_scan_writes_one_row_per_division_on_the_recording_axis(
     assert (result.held_back, result.refused) == ((), ())
     assert dataset.continuous_groups == (RECORDING,)
     assert read_manifest(dataset.manifest_path).manifest_version == 4
+
+
+def test_dividing_a_store_from_an_older_object_keeps_a_newer_version(
+    tmp_path: Path, make_media_dataset: Callable[[Path], Dataset]
+) -> None:
+    store = make_store(tmp_path / "stores", ENDED)
+    dataset = scanned_dataset(tmp_path, make_media_dataset, store.parent)
+    open_dataset(dataset.manifest_path).declare_source_tracks()
+
+    _ = dataset.scan_media()
+
+    assert dataset.continuous_groups == (RECORDING,)
+    assert (
+        read_manifest(dataset.manifest_path).manifest_version
+        == SOURCE_TRACKS_MANIFEST_VERSION
+    )
+
+
+def test_withdrawing_the_last_division_keeps_a_newer_version(
+    tmp_path: Path, make_media_dataset: Callable[[Path], Dataset]
+) -> None:
+    store = make_store(tmp_path / "stores", ENDED)
+    dataset = scanned_dataset(tmp_path, make_media_dataset, store.parent)
+    _ = dataset.scan_media()
+    open_dataset(dataset.manifest_path).declare_source_tracks()
+    undivided_source(dataset, store.parent)
+
+    _ = dataset.scan_media()
+
+    manifest = read_manifest(dataset.manifest_path)
+    assert manifest.continuous_groups == ()
+    assert manifest.manifest_version == SOURCE_TRACKS_MANIFEST_VERSION
 
 
 def test_a_full_last_chunk_is_held_back_until_it_is_released(

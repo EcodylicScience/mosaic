@@ -62,6 +62,7 @@ __all__ = [
     "source_refusal",
     "source_state",
     "stored_table_remedy",
+    "write_scratch_table",
 ]
 
 _NAMED_ENTRIES: Final = 10
@@ -186,10 +187,53 @@ def _unstated_version(row: SourceRow, manifest: Path, held: str) -> str:
     )
 
 
+def drop_rows_lines(
+    manifest: Path, run_id: str, entries: str, *, delete_files: bool = False
+) -> tuple[str, str, str, str]:
+    """The Python that drops the rows of variant *run_id* from a tracks index.
+
+    Args:
+        manifest: The manifest of the dataset whose index holds the rows.
+        run_id: The variant, ``""`` for the unlabelled rows.
+        entries: The Python expression for the entries to drop.
+        delete_files: Delete the tables of the rows too.
+
+    Returns:
+        Two imports, the line that opens the dataset as ``ds``, and the call.
+    """
+    flag = ", delete_files=True" if delete_files else ""
+    return (
+        "from mosaic.core.dataset import Dataset",
+        "from mosaic.core.scope import Scope",
+        f"ds = Dataset({str(manifest.absolute())!r}).load()",
+        f"ds.drop_entries(scope=Scope(entries={entries}), run_id={run_id!r}{flag})",
+    )
+
+
+def _drop_remedy(row: SourceRow, entries: Sequence[Entry]) -> str:
+    """The sentence about an entry that its raw file no longer holds.
+
+    It names the entry where *entries* is one. Of several, the reader has to say
+    which one, because a command that named them all would drop the good rows.
+    """
+    if row.link and row.link_manifest is None:
+        return ""
+    named = repr(list(entries)) if len(entries) == 1 else "[('<group>', '<sequence>')]"
+    command = "; ".join(
+        drop_rows_lines(row.link_manifest or row.manifest, row.variant, named)
+    )
+    where = f" in {_linked_from(row)}" if row.link else ""
+    return (
+        " For an entry that its raw file no longer holds, drop its row"
+        f"{where} with `{command}`."
+    )
+
+
 def _variant_remedy(row: SourceRow, entries: Sequence[Entry]) -> str:
     """The remedy for the *entries* whose rows are otherwise alike *row*."""
+    dropping = _drop_remedy(row, entries)
     if row.unresolved:
-        return _unstated(row)
+        return f"{_unstated(row)}{dropping}"
     scoped: Sequence[Entry] | None = entries
     scoping = ""
     if len(entries) > _NAMED_ENTRIES:
@@ -202,7 +246,7 @@ def _variant_remedy(row: SourceRow, entries: Sequence[Entry]) -> str:
     if row.link_manifest is None:
         return (
             f"To store the tables of variant {row.variant}, run "
-            f"{_store_command(row, scoped, row.manifest)}.{scoping}"
+            f"{_store_command(row, scoped, row.manifest)}.{scoping}{dropping}"
         )
     return (
         f"To store the tables of variant {row.variant} in {_linked_from(row)}, "
@@ -210,7 +254,7 @@ def _variant_remedy(row: SourceRow, entries: Sequence[Entry]) -> str:
         "dataset that holds the rows of the raw files (`adopt_raw_rows`, "
         "`adopt_tracks_raw_rows`), "
         f"{_store_command(row, scoped, row.manifest)} stores them here instead."
-        f"{scoping}"
+        f"{scoping}{dropping}"
     )
 
 
@@ -308,6 +352,7 @@ class ConversionPlan:
         hints: The entry to produce, with its group and sequence, placed at its
             division.
         bounds: What the table may hold.
+        manifest: The manifest of the dataset that reads, which holds the row.
         recorded_source: The ``source_abs_path`` cell of the row, which a path map
             can spell otherwise than the raw file that is read.
         problem: Why the entry cannot be read, when that is known already.
@@ -325,6 +370,7 @@ class ConversionPlan:
     companions: tuple[SourceCompanion, ...] = ()
     hints: EntryHints | None = None
     bounds: ConversionBounds | None = None
+    manifest: Path | None = None
     recorded_source: str = ""
     problem: str = ""
     remedy: str = ""
@@ -381,6 +427,31 @@ def source_state(
     return md5_digest(resolved), tuple(
         SourceCompanion(record.name, record.md5) for record in records
     )
+
+
+def write_scratch_table(table: pd.DataFrame, scratch: Path) -> str:
+    """Write *table* to *scratch* as a stored table is written, and digest it.
+
+    A read and the measurement of a table that is not kept write through here, so
+    both digest the same file.
+
+    Returns:
+        The digest of the table's values, blank when the file was removed.
+
+    Raises:
+        ScratchUnavailable: If the file cannot be written.
+        ParquetUnreadable: If the written file cannot be read.
+    """
+    from .staged_tables import staged_table_digest
+    from .writers import write_parquet_atomic
+
+    # Around the write alone, so that an OSError of a raw file is not reported as
+    # a scratch directory that takes no file.
+    try:
+        _ = write_parquet_atomic(table, scratch)
+    except OSError as error:
+        raise scratch_unavailable(error) from error
+    return staged_table_digest(scratch)
 
 
 def _changed_params(
@@ -704,7 +775,12 @@ class ConvertedOnRead:
         if plan.problem:
             remedy = plan.remedy or self._default_remedy(plan)
             raise self._failed(plan.problem.rstrip("."), remedy)
-        if plan.input_file is None or plan.hints is None or plan.bounds is None:
+        if (
+            plan.input_file is None
+            or plan.hints is None
+            or plan.bounds is None
+            or plan.manifest is None
+        ):
             msg = f"the plan of {self.entry!r} has no problem and lacks what it needs"
             raise RuntimeError(msg)
         try:
@@ -713,11 +789,14 @@ class ConvertedOnRead:
             )
         except RecordRefused as error:
             raise self._failed(error.cause, error.remedy) from error
-        self._check_source(plan, converter)
+        self._check_source(plan, converter, plan.manifest)
         return self._convert(plan, converter, plan.input_file, plan.hints, plan.bounds)
 
     def _check_source(
-        self, plan: ConversionPlan, converter: TrackConverter[TrackConvertParams]
+        self,
+        plan: ConversionPlan,
+        converter: TrackConverter[TrackConvertParams],
+        manifest: Path,
     ) -> None:
         try:
             digest, companions = source_state(self.source, converter)
@@ -735,7 +814,13 @@ class ConvertedOnRead:
             raise self._failed(cause, remedy) from error
         if digest != plan.source_md5:
             cause = f"the raw file {self.source} has changed since it was measured"
-            raise self._failed(cause, self._after_a_scan())
+            named = repr([self.entry])
+            drop = "; ".join(drop_rows_lines(manifest, self.variant, named))
+            remedy = (
+                f"{self._after_a_scan()} If the raw file no longer holds this "
+                f"entry, drop its row with `{drop}`."
+            )
+            raise self._failed(cause, remedy)
         if changes := _companion_changes(plan.companions, companions):
             cause = (
                 f"the files beside the raw file {self.source} have changed since it "
@@ -789,17 +874,8 @@ class ConvertedOnRead:
             SourceReadFailed: If the table cannot be written as parquet, or its
                 values differ.
         """
-        from .staged_tables import staged_table_digest
-        from .writers import write_parquet_atomic
-
         try:
-            # Around the write alone, so that an OSError of the raw file is not
-            # reported as a scratch directory that takes no file.
-            try:
-                _ = write_parquet_atomic(table, scratch)
-            except OSError as error:
-                raise scratch_unavailable(error) from error
-            digest = staged_table_digest(scratch)
+            digest = write_scratch_table(table, scratch)
         except (ScratchUnavailable, MemoryError):
             raise
         except Exception as error:
@@ -807,8 +883,9 @@ class ConvertedOnRead:
             raise self._failed(cause, self._again()) from error
         if digest != self.table_digest:
             cause = (
-                "the conversion gives other values than were measured: a file that "
-                "a converter param names has changed, or the converter gives other "
+                "the conversion gives other values than were measured: the media "
+                "index has changed what it says of the entry, a file that a "
+                "converter param names has changed, or the converter gives other "
                 "values at each run"
             )
             remedy = (

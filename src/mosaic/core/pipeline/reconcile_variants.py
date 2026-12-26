@@ -39,6 +39,7 @@ from typing import TYPE_CHECKING
 
 from mosaic.core.index_backup import backup_index
 from mosaic.core.entry import Entry
+from mosaic.core.pipeline.converted_table import drop_rows_lines
 from mosaic.core.pipeline.dataset_indexes import label_kinds, reconcilable_index
 from mosaic.core.pipeline.entry_cameras import indexed_cameras
 from mosaic.core.pipeline.inventory.cameras import resolved_pairs
@@ -202,19 +203,20 @@ def _drop_source_rows_code(manifest_path: Path, run_id: str) -> str:
 
     Unindented, so that it runs as printed. It ends the message that holds it.
     """
+    dataset, scope, load, drop = drop_rows_lines(manifest_path, run_id, "entries")
     lines = (
-        "from mosaic.core.dataset import Dataset",
+        dataset,
         "from mosaic.core.pipeline.index_csv import index_records",
         "from mosaic.core.pipeline.tracks_index import is_source_row, read_tracks_index",
-        "from mosaic.core.scope import Scope",
+        scope,
         "",
-        f"ds = Dataset({str(manifest_path)!r}).load()",
+        load,
         "entries = [",
         '    (row["group"], row["sequence"])',
         "    for row in index_records(read_tracks_index(ds))",
         f'    if row["run_id"] == {run_id!r} and is_source_row(row)',
         "]",
-        f"ds.drop_entries(scope=Scope(entries=entries), run_id={run_id!r})",
+        drop,
     )
     return "\n".join(lines)
 

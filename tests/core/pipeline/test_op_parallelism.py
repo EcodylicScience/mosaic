@@ -20,7 +20,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-import mosaic.core.dataset as dataset_module
+import mosaic.core.pipeline.conversion_output as output_module
 import mosaic.core.pipeline.graph.step as step_module
 import mosaic.core.pipeline.parallelism as parallelism
 from mosaic.core.dataset import ConversionFacts, Dataset, TrackFileOutcome
@@ -688,9 +688,9 @@ def test_a_staged_table_removed_before_it_is_published_is_one_failed_entry(
         return stage
 
     monkeypatch.setattr(
-        dataset_module,
+        output_module,
         "stage_table",
-        removed_by_a_concurrent_run(dataset_module.stage_table),
+        removed_by_a_concurrent_run(output_module.stage_table),
     )
     monkeypatch.setattr(
         resample_module,
@@ -729,9 +729,7 @@ def test_a_run_stages_under_its_own_attempt_and_sweeps_only_what_no_shard_owns(
 
         return stage
 
-    monkeypatch.setattr(
-        dataset_module, "stage_table", spying(dataset_module.stage_table)
-    )
+    monkeypatch.setattr(output_module, "stage_table", spying(output_module.stage_table))
     monkeypatch.setattr(
         resample_module, "stage_table", spying(resample_module.stage_table)
     )
