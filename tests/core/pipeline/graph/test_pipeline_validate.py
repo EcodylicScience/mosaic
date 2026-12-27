@@ -1498,3 +1498,141 @@ def test_the_recipe_model_reads_a_step_id_holding_the_camera_separator() -> None
     recipe = Recipe.model_validate(SEPARATOR_IN_AN_ID)
 
     assert [step.id for step in recipe.steps] == ["a@b"]
+
+
+def _template_step(params: Document) -> Document:
+    return {
+        "id": "templates",
+        "type": "feature",
+        "feature": "extract-templates",
+        "inputs": [{"step": "speed"}],
+        "params": params,
+    }
+
+
+def _clusters(params: Document, *, feature: str = "global-kmeans") -> Document:
+    return {
+        "id": "clusters",
+        "type": "feature",
+        "feature": feature,
+        "inputs": [{"step": "speed"}],
+        "params": {"templates": {"step": "templates"}, **params},
+    }
+
+
+def _sampled(template: Document, clusters: Document) -> Document:
+    return {"steps": [SPEED_STEP, _template_step(template), clusters]}
+
+
+@pytest.mark.parametrize(
+    ("template", "limit", "field"),
+    [
+        ({"n_templates": 8}, 8, "n_templates"),
+        ({"n_templates": 8, "pool": {"size": 20}}, 20, "pool.size"),
+        (
+            {"n_templates": 8, "strategy": "farthest_first", "pool": {"size": 20}},
+            8,
+            "n_templates",
+        ),
+        (
+            {"n_templates": 20, "strategy": "farthest_first", "pool": {"size": 8}},
+            8,
+            "pool.size",
+        ),
+    ],
+)
+def test_k_above_the_rows_of_its_templates_is_refused(
+    template: Document, limit: int, field: str
+) -> None:
+    """A fit needs a template row for each cluster, and the recipe says how many."""
+    assert _problems(_sampled(template, _clusters({"k": limit}))) == ()
+
+    problem = _at(_sampled(template, _clusters({"k": limit + 1})), "params.k")
+
+    assert problem.step == "clusters"
+    assert f"k={limit + 1}" in problem.message
+    assert "'templates'" in problem.message
+    assert f"at most {limit} " in problem.message
+    assert f"lower k or raise {field}" in problem.message
+
+
+def test_the_default_k_is_checked_against_the_templates() -> None:
+    problem = _at(_sampled({"n_templates": 99}, _clusters({})), "params.k")
+
+    assert "k=100" in problem.message
+    assert _problems(_sampled({"n_templates": 100}, _clusters({}))) == ()
+
+
+def test_the_clusters_of_global_ward_are_not_bounded_by_its_templates() -> None:
+    """``n_clusters`` is a maximum, so fewer template rows fit."""
+    recipe = _sampled(
+        {"n_templates": 8}, _clusters({"n_clusters": 50}, feature="global-ward")
+    )
+
+    assert _problems(recipe) == ()
+
+
+def test_k_of_a_step_that_applies_a_model_is_not_checked() -> None:
+    applied: Document = {
+        "id": "applied",
+        "type": "feature",
+        "feature": "global-kmeans",
+        "inputs": [{"step": "speed"}],
+        "params": {"model": {"step": "clusters"}, "k": 1000},
+    }
+    recipe: Document = {
+        "steps": [
+            SPEED_STEP,
+            _template_step({"n_templates": 8}),
+            _clusters({"k": 2}),
+            applied,
+        ]
+    }
+
+    assert _problems(recipe) == ()
+
+
+def test_k_against_templates_of_a_named_run_is_not_checked() -> None:
+    run = {
+        "feature": "extract-templates",
+        "run_id": "0.5-aaaaaaaaaa",
+        "load": {"kind": "parquet"},
+    }
+    recipe: Document = {"steps": [SPEED_STEP, _clusters({"templates": run})]}
+
+    assert _problems(recipe) == ()
+
+
+def test_k_against_templates_with_no_known_limit_is_not_checked() -> None:
+    scaled: Document = {
+        "id": "scaled",
+        "type": "feature",
+        "feature": "global-scaler",
+        "inputs": [{"step": "speed"}],
+        "params": {"templates": {"step": "templates"}},
+    }
+    over_scaled: Document = {
+        "steps": [
+            SPEED_STEP,
+            _template_step({"n_templates": 8}),
+            scaled,
+            _clusters({"templates": {"step": "scaled"}}),
+        ]
+    }
+    over_labeled = _labels_recipe(_labeled("templates", "labels"), _clusters({}))
+
+    assert _problems(over_scaled) == ()
+    assert _problems(over_labeled) == ()
+
+
+def test_k_is_not_checked_against_another_file_of_the_template_step() -> None:
+    other = {"step": "templates", "pattern": "template_provenance.parquet"}
+    recipe = _sampled({"n_templates": 8}, _clusters({"templates": other}))
+
+    assert _problems(recipe) == ()
+
+
+def test_k_is_not_restated_below_a_template_step_that_did_not_check_out() -> None:
+    recipe = _sampled({"n_templates": 8, "strategy": "no-such"}, _clusters({}))
+
+    assert [problem.step for problem in _problems(recipe)] == ["templates"]

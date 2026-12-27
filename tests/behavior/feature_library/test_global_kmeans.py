@@ -71,6 +71,28 @@ def _fit_feature(
     return feat
 
 
+@pytest.mark.parametrize(
+    ("params", "rows"),
+    [
+        ({"templates": _TEMPLATES_PARAMS["templates"]}, 100),
+        (_TEMPLATES_PARAMS, 5),
+        ({"model": {"run_id": "0.5-fit"}}, None),
+        ({"model": {"run_id": "0.5-fit"}, "k": 5}, None),
+    ],
+    ids=["default-k", "k", "model", "model-and-k"],
+)
+def test_the_fewest_template_rows_are_k_where_the_step_fits(
+    params: dict[str, object], rows: int | None
+) -> None:
+    need = _make_feature(params=params).fewest_template_rows()
+
+    if rows is None:
+        assert need is None
+    else:
+        assert need is not None
+        assert (need.rows, need.field) == (rows, "k")
+
+
 class TestSaveState:
     def test_the_model_is_published_last(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

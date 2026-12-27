@@ -32,6 +32,7 @@ from mosaic.core.pipeline.types import (
     TemplatesRef,
 )
 from mosaic.core.params import Declared, Params
+from mosaic.core.pipeline.types.feature import TemplateRows
 
 from .helpers import (
     chosen_payload_columns,
@@ -203,6 +204,23 @@ class ExtractTemplates:
         self._dropped: dict[int, int] = {}
         self._provenance: pd.DataFrame | None = None
         self._rng = np.random.default_rng(self.params.random_state)
+
+    def most_template_rows(self) -> TemplateRows:
+        """The most rows that a fit writes, and the field that sets it.
+
+        The pool holds ``pool.size`` rows, or ``n_templates`` without one.
+        ``random`` writes the pool, and ``farthest_first`` at most
+        ``n_templates`` of it.
+        """
+        n_templates = self.params.n_templates
+        size = self.params.pool.size
+        if size is None:
+            return TemplateRows(n_templates, "n_templates")
+        if self.params.strategy == "random" or size < n_templates:
+            return TemplateRows(size, "pool.size")
+        if size == n_templates:
+            return TemplateRows(size, "n_templates and pool.size")
+        return TemplateRows(n_templates, "n_templates")
 
     def load_state(
         self,

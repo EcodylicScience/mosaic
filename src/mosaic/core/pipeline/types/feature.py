@@ -383,6 +383,40 @@ class ReadsTags(Protocol):
     def tag_read(self) -> TagRead: ...
 
 
+@dataclass(frozen=True, slots=True)
+class TemplateRows:
+    """A number of template rows, and the params field that sets it."""
+
+    rows: int
+    field: str
+
+
+@runtime_checkable
+class BoundsTemplateRows(Protocol):
+    """Declares the ``most_template_rows`` hook of a feature that writes a templates
+    file.
+
+    The hook answers the most rows that the file of a fit can hold, read from the
+    feature's params alone, or ``None`` where they set no limit. Validation checks
+    the answer against each later step that fits on the file
+    (:class:`NeedsTemplateRows`).
+    """
+
+    def most_template_rows(self) -> TemplateRows | None: ...
+
+
+@runtime_checkable
+class NeedsTemplateRows(Protocol):
+    """Declares the ``fewest_template_rows`` hook of a feature that fits on templates.
+
+    The hook answers the fewest rows that the fit needs, read from the feature's
+    params alone, or ``None`` where this step needs none, as when it applies a
+    fitted model.
+    """
+
+    def fewest_template_rows(self) -> TemplateRows | None: ...
+
+
 @runtime_checkable
 class DeclaresOutputTrackSpace(Protocol):
     """Declares the ``output_track_space`` hook of a feature that changes the unit of

@@ -1719,7 +1719,7 @@ Focus parameters: `k`.
 | --- | --- | --- | --- | --- | --- |
 | `templates` | Templates to fit on | `TemplatesRef` \| `None` | `null` |  | The templates artifact to fit the k-means model on. Mutually exclusive with model. |
 | `model` | Trained model to use | `KMeansModelArtifact` \| `None` | _constructed_ |  | A pre-fitted k-means model artifact to load instead of fitting one. Mutually exclusive with templates. |
-| `k` | Number of clusters | `integer` | `100` | >= `1` | The number of clusters. Fitting raises when the templates have fewer rows than k. |
+| `k` | Number of clusters | `integer` | `100` | >= `1` | The number of clusters. Fitting raises when the templates have fewer rows than k, and recipe validation refuses a k above what an extract-templates step can write. |
 | `random_state` | Random seed | `integer` | `42` |  | The random seed for k-means initialization. |
 | `n_init` | Number of k-means initializations | `"auto"` \| `integer` | `"auto"` |  | How many k-means initializations to run, keeping the best. auto leaves the count to the implementation's own default policy: scikit-learn's on cpu and cuML's on cuda. |
 | `max_iter` | Maximum k-means iterations | `integer` | `300` | >= `1` | The maximum number of iterations for one k-means run. |

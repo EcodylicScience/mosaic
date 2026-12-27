@@ -269,6 +269,12 @@ own environments.
   and resumes only for the same inputs digest. `feral` writes
   `training_checkpoint.inputs` beside its checkpoint. A `load_state` that returns `True`
   for an empty directory loads its state from elsewhere and cannot be fitted again.
+- **A templates limit is two hooks.** A feature that writes `templates.parquet` and
+  knows the most rows from its params answers `most_template_rows`
+  (`BoundsTemplateRows`), and a fit that needs rows answers `fewest_template_rows`
+  (`NeedsTemplateRows`). Validation compares them. `extract-templates` and
+  `global-kmeans` implement them. A test keeps a fit within the declared limit
+  (`test_extract_templates.py`).
 - **A rendered artifact is `media`.** `overlay`, `egocentric-crop` and
   `interaction-crop-pipeline` live in `visualization_library/` and use the feature
   protocol and its caching. Their videos and crops are addressed by run id. mosaic has

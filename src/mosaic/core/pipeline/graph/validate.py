@@ -175,8 +175,17 @@ from ..definitions.store import (
 )
 from ..preprocess_layout import PREPROCESS_KIND
 from mosaic.core.pipeline.label_controls import LABEL_CONTROL_FIELDS
-from mosaic.core.pipeline.types import ArtifactSpec, DefinitionModel
-from mosaic.core.pipeline.types.feature import ReadsTags
+from mosaic.core.pipeline.types import (
+    TEMPLATES_ARTIFACT_NAME,
+    ArtifactSpec,
+    DefinitionModel,
+)
+from mosaic.core.pipeline.types.feature import (
+    BoundsTemplateRows,
+    NeedsTemplateRows,
+    ReadsTags,
+    TemplateRows,
+)
 from mosaic.core.pipeline.types.data_config import (
     ALIGN_COLS,
     COLUMNS,
@@ -369,6 +378,10 @@ class _Walk:
     """The built params of each such step, every field its contract reads."""
     pair_reads: dict[str, PairRead] = field(default_factory=dict[str, PairRead])
     """The rows that each ``sum`` or ``count`` step with a pair rule reads."""
+    template_rows: dict[str, TemplateRows] = field(
+        default_factory=dict[str, TemplateRows]
+    )
+    """The most rows of the templates file of each step that states a limit."""
     cautions: list[Problem] = field(default_factory=list)
     unchecked: list[str] = field(default_factory=list)
     """The feature steps whose feature does not declare ``requires``, in walk order."""
@@ -829,6 +842,7 @@ def _check_step(step: Step, recipe: Recipe, walk: _Walk) -> list[Problem]:
         if feature is not None:
             problems.extend(_tag_key_problems(step, feature, declared, walk))
             problems.extend(_series_overlap_problems(step, feature))
+            problems.extend(_template_rows_problems(step, feature, built, walk))
 
     walk.record(
         step,
@@ -836,7 +850,47 @@ def _check_step(step: Step, recipe: Recipe, walk: _Walk) -> list[Problem]:
         spec.storage_name if isinstance(step, FeatureStepSpec) else "",
         stand_in,
     )
+    if isinstance(feature, BoundsTemplateRows):
+        most = feature.most_template_rows()
+        if most is not None:
+            walk.template_rows[step.id] = most
     return problems
+
+
+def _template_rows_problems(
+    step: FeatureStepSpec, feature: Feature, built: Params, walk: _Walk
+) -> list[Problem]:
+    """A fit that needs more rows than the templates file it reads can hold.
+
+    A params reference to an earlier step is checked where it resolves to that
+    step's templates file and the step states a limit.
+    """
+    if not isinstance(feature, NeedsTemplateRows):
+        return []
+    need = feature.fewest_template_rows()
+    if need is None:
+        return []
+    found: list[Problem] = []
+    for field_name, reference in params_step_refs(step.params).items():
+        value: object = getattr(built, field_name, None)
+        if not isinstance(value, ArtifactSpec):
+            continue
+        most = walk.template_rows.get(reference.step)
+        if value.pattern != TEMPLATES_ARTIFACT_NAME or most is None:
+            continue
+        if need.rows <= most.rows:
+            continue
+        found.append(
+            Problem(
+                step.id,
+                f"params.{need.field}",
+                f"{need.field}={need.rows} needs {need.rows} template rows, and "
+                f"{reference.step!r} writes at most {most.rows} (set by its "
+                f"{most.field}): lower {need.field} or raise {most.field} of "
+                f"{reference.step!r}",
+            )
+        )
+    return found
 
 
 def _join_problems(

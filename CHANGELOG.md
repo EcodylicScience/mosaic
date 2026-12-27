@@ -8,6 +8,18 @@ interpret.
 M0 and M1 predate this file; both carried their entry in the final commit
 message of their branch, and for both the answer was **nothing**.
 
+## Unreleased: a k above the template rows is refused
+
+No run id, recipe hash, op version, feature version, entry name or golden line moves.
+
+- Changed: recipe validation, and so plan and submit, refuses a `global-kmeans` step
+  whose `k`, 100 by default, is above the most rows that the `extract-templates` step
+  it reads through `templates` can write. A step that applies a `model`, templates of
+  a named run and templates with no known limit, such as those of `global-scaler`, are
+  not checked. The recipe is judged as written, and a request's `bind` is not read. A
+  recipe that worked only because a request bound its template step to a larger run is
+  now refused. Change that step's params to match the run.
+
 ## Unreleased: camera sets, an entry pattern and the lone-store rule
 
 No run id, recipe hash, op version, feature version, index column or golden line moves.

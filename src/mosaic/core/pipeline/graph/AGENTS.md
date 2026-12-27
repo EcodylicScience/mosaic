@@ -1150,6 +1150,12 @@ request, and `drivers/<rid>.log` the output of that driver and its steps
   at `inputs` where a params field names one column that two inputs may write
   (`column_holders`, `columns.py`). It is a caution because reading input 0's column is
   the documented rule (`test_pipeline_validate.py`).
+- `_template_rows_problems` (`validate.py`) refuses a fit whose
+  `fewest_template_rows` (`NeedsTemplateRows`) is above the `most_template_rows`
+  (`BoundsTemplateRows`) of the step whose templates file a params reference names. A
+  step with no hook, a literal run and another file of the step are not checked. The
+  recipe is judged as written, and a request's `bind` is not read
+  (`test_pipeline_validate.py`).
 - `_series_overlap_problems` (`validate.py`) reports a problem at `run.overlap_frames` for
   a step whose built feature reads `series: "recording"` (`reads_recording_series`),
   in the sentence of `series_overlap_refusal` that `run_feature` raises

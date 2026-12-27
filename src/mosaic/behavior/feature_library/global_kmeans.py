@@ -44,6 +44,7 @@ from mosaic.core.pipeline.types import (
 )
 from mosaic.core.params import Declared
 from mosaic.core.pipeline.graph.compatibility import GpuWhen
+from mosaic.core.pipeline.types.feature import TemplateRows
 
 from .helpers import ensure_columns, finite_rows, write_bundle
 from ._pair_filter_descriptions import PAIR_FILTER_DESCRIPTION
@@ -62,7 +63,8 @@ _MODEL_DESCRIPTION = (
 )
 
 _K_DESCRIPTION = (
-    "The number of clusters. Fitting raises when the templates have fewer rows than k."
+    "The number of clusters. Fitting raises when the templates have fewer rows than k, "
+    "and recipe validation refuses a k above what an extract-templates step can write."
 )
 
 _RANDOM_STATE_DESCRIPTION = "The random seed for k-means initialization."
@@ -305,6 +307,12 @@ class GlobalKMeansClustering:
         self._feature_columns: list[str] | None = None
         self._artifact_labels: np.ndarray | None = None
         self._templates: np.ndarray | None = None
+
+    def fewest_template_rows(self) -> TemplateRows | None:
+        """``k`` rows where the step fits, one for each cluster."""
+        if self.params.model is not None:
+            return None
+        return TemplateRows(self.params.k, "k")
 
     # --- Feature protocol ---
 

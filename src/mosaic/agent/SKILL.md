@@ -1202,6 +1202,11 @@ The rules are in https://ecodylicscience.github.io/mosaic/concepts/tracks/.
   sample, and each entry's table is empty. A consumer reads the template step's inputs
   and takes the sample through `templates`. A labeled run records each entry's `split`
   in `template_provenance.parquet`.
+- `global-kmeans` needs a template row for each cluster. Validation refuses a `k`,
+  100 by default, above the rows that its `extract-templates` step can write. That is
+  `n_templates`, except that a set `pool.size` decides under the `random` strategy and
+  also limits `farthest_first`. The recipe is judged as written, so where a request
+  binds that step to a larger run, set the step's params to match it.
 - Inputs combine at one entity level, with one exception. A step whose feature emits
   `as-input` or `pair` reads a per-individual input after a pair-level input 0, with
   each column joined onto the pair rows as `<column>__id1` (the focal) and

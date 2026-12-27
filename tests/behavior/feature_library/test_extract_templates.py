@@ -744,3 +744,69 @@ class TestEdgeCases:
         assert result.columns.empty
         assert len(templates) == 5
         assert provenance["count"].tolist() == [5]
+
+
+@pytest.mark.parametrize("strategy", ["random", "farthest_first"])
+@pytest.mark.parametrize("pool_size", [None, 8, 30], ids=["unset", "below", "above"])
+def test_the_most_template_rows_follow_the_pool_and_the_strategy(
+    strategy: str, pool_size: int | None
+) -> None:
+    feat = _make_feature(
+        params={"n_templates": 20, "strategy": strategy, "pool": {"size": pool_size}}
+    )
+    cases: dict[tuple[str, int | None], tuple[int, str]] = {
+        ("random", None): (20, "n_templates"),
+        ("random", 8): (8, "pool.size"),
+        ("random", 30): (30, "pool.size"),
+        ("farthest_first", None): (20, "n_templates"),
+        ("farthest_first", 8): (8, "pool.size"),
+        ("farthest_first", 30): (20, "n_templates"),
+    }
+    expected = cases[strategy, pool_size]
+
+    limit = feat.most_template_rows()
+
+    assert (limit.rows, limit.field) == expected
+
+
+def test_a_pool_as_large_as_the_selection_names_both_of_its_limits() -> None:
+    """Raising either field alone leaves the other one holding the limit."""
+    feat = _make_feature(
+        params={"n_templates": 20, "strategy": "farthest_first", "pool": {"size": 20}}
+    )
+
+    limit = feat.most_template_rows()
+
+    assert (limit.rows, limit.field) == (20, "n_templates and pool.size")
+
+
+@pytest.mark.parametrize("allocation", ["reservoir", "exact"])
+@pytest.mark.parametrize("strategy", ["random", "farthest_first"])
+@pytest.mark.parametrize("pool_size", [None, 7, 33])
+@pytest.mark.parametrize("max_entry_fraction", [None, 0.4])
+def test_a_fit_writes_no_more_rows_than_the_declared_most(
+    tmp_path: Path,
+    allocation: Allocation,
+    strategy: str,
+    pool_size: int | None,
+    max_entry_fraction: float | None,
+) -> None:
+    feat = _make_feature(
+        params={
+            "n_templates": 20,
+            "strategy": strategy,
+            "pool": {
+                "size": pool_size,
+                "allocation": allocation,
+                "max_entry_fraction": max_entry_fraction,
+            },
+        }
+    )
+    entries = [
+        (name, _make_df(rows, sequence=name))
+        for name, rows in (("a", 3), ("b", 17), ("c", 90))
+    ]
+
+    templates, _ = _fit_and_save(feat, _make_factory(entries), tmp_path)
+
+    assert len(templates) <= feat.most_template_rows().rows
