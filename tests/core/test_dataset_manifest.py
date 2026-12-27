@@ -1705,3 +1705,92 @@ class TestCameraSources:
 
         with pytest.raises(ValidationError, match="valid string"):
             _ = read_manifest(path)
+
+
+@pytest.mark.parametrize(
+    "fields", [{"entry_pattern": _ENTRY_PATTERN}, {"camera_sets": _CAMERA_SETS}]
+)
+class TestCameraSourcesBesideSourceTracks:
+    """The version of a dataset that a camera source or unstored tracks raised."""
+
+    @staticmethod
+    def _source(fields: dict[str, object]) -> MediaScanSource:
+        return MediaScanSource.model_validate({"id": "m", "path": "/m", **fields})
+
+    @pytest.mark.parametrize("locked", [False, True])
+    def test_a_camera_source_raises_the_version_of_source_tracks(
+        self, tmp_path: Path, fields: dict[str, object], locked: bool
+    ) -> None:
+        dataset = make_dataset(tmp_path / "d")
+        dataset.declare_source_tracks()
+
+        if locked:
+            dataset.declare_scan_source(self._source(fields))
+        else:
+            dataset.add_scan_source(self._source(fields))
+
+        path = dataset.manifest_path
+        assert _version_on_disk(path) == CAMERA_SOURCES_MANIFEST_VERSION
+
+    def test_declaring_source_tracks_leaves_a_camera_source_as_it_is(
+        self, tmp_path: Path, fields: dict[str, object]
+    ) -> None:
+        dataset = make_dataset(tmp_path / "d")
+        path = dataset.manifest_path
+        older = open_dataset(path)
+        dataset.add_scan_source(self._source(fields))
+        before = path.read_bytes()
+        assert _version_on_disk(path) == CAMERA_SOURCES_MANIFEST_VERSION
+
+        dataset.declare_source_tracks()
+        older.declare_source_tracks()
+
+        assert path.read_bytes() == before
+
+    @pytest.mark.parametrize("unstored", [False, True])
+    @pytest.mark.parametrize("declared", ["here", "locked", "elsewhere"])
+    @pytest.mark.parametrize("locked", [False, True])
+    def test_the_version_stays_after_the_last_camera_source_is_undeclared(
+        self,
+        tmp_path: Path,
+        fields: dict[str, object],
+        declared: str,
+        locked: bool,
+        unstored: bool,
+    ) -> None:
+        """A locked edit and a plain save write the same version."""
+        dataset = make_dataset(tmp_path / "d")
+        path = dataset.manifest_path
+        if unstored:
+            dataset.declare_source_tracks()
+        if declared == "locked":
+            dataset.declare_scan_source(self._source(fields))
+        else:
+            dataset.add_scan_source(self._source(fields))
+        if declared == "elsewhere":
+            dataset = open_dataset(path)
+
+        if locked:
+            _ = dataset.undeclare_scan_source("media", "m")
+        else:
+            _ = dataset.remove_scan_source("media", "m")
+
+        assert read_manifest(path).sources.media == ()
+        assert _version_on_disk(path) == CAMERA_SOURCES_MANIFEST_VERSION
+        dataset.save()
+        dataset.mutate_manifest(lambda _manifest: None)
+        assert _version_on_disk(path) == CAMERA_SOURCES_MANIFEST_VERSION
+
+    def test_an_object_opened_before_the_raise_does_not_lower_the_version(
+        self, tmp_path: Path, fields: dict[str, object]
+    ) -> None:
+        path = make_dataset(tmp_path / "d").manifest_path
+        saving, editing = open_dataset(path), open_dataset(path)
+        open_dataset(path).add_scan_source(self._source(fields))
+
+        editing.mutate_manifest(lambda manifest: setattr(manifest, "notes", "edited"))
+        assert _version_on_disk(path) == CAMERA_SOURCES_MANIFEST_VERSION
+        assert len(read_manifest(path).sources.media) == 1
+
+        saving.set_notes("saved")
+        assert _version_on_disk(path) == CAMERA_SOURCES_MANIFEST_VERSION

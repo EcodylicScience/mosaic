@@ -129,7 +129,7 @@ __all__ = [
 
 
 CAMERA_SOURCES_MANIFEST_VERSION: Final = 10
-"""The version that a dataset whose media source names entries or cameras writes."""
+"""The version that a media source which names entries or cameras raises a dataset to."""
 
 MANIFEST_VERSION: Final = CAMERA_SOURCES_MANIFEST_VERSION
 """The newest manifest format this code reads and writes.
@@ -180,8 +180,9 @@ conversion leaves a table unstored writes 9
 
 10 added ``entry_pattern`` and ``camera_sets`` to a media source. Sources forbid
 unknown keys, so older code would meet one as a schema error naming a field.
-Only a dataset with a media source that declares either writes 10
-(:func:`written_manifest_version`).
+Only a dataset with a media source that declares either is raised to 10
+(:func:`written_manifest_version`). It stays at 10 once no source declares one,
+because a save keeps a version from 9 up (``Dataset.save``).
 """
 
 SOURCE_TRACKS_MANIFEST_VERSION: Final = 9

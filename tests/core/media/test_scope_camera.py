@@ -41,6 +41,7 @@ from tests.helpers import (
     old_rows,
     redeclare_media_source,
     tracker_table,
+    unstored_import,
     write_h264_mp4,
 )
 
@@ -235,6 +236,23 @@ def test_a_file_without_a_camera_cannot_join_a_store_with_outputs(
         assert cameras(dataset) == {"rec.A": "A", unnamed.name: "top"}
         assert run_id in printed
         assert "mosaic reconcile" in printed
+
+
+@pytest.mark.parametrize("output", [imported_table, unstored_import])
+def test_imported_tracks_stop_no_write_over_a_lone_store(
+    dataset: Dataset, write: Write, store_a: Path, unnamed: Path, output: Output
+) -> None:
+    """They name no camera, so another file joins and a camera can be stated."""
+    _ = write(scope(store_a))
+    run_id = output(dataset, "rec", "")
+
+    printed = write(scope(unnamed))
+
+    assert cameras(dataset) == {"rec.A": "A", unnamed.name: ""}
+    assert "took their serial" in printed
+    assert run_id not in printed
+    _ = write(scope(store_a, camera="top"))
+    assert cameras(dataset) == {"rec.A": "top", unnamed.name: ""}
 
 
 # --- stores of two serials --------------------------------------------------------

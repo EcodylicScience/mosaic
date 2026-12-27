@@ -59,6 +59,7 @@ from tests.helpers import (
     set_tracks_cell,
     track_table,
     tracker_table,
+    unstored_import,
     write_h264_mp4,
 )
 
@@ -564,14 +565,15 @@ def test_a_clip_behind_an_earlier_one_is_in_order(dataset: Dataset, nas: Path) -
 # --- what outputs hold in a reassigning scan ------------------------------------------
 
 
+@pytest.mark.parametrize("output", [imported_table, unstored_import])
 def test_outputs_of_an_entry_hold_every_recording_that_would_leave_it(
-    dataset: Dataset, nas: Path
+    dataset: Dataset, nas: Path, output: Callable[[Dataset, str], str]
 ) -> None:
     """The entry ``0`` has a clip of both sessions. Neither moves in part."""
     sessions(nas, clips=[0, 3500])
     declare(dataset, source(nas))
     _ = scan(dataset)
-    run_id = imported_table(dataset, "0")
+    run_id = output(dataset, "0")
     declare(dataset, source(nas, SESSIONS))
     before = places(dataset)
 
@@ -645,7 +647,12 @@ def test_a_recording_without_outputs_moves_beside_one_that_is_held(
 
 @pytest.mark.parametrize(
     ("output", "holds"),
-    [(frame_run, True), (tracker_table, True), (imported_table, False)],
+    [
+        (frame_run, True),
+        (tracker_table, True),
+        (imported_table, False),
+        (unstored_import, False),
+    ],
 )
 def test_a_pattern_that_only_adds_a_camera(
     dataset: Dataset,
@@ -788,6 +795,7 @@ def test_an_assigned_row_that_the_pattern_misses_keeps_every_cell(
         ("scale", True),
         ("blank source", True),
         (imported_table, True),
+        (unstored_import, True),
         (tracker_table, True),
         (frame_run, True),
     ],
@@ -1006,7 +1014,7 @@ def test_a_dropped_row_whose_file_no_longer_decodes_is_not_counted_as_kept(
 def test_a_file_whose_sibling_no_longer_decodes_waits_for_the_next_scan(
     dataset: Dataset, nas: Path
 ) -> None:
-    """The index did not change while the scan ran, and the message names no cause."""
+    """The index did not change while the scan ran, and the message does not say it did."""
     sessions(nas, ["s1"], ["Camera1"], [0])
     declare(dataset, source(nas))
     _ = scan(dataset)

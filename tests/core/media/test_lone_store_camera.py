@@ -9,12 +9,15 @@ store its serial as its camera.
 
 from __future__ import annotations
 
+import builtins
+import io
 import json
 import shutil
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 import pandas as pd
+import pyarrow.parquet as pq
 import pytest
 from typer.testing import CliRunner
 
@@ -24,6 +27,8 @@ from mosaic.agent.mcp.spec import DatasetChange, call_tool
 from mosaic.cli import app
 from mosaic.core.arenas import Arena, ArenaLayout, Rect
 from mosaic.core.dataset import Dataset
+from mosaic.core.manifest import MediaScanSource
+from mosaic.core.pipeline.converted_table import SourceReadFailed
 from mosaic.core.pipeline.index_lock import index_lock_held_by_this_thread
 from mosaic.core.media.camera_sets import CameraHold, EntryMedia, place_cameras
 from mosaic.core.pipeline.index_csv import index_records
@@ -34,12 +39,14 @@ from mosaic.core.pipeline.tracks_identity import (
 )
 from mosaic.core.pipeline.tracks_index import TracksCameras, read_tracks_index
 from mosaic.core.scan_findings import ScanFinding, ScanProblem
+from mosaic.core.scope import Scope
 from mosaic.tracking import extract_frames, register_ops
 from mosaic.tracking.common.index import TrackerRunRowBase, tracker_index
 from mosaic.tracking.frame_extraction.dataset_runs import ExtractFramesParams
 from tests.helpers import (
     FRAMES_RUN,
     cameras_by_name,
+    convert_as_source,
     edit_media_rows,
     forget_tracking_kinds,
     frame_run,
@@ -64,9 +71,12 @@ from tests.helpers import (
     motif_store,
     observed,
     placed_media,
+    raw_of,
     record_entry_predictions,
     redeclare_media_source,
+    registered_read_converters,
     track_table,
+    unstored_import,
     write_h264_mp4,
 )
 
@@ -927,7 +937,14 @@ def blank_tracker_table(dataset: Dataset, sequence: str, camera: str = "") -> st
 
 
 @pytest.mark.parametrize(
-    "output", [imported_table, converted_labels, feature_run, blank_tracker_table]
+    "output",
+    [
+        imported_table,
+        unstored_import,
+        converted_labels,
+        feature_run,
+        blank_tracker_table,
+    ],
 )
 def test_an_output_that_names_no_camera_does_not_hold_a_named_one(
     dataset: Dataset, stores: Path, make_imgstore: MakeStore, output: Output
@@ -1153,8 +1170,11 @@ def store_to_move(dataset: Dataset, stores: Path, make_imgstore: MakeStore) -> D
     return dataset
 
 
-def test_imported_tracks_hold_the_entry_of_a_store(store_to_move: Dataset) -> None:
-    run_id = imported_table(store_to_move, "rec.A")
+@pytest.mark.parametrize("output", [imported_table, unstored_import])
+def test_imported_tracks_hold_the_entry_of_a_store(
+    store_to_move: Dataset, output: Callable[[Dataset, str], str]
+) -> None:
+    run_id = output(store_to_move, "rec.A")
     found = scan_changing_nothing(store_to_move, reassign=True)
 
     assert placed_media(store_to_move) == [("", "rec.A", "", "0")]
@@ -1164,6 +1184,50 @@ def test_imported_tracks_hold_the_entry_of_a_store(store_to_move: Dataset) -> No
     assert "that mosaic computed" in message
     assert "give the entry the name" in message
     assert scan_changing_nothing(store_to_move, reassign=True) == found
+
+
+def test_a_conversion_without_a_table_holds_a_store_until_its_row_is_dropped(
+    store_to_move: Dataset, stores: Path, make_imgstore: MakeStore
+) -> None:
+    """The sibling joins the set at once, and the first store follows it."""
+    _ = unstored_import(store_to_move, "rec.A")
+    raw_of(store_to_move, "rec.A").unlink()
+    _ = motif_store(make_imgstore, stores / "rec.B", "B")
+
+    assert problems(scan(store_to_move)) == ["identity_kept"]
+    found = scan_changing_nothing(store_to_move, reassign=True)
+
+    assert problems(found) == ["kept_with_outputs"]
+    apart = [("", "rec", "B", "0"), ("", "rec.A", "", "0")]
+    assert placed_media(store_to_move) == apart
+
+    _ = store_to_move.drop_entries(scope=Scope(entries=[("", "rec.A")]))
+    assert scan(store_to_move, reassign=True) == ()
+    joined = [("", "rec", "A", "0"), ("", "rec", "B", "0")]
+    assert placed_media(store_to_move) == joined
+
+
+def test_a_conversion_without_a_table_is_measured_again_after_a_sibling_joins(
+    dataset: Dataset, stores: Path, make_imgstore: MakeStore
+) -> None:
+    """The scan names the store's camera, and the read says that the media changed."""
+    _ = motif_store(make_imgstore, stores / "camA" / "rec", "A")
+    _ = scan(dataset)
+    run_id = unstored_import(dataset, "rec")
+    redeclare_media_source(dataset, stores, camera_sets=PAIR)
+    _ = motif_store(make_imgstore, stores / "camB" / "rec", "B")
+
+    found = scan(dataset)
+
+    assert placed_media(dataset) == [("", "rec", "A", "0"), ("", "rec", "B", "0")]
+    message = message_of(found, "camera_named")
+    assert run_id not in message
+    assert "reconcile" not in message
+    with registered_read_converters():
+        with pytest.raises(SourceReadFailed, match="the media of the entry changed"):
+            _ = dataset.load_tracks("", "rec", auto_convert=False)
+        assert convert_as_source(dataset, overwrite=True).ok
+        assert len(dataset.load_tracks("", "rec", auto_convert=False)) == 2
 
 
 def test_a_store_that_stays_in_its_entry_is_named_beside_a_new_video(
@@ -1198,11 +1262,12 @@ def test_tracks_of_a_linked_dataset_do_not_hold_an_entry(
     ("outputs", "joins"),
     [
         ([imported_table], True),
+        ([unstored_import], True),
         ([imported_table, "resampled"], True),
         ([tracker_table], False),
         ([orphaned_table], False),
     ],
-    ids=["imported", "resampled-import", "tracked", "resampled-tracks"],
+    ids=["imported", "unstored", "resampled-import", "tracked", "resampled-tracks"],
 )
 def test_imported_tracks_never_hold_a_camera(
     dataset: Dataset,
@@ -1268,6 +1333,81 @@ def test_outputs_that_cannot_be_listed_keep_the_entry(
 
     assert placed_media(store_to_move) == [("", "rec.A", "", "0")]
     assert "register_ops" in message_of(found, "kept_with_outputs")
+
+
+# --- what a scan reads of the tracks -------------------------------------------------
+
+
+@pytest.fixture
+def opened(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The name of each parquet table and raw tracks file that is opened."""
+    names: list[str] = []
+
+    def note(path: object, *_args: object, **_kwargs: object) -> None:
+        if isinstance(path, str | Path) and Path(path).suffix in (".parquet", ".rt"):
+            names.append(Path(path).name)
+
+    for module, name in (
+        (pq, "ParquetFile"),
+        (pq, "read_table"),
+        (pq, "read_schema"),
+        (pq, "read_metadata"),
+        (pd, "read_parquet"),
+        (io, "open"),
+        (builtins, "open"),
+    ):
+        monkeypatch.setattr(module, name, observed(getattr(module, name), note))
+    return names
+
+
+@pytest.mark.parametrize("reassign", [False, True])
+def test_a_scan_opens_no_tracks_table_and_no_raw_tracks_file(
+    dataset: Dataset,
+    stores: Path,
+    make_imgstore: MakeStore,
+    requires_ffmpeg: None,
+    opened: list[str],
+    reassign: bool,
+) -> None:
+    """A store joins a set and a pattern names a video, each with imported tracks."""
+    del requires_ffmpeg
+    names = ("camA/rec", "camA/rec.A")
+    for name in names:
+        _ = motif_store(make_imgstore, stores / name, "A")
+    _ = video(stores / "day1" / "clip.mp4")
+    _ = scan(dataset)
+    for sequence in ("rec", "clip"):
+        _ = unstored_import(dataset, sequence)
+    stored = imported_table(dataset, "rec.A")
+    _ = dataset.remove_scan_source("media", stores.name)
+    dataset.add_scan_source(
+        MediaScanSource(
+            id=stores.name,
+            path=str(stores),
+            camera_sets=PAIR,
+            entry_pattern=r"^(?P<sequence>day\d)/clip\.mp4$",
+        )
+    )
+    _ = motif_store(make_imgstore, stores / "camB" / "rec", "B")
+    opened.clear()
+
+    found = scan(dataset, reassign=reassign)
+
+    assert opened == []
+    kept = "kept_with_outputs" if reassign else "identity_kept"
+    assert problems(found) == ["camera_named", kept]
+    assert cameras_by_name(dataset) == {
+        "camA/rec": ("rec", "A"),
+        "camB/rec": ("rec", "B"),
+        "camA/rec.A": ("rec.A", ""),
+        "day1/clip.mp4": ("clip", ""),
+    }
+    # What follows shows that such a read is noted.
+    with registered_read_converters():
+        _ = dataset.load_tracks("", "clip", auto_convert=False)
+    assert "clip.rt" in opened
+    _ = dataset.load_tracks("", "rec.A", run_id=stored, auto_convert=False)
+    assert "rec.A.parquet" in opened
 
 
 # --- when the outputs are listed --------------------------------------------------
