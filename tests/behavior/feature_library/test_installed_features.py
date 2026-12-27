@@ -587,6 +587,156 @@ def test_a_class_registered_while_a_feature_is_checked_follows_the_entry_points(
     }
 
 
+_READS_FEATURES = """
+from mosaic.core.pipeline.graph.resolve import feature_class_for_slug
+
+feature_class_for_slug("speed-angvel")
+"""
+
+_PLAIN_FEATURES = {
+    "x_features": HEADER
+    + _class_source("One", "x__one")
+    + _class_source("Two", "x__two"),
+}
+
+_PLAIN_ENTRY_POINTS = f"""[{FEATURE_GROUP}]
+x__one = x_features:One
+x__two = x_features:Two
+"""
+
+_SCHEMA = """
+import dataclasses
+
+from mosaic.core.schema import TRACK_SCHEMAS
+
+SCHEMA = dataclasses.replace(TRACK_SCHEMAS["mosaic_v1"], name={name!r})
+"""
+
+
+def _converter(class_name: str, src_format: str) -> str:
+    """The source of a converter that leaves registration to its entry point."""
+    source = _CONVERTER.format(class_name=class_name, src_format=src_format)
+    return source.replace("@register_track_converter\n", "")
+
+
+@dataclass(frozen=True, slots=True)
+class Reader:
+    """Another group's entry point, whose module runs a load while it is imported."""
+
+    entry_points: str
+    modules: dict[str, str]
+    step: str = "fill"
+    converters: tuple[str, ...] = ()
+
+
+READERS = {
+    "converter": Reader(
+        "[mosaic.track_converters]\nx__c1 = x_reader:First\n",
+        {"x_reader": _READS_FEATURES + _converter("First", "x__c1")},
+        converters=("x__c1",),
+    ),
+    "schema": Reader(
+        "[mosaic.track_schemas]\nx__s1 = x_reader:SCHEMA\n",
+        {"x_reader": _READS_FEATURES + _SCHEMA.format(name="x__s1")},
+    ),
+    "refused-schema": Reader(
+        "[mosaic.track_schemas]\nx__s1 = x_reader:SCHEMA\n",
+        {"x_reader": _READS_FEATURES + _SCHEMA.format(name="x__other")},
+    ),
+    "head": Reader(
+        "[mosaic.sequence_heads]\nxhead = x_reader:HEAD\n",
+        {"x_reader": _READS_FEATURES + _HEAD.format(name="xhead")},
+        step="heads",
+    ),
+}
+
+_LOAD_FROM_A_READER = """
+import json
+import sys
+
+from mosaic.behavior.feature_library.registry import FEATURES, refused_features
+from mosaic.behavior.feature_library.sequence_heads import get_head
+from mosaic.core.pipeline.graph.resolve import fill_builtin_registries
+from mosaic.core.track_converter import TRACK_CONVERTERS, refused_track_converters
+
+{"fill": fill_builtin_registries, "heads": lambda: get_head("xhead")}[sys.argv[1]]()
+refused_track_converters()
+print(json.dumps({
+    "converters": sorted(name for name in TRACK_CONVERTERS if name.startswith("x__")),
+    "refused": refused_features(),
+    "registered": sorted(name for name in FEATURES if name.startswith("x__")),
+}))
+"""
+
+
+@pytest.mark.parametrize("reader", READERS.values(), ids=READERS.keys())
+def test_a_load_run_by_another_group_s_import_registers_what_it_accepts(
+    reader: Reader, tmp_path: Path
+) -> None:
+    proc = run_with_distribution(
+        tmp_path,
+        f"{_PLAIN_ENTRY_POINTS}\n{reader.entry_points}",
+        {**_PLAIN_FEATURES, **reader.modules},
+        [sys.executable, "-c", _LOAD_FROM_A_READER, reader.step],
+    )
+
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout) == {
+        "converters": list(reader.converters),
+        "refused": {},
+        "registered": ["x__one", "x__two"],
+    }
+
+
+_UNDECLARED = _class_source(
+    "Undeclared", "x__undeclared", decorate=True
+) + _class_source("BadName", "x__bad_name", decorate=True)
+
+_UNDECLARED_IN_A_REFUSED_IMPORT = {
+    "the-import-raises": HEADER
+    + _class_source()
+    + _UNDECLARED
+    + "\nraise ImportError('broken')\n",
+    "the-class-is-refused": HEADER
+    + _class_source(attributes={"version": '"v1"'})
+    + _UNDECLARED,
+    "the-check-imports-them": HEADER
+    + _class_source(attributes={"version": '"v1"'})
+    + """
+def _reach(params):
+    import x_lazy
+    return 0
+
+TailBeat.temporal_reach = staticmethod(_reach)
+""",
+}
+
+
+@pytest.mark.parametrize(
+    "source",
+    _UNDECLARED_IN_A_REFUSED_IMPORT.values(),
+    ids=_UNDECLARED_IN_A_REFUSED_IMPORT.keys(),
+)
+def test_an_undeclared_class_of_a_refused_entry_point_says_why(
+    source: str, tmp_path: Path
+) -> None:
+    proc = run_with_distribution(
+        tmp_path,
+        f"[{FEATURE_GROUP}]\n{SLUG} = x_features:TailBeat\n",
+        {"x_features": source, "x_lazy": HEADER + _UNDECLARED},
+        [sys.executable, "-c", _LOAD_IN_ORDER, "features"],
+    )
+
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout) == {
+        "converters": [],
+        "refused": [SLUG, "x__bad_name", "x__undeclared"],
+        "registered": [],
+        "listed": [],
+        "built_in": True,
+    }
+
+
 # --- Registration in Python ---------------------------------------------------
 
 

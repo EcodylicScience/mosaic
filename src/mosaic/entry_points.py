@@ -364,7 +364,8 @@ class ClassGroup[Key: Hashable, Base]:
         removes_refused_class: Whether a refused name also loses the key that holds
             a class of the package its entry point names, when a caller's import of
             the module registered it before the load. Set where a refused class must
-            not be usable.
+            not be usable. A key that a refused entry point added and that no entry
+            point names then records why it is absent.
     """
 
     group: str
@@ -617,7 +618,27 @@ class _ClassLoad[Key: Hashable, Base](_Load):
     @override
     def _refuse_after(self, name: str, message: str, before: frozenset[object]) -> None:
         added = frozenset(k for k in self.group.registry if k not in before)
+        self._record_unnamed(name, added)
         self.refuse(name, message, added | self._own_keys(name))
+
+    def _record_unnamed(self, name: str, added: frozenset[Key]) -> None:
+        """Record why each of *added* that no entry point names is removed.
+
+        *added* is what the refused entry point of *name* registered. A key that an
+        entry point names is left to that entry point's own decision.
+        """
+        group = self.group
+        if not group.removes_refused_class:
+            return
+        for key in added - self.builtin:
+            spelled = group.spell(key)
+            if spelled in self.declared:
+                continue
+            origin = InstalledOrigin.from_entry_point(self.declared[name][0])
+            _ = self.state.refusals.setdefault(
+                spelled,
+                unnamed_registration(origin, group.noun, spelled, group.group),
+            )
 
     def refuse(
         self, name: str, message: str, discard: frozenset[Key] = frozenset()
@@ -700,15 +721,18 @@ class _ClassLoad[Key: Hashable, Base](_Load):
             }
             problem = self._problem(origin, name, cls, settled)
         except EntryPointRefused as error:
-            added = frozenset(group.registry) - before
-            self.refuse(name, str(error), added | self._own_keys(name))
+            self._refuse_after(name, str(error), before)
             return
         finally:
             self._settle_carried()
         added = frozenset(group.registry) - before
         if problem is None:
             try:
-                _ = group.register(cls)
+                # Under this entry point, so that a load that another group's
+                # import runs does not take its own registration for that
+                # group's.
+                with _importing(origin):
+                    _ = group.register(cls)
             except ValueError as error:
                 problem = self._refusal(
                     found, f"cannot register {cls.__name__}: {error}"
@@ -723,6 +747,7 @@ class _ClassLoad[Key: Hashable, Base](_Load):
                 and registered is cls
                 and group.spell(key) == name
             )
+            self._record_unnamed(name, added)
             self.refuse(name, problem, added | held | self._own_keys(name))
             return
         group.state.origins[name] = origin
